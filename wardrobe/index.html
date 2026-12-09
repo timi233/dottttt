@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light"><meta name="theme-color" content="#f7f3eb">
+<title>明日衣橱 · 穿自己的衣服</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="photo.js"></script><script defer src="weather.js"></script><script defer src="engine.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<header class="shell mast"><a class="brand" href="#tomorrow"><span class="seal" aria-hidden="true">衣</span><span>明日衣橱<small>MY WARDROBE</small></span></a><span class="privacy"><i></i> 照片只存本机</span></header>
+<main class="shell">
+<section id="tomorrow">
+<div class="hero">
+<div class="eyebrow">你的衣服，你的明天 <span></span></div>
+<h1>明天，穿什么<span>？</span></h1>
+<p>按天气挑一套已经拥有的衣服。赶时间就直接选，也可以说说明天要做什么。</p>
+<div class="hero-actions"><button id="quick-top" class="primary" type="button">给我搭一套 <span aria-hidden="true">↗</span></button><a href="#closet" class="secondary">先拍件衣服</a></div>
+</div>
+<div class="trial" id="trial"><div><strong>还没录衣服？</strong><small>可先用示例衣橱走一遍，不会写进你的衣柜。</small></div><button id="demo" class="text-btn" type="button">试用示例 ↗</button></div>
+<button id="end-demo" class="secondary" type="button" hidden>退出示例衣橱</button>
+<div class="planner">
+<div class="panel forecast">
+<div class="section-kicker">01 / WEATHER</div><h2>出门时的天气</h2>
+<form id="weather-form">
+<label for="city">出门城市</label>
+<div class="inline"><input id="city" type="search" placeholder="例如 济南 / Jinan" maxlength="60" required><button class="secondary" type="submit">查找</button></div>
+<div id="city-options"></div>
+<div class="grid2">
+<label>几点出门<input id="start" type="time" value="08:00" required></label>
+<label>几点结束<input id="end" type="time" value="19:00" required></label>
+</div>
+<button id="get-weather" class="text-btn" type="button" disabled>刷新明日天气</button>
+</form>
+<p id="weather-status" class="small" role="status">选择城市后查明天的体感、风和雨。天气查询仅发送城市查询词或城市坐标。</p>
+<output id="weather-result"></output>
+<details id="manual" class="manual"><summary>查不到？手动填体感天气</summary>
+<form id="manual-form">
+<div class="grid2"><label>体感最低 °C<input type="number" id="low" min="-50" max="60" required></label><label>体感最高 °C<input type="number" id="high" min="-50" max="60" required></label><label>降雨概率 %（选填）<input type="number" id="rain" min="0" max="100"></label><label>风速 km/h（选填）<input type="number" id="wind" min="0" max="250"></label></div>
+<button class="secondary" type="submit">使用手填天气</button>
+</form>
+</details>
+</div>
+<div class="panel intention">
+<div class="section-kicker">02 / PLANS</div><h2>你想怎么穿？</h2>
+<form id="recommend">
+<label for="plans">告诉衣橱一句（可留空）</label>
+<textarea id="plans" rows="3" maxlength="300" placeholder="明天见客户，晚上约会，不想穿高跟鞋。"></textarea>
+<div class="chips"><button type="button" data-example="明天见客户，晚上约会，不穿高跟鞋">见客户＋约会</button><button type="button" data-example="想穿舒服一点，走路比较多">想舒服一点</button><button type="button" data-example="明天去运动，不要裙子">去运动</button></div>
+<div class="grid2">
+<label>场合<select id="occasion"><option value="daily">日常</option><option value="work">工作</option><option value="date">约会</option><option value="sport">运动</option><option value="formal">正式</option></select></label>
+<label>心情<select id="mood"><option value="calm">随日常</option><option value="comfort">舒服</option><option value="fresh">清爽</option><option value="bold">亮眼</option></select></label>
+</div>
+<button class="primary" type="submit">从衣橱里找一套 <span aria-hidden="true">↗</span></button>
+</form>
+</div>
+</div>
+<div id="recommend-status" class="notice" role="status" hidden></div>
+<section id="result" class="panel result" tabindex="-1" hidden>
+<div class="section-kicker">THE OUTFIT / 推荐结果</div><h2 id="outfit-title">明日穿搭</h2>
+<p id="reason"></p><ul id="warnings" class="warnings"></ul><div id="look" class="look"></div>
+<div class="actions"><button id="save-look" type="button" class="primary">留作明日搭配</button></div>
+</section>
+</section>
+
+<section id="closet" class="room">
+<div class="section-kicker">MY CLOSET / 衣橱</div><div class="section-head"><h2>我的衣橱</h2><span id="closet-count" class="badge">0 件</span></div>
+<p class="section-copy">先拍几件最近常穿的衣服和鞋。照片颜色是建议，确认后才会入柜。</p>
+<div class="closet-grid">
+<details id="editor" class="panel editor" open>
+<summary id="editor-title">＋ 拍照入柜</summary>
+<form id="garment-form">
+<div class="picker-grid">
+<label class="picker">拍单品<input id="camera" type="file" accept="image/*" capture="environment"></label>
+<label class="picker">从相册选<input id="photo" type="file" accept="image/*"></label>
+</div>
+<div id="preview" class="photo-preview" hidden></div>
+<p id="photo-status" class="small" role="status">尽量让衣服占满中间，底色简单，颜色识别更准。</p>
+<label>单品名称<input id="g-name" maxlength="70" required placeholder="例如 米色短风衣"></label>
+<div class="grid2">
+<label>品类<select id="g-cat" required><option value="">选一个</option><option value="top">上衣</option><option value="bottom">下装</option><option value="dress">连衣裙</option><option value="outer">外套</option><option value="shoes">鞋</option></select></label>
+<label>颜色<input id="g-color" maxlength="24" placeholder="例如 米色" required></label>
+<label>风格<select id="g-style"><option value="casual">日常</option><option value="smart">通勤</option><option value="formal">正式</option><option value="sport">运动</option></select></label>
+<label>厚薄<select id="g-warmth" required><option value="">选一个</option><option value="light">薄</option><option value="medium">适中</option><option value="heavy">厚</option></select></label>
+<label>购入日期（选填）<input id="g-date" type="date"></label>
+<label>材质（选填）<input id="g-material" maxlength="120" placeholder="如 棉 95%"></label>
+</div>
+<details id="label-tools"><summary>用洗标或名称辅助填写</summary>
+<label class="picker wash">选洗标照片（设备支持时识别）<input id="label-photo" type="file" accept="image/*"></label>
+<label>洗标文字或单品描述<textarea id="label-text" rows="2" maxlength="700" placeholder="如 羊毛 80%、聚酯纤维 20%"></textarea></label>
+<button id="suggest-tags" type="button" class="secondary">提取可识别标签</button>
+<p id="label-status" class="small" role="status"></p>
+</details>
+<div id="shoe-tags" class="grid2" hidden><label>鞋跟<select id="g-heel"><option value="">未标注</option><option value="flat">平底</option><option value="low">低跟</option><option value="high">高跟</option></select></label><label class="check"><input id="g-water" type="checkbox">防水鞋</label></div>
+<label class="check"><input id="g-available" type="checkbox" checked>现在可穿（在洗或借出时取消）</label>
+<div class="actions"><button class="primary" type="submit">保存到衣橱</button><button id="reset-edit" type="button" class="secondary" hidden>取消编辑</button></div>
+</form>
+</details>
+<div class="inventory"><label class="small" for="filter">筛选衣橱</label><select id="filter"><option value="">所有单品</option><option value="top">上衣</option><option value="bottom">下装</option><option value="dress">连衣裙</option><option value="outer">外套</option><option value="shoes">鞋</option></select><div id="items"></div></div>
+</div>
+</section>
+<section id="journal" class="room">
+<div class="section-kicker">SAVED / 穿搭记录</div><div class="section-head"><h2>留下喜欢的搭配</h2></div>
+<p class="section-copy">穿过后告诉衣橱是偏冷、刚好还是偏热。附近温度下的推荐会参考这些反馈。</p>
+<div id="history"></div>
+</section>
+<section id="settings" class="room panel">
+<div class="section-kicker">DATA / 本机数据</div><h2>备份衣橱</h2>
+<p>衣橱照片和记录只保存在当前浏览器，不跨设备同步。无痕模式、清理网站数据或换访问地址可能让记录消失。导出的备份含衣服照片，请自己保管。</p>
+<div class="actions"><button id="export" class="secondary" type="button">导出备份</button><label class="secondary picker swipe">导入备份<input id="import" type="file" accept=".json,application/json"></label></div>
+</section>
+</main>
+<nav class="dock" aria-label="页面导航"><a href="#tomorrow">明日推荐</a><a href="#closet">我的衣橱</a><a href="#journal">穿搭记录</a><a href="#settings">备份</a></nav>
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript>请在 Safari 或 Chrome 中打开并启用 JavaScript。</noscript>
+</body>
+</html>
