@@ -1,0 +1,165 @@
+"""Local HTTP integration tests. No external provider or network required."""
+import base64
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from server import Handler, Workbench, endpoint
+
+
+@contextmanager
+def live(db, model=None, model_port=11434):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    wb = Workbench(db, model, model_port)
+    httpd.workbench = wb
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd.server_port
+    finally:
+        httpd.shutdown()
+        thread.join()
+        httpd.server_close()
+        wb.close()
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / 'tasks.db'
+
+    def http(self, port, method, path, data=None, headers=None):
+        c = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            h = {'Content-Type':'application/json', **(headers or {})}
+            c.request(method, path, None if data is None else json.dumps(data), h)
+            r = c.getresponse()
+            b = r.read()
+            return r.status, json.loads(b) if 'json' in r.getheader('Content-Type','') else b, r.getheaders()
+        finally:
+            c.close()
+
+    def new(self, port, expected=None):
+        status, task, _ = self.http(port,'POST','/api/tasks',{'instruction':'核对文本', 'expected':expected})
+        self.assertEqual(201,status,task)
+        self.assertEqual('collecting',task['state'])
+        return '/api/tasks/'+task['batch_id']
+
+    def file(self, port, task, i, raw, name=None):
+        return self.http(port,'POST',task+'/files',{
+            'event_id':str(i),'filename':name or str(i)+'.txt',
+            'data':base64.b64encode(raw).decode()})
+
+    def finish(self, port, task):
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            code,t,_=self.http(port,'GET',task)
+            self.assertEqual(200,code)
+            if t['state'] in ('complete','failed'):
+                return t
+            time.sleep(.02)
+        self.fail('Task did not finish in five seconds')
+
+    def test_three_files_isolated_duplicate_persistent(self):
+        contents=[b'alpha',b'beta',b'gamma']
+        with live(self.db) as port:
+            t=self.new(port,3)
+            other=self.new(port)
+            for i,b in enumerate(contents):
+                self.assertEqual(200,self.file(port,t,i,b)[0])
+                if i<2:
+                    self.assertEqual('collecting',self.http(port,'GET',t)[1]['state'])
+            end=self.finish(port,t)
+            self.assertEqual('complete',end['state'])
+            self.assertEqual('offline',end['result']['mode'])
+            self.assertEqual([hashlib.sha256(b).hexdigest() for b in contents],[f['sha256'] for f in end['result']['files']])
+            for b in contents:
+                self.assertIn(b.decode(),end['result']['text'])
+            self.assertEqual(200,self.file(port,t,0,contents[0])[0])  # duplicate delivery
+            self.assertEqual(400,self.file(port,t,1,b'changed')[0])
+            self.assertEqual(400,self.file(port,t,99,b'late')[0])  # old URL must not append into other
+            self.assertEqual([],self.http(port,'GET',other)[1]['files'])
+            self.assertEqual(400,self.http(port,'POST',other+'/start',{})[0])
+            self.assertEqual(200,self.file(port,other,0,b'fresh')[0])  # same event id, new scope
+            self.assertEqual(200,self.http(port,'POST',other+'/start',{})[0])
+            self.finish(port,other)
+        with live(self.db) as port:
+            self.assertEqual(end,self.http(port,'GET',t)[1])
+            self.assertEqual(2,len(self.http(port,'GET','/api/tasks')[1]['tasks']))
+
+    def test_boundary_and_types(self):
+        with live(self.db) as port:
+            code,page,headers=self.http(port,'GET','/')
+            self.assertEqual(200,code)
+            self.assertIn("新建一个任务".encode(),page)
+            self.assertIn("script-src 'sha256-",dict(headers)['Content-Security-Policy'])
+            config=self.http(port,'GET','/api/config')[1]
+            self.assertEqual('offline',config['mode'])
+            self.assertEqual(400,self.http(port,'POST','/api/tasks',{'expected':0,'instruction':'ask'})[0])
+            t=self.new(port)
+            self.assertEqual(403,self.http(port,'GET','/api/tasks',headers={'Host':'other.invalid'})[0])
+            self.assertEqual(403,self.http(port,'POST',t+'/start',{}, {'Origin':'https://other.invalid'})[0])
+            self.assertEqual(415,self.http(port,'POST','/api/tasks',{}, {'Content-Type':'text/plain'})[0])
+            self.assertEqual(400,self.file(port,t,0,b'raw','abc.pdf')[0])
+            self.assertEqual(400,self.file(port,t,1,b'\x00x','abc.txt')[0])
+            self.assertEqual(400,self.file(port,t,2,b'x','../abc.txt')[0])
+            self.assertEqual(413,self.file(port,t,3,b'a'*270000)[0])
+            self.assertEqual([],self.http(port,'GET',t)[1]['files'])
+            with self.assertRaises(ValueError):
+                Workbench(self.db)
+        for bad in ('http://remote.example:8080/v1/chat/completions','https://127.0.0.1:1234/v1/chat/completions',
+                    'http://127.0.0.1:1234/private','http://token@127.0.0.1:1234/v1/chat/completions'):
+            with self.assertRaises(ValueError):
+                endpoint(bad)
+
+    def test_model_receives_all_files_and_failed_response_not_success(self):
+        calls=[]
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self,*a):
+                pass
+            def do_POST(self):
+                data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                calls.append((self.path,data))
+                self.send_response(200);self.end_headers()
+                response={'choices':[{'message':{'content':'local fixture'},'finish_reason':'stop' if len(calls)!=2 else 'length'}]}
+                self.wfile.write(json.dumps(response).encode())
+        fake=ThreadingHTTPServer(('127.0.0.1',0),Model)
+        thread=threading.Thread(target=fake.serve_forever,daemon=True);thread.start()
+        try:
+            with live(self.db,'mock-local',fake.server_port) as port:
+                t=self.new(port,2)
+                self.file(port,t,0,b'x')
+                self.file(port,t,1,b'y')
+                result=self.finish(port,t)['result']
+                self.assertEqual('local-model',result['mode'])
+                self.assertEqual('local fixture',result['text'])
+                self.http(port,'POST',t+'/start',{})
+                self.file(port,t,1,b'y')
+                t2=self.new(port,1);self.file(port,t2,0,b'z')
+                failed=self.finish(port,t2)
+                self.assertEqual('failed',failed['state']);self.assertIsNone(failed['result'])
+                self.assertEqual(2,len(calls))
+                self.assertEqual('/v1/chat/completions',calls[0][0])
+                docs=json.loads(calls[0][1]['messages'][1]['content'])['附件']
+                self.assertEqual(['x','y'],[d['正文'] for d in docs])
+                self.assertEqual('mock-local',self.http(port,'GET','/api/config')[1]['model'])
+                code,created,_=self.http(port,'POST','/api/tasks',{'expected':0,'instruction':'ask'})
+                self.assertEqual(201,code)
+                text_task=self.finish(port,'/api/tasks/'+created['batch_id'])
+                self.assertEqual('complete',text_task['state'])
+                self.assertEqual([],text_task['result']['files'])
+                self.assertEqual([],json.loads(calls[2][1]['messages'][1]['content'])['附件'])
+        finally:
+            fake.shutdown();thread.join();fake.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()

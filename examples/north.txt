@@ -1,0 +1,2 @@
+Region: North
+Synthetic units: 12
