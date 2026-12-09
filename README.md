@@ -6,6 +6,8 @@
 - 保留：多次收件、去重、重启续收、结果与来源。老入口仍可用。
 - 尚未达到：真实消息账号的完整联调、可审计的外部动作、按变化主动跟进、真实目标机器与真实模型的完整验收。判断标准见 [DOT_BENCHMARK.md](DOT_BENCHMARK.md)。
 
+Windows 安装包的构建与卸载方式见 [Windows 安装验证](INSTALL_WINDOWS.md)；目前是对标分支，不发布为成品。
+
 ## 开发运行
 
 需要 Python 3.11 或以上；桌面端依赖 Python 自带的 Tkinter。在 Windows 可双击 `start-windows.cmd`。也可手动启动：

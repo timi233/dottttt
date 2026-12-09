@@ -325,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = serve
 
 
-def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions"):
+def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *, on_ready=None):
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
@@ -354,6 +354,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
             scheduler = threading.Thread(target=background, name="local-reminders", daemon=True)
             scheduler.start()
             print(f"Local Assistant: http://127.0.0.1:{httpd.server_port}/  [" + ("local-model" if model else "offline") + "]", flush=True)
+            if on_ready is not None:
+                on_ready(httpd)
             httpd.serve_forever()
         except KeyboardInterrupt:
             pass

@@ -1,0 +1,179 @@
+"""Windows acceptance for an actually built installer. Dedicated temporary profile only."""
+import argparse
+import ctypes
+from ctypes import wintypes
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def until(fn, why, timeout=25):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = fn()
+        if result:
+            return result
+        time.sleep(.08)
+    raise RuntimeError("Timed out: " + why)
+
+
+def api(port, path="/api/assistant"):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        c.request("GET", path)
+        r = c.getresponse()
+        return json.loads(r.read()) if r.status == 200 else None
+    finally:
+        c.close()
+
+
+def window(pid, title):
+    u = ctypes.windll.user32
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    u.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+    u.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    u.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    u.IsWindowVisible.argtypes = (wintypes.HWND,)
+    found = []
+    @callback_type
+    def visit(hwnd, unused):
+        owner = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and u.IsWindowVisible(hwnd):
+            name = ctypes.create_unicode_buffer(256)
+            u.GetWindowTextW(hwnd, name, len(name))
+            if name.value == title:
+                found.append(hwnd)
+                return False
+        return True
+    u.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
+def close_owned_window(pid, title):
+    hwnd = until(lambda: window(pid, title), title)
+    u = ctypes.windll.user32
+    u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    if not u.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE: trigger actual window protocol
+        raise OSError("Could not close test-owned window")
+
+
+def submit_from_tk(port, marker):
+    import tkinter as tk
+    from assistant_desktop import AssistantAPI
+    from windows_launcher import InstalledWindow
+    root = tk.Tk()
+    try:
+        app = InstalledWindow(root, AssistantAPI(port))
+        def pump():
+            root.update()
+            return root.winfo_viewable() and "已连接" in app.connection.get() or (
+                root.winfo_viewable() and "离线模式" in app.connection.get())
+        until(pump, "native client connected")
+        app.compose.insert("1.0", marker)
+        app.send_button.invoke()  # normal UI action: goes through real HTTP, not a model mock
+        def displayed():
+            root.update()
+            return marker in app.history.get("1.0", "end") and "send" not in app.active
+        until(displayed, "native transcript rendered")
+        app.open_files()
+        root.update()
+        assert app.files_window.winfo_viewable(), "native attachments window didn't open"
+    finally:
+        root.destroy()
+
+
+def browser_flow(port, marker):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge",headless=True)
+        try:
+            page = browser.new_page()
+            errors=[]
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(f"http://127.0.0.1:{port}/assistant")
+            page.locator("#threads button").filter(has_text=marker).click()
+            page.locator("#messages").get_by_text(marker,exact=True).wait_for()
+            page.locator("#prompt").fill("synthetic-web-follow-up")
+            page.locator("#send").click()
+            page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def test_install(setup, tmp):
+    appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
+    profile.mkdir()
+    flags = ["/VERYSILENT","/SP-","/SUPPRESSMSGBOXES","/NORESTART"]
+    args = [str(setup), *flags, "/DIR=" + str(appdir)]
+    subprocess.run(args, check=True, timeout=120)
+    app = appdir / "Dottttt.exe"
+    assert app.is_file()
+    # No Python on the *application* PATH; Python is only the outer CI test driver.
+    env = dict(os.environ, LOCALAPPDATA=str(profile), PATH=os.path.join(os.environ["SystemRoot"],"System32"))
+    db = profile / "Dottttt" / "data" / "assistant.sqlite"
+    marker = "Synthetic-Windows-handoff"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    def cycle(first):
+        p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
+        try:
+            until(lambda: window(p.pid,"Dottttt · 个人助手"), "installed GUI started")
+            snapshot = api(port)
+            assert snapshot["model_enabled"] is False
+            assert not first or snapshot["threads"] == []
+            if first:
+                submit_from_tk(port, marker)
+                browser_flow(port, marker)
+            thread = next(t for t in api(port)["threads"] if t["title"] == marker)
+            turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
+            assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]
+            close_owned_window(p.pid,"Dottttt · 个人助手")
+            until(lambda: window(p.pid,"Dottttt · 本机服务"),"closing desktop retains the controller")
+            assert api(port)["threads"], "closing the desktop stopped the HTTP service"
+            close_owned_window(p.pid,"Dottttt · 本机服务")
+            assert p.wait(timeout=20)==0
+            assert db.is_file()
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1",port)) != 0, "service remained after explicit exit"
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(timeout=15)
+
+    def uninstall():
+        tool = next(appdir.glob("unins*.exe"))
+        subprocess.run([str(tool),*flags],check=True,timeout=90)
+        until(lambda:not app.exists(), "uninstaller removed software")
+        assert db.is_file(), "uninstaller removed personal data"
+
+    cycle(True)
+    uninstall()
+    subprocess.run(args,check=True,timeout=120)
+    cycle(False)
+    uninstall()
+    print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
+          "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread, uninstall preserves DB.")
+
+
+if __name__ == "__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("installer",type=Path)
+    args=p.parse_args()
+    if os.name!="nt":
+        p.error("Windows x64 runner required")
+    setup=args.installer.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="dottttt-win-") as tmp:
+        test_install(setup, Path(tmp))

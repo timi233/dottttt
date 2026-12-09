@@ -6,3 +6,5 @@ __pycache__/
 .env
 .env.*
 .local/
+windows-output/
+*.artifacts/

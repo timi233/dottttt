@@ -30,3 +30,42 @@ jobs:
           python -c "import tkinter as tk; root=tk.Tk(); root.withdraw(); root.update(); root.destroy(); print('Windows Tk initialized')"
           python server.py --help
           python assistant_desktop.py --help
+  installed_app:
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned build and browser-test tools on the disposable runner
+        run: python -m pip install --disable-pip-version-check pyinstaller==6.16.0 playwright==1.55.0
+      - name: Ensure an official Inno Setup compiler in the disposable runner
+        shell: pwsh
+        run: |
+          $existing = Join-Path "${env:ProgramFiles(x86)}" "Inno Setup 6/ISCC.exe"
+          if (Test-Path $existing) {
+            "DOT_INNO_COMPILER=$existing" >> $env:GITHUB_ENV
+          } else {
+            $setup = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+            $install = Join-Path $env:RUNNER_TEMP "Dottttt Inno Setup"
+            Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe" -OutFile $setup
+            $expected = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+            if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "Inno Setup SHA-256 differs" }
+            $dirArg = '/DIR="' + $install + '"'
+            $p = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',$dirArg) -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Inno Setup installer failed: $($p.ExitCode)" }
+            $selected = Join-Path $install "ISCC.exe"
+            if (!(Test-Path $selected)) { throw "Inno Setup compiler missing" }
+            "DOT_INNO_COMPILER=$selected" >> $env:GITHUB_ENV
+          }
+      - name: Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)
+        shell: pwsh
+        run: ./windows/build.ps1
+      - name: Verify install, native window, Web handoff, restart and uninstall
+        run: python windows/windows_smoke.py windows-output/Dottttt-Setup-x64.exe
