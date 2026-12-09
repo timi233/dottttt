@@ -227,7 +227,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, body, html=False):
-        if not html:
+        if html:
+            # Hash exactly the bytes a browser will see in inline resources.
+            # HTML input normalizes CRLF/CR to LF; Windows builds may ship CRLF.
+            body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        else:
             body = json.dumps(body, ensure_ascii=True).encode()
         self.send_response(status)
         self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from server import Handler, Workbench, endpoint
 
@@ -94,6 +95,23 @@ class Tests(unittest.TestCase):
         with live(self.db) as port:
             self.assertEqual(end,self.http(port,'GET',t)[1])
             self.assertEqual(2,len(self.http(port,'GET','/api/tasks')[1]['tasks']))
+
+    def test_inline_csp_hash_normalizes_windows_line_endings(self):
+        # HTML parsers normalize CRLF and lone CR before applying CSP hashes.
+        # A Windows checkout may feed CRLF directly into the packaged resource.
+        with tempfile.TemporaryDirectory() as source_dir:
+            fixture = Path(source_dir) / "assistant.html"
+            src = b"<style>\r\np {color:blue}\r</style><script>\r\nwindow.fixture=1;\r\n</script>"
+            fixture.write_bytes(src)
+            with patch("server.ASSISTANT_PAGE", fixture), live(self.db) as port:
+                status, body, headers = self.http(port, "GET", "/assistant")
+            self.assertEqual(status, 200)
+            expected = src.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            self.assertEqual(body, expected)
+            policy = dict(headers)["Content-Security-Policy"]
+            for tag, script in (("script", b"\nwindow.fixture=1;\n"), ("style", b"\np {color:blue}\n")):
+                digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+                self.assertIn(f"{tag}-src 'sha256-{digest}'", policy)
 
     def test_boundary_and_types(self):
         with live(self.db) as port:
