@@ -95,6 +95,20 @@ class Inbox:
                              (batch_id, key, instruction, expected))
         return batch_id
 
+    def begin_text(self, scope, instruction):
+        """Explicit text-only path; does not weaken required-attachment checks."""
+        key = _scope_key(scope)
+        if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 8192:
+            raise ValueError("instruction must be non-empty and at most 8192 characters")
+        batch_id = uuid4().hex
+        with self._transaction(write=True):
+            self._db.execute("INSERT INTO batches VALUES (?,?,?,?, 'queued')",
+                             (batch_id, key, instruction, 0))
+            payload = {"batch_id": batch_id, "instruction": instruction, "files": []}
+            self._db.execute("INSERT INTO outbox(batch_id,payload) VALUES(?,?)",
+                             (batch_id, json.dumps(payload, ensure_ascii=False)))
+        return batch_id
+
     def _batch(self, key, batch_id):
         row = self._db.execute("SELECT * FROM batches WHERE id=? AND scope=?",
                                (batch_id, key)).fetchone()

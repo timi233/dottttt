@@ -1,0 +1,116 @@
+import base64
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import desktop
+
+
+class DesktopTest(unittest.TestCase):
+    def setUp(self):
+        self.api = desktop.LocalAPI()
+
+    def test_port_limits_and_path(self):
+        for port in ("example.org", 0, True, 65536):
+            with self.assertRaises(ValueError):
+                desktop.LocalAPI(port)
+        self.assertEqual(self.api.path("x/y"), "/api/tasks/x%2Fy")
+        with self.assertRaises(desktop.ClientError):
+            self.api.path("..")
+
+    def test_loopback_http_and_payload(self):
+        with patch("desktop.http.client.HTTPConnection") as constructor:
+            response = constructor.return_value.getresponse.return_value
+            response.status = 201
+            response.read.return_value = b'{"batch_id":"B"}'
+            self.assertEqual(self.api.create("一起对照三个文件", 3)["batch_id"], "B")
+            constructor.assert_called_once_with("127.0.0.1", 8765, timeout=12)
+            args, kwargs = constructor.return_value.request.call_args
+            self.assertEqual(args, ("POST", "/api/tasks"))
+            self.assertEqual(json.loads(kwargs["body"]), {"instruction": "一起对照三个文件", "expected": 3})
+            constructor.return_value.close.assert_called_once()
+
+    def test_failures_do_not_redirect(self):
+        with patch("desktop.http.client.HTTPConnection") as constructor:
+            response = constructor.return_value.getresponse.return_value
+            response.status = 302
+            response.read.return_value = b'{"error":"redirect"}'
+            with self.assertRaisesRegex(desktop.ClientError, "redirect"):
+                self.api.tasks()
+            self.assertEqual(constructor.call_count, 1)
+            response.status = 200
+            response.read.return_value = b'<meta http-equiv="refresh">'
+            with self.assertRaisesRegex(desktop.ClientError, "JSON"):
+                self.api.tasks()
+
+    def test_count_optional_and_bounds(self):
+        self.assertIsNone(desktop.count_value(" "))
+        self.assertEqual(desktop.count_value(" 3"), 3)
+        for bad in ("33", "0", "-1", "text"):
+            with self.assertRaises(desktop.ClientError):
+                desktop.count_value(bad)
+
+    def test_multifile_payload_repeat_stable_and_scoped(self):
+        self.api.request = MagicMock(return_value={"state": "collecting"})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "测试.txt"
+            p.write_bytes(b"one")
+            self.api.upload("b", p)
+            target, packet = self.api.request.call_args.args
+            self.assertEqual(target, "/api/tasks/b/files")
+            self.assertEqual(packet["filename"], "测试.txt")
+            self.assertEqual(base64.b64decode(packet["data"]), b"one")
+            self.assertNotIn(tmp, str(packet))
+            self.api.upload("b", p)
+            self.assertEqual(self.api.request.call_args.args[1]["event_id"], packet["event_id"])
+            self.api.upload("c", p)
+            self.assertNotEqual(self.api.request.call_args.args[1]["event_id"], packet["event_id"])
+            p.write_bytes(b"two")
+            self.api.upload("b", p)
+            self.assertNotEqual(self.api.request.call_args.args[1]["event_id"], packet["event_id"])
+
+    def test_oversize_never_uploaded(self):
+        self.api.request = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "large.txt"
+            with p.open("wb") as f:
+                f.truncate(desktop.LIMIT + 1)
+            with self.assertRaisesRegex(desktop.ClientError, "256 KiB"):
+                self.api.upload("b", p)
+        self.api.request.assert_not_called()
+
+    def test_completed_result_preserves_names_and_text(self):
+        t = {"state": "complete", "expected": 3, "ready": 3, "instruction": "合并材料",
+             "files": [{"filename": f"{n}.txt", "status": "ready"} for n in "ABC"],
+             "result": {"mode": "offline", "text": "汇总", "files": [{"filename": "B.txt", "sha256": "123"}]}}
+        text = desktop.details(t)
+        for needle in ("已完成", "3 / 3", "A.txt", "B.txt", "C.txt", "汇总", "SHA-256 123"):
+            self.assertIn(needle, text)
+
+    def test_explicit_text_mode_submits_zero_manual_sends_null(self):
+        gui = object.__new__(desktop.Desktop)
+        gui.prompt = MagicMock()
+        gui.prompt.get.return_value = "只回答一个问题"
+        gui.count = MagicMock()
+        gui.count.get.return_value = ""
+        gui.text_only = MagicMock()
+        gui.api = self.api
+        gui.api.request = MagicMock()
+        gui.async_call = lambda label, work, done: work()
+        for mode, expected in ((True, 0), (False, None)):
+            gui.text_only.get.return_value = mode
+            gui.create()
+            gui.api.request.assert_called_with("/api/tasks", {"instruction": "只回答一个问题", "expected": expected})
+
+    def test_start_and_details_paths(self):
+        self.api.request = MagicMock()
+        self.api.start("b")
+        self.api.request.assert_called_with("/api/tasks/b/start", {})
+        self.api.task("b")
+        self.api.request.assert_called_with("/api/tasks/b")
+
+
+if __name__ == "__main__":
+    unittest.main()

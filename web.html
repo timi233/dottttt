@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小蛙 · 本地任务工作台</title>
+<style>
+[hidden]{display:none!important}:root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#183536;background:#f3f6f3;line-height:1.55}*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #cbd9d3;background:#fff}header>div,main,footer{max-width:1060px;margin:auto;padding:20px 24px}header>div{display:flex;align-items:center;justify-content:space-between;gap:12px}header h1{font-size:1.23rem;margin:0}.badge,.pill{font-size:.78rem;background:#e1f4e9;color:#1d5b40;padding:4px 11px;border-radius:20px}main{display:grid;grid-template-columns:minmax(240px,31%) minmax(0,1fr);gap:20px}aside,article{background:#fff;padding:22px;border:1px solid #d3dfd7;border-radius:14px;align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:1.25rem}h3{font-size:1rem}small,.muted{color:#516963;font-size:.87rem}label{display:block;margin:16px 0 5px;font-weight:600}textarea,input,button{font:inherit}textarea,input[type=number]{width:100%;border:1px solid #98b1a5;border-radius:7px;padding:9px;color:inherit}textarea{resize:vertical}input[type=file]{width:100%;margin:10px 0}button{border-radius:7px;background:#215e48;color:white;border:0;padding:8px 14px;cursor:pointer;line-height:1.4}button:hover{background:#174635}button:disabled{opacity:.5;cursor:default}button.secondary{color:#215e48;background:#e6f1ea}ul{padding-left:22px}li{margin:4px 0}.tasks{padding:0;list-style:none}.tasks button{text-align:left;background:#f3f6f3;border:1px solid transparent;color:inherit;width:100%;overflow-wrap:anywhere;font-size:.9rem}.tasks button[aria-current=true]{border-color:#347a5a;background:#e5f1e9}.group li{overflow-wrap:anywhere}.group{margin:16px 0;padding-top:16px;border-top:1px solid #dce4df}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.msg{min-height:1.4em;color:#8c3c19}.wrap,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:inherit;padding:12px;background:#f3f6f3;border-radius:7px;max-height:28rem;overflow:auto}article:focus{outline:2px solid #377459}details{margin-top:8px}footer{padding-top:0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #559cdb;outline-offset:2px}@media(max-width:700px){main{display:flex;flex-direction:column-reverse;gap:12px;padding:12px}aside,article{width:100%}header>div,footer{padding:14px}.badge{white-space:nowrap}}
+</style></head>
+<body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span></div></header>
+<main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
+<p class="muted">选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
+<article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
+<label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：对比三份项目周报，列出共同风险，并注明依据。"></textarea>
+<label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
+<p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
+<section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span></div><p id="instruction" class="wrap"></p>
+<div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
+<div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
+<p class="muted">仅 UTF-8 文本：TXT / MD / CSV / TSV / JSON / LOG，每份最多 256 KiB。</p>
+<div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
+<div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p><pre id="result" hidden></pre>
+<details id="hashes" hidden><summary>核验来源（SHA-256）</summary><ul id="sources"></ul></details></div></section>
+<p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
+<footer class="muted">默认离线模式只做附件核对与节选；启动时指定本机模型才会按任务要求分析。数据保存在本机数据库中。</footer>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
+let selected=null,busy=false,items=[],epoch=0;
+const eventIds=new WeakMap();
+const notice=text=>{el('notice').textContent=text};
+async function api(path,payload){
+ const opts=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+ const response=await fetch('/api/tasks'+path,opts);
+ const v=await response.json();
+ if(!response.ok) throw Error(v.error||'请求失败。');
+ return v;
+}
+async function config(){
+ const r=await fetch('/api/config');if(!r.ok)throw Error('无法读取配置');
+ const c=await r.json();
+ el('modeBadge').textContent=c.mode==='local-model'?'本机模型 · '+c.model:'本机 · 离线核对';
+ el('textMode').hidden=c.mode!=='local-model';
+}
+el('textOnly').onchange=()=>{el('countGroup').hidden=el('textOnly').checked};
+function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
+function draw(){
+ const list=el('list');list.replaceChildren();
+ for(const t of items){const li=document.createElement('li'),btn=document.createElement('button');
+  btn.type='button';btn.setAttribute('aria-current',String(selected===t.batch_id));btn.textContent=(names[t.state]||t.state)+' · '+t.instruction.slice(0,36);
+  btn.disabled=busy;btn.onclick=()=>{selected=t.batch_id;el('picker').value='';notice('');draw()};li.append(btn);list.append(li)}
+ if(!items.length)line(list,'还没有任务。');
+ const task=items.find(t=>t.batch_id===selected);
+ el('compose').hidden=!!task;el('detail').hidden=!task;el('new').disabled=busy;el('create').disabled=busy;
+ if(!task)return;
+ el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
+ el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
+ el('files').replaceChildren();for(const f of task.files)line(el('files'),f.filename);
+ if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');
+ el('add').hidden=task.state!=='collecting';el('picker').disabled=busy;el('upload').disabled=busy;
+ el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
+ const r=task.result;el('result').hidden=!r;el('hashes').hidden=!r||!r.files.length;
+ const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答'};
+ el('hint').textContent=hints[task.state]||'';el('result').textContent=r?.text||'';el('sources').replaceChildren();
+ if(r)for(const f of r.files)line(el('sources'),f.filename+' · '+f.sha256);
+}
+async function refresh(){const request=++epoch;const data=await api('');if(epoch!==request)return;items=data.tasks;draw()}
+async function action(fn){if(busy)return;busy=true;++epoch;notice('');draw();try{await fn()}catch(error){notice(error.message)}finally{try{await refresh()}catch(error){notice('无法连接本机服务：'+error.message)}busy=false;draw()}}
+el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
+el('create').onclick=()=>action(async()=>{
+ const instruction=el('prompt').value.trim(),n=el('count').value;
+ if(!instruction)throw Error('请先填写任务要求。');
+ const noFiles=!el('textMode').hidden&&el('textOnly').checked;
+ const expected=noFiles?0:n===''?null:Number(n);
+ if(!noFiles&&expected!==null&&(!Number.isInteger(expected)||expected<1||expected>32))throw Error('预计文件数应为 1–32，或留空。');
+ const t=await api('',{instruction,expected});selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
+});
+el('upload').onclick=()=>action(async()=>{
+ const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);
+ if(!files.length)throw Error('请先选择文件。');
+ const fresh=files.filter(f=>!t.files.some(item=>item.event_id===eventIds.get(f)));
+ if(fresh.length+t.ready>(t.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
+ for(const f of files){
+  if(f.size>256*1024)throw Error(f.name+' 超过 256 KiB。');
+  if(!eventIds.has(f))eventIds.set(f,crypto.randomUUID());
+  const bytes=new Uint8Array(await f.arrayBuffer());let binary='';
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  await api('/'+selected+'/files',{event_id:eventIds.get(f),filename:f.name,data:btoa(binary)});
+ }
+ el('picker').value='';notice('附件已添加。');
+});
+el('start').onclick=()=>action(async()=>{await api('/'+selected+'/start',{})});
+Promise.all([refresh(),config()]).catch(error=>notice('无法读取工作台：'+error.message));
+setInterval(()=>{if(!busy)refresh().catch(()=>notice('连接中断，请检查本机服务。'))},2500);
+</script></body></html>
