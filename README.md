@@ -1,5 +1,10 @@
 # Personal Agent Attachment Inbox
 
-An offline prototype for collecting separate attachment events into one task before scheduling processing.
+Offline prototype for collecting separate attachments into one task. The same manifest is presented to the worker only once. This core milestone uses a deterministic mock worker, not a hosted model.
 
-Development takes place on feature branches. This public repository must contain synthetic test data only: no credentials, real chat messages, personal files, or private endpoints.
+```bash
+python demo.py
+python -m unittest -v test_inbox
+```
+
+Use only synthetic inputs in examples, tests and public commits. See [acceptance tests](ACCEPTANCE.md) for scope and limits.

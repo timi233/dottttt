@@ -1,0 +1,200 @@
+"""Local, synthetic attachment batching; channel authentication belongs in an adapter."""
+
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import sqlite3
+from threading import RLock
+from uuid import uuid4
+
+
+MAX_FILES = 32
+MAX_BYTES = 4 * 1024 * 1024
+
+
+def _text(value, limit, *, empty=False):
+    if not isinstance(value, str) or len(value) > limit or (not empty and not value.strip()):
+        raise ValueError("invalid or oversized text field")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("control characters are not allowed")
+    return value
+
+
+def _scope_key(scope):
+    if not isinstance(scope, tuple) or len(scope) != 5:
+        raise ValueError("scope must be (channel, account, conversation, thread, sender)")
+    for i, value in enumerate(scope):
+        _text(value, 256, empty=(i == 3))
+    return json.dumps(scope, ensure_ascii=False, separators=(",", ":"))
+
+
+def _filename(name):
+    from pathlib import PureWindowsPath
+    _text(name, 255)
+    if name in {".", ".."} or "/" in name or "\\" in name or PureWindowsPath(name).drive:
+        raise ValueError("filename must be a basename")
+    return name
+
+
+class Inbox:
+    """Trusted local API. One collecting batch per scope, one outbox row per batch."""
+
+    def __init__(self, db_path):
+        self._lock = RLock()
+        self._db = sqlite3.connect(db_path, timeout=20, isolation_level=None,
+                                   check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.executescript("""
+            CREATE TABLE IF NOT EXISTS batches(
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, instruction TEXT NOT NULL,
+                expected INTEGER, state TEXT NOT NULL CHECK(state IN ('collecting','queued'))
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS collecting_scope ON batches(scope)
+                WHERE state='collecting';
+            CREATE TABLE IF NOT EXISTS files(
+                seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, event_id TEXT NOT NULL,
+                batch_id TEXT NOT NULL REFERENCES batches(id), filename TEXT NOT NULL,
+                digest TEXT, content BLOB,
+                CHECK((digest IS NULL) = (content IS NULL)), UNIQUE(scope, event_id)
+            );
+            CREATE INDEX IF NOT EXISTS files_by_batch ON files(batch_id, seq);
+            CREATE TABLE IF NOT EXISTS outbox(
+                serial INTEGER PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id),
+                payload TEXT NOT NULL
+            );
+        """)
+
+    def close(self):
+        with self._lock:
+            self._db.close()
+
+    @contextmanager
+    def _transaction(self, *, write):
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            try:
+                yield
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+
+    def begin(self, scope, instruction, expected=None):
+        key = _scope_key(scope)
+        if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 8192:
+            raise ValueError("instruction must be non-empty and at most 8192 characters")
+        if expected is not None and (type(expected) is not int or not 1 <= expected <= MAX_FILES):
+            raise ValueError(f"expected must be 1..{MAX_FILES}, or None")
+        batch_id = uuid4().hex
+        with self._transaction(write=True):
+            if self._db.execute("SELECT 1 FROM batches WHERE scope=? AND state='collecting'",
+                                (key,)).fetchone():
+                raise ValueError("finish the current batch before beginning another")
+            self._db.execute("INSERT INTO batches VALUES (?,?,?,?,'collecting')",
+                             (batch_id, key, instruction, expected))
+        return batch_id
+
+    def _batch(self, key, batch_id):
+        row = self._db.execute("SELECT * FROM batches WHERE id=? AND scope=?",
+                               (batch_id, key)).fetchone()
+        if row is None:
+            raise ValueError("unknown batch in this scope")
+        return row
+
+    def _view(self, batch):
+        files = [dict(row) for row in self._db.execute("""
+            SELECT event_id,filename,digest AS sha256,
+                CASE WHEN digest IS NULL THEN 'failed' ELSE 'ready' END AS status
+            FROM files WHERE batch_id=? ORDER BY seq
+        """, (batch["id"],))]
+        return {"batch_id": batch["id"], "instruction": batch["instruction"],
+                "state": batch["state"], "files": files,
+                "ready": sum(f["status"] == "ready" for f in files),
+                "expected": batch["expected"]}
+
+    def status(self, scope, batch_id):
+        with self._transaction(write=False):
+            return self._view(self._batch(_scope_key(scope), batch_id))
+
+    def _maybe_queue(self, batch, manual=False):
+        view = self._view(batch)
+        if view["state"] == "queued":
+            return view
+        n, expected = len(view["files"]), view["expected"]
+        complete = n > 0 and view["ready"] == n and (
+            (expected is not None and n == expected) or (expected is None and manual))
+        if complete:
+            manifest = [{k: f[k] for k in ("event_id", "filename", "sha256")} for f in view["files"]]
+            payload = {"batch_id": batch["id"], "instruction": batch["instruction"], "files": manifest}
+            self._db.execute("INSERT INTO outbox(batch_id,payload) VALUES(?,?)",
+                             (batch["id"], json.dumps(payload, ensure_ascii=False)))
+            self._db.execute("UPDATE batches SET state='queued' WHERE id=?", (batch["id"],))
+            view["state"] = "queued"
+        elif manual:
+            raise ValueError("batch has missing or failed attachments")
+        return view
+
+    def receive(self, scope, event_id, filename, data):
+        key = _scope_key(scope)
+        _text(event_id, 256)
+        _filename(filename)
+        if data is not None and (not isinstance(data, bytes) or len(data) > MAX_BYTES):
+            raise ValueError(f"data must be bytes (at most {MAX_BYTES}) or None")
+        digest = sha256(data).hexdigest() if data is not None else None
+        with self._transaction(write=True):
+            existing = self._db.execute("""SELECT batch_id,filename,digest FROM files
+                WHERE scope=? AND event_id=?""", (key, event_id)).fetchone()
+            if existing:
+                batch = self._batch(key, existing["batch_id"])
+                if existing["filename"] != filename or (
+                    digest is not None and existing["digest"] not in (None, digest)
+                ):
+                    raise ValueError("event identifier already used for another payload")
+                if existing["digest"] is None and digest is not None and batch["state"] == "collecting":
+                    self._db.execute("UPDATE files SET digest=?,content=? WHERE scope=? AND event_id=?",
+                                     (digest, data, key, event_id))
+                return self._maybe_queue(batch)
+            batch = self._db.execute("SELECT * FROM batches WHERE scope=? AND state='collecting'",
+                                     (key,)).fetchone()
+            if batch is None:
+                raise ValueError("no collecting batch in this scope")
+            n = self._db.execute("SELECT COUNT(*) FROM files WHERE batch_id=?",
+                                 (batch["id"],)).fetchone()[0]
+            if n >= (batch["expected"] or MAX_FILES):
+                raise ValueError("batch already has its maximum number of attachment events")
+            self._db.execute("""INSERT INTO files(scope,event_id,batch_id,filename,digest,content)
+                VALUES(?,?,?,?,?,?)""", (key, event_id, batch["id"], filename, digest, data))
+            return self._maybe_queue(batch)
+
+    def start(self, scope, batch_id):
+        with self._transaction(write=True):
+            return self._maybe_queue(self._batch(_scope_key(scope), batch_id), manual=True)
+
+    def jobs(self):
+        """Trusted local worker view; does not mark jobs consumed or call any provider."""
+        with self._transaction(write=False):
+            return [json.loads(r["payload"]) for r in self._db.execute(
+                "SELECT payload FROM outbox ORDER BY serial")]
+
+    def read_bytes(self, scope, batch_id, event_id):
+        """Read one queued attachment. User-supplied names never become filesystem paths."""
+        key = _scope_key(scope)
+        with self._transaction(write=False):
+            if self._batch(key, batch_id)["state"] != "queued":
+                raise ValueError("batch not queued")
+            row = self._db.execute("""SELECT content FROM files
+                WHERE scope=? AND batch_id=? AND event_id=?""", (key, batch_id, event_id)).fetchone()
+            if row is None or row["content"] is None:
+                raise ValueError("unknown ready attachment in batch")
+            return row["content"]
+
+    def list_batches(self, scope, limit=50):
+        """Return at most 100 recent batches in exactly this scope, newest first."""
+        key = _scope_key(scope)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer in 1..100")
+        with self._transaction(write=False):
+            rows = self._db.execute("""SELECT * FROM batches WHERE scope=?
+                ORDER BY rowid DESC LIMIT ?""", (key, limit)).fetchall()
+            return [self._view(row) for row in rows]
