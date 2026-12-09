@@ -95,7 +95,7 @@ class AssistantWindow:
         self.panels = {}
         self.last_alerts = None
         self.labels = {"pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
-                       "scheduled": "待提醒", "fired": "已提醒"}
+                       "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消"}
         root.title("Dottttt · 个人助手")
         root.geometry("990x710")
         root.minsize(700, 500)
@@ -138,8 +138,8 @@ class AssistantWindow:
         ttk.Label(footer, text="Ctrl + Enter 发送").pack(side="left")
         self.send_button = ttk.Button(footer, text="发送", command=self.send)
         self.send_button.pack(side="right")
-        self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("删除所选", self.del_memory)])
-        self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder)])
+        self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
+        self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("alerts", "通知", "到期提醒显示在这里；点选一条可查看全文。", [("标为已读", self.dismiss_alert)])
         self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
         self.status = tk.StringVar(value="正在读取工作台…")
@@ -379,9 +379,9 @@ class AssistantWindow:
         self.run("change-" + area, lambda: self.api.request(BASE + "/" + area, data), done,
                  notice="正在保存至本机…")
 
-    def prompt_text(self, title, question):
+    def prompt_text(self, title, question, initialvalue=None):
         from tkinter import simpledialog
-        value = simpledialog.askstring(title, question, parent=self.root)
+        value = simpledialog.askstring(title, question, parent=self.root, initialvalue=initialvalue)
         return value.strip() if value else ""
 
     def require_selection(self, key):
@@ -394,6 +394,13 @@ class AssistantWindow:
         value = self.prompt_text("新增记忆", "希望助手长期记住什么？")
         if value:
             self.mutate("memory", {"text": value})
+
+    def edit_memory(self):
+        r = self.require_selection("memory")
+        if r:
+            value = self.prompt_text("编辑记忆", "修改后会用于接下来的回答：", row_text(r))
+            if value:
+                self.mutate("memory", {"id": row_id(r), "text": value})
 
     def del_memory(self):
         from tkinter import messagebox
@@ -413,6 +420,17 @@ class AssistantWindow:
                 self.mutate("reminders", {"text": text, "due_at": local_to_utc(value)})
             except ValueError as exc:
                 self.status.set(str(exc))
+
+    def cancel_reminder(self):
+        from tkinter import messagebox
+        r = self.require_selection("reminders")
+        if not r:
+            return
+        if r.get("state") != "scheduled":
+            self.status.set("只有尚未触发的提醒可以撤回。")
+            return
+        if messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(r), 100)}", parent=self.root):
+            self.mutate("reminders", {"id": row_id(r), "cancel": True})
 
     def dismiss_alert(self):
         r = self.require_selection("alerts")

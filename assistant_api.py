@@ -154,10 +154,15 @@ class AssistantAPI:
         if path == ROOT + "/memory":
             if set(p) == {"text"}:
                 return result(s.save_memory(field(p, "text", 2048)))
+            if set(p) == {"id", "text"}:
+                return result(s.edit_memory(field(p, "id", 128), field(p, "text", 2048)))
             if set(p) == {"id", "delete"} and p["delete"] is True:
                 return result(s.delete_memory(field(p, "id", 128)))
-        if path == ROOT + "/reminders" and set(p) == {"text", "due_at"}:
-            return result(s.schedule(field(p, "text", 2048), field(p, "due_at", 64)))
+        if path == ROOT + "/reminders":
+            if set(p) == {"text", "due_at"}:
+                return result(s.schedule(field(p, "text", 2048), field(p, "due_at", 64)))
+            if set(p) == {"id", "cancel"} and p["cancel"] is True:
+                return result(s.cancel_reminder(field(p, "id", 128)))
         if path == ROOT + "/alerts" and set(p) == {"id", "dismiss"} and p["dismiss"] is True:
             return result(s.dismiss(field(p, "id", 128)))
         if path == ROOT + "/drafts":

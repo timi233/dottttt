@@ -41,6 +41,33 @@ class AssistantStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.save_memory(text)
 
+    def test_edit_memory_preserves_identity_and_saved_time(self):
+        old = self.store.save_memory("original")
+        another = self.conn()
+        edited = another.edit_memory(old["id"], "replacement")
+        self.assertEqual(edited, {**old, "text": "replacement"})
+        self.assertEqual(self.store.memory(), [edited])
+        self.store.delete_memory(old["id"])
+        with self.assertRaises(ValueError):
+            another.edit_memory(old["id"], "must not recreate")
+
+    def test_cancellation_survives_restart_and_does_not_retract_fired_alert(self):
+        future = "2030-01-02T00:00Z"
+        r = self.store.schedule("cancel me", future)
+        self.store.cancel_reminder(r["id"])
+        other = self.conn()
+        self.assertEqual(other.cancel_reminder(r["id"])["state"], "cancelled")
+        saved, = other.reminders()
+        self.assertEqual(saved["state"], "cancelled")
+        self.assertTrue(saved["cancelled_at"])
+        self.assertEqual(other.tick(future), [])
+        self.assertEqual(other.alerts(), [])
+        fired = other.schedule("fire me", future)
+        other.tick(future)
+        with self.assertRaises(ValueError):
+            self.store.cancel_reminder(fired["id"])
+        self.assertEqual(other.alerts()[0]["reminder_id"], fired["id"])
+
     def test_due_time_restart_and_dismiss(self):
         r = self.store.schedule("read fixtures", "2030-02-03T09:00:00+08:00")
         self.assertEqual(self.store.tick("2030-02-03T00:59:59.999999Z"), [])

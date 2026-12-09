@@ -52,14 +52,20 @@ try:
             api.request(R+'/threads/'+aid,{'text':'synthetic Alpha follow-up'})
             assert 'Alpha first fact' in str(last[-1]) and 'Beta separate' not in str(last[-1])
             assert 'concise tables' in str(last[-1])
+            updated=api.request(R+'/memory',{'id':mem['id'],'text':'SYNTHETIC preference for short prose'})
+            assert updated['id']==mem['id'] and updated['text'].endswith('short prose')
+            api.request(R+'/threads/'+aid,{'text':'after memory edit'})
+            assert 'short prose' in str(last[-1]) and 'concise tables' not in str(last[-1])
             api.request(R+'/memory',{'id':mem['id'],'delete':True})
             api.request(R+'/threads/'+aid,{'text':'after memory deletion'})
             assert 'concise tables' not in str(last[-1])
-            plan=api.request(R+'/reminders',{'text':'synthetic alarm','due_at':(datetime.now(timezone.utc)+timedelta(seconds=1.3)).isoformat()})
+            plan=api.request(R+'/reminders',{'text':'synthetic alarm','due_at':(datetime.now(timezone.utc)+timedelta(seconds=3)).isoformat()})
+            cancelled=api.request(R+'/reminders',{'text':'cancel before firing','due_at':plan['due_at']})
+            api.request(R+'/reminders',{'id':cancelled['id'],'cancel':True})
             # Read from a separate store connection, without an HTTP GET that can tick.
             other=AssistantStore(db)
             try:
-                for _ in range(50):
+                for _ in range(100):
                     alerts=[x for x in other.alerts() if x.get('reminder_id')==plan['id']]
                     if alerts:break
                     time.sleep(.08)
@@ -72,10 +78,13 @@ try:
             res=raw(url)
             assert res[0]==200 and res[1]==b'# Synthetic result\nSafe staged content' and 'attachment' in res[2]['Content-Disposition']
             p.terminate();p.wait(timeout=5);p=up()
-            assert len(api.request(R+'/threads/'+aid)['messages'])==6
+            assert len(api.request(R+'/threads/'+aid)['messages'])==8
+            persisted=api.request(R)
+            assert next(x for x in persisted['reminders'] if x['id']==cancelled['id'])['state']=='cancelled'
+            assert not any(x['reminder_id']==cancelled['id'] for x in persisted['alerts'])
             assert len([x for x in api.request(R)['alerts'] if x.get('reminder_id')==plan['id']])==1
             assert raw(url)[1]==res[1]
-            print('E2E PASSED: shared HTTP conversations, context isolation, memory deletion, timer with no connected client, persisted approval-gated Markdown, restart/no duplicates.')
+            print('E2E PASSED: shared HTTP conversations, context isolation, memory edit/deletion, reminder cancellation, timer with no connected client, persisted approval-gated Markdown, restart/no duplicates.')
         finally:
             if p.poll() is None:p.terminate();p.wait(timeout=5)
 finally:

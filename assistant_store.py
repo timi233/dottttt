@@ -51,6 +51,9 @@ class AssistantStore:
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL,
               due_at TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','fired')));
             CREATE INDEX IF NOT EXISTS pending_due ON assistant_reminders(state,due_at);
+            CREATE TABLE IF NOT EXISTS assistant_reminder_cancellations(
+              reminder_id TEXT PRIMARY KEY REFERENCES assistant_reminders(id),
+              cancelled_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS assistant_alerts(
               id TEXT PRIMARY KEY,reminder_id TEXT NOT NULL UNIQUE REFERENCES assistant_reminders(id),
               text TEXT NOT NULL,due_at TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -122,6 +125,13 @@ class AssistantStore:
         with self._tx():
             return self._rows("SELECT * FROM assistant_memory ORDER BY rowid DESC")
 
+    def edit_memory(self, id, text):
+        text = field(text, 8192)
+        with self._tx(True):
+            current = self._one("memory", id)
+            self._db.execute("UPDATE assistant_memory SET text=? WHERE id=?", (text, id))
+            return {**current, "text": text}
+
     def delete_memory(self, id):
         with self._tx(True):
             return self._db.execute("DELETE FROM assistant_memory WHERE id=?",
@@ -136,13 +146,29 @@ class AssistantStore:
 
     def reminders(self):
         with self._tx():
-            return self._rows("SELECT * FROM assistant_reminders ORDER BY due_at,rowid")
+            return self._rows("""SELECT r.id,r.text,r.created_at,r.due_at,
+                CASE WHEN c.reminder_id IS NULL THEN r.state ELSE 'cancelled' END AS state,
+                c.cancelled_at FROM assistant_reminders r
+                LEFT JOIN assistant_reminder_cancellations c ON c.reminder_id=r.id
+                ORDER BY r.due_at,r.rowid""")
+
+    def cancel_reminder(self, id):
+        with self._tx(True):
+            current = self._one("reminders", id)
+            if current["state"] != "scheduled":
+                raise ValueError("提醒已触发，请在通知中标记已读")
+            self._db.execute("""INSERT OR IGNORE INTO assistant_reminder_cancellations
+                (reminder_id,cancelled_at) VALUES (?,?)""", (id, utc()))
+            return {**current, "state": "cancelled"}
 
     def tick(self, now=None):
         moment = utc(now)
         with self._tx(True):
             due = self._rows("""SELECT * FROM assistant_reminders
-                WHERE state='scheduled' AND due_at<=? ORDER BY due_at,rowid""", (moment,))
+                WHERE state='scheduled' AND due_at<=? AND NOT EXISTS (
+                    SELECT 1 FROM assistant_reminder_cancellations c
+                    WHERE c.reminder_id=assistant_reminders.id)
+                ORDER BY due_at,rowid""", (moment,))
             alerts = []
             for record in due:
                 alerts.append(self._insert("alerts", id=new_id(), reminder_id=record["id"],
