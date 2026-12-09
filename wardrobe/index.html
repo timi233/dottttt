@@ -31,7 +31,7 @@
 </div></details>
 <section id="stylist-panel" class="stylist-panel" aria-label="穿搭助理">
 <div class="stylist-head"><div><span class="eyebrow">YOUR STYLIST</span><h2>下一句，你来定。</h2></div><button type="button" id="undo-look" class="text-btn" hidden>撤回上一步</button></div>
-<p id="stylist-reply" role="status">告诉衣橱你明天要去哪，或者直接点衣服换一件。</p><div id="stylist-next" class="chips" hidden></div>
+<p id="model-indicator" class="small model-indicator" hidden></p><p id="stylist-reply" role="status">告诉衣橱你明天要去哪，或者直接点衣服换一件。</p><div id="stylist-next" class="chips" hidden></div>
 <form id="stylist-form"><label class="visually-hidden" for="stylist-input">对穿搭助理说一句</label><input id="stylist-input" type="text" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="比如：换成平底鞋，其他别动"><button type="submit" class="primary" aria-label="发送">↑</button></form>
 <div class="chips stylist-chips"><button type="button" data-intent="换成平底鞋，其他别动">换平底鞋</button><button type="button" data-intent="明晚有约会，想柔和一点">晚上约会</button><button type="button" data-intent="舒服一点">舒服一点</button></div>
 <div class="home-actions" hidden><button id="quick-top" class="text-btn" type="button">重新搭一套</button></div>
@@ -64,6 +64,7 @@
 <label class="picker">从相册选<input id="photo" type="file" accept="image/*"></label></div>
 <div id="preview" class="photo-preview" hidden></div>
 <p id="photo-status" class="small" role="status">先拍照，主色会自动建议。</p>
+<div id="vision-tools" class="vision-tools" hidden><p class="small">可把当前压缩照片发给已配置的本机或局域网模型，获取标签建议。不点就不发。</p><button id="vision-scan" type="button" class="secondary">用模型看这张照片</button><p id="vision-status" class="small" role="status"></p><button id="vision-apply" type="button" class="secondary" hidden>只填空白字段</button></div>
 <label>单品名称<input id="g-name" maxlength="70" placeholder="例如 米色短风衣；可留空用自动名称"></label>
 <div class="grid2">
 <label>品类<select id="g-cat" required><option value="">选一个</option><option value="top">上衣</option><option value="bottom">下装</option><option value="dress">连衣裙</option><option value="outer">外套</option><option value="shoes">鞋</option></select></label>
@@ -95,6 +96,7 @@
 <div class="panel settings-card"><h2>你平时怕冷吗？</h2><p class="small">天气自动查，推荐会按你自己的体感做调整。</p>
 <label>日常体感<select id="thermal"><option value="">和平常一样</option><option value="cold-sensitive">比较怕冷</option><option value="warm-sensitive">比较怕热</option></select></label>
 </div>
+<div class="panel settings-card"><h2>穿搭模型</h2><p id="model-config-status" class="small" role="status">正在查看服务端配置。</p><label class="check" id="language-switch-row" hidden><input id="use-language-model" type="checkbox" checked>说一句时，使用已配置的语言模型</label><p class="small">启用后，会传递你这句话和少量搭配标签，不发送照片。视觉模型只处理你主动选择的那一张。已有衣物、保存与撤回仍由本机程序控制。</p></div>
 <div class="panel settings-card"><h2>天气设置</h2><p id="saved-city" class="small">未设置常用城市</p><button id="open-weather-from-settings" class="secondary" type="button">更改常用城市</button></div>
 <div class="panel settings-card"><h2>数据只留在这台设备</h2><p class="small">照片和记录保存在当前浏览器。换设备或访问地址前，建议先导出备份。备份含照片，请妥善保管。</p><div class="actions"><button id="export" class="secondary" type="button">导出备份</button><label class="secondary picker swipe">导入备份<input id="import" type="file" accept=".json,application/json"></label></div></div>
 </section>

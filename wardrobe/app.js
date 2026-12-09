@@ -6,7 +6,7 @@
  const warm={light:'薄',medium:'适中',heavy:'厚'};
  const palette={'黑色':'#292b2a','白色':'#fffaf2','灰色':'#959a9b','米色':'#d6bd96','棕色':'#8a5e44','红色':'#ad483e','粉色':'#c798a4','橙色':'#c7773a','黄色':'#d5b660','绿色':'#68846e','蓝色':'#637f9c','紫色':'#8a7799'};
  const dataPhoto=/^data:image\/(?:jpeg|png|webp);base64,[a-zA-Z0-9+/=]+$/;
- const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false,preference:'',lastAuto:null,weatherBusy:false,page:'tomorrow',edits:[],styling:false};
+ const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false,preference:'',lastAuto:null,weatherBusy:false,page:'tomorrow',edits:[],styling:false,models:{text:false,vision:false},modelMode:true,modelModeReady:false,visionSuggestion:null};
  const cutouts=new Map();
  let db, busySave=false, photos=0, weatherRev=0, searchRev=0, toastTimer, weatherTimer;
  const make=(tag,label,css)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(css)n.className=css;return n;};
@@ -280,6 +280,92 @@
   if(remember&&state.rec)state.edits=[...state.edits.slice(-11),state.rec];
   state.rec=next;refreshOutfit();
  }
+ async function modelCall(path,payload,photo=false){
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),photo?48000:33000);
+  const headers={'Content-Type':'application/json','X-Wardrobe-Client':'wardrobe-v1'};
+  if(photo)headers['X-Wardrobe-Photo-Consent']='this-photo';
+  try{
+   const res=await fetch('/api/model/'+path,{method:'POST',headers,body:JSON.stringify(payload),signal:controller.signal,cache:'no-store',credentials:'same-origin'});
+   if(!res.ok)throw Error('模型暂时没有响应。');
+   const doc=await res.json();
+   if(!doc?.result||typeof doc.result!=='object'||Array.isArray(doc.result))throw Error('模型结果未通过校验。');
+   return doc.result;
+  }finally{clearTimeout(timer);}
+ }
+ function modelStatus(text){
+  const el=$('model-indicator');el.textContent=text;el.hidden=!text;
+ }
+ function refreshModelControls(){
+  const s=state.models;
+  $('model-config-status').textContent=s.text||s.vision?'服务端已配置：语言 '+(s.text?'开':'关')+' · 视觉 '+(s.vision?'开':'关')+'。':'未配置模型，使用本机规则。';
+  $('language-switch-row').hidden=!s.text||!state.modelModeReady;$('use-language-model').checked=state.modelMode;
+  $('vision-tools').hidden=!s.vision||!/^data:image\/jpeg;base64,/i.test(state.preview);
+ }
+ async function loadModelSettings(){
+  try{
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),3000);
+   let ret;
+   try{ret=await fetch('/api/model/capabilities',{cache:'no-store',credentials:'same-origin',signal:ctrl.signal});}
+   finally{clearTimeout(timer);}
+   if(ret?.ok){const answer=await ret.json();state.models={text:answer.text===true,vision:answer.vision===true};}
+  }catch{/* Config lookup never blocks offline UI. */}
+  refreshModelControls();
+ }
+ const modelPrefKey='wardrobe-text-model-v1';
+ const fastModelPref=()=>{try{return localStorage.getItem(modelPrefKey);}catch{return null;}};
+ $('use-language-model').addEventListener('change',async()=>{
+  state.modelMode=$('use-language-model').checked;state.modelModeReady=true;
+  try{localStorage.setItem(modelPrefKey,state.modelMode?'on':'off');}catch{}
+  if(db)try{await put('settings',state.modelMode,'modelMode');}catch{}
+  modelStatus(state.modelMode?'语言模型会参与下次理解。':'这台设备改用本机规则。');
+ });
+ function keepOnly(text){
+  return /其他|其它|其余|剩下|别的/.test(text)&&/别动|不动|别改|不改|不换|别换|照旧|原样|不变|保留|一样|不调整|都留/.test(text);
+ }
+ function administrative(text){
+  return /保存|存到|存进|留作|留好|删|清空|发给|告诉她|发微信|分享|撤回|换回来|不要记|别记/i.test(text);
+ }
+ function mentionedSlots(text){
+  const aliases={shoes:/鞋|脚下|脚上|踮脚|累脚|跟脚/,outer:/外套|外搭|外面那层|风衣|大衣|夹克/,
+    top:/上衣|上半身|衬衫|毛衣|针织衫|打底|T恤/i,bottom:/下装|下半身|裤/ ,dress:/连衣裙|裙装|裙子/};
+  return Object.keys(aliases).filter(key=>aliases[key].test(text));
+ }
+ async function delegatedPlan(text,local,original){
+  if(!state.models.text||!state.modelMode||!state.modelModeReady||administrative(text))return local;
+  const prior=original?.context||{},outfit=(original?.result.items||[]).map(({category,name,color,style,warmth,heel})=>{
+   const item={category};
+   if(typeof name==='string'&&!/[<>]|:\/\/|\bwww\./i.test(name)&&!/[\p{Cc}\p{Cf}]/u.test(name))item.name=name.slice(0,78);
+   if(Object.hasOwn(palette,color))item.color=color;
+   if(Object.hasOwn(styles,style))item.style=style;
+   if(Object.hasOwn(warm,warmth))item.warmth=warmth;
+   if(['flat','low','high'].includes(heel))item.heel=heel;
+   return item;
+  });
+  try{
+   const ai=await modelCall('intent',{text,prior:{text:(prior.text||'').slice(0,320),occasion:prior.occasion||'daily',mood:prior.mood||'calm'},outfit});
+   if(!['recommend','swap','clarify'].includes(ai.kind))throw Error('bad intent');
+   modelStatus('语言模型理解 · 本机核对搭配');
+   if(ai.kind==='clarify')return local.kind==='swap'&&local.category?local:{kind:'help',reply:ai.reason||ai.text||'你想只换一件，还是把整套重新搭？'};
+   const forced=local.kind==='swap'&&local.category;
+   if(forced&&(ai.kind!=='swap'||ai.category!==local.category)){modelStatus('模型建议的范围不同 · 只按你指定的单品调整');return local;}
+   const keep=Boolean(forced||local.keep||keepOnly(text)||ai.keep);
+   const kind=forced?'swap':ai.kind,category=forced?local.category:ai.category;
+   if(keep&&kind!=='swap')return {kind:'help',reply:'其他单品会保留。你想换上衣、下装、外套还是鞋？'};
+   if(kind==='swap'&&!Object.hasOwn(cat,category))return {kind:'help',reply:'请说要换哪一件，或者直接点那件。'};
+   if(kind==='swap'&&!forced&&!mentionedSlots(text).includes(category)){
+    modelStatus('模型猜了一个未指定的单品 · 未采用');
+    if(local.kind==='recommend'&&!keepOnly(text))return local;
+    return {kind:'help',reply:'你想换整套，还是只动某件？我先把原搭配保留。'};
+   }
+   const asText=[local.text,ai.text].filter((s,i,a)=>typeof s==='string'&&s.trim()&&a.indexOf(s)===i).join('；').slice(0,700);
+   const criteria={...ai.criteria,...local.criteria};
+   if(criteria.colors&&criteria.avoidColors)criteria.colors=criteria.colors.filter(x=>!criteria.avoidColors.includes(x));
+   return {...local,...ai,kind,category,keep,text:asText,criteria,reply:ai.reason,fromModel:true};
+  }catch{
+   modelStatus('模型暂未返回 · 已切回本机规则');
+   return local;
+  }
+ }
  function contextFor(r,plan){
   const weather=plan?.weather||(state.demo?demoWeather():state.weather);
   if(!weather)return null;
@@ -292,6 +378,8 @@
  function matches(item,current,c={}){
   const levels={light:0,medium:1,heavy:2};
   if(c.heel==='flat'&&!(item.heel==='flat'||!item.heel&&/平底|运动鞋|球鞋|跑鞋|乐福鞋|帆布鞋|板鞋/.test(item.name)))return false;
+  if(c.heel==='low'&&!(item.heel==='low'||!item.heel&&/低跟/.test(item.name)))return false;
+  if(c.heel==='high'&&!(item.heel==='high'||!item.heel&&/高跟|细跟/.test(item.name)))return false;
   if(c.waterproof===true&&item.waterproof!==true)return false;
   if(c.windproof===true&&item.windproof!==true&&(!/防风|风衣|冲锋衣/.test(item.name)||/不防风/.test(item.name)))return false;
   if(c.trainers===true&&!/运动鞋|跑鞋|训练鞋|健身鞋|球鞋|sneaker|trainer/i.test(item.name))return false;
@@ -353,8 +441,8 @@
   state.edits.pop();state.rec=prev;refreshOutfit();reply('已恢复到上一步。');
  }
  $('undo-look').addEventListener('click',()=>undo());
- function wholeLook(previous,context,opts,change){
-  const first=E.recommend(visibleItems(),context,opts);
+ function wholeLook(previous,context,opts,change,pool=visibleItems()){
+  const first=E.recommend(pool,context,opts);
   if(!change||!previous||!first.complete)return first;
   const old=previous.result.items.map(i=>i.id);
   if(first.items.some(i=>!old.includes(i.id)))return first;
@@ -363,7 +451,7 @@
   if(anchor.length>1)for(let i=0;i<anchor.length;i++)for(let j=i+1;j<anchor.length;j++)attempts.push([anchor[i].id,anchor[j].id]);
   attempts.push(...anchor.map(i=>[i.id]));
   for(const excludeIds of attempts){
-   const next=E.recommend(visibleItems(),context,{...opts,excludeIds});
+   const next=E.recommend(pool,context,{...opts,excludeIds});
    if(next.complete&&next.items.some(i=>!old.includes(i.id)))return next;
   }
   return first;
@@ -386,8 +474,9 @@
    const w=state.demo?demoWeather():state.weather;
    reply(w?(state.demo?'示例天气：':'明天出门：')+'体感 '+Math.round(w.low)+'–'+Math.round(w.high)+'°，降雨 '+w.rain+'%，风 '+Math.round(w.wind)+' km/h。':'这会儿拿不到有效天气，不替你猜。');return;
   }
-  const p={...S.plan(text,state.rec?.context||{},state.rec?.result.items||[])};
-  if(p.kind==='help'||p.kind==='unknown'){reply(p.reply||'可以直接说去哪儿，或者要换哪件。');return;}
+  let p={...S.plan(text,state.rec?.context||{},state.rec?.result.items||[])};
+  modelStatus('');
+  if(administrative(text)&&(p.kind==='help'||p.kind==='unknown')){reply(p.reply||'没有改动。保存或撤回需要明确指令。');return;}
   if(p.kind==='undo'){undo(p.category);return;}
   if(p.kind==='save'){
    if(state.demo){reply('这是示例。我不会把不属于你的衣服存进日记。');return;}
@@ -400,7 +489,11 @@
    if(!visibleItems().length){reply('我还没见过你的衣服。可以先用示例试搭，或拍下几件常穿的。',[['先试一套',enterDemo],['拍件衣服',openEditor]]);return;}
    if(!state.demo&&!state.place){reply('第一次先告诉我常用城市，以后天气都自动查。',[['选常用城市',showWeatherOptions]]);return;}
    if(!state.demo&&!state.weather)await ensureWeather();
-   const r=state.rec, period=hintedPeriod(text);
+   const r=state.rec;
+   p=await delegatedPlan(text,p,r);
+   if(state.rec!==r){reply('这会儿搭配已经变化，没有套用旧建议。');return;}
+   if(p.kind==='help'||p.kind==='unknown'){reply(p.reply||'可以直接说去哪儿，或者要换哪件。');return;}
+   const period=hintedPeriod(text);
    if(period&&!state.demo&&state.weather){
     reply('看看'+period.label+'出门时的天气。');
     try{
@@ -408,6 +501,7 @@
      if(state.place===same&&F.dateInZone(weather.timezone)===weather.date){p.weather=weather;p.period=period.label;}
     }catch{/* Standard validated forecast remains; no invented hourly detail. */}
    }
+   if(state.rec!==r){reply('这会儿搭配已经变化，没有套用旧建议。');return;}
    const context=contextFor(r,p);
    if(!context){reply('暂时没有有效天气，原搭配没有改。');return;}
    if(p.kind==='swap'){
@@ -418,7 +512,20 @@
     applySwap(options[0],current);return;
    }
    const opts=coreOptions(r),change=p.kind==='recommend'&&/换(一整|整|一)套|换个搭法/.test(text);
-   const result=wholeLook(r,context,opts,change);
+   const c=p.criteria||{};
+   if(c.warmthDelta===1)context.preference='cold-sensitive';
+   if(c.warmthDelta===-1)context.preference='warm-sensitive';
+   const pool=visibleItems().filter(i=>
+    !(c.avoidColors||[]).some(x=>i.color.includes(x))&&
+    (i.category!=='shoes'||matches(i,null,{heel:c.heel,waterproof:c.waterproof,trainers:c.trainers}))&&
+    (i.category!=='outer'||matches(i,null,{windproof:c.windproof})));
+   let result=wholeLook(r,context,opts,change,pool);
+   if(c.colors?.length&&!result.items.some(i=>c.colors.some(x=>i.color.includes(x)))){
+    const anchors=pool.filter(i=>c.colors.some(x=>i.color.includes(x))&&i.available!==false).slice(0,16);
+    const candidate=anchors.map(i=>E.recommend(pool,context,{...opts,locks:{[i.category]:i.id}})).filter(x=>x.complete).sort((a,b)=>b.score-a.score)[0];
+    if(!candidate){reply('衣橱里暂时凑不出包含这个颜色的完整搭配。');return;}
+    result=candidate;
+   }
    if(r&&(!result.items.length||!result.complete&&r.result.complete)){reply('衣橱暂时凑不齐这个要求，原搭配没有动。');return;}
    if(change&&r&&result.items.every(i=>r.result.items.some(j=>j.id===i.id))){reply('目前没凑出另一套完整搭配。可以只说要换哪一件。');return;}
    applyLook({context,opts,result,auto:false});
@@ -437,7 +544,7 @@
  }
  $('demo').addEventListener('click',enterDemo);
  $('end-demo').addEventListener('click',exitDemo);
- function preview(value){state.preview=value||'';const n=$('preview');n.replaceChildren();n.hidden=!value;if(value){const p=make('img');p.alt='入柜照片预览';p.src=value;n.append(p);}}
+ function preview(value){state.preview=value||'';state.visionSuggestion=null;$('vision-status').textContent='';$('vision-apply').hidden=true;refreshModelControls();const n=$('preview');n.replaceChildren();n.hidden=!value;if(value){const p=make('img');p.alt='入柜照片预览';p.src=value;n.append(p);}}
  async function loadPhoto(file){
   if(!file)return;
   const seq=++photos;state.photoBusy=true;$('photo-status').textContent='正在本机处理照片…';
@@ -451,6 +558,32 @@
   finally{if(seq===photos)state.photoBusy=false;}
  }
  for(const id of ['camera','photo'])$(id).addEventListener('change',e=>{loadPhoto(e.target.files?.[0]);e.target.value='';});
+ $('vision-scan').addEventListener('click',async()=>{
+  const image=state.preview,seq=photos,btn=$('vision-scan');
+  if(btn.disabled||!state.models.vision||!/^data:image\/jpeg;base64,/i.test(image))return;
+  btn.disabled=true;$('vision-status').textContent='正在让已配置的视觉模型看这一张…';$('vision-apply').hidden=true;
+  try{
+   const result=await modelCall('vision',{image},true);
+   if(seq!==photos||image!==state.preview)return;
+   const info=[result.name,cat[result.category],result.color,styles[result.style],warm[result.warmth]].filter(Boolean);
+   state.visionSuggestion=info.length?result:null;
+   $('vision-status').textContent=info.length?'建议：'+[...new Set(info)].join(' / ')+'。请核对，厚薄仅为图像估计。':'模型不够确定，保留原照和本机颜色建议。';
+   $('vision-apply').hidden=!info.length;
+  }catch{
+   if(seq===photos&&image===state.preview)$('vision-status').textContent='模型没有给出可靠标签，照片和已有字段未改动。';
+  }finally{btn.disabled=false;}
+ });
+ $('vision-apply').addEventListener('click',()=>{
+  const a=state.visionSuggestion;if(!a)return;
+  const updates=[['g-name',typeof a.name==='string'?a.name.slice(0,70):''],
+    ['g-cat',Object.hasOwn(cat,a.category)?a.category:''],['g-warmth',Object.hasOwn(warm,a.warmth)?a.warmth:''],
+    ['g-color',typeof a.color==='string'?a.color.slice(0,24):'']];
+  const filled=[];
+  for(const [id,val] of updates)if(val&&!$(id).value.trim()){$(id).value=val;filled.push(id);}
+  shoeFields();
+  $('vision-status').textContent=filled.length?'已把建议填进空白项，没有覆盖之前的内容；请核对后保存。':'已有字段保持原样。可按建议自行修改。';
+  $('vision-apply').hidden=true;
+ });
  function suggestTags(){
   const from=(P?.parseLabel||(()=>({})))($('g-name').value+'\n'+$('label-text').value);
   const suggestions=[];
@@ -590,16 +723,17 @@
   }catch(e){msg('未导入：'+(e.message||'文件不可读。'));}
  });
  (async()=>{
-  selectPage();renderItems();renderHistory();
+  selectPage();renderItems();renderHistory();loadModelSettings();
   try{
    db=await openDb();
-   const [items,looks,place,hoursSettings,forecast,thermal]=await Promise.all([read('items'),read('looks'),read('settings','place'),read('settings','hours'),read('settings','forecast'),read('settings','thermal')]);
+   const [items,looks,place,hoursSettings,forecast,thermal,modelMode]=await Promise.all([read('items'),read('looks'),read('settings','place'),read('settings','hours'),read('settings','forecast'),read('settings','thermal'),read('settings','modelMode')]);
    state.items=items.sort((a,b)=>b.modified-a.modified);state.looks=looks.sort((a,b)=>b.saved-a.saved);state.place=place||null;
+   const quickPref=fastModelPref();state.modelMode=quickPref===null?modelMode!==false:quickPref==='on';state.modelModeReady=true;refreshModelControls();
    state.preference=['cold-sensitive','warm-sensitive'].includes(thermal)?thermal:'';$('thermal').value=state.preference;
    if(hoursSettings){$('start').value=hoursSettings.start;$('end').value=hoursSettings.end;}
    if(forecast)flow.restore(forecast);
    if(place){$('city').value=place.name;$('saved-city').textContent='当前：'+placeLabel(place);}
    renderItems();renderHistory();restoreTomorrow();ensureWeather();
-  }catch{msg('浏览器没有开放本机存储。可以预览示例，但不能保存衣橱。');}
+  }catch{state.modelMode=false;state.modelModeReady=true;refreshModelControls();msg('浏览器没有开放本机存储。可以预览示例，但不能保存衣橱。');}
  })();
 })();
