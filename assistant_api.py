@@ -139,7 +139,8 @@ class AssistantAPI:
             if path == ROOT:
                 s.tick()
                 return {"threads": s.threads(), "memory": s.memory(), "reminders": s.reminders(),
-                        "alerts": s.alerts(), "drafts": s.drafts(), "model_enabled": bool(self.model)}
+                        "alerts": s.alerts(), "drafts": s.drafts(), "followups": s.followups(),
+                        "model_enabled": bool(self.model)}
             if match:
                 return {"messages": s.history(match[1])}
             raise ValueError("未知接口")
@@ -165,6 +166,12 @@ class AssistantAPI:
                 return result(s.cancel_reminder(field(p, "id", 128)))
         if path == ROOT + "/alerts" and set(p) == {"id", "dismiss"} and p["dismiss"] is True:
             return result(s.dismiss(field(p, "id", 128)))
+        if path == ROOT + "/followups":
+            if set(p) in ({"text", "next_step"}, {"text", "next_step", "due_at"}):
+                return result(s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
+                                             field(p, "due_at", 64) if "due_at" in p else None))
+            if set(p) == {"id", "complete"} and p["complete"] is True:
+                return result(s.complete_followup(field(p, "id", 128)))
         if path == ROOT + "/drafts":
             if set(p) == {"text"}:
                 return result(s.draft(field(p, "text", 8000)))

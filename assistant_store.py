@@ -58,6 +58,11 @@ class AssistantStore:
               id TEXT PRIMARY KEY,reminder_id TEXT NOT NULL UNIQUE REFERENCES assistant_reminders(id),
               text TEXT NOT NULL,due_at TEXT NOT NULL,created_at TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('unread','dismissed')));
+            CREATE TABLE IF NOT EXISTS assistant_followups(
+              id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL,
+              next_step TEXT NOT NULL,due_at TEXT,
+              reminder_id TEXT UNIQUE REFERENCES assistant_reminders(id),
+              state TEXT NOT NULL CHECK(state IN ('open','done')),completed_at TEXT);
             CREATE TABLE IF NOT EXISTS assistant_drafts(
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected')));
@@ -187,6 +192,47 @@ class AssistantStore:
         with self._tx(True):
             return self._db.execute("""UPDATE assistant_alerts SET state='dismissed'
                 WHERE id=? AND state='unread'""", (field(id, 128),)).rowcount == 1
+
+    def followups(self):
+        with self._tx():
+            return self._rows("""SELECT * FROM assistant_followups
+                ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, rowid DESC""")
+
+    def new_followup(self, text, next_step, due_at=None):
+        text = field(text, 160)
+        next_step = field(next_step, 2048)
+        if due_at is not None and not isinstance(due_at, str):
+            raise ValueError("提醒时间必须包含时区")
+        due = utc(due_at) if due_at is not None else None
+        with self._tx(True):
+            created = utc()
+            reminder = None
+            if due is not None:
+                reminder = self._insert("reminders", id=new_id(),
+                    text=f"跟进：{text} · {next_step}", created_at=created,
+                    due_at=due, state="scheduled")["id"]
+            return self._insert("followups", id=new_id(), text=text, created_at=created,
+                                next_step=next_step, due_at=due, reminder_id=reminder,
+                                state="open", completed_at=None)
+
+    def complete_followup(self, id):
+        with self._tx(True):
+            current = self._one("followups", id)
+            if current["state"] == "done":
+                return current
+            completed = utc()
+            rid = current["reminder_id"]
+            if rid is not None:
+                reminder = self._one("reminders", rid)
+                if reminder["state"] == "scheduled":
+                    self._db.execute("""INSERT OR IGNORE INTO assistant_reminder_cancellations
+                        (reminder_id,cancelled_at) VALUES (?,?)""", (rid, completed))
+                else:
+                    self._db.execute("""UPDATE assistant_alerts SET state='dismissed'
+                        WHERE reminder_id=? AND state='unread'""", (rid,))
+            self._db.execute("""UPDATE assistant_followups SET state='done',completed_at=?
+                WHERE id=?""", (completed, id))
+            return {**current, "state": "done", "completed_at": completed}
 
     def draft(self, text):
         with self._tx(True):

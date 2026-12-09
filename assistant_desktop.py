@@ -95,7 +95,8 @@ class AssistantWindow:
         self.panels = {}
         self.last_alerts = None
         self.labels = {"pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
-                       "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消"}
+                       "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消",
+                       "open": "待跟进", "done": "已完成"}
         root.title("Dottttt · 个人助手")
         root.geometry("990x710")
         root.minsize(700, 500)
@@ -140,6 +141,8 @@ class AssistantWindow:
         self.send_button.pack(side="right")
         self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
+        self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
+                        [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "到期提醒显示在这里；点选一条可查看全文。", [("标为已读", self.dismiss_alert)])
         self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
         self.status = tk.StringVar(value="正在读取工作台…")
@@ -249,13 +252,15 @@ class AssistantWindow:
             if row_id(r) == previous:
                 choice = i
             state = self.labels.get(r.get("state"), "")
-            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key == "drafts" else "")
+            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups") else "")
             label = (prefix + "    " if prefix else "") + brief(row_text(r))
             box.insert("end", label)
         if rows:
             box.selection_set(choice)
         self.panel_detail(key)
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
+        if key == "followups":
+            count = sum(r.get("state") == "open" for r in rows)
         self.tabs.tab(frame, text=f" {title} ({count}) ")
 
     def panel_detail(self, key):
@@ -265,6 +270,10 @@ class AssistantWindow:
         value = row_text(row) if row else "暂无记录。"
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+        if row and key == "followups":
+            value += "\n\n下一步：" + row["next_step"]
+            if row.get("due_at"):
+                value += "\n原提醒时间：" + local_stamp(row["due_at"])
         if row and key == "drafts":
             value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
         detail.configure(state="normal")
@@ -431,6 +440,36 @@ class AssistantWindow:
             return
         if messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(r), 100)}", parent=self.root):
             self.mutate("reminders", {"id": row_id(r), "cancel": True})
+
+    def add_followup(self):
+        from tkinter import simpledialog
+        text = self.prompt_text("新建跟进", "跟进什么？")
+        if not text:
+            return
+        step = self.prompt_text("下一步", "具体要做什么？")
+        if not step:
+            return
+        when = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分），不提醒就留空：",
+                                      parent=self.root)
+        if when is None:
+            return
+        payload = {"text": text, "next_step": step}
+        try:
+            if when.strip():
+                payload["due_at"] = local_to_utc(when.strip())
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.mutate("followups", payload)
+
+    def complete_followup(self):
+        from tkinter import messagebox
+        r = self.require_selection("followups")
+        if not r or r.get("state") != "open":
+            return
+        if messagebox.askyesno("完成跟进", "确认完成？该事项未响的提醒会撤回。",
+                               parent=self.root):
+            self.mutate("followups", {"id": row_id(r), "complete": True})
 
     def dismiss_alert(self):
         r = self.require_selection("alerts")

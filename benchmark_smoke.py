@@ -71,6 +71,9 @@ try:
                     time.sleep(.08)
                 assert len(alerts)==1,other.alerts()
             finally:other.close()
+            follow=api.request(R+'/followups',{'text':'Synthetic follow-up','next_step':'Check the fixture',
+                       'due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()})
+            assert follow['state']=='open' and follow['reminder_id']
             draft=api.request(R+'/drafts',{'text':'# Synthetic result\nSafe staged content'})
             url=R+'/artifacts/'+draft['id']
             assert raw(url)[0]==404
@@ -79,12 +82,16 @@ try:
             assert res[0]==200 and res[1]==b'# Synthetic result\nSafe staged content' and 'attachment' in res[2]['Content-Disposition']
             p.terminate();p.wait(timeout=5);p=up()
             assert len(api.request(R+'/threads/'+aid)['messages'])==8
+            assert any(x['id']==follow['id'] and x['state']=='open' for x in api.request(R)['followups'])
+            done=api.request(R+'/followups',{'id':follow['id'],'complete':True})
+            assert done['state']=='done' and done['completed_at']
+            assert next(x for x in api.request(R)['reminders'] if x['id']==follow['reminder_id'])['state']=='cancelled'
             persisted=api.request(R)
             assert next(x for x in persisted['reminders'] if x['id']==cancelled['id'])['state']=='cancelled'
             assert not any(x['reminder_id']==cancelled['id'] for x in persisted['alerts'])
             assert len([x for x in api.request(R)['alerts'] if x.get('reminder_id')==plan['id']])==1
             assert raw(url)[1]==res[1]
-            print('E2E PASSED: shared HTTP conversations, context isolation, memory edit/deletion, reminder cancellation, timer with no connected client, persisted approval-gated Markdown, restart/no duplicates.')
+            print('E2E PASSED: shared HTTP conversations, context isolation, memory edit/deletion, persisted follow-up completion/cancellation, reminder cancellation, timer with no connected client, persisted approval-gated Markdown, restart/no duplicates.')
         finally:
             if p.poll() is None:p.terminate();p.wait(timeout=5)
 finally:

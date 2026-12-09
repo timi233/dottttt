@@ -94,6 +94,40 @@ class AssistantStoreTests(unittest.TestCase):
         self.assertEqual(sorted(map(len, outputs)), [0, 1])
         self.assertEqual(len(self.conn().alerts()), 1)
 
+    def test_followup_lifecycle_leaves_other_alerts_alone(self):
+        due = "2030-01-02T00:00Z"
+        plain = self.store.new_followup("review", "compare two synthetic drafts")
+        active = self.store.new_followup("call", "check synthetic status", due)
+        other = self.store.schedule("ordinary reminder", due)
+        reopened = self.conn()
+        self.assertEqual([x["id"] for x in reopened.followups()], [active["id"], plain["id"]])
+        self.assertIsNone(plain["reminder_id"])
+        self.assertTrue(reopened.complete_followup(plain["id"])["completed_at"])
+        reopened.tick(due)
+        self.assertEqual({r["reminder_id"] for r in reopened.alerts()},
+                         {active["reminder_id"], other["id"]})
+        completed = reopened.complete_followup(active["id"])
+        self.assertEqual(completed["state"], "done")
+        self.assertEqual(reopened.complete_followup(active["id"]), completed)
+        self.assertEqual([r["reminder_id"] for r in reopened.alerts()], [other["id"]])
+
+    def test_followup_completion_races_tick_without_leaving_unread_alert(self):
+        due = "2030-01-02T00:00Z"
+        with self.assertRaises(ValueError):
+            self.store.new_followup("review", "valid", "2030-01-02")
+        self.assertFalse(self.store.followups())
+        self.assertFalse(self.store.reminders())
+        item = self.store.new_followup("review", "check the synthetic results", due)
+        another = self.conn()
+        with ThreadPoolExecutor(2) as pool:
+            cancel = pool.submit(another.complete_followup, item["id"])
+            fire = pool.submit(self.store.tick, due)
+            self.assertEqual(cancel.result()["state"], "done")
+            fire.result()
+        self.assertFalse(self.conn().alerts())
+        self.assertFalse(self.store.tick(due))
+        self.assertEqual(self.conn().followups()[0]["state"], "done")
+
     def test_draft_terminal_decision(self):
         one = self.store.draft("approved artifact")
         two = self.store.draft("rejected artifact")

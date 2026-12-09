@@ -82,6 +82,16 @@ class AssistantAPITest(unittest.TestCase):
         self.assertEqual(self.post("/drafts", id=d["id"], approve=True)["state"], "approved")
         self.assertEqual(self.server.requests, [])
 
+    def test_followup_create_and_complete_is_not_a_model_or_external_action(self):
+        one = self.post("/followups", text="synthetic", next_step="compare files")
+        self.assertEqual(self.state()["followups"], [one])
+        with self.assertRaises(ValueError):
+            self.post("/followups", id=one["id"], complete="yes")
+        with self.assertRaises(ValueError):
+            self.post("/followups", text="synthetic", next_step="check", due_at="2020-01-01")
+        self.assertEqual(self.post("/followups", id=one["id"], complete=True)["state"], "done")
+        self.assertEqual(self.server.requests, [])
+
     def test_offline_and_bad_or_tool_only_model_responses_are_truthful(self):
         thread = self.new("errors")
         enabled_name = self.api.model
