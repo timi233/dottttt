@@ -11,7 +11,7 @@ ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     **{f"/{p}.js": (f"{p}.js", "text/javascript; charset=utf-8")
-       for p in ("app", "engine", "photo", "weather")},
+       for p in ("app", "engine", "photo", "weather", "weather-flow")},
 }
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
           "img-src 'self' data: blob:; connect-src https://api.open-meteo.com "

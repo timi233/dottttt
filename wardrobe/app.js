@@ -1,13 +1,13 @@
 'use strict';
 (() => {
- const $ = id => document.getElementById(id), E = window.WardrobeEngine, P = window.WardrobePhoto, W = window.WardrobeWeather;
+ const $ = id => document.getElementById(id), E = window.WardrobeEngine, P = window.WardrobePhoto, W = window.WardrobeWeather, F = window.WardrobeWeatherFlow;
  const cat={top:'上衣',bottom:'下装',dress:'连衣裙',outer:'外套',shoes:'鞋'};
  const styles={casual:'日常',smart:'通勤',formal:'正式',sport:'运动'};
  const warm={light:'薄',medium:'适中',heavy:'厚'};
  const palette={'黑色':'#292b2a','白色':'#fffaf2','灰色':'#959a9b','米色':'#d6bd96','棕色':'#8a5e44','红色':'#ad483e','粉色':'#c798a4','橙色':'#c7773a','黄色':'#d5b660','绿色':'#68846e','蓝色':'#637f9c','紫色':'#8a7799'};
  const dataPhoto=/^data:image\/(?:jpeg|png|webp);base64,[a-zA-Z0-9+/=]+$/;
- const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false};
- let db, busySave=false, photos=0, weatherRev=0, toastTimer;
+ const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false,preference:'',lastAuto:null,weatherBusy:false,page:'tomorrow'};
+ let db, busySave=false, photos=0, weatherRev=0, searchRev=0, toastTimer, weatherTimer;
  const make=(tag,label,css)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(css)n.className=css;return n;};
  const button=(label,fn,cls='secondary')=>{const b=make('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  const msg=(label)=>{const t=$('toast');t.textContent=label;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,4300);};
@@ -32,11 +32,29 @@
  }
  const put=(store,value,key)=>write([store],s=>key===undefined?s(store).put(value):s(store).put(value,key));
  const remove=(store,key)=>write([store],s=>s(store).delete(key));
- function dateInZone(zone,offset=1){
-  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
-  const get=k=>Number(parts.find(x=>x.type===k)?.value);
-  return new Date(Date.UTC(get('year'),get('month')-1,get('day')+offset)).toISOString().slice(0,10);
+ const localZone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+ const dateInZone=(zone,offset=1)=>F.dateInZone(zone&&zone!=='auto'?zone:localZone(),offset);
+ const flow=F.create({forecast:(p,r)=>W.forecast(p,r),
+   save:record=>db?put('settings',record,'forecast'):undefined
+ });
+ const pages=['tomorrow','closet','journal','settings'];
+ function selectPage(){
+  const page=pages.includes(location.hash.slice(1))?location.hash.slice(1):'tomorrow';
+  state.page=page;
+  for(const name of pages)$(name).hidden=name!==page;
+  for(const link of document.querySelectorAll('.dock a'))if(link.hash==='#'+page)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+  if(page==='tomorrow'){restoreTomorrow();ensureWeather();}
+  window.scrollTo(0,0);
  }
+ function go(page){if(location.hash==='#'+page)selectPage();else location.hash=page;}
+ window.addEventListener('hashchange',selectPage);
+ function openEditor(){go('closet');$('editor').open=true;requestAnimationFrame(()=>$('editor').scrollIntoView({block:'nearest'}));}
+ $('start-closet').addEventListener('click',e=>{e.preventDefault();openEditor();});
+ $('add-garment').addEventListener('click',openEditor);
+ $('intent-open').addEventListener('click',()=>{$('intention').open=!$('intention').open;if($('intention').open)$('plans').focus();});
+ function showWeatherOptions(){go('tomorrow');$('weather-settings').open=true;requestAnimationFrame(()=>$('weather-settings').scrollIntoView({block:'nearest'}));}
+ $('location-open').addEventListener('click',showWeatherOptions);
+ $('open-weather-from-settings').addEventListener('click',showWeatherOptions);
  const demoItems=[
  ['t1','奶油色针织','top','米色','smart','medium'],['t2','白色棉T','top','白色','casual','light'],['t3','藏蓝运动长袖','top','蓝色','sport','medium'],
  ['b1','深灰直筒裤','bottom','灰色','smart','medium'],['b2','蓝色牛仔裤','bottom','蓝色','casual','medium'],['b3','黑色运动裤','bottom','黑色','sport','medium'],
@@ -44,108 +62,207 @@
  ['s1','棕色平底乐福鞋','shoes','棕色','smart','medium'],['s2','白色运动鞋','shoes','白色','sport','light'],['s3','黑色高跟鞋','shoes','黑色','formal','light']
  ].map(([id,name,category,color,style,warmth])=>({id:'demo-'+id,name,category,color,style,warmth,available:true,heel:category==='shoes'?(id==='s3'?'high':'flat'):'',waterproof:false}));
  const visibleItems=()=>state.demo?demoItems:state.items;
+ const lines={
+  top:"M27 21 42 14c2 8 14 8 16 0l16 7 11 20-13 8-4-8v36H32V41l-4 8-13-8z",
+  dress:"M39 14h8c1 7 5 7 6 0h8l6 20-8 15 16 33c-15 5-34 5-50 0l16-33-8-15z",
+  outer:"M36 14 20 23 11 69l14 4 8-30-1 41h36l-1-41 8 30 14-4-9-46-16-9-14 19z M36 14l14 19 14-19M50 33v51",
+  bottom:"M33 13h34l6 77H57L50 46l-7 44H27z M33 21h34",
+  shoes:"M23 61c6 0 12 3 21 0l10-21c6 4 9 8 13 13 5 8 17 8 21 15 2 3 0 8-3 9H24c-8 0-10-11-1-16z M18 72h69"
+ };
  function portrait(item){
   const fig=make('div',null,'item-photo');
   if(item.photo&&dataPhoto.test(item.photo)){const im=make('img');im.alt=item.name;im.loading='lazy';im.src=item.photo;fig.append(im);}
-  else {const v=make('span',cat[item.category]||'衣');v.setAttribute('aria-hidden','true');fig.append(v);if(palette[item.color])fig.style.backgroundColor=palette[item.color]+'57';}
+  else {
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');
+   svg.setAttribute('viewBox','0 0 100 100');svg.setAttribute('aria-hidden','true');
+   path.setAttribute('d',lines[item.category]||lines.top);path.setAttribute('fill',palette[item.color]||'#aa8982');
+   path.setAttribute('stroke','#67524b');path.setAttribute('stroke-opacity','.55');path.setAttribute('stroke-width','1.3');
+   path.setAttribute('stroke-linejoin','round');svg.append(path);fig.append(svg);
+   if(palette[item.color])fig.style.backgroundColor=palette[item.color]+'24';
+  }
   return fig;
  }
  function tile(item,controls){
   const a=make('article',null,'item');a.append(portrait(item),make('strong',item.name),make('small',[cat[item.category],item.color,styles[item.style],warm[item.warmth],item.available===false?'暂不可穿':''].filter(Boolean).join(' · ')));if(controls)a.append(controls);return a;
  }
+ const coverage=()=>{const cs=new Set(visibleItems().filter(i=>i.available!==false).map(i=>i.category));return cs.has('shoes')&&(cs.has('dress')||cs.has('top')&&cs.has('bottom'));};
+ function homeState(){
+  const n=visibleItems().length, ready=coverage(), showing=!!state.rec;
+  $('home-empty').hidden=showing;
+  $('home-intro').textContent=state.demo?'示例衣橱预览，不更改你的资料。':'从你已经拥有的衣服里，搭一套刚刚好。';
+  $('quick-top').hidden=!ready&&!state.demo;
+  $('intent-open').hidden=!n;
+  const text=n?(ready?'先设置常用城市，天气和搭配之后都会自动准备。':'再添几件可穿的上衣、下装或连衣裙，以及一双鞋。'):'拍下常穿的几件和一双鞋，明日的搭配就有了起点。';
+  $('feature-title').textContent=ready?(state.weather?'给熟悉的衣服，换个搭法。':'衣橱已就绪。'):'把喜欢的衣服，搭出新鲜感。';
+  $('feature-text').textContent=state.weather&&ready?'从已入柜的单品里准备一套明日搭配。':text;
+  const link=$('start-closet');link.textContent=ready&&!state.weather?'选择常用城市 ↗':n?'整理我的衣橱 ↗':'拍下第一件 ↗';
+ }
+ $('start-closet').addEventListener('click',e=>{
+  if(coverage()&&!state.weather){e.preventDefault();e.stopImmediatePropagation();showWeatherOptions();}
+ },true);
  function renderItems(){
-  const f=$('filter').value,list=$('items'),items=visibleItems();
+  const f=$('filter').value,search=$('closet-search').value.trim().toLocaleLowerCase(),list=$('items'),items=visibleItems();
   $('closet-count').textContent=items.length+' 件'+(state.demo?' · 示例':'');
+  $('closet-tools').hidden=!items.length;
   list.replaceChildren();
-  const visible=items.filter(i=>!f||i.category===f);
-  if(!visible.length)list.append(make('p',items.length?'这里还没有该类单品。':'拍照添几件常穿的衣服和鞋，就能开始搭配。','empty'));
-  visible.forEach(i=>list.append(tile(i,state.demo?null:button('编辑',()=>edit(i),'text-btn'))));
+  const visible=items.filter(i=>(!f||i.category===f)&&[i.name,i.color,i.material,cat[i.category]].some(x=>x&&x.toLocaleLowerCase().includes(search)));
+  if(!visible.length)list.append(make('p',items.length?'没找到符合这个筛选的单品。':'先拍一件最常穿的，再慢慢把衣橱装满。','empty'));
+  visible.forEach(i=>{
+   let controls=null;
+   if(!state.demo){
+    controls=make('div',null,'actions');
+    const toggle=button(i.available===false?'恢复可穿':'暂不穿',async()=>{
+     const changed={...i,available:i.available===false,modified:Date.now()};
+     try{await put('items',changed);state.items=state.items.map(x=>x.id===i.id?changed:x);invalidate();renderItems();restoreTomorrow();msg(changed.available?'已恢复可穿。':'暂时不参与搭配。');}
+     catch{msg('未能更新单品。');}
+    },'text-btn availability');
+    controls.append(button('编辑',()=>edit(i),'text-btn'),toggle);
+   }
+   list.append(tile(i,controls));
+  });
+  homeState();
+ }
+ function tomorrowDate(){
+  return dateInZone(state.weather?.timezone||state.place?.timezone);
  }
  function refreshOutfit(){
-  const r=state.rec,n=$('result');n.hidden=!r;
+  const r=state.rec,n=$('result');n.hidden=!r;homeState();
   if(!r)return;
-  $('outfit-title').textContent=r.result.complete?'明日穿搭':'目前能搭出的单品';
+  $('outfit-title').textContent=r.saved?'明天这套已留好':r.result.complete?'明日这一套':'可以先从这几件开始';
+  $('result-kicker').textContent=r.saved?'YOUR SAVED LOOK':'THE TOMORROW EDIT';
+  $('look-badge').hidden=!r.saved;
   $('reason').textContent=r.result.reason||'';
   $('warnings').replaceChildren(...(r.result.warnings||[]).map(v=>make('li',v)));
-  $('look').replaceChildren(...r.result.items.map(i=>tile(i,button('只换这件',()=>swap(i),'text-btn'))));
-  $('save-look').hidden=state.demo||!r.result.complete;
+  const tiles=r.result.items.map(i=>tile(i,(!r.saved&&r.context)?button('只换这件',()=>swap(i),'text-btn'):null));
+  if(r.saved&&r.entry&&tiles.length<r.entry.ids.length){
+   const names=r.entry.names.filter((_,i)=>!r.result.items.some(x=>x.id===r.entry.ids[i]));
+   for(const name of names)tiles.push(make('p',name+'（已不在衣橱）','empty'));
+  }
+  $('look').replaceChildren(...tiles);
+  $('save-look').hidden=state.demo||!r.result.complete||r.saved;
+  $('share-look').hidden=state.demo||!r.result.complete;
  }
- function invalidate(){
-  state.rec=null;refreshOutfit();
+ function invalidate(){state.rec=null;state.lastAuto=null;refreshOutfit();}
+ function showSaved(){
+  if(state.demo||state.rec)return false;
+  const entry=state.looks.find(x=>x.date===tomorrowDate());
+  if(!entry)return false;
+  const items=entry.ids.map(id=>state.items.find(i=>i.id===id)).filter(Boolean);
+  state.rec={saved:true,entry,result:{items,complete:true,reason:'这套搭配已经保存。想换个感觉，可以再搭一套。',warnings:items.some(x=>x.available===false)?['有一件单品目前标记为暂不可穿。']:[]}};
+  refreshOutfit();return true;
  }
- function storeWeather(w, label){
-  state.weather={...w,label};invalidate();issue('');
-  const card=make('div',null,'weather-card');card.append(make('strong',Math.round(w.low)+'–'+Math.round(w.high)+' °C 体感'));
-  const details=[label,w.date,Number.isFinite(w.rain)?'降雨 '+Math.round(w.rain)+'%':'',Number.isFinite(w.wind)?'风 '+Math.round(w.wind)+' km/h':''].filter(Boolean);
-  card.append(make('span',details.join(' · ')));
-  if(w.source==='Open-Meteo'){const a=make('a','天气数据：Open-Meteo');a.href='https://open-meteo.com/';a.target='_blank';a.rel='noopener noreferrer';card.append(a);}
-  $('weather-result').replaceChildren(card);
+ function restoreTomorrow(){
+  if(state.rec&&state.rec.entry&&state.rec.entry.date!==tomorrowDate())invalidate();
+  if(state.rec&&!state.rec.saved&&state.rec.context?.date&&state.rec.context.date!==tomorrowDate()&&!state.demo)invalidate();
+  if(showSaved())return;
+  if((!state.rec||state.rec.auto&&state.rec.context&&['temp','low','high','rain','wind'].some(key=>state.rec.context[key]!==state.weather?.[key]))&&!state.demo&&state.weather&&coverage()&&state.weather.date===tomorrowDate())compute(true,{silent:true});
  }
- function clearWeather(){state.weather=null;$('weather-result').replaceChildren();invalidate();}
+ function depictWeather(w, cached){
+  const wrapped=make('div',null,'weather-card');const mark=make('span',placeLabel(state.place)+' · 明日');
+  const stats=[Math.round(w.low)+'–'+Math.round(w.high)+'° 体感','雨 '+Math.round(w.rain)+'%','风 '+Math.round(w.wind)+' km/h'];
+  const a=make('a','Open-Meteo');a.href='https://open-meteo.com/';a.target='_blank';a.rel='noopener noreferrer';mark.append(' · ',a);
+  wrapped.append(mark,make('strong',stats.join('  /  ')));
+  if(cached.stale)wrapped.append(make('span','暂用 '+new Date(cached.fetchedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 的预报'));
+  $('weather-result').replaceChildren(wrapped);
+ }
+ function absentWeather(label){
+  $('weather-result').replaceChildren(make('span','明日天气','weather-idle'),make('strong',label));
+ }
  function hours(){
   const a=$('start').value.split(':').map(Number),b=$('end').value.split(':').map(Number);
   if(!$('start').value||!$('end').value||a[0]*60+a[1]>b[0]*60+b[1])throw Error('请填写同一天内有效的出门与结束时间。');
   return {start:a[0],end:Math.min(23,b[0]+(b[1]>0?1:0))};
  }
- const placeLabel=p=>[p.name,p.admin,p.country].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · ');
- async function setWeather(){
-  if(!state.place)return;
-  const seq=++weatherRev, place=state.place;
-  $('get-weather').disabled=true;$('weather-status').textContent='正在查明天出门时段的天气…';clearWeather();
+ const placeLabel=p=>p?[p.name,p.admin,p.country].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '):'';
+ async function ensureWeather(force=false){
+  if(!state.place||state.demo)return;
+  const seq=++weatherRev,place=state.place;
+  state.weatherBusy=true;
+  if(!state.weather)absentWeather('正在准备明日天气');
+  $('location-open').textContent='城市设置';
   try{
-   const result=await W.forecast(place,hours());if(seq!==weatherRev)return;
-   storeWeather(result,placeLabel(place));$('weather-status').textContent='已按当地时区查明日出门时段。';
-  }catch(e){if(seq===weatherRev){$('weather-status').textContent=e.message+' 可手填天气继续。';$('manual').open=true;}}
-  finally{if(seq===weatherRev)$('get-weather').disabled=!state.place;}
+   const cached=await flow.refresh(place,hours(),{force});if(seq!==weatherRev)return;
+   state.weather=cached.weather;depictWeather(state.weather,cached);
+   $('weather-status').textContent=cached.stale?'暂时连不上天气服务，已注明上次预报时间。':'';
+   if($('weather-settings').open&&document.activeElement?.closest('#city-options'))$('weather-settings').open=false;
+   homeState();restoreTomorrow();
+  }catch(e){
+   if(seq!==weatherRev||e?.name==='AbortError')return;
+   state.weather=null;absentWeather('天气暂时未更新');$('weather-status').textContent='连不上天气服务，稍后会自动重试。';
+   if(state.rec&&!state.rec.saved)invalidate();
+  }finally{if(seq===weatherRev)state.weatherBusy=false;}
+ }
+ function updatePlace(place){
+  searchRev++;weatherRev++;flow.clear();state.place=place;state.weather=null;invalidate();
+  $('city').value=place.name;$('saved-city').textContent='当前：'+placeLabel(place);
+  $('city-options').replaceChildren();$('weather-settings').open=false;issue('');
+  if(db){put('settings',place,'place').catch(()=>msg('城市已使用，但这次未能记住。'));}
+  return ensureWeather();
  }
  $('weather-form').addEventListener('submit',async e=>{
   e.preventDefault();const query=$('city').value.trim();if(!query)return;
-  const seq=++weatherRev;$('city-options').replaceChildren();$('weather-status').textContent='正在查城市…';
+  const seq=++searchRev;$('city-options').replaceChildren();$('weather-status').textContent='正在查城市…';
   try{
-   const places=await W.searchCity(query);if(seq!==weatherRev)return;
-   if(!places.length){$('weather-status').textContent='没找到。试试拼音，或直接手填。';return;}
-   $('weather-status').textContent='点选相符的城市以查询明日天气。';
-   for(const p of places){const b=button(placeLabel(p),async()=>{state.place=p;$('city').value=p.name;$('city-options').replaceChildren();await setWeather();try{if(db)await put('settings',p,'place');}catch{}},'secondary city-choice');$('city-options').append(b);}
-  }catch(e){if(seq===weatherRev){$('weather-status').textContent=e.message+' 可手填天气继续。';$('manual').open=true;}}
-  finally{if(seq===weatherRev)$('get-weather').disabled=!state.place;}
+   const places=await W.searchCity(query);if(seq!==searchRev)return;
+   if(!places.length){$('weather-status').textContent='没找到这座城市，试试拼音。';return;}
+   $('weather-status').textContent='选择相符的城市，之后不用再选。';
+   for(const p of places)$('city-options').append(button(placeLabel(p),()=>updatePlace(p),'secondary city-choice'));
+  }catch(e){if(seq===searchRev)$('weather-status').textContent=e.message;}
  });
- $('get-weather').addEventListener('click',setWeather);
- for(const id of ['start','end'])$(id).addEventListener('change',()=>{++weatherRev;clearWeather();$('get-weather').disabled=!state.place;$('weather-status').textContent='出门时间已改，请刷新天气或重新手填。';});
- $('manual-form').addEventListener('submit',e=>{
-  e.preventDefault();const get=id=>$(id).value===''?null:Number($(id).value),low=get('low'),high=get('high');
-  if(low===null||high===null||low>high){$('weather-status').textContent='最低体感不能高于最高体感。';return;}
-  ++weatherRev;$('get-weather').disabled=!state.place;
-  const timezone=state.place?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const date=dateInZone(timezone);storeWeather({low,high,temp:(low+high)/2,rain:get('rain'),wind:get('wind'),date,timezone},'手填天气');
-  $('weather-status').textContent='已采用手填天气。';$('manual').open=false;
- });
- async function run(quick){
-  if(!E||!P||!W){issue('页面未完整加载，请刷新或重新打开启动地址。');return;}
-  let w=state.weather;
-  if(state.demo&&!w){const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone;w={temp:15,low:11,high:20,rain:15,wind:13,date:dateInZone(timezone),timezone,label:'示例天气'};}
-  if(!visibleItems().length){issue('先添几件衣服、鞋，或点「试用示例」体验。');$('closet').scrollIntoView({block:'start'});return;}
-  if(!w&&state.place){await setWeather();w=state.weather;}
-  if(!w){issue('先查询或手填明天的体感天气。');$('weather-form').scrollIntoView({block:'center'});return;}
-  if(w.date&&w.date!==dateInZone(w.timezone&&w.timezone!=='auto'?w.timezone:undefined)){clearWeather();if(state.place&&!state.demo){await setWeather();w=state.weather;}else w=null;if(!w){issue('日期已经变了，请刷新或重填明日天气。');return;}}
-  const context={...w,text:quick?'':$('plans').value.trim(),occasion:quick?'daily':$('occasion').value,mood:quick?'calm':$('mood').value};
-  const opts={feedback:state.demo?[]:state.looks.filter(x=>x.feedback).slice(0,12).reverse().map(x=>({kind:x.feedback,temp:x.temp}))};
-  const result=E.recommend(visibleItems(),context,opts);state.rec={context,opts,result};
-  issue(state.demo?'使用示例衣橱，搭配不会计入真实记录。':'');refreshOutfit();$('result').focus({preventScroll:true});$('result').scrollIntoView({block:'start'});
+ if(window.isSecureContext&&navigator.geolocation){
+  $('use-location').hidden=false;
+  $('use-location').addEventListener('click',()=>{
+   if($('use-location').disabled)return;
+   $('use-location').disabled=true;$('weather-status').textContent='正在定位…';
+   const seq=++searchRev;
+   navigator.geolocation.getCurrentPosition(pos=>{
+    $('use-location').disabled=false;if(seq!==searchRev)return;
+    updatePlace({name:'当前位置',latitude:+pos.coords.latitude.toFixed(3),longitude:+pos.coords.longitude.toFixed(3),timezone:'auto'});
+   },()=>{$('use-location').disabled=false;if(seq===searchRev)$('weather-status').textContent='没有取得位置。选一次常用城市就好。';},{enableHighAccuracy:false,timeout:8000,maximumAge:1800000});
+  });
  }
+ for(const id of ['start','end'])$(id).addEventListener('change',()=>{
+  try{hours();}
+  catch(e){$('weather-status').textContent=e.message;return;}
+  if(db)put('settings',{start:$('start').value,end:$('end').value},'hours').catch(()=>{});
+  if(!state.place)return;
+  weatherRev++;flow.clear();state.weather=null;invalidate();ensureWeather();
+ });
+ function compute(quick,{silent=false}={}){
+  let w=state.weather;
+  if(state.demo){const timezone=localZone();w={temp:15,low:11,high:20,rain:15,wind:13,date:dateInZone(timezone),timezone,label:'示例天气'};}
+  if(!visibleItems().length||!w)return;
+  const context={...w,text:quick?'':$('plans').value.trim(),occasion:quick?'daily':$('occasion').value,mood:quick?'calm':$('mood').value,preference:state.preference};
+  const opts={feedback:state.demo?[]:state.looks.filter(x=>x.feedback).slice(0,12).reverse().map(x=>({kind:x.feedback,temp:x.temp}))};
+  const result=E.recommend(visibleItems(),context,opts);state.rec={context,opts,result,auto:silent};
+  issue(state.demo?'示例穿搭，不会写入你的记录。':'');refreshOutfit();
+  if(!silent){$('result').focus({preventScroll:true});$('result').scrollIntoView({block:'nearest'});}
+ }
+ async function run(quick){
+  if(!E||!P||!W){issue('页面未完整加载，请刷新。');return;}
+  if(!visibleItems().length){openEditor();return;}
+  if(!state.demo&&!state.place){showWeatherOptions();return;}
+  if(!state.demo&&(!state.weather||state.weather.date!==tomorrowDate()))await ensureWeather();
+  if(!state.demo&&!state.weather){issue('暂时还没收到明日天气，不生成猜测的搭配。');return;}
+  compute(quick);
+ }
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){restoreTomorrow();ensureWeather();}});
+ window.addEventListener('online',()=>ensureWeather());
+ weatherTimer=setInterval(()=>{if(!document.hidden){restoreTomorrow();ensureWeather();}},15*60*1000);
  function swap(item){
   const r=state.rec;if(!r)return;
   const locks=Object.fromEntries(r.result.items.filter(x=>x.category!==item.category).map(x=>[x.category,x.id]));
   const result=E.recommend(visibleItems(),r.context,{...r.opts,locks,excludeIds:[item.id],swapCategory:item.category});
   const alt=result.items.find(i=>i.category===item.category);
   if(!alt||Object.entries(locks).some(([k,id])=>!result.items.some(i=>i.category===k&&i.id===id))||result.items.length!==r.result.items.length){msg('没有合适的替换件，原搭配不变。');return;}
-  state.rec={...r,result};refreshOutfit();msg('已换成 '+alt.name+'，其他单品不变。');
+  state.rec={...r,result,auto:false};refreshOutfit();msg('已换成 '+alt.name+'，其他单品不变。');
   const tile=[...$('look').children].find(a=>a.querySelector('strong')?.textContent===alt.name);tile?.querySelector('button')?.focus({preventScroll:true});
  }
  $('quick-top').addEventListener('click',()=>run(true));
  $('recommend').addEventListener('submit',e=>{e.preventDefault();run(false);});
  document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{$('plans').value=b.dataset.example;$('plans').focus();}));
  $('demo').addEventListener('click',()=>{state.demo=true;$('trial').hidden=true;$('end-demo').hidden=false;renderItems();run(true);});
- $('end-demo').addEventListener('click',()=>{state.demo=false;$('trial').hidden=false;$('end-demo').hidden=true;invalidate();issue('');renderItems();});
+ $('end-demo').addEventListener('click',()=>{state.demo=false;$('trial').hidden=false;$('end-demo').hidden=true;invalidate();issue('');renderItems();restoreTomorrow();ensureWeather();});
  function preview(value){state.preview=value||'';const n=$('preview');n.replaceChildren();n.hidden=!value;if(value){const p=make('img');p.alt='入柜照片预览';p.src=value;n.append(p);}}
  async function loadPhoto(file){
   if(!file)return;
@@ -187,12 +304,12 @@
  function shoeFields(){$('shoe-tags').hidden=$('g-cat').value!=='shoes';}
  $('g-cat').addEventListener('change',shoeFields);
  function resetEdit(){
-  ++photos;state.photoBusy=false;state.edit=null;$('garment-form').reset();preview('');shoeFields();$('editor-title').textContent='＋ 拍照入柜';$('reset-edit').hidden=true;$('label-status').textContent='';$('photo-status').textContent='尽量让衣服占满中间，底色简单，颜色识别更准。';
+  ++photos;state.photoBusy=false;state.edit=null;$('garment-form').reset();preview('');shoeFields();$('editor-title').textContent='拍照入柜';$('reset-edit').textContent='收起';$('label-status').textContent='';$('photo-status').textContent='尽量让衣服占满中间，底色简单，颜色识别更准。';
   $('delete-item')?.remove();
  }
- $('reset-edit').addEventListener('click',resetEdit);
+ $('reset-edit').addEventListener('click',()=>{resetEdit();$('editor').open=false;});
  function edit(i){
-  resetEdit();state.edit=i.id;$('editor').open=true;$('editor-title').textContent='编辑 · '+i.name;$('reset-edit').hidden=false;
+  resetEdit();state.edit=i.id;$('editor').open=true;$('editor-title').textContent='编辑 · '+i.name;$('reset-edit').textContent='取消编辑';
   for(const [key,id] of [['name','g-name'],['category','g-cat'],['color','g-color'],['style','g-style'],['warmth','g-warmth'],['bought','g-date'],['material','g-material']])$(id).value=i[key]||'';
   $('g-available').checked=i.available!==false;$('g-heel').value=i.heel||'';$('g-water').checked=!!i.waterproof;preview(i.photo);shoeFields();
   const del=button('删除单品',async()=>{if(!confirm('从衣橱删除「'+i.name+'」？已保存的搭配仍会保留名称。'))return;
@@ -205,21 +322,26 @@
   if(state.photoBusy){msg('请等照片处理完成。');return;}
   if(busySave)return;
   const str=id=>$(id).value.trim(),name=str('g-name'),color=str('g-color'),category=str('g-cat');
-  if(!name||!color){msg('请填写名称和颜色。');return;}
+  if(!color){msg('先确认颜色，就能保存。');return;}
   if(!state.edit&&state.items.length>=180){msg('已到试用版的 180 件上限。');return;}
-  const item={id:state.edit||uid(),name,category,color,style:str('g-style'),warmth:str('g-warmth'),bought:str('g-date'),material:str('g-material'),available:$('g-available').checked,photo:state.preview,heel:category==='shoes'?str('g-heel'):'',waterproof:category==='shoes'&&$('g-water').checked,modified:Date.now()};
+  const item={id:state.edit||uid(),name:name||color+(cat[category]||'单品'),category,color,style:str('g-style'),warmth:str('g-warmth'),bought:str('g-date'),material:str('g-material'),available:$('g-available').checked,photo:state.preview,heel:category==='shoes'?str('g-heel'):'',waterproof:category==='shoes'&&$('g-water').checked,modified:Date.now()};
   busySave=true;
-  try{await put('items',item);state.items=[item,...state.items.filter(x=>x.id!==item.id)];resetEdit();renderItems();invalidate();msg('已收进衣橱：'+item.name);}
+  try{await put('items',item);state.items=[item,...state.items.filter(x=>x.id!==item.id)];resetEdit();invalidate();renderItems();restoreTomorrow();msg('已收进衣橱：'+item.name);}
   catch{msg('没有保存，可能是浏览器没有空间。照片仍在表单里。');}
   finally{busySave=false;}
  });
  $('filter').addEventListener('change',renderItems);
+ $('closet-search').addEventListener('input',renderItems);
  function renderHistory(){
   const list=$('history');list.replaceChildren();
   if(!state.looks.length){list.append(make('p','还没有保存的真实搭配。','empty'));return;}
   for(const entry of state.looks){
    const row=make('article',null,'history-entry'),at=make('strong',entry.date);
-   row.append(at,make('span',Math.round(entry.temp)+' °C 体感','tag'),make('p',entry.names.join(' ＋ ')));
+   row.append(at,make('span',Math.round(entry.temp)+' °C 体感','tag'));
+   const album=make('div',null,'journal-photos');
+   for(const id of entry.ids){const item=state.items.find(x=>x.id===id);if(item)album.append(portrait(item));}
+   if(album.childElementCount)row.append(album);
+   row.append(make('p',entry.names.join(' ＋ ')));
    const group=make('div',null,'actions');
    for(const [key,label] of [['cold','偏冷'],['ok','刚好'],['warm','偏热']]){
     const b=button(label,async()=>{const updated={...entry,feedback:entry.feedback===key?null:key};
@@ -227,7 +349,7 @@
     b.setAttribute('aria-pressed',String(entry.feedback===key));group.append(b);
    }
    group.append(button('删除记录',async()=>{if(!confirm('删除这条搭配及体感反馈？'))return;
-    try{await remove('looks',entry.id);state.looks=state.looks.filter(x=>x.id!==entry.id);renderHistory();msg('已删除搭配记录。');}catch{msg('未能删除。');}},'text-btn danger'));
+    try{await remove('looks',entry.id);state.looks=state.looks.filter(x=>x.id!==entry.id);if(state.rec?.entry?.id===entry.id)invalidate();renderHistory();restoreTomorrow();msg('已删除搭配记录。');}catch{msg('未能删除。');}},'text-btn danger'));
    row.append(group);list.append(row);
   }
  }
@@ -239,9 +361,23 @@
   if(state.looks.length>=150){msg('记录已满，请先移除一条旧搭配。');return;}
   const entry={id:uid(),date,ids,names:r.result.items.map(x=>x.name),temp:r.context.temp,feedback:null,saved:Date.now()};
   $('save-look').disabled=true;
-  try{await put('looks',entry);state.looks=[entry,...state.looks];renderHistory();msg('已留下这套明日搭配。');}
+  try{await put('looks',entry);state.looks=[entry,...state.looks];state.rec=null;restoreTomorrow();renderHistory();msg('已留下这套明日搭配。');}
   catch{msg('保存搭配失败，请检查本机存储。');}
   finally{$('save-look').disabled=false;}
+ });
+ $('share-look').addEventListener('click',async()=>{
+  const r=state.rec;if(!r||!r.result.complete||state.demo)return;
+  const text='明日穿搭 · '+(r.entry?.date||r.context?.date||tomorrowDate())+'\n'+(r.entry?.names||r.result.items.map(i=>i.name)).join(' ＋ ');
+  try{
+   if(navigator.share){await navigator.share({title:'明日穿搭',text});return;}
+   if(navigator.clipboard){await navigator.clipboard.writeText(text);msg('搭配已复制。');return;}
+  }catch(e){if(e?.name==='AbortError')return;}
+  downloadBlob(new Blob([text],{type:'text/plain'}),'明日穿搭.txt');
+ });
+ $('thermal').addEventListener('change',async()=>{
+  state.preference=$('thermal').value;
+  try{if(db)await put('settings',state.preference,'thermal');}catch{msg('这次未能记住偏好。');}
+  if(state.rec&&!state.rec.saved)invalidate();restoreTomorrow();
  });
  function downloadBlob(blob,name){
   const url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
@@ -275,14 +411,20 @@
    const {items,looks}=validateBackup(JSON.parse(await file.text()));
    if(!confirm('导入 '+items.length+' 件衣服、'+looks.length+' 条穿搭？这会覆盖当前浏览器的衣橱和穿搭记录。'))return;
    await write(['items','looks'],s=>{s('items').clear();s('looks').clear();for(const i of items)s('items').put(i);for(const x of looks)s('looks').put(x);});
-   state.items=items.sort((a,b)=>b.modified-a.modified);state.looks=looks.sort((a,b)=>b.saved-a.saved);resetEdit();invalidate();renderItems();renderHistory();msg('备份恢复完成。');
+   state.items=items.sort((a,b)=>b.modified-a.modified);state.looks=looks.sort((a,b)=>b.saved-a.saved);resetEdit();invalidate();renderItems();renderHistory();restoreTomorrow();msg('备份恢复完成。');
   }catch(e){msg('未导入：'+(e.message||'文件不可读。'));}
  });
  (async()=>{
-  renderItems();renderHistory();
-  try{db=await openDb();const [items,looks,place]=await Promise.all([read('items'),read('looks'),read('settings','place')]);state.items=items.sort((a,b)=>b.modified-a.modified);state.looks=looks.sort((a,b)=>b.saved-a.saved);state.place=place||null;
-   if(place){$('city').value=place.name;$('get-weather').disabled=false;$('weather-status').textContent='已记住上次的城市，点「刷新明日天气」查新数据。';}
-   renderItems();renderHistory();
-  }catch{msg('浏览器未打开本机存储，可以试示例，但不能保存衣橱。');}
+  selectPage();renderItems();renderHistory();
+  try{
+   db=await openDb();
+   const [items,looks,place,hoursSettings,forecast,thermal]=await Promise.all([read('items'),read('looks'),read('settings','place'),read('settings','hours'),read('settings','forecast'),read('settings','thermal')]);
+   state.items=items.sort((a,b)=>b.modified-a.modified);state.looks=looks.sort((a,b)=>b.saved-a.saved);state.place=place||null;
+   state.preference=['cold-sensitive','warm-sensitive'].includes(thermal)?thermal:'';$('thermal').value=state.preference;
+   if(hoursSettings){$('start').value=hoursSettings.start;$('end').value=hoursSettings.end;}
+   if(forecast)flow.restore(forecast);
+   if(place){$('city').value=place.name;$('saved-city').textContent='当前：'+placeLabel(place);}
+   renderItems();renderHistory();restoreTomorrow();ensureWeather();
+  }catch{msg('浏览器没有开放本机存储。可以预览示例，但不能保存衣橱。');}
  })();
 })();
