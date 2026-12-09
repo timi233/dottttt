@@ -10,8 +10,10 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/studio.css": ("studio.css", "text/css; charset=utf-8"),
+    **{f"/assets/demo-{i}.webp": (f"assets/demo-{i}.webp", "image/webp") for i in range(1, 13)},
     **{f"/{p}.js": (f"{p}.js", "text/javascript; charset=utf-8")
-       for p in ("app", "engine", "photo", "weather", "weather-flow")},
+       for p in ("app", "engine", "photo", "weather", "weather-flow", "stylist", "cutout")},
 }
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
           "img-src 'self' data: blob:; connect-src https://api.open-meteo.com "

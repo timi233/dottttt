@@ -4,8 +4,8 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light"><meta name="theme-color" content="#fbf7f1">
 <title>明日衣橱 · 穿自己的衣服</title>
-<link rel="stylesheet" href="style.css">
-<script defer src="photo.js"></script><script defer src="weather.js"></script><script defer src="engine.js"></script><script defer src="weather-flow.js"></script><script defer src="app.js"></script>
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="studio.css">
+<script defer src="photo.js"></script><script defer src="weather.js"></script><script defer src="engine.js"></script><script defer src="weather-flow.js"></script><script defer src="stylist.js"></script><script defer src="cutout.js"></script><script defer src="app.js"></script>
 </head>
 <body>
 <header class="shell mast">
@@ -29,27 +29,26 @@
 <div class="grid2"><label>几点出门<input id="start" type="time" value="08:00" required></label><label>几点结束<input id="end" type="time" value="19:00" required></label></div></details>
 <p class="small">只需设置一次。以后按城市当地时间自动查体感、风和雨。</p>
 </div></details>
-<section id="result" class="look-panel" tabindex="-1" hidden aria-label="明日搭配">
-<div class="look-head"><div><span id="result-kicker" class="eyebrow">THE OUTFIT</span><h2 id="outfit-title">明日穿搭</h2></div><span id="look-badge" class="badge" hidden>已留好</span></div>
-<p id="reason"></p><ul id="warnings" class="warnings"></ul><div id="look" class="look"></div>
-<div class="actions"><button id="save-look" type="button" class="primary">留作明日搭配</button><button id="share-look" type="button" class="secondary" hidden>分享搭配</button></div>
+<section id="stylist-panel" class="stylist-panel" aria-label="穿搭助理">
+<div class="stylist-head"><div><span class="eyebrow">YOUR STYLIST</span><h2>下一句，你来定。</h2></div><button type="button" id="undo-look" class="text-btn" hidden>撤回上一步</button></div>
+<p id="stylist-reply" role="status">告诉衣橱你明天要去哪，或者直接点衣服换一件。</p><div id="stylist-next" class="chips" hidden></div>
+<form id="stylist-form"><label class="visually-hidden" for="stylist-input">对穿搭助理说一句</label><input id="stylist-input" type="text" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="比如：换成平底鞋，其他别动"><button type="submit" class="primary" aria-label="发送">↑</button></form>
+<div class="chips stylist-chips"><button type="button" data-intent="换成平底鞋，其他别动">换平底鞋</button><button type="button" data-intent="明晚有约会，想柔和一点">晚上约会</button><button type="button" data-intent="舒服一点">舒服一点</button></div>
+<div class="home-actions" hidden><button id="quick-top" class="text-btn" type="button">重新搭一套</button></div>
 </section>
-<div id="home-empty" class="feature-card">
+<section id="result" class="look-panel studio" tabindex="-1" hidden aria-label="明日搭配">
+<div class="look-head"><div><span id="result-kicker" class="eyebrow">THE OUTFIT STUDIO</span><h2 id="outfit-title">明日一套</h2></div><span id="look-badge" class="badge" hidden>已留好</span></div>
+<div class="studio-stage"><div class="studio-stage-index" aria-hidden="true">THE TOMORROW EDIT <span>01</span></div><div id="look" class="studio-grid"></div><div id="studio-palette" class="studio-palette" aria-label="搭配配色"></div></div>
+<div id="studio-strip" class="studio-strip"></div>
+<div class="studio-caption"><p id="reason"></p><ul id="warnings" class="warnings"></ul></div>
+<div class="actions studio-actions"><button id="save-look" type="button" class="primary">就穿这套</button><button id="share-look" type="button" class="secondary" hidden>分享搭配</button></div>
+</section>
+<div id="home-empty" class="feature-card cover-splash">
 <div class="feature-copy"><span class="eyebrow">THE DAILY EDIT</span><h2 id="feature-title">让常穿的几件，搭出新鲜感。</h2><p id="feature-text">拍下上衣、下装（或连衣裙）和鞋，就可以开始搭配。</p><a href="#closet" id="start-closet" class="primary">拍下第一件 <span aria-hidden="true">↗</span></a></div>
-<svg class="feature-art" viewBox="0 0 180 210" aria-hidden="true"><path d="M30 188a62 62 0 0 1-14-40V69a63 63 0 0 1 126 0v79a63 63 0 0 1-28 53" fill="none" stroke="#cab8a5"/><path d="M68 58c0-20 24-20 24-6 0 8-11 8-11 17v8m0 0-48 31q-4 5 2 5h92q6 0 1-5L81 77Z" fill="none" stroke="#8b5958" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 115c-6 23-15 34-24 57 18 13 46 18 70 17l19-10c-14-23-21-43-20-64l-17-1c-1 15-15 15-18 0Z" fill="#b98086" opacity=".75"/><path d="M77 130c-2 21-4 38-12 54m24-55c3 17 5 36 13 52" fill="none" stroke="#75494f" opacity=".6"/></svg>
+<div class="cover-photo" aria-hidden="true"></div>
 </div>
 <div id="recommend-status" class="notice" role="status" hidden></div>
-<div class="home-actions"><button id="quick-top" class="primary" type="button">给我搭一套 <span aria-hidden="true">↗</span></button><button id="intent-open" class="secondary" type="button">说说明天的安排</button></div>
-<details id="intention" class="panel fold"><summary>今天想怎么穿</summary><div class="inside">
-<form id="recommend">
-<label for="plans">一句话就够了</label><textarea id="plans" rows="2" maxlength="300" placeholder="明天见客户，晚上约会，不想穿高跟鞋。"></textarea>
-<div class="chips"><button type="button" data-example="明天见客户，晚上约会，不穿高跟鞋">见客户＋约会</button><button type="button" data-example="想穿舒服一点，走路比较多">想舒服一点</button><button type="button" data-example="明天去运动，不要裙子">去运动</button></div>
-<details class="tiny-fold"><summary>选场合或心情（可选）</summary><div class="grid2">
-<label>场合<select id="occasion"><option value="daily">日常</option><option value="work">工作</option><option value="date">约会</option><option value="sport">运动</option><option value="formal">正式</option></select></label>
-<label>心情<select id="mood"><option value="calm">随日常</option><option value="comfort">舒服</option><option value="fresh">清爽</option><option value="bold">亮眼</option></select></label>
-</div></details>
-<button class="primary" type="submit">按这个搭一套 <span aria-hidden="true">↗</span></button>
-</form></div></details>
+
 <div class="trial" id="trial"><button id="demo" class="text-btn" type="button">用示例衣橱预览</button><span>不会写入你的衣橱</span></div>
 <button id="end-demo" class="demo-banner" type="button" hidden>当前是示例衣橱 · 退出预览</button>
 </section>
@@ -105,6 +104,7 @@
 <a href="#closet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6a2 2 0 114 0c0 2-2 2-2 4l8 5c2 1 1 3-1 3H5c-2 0-3-2-1-3l8-5"/></svg><span>衣橱</span></a>
 <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 013 3v13H7a2 2 0 01-2-2zm0 13c0-1 1-2 2-2h12M9 8h6"/></svg><span>日记</span></a>
 </nav>
+<dialog id="swap-sheet" aria-labelledby="swap-title"><div class="swap-bar"><div><span class="eyebrow">JUST ONE PIECE</span><h2 id="swap-title">只换这一件</h2></div><button id="swap-close" class="secondary" type="button" aria-label="关闭换件面板">×</button></div><p id="swap-note" role="status"></p><div id="swap-list" class="swap-list"></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 <noscript>请在 Safari 或 Chrome 中打开并启用 JavaScript。</noscript>
 </body>
