@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>小蛙 · 本地助理</title>
+<style>
+:root{font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#14392e;background:#f2f5ef;--ink:#14392e;--green:#17664b;--line:#ccdad0;--muted:#53695e;--paper:#fff;--mint:#e4f2e7;--sand:#f7f3e8}
+*{box-sizing:border-box}body{margin:0}button,input,textarea{font:inherit}button,a{touch-action:manipulation}button{cursor:pointer;padding:.49rem .85rem;border:1px solid transparent;border-radius:9px;background:var(--green);color:white;font-weight:600}button:hover{filter:brightness(.92)}button.quiet,a.quiet{background:#eef5ef;color:#285440}button.danger{color:#8a3128;background:#faf1ec}button:disabled{opacity:.53;cursor:not-allowed}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #336fb0;outline-offset:2px}[hidden]{display:none!important}a{color:var(--green)}.skip{position:absolute;left:1rem;top:-10rem;background:white;color:var(--ink);padding:.5rem;z-index:2}.skip:focus{top:1rem}
+header{background:#fbfcf8;border-bottom:1px solid var(--line)}.head{max-width:1460px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.95rem 1.45rem}.brand{display:flex;align-items:center;gap:.65rem}.mark{display:grid;place-items:center;border-radius:12px;background:#1d614c;color:white;width:36px;height:36px;font-weight:800}.brand h1{font-size:1.15rem;margin:0}.eyebrow{letter-spacing:.12em;color:var(--muted);font-size:.68rem;font-weight:700}.pill{background:var(--mint);color:#21523b;padding:.26rem .65rem;border-radius:20px;font-size:.77rem}.meta,small,time{color:var(--muted);font-size:.83rem}.headlinks{display:flex;gap:1rem;align-items:center}.headlinks a{font-size:.88rem}
+main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-columns:minmax(160px,.68fr) minmax(330px,2.2fr) minmax(230px,.95fr);gap:1rem;align-items:start}aside,.chat{border:1px solid var(--line);border-radius:15px;background:var(--paper);min-width:0}.rail,.desk{padding:1rem}.line{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:1.08rem}h3{font-size:.95rem}.sectionlabel{margin:.2rem 0 .7rem}.stack{display:grid;gap:.5rem}.threads{list-style:none;margin:.75rem 0 0;padding:0;max-height:54vh;overflow:auto}.threads li{margin:3px 0}.threads button{background:transparent;text-align:left;color:var(--ink);width:100%;font-weight:500;overflow-wrap:anywhere}.threads button[aria-current=true]{background:var(--mint);border-color:#9fc7aa}.chat{overflow:hidden}.chat-head,.composer{padding:1rem 1.15rem}.chat-head{border-bottom:1px solid var(--line)}.messages{min-height:35vh;max-height:55vh;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.85rem;scrollbar-gutter:stable}.bubble{max-width:94%;padding:.65rem .85rem;border:1px solid #dce6dd;border-radius:12px;align-self:flex-start;background:#f7f9f6}.bubble.human{align-self:flex-end;background:var(--mint);border-color:#c7dece}.bubble p,.record p,.wrap{white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:.75rem;font-weight:700;color:#496354;margin-bottom:.18rem}.empty{background:#f5f8f2;padding:1rem;border-radius:10px;color:var(--muted)}.composer{border-top:1px solid var(--line)}label,summary{font-weight:600}textarea,input{width:100%;border-radius:8px;border:1px solid #a4b9aa;padding:.48rem .62rem;background:white;color:var(--ink)}textarea{resize:vertical}form .line{margin-top:.4rem}.fieldlabel{font-size:.84rem}.field{margin-top:.35rem}.mutestatus{font-size:.8rem;color:var(--muted)}details{border-top:1px solid var(--line);padding:.65rem 0}details:first-of-type{margin-top:.55rem}summary{cursor:pointer;overflow-wrap:anywhere}details[open] summary{margin-bottom:.55rem}.recordlist{list-style:none;padding:0;margin:.55rem 0 0;display:grid;gap:.4rem;max-height:44vh;overflow:auto}.record{padding:.55rem .65rem;background:#f5f7f1;border-radius:7px;font-size:.9rem;overflow-wrap:anywhere}.record .line button{padding:.24rem .55rem;font-size:.78rem}.record .line{margin-top:.35rem}.count{color:var(--muted);font-size:.78rem;font-weight:500}.notice{max-width:1440px;margin:.25rem auto;padding:0 1.3rem;font-size:.87rem;color:#77401d;min-height:1.25rem}.desk .meta{margin:.3rem 0 .5rem}.desk form button,.rail form button{font-size:.83rem}.inline-nav{display:none}.foot{max-width:1460px;margin:0 auto 1rem;padding:0 1.3rem}
+@media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
+</style>
+</head>
+<body>
+<a href="#prompt" class="skip">跳到消息输入框</a>
+<header><div class="head"><div class="brand"><span class="mark" aria-hidden="true">蛙</span><div><div class="eyebrow">本地个人工作台</div><h1>小蛙 · 助理</h1></div></div><div class="headlinks"><span class="pill" id="mode">连接中</span><a href="/">多附件工作台 ↗</a></div></div></header>
+<nav class="inline-nav" aria-label="页面区块"><a href="#chat">对话</a><a href="#sessions">历史会话</a><a href="#desk">记忆与待办</a></nav>
+<div id="notice" class="notice" role="status" aria-live="polite"></div>
+<main>
+<aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel">会话</h2>
+<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="eyebrow">当前对话</div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
+<div class="messages" id="messages" aria-label="会话历史" tabindex="0"></div>
+<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea><div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">Ctrl / ⌘ + Enter 发送</span><button type="submit" id="send">发送</button></div></form>
+</section>
+<aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
+<details id="alertPanel" open><summary>到期提醒 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><ul id="reminders" class="recordlist"></ul></details>
+<details><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p><form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label><input id="memText" maxlength="1000" required placeholder="例如：周报用中文写"><button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
+<details><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><ul id="drafts" class="recordlist"></ul></details>
+</aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],model_enabled:false};
+let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
+const say=text=>{$('notice').textContent=text};
+const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
+const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
+function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
+async function api(path='',data){
+ let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store'})}
+ catch{throw Error('无法联系本机服务，请确认服务仍在运行。')}
+ let v;try{v=await r.json()}catch{throw Error('本机服务未返回有效数据。')}
+ if(!r.ok)throw Error(typeof v.error==='string'?v.error:'操作失败，请刷新核对状态。');return v;
+}
+function msgList(messages,scroll=false){
+ const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
+ const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+ box.replaceChildren();if(!messages.length){box.append(tag('p',active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。','empty'));return}
+ for(const m of messages){
+  const mine=m.role==='user'||m.role==='human',bubble=tag('div',null,'bubble'+(mine?' human':''));
+  bubble.append(tag('div',(mine?'你':m.role==='system'?'系统':'小蛙')+(m.created_at?' · '+dt(m.created_at):''),'who'),tag('p',textOf(m)));box.append(bubble);
+ }
+ if(scroll||bottom)box.scrollTop=box.scrollHeight;
+}
+function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.active',id);else localStorage.removeItem('dottttt.assistant.active')}catch{}}
+function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
+async function select(id,focus=false){
+ if(sending||threadBusy)return;
+ active=id;localActive(id);messageKey='';renderKey='';draw();
+ const rev=++historyVersion;
+ if(!id){msgList([]);return}
+ $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
+ try{const d=await api('/threads/'+encodeURIComponent(id));
+ if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true);
+ if(focus)$('prompt').focus();
+ }catch(e){if(rev===historyVersion){$('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));say(e.message)}}
+}
+function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
+function drawThreads(){
+ const list=$('threads');list.replaceChildren();for(const t of state.threads){
+  const li=tag('li'),id=idOf(t);const b=btn(threadTitle(t),()=>{say('');select(id,true)},'');
+  b.setAttribute('aria-current',String(id===active));b.disabled=sending||threadBusy;li.append(b);list.append(li);
+ }
+ if(!state.threads.length)list.append(tag('li','暂无历史会话。','meta'));
+ $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
+}
+function records(id,rows,empty,build){
+ const list=$(id);list.replaceChildren();
+ if(!rows.length){list.append(tag('li',empty,'meta'));return}
+ for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
+}
+const decision=x=>String(x.status??x.state??'pending');
+const stateNames={pending:'待处理',pending_approval:'待审批',draft:'待审批',scheduled:'已计划',fired:'已触发',triggered:'已触发',sent:'已触发',done:'已完成',dismissed:'已读',approved:'已批准',rejected:'已拒绝',denied:'已拒绝',cancelled:'已取消'};
+function draw(){
+ const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();
+ $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
+ $('modeInfo').textContent=state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。';
+ const alerts=state.alerts.filter(a=>!a.dismissed&&!a.dismissed_at&&decision(a)!=='dismissed');
+ $('alertCount').textContent='('+alerts.length+')';$('memCount').textContent='('+state.memory.length+')';
+ $('reminderCount').textContent='('+state.reminders.length+')';$('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
+ records('alerts',alerts,'暂无未读提醒。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)),btn('标为已读',()=>act('alerts',{id:r.id,dismiss:true},'提醒已标记为已读。')));li.append(row)});
+ records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')))});
+ records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(btn('删除记忆',()=>{if(confirm('删除这条本机记忆？'))act('memory',{id:r.id,delete:true},'记忆已删除。')},'danger'));li.append(row)});
+ records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{const status=decision(r),row=tag('div',null,'line');li.append(tag('p',textOf(r)));row.append(tag('small',stateNames[status]||status));
+ if(['pending','pending_approval','draft','waiting'].includes(status)){row.append(btn('批准',()=>act('drafts',{id:r.id,approve:true},'已批准草稿。')),btn('拒绝',()=>act('drafts',{id:r.id,approve:false},'已拒绝草稿。'),'danger'))}
+ if(status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(idOf(r));link.download='approved-draft.md';row.append(link)}
+ li.append(row)});
+ $('send').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
+ $('sendStatus').textContent=sending?'等待本机回答，请勿重复发送…':'Ctrl / ⌘ + Enter 发送';
+}
+async function refresh(first=false){
+ const rev=++version,d=await api();if(rev!==version)return;
+ for(const k of ['threads','memory','reminders','alerts','drafts'])state[k]=Array.isArray(d[k])?d[k]:[];
+ state.model_enabled=Boolean(d.model_enabled);
+ const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
+ if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新的到期提醒，请查看「到期提醒」。')}seenAlerts=now;
+ draw();
+ if(first){const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];await select(t?idOf(t):null)}
+}
+async function act(path,payload,success,after){
+ const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
+ try{await api('/'+path,payload);if(after)after();await refresh();say(success)}catch(e){say(e.message)}finally{pending.delete(lock)}
+}
+async function makeThread(title){
+ const created=await api('/threads',{title});const id=idOf(created);
+ if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
+ active=id;localActive(id);++historyVersion;messageKey='';msgList([]);await refresh();return id;
+}
+$('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
+ try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
+$('sendForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
+ sending=true;++historyVersion;draw();say('');
+ try{let id=active;if(!id)id=await makeThread(text.slice(0,36));const reply=await api('/threads/'+encodeURIComponent(id),{text});
+ if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
+ msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';say('');await refresh();
+ }catch(err){say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。')}finally{sending=false;draw()}};
+$('prompt').onkeydown=e=>{if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('sendForm').requestSubmit()}};
+$('memForm').onsubmit=e=>{e.preventDefault();const text=$('memText').value.trim();if(text)act('memory',{text},'记忆已保存。',()=>{$('memText').value=''})};
+$('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();if(text)act('drafts',{text},'草稿已进入审批队列。',()=>{$('draftText').value=''})};
+$('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(),due=new Date($('remTime').value);
+ if(!text||Number.isNaN(+due)||+due<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
+ act('reminders',{text,due_at:due.toISOString()},'提醒已设定。',()=>{$('remText').value='';$('remTime').value=''})};
+try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
+refresh(true).catch(e=>say(e.message));
+setInterval(()=>{if(!document.hidden)refresh().catch(()=>say('与本机服务的连接中断。'))},10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh().catch(e=>say(e.message))});
+</script>
+</body></html>

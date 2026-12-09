@@ -1,0 +1,464 @@
+"""Dottttt local personal assistant: native Tk shell, no external services."""
+import argparse
+import http.client
+import json
+import queue
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+from desktop import ClientError, LocalAPI
+
+BASE = "/api/assistant"
+
+
+def thread_path(identifier):
+    if not isinstance(identifier, str) or not identifier or identifier in (".", ".."):
+        raise ClientError("会话编号无效。")
+    return BASE + "/threads/" + quote(identifier, safe="")
+
+
+def local_to_utc(text):
+    # astimezone() applies the host's time zone for the specified local date.
+    try:
+        value = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").astimezone()
+    except ValueError:
+        raise ValueError("时间格式应为 2026-12-18 14:30（本机时间）。") from None
+    if value <= datetime.now(timezone.utc):
+        raise ValueError("请选择将来的提醒时间。")
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def local_stamp(raw):
+    if not raw:
+        return ""
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone().strftime("%m-%d %H:%M")
+    except (ValueError, TypeError, OverflowError):
+        return str(raw)
+
+
+class AssistantAPI(LocalAPI):
+    def chat(self, identifier, text):
+        """Give long chat turns a separate local read timeout."""
+        path = thread_path(identifier)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=135)
+        try:
+            body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+            conn.request("POST", path, body, {"Accept": "application/json", "Content-Type": "application/json"})
+            response = conn.getresponse()
+            limit = 8 * 1024 * 1024
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                raise ClientError("回复过大，未显示。请刷新会话记录。")
+            try:
+                doc = json.loads(raw)
+            except (ValueError, UnicodeError):
+                raise ClientError(f"未收到有效回复（HTTP {response.status}）。") from None
+            if not isinstance(doc, dict):
+                raise ClientError("回复格式异常，请刷新会话。")
+            if not 200 <= response.status < 300:
+                raise ClientError(str(doc.get("error") or f"HTTP {response.status}")[:400])
+            return doc
+        except (OSError, http.client.HTTPException) as exc:
+            raise ClientError("未收到完整回复。请刷新会话核对是否已保存，再决定是否重发。") from exc
+        finally:
+            conn.close()
+
+
+def brief(text, limit=56):
+    return " ".join(str(text or "").split())[:limit] or "（空）"
+
+
+def row_id(row):
+    return str(row.get("id") or row.get("thread_id") or "")
+
+
+def row_text(row):
+    return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
+
+
+class AssistantWindow:
+    def __init__(self, root, api):
+        import tkinter as tk
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+        self.tk, self.ttk, self.root, self.api = tk, ttk, root, api
+        self.inbox = queue.Queue()
+        self.active = set()
+        self.chat_id, self.history_number = None, 0
+        self.snapshot = {}
+        self.thread_rows = []
+        self.typed = {}
+        self.panels = {}
+        self.last_alerts = None
+        self.labels = {"pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
+                       "scheduled": "待提醒", "fired": "已提醒"}
+        root.title("Dottttt · 个人助手")
+        root.geometry("990x710")
+        root.minsize(700, 500)
+        outer = ttk.Frame(root, padding=14)
+        outer.pack(fill="both", expand=True)
+        top = ttk.Frame(outer)
+        top.pack(fill="x")
+        ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold")).pack(side="left")
+        ttk.Button(top, text="多文件工作台 ↗", command=self.open_files).pack(side="right")
+        ttk.Button(top, text="刷新", command=lambda: self.refresh(True)).pack(side="right", padx=8)
+        self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
+        ttk.Label(outer, textvariable=self.connection).pack(anchor="w", pady=(3, 9))
+        self.tabs = ttk.Notebook(outer)
+        self.tabs.pack(fill="both", expand=True)
+        self.chat_tab = ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(self.chat_tab, text=" 对话 ")
+        split = ttk.Panedwindow(self.chat_tab, orient="horizontal")
+        split.pack(fill="both", expand=True)
+        side = ttk.Frame(split, padding=(0, 0, 8, 0))
+        conv = ttk.Frame(split, padding=(8, 0, 0, 0))
+        split.add(side, weight=1)
+        split.add(conv, weight=4)
+        self.new_button = ttk.Button(side, text="＋ 新建会话", command=self.new_thread)
+        self.new_button.pack(fill="x", pady=(0, 5))
+        self.threads = tk.Listbox(side, width=22, height=9, exportselection=False)
+        self.threads.pack(fill="both", expand=True)
+        self.threads.bind("<<ListboxSelect>>", self.select_thread)
+        self.chat_title = tk.StringVar(value="开始与本地助手对话")
+        ttk.Label(conv, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=12, state="disabled")
+        self.history.pack(fill="both", expand=True, pady=7)
+        self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
+        self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
+        self.compose.pack(fill="x")
+        self.compose.bind("<Control-Return>", lambda e: self.send_key())
+        if sys.platform == "darwin":
+            self.compose.bind("<Command-Return>", lambda e: self.send_key())
+        footer = ttk.Frame(conv)
+        footer.pack(fill="x", pady=(5, 0))
+        ttk.Label(footer, text="Ctrl + Enter 发送").pack(side="left")
+        self.send_button = ttk.Button(footer, text="发送", command=self.send)
+        self.send_button.pack(side="right")
+        self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("删除所选", self.del_memory)])
+        self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder)])
+        self.make_panel("alerts", "通知", "到期提醒显示在这里；点选一条可查看全文。", [("标为已读", self.dismiss_alert)])
+        self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
+        self.status = tk.StringVar(value="正在读取工作台…")
+        ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
+        self.write_history([])
+        self.root.after(50, self.pump)
+        self.root.after(0, lambda: self.refresh(True))
+        self.root.after(7000, self.tick)
+
+    def make_panel(self, key, title, hint, actions):
+        from tkinter.scrolledtext import ScrolledText
+        frame = self.ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(frame, text=f" {title} ")
+        self.ttk.Label(frame, text=hint).pack(anchor="w")
+        bar = self.ttk.Frame(frame)
+        bar.pack(fill="x", pady=8)
+        for text, fn in actions:
+            self.ttk.Button(bar, text=text, command=fn).pack(side="left", padx=(0, 6))
+        box = self.tk.Listbox(frame, height=7, exportselection=False)
+        box.pack(fill="x")
+        detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
+        detail.pack(fill="both", expand=True, pady=(8, 0))
+        self.panels[key] = (frame, title, box, detail)
+        box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
+
+    def update_controls(self):
+        self.send_button.configure(state="disabled" if "send" in self.active else "normal")
+        self.new_button.configure(state="disabled" if {"create", "send"} & self.active else "normal")
+
+    def run(self, key, work, on_done, *, on_error=None, notice=None):
+        if key in self.active:
+            return False
+        self.active.add(key)
+        self.update_controls()
+        if notice:
+            self.status.set(notice)
+        def background():
+            try:
+                job = (key, on_done, work())
+            except Exception as exc:
+                problem = str(exc) if isinstance(exc, (ClientError, ValueError)) else "操作失败，请刷新并检查本机服务。"
+                job = (key, on_error or self.status.set, problem)
+            self.inbox.put(job)
+        threading.Thread(target=background, daemon=True).start()
+        return True
+
+    def pump(self):
+        try:
+            while True:
+                key, callback, value = self.inbox.get_nowait()
+                self.active.discard(key)
+                self.update_controls()
+                try:
+                    callback(value)
+                except (KeyError, TypeError, ValueError, IndexError):
+                    self.status.set("本机服务的数据格式不匹配，请检查服务与客户端版本。")
+        except queue.Empty:
+            pass
+        self.root.after(70, self.pump)
+
+    def tick(self):
+        self.refresh(False)
+        self.root.after(7000, self.tick)
+
+    def refresh(self, explicit=False):
+        def applied(snapshot):
+            self.snapshot = snapshot
+            mode = "已连接本地模型" if snapshot.get("model_enabled") else "离线模式（未启用模型）"
+            self.connection.set(f"127.0.0.1:{self.api.port}  ·  {mode}")
+            self.thread_rows = snapshot.get("threads") or []
+            self.threads.delete(0, "end")
+            for row in self.thread_rows:
+                self.threads.insert("end", brief(row.get("title") or "新会话", 32))
+            self.mark_thread()
+            for key in self.panels:
+                self.fill_panel(key)
+            alerts = {row_id(r) for r in snapshot.get("alerts", []) if not r.get("dismissed")}
+            active_chat = "send" in self.active
+            if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
+                self.status.set("有新提醒，请查看「通知」。")
+            self.last_alerts = alerts
+            if explicit and not self.thread_rows and not active_chat:
+                self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
+            if self.chat_id is None and self.thread_rows and not active_chat:
+                self.activate(row_id(self.thread_rows[0]))
+            elif explicit and self.chat_id and not active_chat:
+                self.load_history(self.chat_id)
+        def disconnected(msg):
+            self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
+            if explicit:
+                self.status.set(msg)
+        self.run("snapshot", lambda: self.api.request(BASE), applied,
+                 on_error=disconnected, notice="正在刷新…" if explicit else None)
+
+    def selected_record(self, key):
+        rows = self.snapshot.get(key) or []
+        index = self.panels[key][2].curselection()
+        return rows[index[0]] if index and index[0] < len(rows) else None
+
+    def fill_panel(self, key):
+        frame, title, box, detail = self.panels[key]
+        rows = self.snapshot.get(key) or []
+        previous = getattr(box, "_focus_id", None)
+        box.delete(0, "end")
+        choice = 0
+        for i, r in enumerate(rows):
+            if row_id(r) == previous:
+                choice = i
+            state = self.labels.get(r.get("state"), "")
+            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key == "drafts" else "")
+            label = (prefix + "    " if prefix else "") + brief(row_text(r))
+            box.insert("end", label)
+        if rows:
+            box.selection_set(choice)
+        self.panel_detail(key)
+        count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
+        self.tabs.tab(frame, text=f" {title} ({count}) ")
+
+    def panel_detail(self, key):
+        _, _, box, detail = self.panels[key]
+        row = self.selected_record(key)
+        box._focus_id = row_id(row) if row else None
+        value = row_text(row) if row else "暂无记录。"
+        if row and key == "reminders":
+            value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+        if row and key == "drafts":
+            value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
+        detail.configure(state="normal")
+        detail.delete("1.0", "end")
+        detail.insert("end", value)
+        detail.configure(state="disabled")
+
+    def mark_thread(self):
+        self.threads.selection_clear(0, "end")
+        for i, row in enumerate(self.thread_rows):
+            if row_id(row) == self.chat_id:
+                self.threads.selection_set(i)
+                self.threads.see(i)
+                self.chat_title.set(brief(row.get("title") or "新会话"))
+                break
+
+    def select_thread(self, _=None):
+        ix = self.threads.curselection()
+        if ix and ix[0] < len(self.thread_rows):
+            identifier = row_id(self.thread_rows[ix[0]])
+            if identifier and identifier != self.chat_id:
+                self.activate(identifier)
+
+    def activate(self, identifier):
+        if not identifier:
+            return
+        self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
+        self.chat_id = identifier
+        self.compose.delete("1.0", "end")
+        self.compose.insert("1.0", self.typed.get(identifier, ""))
+        self.mark_thread()
+        self.write_history([], empty="正在读取会话…")
+        self.load_history(identifier)
+
+    def load_history(self, identifier):
+        self.history_number += 1
+        version = self.history_number
+        def show(doc):
+            if self.chat_id == identifier and self.history_number == version:
+                self.write_history(doc.get("messages", []))
+                if "send" not in self.active:
+                    self.status.set("会话已就绪。")
+        self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show)
+
+    def write_history(self, messages, empty="当前没有消息。输入问题，即可开始。"):
+        self.history.configure(state="normal")
+        self.history.delete("1.0", "end")
+        if not messages:
+            self.history.insert("end", empty)
+        speakers = {"user": "你", "assistant": "助手", "system": "系统"}
+        for m in messages:
+            role = speakers.get(m.get("role"), "消息")
+            stamp = local_stamp(m.get("created_at"))
+            self.history.insert("end", role + ("   " + stamp if stamp else "") + "\n", "speaker")
+            self.history.insert("end", row_text(m) + "\n\n")
+        self.history.configure(state="disabled")
+        self.history.see("end")
+
+    def new_thread(self):
+        from tkinter import simpledialog
+        title = simpledialog.askstring("新建会话", "会话标题：", parent=self.root, initialvalue="新会话")
+        if title and title.strip():
+            def created(doc):
+                self.activate(row_id(doc.get("thread", doc)))
+                self.refresh()
+            self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title.strip()}),
+                     created, notice="正在新建会话…")
+
+    def send_key(self):
+        self.send()
+        return "break"
+
+    def send(self):
+        if "send" in self.active:
+            return
+        initial = self.chat_id
+        text = self.compose.get("1.0", "end-1c").strip()
+        if not text or len(text) > 8000:
+            self.status.set("请输入 1 至 8000 字再发送。")
+            return
+        created = []
+        def work():
+            identifier = initial
+            if not identifier:
+                doc = self.api.request(BASE + "/threads", {"title": brief(text, 32)})
+                identifier = row_id(doc.get("thread", doc))
+                created.append(identifier)
+            return identifier, self.api.chat(identifier, text)
+        def received(pair):
+            identifier, doc = pair
+            if self.chat_id == initial or self.chat_id == identifier:
+                self.chat_id = identifier
+                self.history_number += 1
+                if self.compose.get("1.0", "end-1c").strip() == text:
+                    self.compose.delete("1.0", "end")
+                self.write_history(doc.get("messages", []))
+            elif self.typed.get(initial, "").strip() == text:
+                self.typed.pop(initial, None)
+            self.status.set("回复已保存至本机会话。")
+            self.refresh()
+        def failed(msg):
+            if created and self.chat_id is None:
+                self.chat_id = created[0]
+            self.status.set(msg)
+            self.refresh()
+        self.run("send", work, received, on_error=failed, notice="正在等待本机助手回复，可切换标签查看其他内容…")
+
+    def mutate(self, area, data):
+        def done(_):
+            self.status.set("已保存。")
+            self.refresh()
+        self.run("change-" + area, lambda: self.api.request(BASE + "/" + area, data), done,
+                 notice="正在保存至本机…")
+
+    def prompt_text(self, title, question):
+        from tkinter import simpledialog
+        value = simpledialog.askstring(title, question, parent=self.root)
+        return value.strip() if value else ""
+
+    def require_selection(self, key):
+        r = self.selected_record(key)
+        if not r:
+            self.status.set("请先选择一条记录。")
+        return r
+
+    def add_memory(self):
+        value = self.prompt_text("新增记忆", "希望助手长期记住什么？")
+        if value:
+            self.mutate("memory", {"text": value})
+
+    def del_memory(self):
+        from tkinter import messagebox
+        r = self.require_selection("memory")
+        if r and messagebox.askyesno("删除记忆", f"删除这条记忆？\n\n{brief(row_text(r), 100)}", parent=self.root):
+            self.mutate("memory", {"id": row_id(r), "delete": True})
+
+    def add_reminder(self):
+        from tkinter import simpledialog
+        text = self.prompt_text("新建提醒", "提醒你做什么？")
+        if not text:
+            return
+        start = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+        value = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分）：", parent=self.root, initialvalue=start)
+        if value is not None:
+            try:
+                self.mutate("reminders", {"text": text, "due_at": local_to_utc(value)})
+            except ValueError as exc:
+                self.status.set(str(exc))
+
+    def dismiss_alert(self):
+        r = self.require_selection("alerts")
+        if r:
+            self.mutate("alerts", {"id": row_id(r), "dismiss": True})
+
+    def add_draft(self):
+        value = self.prompt_text("新建待确认草稿", "草稿内容：")
+        if value:
+            self.mutate("drafts", {"text": value})
+
+    def approve(self, approved):
+        from tkinter import messagebox
+        r = self.require_selection("drafts")
+        if r and messagebox.askyesno("确认操作", ("批准" if approved else "拒绝") + f"这条草稿？\n\n{brief(row_text(r), 140)}",
+                                     parent=self.root):
+            self.mutate("drafts", {"id": row_id(r), "approve": approved})
+
+    def open_files(self):
+        try:
+            path = Path(__file__).resolve().with_name("desktop.py")
+            subprocess.Popen([sys.executable, str(path), "--port", str(self.api.port)], cwd=path.parent)
+            self.status.set("已启动独立的本地多文件工作台。")
+        except OSError:
+            self.status.set("无法启动文件工作台，请在项目目录运行 python desktop.py。")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Dottttt 本地个人助手桌面客户端")
+    parser.add_argument("--port", type=int, default=8765, help="本机服务端口（默认 8765）")
+    args = parser.parse_args(argv)
+    try:
+        api = AssistantAPI(args.port)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        import tkinter as tk
+    except ImportError:
+        parser.exit(2, "此 Python 未安装 Tk，请使用带 Tcl/Tk 的 Python 或本地 Web 客户端。\n")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        parser.exit(2, f"无法打开图形窗口；请在桌面运行，或浏览 http://127.0.0.1:{api.port}/ 。\n")
+    AssistantWindow(root, api)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

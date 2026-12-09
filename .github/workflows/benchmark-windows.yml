@@ -1,0 +1,32 @@
+name: Windows local assistant regression
+on:
+  push:
+    branches: [feat/dot-benchmark]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: benchmark-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Run regression tests and real HTTP smoke
+        run: |
+          python -m unittest discover -v
+          python benchmark_smoke.py
+      - name: Verify native dependencies and entry points
+        run: |
+          python -c "import tkinter as tk; root=tk.Tk(); root.withdraw(); root.update(); root.destroy(); print('Windows Tk initialized')"
+          python server.py --help
+          python assistant_desktop.py --help

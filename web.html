@@ -6,7 +6,7 @@
 </style></head>
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span></div></header>
 <main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
-<p class="muted">选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
+<p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：对比三份项目周报，列出共同风险，并注明依据。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">

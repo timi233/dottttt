@@ -1,0 +1,84 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from assistant_store import AssistantStore
+
+
+class AssistantStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "private.db"
+        self.store = self.conn()
+
+    def conn(self):
+        store = AssistantStore(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def test_history_persistent_and_scoped(self):
+        a, b = [self.store.new_thread(n)["id"] for n in ("alpha", "beta")]
+        self.store.append(a, "user", "hello")
+        self.store.append(a, "assistant", "world")
+        later = self.conn()
+        self.assertEqual([r["text"] for r in later.history(a)], ["hello", "world"])
+        self.assertEqual(later.history(b), [])
+        self.assertEqual([r["id"] for r in later.threads()], [b, a])
+        for fn in [lambda: later.history("absent"), lambda: later.append(a, "system", "s"),
+                   lambda: later.append(b, "user", "\x00")]:
+            with self.assertRaises(ValueError):
+                fn()
+
+    def test_memory_write_delete_and_boundaries(self):
+        key = self.store.save_memory("synthetic preference")["id"]
+        self.assertEqual(self.conn().memory()[0]["id"], key)
+        self.assertTrue(self.store.delete_memory(key))
+        self.assertFalse(self.store.delete_memory(key))
+        self.assertEqual(self.conn().memory(), [])
+        for text in ("   ", "x" * 8193):
+            with self.assertRaises(ValueError):
+                self.store.save_memory(text)
+
+    def test_due_time_restart_and_dismiss(self):
+        r = self.store.schedule("read fixtures", "2030-02-03T09:00:00+08:00")
+        self.assertEqual(self.store.tick("2030-02-03T00:59:59.999999Z"), [])
+        after = self.conn()
+        alert, = after.tick("2030-02-03T01:00:00Z")
+        self.assertEqual(alert["reminder_id"], r["id"])
+        self.assertEqual(self.store.reminders()[0]["state"], "fired")
+        self.assertFalse(self.store.tick("2031-01-01T00:00Z"))
+        self.assertEqual(self.store.alerts(), [alert])
+        self.assertTrue(after.dismiss(alert["id"]))
+        self.assertFalse(after.dismiss(alert["id"]))
+        self.assertFalse(self.conn().alerts())
+
+    def test_invalid_dates(self):
+        for moment in ("2030-01-01", "2030-01-01T01:00", "2030-02-30T00:00Z", "", None):
+            with self.assertRaises(ValueError):
+                self.store.schedule("no", moment)
+
+    def test_concurrent_tick(self):
+        self.store.schedule("once", "2030-01-01T00:00Z")
+        two = [self.store, self.conn()]
+        with ThreadPoolExecutor(2) as pool:
+            outputs = list(pool.map(lambda s: s.tick("2030-02-01T00:00Z"), two))
+        self.assertEqual(sorted(map(len, outputs)), [0, 1])
+        self.assertEqual(len(self.conn().alerts()), 1)
+
+    def test_draft_terminal_decision(self):
+        one = self.store.draft("approved artifact")
+        two = self.store.draft("rejected artifact")
+        approved = self.store.decide(one["id"], True)
+        self.assertEqual((approved["text"], approved["state"]), ("approved artifact", "approved"))
+        self.assertEqual(self.conn().decide(one["id"], True), approved)
+        self.assertEqual(self.store.decide(two["id"], False)["state"], "rejected")
+        self.assertEqual(len(self.conn().drafts()), 2)
+        for key, choice in [(one["id"], False), (two["id"], True), (one["id"], 1), ("bad", True)]:
+            with self.assertRaises(ValueError):
+                self.store.decide(key, choice)
+
+
+if __name__ == "__main__":
+    unittest.main()

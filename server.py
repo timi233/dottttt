@@ -14,12 +14,15 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from inbox import Inbox
+from assistant_store import AssistantStore
+from assistant_api import AssistantAPI
 
 FILE_LIMIT = 256 * 1024
 BODY_LIMIT = (FILE_LIMIT + 2) // 3 * 4 + 8192
 MODEL_CHARS = 24000
 TYPES = {".txt", ".md", ".csv", ".json", ".tsv", ".log"}
 PAGE = Path(__file__).with_name("web.html")
+ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files))?\Z")
 
 
@@ -260,6 +263,26 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET":
                 if self.path == "/":
                     return self.reply(200, PAGE.read_text("utf-8").encode(), html=True)
+                if self.path == "/assistant":
+                    return self.reply(200, ASSISTANT_PAGE.read_bytes(), html=True)
+                artifact = re.fullmatch(r"/api/assistant/artifacts/([a-zA-Z0-9-]{12,80})", self.path)
+                if artifact:
+                    approved = next((d for d in self.server.assistant.store.drafts()
+                                     if d.get("id") == artifact[1] and (d.get("state") or d.get("status")) == "approved"), None)
+                    if not approved:
+                        raise Problem(404, "找不到已批准的交付物。")
+                    b = approved["text"].encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                    self.send_header("Content-Disposition", "attachment; filename=approved-output.md")
+                    self.send_header("Content-Length", str(len(b)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(b)
+                    return
+                if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
+                    return self.reply(200, self.server.assistant.handle("GET", self.path))
                 if self.path == "/api/config":
                     return self.reply(200, {"mode":"local-model" if wb.model else "offline",
                                            "model":wb.model, "max_file_bytes":FILE_LIMIT,
@@ -279,6 +302,12 @@ class Handler(BaseHTTPRequestHandler):
                 p = json.loads(self.rfile.read(size))
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
+                if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
+                    try:
+                        res = self.server.assistant.handle("POST", self.path, p)
+                    except ValueError as exc:
+                        raise Problem(400, str(exc)[:300] or "无效的工作台请求。") from None
+                    return self.reply(200, res)
                 if self.path == "/api/tasks":
                     return self.reply(201, wb.new(p))
                 if match and match[2] == "files":
@@ -303,13 +332,35 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
     try:
         wb = Workbench(db, model, model_port)
         httpd.workbench = wb
+        store = None
+        scheduler = None
+        stop = threading.Event()
         try:
+            store = AssistantStore(str(db))
+            httpd.assistant = AssistantAPI(store, model, model_port)
+
+            def background():
+                while not stop.is_set():
+                    try:
+                        store.tick()
+                    except sqlite3.Error:
+                        # A transient unavailable DB should not kill scheduling.
+                        pass
+                    stop.wait(1)
+
+            scheduler = threading.Thread(target=background, name="local-reminders", daemon=True)
+            scheduler.start()
             print(f"Local Assistant: http://127.0.0.1:{httpd.server_port}/  [" + ("local-model" if model else "offline") + "]", flush=True)
             httpd.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            stop.set()
+            if scheduler:
+                scheduler.join()
             wb.close()
+            if store is not None and hasattr(store, "close"):
+                store.close()
     finally:
         httpd.server_close()
 
