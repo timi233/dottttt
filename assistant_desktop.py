@@ -94,7 +94,7 @@ class AssistantWindow:
         self.typed = {}
         self.panels = {}
         self.last_alerts = None
-        self.labels = {"pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
+        self.labels = {"written": "已写入", "pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
                        "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消",
                        "open": "待跟进", "done": "已完成"}
         root.title("Dottttt · 个人助手")
@@ -144,7 +144,10 @@ class AssistantWindow:
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "到期提醒显示在这里；点选一条可查看全文。", [("标为已读", self.dismiss_alert)])
-        self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
+        self.make_panel("actions", "文件写入", "先核对完整正文与绝对路径。仅在本机交付目录新建文件，不覆盖、不发送。",
+                        [("批准并写入 / 重试", lambda: self.decide_write(True)),
+                         ("拒绝写入", lambda: self.decide_write(False))])
+        self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("生成写入预览", self.preview_write), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
         self.status = tk.StringVar(value="正在读取工作台…")
         ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
         self.write_history([])
@@ -252,8 +255,8 @@ class AssistantWindow:
             if row_id(r) == previous:
                 choice = i
             state = self.labels.get(r.get("state"), "")
-            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups") else "")
-            label = (prefix + "    " if prefix else "") + brief(row_text(r))
+            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
+            label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
         if rows:
             box.selection_set(choice)
@@ -274,6 +277,11 @@ class AssistantWindow:
             value += "\n\n下一步：" + row["next_step"]
             if row.get("due_at"):
                 value += "\n原提醒时间：" + local_stamp(row["due_at"])
+        if row and key == "actions":
+            label = {"pending": "待核对", "approved": "已批准，等待写入回执",
+                     "written": "已写入", "rejected": "已拒绝"}.get(row["state"], row["state"])
+            value = (f"操作：新建本机 Markdown 文件（不覆盖）\n标题：{row['title']}\n"
+                     f"路径：{row['destination']}\n状态：{label}\n\n正文：\n{row['text']}")
         if row and key == "drafts":
             value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
         detail.configure(state="normal")
@@ -480,6 +488,30 @@ class AssistantWindow:
         value = self.prompt_text("新建待确认草稿", "草稿内容：")
         if value:
             self.mutate("drafts", {"text": value})
+
+    def preview_write(self):
+        r = self.require_selection("drafts")
+        if not r:
+            return
+        title = self.prompt_text("本机文件写入", "给这份交付物起个标题（不会作为路径）：")
+        if not title:
+            return
+        def show(preview):
+            self.panels["actions"][2]._focus_id = preview["id"]
+            self.tabs.select(self.panels["actions"][0])
+            self.status.set("仅生成了预览，未写入文件。")
+            self.refresh()
+        self.run("preview-write", lambda: self.api.request(BASE+"/actions", {"title": title, "text":r["text"]}), show)
+
+    def decide_write(self, approve):
+        from tkinter import messagebox
+        r = self.require_selection("actions")
+        if not r or r["state"] not in (("pending", "approved") if approve else ("pending",)):
+            return
+        prompt = ("批准将预览的完整正文写入下列位置？" if approve else "拒绝这项写入？")
+        if messagebox.askyesno("本机文件操作", f"{prompt}\n\n{r['title']}\n{r['destination']}",
+                               parent=self.root):
+            self.mutate("actions", {"id":r["id"], "binding":r["binding"], "approve":approve})
 
     def approve(self, approved):
         from tkinter import messagebox

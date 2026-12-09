@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from inbox import Inbox
+from approved_action import MarkdownActions
 from assistant_store import AssistantStore
 from assistant_api import AssistantAPI
 
@@ -333,11 +334,13 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         wb = Workbench(db, model, model_port)
         httpd.workbench = wb
         store = None
+        actions = None
         scheduler = None
         stop = threading.Event()
         try:
             store = AssistantStore(str(db))
-            httpd.assistant = AssistantAPI(store, model, model_port)
+            actions = MarkdownActions(db)
+            httpd.assistant = AssistantAPI(store, model, model_port, actions=actions)
 
             def background():
                 while not stop.is_set():
@@ -359,6 +362,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
             if scheduler:
                 scheduler.join()
             wb.close()
+            if actions is not None:
+                actions.close()
             if store is not None and hasattr(store, "close"):
                 store.close()
     finally:

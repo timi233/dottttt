@@ -32,11 +32,12 @@ def result(value):
 
 
 class AssistantAPI:
-    def __init__(self, store, model=None, model_port=11434):
+    def __init__(self, store, model=None, model_port=11434, *, actions=None):
         if type(model_port) is not int or not 1 <= model_port <= 65535:
             raise ValueError("需要本机模型端口")
         if model is not None and (not isinstance(model, str) or len(model) > 256):
             raise ValueError("模型名无效")
+        self.actions = actions
         self.store, self.model, self.model_port = store, model, model_port
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
         self._locks = [threading.Lock() for _ in range(64)]
@@ -140,6 +141,7 @@ class AssistantAPI:
                 s.tick()
                 return {"threads": s.threads(), "memory": s.memory(), "reminders": s.reminders(),
                         "alerts": s.alerts(), "drafts": s.drafts(), "followups": s.followups(),
+                        "actions": self.actions.list() if self.actions is not None else [],
                         "model_enabled": bool(self.model)}
             if match:
                 return {"messages": s.history(match[1])}
@@ -172,6 +174,11 @@ class AssistantAPI:
                                              field(p, "due_at", 64) if "due_at" in p else None))
             if set(p) == {"id", "complete"} and p["complete"] is True:
                 return result(s.complete_followup(field(p, "id", 128)))
+        if path == ROOT + "/actions" and self.actions is not None:
+            if set(p) == {"title", "text"}:
+                return self.actions.propose(p["title"], p["text"])
+            if set(p) == {"id", "binding", "approve"}:
+                return self.actions.decide(p["id"], p["binding"], p["approve"])
         if path == ROOT + "/drafts":
             if set(p) == {"text"}:
                 return result(s.draft(field(p, "text", 8000)))
