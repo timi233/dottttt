@@ -135,7 +135,81 @@ def submit_from_tk(port, marker, db):
         root.destroy()
 
 
-def browser_flow(port, marker):
+WORKBENCH_TASK = "Windows synthetic attachment handoff"
+WORKBENCH_FILES = (
+    ("dispatch.txt", "Synthetic dispatch code HARBOR-731.\n"),
+    ("stock.csv", "name,count\nbackup,37\n"),
+    ("approval.md", "# Synthetic approval\nStatus: HOLD.\n"),
+)
+
+
+def attachment_browser_flow(page, port, first, task_id=None):
+    """Use the packaged Edge workflow across two actual installations."""
+    from hashlib import sha256
+    from playwright.sync_api import expect
+
+    def check_single_alert(expected):
+        alerts = api(port)["alerts"]
+        actual = [row for row in alerts if row.get("task_id") == task_id]
+        assert len(actual) == expected, "wrong number of attachment task notifications"
+
+    def add_files(fixtures):
+        page.locator("#picker").set_input_files([
+            {"name": name, "mimeType": "text/plain", "buffer": body.encode("utf-8")}
+            for name, body in fixtures
+        ])
+        page.locator("#upload").click()
+
+    home = f"http://127.0.0.1:{port}/"
+    page.goto(home if first else home + "#task=" + task_id)
+    if first:
+        page.locator("#prompt").fill(WORKBENCH_TASK)
+        page.locator("#count").fill("3")
+        page.locator("#create").click()
+        expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
+        add_files(WORKBENCH_FILES[:2])
+        expect(page.locator("#counts")).to_have_text("已就绪 2 / 3")
+        expect(page.locator("#state")).to_have_text("收集中")
+        tasks = [row for row in api(port, "/api/tasks")["tasks"] if row["instruction"] == WORKBENCH_TASK]
+        assert len(tasks) == 1
+        task_id = tasks[0]["batch_id"]
+        check_single_alert(0)
+        return task_id
+
+    expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
+    expect(page.locator("#counts")).to_have_text("已就绪 2 / 3")
+    expect(page.locator("#state")).to_have_text("收集中")
+    check_single_alert(0)
+    add_files(WORKBENCH_FILES[2:])
+    expect(page.locator("#state")).to_have_text("已完成")
+    expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
+    check_single_alert(1)
+    task = api(port, "/api/tasks/" + task_id)
+    manifest = [{"filename": name, "sha256": sha256(body.encode("utf-8")).hexdigest()}
+                for name, body in WORKBENCH_FILES]
+    assert task["result"]["files"] == manifest and task["result"]["mode"] == "offline"
+    expect(page.locator("#sourcePreview")).to_be_hidden()
+    page.locator("#hashes summary").click()
+    for name, body in WORKBENCH_FILES:
+        page.get_by_role("button", name="查看原文：" + name, exact=True).click()
+        expect(page.locator("#sourceName")).to_have_text(name)
+        expect(page.locator("#sourceBody")).to_be_visible()
+        assert page.locator("#sourceBody").text_content() == body
+        page.locator("#sourceClose").click()
+    with page.expect_download() as downloaded:
+        page.locator("#downloadResult").click()
+    artifact = downloaded.value
+    assert artifact.suggested_filename == "workbench-result.md"
+    content = artifact.path().read_text(encoding="utf-8")
+    for entry in manifest:
+        assert entry["filename"] in content and entry["sha256"] in content
+    page.reload()
+    expect(page.locator("#state")).to_have_text("已完成")
+    check_single_alert(1)
+    return task_id
+
+
+def browser_flow(port, marker, first, task_id):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge",headless=True)
@@ -143,13 +217,16 @@ def browser_flow(port, marker):
             page = browser.new_page()
             errors=[]
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{port}/assistant")
-            page.locator("#threads button").filter(has_text=marker).click()
-            page.locator("#messages").get_by_text(marker,exact=True).wait_for()
-            page.locator("#prompt").fill("synthetic-web-follow-up")
-            page.locator("#send").click()
-            page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
+            if first:
+                page.goto(f"http://127.0.0.1:{port}/assistant")
+                page.locator("#threads button").filter(has_text=marker).click()
+                page.locator("#messages").get_by_text(marker,exact=True).wait_for()
+                page.locator("#prompt").fill("synthetic-web-follow-up")
+                page.locator("#send").click()
+                page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
+            task_id = attachment_browser_flow(page, port, first, task_id)
             assert not errors, errors
+            return task_id
         finally:
             browser.close()
 
@@ -170,7 +247,7 @@ def test_install(setup, tmp):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
-    def cycle(first):
+    def cycle(first, task_id=None):
         p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
         try:
             until(lambda: window(p.pid,"Dottttt · 个人助手"), "installed GUI started")
@@ -181,7 +258,7 @@ def test_install(setup, tmp):
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
                 submit_from_tk(port, marker, db)
-                browser_flow(port, marker)
+            task_id = browser_flow(port, marker, first, task_id)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]
@@ -193,6 +270,7 @@ def test_install(setup, tmp):
             assert db.is_file()
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1",port)) != 0, "service remained after explicit exit"
+            return task_id
         finally:
             if p.poll() is None:
                 p.terminate()
@@ -204,13 +282,14 @@ def test_install(setup, tmp):
         until(lambda:not app.exists(), "uninstaller removed software")
         assert db.is_file(), "uninstaller removed personal data"
 
-    cycle(True)
+    task_id = cycle(True)
     uninstall()
     subprocess.run(args,check=True,timeout=120)
-    cycle(False)
+    assert cycle(False, task_id) == task_id
     uninstall()
     print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
-          "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread, uninstall preserves DB.")
+          "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread and attachment "
+          "collection; exact source preview, Markdown export, one notification, and uninstall preserves DB.")
 
 
 if __name__ == "__main__":
