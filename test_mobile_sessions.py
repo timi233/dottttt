@@ -4,6 +4,7 @@ from hashlib import sha256
 import itertools
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import tempfile
 from threading import Barrier, Lock
 import unittest
@@ -112,7 +113,7 @@ class MobileSessionsTests(unittest.TestCase):
         self.assertIsNone(self.store.authorize_write(a.session_secret, b.csrf_secret))
         self.assertIsNone(self.store.authorize_write(a.session_secret, a.session_secret))
         self.assertIsNotNone(self.store.authorize_write(a.session_secret, a.csrf_secret))
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute("SELECT session_digest, csrf_digest FROM mobile_device").fetchall()
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(isinstance(v, bytes) and len(v) == 32 for row in rows for v in row))
