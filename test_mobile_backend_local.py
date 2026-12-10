@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from itertools import count
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -83,6 +84,33 @@ class MobileLocalBackendTests(unittest.TestCase):
                                              "due_at": "2026-12-10T16:10:00+00:00"}]})
             self.assertIsNone(self.read(cred, f"/api/tasks/{other_task}"))
             self.assertIsNone(self.read(cred, f"/api/assistant/threads/{other_thread}/proposals"))
+
+    def test_same_live_database_with_different_path_spelling_binds(self):
+        path_component = self.db.parent / "path_fixture"
+        path_component.mkdir()
+        alias = str(path_component / ".." / self.db.name)
+        self.assertNotEqual(os.path.normcase(alias), os.path.normcase(str(self.db)))
+        # Exercise the live binding with equivalent raw filename spellings,
+        # independently of whether this SQLite build normalizes them first.
+        with patch("mobile_backend_local._main_database", side_effect=[alias, str(self.db)]):
+            self.backend = self.bind(self.owner)
+        cred, _, task = self.fixture()
+        self.assertEqual(self.read(cred, f"/api/tasks/{task}")["batch_id"], task)
+
+    def test_anonymous_database_and_distinct_hard_link_name_do_not_bind(self):
+        anonymous = AssistantStore(":memory:")
+        self.addCleanup(anonymous.close)
+        with self.assertRaisesRegex(ValueError, "same workspace"):
+            self.bind(anonymous)
+        hard_link = self.db.with_name("sidecar-name.fixture.sqlite")
+        try:
+            os.link(self.db, hard_link)
+        except OSError as e:
+            self.skipTest(f"Hard links unavailable in test temporary directory: {e.winerror if os.name == 'nt' else e.errno}")
+        self.assertTrue(hard_link.samefile(self.db))
+        with patch("mobile_backend_local._main_database", side_effect=[str(hard_link), str(self.db)]):
+            with self.assertRaisesRegex(ValueError, "same workspace"):
+                self.bind(self.owner)
 
     def test_wrong_database_workspace_or_batch_scope_fails_closed(self):
         other = AssistantStore(str(self.db.with_name("other.sqlite")))

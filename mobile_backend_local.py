@@ -5,6 +5,7 @@ The app may bind its existing, matching AssistantStore and Workbench once in a
 trusted owner context. Per-device grants must still be checked by the gateway.
 """
 import os
+from pathlib import Path
 import re
 
 from assistant_store import AssistantStore, utc
@@ -125,6 +126,25 @@ class _StatusReader:
         return {"proposals": out}
 
 
+def _main_database(connection):
+    return next((row["file"] for row in connection.execute("PRAGMA database_list")
+                 if row["name"] == "main"), "")
+
+
+def _same_local_database(left, right):
+    if not left or not right:
+        return False  # Anonymous SQLite databases have no shared file.
+    try:
+        # SQLite and Path.resolve() may retain different Windows spellings for
+        # one DB. Same-file alone isn't enough: a second hard-link name may use
+        # different SQLite sidecars. Canonical names plus identity check both.
+        canonical_left = os.path.normcase(str(Path(left).resolve(strict=True)))
+        canonical_right = os.path.normcase(str(Path(right).resolve(strict=True)))
+        return canonical_left == canonical_right and os.path.samefile(left, right)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def bind_local_status_backend(*, workspace_scope, assistant, workbench, project_now=lambda: None):
     """Bind to the current owners, not to a path supplied by the gateway.
 
@@ -139,9 +159,10 @@ def bind_local_status_backend(*, workspace_scope, assistant, workbench, project_
     if not _id(workspace_scope, _SCOPE) or type(assistant) is not AssistantStore or type(workbench) is not Workbench:
         raise ValueError("fixed workspace and existing local owners required")
     with assistant._tx():
-        main = next((row["file"] for row in assistant._db.execute("PRAGMA database_list")
-                     if row["name"] == "main"), "")
-    if not main or os.path.normcase(main) != os.path.normcase(os.fspath(workbench.db_path)):
+        assistant_main = _main_database(assistant._db)
+    with workbench.lock:
+        workbench_main = _main_database(workbench.db)
+    if not _same_local_database(assistant_main, workbench_main):
         raise ValueError("local owners do not use the same workspace database")
     reader = _StatusReader(workspace_scope, assistant, project_now)
     return MobileStatusBackend(reader.dashboard, reader.tasks, reader.task, reader.proposals)
