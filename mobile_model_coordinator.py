@@ -1,0 +1,215 @@
+"""Unmounted composition for opt-in, explicitly requested local model turns.
+
+One trusted workspace must use the same non-reentrant process-local mutex for
+all grants/revocations and the short calls below. The authority probe must
+verify the exact device, session, consent generation, thread, and selected
+prompt/history for this request and yield its current 32-byte binding, or
+None. The context may hold a short persistent consent transaction across a
+store call; it must not reacquire the process mutex or share the app DB. This is not a session verifier or a
+wire API; do not construct requests from mobile input or let a phone select
+its binding or history. There is no background or restart dispatch.
+
+The provider is a trusted in-process, text-only callable. It is not sandboxed,
+never receives the grant or any identifier, and is invoked outside all locks
+acquired here. Revocation cannot undo computation already underway, but the
+result is dropped and no reply is saved if its authority or lease is lost.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest
+import math
+import re
+from threading import Lock
+from time import monotonic
+
+from assistant_store import AssistantStore, MAX_TURN_ATTEMPTS, TURN_ID
+from mobile_model_call import InternalMobileModelDraft, MobileModelCallBoundary
+from mobile_model_context import (
+    MAX_CONTEXT_BYTES, MAX_PRIOR, MAX_TEXT_CHARS, SelectedPriorUserText,
+    TrustedTurnSelection, read_mobile_model_context,
+)
+
+
+_LOCK = type(Lock())
+_THREAD = re.compile(r"[a-f0-9]{32}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+_MAX_BUDGET_SECONDS = 90  # Deliberately shorter than the store's 120 s lease.
+
+
+@dataclass(frozen=True, repr=False)
+class TrustedMobileModelRequest:
+    thread_id: str
+    operation_id: str
+    text: str
+    origin_binding: bytes
+    prior_user_texts: tuple[SelectedPriorUserText, ...] = ()
+
+
+def _token(value):
+    return type(value) is bytes and len(value) == 32
+
+
+def _matches(pattern, value):
+    return type(value) is str and len(value) <= 64 and pattern.fullmatch(value) is not None
+
+
+def _timestamp(value):
+    try:
+        return type(value) in (float, int) and value >= 0 and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _prompt_digest(request):
+    if (type(request) is not TrustedMobileModelRequest
+            or not _matches(_THREAD, request.thread_id)
+            or not _matches(TURN_ID, request.operation_id)
+            or not _token(request.origin_binding)
+            or type(request.text) is not str or len(request.text) > MAX_TEXT_CHARS
+            or not request.text.strip() or "\0" in request.text
+            or type(request.prior_user_texts) is not tuple
+            or len(request.prior_user_texts) > MAX_PRIOR):
+        return None
+    seen = set()
+    for selected in request.prior_user_texts:
+        if (type(selected) is not SelectedPriorUserText
+                or not _matches(_THREAD, selected.message_id)
+                or not _matches(_DIGEST, selected.text_sha256)
+                or selected.message_id in seen):
+            return None
+        seen.add(selected.message_id)
+    try:
+        encoded = request.text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return sha256(encoded).hexdigest() if len(encoded) <= MAX_CONTEXT_BYTES else None
+
+
+class MobileModelCoordinator:
+    """Explicit local calls return only the bound, state-only store acknowledgement."""
+
+    def __init__(self, store, *, authority_gate, authorize, local_provider,
+                 enabled=False, clock=monotonic, budget_seconds=60):
+        if (type(store) is not AssistantStore or type(authority_gate) is not _LOCK
+                or not all(callable(fn) for fn in (authorize, local_provider, clock))
+                or not _timestamp(budget_seconds) or not 0 < budget_seconds <= _MAX_BUDGET_SECONDS):
+            raise TypeError("trusted store, callbacks, shared gate and bounded model budget required")
+        self._store, self._gate = store, authority_gate
+        self._authorize, self._provider = authorize, local_provider
+        self._enabled, self._clock, self._budget = enabled is True, clock, budget_seconds
+
+    @contextmanager
+    def _authorized(self, request):
+        with self._authorize(request) as live:
+            yield _token(live) and compare_digest(live, request.origin_binding)
+
+    def _same_stored_prompt(self, request):
+        # Keep status and explicit continuation read-only before claim. Calling
+        # admission to compare would create a row for a nonexistent resume.
+        with self._store._tx():
+            row = self._store._bound_mobile_turn(request.thread_id, request.operation_id,
+                                                request.origin_binding)
+            anchor = self._store._one("messages", row["user_message_id"])
+            return anchor["thread_id"] == request.thread_id and anchor["role"] == "user" and (
+                anchor["text"] == request.text)
+
+    def _ack(self, request):
+        return self._store.mobile_model_turn_ack(
+            request.thread_id, request.operation_id, origin_binding=request.origin_binding)
+
+    def status(self, request):
+        """An exact still-authorized status request never runs a provider."""
+        if not self._enabled or _prompt_digest(request) is None or not self._gate.acquire(False):
+            return None
+        try:
+            with self._authorized(request) as authorized:
+                if authorized and self._same_stored_prompt(request):
+                    return self._ack(request)
+            return None
+        except Exception:
+            return None
+        finally:
+            self._gate.release()
+
+    def submit(self, request):
+        """Only a newly persisted operation can start this initial attempt."""
+        return self._run(request, expected_attempts=0, initial=True)
+
+    def resume(self, request, *, expected_attempts):
+        """Continue only when an authorized caller supplies the displayed count."""
+        if type(expected_attempts) is not int or not 0 <= expected_attempts <= MAX_TURN_ATTEMPTS:
+            return None
+        return self._run(request, expected_attempts=expected_attempts, initial=False)
+
+    def _run(self, request, *, expected_attempts, initial):
+        digest = _prompt_digest(request) if self._enabled else None
+        if digest is None or not self._gate.acquire(False):
+            return None
+        aliases = {"origin_binding": request.origin_binding}
+        thread, operation = request.thread_id, request.operation_id
+        try:
+            with self._authorized(request) as authorized:
+                started = self._clock()
+                if not authorized or not _timestamp(started):
+                    return None
+                deadline = started + self._budget
+                if not _timestamp(deadline) or deadline <= started:
+                    return None
+                if initial:
+                    admitted = self._store.begin_mobile_model_turn(
+                        thread, operation, request.text, **aliases)
+                    if not admitted["created"]:
+                        return self._ack(request)
+                elif not self._same_stored_prompt(request):
+                    return None
+                claim = self._store.claim_mobile_model_turn(
+                    thread, operation, expected_attempts=expected_attempts, **aliases)
+                attempt = claim["attempt_id"]
+                if attempt is None:
+                    return claim["ack"]
+                count = claim["ack"]["attempts"]
+                selection = TrustedTurnSelection(thread, operation, attempt, digest, request.prior_user_texts)
+                context = read_mobile_model_context(self._store, selection, enabled=True)
+                if context is None:
+                    return None
+        except Exception:
+            return None
+        finally:
+            self._gate.release()
+
+        def same_attempt():
+            ack = self._ack(request)
+            return ack["state"] == "running" and ack["attempts"] == count
+
+        def live_attempt():
+            # Boundary calls this under our same gate and the short authority
+            # context exits before the model call starts.
+            with self._authorized(request) as authorized:
+                return request.origin_binding if authorized and same_attempt() else None
+
+        boundary = MobileModelCallBoundary(
+            authority_gate=self._gate, live_authority=live_attempt, local_provider=self._provider,
+            enabled=True, clock=self._clock)
+        draft = boundary.run(context, expected_authority=request.origin_binding, deadline=deadline)
+        if type(draft) is not InternalMobileModelDraft or not self._gate.acquire(False):
+            return None
+        try:
+            # Check again in the final writer's critical section, not just
+            # when inference returned. Completion itself atomically checks the
+            # exact attempt ID, lease, expiry and supersession in SQLite.
+            with self._authorized(request) as authorized:
+                now = self._clock()
+                if not authorized or not _timestamp(now) or not started <= now < deadline:
+                    return None
+                if not same_attempt():
+                    return None
+                checked = self._clock()
+                if not _timestamp(checked) or not now <= checked < deadline:
+                    return None
+                return self._store.complete_mobile_model_turn(
+                    thread, operation, attempt, draft.text, **aliases)
+        except Exception:
+            return None
+        finally:
+            self._gate.release()
