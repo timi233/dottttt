@@ -207,6 +207,7 @@ class FeishuIntake:
         # Keep a separate lock database so the same application data DB can
         # run Workbench/Inbox readers; lock releases automatically on crash.
         path = Path(db_path).resolve()
+        self.db_path = path
         self._owner = sqlite3.connect(str(path) + ".feishu-lock", timeout=0,
                                       check_same_thread=False)
         self._db = None

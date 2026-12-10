@@ -24,6 +24,7 @@ MODEL_CHARS = 24000
 TYPES = {".txt", ".md", ".csv", ".json", ".tsv", ".log"}
 PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
+TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files))?\Z")
 
 
@@ -82,21 +83,28 @@ def ask_model(port, model, instruction, docs):
 class Workbench:
     def __init__(self, db, model=None, model_port=11434):
         self.model, self.model_port = model, model_port
+        self.db_path = Path(db).resolve()
         self.lock = threading.RLock()
         self.wake, self.stop = threading.Event(), threading.Event()
         # OS releases this separate database lock even if the server crashes. A
         # second process must not mark the first process's active jobs interrupted.
-        self.owner = sqlite3.connect(str(db) + ".service-lock", timeout=0)
+        self.owner = sqlite3.connect(str(self.db_path) + ".service-lock", timeout=0)
         try:
             self.owner.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError:
             self.owner.close()
             raise ValueError("该数据库正被另一服务占用，或无法加锁。") from None
-        self.core = Inbox(str(db))
-        self.db = sqlite3.connect(str(db), isolation_level=None, check_same_thread=False)
+        self.core = Inbox(str(self.db_path))
+        self.db = sqlite3.connect(str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_tasks(
             id TEXT PRIMARY KEY, thread TEXT NOT NULL UNIQUE, outcome TEXT, result TEXT, error TEXT)""")
+        # Keep connector routing separate from legacy local task rows. Enforce
+        # one Workbench task per Inbox batch and per verified opening message.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_feishu_jobs(
+            id TEXT PRIMARY KEY REFERENCES workbench_tasks(id),
+            scope TEXT NOT NULL UNIQUE)""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -122,16 +130,24 @@ class Workbench:
         self.stop.set()
         self.wake.set()
         self.worker.join()
-        self.db.close()
-        self.core.close()
-        self.owner.close()
+        with self.lock:
+            self.db.close()
+            self.core.close()
+            self.owner.close()
 
     @staticmethod
     def scope(thread):
         return ("web", "local", "workspace", thread, "owner")
 
+    @classmethod
+    def _task_scope(cls, row):
+        if row["feishu_scope"] is not None:
+            return tuple(json.loads(row["feishu_scope"]))
+        return cls.scope(row["thread"])
+
     def row(self, key):
-        row = self.db.execute("SELECT * FROM workbench_tasks WHERE id=?", (key,)).fetchone()
+        row = self.db.execute("""SELECT w.*, f.scope AS feishu_scope FROM workbench_tasks w
+            LEFT JOIN workbench_feishu_jobs f ON f.id=w.id WHERE w.id=?""", (key,)).fetchone()
         if row is None:
             raise Problem(404, "找不到这个任务。")
         return row
@@ -139,7 +155,12 @@ class Workbench:
     def status(self, key):
         with self.lock:
             row = self.row(key)
-            v = self.core.status(self.scope(row["thread"]), key)
+            v = self.core.status(self._task_scope(row), key)
+            if row["feishu_scope"] is not None:
+                v["source"] = "feishu"
+                # The local user needs names/checksums, not remote message IDs.
+                for attachment in v["files"]:
+                    attachment.pop("event_id")
             v.update(state=row["outcome"] or v["state"], result=json.loads(row["result"]) if row["result"] else None,
                      error=row["error"])
             return v
@@ -163,34 +184,106 @@ class Workbench:
             self.wake.set()
             return self.status(key)
 
+    def _web_scope(self, key):
+        row = self.row(key)
+        if row["feishu_scope"] is not None:
+            raise Problem(403, "飞书任务只允许查看，附件由原会话提交。")
+        return self.scope(row["thread"])
+
     def upload(self, key, p):
-        try:
-            b = base64.b64decode(p["data"], validate=True)
-        except (KeyError, ValueError, TypeError, binascii.Error):
-            raise Problem(400, "data 必须是有效的 Base64。") from None
-        text_file(p.get("filename"), b)
         with self.lock:
-            row = self.row(key)
+            scope = self._web_scope(key)
+            try:
+                b = base64.b64decode(p["data"], validate=True)
+            except (KeyError, ValueError, TypeError, binascii.Error):
+                raise Problem(400, "data 必须是有效的 Base64。") from None
+            text_file(p.get("filename"), b)
             # No collector can share a scope with another task, even across restarts.
-            self.core.receive(self.scope(row["thread"]), p.get("event_id"), p.get("filename"), b)
+            self.core.receive(scope, p.get("event_id"), p.get("filename"), b)
             self.wake.set()
             return self.status(key)
 
     def start(self, key):
         with self.lock:
-            row = self.row(key)
-            self.core.start(self.scope(row["thread"]), key)
+            self.core.start(self._web_scope(key), key)
             self.wake.set()
             return self.status(key)
 
+    def register_feishu_jobs(self, intake):
+        """Register queued jobs from an explicitly enabled local FeishuIntake.
+
+        No HTTP route or automatic discovery calls this. The caller is responsible
+        for operator authorization and authenticated intake. Return only the IDs
+        newly registered in this workspace; replay is a no-op after restart.
+        """
+        from feishu_intake import FeishuIntake
+
+        if not isinstance(intake, FeishuIntake):
+            raise ValueError("需要已配置的本地飞书接收器。")
+        # Hard-link aliases cannot safely share SQLite journal names. Require
+        # the identical canonical filename as well as the same physical file.
+        if self.db_path != intake.db_path or not self.db_path.samefile(intake.db_path):
+            raise ValueError("飞书接收器必须使用同一个本地工作台数据库。")
+        jobs = intake.queued_jobs()
+        if not jobs:
+            return []
+
+        registered = []
+        with self.lock:
+            if self.stop.is_set():
+                raise ValueError("本地工作台已停止。")
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for job in jobs:
+                    if not isinstance(job, dict):
+                        raise ValueError("飞书任务记录无效。")
+                    key, scope = job.get("batch_id"), job.get("scope")
+                    if (not isinstance(key, str) or not TASK_ID.fullmatch(key)
+                            or not isinstance(scope, tuple) or len(scope) != 5
+                            or scope != intake.route.scope(scope[3])):
+                        raise ValueError("飞书任务与已配置的会话身份不一致。")
+                    scope_key = json.dumps(scope, ensure_ascii=False, separators=(",", ":"))
+                    batch = self.db.execute("""SELECT b.instruction,b.expected,b.scope,o.payload
+                        FROM batches b JOIN outbox o ON o.batch_id=b.id
+                        WHERE b.id=? AND b.state='queued'""", (key,)).fetchone()
+                    if batch is None or batch["scope"] != scope_key:
+                        raise ValueError("找不到对应会话中已收齐的飞书任务。")
+                    files = [dict(r) for r in self.db.execute("""SELECT event_id,filename,digest AS sha256
+                        FROM files WHERE batch_id=? AND scope=? ORDER BY seq""", (key, scope_key))]
+                    canonical = {"batch_id": key, "instruction": batch["instruction"], "files": files}
+                    if (not files or len(files) != batch["expected"]
+                            or any(not f["sha256"] for f in files)
+                            or canonical != json.loads(batch["payload"])
+                            or canonical != {k: v for k, v in job.items() if k != "scope"}):
+                        raise ValueError("飞书任务与已收齐的附件清单不一致。")
+                    existing = self.db.execute("""SELECT f.scope FROM workbench_tasks w
+                        LEFT JOIN workbench_feishu_jobs f ON f.id=w.id WHERE w.id=?""", (key,)).fetchone()
+                    if existing is not None:
+                        if existing["scope"] != scope_key:
+                            raise ValueError("拒绝覆盖不同来源的本地任务。")
+                        continue
+                    self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (key, uuid4().hex))
+                    self.db.execute("INSERT INTO workbench_feishu_jobs(id,scope) VALUES(?,?)", (key, scope_key))
+                    registered.append(key)
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+            if registered:
+                self.wake.set()
+        return registered
+
     def _claim(self):
         with self.lock:
-            row = self.db.execute("""SELECT w.id,w.thread FROM workbench_tasks w JOIN batches b ON b.id=w.id
+            row = self.db.execute("""SELECT w.id,w.thread,f.scope AS feishu_scope
+                   FROM workbench_tasks w JOIN batches b ON b.id=w.id
+                   LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
                    WHERE w.outcome IS NULL AND b.state='queued' ORDER BY w.rowid LIMIT 1""").fetchone()
             if not row:
                 return None
+            scope = self._task_scope(row)
             self.db.execute("UPDATE workbench_tasks SET outcome='running' WHERE id=?", (row["id"],))
-            return row["id"], self.scope(row["thread"])
+            return row["id"], scope
 
     def _process(self, key, scope):
         task = self.core.status(scope, key)

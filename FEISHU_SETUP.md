@@ -29,7 +29,7 @@ with FeishuIntake("isolated.sqlite", route, fetch_file=bounds_checked_downloader
 - `stage_authenticated` 做结构、身份白名单与重复检查并提交 SQLite；它**不验证 HTTP 签名，也不会联网**。这个方法的名字说明调用前提，不是认证能力。禁止把它直接暴露为匿名 HTTP webhook。只在专用、已验证的官方 SDK 进程中调用；如果回调失败，不要提前确认成功。
 - SQLite 日记、Inbox、同一数据库旁的独占桥接锁确保同一路由的重试与重启不会重复排队；原始 SDK 包和密钥不写数据库。保留开批指令、必要资源标识、文件内容和回执，使用私人目录保护该数据库。不向线上转发模型、用户会话或飞书附件。
 - `fetch_file(resource, max_bytes)` 必须按请求中固定的 `message_id`、`file_key` 获取该条已获准消息的 `type=file` 资源；不跟随消息正文中的 URL。调用方设置连接与读取超时，并在流读取至 `max_bytes+1` 时停止，避免超限内容载入。返回原始 `bytes`；暂时取不到可返回 `None` 或抛 `ResourceUnavailable`。可在专用 worker 对原件调用 `retry_files(limit=8)`，它不重跑成功件。SDK 下载器和失败分类尚未接入。
-- `queued_jobs()` 仅返回当前配置路由的 Inbox 待处理记录，并附精确的 `scope`。本机 processor 可用 `inbox.read_bytes(scope, batch_id, event_id)` 逐份取回。旧 `server.Workbench` 只注册其 Web 任务，尚不自动发现此 Feishu 作用域，也没有在飞书回发结果。请勿把“写进本机 Inbox”当成“消息端到端”。
+- `queued_jobs()` 仅返回当前配置路由的 Inbox 待处理记录，并附精确的 `scope`。本机 processor 可用 `inbox.read_bytes(scope, batch_id, event_id)` 逐份取回。显式创建受控接收器后，受信任的本机集成代码可用 `workbench.register_feishu_jobs(bridge)` 将同一数据库的已收齐任务接入正常处理和通知。仅 Python 内部入口，无 HTTP 注册、自动发现或飞书回发。通过合成消息到本机结果的测试，不等于真实消息端到端。
 
 ## 真实连接必须另行授权并验收
 
