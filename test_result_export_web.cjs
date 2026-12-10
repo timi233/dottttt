@@ -65,7 +65,7 @@ const fixture=[
     await page.getByText('本机模型生成 · 事实和引用未核验',{exact:true}).waitFor();
     assert((await page.locator('#result').textContent()).includes('虚构来源.txt'));
     await page.getByText('原始附件（留存 SHA-256）',{exact:true}).click();
-    await page.getByText('任务处理时按附件字节核对 SHA-256。此处展示留存值，未重新校验文件。',{exact:true}).waitFor();
+    await page.getByText('清单显示处理时留存的 SHA-256。点「查看原文」会再核对文件。',{exact:true}).waitFor();
     assert(!(await page.locator('#sources').textContent()).includes('虚构来源.txt'));
     assert.equal(await page.locator('#sources li').count(),3);
     const saved=page.waitForEvent('download');

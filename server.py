@@ -16,7 +16,7 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from inbox import Inbox
+from inbox import Inbox, MAX_FILES
 from result_export import render_markdown
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
@@ -30,6 +30,7 @@ PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)\Z")
 
 
 class LoopbackPortUnavailable(OSError):
@@ -214,6 +215,51 @@ class Workbench:
                 return render_markdown(json.loads(row["result"]), files)
             except (ValueError, RecursionError):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
+
+    def preview_source(self, key, index):
+        if not 0 <= index < MAX_FILES:
+            raise Problem(404, "找不到这份原始附件。")
+        inconsistent = "保存的附件无法核对，未显示原文。"
+        with self.lock:
+            # Use one read snapshot even if another SQLite connection changes
+            # data. No local path is opened; only one bounded BLOB is returned.
+            self.db.execute("BEGIN")
+            try:
+                row = self.row(key)
+                if row["outcome"] != "complete" or not row["result"] or row["error"] is not None:
+                    raise Problem(409, "任务完成后才能查看原文。")
+                try:
+                    manifest = json.loads(row["result"])["files"]
+                    scope = json.dumps(self._task_scope(row), ensure_ascii=False, separators=(",", ":"))
+                except (ValueError, TypeError, KeyError, RecursionError):
+                    raise Problem(409, inconsistent) from None
+                if not isinstance(manifest, list) or len(manifest) > MAX_FILES:
+                    raise Problem(409, inconsistent)
+                if index >= len(manifest):
+                    raise Problem(404, "找不到这份原始附件。")
+                files = self.db.execute("""
+                    SELECT f.seq, f.filename, f.digest
+                    FROM batches b JOIN files f ON f.batch_id=b.id AND f.scope=b.scope
+                    WHERE b.id=? AND b.scope=? AND b.state='queued' ORDER BY f.seq LIMIT ?
+                """, (key, scope, MAX_FILES + 1)).fetchall()
+                if manifest != [{"filename": f["filename"], "sha256": f["digest"]} for f in files]:
+                    raise Problem(409, inconsistent)
+                picked = files[index]
+                bounded = self.db.execute("""
+                    SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
+                           THEN content END AS raw FROM files
+                    WHERE seq=? AND batch_id=? AND scope=?
+                """, (FILE_LIMIT, picked["seq"], key, scope)).fetchone()
+                raw = bounded["raw"] if bounded is not None else None
+                if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
+                    raise Problem(409, inconsistent)
+                try:
+                    # Revalidate UTF-8 and the same control-byte policy as ingest.
+                    return {"text": text_file(picked["filename"], raw)}
+                except Problem:
+                    raise Problem(409, inconsistent) from None
+            finally:
+                self.db.rollback()
 
     def tasks(self):
         with self.lock:
@@ -467,6 +513,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise Problem(403, "请从当前任务页面下载结果。")
                     return self.download_markdown(wb.export_result(match[1]), "workbench-result.md")
             elif self.command == "POST":
+                source = SOURCE_ROUTE.fullmatch(self.path)
+                if source:
+                    # A same-origin POST fetch supplies Origin, unlike the
+                    # Markdown GET. Never allow unbound/cross-site previews.
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if origins != ["http://" + host] or (site and site != ["same-origin"]):
+                        raise Problem(403, "请从当前任务页面打开原文。")
                 if self.headers.get_content_type() != "application/json":
                     raise Problem(415, "需要 application/json。")
                 if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
@@ -483,6 +536,10 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         raise Problem(400, str(exc)[:300] or "无效的工作台请求。") from None
                     return self.reply(200, res)
+                if source:
+                    if p:
+                        raise Problem(400, "预览请求不接受额外数据。")
+                    return self.reply(200, wb.preview_source(source[1], int(source[2])))
                 if self.path == "/api/tasks":
                     return self.reply(201, wb.new(p))
                 if match and match[2] == "files":

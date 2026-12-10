@@ -80,6 +80,7 @@ STAMP = re.compile(r"[0-9a-f]{16}:[0-9a-f]{32}\Z")
 OWNER_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 # Private parent/child protocol: a normal process exit (even 0) is not evidence.
+PYTHON_CONTROL_OK = 29
 CHILD_OK = 20
 CHILD_TOKEN = 21
 CHILD_FIXTURE = 22
@@ -396,8 +397,6 @@ class Native:
                 self.check(self.SetTokenInformation(tok, TOKEN_INTEGRITY, c.byref(label),
                            c.sizeof(label) + self.GetLengthSid(medium)))
                 exe, program = sys.executable, str(Path(__file__).absolute())
-                command = c.create_unicode_buffer(subprocess.list2cmdline([exe, "-I", "-B",
-                                                       program, "--child"]))
                 system = os.environ["SystemRoot"]
                 values = {**EXPECTED_HOST,
                           "RUNNER_TEMP": str(runner_temp),
@@ -408,27 +407,39 @@ class Native:
                           "DOT_WATCH_FIXTURE_NAME": arena.name,
                           "DOT_WATCH_EXPECTED_OWNER": owner_stamp(owner),
                           "DOT_WATCH_FIXTURE_IDS": "|".join(identities)}
-                env = c.create_unicode_buffer("\0".join(f"{k}={v}" for k, v in
-                                              sorted(values.items(), key=lambda item: item[0].lower()))
-                                              + "\0\0")
-                startup, proc = StartupInfo(), ProcessInfo()
-                startup.cb = c.sizeof(startup)
-                self.check(self.CreateProcessAsUserW(tok, exe, command, None, None, False,
-                           0x00000400 | 0x08000000, env, str(runner_temp), c.byref(startup), c.byref(proc)))
+                env = "\0".join(f"{k}={v}" for k, v in
+                                sorted(values.items(), key=lambda item: item[0].lower())) + "\0\0"
+                # One fixed startup control; no code, data or arguments from the caller.
                 try:
-                    state = self.WaitForSingleObject(proc.process, 30000)
-                    if state != 0:
-                        self.TerminateProcess(proc.process, 2)
-                        self.WaitForSingleObject(proc.process, 5000)
-                        raise RuntimeError("Restricted process did not finish within the fixture limit")
-                    code = DWORD()
-                    self.check(self.GetExitCodeProcess(proc.process, c.byref(code)))
-                    return code.value
-                finally:
-                    self.CloseHandle(proc.thread)
-                    self.CloseHandle(proc.process)
+                    control = self._run_restricted_python(
+                        tok, exe, ("-c", f"raise SystemExit({PYTHON_CONTROL_OK})"), env, runner_temp)
+                except (OSError, RuntimeError):
+                    raise NoGo("Restricted Python startup control failed") from None
+                require(control == PYTHON_CONTROL_OK, "Restricted Python startup control failed")
+                return self._run_restricted_python(tok, exe, (program, "--child"), env, runner_temp)
             finally:
                 self.CloseHandle(tok)
+
+    def _run_restricted_python(self, tok, exe, args, env, runner_temp):
+        command = c.create_unicode_buffer(subprocess.list2cmdline([exe, "-I", "-B", *args]))
+        # CreateProcessAsUserW gets fresh buffers for each launch, with identical env.
+        environment = c.create_unicode_buffer(env)
+        startup, proc = StartupInfo(), ProcessInfo()
+        startup.cb = c.sizeof(startup)
+        self.check(self.CreateProcessAsUserW(tok, exe, command, None, None, False,
+                   0x00000400 | 0x08000000, environment, str(runner_temp), c.byref(startup), c.byref(proc)))
+        try:
+            state = self.WaitForSingleObject(proc.process, 30000)
+            if state != 0:
+                self.TerminateProcess(proc.process, 2)
+                self.WaitForSingleObject(proc.process, 5000)
+                raise RuntimeError("Restricted process did not finish within the fixture limit")
+            code = DWORD()
+            self.check(self.GetExitCodeProcess(proc.process, c.byref(code)))
+            return code.value
+        finally:
+            self.CloseHandle(proc.thread)
+            self.CloseHandle(proc.process)
 
 
 
@@ -487,7 +498,7 @@ def child_main():
 
 def require_child_evidence(code):
     require(code == CHILD_OK, CHILD_ERRORS.get(
-        code, "Restricted child did not report a diagnostic stage"))
+        code, "Restricted Python startup control passed but script reported no diagnostic stage"))
 
 
 def main(argv):
