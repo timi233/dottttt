@@ -212,10 +212,11 @@ def attachment_browser_flow(page, port, first, task_id=None):
 
 def mobile_attachment_browser_flow(browser, port, task_id):
     """Check touch layout and handoff without opening the service to any network."""
-    from playwright.sync_api import expect
+    from playwright.sync_api import Error, expect
 
     home = f"http://127.0.0.1:{port}"
     target = f"/#task={task_id}"
+    preview_url = f"{home}/api/tasks/{task_id}/sources/0"
     name, body = WORKBENCH_FILES[0]
 
     def touch_target(locator):
@@ -232,6 +233,68 @@ def mobile_attachment_browser_flow(browser, port, task_id):
         assert layout_width == width and scroll_width <= width, (
             f"{width}px viewport: unexpected layout/scroll widths {layout_width}/{scroll_width}"
         )
+
+    def verify_tapped_source(page, source, width):
+        def is_target(request):
+            return request.method == "POST" and request.url == preview_url
+
+        sent, failed = [], []
+        page.on("request", lambda request: sent.append(request) if is_target(request) else None)
+        page.on("requestfailed", lambda request: failed.append(request.failure) if is_target(request) else None)
+        stage, status = "target POST response not received", None
+        try:
+            # Wait for the exact network operation, not a second preset sleep.
+            with page.expect_response(lambda response: is_target(response.request), timeout=5000) as event:
+                source.tap()
+            response = event.value
+            status = response.status
+            stage = "source POST status"
+            assert status == 200
+            stage = "source response did not contain the exact original"
+            assert response.json() == {"text": body}
+            stage = "verified original was not rendered"
+            expect(page.locator("#sourceName")).to_have_text(name)
+            expect(page.locator("#sourceStatus")).to_have_text("已核对原始字节的 SHA-256。")
+            expect(page.locator("#sourceBody")).to_be_visible()
+            assert page.locator("#sourceBody").text_content() == body
+            stage = "duplicate source POST"
+            assert len(sent) == 1
+        except (AssertionError, Error, ValueError):
+            # No file names, text, URLs, task IDs, cookies, or arbitrary error
+            # strings in CI. Separate transport refusal from a UI state reset.
+            try:
+                headers = sent[-1].all_headers() if sent else {}
+            except Error:
+                headers = {}
+            origin = headers.get("origin")
+            origin_state = ("expected" if origin == home else "opaque" if origin == "null" else
+                            "missing" if origin is None else "different")
+            site = headers.get("sec-fetch-site")
+            site_state = (site if site in ("same-origin", "same-site", "cross-site", "none")
+                          else "missing" if site is None else "other")
+            try:
+                view = page.evaluate("""() => {
+                  const byId = id => document.getElementById(id);
+                  const status = byId('sourceStatus')?.textContent;
+                  const labels = {
+                    '正在核对本机原文…': 'checking',
+                    '已核对原始字节的 SHA-256。': 'verified',
+                    '无法核对或读取这份附件，未显示原文。': 'denied'
+                  };
+                  return {detailsOpen: byId('hashes')?.open === true,
+                          previewOpen: byId('sourcePreview')?.hidden === false,
+                          bodyVisibleFlag: byId('sourceBody')?.hidden === false,
+                          state: Object.hasOwn(labels, status) ? labels[status] : status ? 'other' : 'empty'};
+                }""")
+            except Error:
+                view = {"state": "unavailable"}
+            errors = tuple(code if code in ("net::ERR_ABORTED", "net::ERR_CONNECTION_RESET",
+                                             "net::ERR_CONNECTION_REFUSED", "net::ERR_TIMED_OUT")
+                           else "other" for code in failed[:3])
+            raise AssertionError(
+                f"{width}px preview failed ({stage}); POSTs={len(sent)}, status={status}, "
+                f"origin={origin_state}, fetch_site={site_state}, network={errors}, view={view}"
+            ) from None
 
     for width in (320, 390, 430):
         context = browser.new_context(
@@ -264,12 +327,10 @@ def mobile_attachment_browser_flow(browser, port, task_id):
             for selector in ("#downloadResult", "#hashes summary", "#mobileAssistantLink"):
                 touch_target(page.locator(selector))
             page.locator("#hashes summary").tap()
+            expect(page.locator("#hashes")).to_have_js_property("open", True)
             source = page.get_by_role("button", name="查看原文：" + name, exact=True)
             touch_target(source)
-            source.tap()
-            expect(page.locator("#sourceName")).to_have_text(name)
-            expect(page.locator("#sourceBody")).to_be_visible()
-            assert page.locator("#sourceBody").text_content() == body
+            verify_tapped_source(page, source, width)
             no_horizontal_overflow()
             close_source = page.locator("#sourceClose")
             touch_target(close_source)
