@@ -1,5 +1,6 @@
 .closet-page {
   padding-top: 24rpx;
+  padding-bottom: calc(52px + env(safe-area-inset-bottom));
   color: #212924;
 }
 .closet-head {

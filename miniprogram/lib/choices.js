@@ -2,6 +2,7 @@
 /* Local first-party history and matching rules for 「选择一下明天」. */
 const CHOICE_STORAGE_KEY = 'tomorrow-wardrobe.choices.v1';
 const MAX_ENTRIES = 1000;
+const CHOICE_LIMITS = Object.freeze({ city:60, district:60, mall:80, venue:80, detail:140 });
 const ID = /^[a-zA-Z0-9_-]{1,90}$/;
 const KINDS = ['food','play'];
 const RATINGS = ['liked','disliked'];
@@ -51,11 +52,12 @@ function normalize(raw) {
   if (!object(raw)||typeof raw.id!=='string'||!ID.test(raw.id)||!validKind(raw.kind))
     throw new Error('记录格式无效。');
   if (RATINGS.indexOf(raw.rating)<0) throw new Error(raw.kind==='food'?'请选择好吃或不好吃。':'请选择好玩或不好玩。');
-  const kind=raw.kind, city=bounded(raw.city,60,'城市'), district=bounded(raw.district,60,'区县');
+  const kind=raw.kind, city=bounded(raw.city,CHOICE_LIMITS.city,'城市'),
+    district=bounded(raw.district,CHOICE_LIMITS.district,'区县');
   // An outing can optionally record its actual mall; this anchors a joint plan.
-  const mall=bounded(raw.mall,80,'商场');
-  const venue=bounded(raw.venue,80,kind==='food'?'餐厅':'地点');
-  const detail=bounded(raw.detail,140,kind==='food'?'餐食':'游玩内容');
+  const mall=bounded(raw.mall,CHOICE_LIMITS.mall,'商场');
+  const venue=bounded(raw.venue,CHOICE_LIMITS.venue,kind==='food'?'餐厅':'地点');
+  const detail=bounded(raw.detail,CHOICE_LIMITS.detail,kind==='food'?'餐食':'游玩内容');
   if(!city) throw new Error('请填写城市。');
   if(kind==='food'&&!mall) throw new Error('请填写商场。');
   if(kind==='play'&&!district) throw new Error('请填写区县。');
@@ -63,9 +65,9 @@ function normalize(raw) {
   if(kind==='food'&&!detail) throw new Error('请填写吃了什么。');
   return {id:raw.id,kind,city,mall,district,venue,detail,rating:raw.rating,visitedAt:parseVisit(raw.visitedAt)};
 }
-function newestFirst(entries) {
-  return entries.map((entry,index)=>({entry,index}))
-    .sort((a,b)=>b.entry.visitedAt-a.entry.visitedAt || a.index-b.index)
+function newestFirst(entries, time=(entry)=>entry.visitedAt) {
+  return entries.map((entry,index)=>({entry,index,time:time(entry)}))
+    .sort((a,b)=>b.time-a.time || a.index-b.index)
     .map(x=>x.entry);
 }
 
@@ -126,10 +128,32 @@ function createChoiceStore(wxLike) {
   }
   return Object.freeze({list,save,remove});
 }
-function identity(entry) {
-  return JSON.stringify(entry.kind==='food'?
-    ['food',cityKey(entry.city),keyOf(entry.mall),keyOf(entry.venue),keyOf(entry.detail)]:
-    ['play',cityKey(entry.city),districtKey(entry.district),keyOf(entry.mall),keyOf(entry.venue)]);
+function choiceKey(value, field) {
+  return field==='city'?cityKey(value):field==='district'?districtKey(value):keyOf(value);
+}
+function normalizedChoice(raw) {
+  let item;
+  try { item=normalize(raw); }
+  catch (_) { return null; }
+  // Direction-control characters are not reliable place/dish labels in a
+  // suggestion. Leave an older saved record editable rather than rejecting
+  // the whole history on read.
+  if([item.city,item.district,item.mall,item.venue,item.detail]
+    .some(value=>/[\u202a-\u202e\u2066-\u2069]/.test(value))) return null;
+  const c=cityKey(item.city), d=districtKey(item.district), m=keyOf(item.mall), v=keyOf(item.venue);
+  // District is optional metadata for a mall meal. A play venue is instead
+  // scoped to its actual district and (if supplied) its actual mall.
+  const identity=JSON.stringify(item.kind==='food'?
+    ['food',c,m,v,keyOf(item.detail)]:['play',c,d,m,v]);
+  return {item,c,d,m,v,identity};
+}
+function latestChoiceRows(rows) {
+  const latest=new Map();
+  // Stable order keeps the first input on a date tie. Store.list() places a
+  // same-day explicit save first so a reversal never revives the old rating.
+  for(const row of newestFirst(rows,x=>x.item.visitedAt))
+    if(!latest.has(row.identity)) latest.set(row.identity,row);
+  return Array.from(latest.values());
 }
 function drawChoice(entries,scope,rng) {
   const q=object(scope)?scope:{};
@@ -138,29 +162,22 @@ function drawChoice(entries,scope,rng) {
   if(!city||(q.kind==='food'&&!mall)) return null;
   const matching=[], seenIds=new Set();
   let previous=null;
-  for(const row of entries) {
-    let entry;
-    try { entry=normalize(row); }
-    catch (_) { continue; }
-    if(entry.kind!==q.kind||cityKey(entry.city)!==city||seenIds.has(entry.id)) continue;
-    seenIds.add(entry.id);
-    const inside=q.kind==='food'?keyOf(entry.mall)===mall:!district||districtKey(entry.district)===district;
+  for(const raw of entries) {
+    const entry=normalizedChoice(raw);
+    if(!entry||entry.item.kind!==q.kind||entry.c!==city||seenIds.has(entry.item.id)) continue;
+    seenIds.add(entry.item.id);
+    const inside=q.kind==='food'?entry.m===mall:!district||entry.d===district;
     if(!inside) continue;
     matching.push(entry);
-    if(entry.id===q.excludeId) previous=identity(entry);
+    if(entry.item.id===q.excludeId) previous=entry.identity;
   }
-  const latest=new Map();
-  for(const e of newestFirst(matching)) {
-    const key=identity(e);
-    if(!latest.has(key)) latest.set(key,e);
-  }
-  let pool=Array.from(latest.entries()).filter(p=>p[1].rating==='liked');
-  if(previous&&pool.length>1) pool=pool.filter(p=>p[0]!==previous);
+  let pool=latestChoiceRows(matching).filter(row=>row.item.rating==='liked');
+  if(previous&&pool.length>1) pool=pool.filter(row=>row.identity!==previous);
   if(!pool.length) return null;
-  if(pool.length===1) return pool[0][1];
+  if(pool.length===1) return pool[0].item;
   const value=(typeof rng==='function'?rng:Math.random)();
   if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>=1) throw new Error('随机值无效。');
-  return pool[Math.floor(value*pool.length)][1];
+  return pool[Math.floor(value*pool.length)].item;
 }
 
-module.exports = {CHOICE_STORAGE_KEY,createChoiceStore,drawChoice};
+module.exports = {CHOICE_STORAGE_KEY,createChoiceStore,drawChoice,choiceKey,normalizedChoice,latestChoiceRows};

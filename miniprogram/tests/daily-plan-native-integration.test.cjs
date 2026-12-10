@@ -40,9 +40,9 @@ function mount(response = {status:'ready',weather:meteo}) {
   return {wx,page,calls,store,addFood,addPlay};
 }
 
-async function atMall(scene) {
+async function atMall(scene, text = '明晚去历下区万象城') {
   scene.page.onShow();
-  scene.page.onDayText({detail:{value:'明晚去历下区万象城'}});
+  scene.page.onDayText({detail:{value:text}});
   await scene.page.decideDay();
   return structuredClone(scene.page.data.dayResult);
 }
@@ -91,4 +91,30 @@ test('today uses the dedicated horizon in the real home and displays the matchin
   assert.equal(s.page.data.dayResult.items.length,3);
   assert.match(s.page.data.dayResult.title,/今天/);
   assert.ok(s.calls.some(([key,opts])=>key==='today' && opts.outing.startHour===17));
+});
+
+
+test('home result excludes the newest aliased dislike and renders the full stored meal', async () => {
+  const s=mount();
+  s.addFood('合成已改口餐厅','liked',{visitedAt:1});
+  s.addFood('合 成 已 改 口 餐 厅','disliked',{
+    mall:'万 象 城',city:'济 南 市',detail:'砂 锅 鱼',visitedAt:2,
+  });
+  s.addFood('合成别的商场','liked',{mall:'万象城南区'});
+  s.addFood('合成别的城市','liked',{city:'青岛'});
+  const at='明晚去历下区万 象 城';
+  let result=await atMall(s,at);
+  assert.equal(result.items.find(x=>x.key==='food'),undefined);
+  assert.match(result.notice,/还没有符合条件的喜欢记录/);
+
+  const dish='青'+'UnbrokenName'.repeat(12).slice(0,138)+'汤';
+  assert.equal(dish.length,140);
+  s.addFood('合成长菜名餐厅','liked',{mall:'万 象 城',detail:dish,visitedAt:3});
+  for (const context of [at, '明晚去历下区万象城']) {
+    result=await atMall(s,context);
+    const food=result.items.find(x=>x.key==='food');
+    assert.equal(food.title,'合成长菜名餐厅');
+    assert.ok(food.detail.startsWith(dish+' · '),food.detail);
+    assert.doesNotMatch(JSON.stringify(result),/已改口|别的商场|别的城市/);
+  }
 });

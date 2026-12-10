@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDailyPlan } = require('../lib/daily-plan');
+const { createChoiceStore, drawChoice } = require('../lib/choices');
 
 const outfit = Object.freeze({
   status: 'ready', weatherUsed: true, items: [Object.freeze({ id: 'coat', name: '我的风衣' })],
@@ -301,4 +302,54 @@ test('equal venue names linked to different malls remain independent exact favou
   assert.equal(draw({ choices:pool, mall:'恒隆广场' }).outing.id, p1.id);
   assert.equal(draw({ choices:pool, mall:'万象城' }).outing.id, atOtherMall.id);
   assert.equal(draw({ choices:[unlinked, f3], mall:'万象城' }).outing, null);
+});
+
+
+function localChoices() {
+  const saved = new Map();
+  return createChoiceStore({
+    getStorageSync(key) { return structuredClone(saved.get(key)); },
+    setStorageSync(key, value) { saved.set(key, structuredClone(value)); },
+  });
+}
+
+test('single and daily draws share newest vote on exact city/mall/meal aliases', () => {
+  for (const lastVisit of [1, 2]) {
+    const store = localChoices();
+    store.save(food(undefined, '合成餐厅', '椒麻鸡', '历下区', '万象城'));
+    store.save(food(undefined, '合 成 餐 厅', '椒 麻 鸡', '', '万 象 城', '济 南 市', 'disliked', lastVisit));
+    const acrossMall = store.save(food(undefined, '合成餐厅', '椒麻鸡', '历下区', '万象城南区', '济南', 'liked', 3));
+    const acrossCity = store.save(food(undefined, '合成餐厅', '椒麻鸡', '静安区', '万象城', '上海市', 'liked', 3));
+    const choices = store.list();
+    const city = '济南市', mall = '万象城';
+    assert.equal(drawChoice(choices, { kind:'food', city, mall }), null);
+    assert.equal(draw({ choices, city, mall }).food, null);
+    assert.equal(draw({ choices, city, context:'明晚去万 象 城' }).food, null);
+    assert.equal(draw({ choices, city, context:'明晚去万 象 城' }).clarification, '');
+    assert.equal(draw({ choices, city, mall:'万象城南区' }).food.id, acrossMall.id);
+    assert.equal(draw({ choices, city:'上海', mall }).food.id, acrossCity.id);
+  }
+});
+
+test('single and daily draws keep the complete saved dish through its exact field limit', () => {
+  for (const length of [121, 140]) {
+    const store = localChoices();
+    const dish = '鱼' + 'mix'.repeat(50).slice(0, length-2) + '汤';
+    const saved = store.save(food(undefined, '合成餐厅', dish, '历下区', '万 象 城'));
+    assert.equal(saved.detail.length, length);
+    assert.throws(() => store.save(food(undefined, '合成餐厅', '长'.repeat(141), '历下区', '万象城')), /太长/);
+    const choices = store.list();
+    const city = '济南', mall = '万象城';
+    assert.equal(drawChoice(choices, { kind:'food', city, mall }).detail, dish);
+    assert.equal(draw({ choices, city, mall }).food.detail, dish);
+    for (const context of ['明晚去万象城', '明晚去万 象 城']) {
+      assert.equal(draw({ choices, city, context }).food.detail, dish);
+    }
+  }
+});
+
+test('spaces in short saved mall names do not make them match a longer unrelated name', () => {
+  const choices = [food('meal-a', '合成餐厅', '椒麻鸡', '', '万 象 城')];
+  assert.equal(draw({choices, city:'济南', context:'新万 象 城，帮我决定'}).location.mall, '');
+  assert.equal(draw({choices, city:'济南', context:'在万 象 城，帮我决定'}).location.mall, '万 象 城');
 });

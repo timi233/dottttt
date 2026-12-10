@@ -5,8 +5,7 @@
 const HISTORY_LIMIT = 1000;
 const TEXT_LIMIT = 240;
 const PLACE_LABEL_LIMIT = 80;
-const KIND = new Set(['food', 'play']);
-const RATING = new Set(['liked', 'disliked']);
+const { choiceKey, normalizedChoice, latestChoiceRows } = require('./choices');
 
 function text(value, max = PLACE_LABEL_LIMIT) {
   if (typeof value !== 'string' || value.length > max) return '';
@@ -15,64 +14,43 @@ function text(value, max = PLACE_LABEL_LIMIT) {
   return cleaned;
 }
 
-function key(value, kind, limit = PLACE_LABEL_LIMIT) {
-  const name = text(value, limit);
-  let normalized = (typeof name.normalize === 'function' ? name.normalize('NFKC') : name)
-    .trim().replace(/\s+/g, ' ').toLowerCase();
-  if (kind === 'city') normalized = normalized.replace(/([\u3400-\u9fff]{2,})市$/, '$1');
-  if (kind === 'district') normalized = normalized.replace(/([\u3400-\u9fff]{2,})区$/, '$1');
-  return normalized;
+function key(value, kind) {
+  return choiceKey(text(value), kind);
 }
 
 function cityName(city) {
   return text(typeof city === 'object' && city ? city.name || city.label : city);
 }
 
-function normalizedChoice(entry, index) {
-  if (!entry || !KIND.has(entry.kind) || !RATING.has(entry.rating)) return null;
-  const item = {
-    id: text(entry.id, 128), kind: entry.kind, city: text(entry.city),
-    district: text(entry.district), mall: text(entry.mall),
-    venue: text(entry.venue), detail: text(entry.detail, 120), rating: entry.rating,
-    visitedAt: Number.isSafeInteger(entry.visitedAt) && entry.visitedAt >= 0 ? entry.visitedAt : 0,
-  };
-  const c = key(item.city, 'city'), d = key(item.district, 'district'), m = key(item.mall);
-  const v = key(item.venue), dish = key(item.detail, '', 120);
-  if (!item.id || !c || !v || (item.kind === 'food' ? !dish || !(m || d) : !(d || m))) return null;
-  // Do not collapse equal venue names at different malls. A saved play place
-  // without a mall is also a different exact location, not a wildcard.
-  const identity = JSON.stringify(item.kind === 'food'
-    ? [item.kind, c, m, m ? '' : d, v, dish] : [item.kind, c, d, m, v]);
-  return { item, c, d, m, v, identity, index };
-}
-
 function choiceRows(value) {
-  const identities = new Map(), previousIds = new Map();
-  if (Array.isArray(value)) value.slice(0, HISTORY_LIMIT).forEach((entry, index) => {
-    const row = normalizedChoice(entry, index);
+  const candidates = [], previousIds = new Map();
+  if (Array.isArray(value)) value.slice(0, HISTORY_LIMIT).forEach(entry => {
+    const row = normalizedChoice(entry);
     if (!row) return;
-    const earlier = identities.get(row.identity);
-    if (!earlier || row.item.visitedAt > earlier.item.visitedAt) {
-      identities.set(row.identity, row);
-    }
+    candidates.push(row);
     const known = previousIds.get(row.item.id);
     // A corrupt duplicate ID must not alias a different venue or dish.
     previousIds.set(row.item.id, known === undefined || known === row.identity ? row.identity : null);
   });
-  const rows = Array.from(identities.values()).sort((a, b) => b.item.visitedAt - a.item.visitedAt || a.index - b.index);
-  return { rows, previousIds };
+  return { rows: latestChoiceRows(candidates), candidates, previousIds };
 }
 
-function collectNames(rows, given) {
-  const names = { city: new Map(), district: new Map(), mall: new Map(), play: new Map(), food: new Map() };
+function collectNames(rows, given, candidates) {
+  const names = { city: new Map(), district: new Map(), mall: new Map(), play: new Map(), food: new Map(),
+    spellings: new Map() };
+  const fields = row => [['city', row.c, row.item.city], ['district', row.d, row.item.district],
+    ['mall', row.m, row.item.mall], [row.item.kind, row.v, row.item.venue]];
   function add(kind, id, label) { if (id && !names[kind].has(id)) names[kind].set(id, label); }
-  for (const row of rows) {
-    add('city', row.c, row.item.city);
-    add('district', row.d, row.item.district);
-    add('mall', row.m, row.item.mall);
-    add(row.item.kind, row.v, row.item.venue);
-  }
+  for (const row of rows) for (const field of fields(row)) add(...field);
   for (const kind of ['city', 'district', 'mall']) add(kind, key(given[kind], kind), given[kind]);
+  // Older visits and a different city's records may show an alternate
+  // spelling. Retain only aliases to an existing key, never new locations.
+  for (const row of candidates) for (const [kind, id, label] of fields(row)) {
+    if (!names[kind].has(id)) continue;
+    const code = kind + ':' + id;
+    if (!names.spellings.has(code)) names.spellings.set(code, new Set());
+    names.spellings.get(code).add(normalizeContext(label));
+  }
   return names;
 }
 
@@ -108,8 +86,10 @@ function scopeClues(value, names, horizon) {
   const aliases = [];
   for (const kind of ['city', 'district', 'mall', 'play', 'food']) {
     for (const [code, label] of names[kind]) {
-      const raw = key(label);
-      const variants = new Set([raw, code]);
+      // Accept both the typed/saved display spelling and its compact key.
+      // Use the existing boundary checks on each alias, not a substring hit.
+      const raw = normalizeContext(label);
+      const variants = new Set([raw, code, ...(names.spellings.get(kind + ':' + code) || [])]);
       if (kind === 'city' && !code.endsWith('市') && /[\u3400-\u9fff]{2,}$/.test(code)) variants.add(code + '市');
       if (kind === 'district' && !code.endsWith('区') && /[\u3400-\u9fff]{2,}$/.test(code)) variants.add(code + '区');
       for (const alias of variants) if (alias.length >= 2) aliases.push({ kind, code, alias });
@@ -134,7 +114,7 @@ function scopeClues(value, names, horizon) {
         || (kind === 'district' && alias.endsWith('区'));
       // Do not read bare place fragments inside dish names or a larger name.
       const qualified = fullLocation
-        || ((kind === 'mall' || kind === 'play' || kind === 'food') && alias.length >= 4
+        || ((kind === 'mall' || kind === 'play' || kind === 'food') && code.length >= 4
             && (PLACE_PREFIX.test(before) || LOCATION_SUFFIX.test(after)))
         || ((PLACE_PREFIX.test(before) || (kind === 'mall' && suffixedPlace(before)))
             && (LOCATION_SUFFIX.test(after)
@@ -310,8 +290,8 @@ function createDailyPlan(input = {}, rng = Math.random) {
   const given = { city: cityName(input.city), district: text(input.district), mall: text(input.mall) };
   const horizon = input.horizon === undefined ? 'tomorrow' : input.horizon;
   const supportedDay = horizon === 'today' || horizon === 'tomorrow';
-  const { rows, previousIds } = choiceRows(input.choices);
-  const names = collectNames(rows, given);
+  const { rows, candidates, previousIds } = choiceRows(input.choices);
+  const names = collectNames(rows, given, candidates);
   const clues = scopeClues(input.context, names, horizon);
   const scope = supportedDay ? planScope(rows, names, given, clues)
     : { location: given, message: '现在只安排今天或明天。你想选哪一天？', issue: 'date' };

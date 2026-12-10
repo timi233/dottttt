@@ -119,7 +119,9 @@ function dayView(plan, horizon) {
     const record = plan[field]
     const title = record && dayLabel(record.venue)
     if (title) {
-      const detail = [dayLabel(record.detail), dayLabel(reasons[field]) || dayLocation(record)].filter(Boolean).join(' · ')
+      // Choice detail is already validated to the storage limit by the planner.
+      const storedDetail = typeof record.detail === 'string' ? record.detail : ''
+      const detail = [storedDetail, dayLabel(reasons[field]) || dayLocation(record)].filter(Boolean).join(' · ')
       visible.push({ key, label, title, detail })
     }
   }

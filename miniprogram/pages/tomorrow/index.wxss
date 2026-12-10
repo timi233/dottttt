@@ -41,6 +41,7 @@
 .day-result-item:first-child .day-result-pin{background:#24493C;}
 .day-result-role{color:#4F5D54;font-size:22rpx;line-height:1.25;font-weight:680;}
 .day-result-text{flex:1 1 0%;min-width:0;}
+.day-result-text .micro{overflow-wrap:break-word;overflow-wrap:anywhere;}
 .day-result-name{color:#212924;font-size:28rpx;line-height:1.28;font-weight:690;margin-top:2rpx;}
 .day-result .day-result-view{flex:0 0 auto;min-width:44px;min-height:44px;color:#24493C;}
 .day-result-notice{margin-top:9rpx;padding-top:8rpx;border-top:1px solid #DADDD3;}
