@@ -375,22 +375,99 @@ class AssistantStore:
             """, (thread_id, row["user_message_id"], thread_id))
             if not history or history[-1]["id"] != row["user_message_id"]:
                 raise ValueError("original user message unavailable")
-            lease = utc(datetime.fromisoformat(moment) + TURN_LEASE)
-            attempt = token_urlsafe(32)
-            attempts = row["attempts"] + 1
-            self._db.execute("""
-                UPDATE assistant_turn_operations
-                SET state='running',attempts=?,attempt_id=?,lease_until=?,updated_at=? WHERE id=?
-            """, (attempts, attempt, lease, moment, operation_id))
-            updated = {**row, "state": "running", "attempts": attempts, "attempt_id": attempt,
-                       "lease_until": lease, "updated_at": moment}
-            return {"turn": self._turn_view(updated, moment), "attempt_id": attempt, "history": history}
+            updated = self._reserve_turn(row, moment)
+            return {"turn": self._turn_view(updated, moment), "attempt_id": updated["attempt_id"],
+                    "history": history}
+
+    def _reserve_turn(self, row, moment):
+        lease = utc(datetime.fromisoformat(moment) + TURN_LEASE)
+        attempt = token_urlsafe(32)
+        attempts = row["attempts"] + 1
+        self._db.execute("""
+            UPDATE assistant_turn_operations
+            SET state='running',attempts=?,attempt_id=?,lease_until=?,updated_at=? WHERE id=?
+        """, (attempts, attempt, lease, moment, row["id"]))
+        return {**row, "state": "running", "attempts": attempts, "attempt_id": attempt,
+                "lease_until": lease, "updated_at": moment}
+
+    def _bound_mobile_turn(self, thread_id, operation_id, origin_binding):
+        if type(origin_binding) is not bytes or len(origin_binding) != 32:
+            raise ValueError("mobile turn access denied")
+        try:
+            row = self._turn_row(thread_id, operation_id)
+        except ValueError:
+            raise ValueError("mobile turn access denied") from None
+        saved = self._mobile_turn_binding(row["id"])
+        if saved is None or not compare_digest(saved, origin_binding):
+            raise ValueError("mobile turn access denied")
+        return row
+
+    def _mobile_turn_ack(self, row, moment):
+        state = "expired" if row["expires_at"] <= moment else self._turn_state(row, moment)
+        return {"state": state, "attempts": row["attempts"],
+                "retryable": (state in ("pending", "failed", "unknown")
+                              and row["attempts"] < MAX_TURN_ATTEMPTS)}
+
+    def mobile_model_turn_ack(self, thread_id, operation_id, *, origin_binding, now=None):
+        """Read a minimal acknowledgement, not original text, reply or history.
+
+        A trusted caller must check current mobile authorization and serialize
+        the read with revocation. An origin digest is not a session credential.
+        """
+        with self._tx():
+            row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
+            return self._mobile_turn_ack(row, utc(now))
+
+    def claim_mobile_model_turn(self, thread_id, operation_id, *, origin_binding,
+                                expected_attempts, now=None):
+        """Explicitly reserve a bound attempt using the observed attempt count.
+
+        Zero is the initial pending attempt. There is no automatic restart
+        claim, sweep or retry. The caller must check live consent, serialize
+        this short claim with revocation, and dispatch only a fresh admission
+        or an explicit continuation. Do not hold that lock during a model
+        call. The attempt ID is internal, not part of the acknowledgement.
+        This method reads no history, memory or user/reply text.
+        """
+        if type(expected_attempts) is not int or not 0 <= expected_attempts <= MAX_TURN_ATTEMPTS:
+            raise ValueError("mobile turn access denied")
+        with self._tx(True):
+            row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
+            moment = utc(now)
+            ack = self._mobile_turn_ack(row, moment)
+            if not ack["retryable"] or row["attempts"] != expected_attempts:
+                return {"attempt_id": None, "ack": ack}
+            updated = self._reserve_turn(row, moment)
+            return {"attempt_id": updated["attempt_id"], "ack": self._mobile_turn_ack(updated, moment)}
+
+    def complete_mobile_model_turn(self, thread_id, operation_id, attempt_id, reply,
+                                   *, origin_binding, now=None):
+        """Persist only the exact bound, live attempt; return a state-only ack.
+
+        The caller must revalidate live mobile consent and serialize this short
+        transaction with revocation, never holding that lock during a model
+        call. Do not fall back to legacy completion or expose reply text here.
+        """
+        if type(attempt_id) is not str or not PROPOSAL_ID.fullmatch(attempt_id):
+            raise ValueError("mobile turn access denied")
+        try:
+            reply = field(reply, 16000)
+        except ValueError:
+            raise ValueError("mobile turn access denied") from None
+        with self._tx(True):
+            row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
+            if not row["attempt_id"] or not compare_digest(row["attempt_id"], attempt_id):
+                raise ValueError("mobile turn access denied")
+            moment = utc(now)
+            row = self._turn_supersede(row, moment)
+            completed = self._commit_turn_attempt(row, reply, moment, require_live_lease=True)
+            return self._mobile_turn_ack(completed, moment)
 
     def _turn_attempt(self, thread_id, operation_id, attempt_id, moment):
         if not isinstance(attempt_id, str) or not PROPOSAL_ID.fullmatch(attempt_id):
             raise ValueError("unknown or superseded turn attempt")
         row = self._turn_row(thread_id, operation_id)
-        if row["attempt_id"] != attempt_id:
+        if row["attempt_id"] != attempt_id or self._mobile_turn_binding(row["id"]) is not None:
             raise ValueError("unknown or superseded turn attempt")
         return self._turn_supersede(row, moment)
 
@@ -414,27 +491,34 @@ class AssistantStore:
         with self._tx(True):
             moment = utc(now)
             row = self._turn_attempt(thread_id, operation_id, attempt_id, moment)
-            if row["state"] in ("complete", "superseded"):
-                return self._turn_view(row, moment)
-            if row["state"] != "running":
-                raise ValueError("turn attempt already closed without a reply")
-            if row["expires_at"] <= moment or (require_live_lease and row["lease_until"] <= moment):
-                return self._close_turn_attempt(row, "unknown", moment)
-            message = self._insert("messages", id=new_id(), thread_id=thread_id,
-                                   role="assistant", text=reply, created_at=moment)
-            self._db.execute("""
-                UPDATE assistant_turn_operations SET state='complete',lease_until=NULL,
-                    updated_at=?,assistant_message_id=? WHERE id=?
-            """, (moment, message["id"], operation_id))
-            return self._turn_view({**row, "state": "complete", "lease_until": None,
-                                    "updated_at": moment, "assistant_message_id": message["id"]}, moment)
+            return self._turn_view(self._commit_turn_attempt(row, reply, moment,
+                                                              require_live_lease=require_live_lease),
+                                   moment)
 
-    def _close_turn_attempt(self, row, state, moment):
+    def _commit_turn_attempt(self, row, reply, moment, *, require_live_lease):
+        if row["state"] in ("complete", "superseded"):
+            return row
+        if row["state"] != "running":
+            raise ValueError("turn attempt already closed without a reply")
+        if row["expires_at"] <= moment or (require_live_lease and row["lease_until"] <= moment):
+            return self._update_closed_turn(row, "unknown", moment)
+        message = self._insert("messages", id=new_id(), thread_id=row["thread_id"],
+                               role="assistant", text=reply, created_at=moment)
+        self._db.execute("""
+            UPDATE assistant_turn_operations SET state='complete',lease_until=NULL,
+                updated_at=?,assistant_message_id=? WHERE id=?
+        """, (moment, message["id"], row["id"]))
+        return {**row, "state": "complete", "lease_until": None,
+                "updated_at": moment, "assistant_message_id": message["id"]}
+
+    def _update_closed_turn(self, row, state, moment):
         self._db.execute("""
             UPDATE assistant_turn_operations SET state=?,lease_until=NULL,updated_at=? WHERE id=?
         """, (state, moment, row["id"]))
-        return self._turn_view({**row, "state": state, "lease_until": None,
-                                "updated_at": moment}, moment)
+        return {**row, "state": state, "lease_until": None, "updated_at": moment}
+
+    def _close_turn_attempt(self, row, state, moment):
+        return self._turn_view(self._update_closed_turn(row, state, moment), moment)
 
     def fail_turn(self, thread_id, operation_id, attempt_id, *, unknown=False, now=None):
         """Close an attempt without appending a synthetic assistant reply/error."""
