@@ -7,12 +7,14 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 import json
+import logging
 from pathlib import Path
 import re
 import socket
 import sqlite3
 import sys
 import threading
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -33,6 +35,9 @@ TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_TASK_LINK_LIMIT = 20
+_TERMINAL_WRITE_BUDGET_S = 2
+_TERMINAL_WRITE_POLL_S = 0.05
+_LOG = logging.getLogger(__name__)
 
 
 class LoopbackPortUnavailable(OSError):
@@ -464,6 +469,81 @@ class Workbench:
                    " 个附件。以下是逐份摘要信息与原文节选，不是对任务指令的推理回答。\n\n" + "\n\n".join(excerpts))
         return {"mode": "local-model" if self.model else "offline", "text": out, "files": manifest}
 
+    def _short_terminal_write(self, run, deadline=None):
+        # Poll the owner lock as well as the database writer, so stopping
+        # settlement never waits for a busy SQLite connection or HTTP reader.
+        interval = _TERMINAL_WRITE_POLL_S
+        if deadline is not None:
+            interval = min(interval, deadline - monotonic())
+        if self.stop.is_set() or interval <= 0 or not self.lock.acquire(timeout=interval):
+            return None
+        try:
+            if self.stop.is_set() or (deadline is not None and monotonic() >= deadline):
+                return None
+            db = self.db
+            if db.in_transaction:
+                raise sqlite3.DatabaseError("unexpected open Workbench transaction")
+            previous = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            try:
+                if previous:
+                    db.execute("PRAGMA busy_timeout=0")
+                return run(db)
+            finally:
+                if previous:
+                    db.execute(f"PRAGMA busy_timeout={previous}")
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", None)
+            if type(code) is not int or (code & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            return None
+        finally:
+            self.lock.release()
+
+    def _settle_terminal(self, key, state, result, error):
+        def store(db):
+            # This single autocommit statement includes the change-triggered
+            # notification. A late result cannot overwrite a terminal row.
+            count = db.execute("""
+                UPDATE workbench_tasks SET outcome=?,result=?,error=?
+                WHERE id=? AND outcome='running'
+            """, (state, result, error, key)).rowcount
+            if count == 1:
+                return True
+            if count != 0:
+                raise sqlite3.DatabaseError("unexpected terminal transition row count")
+            current = db.execute("""SELECT outcome,result,error FROM workbench_tasks
+                WHERE id=?""", (key,)).fetchone()
+            # Recover an already persisted exact receipt, never re-publish it.
+            return current is not None and tuple(current) == (state, result, error)
+
+        deadline = monotonic() + _TERMINAL_WRITE_BUDGET_S
+        while not self.stop.is_set() and monotonic() < deadline:
+            settled = self._short_terminal_write(store, deadline)
+            if settled is not None:
+                return settled
+            self.stop.wait(max(0, min(_TERMINAL_WRITE_POLL_S, deadline - monotonic())))
+
+        # Keep the unsettled row honestly running for ordinary restart recovery.
+        # Do not enter normal claims while the same long writer is still known
+        # to block this connection; this is a readiness probe, not a retry of
+        # the result, a claim, or a write to any application table.
+        if not self.stop.is_set():
+            _LOG.warning("任务结果暂未确认写入；若仍在处理中，重启服务将标记为中断，不会自动重跑模型。")
+
+        def writable(db):
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                return True
+            finally:
+                if db.in_transaction:
+                    db.rollback()
+
+        while not self.stop.is_set():
+            if self._short_terminal_write(writable) is True:
+                break
+            self.stop.wait(_TERMINAL_WRITE_POLL_S)
+        return False
+
     def _run(self):
         while not self.stop.is_set():
             self.wake.clear()
@@ -476,8 +556,7 @@ class Workbench:
                 result, err, state = json.dumps(self._process(key, scope), ensure_ascii=False), None, "complete"
             except Exception as exc:
                 result, err, state = None, exc.text if isinstance(exc, Problem) else "任务未完成；请检查本地存储。", "failed"
-            with self.lock:
-                self.db.execute("UPDATE workbench_tasks SET outcome=?,result=?,error=? WHERE id=?", (state, result, err, key))
+            self._settle_terminal(key, state, result, err)
 
 
 class Handler(BaseHTTPRequestHandler):
