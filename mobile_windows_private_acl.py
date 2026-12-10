@@ -20,6 +20,8 @@ _TRUSTEES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544"}
 _DIRECTORY = 0x10
 _REPARSE = 0x400
 _INVALID_HANDLE = C.c_void_p(-1).value
+_ACE_FLAGS = {0: "", 0x03: "OICI", 0x10: "ID"}
+_FULL_FILE_ACCESS = 0x1F01FF
 
 
 def _sid(name):
@@ -53,6 +55,21 @@ def _private_sddl(text, user_sid, *, directory):
     return user_sid in seen
 
 
+def _canonical_acl(owner, control, entries):
+    """Emit only our existing strict policy's grammar, from binary identities."""
+    if (_SID.fullmatch(owner) is None or not 1 <= len(entries) <= 3
+            or not control & 0x0004 or control & 0x0100):  # DACL present; reject auto-inherit request
+        return ""
+    prefix = ("P" if control & 0x1000 else "") + ("AI" if control & 0x0400 else "")
+    result = ["O:", owner, "D:", prefix]
+    for flags, rights, trustee in entries:
+        if (flags not in _ACE_FLAGS or rights != _FULL_FILE_ACCESS
+                or _SID.fullmatch(trustee) is None):
+            return ""
+        result.append(f"(A;{_ACE_FLAGS[flags]};FA;;;{trustee})")
+    return "".join(result)
+
+
 def _local_shape(path):
     raw = os.fspath(path)
     if type(raw) is not str or not 4 <= len(raw) <= 240 or re.match(r"^[A-Za-z]:\\", raw) is None:
@@ -71,6 +88,14 @@ class _FileInfo(C.Structure):
                 ("written", W.FILETIME), ("volume", W.DWORD), ("size_high", W.DWORD),
                 ("size_low", W.DWORD), ("links", W.DWORD), ("index_high", W.DWORD),
                 ("index_low", W.DWORD)]
+
+
+class _AclSize(C.Structure):
+    _fields_ = [("count", C.c_uint32), ("in_use", C.c_uint32), ("free", C.c_uint32)]
+
+
+class _AceHeader(C.Structure):
+    _fields_ = [("kind", W.BYTE), ("flags", W.BYTE), ("size", W.WORD)]
 
 
 def _bind(lib, name, returns, *args):
@@ -100,8 +125,13 @@ class _Native:
         self._sid_string = _bind(a, "ConvertSidToStringSidW", W.BOOL, C.c_void_p, vp)
         self._security = _bind(a, "GetSecurityInfo", dword, handle, C.c_int,
                                dword, vp, vp, vp, vp, vp)
-        self._sddl = _bind(a, "ConvertSecurityDescriptorToStringSecurityDescriptorW", W.BOOL,
-                           C.c_void_p, dword, dword, vp, dp)
+        self._is_sid = _bind(a, "IsValidSid", W.BOOL, C.c_void_p)
+        self._sid_length = _bind(a, "GetLengthSid", dword, C.c_void_p)
+        self._descriptor_control = _bind(a, "GetSecurityDescriptorControl", W.BOOL,
+                                         C.c_void_p, C.POINTER(W.WORD), dp)
+        self._acl_size = _bind(a, "GetAclInformation", W.BOOL, C.c_void_p,
+                               C.POINTER(_AclSize), dword, C.c_int)
+        self._get_ace = _bind(a, "GetAce", W.BOOL, C.c_void_p, dword, vp)
 
     def fixed_ntfs(self, root):
         if self._drive_type(root) != 3:  # DRIVE_FIXED, never UNC/network/removable
@@ -139,16 +169,50 @@ class _Native:
             buf = C.create_string_buffer(needed.value)
             if not self._token_info(token, 1, buf, needed.value, C.byref(needed)):
                 raise C.WinError(C.get_last_error())
-            value = C.c_void_p()
             sid = C.cast(buf, C.POINTER(C.c_void_p))[0]  # TOKEN_USER starts with PSID
-            if not sid or not self._sid_string(sid, C.byref(value)):
-                raise C.WinError(C.get_last_error())
-            try:
-                return C.wstring_at(value)
-            finally:
-                self._free(value)
+            return self._canonical_sid(sid)
         finally:
             self.close(token)
+
+    def _canonical_sid(self, sid):
+        value = C.c_void_p()
+        if not sid or not self._is_sid(sid) or not self._sid_string(sid, C.byref(value)):
+            raise ValueError("unreadable binary SID")
+        try:
+            result = C.wstring_at(value)
+            if _SID.fullmatch(result) is None:
+                raise ValueError("not a canonical SID")
+            return result
+        finally:
+            self._free(value)
+
+    def _access_entries(self, dacl):
+        size = _AclSize()
+        if (not self._acl_size(dacl, C.byref(size), C.sizeof(size), 2)
+                or not 1 <= size.count <= 3 or not 8 <= size.in_use <= 0xFFFF):
+            return ()
+        first, limit = dacl.value + 8, dacl.value + size.in_use  # ACL header is eight bytes
+        entries = []
+        for i in range(size.count):
+            ace = C.c_void_p()
+            if not self._get_ace(dacl, i, C.byref(ace)) or not ace:
+                return ()
+            start = ace.value
+            if start % 4 or not first <= start or start + 16 > limit:
+                return ()
+            header = _AceHeader.from_address(start)
+            if (header.kind != 0 or not 16 <= header.size
+                    or header.size % 4 or start + header.size > limit):
+                return ()  # Only a simple ACCESS_ALLOWED_ACE.
+            rights = C.c_uint32.from_address(start + 4).value
+            sid = start + 8  # ACCESS_ALLOWED_ACE.SidStart
+            subauth = W.BYTE.from_address(sid + 1).value
+            sid_len = 8 + 4 * subauth
+            if (not 1 <= subauth <= 15 or 8 + sid_len != header.size
+                    or not self._is_sid(sid) or self._sid_length(sid) != sid_len):
+                return ()
+            entries.append((header.flags, rights, self._canonical_sid(sid)))
+        return entries
 
     def sddl(self, h):
         info = 5  # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
@@ -160,16 +224,12 @@ class _Native:
         try:
             if not sid or not dacl or not descriptor:  # Null DACL is not private.
                 return ""
-            value, length = C.c_void_p(), W.DWORD()
-            if not self._sddl(descriptor, 1, info, C.byref(value), C.byref(length)):
-                raise C.WinError(C.get_last_error())
-            try:
-                if not value or not 1 <= length.value <= 4097:
-                    return ""
-                return C.wstring_at(value)
-            finally:
-                if value:
-                    self._free(value)
+            control, revision = W.WORD(), W.DWORD()
+            if not self._descriptor_control(descriptor, C.byref(control), C.byref(revision)) or revision.value != 1:
+                return ""
+            # A string security descriptor can write machine-relative aliases
+            # such as LA. Compare actual binary owner/trustees, never aliases.
+            return _canonical_acl(self._canonical_sid(sid), control.value, self._access_entries(dacl))
         finally:
             if descriptor:
                 self._free(descriptor)

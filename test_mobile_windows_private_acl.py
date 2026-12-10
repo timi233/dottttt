@@ -1,13 +1,16 @@
 """Proofs for bounded ACL parsing and an isolated real NTFS fixture on Windows."""
+import ctypes as C
 import os
 import re
+import struct
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 from mobile_windows_private_acl import (
-    _ACL, _DIRECTORY, _ENTRY_NAMES, _REPARSE, _TRUSTEES, _Native, _local_shape,
+    _ACL, _DIRECTORY, _ENTRY_NAMES, _FULL_FILE_ACCESS, _REPARSE, _TRUSTEES, _AclSize,
+    _Native, _canonical_acl, _local_shape,
     _private_sddl, _sid, _verify_windows,
     verify_private_mobile_directory,
 )
@@ -154,6 +157,44 @@ class ACLPolicyTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertFalse(_private_sddl(bad, USER, directory=True))
 
+    def test_machine_relative_alias_cannot_replace_the_binary_owner(self):
+        relative_alias = SAFE_DIR.replace(USER, "LA")
+        actual = [(0x03, _FULL_FILE_ACCESS, USER), (0x03, _FULL_FILE_ACCESS, "S-1-5-18"),
+                  (0x03, _FULL_FILE_ACCESS, "S-1-5-32-544")]
+        canonical = _canonical_acl(USER, 0x1404, actual)
+        self.assertFalse(_private_sddl(relative_alias, USER, directory=True))
+        self.assertTrue(_private_sddl(canonical, USER, directory=True))
+        self.assertFalse(_private_sddl(_canonical_acl(OTHER, 0x1404, actual), USER, directory=True))
+        self.assertFalse(_private_sddl(_canonical_acl(USER, 0x1404, actual[:-1] +
+                         [(0x03, _FULL_FILE_ACCESS, OTHER)]), USER, directory=True))
+        self.assertEqual(_canonical_acl(USER, 0x1504, actual), "")
+        self.assertEqual(_canonical_acl(USER, 0x1404, [(0x0F, _FULL_FILE_ACCESS, USER)]), "")
+        self.assertEqual(_canonical_acl(USER, 0x1404, [(0x03, 0x120089, USER)]), "")
+
+    def test_binary_ace_parser_rejects_non_allow_and_bad_bounds(self):
+        def read(*, kind=0, size=20, subauth=1, address_offset=8):
+            sid = bytes([1, subauth, 0, 0, 0, 0, 0, 5]) + struct.pack("<I", 18)
+            data = b"\0" * 8 + struct.pack("<BBHI", kind, 3, size, _FULL_FILE_ACCESS) + sid
+            acl = C.create_string_buffer(data)
+            native = _Native.__new__(_Native)
+            def get_size(_dacl, output, _len, _kind):
+                view = C.cast(output, C.POINTER(_AclSize)).contents
+                view.count, view.in_use, view.free = 1, len(data), 0
+                return True
+            def get_ace(_dacl, _i, output):
+                C.cast(output, C.POINTER(C.c_void_p)).contents.value = C.addressof(acl) + address_offset
+                return True
+            native._acl_size, native._get_ace = get_size, get_ace
+            native._is_sid = lambda address: C.string_at(address, 12) == sid
+            native._sid_length = lambda _address: 12
+            native._canonical_sid = lambda _address: "S-1-5-18"
+            return native._access_entries(C.c_void_p(C.addressof(acl)))
+        self.assertEqual(read(), [(3, _FULL_FILE_ACCESS, "S-1-5-18")])
+        self.assertEqual(read(kind=1), ())
+        self.assertEqual(read(size=24), ())
+        self.assertEqual(read(subauth=2), ())
+        self.assertEqual(read(address_offset=9), ())
+
     def test_bounded_local_path_rejects_unc_namespace_ads_and_ambiguous_segments(self):
         self.assertEqual(_local_shape("C:\\safe\\workspace"), ("C:\\", ["safe", "workspace"]))
         for path in (r"\\host\share\private", r"\\?\C:\file", "C:relative", "C:\\",
@@ -221,6 +262,20 @@ class NativeWindowsACLTests(unittest.TestCase):
         if not verify_private_mobile_directory(directory):
             self.fail(f"redacted native ACL preflight: {_native_diagnostic(directory)}")
         return directory
+
+    def test_real_descriptor_uses_current_token_sid_not_a_text_alias(self):
+        directory = self.private("canonical")
+        handle = self.native.open(str(directory), read_acl=True)
+        try:
+            value = self.native.sddl(handle)
+            descriptor = _ACL.fullmatch(value)
+            self.assertIsNotNone(descriptor)
+            self.assertEqual(descriptor[1], self.user)
+            trustees = [entry.rsplit(";", 1)[1] for entry in descriptor[3][1:-1].split(")(")]
+            self.assertIn(self.user, trustees)
+            self.assertTrue(all(sid.startswith("S-1-") for sid in trustees))
+        finally:
+            self.native.close(handle)
 
     def test_real_private_folder_then_world_read_denies(self):
         directory = self.private("folder")
