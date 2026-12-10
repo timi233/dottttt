@@ -266,7 +266,8 @@ def _disable_wire_logs():
         logging.disable(previous)
 
 
-def run_transport(settings, db_path, sdk, fetch_file, *, retry_existing=False, err=None):
+def run_transport(settings, db_path, sdk, fetch_file, *, retry_existing=False,
+                  on_queue_ready=None, err=None):
     """Dedicated operator process: SDK on the caller thread, downloads off it."""
     if not settings.app_secret:
         raise ConfigurationError("DOT_FEISHU_APP_SECRET is required")
@@ -275,16 +276,31 @@ def run_transport(settings, db_path, sdk, fetch_file, *, retry_existing=False, e
     with _disable_wire_logs(), FeishuIntake(db_path, settings.route, fetch_file) as intake:
         ws = _receiver(sdk, settings, intake, staged)
 
+        def handoff():
+            if on_queue_ready is not None:
+                try:
+                    on_queue_ready(intake)
+                except Exception:
+                    # The durable Inbox is unchanged; retry on the next queued
+                    # batch or operator restart, not on a busy loop.
+                    print("Feishu Workbench handoff deferred; queued data remains local.", file=err)
+
         def drain():
-            if retry_existing:
+            if retry_existing and not stop.is_set():
                 try:
                     intake.retry_files(limit=1)
                 except Exception:
                     print("Feishu file retry failed locally; contents were not logged.", file=err)
+            # Catches a crash after the Inbox committed, before Workbench claimed.
+            if not stop.is_set():
+                handoff()
             alerted = False
             while not stop.is_set():
                 try:
-                    if intake.drain(limit=1):
+                    results = intake.drain(limit=1)
+                    if results:
+                        if not stop.is_set() and any(result.get("batch_state") == "queued" for result in results):
+                            handoff()
                         alerted = False
                         continue
                     alerted = False

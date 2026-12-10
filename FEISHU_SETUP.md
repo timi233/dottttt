@@ -59,10 +59,16 @@ with FeishuIntake("isolated.sqlite", route, fetch_file=bounds_checked_downloader
 3. 处理和错误只保留本机必要记录，不输出事件内容。HTTP 文件下载仅访问相应 Open API 主机的自建应用 [tenant token 端点](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal)和消息附件资源端点，不跟随重定向，不接受压缩传输；获取 token 和附件总时限 8 秒，单个文件上限 256 KiB。token 仅在内存缓存。
 4. 停止用 Ctrl+C；收件队列仍保存在本机。暂不可取的附件不会自动反复下载。需要时，操作员停止当前进程后加 `--retry-one-file` 重启，额外尝试一条仍待取的原消息。停止后取消启用变量；需要撤销服务访问时，由管理员取消订阅并更换专用密钥。
 
+## 单命令本机试点
+
+在专用账号、专用私聊和机器另行获批后，优先用 `feishu_pilot.py` 的只收不发试点。先用 `python feishu_pilot.py --check-config` 核对格式，不加载 SDK、不打开文件或网络。真实启动要求操作员在专用进程设 `DOT_FEISHU_ENABLE=1` 并明确用 `python feishu_pilot.py --run --db /path/to/private-workspace.sqlite3 --port 8767`。选择一个未占用的回环端口，不要抢占现有服务或复用其数据库；结束用 Ctrl+C。
+
+试点会在同一进程中显示回环地址，把专用私聊的三份文本附件接到本地结果，完成后产出一次本机通知。默认只做离线附件核对，不使用模型推理、不向飞书回复。合成 SDK 与模仿的附件服务已验证入口、重启、回环通知与端口冲突；真实账号的权限和投递未验证。
+
 ## 重现离线验收
 
 ```console
-python -m unittest test_feishu_intake test_feishu_live -v
+python -m unittest test_feishu_intake test_feishu_live test_feishu_bridge test_feishu_pilot -v
 ```
 
 用合成 Feishu 2.0 包与临时 SQLite 运行；不产生真实外部动作。测试覆盖三文件分发、重启、重试、身份与时间隔离、提交中断恢复、下载与回调分离，并用现有 Inbox 按摘要读取原始合成字节。
