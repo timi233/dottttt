@@ -6,7 +6,7 @@
  const warm={light:'薄',medium:'适中',heavy:'厚'};
  const palette={'黑色':'#292b2a','白色':'#fffaf2','灰色':'#959a9b','米色':'#d6bd96','棕色':'#8a5e44','红色':'#ad483e','粉色':'#c798a4','橙色':'#c7773a','黄色':'#d5b660','绿色':'#68846e','蓝色':'#637f9c','紫色':'#8a7799'};
  const dataPhoto=/^data:image\/(?:jpeg|png|webp);base64,[a-zA-Z0-9+/=]+$/;
- const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false,preference:'',lastAuto:null,weatherBusy:false,page:'tomorrow',edits:[],styling:false,models:{text:false,vision:false},modelMode:true,modelModeReady:false,visionSuggestion:null};
+ const state={items:[],looks:[],place:null,weather:null,demo:false,rec:null,edit:null,preview:'',photoBusy:false,preference:'',lastAuto:null,weatherBusy:false,page:'tomorrow',edits:[],styling:false,models:{text:false,vision:false},modelMode:true,modelModeReady:false,visionBusy:false};
  const cutouts=new Map();
  let db, busySave=false, photos=0, weatherRev=0, searchRev=0, toastTimer, weatherTimer;
  const make=(tag,label,css)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(css)n.className=css;return n;};
@@ -299,6 +299,7 @@
   const s=state.models;
   $('model-config-status').textContent=s.text||s.vision?'服务端已配置：语言 '+(s.text?'开':'关')+' · 视觉 '+(s.vision?'开':'关')+'。':'未配置模型，使用本机规则。';
   $('language-switch-row').hidden=!s.text||!state.modelModeReady;$('use-language-model').checked=state.modelMode;
+  $('vision-opt-in').hidden=!s.vision;
   $('vision-tools').hidden=!s.vision||!/^data:image\/jpeg;base64,/i.test(state.preview);
  }
  async function loadModelSettings(){
@@ -544,51 +545,82 @@
  }
  $('demo').addEventListener('click',enterDemo);
  $('end-demo').addEventListener('click',exitDemo);
- function preview(value){state.preview=value||'';state.visionSuggestion=null;$('vision-status').textContent='';$('vision-apply').hidden=true;refreshModelControls();const n=$('preview');n.replaceChildren();n.hidden=!value;if(value){const p=make('img');p.alt='入柜照片预览';p.src=value;n.append(p);}}
+ // Keep a separate record of what this photo suggested. Retakes may replace
+ // suggestions, but never fields the person touched, even when cleared on purpose.
+ const photoFields={'g-name':'','g-cat':'','g-color':'','g-style':'casual','g-warmth':''};
+ const photoDraft=new Map(), touchedTags=new Set();
+ for(const id of Object.keys(photoFields))for(const event of ['input','change'])
+  $(id).addEventListener(event,()=>{touchedTags.add(id);photoDraft.delete(id);});
+ function photoTag(id,value){
+  const field=$(id), previous=photoDraft.get(id);
+  if(!value||touchedTags.has(id)||((state.edit||field.value!==photoFields[id])&&field.value!==previous))return false;
+  field.value=value;
+  if(field.value!==value)return false;
+  photoDraft.set(id,value);return true;
+ }
+ function clearPhotoTags(){
+  for(const [id,val] of photoDraft)if($(id).value===val)$(id).value=photoFields[id];
+  photoDraft.clear();shoeFields();
+ }
+ function preview(value){
+  state.preview=value||'';state.visionBusy=false;$('vision-status').textContent='';
+  $('vision-scan').disabled=false;refreshModelControls();
+  const n=$('preview');n.replaceChildren();n.hidden=!value;
+  if(value){const p=make('img');p.alt='入柜照片预览';p.src=value;n.append(p);}
+ }
+ function stopVision(){
+  state.visionBusy=false;$('vision-scan').disabled=false;
+ }
  async function loadPhoto(file){
   if(!file)return;
-  const seq=++photos;state.photoBusy=true;$('photo-status').textContent='正在本机处理照片…';
+  const consent=$('vision-next').checked&&state.models.vision;
+  $('vision-next').checked=false;
+  const seq=++photos;stopVision();$('vision-status').textContent='';
+  state.photoBusy=true;$('vision-scan').disabled=true;$('photo-status').textContent='正在处理照片…';
+  let scan=false;
   try{
    const result=await P.analyze(file);if(seq!==photos)return;
    if(!dataPhoto.test(result.dataUrl)||result.dataUrl.length>700000)throw Error('照片太大，请换一张或先裁剪。');
-   preview(result.dataUrl);
-   if(result.color&&!$('g-color').value.trim())$('g-color').value=result.color;
-   $('photo-status').textContent=result.color?'照片主色建议：'+result.color+'。可手动改。':'这张照片的主色不确定，请手选。';
+   clearPhotoTags();preview(result.dataUrl);
+   const localColor=photoTag('g-color',result.color);
+   $('photo-status').textContent=(localColor?'已自动填写主色：'+result.color+'。':($('g-color').value?'已保留你填写的颜色。':'主色不确定，请核对。'))+
+    (state.models.vision?'':' 未接入视觉模型，品类和厚薄可手选，或写个名称让衣橱提取标签。');
+   scan=consent;
   }catch(e){if(seq===photos)$('photo-status').textContent=e.message||'读取失败，请换一张照片。';}
-  finally{if(seq===photos)state.photoBusy=false;}
+  finally{if(seq===photos){state.photoBusy=false;$('vision-scan').disabled=false;}}
+  if(scan&&seq===photos)void scanVision();
  }
  for(const id of ['camera','photo'])$(id).addEventListener('change',e=>{loadPhoto(e.target.files?.[0]);e.target.value='';});
- $('vision-scan').addEventListener('click',async()=>{
+ async function scanVision(){
   const image=state.preview,seq=photos,btn=$('vision-scan');
-  if(btn.disabled||!state.models.vision||!/^data:image\/jpeg;base64,/i.test(image))return;
-  btn.disabled=true;$('vision-status').textContent='正在让已配置的视觉模型看这一张…';$('vision-apply').hidden=true;
+  if(state.photoBusy||state.visionBusy||!state.models.vision||!/^data:image\/jpeg;base64,/i.test(image))return;
+  state.visionBusy=true;btn.disabled=true;$('vision-status').textContent='正在识别这张照片…';
   try{
    const result=await modelCall('vision',{image},true);
    if(seq!==photos||image!==state.preview)return;
-   const info=[result.name,cat[result.category],result.color,styles[result.style],warm[result.warmth]].filter(Boolean);
-   state.visionSuggestion=info.length?result:null;
-   $('vision-status').textContent=info.length?'建议：'+[...new Set(info)].join(' / ')+'。请核对，厚薄仅为图像估计。':'模型不够确定，保留原照和本机颜色建议。';
-   $('vision-apply').hidden=!info.length;
+   const insufficient=typeof result.confidence==='number'&&result.confidence<.55;
+   const updates=insufficient?[]:[
+    ['g-name',typeof result.name==='string'?result.name.trim().slice(0,70):'','名称'],
+    ['g-cat',Object.hasOwn(cat,result.category)?result.category:'','品类'],
+    ['g-color',Object.hasOwn(palette,result.color)?result.color:'','颜色'],
+    ['g-style',Object.hasOwn(styles,result.style)?result.style:'','风格'],
+    ['g-warmth',Object.hasOwn(warm,result.warmth)?result.warmth:'','厚薄']
+   ];
+   const filled=updates.filter(([id,val])=>photoTag(id,val)).map(([, ,label])=>label);
+   if(filled.includes('风格'))$('extra-tags').open=true;
+   shoeFields();
+   $('vision-status').textContent=filled.length?'已填写：'+filled.join('、')+'。核对后保存，厚薄只是估计。':
+    updates.some(([,val])=>val)?'已保留你填写的标签。':'这张照片没有识别出可靠的标签，现有内容已保留。';
   }catch{
-   if(seq===photos&&image===state.preview)$('vision-status').textContent='模型没有给出可靠标签，照片和已有字段未改动。';
-  }finally{btn.disabled=false;}
- });
- $('vision-apply').addEventListener('click',()=>{
-  const a=state.visionSuggestion;if(!a)return;
-  const updates=[['g-name',typeof a.name==='string'?a.name.slice(0,70):''],
-    ['g-cat',Object.hasOwn(cat,a.category)?a.category:''],['g-warmth',Object.hasOwn(warm,a.warmth)?a.warmth:''],
-    ['g-color',typeof a.color==='string'?a.color.slice(0,24):'']];
-  const filled=[];
-  for(const [id,val] of updates)if(val&&!$(id).value.trim()){$(id).value=val;filled.push(id);}
-  shoeFields();
-  $('vision-status').textContent=filled.length?'已把建议填进空白项，没有覆盖之前的内容；请核对后保存。':'已有字段保持原样。可按建议自行修改。';
-  $('vision-apply').hidden=true;
- });
+   if(seq===photos&&image===state.preview)$('vision-status').textContent='视觉模型暂时没能识别，现有内容已保留，可重试或填写。';
+  }finally{if(seq===photos&&image===state.preview)stopVision();}
+ }
+ $('vision-scan').addEventListener('click',scanVision);
  function suggestTags(){
   const from=(P?.parseLabel||(()=>({})))($('g-name').value+'\n'+$('label-text').value);
   const suggestions=[];
   if(from.category&&!$('g-cat').value&&cat[from.category]){$('g-cat').value=from.category;suggestions.push(cat[from.category]);}
-  if(from.style&&styles[from.style]&&!state.edit&&$('g-style').value==='casual'){$('g-style').value=from.style;suggestions.push(styles[from.style]);}
+  if(from.style&&styles[from.style]&&!state.edit&&!touchedTags.has('g-style')&&!photoDraft.has('g-style')&&$('g-style').value==='casual'){$('g-style').value=from.style;suggestions.push(styles[from.style]);}
   if(from.material&&!$('g-material').value){$('g-material').value=String(from.material).slice(0,120);suggestions.push(from.material);}
   if(!$('g-warmth').value){
     const name=$('g-name').value+' '+$('label-text').value;
@@ -611,7 +643,7 @@
  function shoeFields(){$('shoe-tags').hidden=$('g-cat').value!=='shoes';}
  $('g-cat').addEventListener('change',shoeFields);
  function resetEdit(){
-  ++photos;state.photoBusy=false;state.edit=null;$('garment-form').reset();preview('');shoeFields();$('editor-title').textContent='拍照入柜';$('reset-edit').textContent='收起';$('label-status').textContent='';$('photo-status').textContent='尽量让衣服占满中间，底色简单，颜色识别更准。';
+  ++photos;state.photoBusy=false;state.edit=null;photoDraft.clear();touchedTags.clear();$('garment-form').reset();$('extra-tags').open=false;preview('');shoeFields();$('editor-title').textContent='拍照入柜';$('reset-edit').textContent='收起';$('label-status').textContent='';$('photo-status').textContent='尽量让衣服占满中间，底色简单，颜色识别更准。';
   $('delete-item')?.remove();
  }
  $('reset-edit').addEventListener('click',()=>{resetEdit();$('editor').open=false;});
@@ -626,7 +658,7 @@
  $('garment-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(state.demo){msg('先退出示例，再保存自己的衣服。');return;}
-  if(state.photoBusy){msg('请等照片处理完成。');return;}
+  if(state.photoBusy||state.visionBusy){msg('照片还在处理，稍等一下再保存。');return;}
   if(busySave)return;
   const str=id=>$(id).value.trim(),name=str('g-name'),color=str('g-color'),category=str('g-cat');
   if(!color){msg('先确认颜色，就能保存。');return;}

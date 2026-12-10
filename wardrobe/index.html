@@ -59,12 +59,13 @@
 <details id="editor" class="panel editor">
 <summary id="editor-title">拍照入柜</summary>
 <form id="garment-form" class="inside">
+<label id="vision-opt-in" class="check vision-opt-in" hidden><input id="vision-next" type="checkbox"><span>拍完自动填标签 <small>仅把下一张压缩照片发给已配置的视觉模型。</small></span></label>
 <div class="picker-grid">
 <label class="picker">拍单品<input id="camera" type="file" accept="image/*" capture="environment"></label>
 <label class="picker">从相册选<input id="photo" type="file" accept="image/*"></label></div>
 <div id="preview" class="photo-preview" hidden></div>
 <p id="photo-status" class="small" role="status">先拍照，主色会自动建议。</p>
-<div id="vision-tools" class="vision-tools" hidden><p class="small">可把当前压缩照片发给已配置的本机或局域网模型，获取标签建议。不点就不发。</p><button id="vision-scan" type="button" class="secondary">用模型看这张照片</button><p id="vision-status" class="small" role="status"></p><button id="vision-apply" type="button" class="secondary" hidden>只填空白字段</button></div>
+<div id="vision-tools" class="vision-tools" hidden><button id="vision-scan" type="button" class="secondary" aria-describedby="vision-disclosure">识图并填标签</button><p id="vision-disclosure" class="small">点击仅发送当前压缩照片给已配置的视觉模型。</p><p id="vision-status" class="small" role="status"></p></div>
 <label>单品名称<input id="g-name" maxlength="70" placeholder="例如 米色短风衣；可留空用自动名称"></label>
 <div class="grid2">
 <label>品类<select id="g-cat" required><option value="">选一个</option><option value="top">上衣</option><option value="bottom">下装</option><option value="dress">连衣裙</option><option value="outer">外套</option><option value="shoes">鞋</option></select></label>
