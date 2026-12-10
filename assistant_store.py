@@ -463,6 +463,44 @@ class AssistantStore:
             completed = self._commit_turn_attempt(row, reply, moment, require_live_lease=True)
             return self._mobile_turn_ack(completed, moment)
 
+    def read_completed_mobile_model_reply(self, thread_id, operation_id, attempt_id,
+                                          *, origin_binding, now=None):
+        """Trusted only: read one exact completed reply, never a whole turn view.
+
+        Keep a freshly revalidated mobile consent context open across this
+        short read (mobile DB -> assistant DB); neither the stored binding nor
+        the current attempt ID is a bearer credential. The attempt ID is kept
+        inside the local coordinator/receipt resolver, never on the wire.
+        This does not authorize network writes: don't hold DB locks during I/O.
+        """
+        if (type(thread_id) is not str or re.fullmatch(r"[0-9a-f]{32}", thread_id) is None
+                or type(operation_id) is not str or TURN_ID.fullmatch(operation_id) is None
+                or type(attempt_id) is not str or PROPOSAL_ID.fullmatch(attempt_id) is None
+                or type(origin_binding) is not bytes or len(origin_binding) != 32):
+            return None
+        try:
+            with self._tx():
+                row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
+                moment = utc(now)
+                if (row["state"] != "complete" or not row["attempt_id"]
+                        or not compare_digest(row["attempt_id"], attempt_id)
+                        or not row["updated_at"] <= moment < row["expires_at"]
+                        or self._turn_has_newer_user(row)):
+                    return None
+                result = self._db.execute("""SELECT text FROM assistant_messages
+                    WHERE id=? AND thread_id=? AND role='assistant'
+                    AND EXISTS (SELECT 1 FROM assistant_messages anchor
+                                WHERE anchor.id=? AND anchor.thread_id=? AND anchor.role='user')""",
+                    (row["assistant_message_id"], thread_id, row["user_message_id"], thread_id)).fetchone()
+                # Match the model boundary's reply budget even for a DB row
+                # inserted by a different trusted desktop path.
+                if result is None or type(result["text"]) is not str:
+                    return None
+                reply = field(result["text"], 16000)
+                return reply if len(reply.encode("utf-8")) <= 32768 else None
+        except (ValueError, sqlite3.Error):
+            return None
+
     def _turn_attempt(self, thread_id, operation_id, attempt_id, moment):
         if not isinstance(attempt_id, str) or not PROPOSAL_ID.fullmatch(attempt_id):
             raise ValueError("unknown or superseded turn attempt")
