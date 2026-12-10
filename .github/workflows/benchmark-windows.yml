@@ -31,8 +31,8 @@ jobs:
         run: python server.py --help
       - name: Verify desktop entry point
         run: python assistant_desktop.py --help
+  # Independent same-commit gate; verify and installed_app must both pass.
   installed_app:
-    needs: verify
     runs-on: windows-2025
     timeout-minutes: 20
     env:
