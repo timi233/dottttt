@@ -2,12 +2,14 @@
 import argparse
 import base64
 import binascii
+import errno
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import sys
 import threading
@@ -27,6 +29,31 @@ PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files))?\Z")
+
+
+class LoopbackPortUnavailable(OSError):
+    """The requested loopback port cannot be acquired by this server."""
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    def server_bind(self):
+        # Windows SO_REUSEADDR can share an existing listener. Claim the
+        # address exclusively rather than attaching to somebody else's port.
+        windows = sys.platform == "win32"
+        if windows:
+            self.allow_reuse_address = False
+            self.allow_reuse_port = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            super().server_bind()
+        except OSError as exc:
+            # An exclusive listener/reservation on Windows can surface as
+            # WSAEACCES instead of WSAEADDRINUSE. This branch wraps bind only.
+            if exc.errno == errno.EADDRINUSE or (windows and (
+                getattr(exc, "winerror", None) in {10013, 10048} or exc.errno in {10013, 10048, errno.EACCES}
+            )):
+                raise LoopbackPortUnavailable("本机端口不可用（已占用或保留），请换一个端口。") from None
+            raise
 
 
 class Problem(Exception):

@@ -71,20 +71,22 @@ class PilotTests(PilotFixture):
         load.assert_not_called()
 
     def test_port_collision_does_not_start_sdk_or_touch_database(self):
-        with closing(socket.socket()) as blocking:
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                blocking.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            blocking.bind(("127.0.0.1", 0))
-            blocking.listen()
-            port = blocking.getsockname()[1]
-            sdk, http = Mock(), Mock()
-            err = io.StringIO()
-            self.assertEqual(1, pilot.main(self.args(port), env=OPT_IN, sdk_loader=sdk,
-                                           http_loader=http, err=err))
-            self.assertIn("port already in use", err.getvalue())
-            self.assertFalse(self.db.exists())
-            sdk.assert_not_called()
-            http.assert_not_called()
+        modes = [False, True] if hasattr(socket, "SO_EXCLUSIVEADDRUSE") else [False]
+        for exclusive in modes:
+            with self.subTest(exclusive=exclusive), closing(socket.socket()) as blocking:
+                if exclusive:
+                    blocking.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                blocking.bind(("127.0.0.1", 0))
+                blocking.listen()
+                port = blocking.getsockname()[1]
+                sdk, http = Mock(), Mock()
+                err = io.StringIO()
+                self.assertEqual(1, pilot.main(self.args(port), env=OPT_IN, sdk_loader=sdk,
+                                               http_loader=http, err=err))
+                self.assertIn("port already in use", err.getvalue())
+                self.assertFalse(self.db.exists())
+                sdk.assert_not_called()
+                http.assert_not_called()
 
 
 @unittest.skipUnless(httpx, "optional HTTPX not installed")

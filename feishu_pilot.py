@@ -5,7 +5,6 @@ loaded only after opt-in and a successful private loopback Workbench start.
 """
 import argparse
 from contextlib import contextmanager
-import errno
 from importlib import import_module
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ from feishu_live import (
     ConfigurationError, ENABLE, ResourceFetcher, _require_safe_environment,
     read_settings, run_transport,
 )
-from server import serve
+from server import LoopbackPortUnavailable, serve
 
 
 STARTUP_TIMEOUT = 30
@@ -71,9 +70,8 @@ def _local_workbench(db, port):
             failure = state.get("error")
             httpd = state.get("httpd")
         if failure is not None or httpd is None:
-            if isinstance(failure, OSError) and (
-                    failure.errno == errno.EADDRINUSE or getattr(failure, "winerror", None) == 10048):
-                raise PilotError("Loopback port already in use; choose another --port") from None
+            if isinstance(failure, LoopbackPortUnavailable):
+                raise PilotError("Loopback port already in use or reserved; choose another --port") from None
             raise PilotError("Local Workbench could not start; check the private database and loopback port") from None
         yield httpd
     finally:

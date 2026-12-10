@@ -21,15 +21,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Run regression tests and real HTTP smoke
-        run: |
-          python -m unittest discover -v
-          python benchmark_smoke.py
-      - name: Verify native dependencies and entry points
-        run: |
-          python -c "import tkinter as tk; root=tk.Tk(); root.withdraw(); root.update(); root.destroy(); print('Windows Tk initialized')"
-          python server.py --help
-          python assistant_desktop.py --help
+      - name: Run regression tests
+        run: python -m unittest discover -v
+      - name: Run real HTTP smoke
+        run: python benchmark_smoke.py
+      - name: Initialize native Tk
+        run: python -c "import tkinter as tk; root=tk.Tk(); root.withdraw(); root.update(); root.destroy(); print('Windows Tk initialized')"
+      - name: Verify server entry point
+        run: python server.py --help
+      - name: Verify desktop entry point
+        run: python assistant_desktop.py --help
   installed_app:
     needs: verify
     runs-on: windows-2025
