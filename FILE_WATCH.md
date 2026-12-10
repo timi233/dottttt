@@ -46,3 +46,5 @@ with FileWatch(trusted_workspace_sqlite) as watch:
 ## 验证
 
 `python -m unittest test_file_watch -v` 只创建合成临时文件，覆盖初始静默、重复与重启、恢复旧内容、权限、路径/别名、超限、替换竞态、双实例确认、读取中撤销和只读元数据回执。`python -m unittest test_file_watch_workbench -v` 另验证本机 HTTP 通知贯通、重启、明确撤回，以及与定时提醒和合成飞书收件共存。已在隔离 Linux 的 Chromium 验证启用、一次通知、停止及已读恢复；Tk 仅编译和共用 API 验证，没有实际桌面或目标机验收。
+
+Windows 始终保持关闭；见 [Windows 原生评估与禁用回归](WINDOWS_FILE_WATCH_GATE.md)。
