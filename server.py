@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from inbox import Inbox
 from approved_action import MarkdownActions
-from assistant_store import AssistantStore
+from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
 
 FILE_LIMIT = 256 * 1024
@@ -97,6 +97,22 @@ class Workbench:
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_tasks(
             id TEXT PRIMARY KEY, thread TEXT NOT NULL UNIQUE, outcome TEXT, result TEXT, error TEXT)""")
+        self.db.execute(TASK_ALERT_SCHEMA)
+        # SQLite writes the terminal result and its notification in one
+        # transaction. Retrying or opening the inbox never emits a second
+        # notification, and existing terminal rows aren't backfilled.
+        self.db.execute("""CREATE TRIGGER IF NOT EXISTS workbench_terminal_alert
+            AFTER UPDATE OF outcome ON workbench_tasks
+            WHEN OLD.outcome = 'running' AND NEW.outcome IN ('complete', 'failed')
+            BEGIN
+                INSERT INTO assistant_task_alerts(id,task_id,outcome,text,created_at,state)
+                SELECT 'task:' || NEW.id, NEW.id, NEW.outcome,
+                       CASE WHEN NEW.outcome='complete' THEN '任务结果已就绪' ELSE '任务未完成' END
+                        || ' · ' || substr(trim(b.instruction), 1, 72),
+                       strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000+00:00', 'unread'
+                FROM batches b WHERE b.id=NEW.id
+                ON CONFLICT(task_id) DO NOTHING;
+            END""")
         self.db.execute("""UPDATE workbench_tasks SET outcome='failed',error='上次服务中断，未自动重试；请新建任务。'
                         WHERE outcome='running'""")
         self.worker = threading.Thread(target=self._run, daemon=True, name="local-assistant")

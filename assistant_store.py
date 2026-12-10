@@ -7,6 +7,13 @@ import sqlite3
 from uuid import uuid4
 
 
+TASK_ALERT_SCHEMA = """CREATE TABLE IF NOT EXISTS assistant_task_alerts(
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE,
+    outcome TEXT NOT NULL CHECK(outcome IN ('complete','failed')),
+    text TEXT NOT NULL, created_at TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('unread','dismissed')))"""
+
+
 def utc(value=None):
     if value is None:
         value = datetime.now(timezone.utc)
@@ -38,6 +45,7 @@ class AssistantStore:
                                    check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute(TASK_ALERT_SCHEMA)
         self._db.executescript("""
             CREATE TABLE IF NOT EXISTS assistant_threads(
               id TEXT PRIMARY KEY,title TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -186,12 +194,20 @@ class AssistantStore:
     def alerts(self):
         """Return visible alerts; dismissed alerts remain durable but are excluded."""
         with self._tx():
-            return self._rows("SELECT * FROM assistant_alerts WHERE state='unread' ORDER BY rowid DESC")
+            reminders = self._rows("SELECT * FROM assistant_alerts WHERE state='unread' ORDER BY rowid DESC")
+            tasks = self._rows("SELECT * FROM assistant_task_alerts WHERE state='unread' ORDER BY rowid DESC")
+            return sorted(reminders + tasks, key=lambda row: row["created_at"], reverse=True)
 
     def dismiss(self, id):
+        id = field(id, 128)
         with self._tx(True):
+            # IDs for task notifications have a reserved namespace. Both kinds
+            # are dismissed durably, without modifying their underlying work.
+            if id.startswith("task:"):
+                return self._db.execute("""UPDATE assistant_task_alerts SET state='dismissed'
+                    WHERE id=? AND state='unread'""", (id,)).rowcount == 1
             return self._db.execute("""UPDATE assistant_alerts SET state='dismissed'
-                WHERE id=? AND state='unread'""", (field(id, 128),)).rowcount == 1
+                WHERE id=? AND state='unread'""", (id,)).rowcount == 1
 
     def followups(self):
         with self._tx():

@@ -3,9 +3,11 @@ import argparse
 import http.client
 import json
 import queue
+import re
 import subprocess
 import sys
 import threading
+import webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -143,7 +145,8 @@ class AssistantWindow:
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
-        self.make_panel("alerts", "通知", "到期提醒显示在这里；点选一条可查看全文。", [("标为已读", self.dismiss_alert)])
+        self.make_panel("alerts", "通知", "到期提醒和任务结果显示在这里；点选一条可查看全文。",
+                        [("打开任务", self.open_alert_task), ("标为已读", self.dismiss_alert)])
         self.make_panel("actions", "文件写入", "先核对完整正文与绝对路径。仅在本机交付目录新建文件，不覆盖、不发送。",
                         [("批准并写入 / 重试", lambda: self.decide_write(True)),
                          ("拒绝写入", lambda: self.decide_write(False))])
@@ -225,7 +228,7 @@ class AssistantWindow:
             alerts = {row_id(r) for r in snapshot.get("alerts", []) if not r.get("dismissed")}
             active_chat = "send" in self.active
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
-                self.status.set("有新提醒，请查看「通知」。")
+                self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
             if explicit and not self.thread_rows and not active_chat:
                 self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
@@ -478,6 +481,21 @@ class AssistantWindow:
         if messagebox.askyesno("完成跟进", "确认完成？该事项未响的提醒会撤回。",
                                parent=self.root):
             self.mutate("followups", {"id": row_id(r), "complete": True})
+
+    def open_alert_task(self):
+        row = self.require_selection("alerts")
+        if not row:
+            return
+        task_id = row.get("task_id")
+        if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
+            self.status.set("这是一条提醒，不附有任务结果。")
+            return
+        url = f"http://127.0.0.1:{self.api.port}/#task={task_id}"
+        try:
+            opened = webbrowser.open(url, new=2)
+        except (OSError, webbrowser.Error):
+            opened = False
+        self.status.set("已在本地浏览器打开任务。" if opened else "无法自动打开。请在浏览器打开 " + url)
 
     def dismiss_alert(self):
         r = self.require_selection("alerts")

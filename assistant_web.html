@@ -25,7 +25,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea><div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">Ctrl / ⌘ + Enter 发送</span><button type="submit" id="send">发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
-<details id="alertPanel" open><summary>到期提醒 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist"></ul></details>
+<details id="alertPanel" open><summary>通知 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist"></ul></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><ul id="followups" class="recordlist"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><ul id="reminders" class="recordlist"></ul></details>
 <details><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p><form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label><input id="memText" maxlength="1000" required placeholder="例如：周报用中文写"><button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
@@ -93,7 +93,11 @@ function draw(){
  $('alertCount').textContent='('+alerts.length+')';$('memCount').textContent='('+state.memory.length+')';
  $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
  $('reminderCount').textContent='('+state.reminders.length+')';$('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
- records('alerts',alerts,'暂无未读提醒。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)),btn('标为已读',()=>act('alerts',{id:r.id,dismiss:true},'提醒已标记为已读。')));li.append(row)});
+ records('alerts',alerts,'暂无未读通知。',(li,r)=>{
+   li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)));
+   if(typeof r.task_id==='string'&&/^[a-f0-9]{32}$/.test(r.task_id)){const link=tag('a',r.outcome==='complete'?'查看结果':'查看任务');link.href='/#task='+r.task_id;row.append(link)}
+   row.append(btn('标为已读',()=>act('alerts',{id:r.id,dismiss:true},'通知已标记为已读。')));li.append(row);
+ });
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open')row.append(btn('标为完成',()=>{if(confirm('标为完成？该事项未响的提醒会撤回。'))act('followups',{id:r.id,complete:true},'跟进已完成。')}));li.append(row)});
  records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>{if(confirm('撤回这条提醒？'))act('reminders',{id:r.id,cancel:true},'提醒已撤回。')},'danger'));li.append(row)});
  records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(btn('编辑记忆',()=>{const text=prompt('修改这条本机记忆',textOf(r))?.trim();if(text&&text!==textOf(r))act('memory',{id:r.id,text},'记忆已更新。')}),btn('删除记忆',()=>{if(confirm('删除这条本机记忆？'))act('memory',{id:r.id,delete:true},'记忆已删除。')},'danger'));li.append(row)});
@@ -120,7 +124,7 @@ async function refresh(first=false){
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions'])state[k]=Array.isArray(d[k])?d[k]:[];
  state.model_enabled=Boolean(d.model_enabled);
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
- if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新的到期提醒，请查看「到期提醒」。')}seenAlerts=now;
+ if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
  draw();
  if(first){const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];await select(t?idOf(t):null)}
 }

@@ -24,14 +24,15 @@
 'use strict';
 const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
-let selected=null,busy=false,items=[],epoch=0;
+const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
+let selected=linkedTask,busy=false,items=[],epoch=0;
 const eventIds=new WeakMap();
 const notice=text=>{el('notice').textContent=text};
 async function api(path,payload){
  const opts=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
  const response=await fetch('/api/tasks'+path,opts);
  const v=await response.json();
- if(!response.ok) throw Error(v.error||'请求失败。');
+ if(!response.ok){const error=Error(v.error||'请求失败。');error.status=response.status;throw error;}
  return v;
 }
 async function config(){
@@ -62,7 +63,15 @@ function draw(){
  el('hint').textContent=hints[task.state]||'';el('result').textContent=r?.text||'';el('sources').replaceChildren();
  if(r)for(const f of r.files)line(el('sources'),f.filename+' · '+f.sha256);
 }
-async function refresh(){const request=++epoch;const data=await api('');if(epoch!==request)return;items=data.tasks;draw()}
+async function refresh(){
+ const request=++epoch;const data=await api('');if(epoch!==request)return;
+ if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
+  // A result link still works when the original task falls outside the latest 100.
+  try{const target=await api('/'+linkedTask);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
+  catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selected=null;notice('这个任务已找不到。')}}
+ }
+ items=data.tasks;draw();
+}
 async function action(fn){if(busy)return;busy=true;++epoch;notice('');draw();try{await fn()}catch(error){notice(error.message)}finally{try{await refresh()}catch(error){notice('无法连接本机服务：'+error.message)}busy=false;draw()}}
 el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
 el('create').onclick=()=>action(async()=>{
