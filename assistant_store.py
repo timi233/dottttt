@@ -1,10 +1,17 @@
 """Single-user local assistant state. No network, providers or executable actions."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import RLock
+from secrets import token_urlsafe
+import re
 import sqlite3
 from uuid import uuid4
+from zoneinfo import ZoneInfoNotFoundError
+
+
+PROPOSAL_TTL = timedelta(minutes=15)
+PROPOSAL_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
 
 TASK_ALERT_SCHEMA = """CREATE TABLE IF NOT EXISTS assistant_task_alerts(
@@ -71,6 +78,32 @@ class AssistantStore:
               next_step TEXT NOT NULL,due_at TEXT,
               reminder_id TEXT UNIQUE REFERENCES assistant_reminders(id),
               state TEXT NOT NULL CHECK(state IN ('open','done')),completed_at TEXT);
+            CREATE TABLE IF NOT EXISTS assistant_local_proposals(
+              id TEXT PRIMARY KEY,
+              thread_id TEXT NOT NULL REFERENCES assistant_threads(id),
+              message_id TEXT NOT NULL UNIQUE REFERENCES assistant_messages(id),
+              kind TEXT NOT NULL CHECK(kind IN ('reminder','followup')),
+              text TEXT NOT NULL,next_step TEXT,due_at TEXT,preview_local_time TEXT,
+              created_at TEXT NOT NULL,expires_at TEXT NOT NULL,
+              state TEXT NOT NULL CHECK(state IN ('pending','confirmed','rejected','expired')),
+              receipt_id TEXT UNIQUE,decided_at TEXT,
+              target_reminder_id TEXT UNIQUE REFERENCES assistant_reminders(id),
+              target_followup_id TEXT UNIQUE REFERENCES assistant_followups(id),
+              CHECK ((kind='reminder' AND next_step IS NULL AND due_at IS NOT NULL)
+                     OR (kind='followup' AND next_step IS NOT NULL)),
+              CHECK ((due_at IS NULL) = (preview_local_time IS NULL)),
+              CHECK ((state='pending' AND receipt_id IS NULL AND decided_at IS NULL
+                      AND target_reminder_id IS NULL AND target_followup_id IS NULL)
+                     OR (state IN ('rejected','expired') AND receipt_id IS NOT NULL
+                         AND decided_at IS NOT NULL AND target_reminder_id IS NULL
+                         AND target_followup_id IS NULL)
+                     OR (state='confirmed' AND receipt_id IS NOT NULL AND decided_at IS NOT NULL
+                         AND ((kind='reminder' AND target_reminder_id IS NOT NULL
+                               AND target_followup_id IS NULL)
+                              OR (kind='followup' AND target_followup_id IS NOT NULL
+                                  AND ((due_at IS NULL) = (target_reminder_id IS NULL)))))));
+            CREATE INDEX IF NOT EXISTS local_proposals_by_thread
+              ON assistant_local_proposals(thread_id);
             CREATE TABLE IF NOT EXISTS assistant_drafts(
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected')));
@@ -129,6 +162,152 @@ class AssistantStore:
             self._one("threads", thread_id)
             return self._insert("messages", id=new_id(), thread_id=thread_id, role=role,
                                 text=field(text, 32768), created_at=utc())
+
+    def _proposal_source(self, thread_id, message_id):
+        self._one("threads", thread_id)
+        source = self._db.execute("""
+            SELECT id, text, created_at FROM assistant_messages
+            WHERE thread_id=? AND id=? AND role='user'
+        """, (thread_id, field(message_id, 128))).fetchone()
+        if source is None:
+            raise ValueError("unknown user message in this conversation")
+        return source
+
+    @staticmethod
+    def _proposal_view(row, moment):
+        kind = row["kind"]
+        payload = {"text": row["text"]}
+        if kind == "followup":
+            payload["next_step"] = row["next_step"]
+        if row["due_at"] is not None:
+            payload["due_at"] = row["due_at"]
+        state = row["state"]
+        if state == "pending" and row["expires_at"] <= moment:
+            state = "expired"
+        receipt = None
+        if row["receipt_id"] is not None:
+            confirmed = row["state"] == "confirmed"
+            receipt = {"id": row["receipt_id"], "state": row["state"],
+                       "decided_at": row["decided_at"],
+                       "target_kind": kind if confirmed else None,
+                       "target_id": ((row["target_followup_id"] if kind == "followup"
+                                      else row["target_reminder_id"]) if confirmed else None),
+                       "reminder_id": row["target_reminder_id"]}
+        return {**{key: row[key] for key in (
+                    "id", "thread_id", "message_id", "created_at", "expires_at", "preview_local_time")},
+                "kind": kind, "payload": payload, "state": state, "receipt": receipt}
+
+    def create_proposal(self, thread_id, message_id, *, tz, now=None):
+        """Parse one persisted local user message; this does not create work.
+
+        The timezone is trusted server configuration, and the optional clock
+        is for local callers/tests. The incoming API must not accept these
+        values or a prebuilt parser result from the client.
+        """
+        from assistant_proposal import REASONS, propose
+
+        with self._tx(True):
+            moment = utc(now)
+            source = self._proposal_source(thread_id, message_id)
+            previous = self._db.execute("""
+                SELECT * FROM assistant_local_proposals WHERE message_id=? AND thread_id=?
+            """, (message_id, thread_id)).fetchone()
+            if previous is not None:
+                return {"status": "proposal", "proposal": self._proposal_view(previous, moment)}
+            source_at = datetime.fromisoformat(source["created_at"])
+            if utc(source_at) > moment:
+                raise ValueError("source message timestamp is not yet valid")
+            freshness = utc(source_at + PROPOSAL_TTL)
+            if freshness <= moment:
+                return {"status": "abstain", "reason": "source_expired"}
+            try:
+                parsed = propose(source["text"], now=source_at, tz=tz)
+            except ZoneInfoNotFoundError:
+                raise ValueError("proposal timezone is unavailable") from None
+            if parsed["status"] != "proposal":
+                return parsed
+
+            # Strict structural gate even though the parser is trusted local
+            # code; new parser action types must be added here deliberately.
+            kind = parsed["kind"]
+            payload = parsed["payload"]
+            if kind not in ("reminder", "followup") or parsed.get("requires_confirmation") is not True:
+                raise ValueError("unsupported local proposal kind")
+            keys = {"text", "due_at"} if kind == "reminder" else {"text", "next_step"}
+            if kind == "followup" and "due_at" in payload:
+                keys.add("due_at")
+            if set(payload) != keys:
+                raise ValueError("unexpected local proposal payload")
+            text = field(payload["text"], 8192 if kind == "reminder" else 160)
+            next_step = field(payload["next_step"], 2048) if kind == "followup" else None
+            due, preview = None, None
+            if "due_at" in payload:
+                due = utc(field(payload["due_at"], 128))
+                preview = field(parsed.get("preview_local_time"), 128)
+                if utc(preview) != due:
+                    raise ValueError("preview does not match exact reminder time")
+                if due <= moment:
+                    return {"status": "clarify", "kind": kind, "reason": "future_time_required",
+                            "message": REASONS["future_time_required"]}
+            elif "preview_local_time" in parsed:
+                raise ValueError("untimed follow-up cannot have a time preview")
+            row = self._insert("local_proposals", id=token_urlsafe(32), thread_id=thread_id,
+                message_id=message_id, kind=kind, text=text, next_step=next_step, due_at=due,
+                preview_local_time=preview, created_at=moment,
+                expires_at=min(freshness, due) if due is not None else freshness,
+                state="pending", receipt_id=None, decided_at=None,
+                target_reminder_id=None, target_followup_id=None)
+            return {"status": "proposal", "proposal": self._proposal_view(row, moment)}
+
+    def proposals(self, thread_id, *, now=None):
+        """Most recent proposals in precisely this thread; listing never executes."""
+        with self._tx():
+            self._one("threads", thread_id)
+            moment = utc(now)
+            return [self._proposal_view(row, moment) for row in self._rows("""
+                SELECT * FROM assistant_local_proposals WHERE thread_id=?
+                ORDER BY rowid DESC LIMIT 50
+            """, (thread_id,))]
+
+    def decide_proposal(self, thread_id, proposal_id, approve, *, now=None):
+        """The independent operator action; execute only the stored exact local effect."""
+        if type(approve) is not bool:
+            raise ValueError("approve must be boolean")
+        if not isinstance(proposal_id, str) or not PROPOSAL_ID.fullmatch(proposal_id):
+            raise ValueError("expected the complete proposal ID")
+        with self._tx(True):
+            moment = utc(now)
+            self._one("threads", thread_id)
+            row = self._db.execute("""
+                SELECT * FROM assistant_local_proposals WHERE id=? AND thread_id=?
+            """, (proposal_id, thread_id)).fetchone()
+            if row is None:
+                raise ValueError("unknown proposal in this conversation")
+            if row["state"] != "pending":
+                if row["state"] != "expired" and (row["state"] == "confirmed") != approve:
+                    raise ValueError("proposal already decided")
+                return self._proposal_view(row, moment)
+
+            state = ("expired" if row["expires_at"] <= moment
+                     else "confirmed" if approve else "rejected")
+            reminder_id, followup_id = None, None
+            if state == "confirmed":
+                if row["kind"] == "reminder":
+                    reminder_id = self._insert("reminders", id=new_id(), text=row["text"],
+                        created_at=moment, due_at=row["due_at"], state="scheduled")["id"]
+                else:
+                    followup = self._insert_followup(row["text"], row["next_step"], row["due_at"], moment)
+                    followup_id, reminder_id = followup["id"], followup["reminder_id"]
+
+            receipt_id = token_urlsafe(32)
+            self._db.execute("""
+                UPDATE assistant_local_proposals
+                SET state=?,receipt_id=?,decided_at=?,target_reminder_id=?,target_followup_id=?
+                WHERE id=? AND thread_id=?
+            """, (state, receipt_id, moment, reminder_id, followup_id, proposal_id, thread_id))
+            return self._proposal_view({**dict(row), "state": state, "receipt_id": receipt_id,
+                "decided_at": moment, "target_reminder_id": reminder_id,
+                "target_followup_id": followup_id}, moment)
 
     def save_memory(self, text):
         with self._tx(True):
@@ -221,15 +400,18 @@ class AssistantStore:
             raise ValueError("提醒时间必须包含时区")
         due = utc(due_at) if due_at is not None else None
         with self._tx(True):
-            created = utc()
-            reminder = None
-            if due is not None:
-                reminder = self._insert("reminders", id=new_id(),
-                    text=f"跟进：{text} · {next_step}", created_at=created,
-                    due_at=due, state="scheduled")["id"]
-            return self._insert("followups", id=new_id(), text=text, created_at=created,
-                                next_step=next_step, due_at=due, reminder_id=reminder,
-                                state="open", completed_at=None)
+            return self._insert_followup(text, next_step, due, utc())
+
+    def _insert_followup(self, text, next_step, due, created):
+        """Already inside the caller's write transaction."""
+        reminder = None
+        if due is not None:
+            reminder = self._insert("reminders", id=new_id(),
+                text=f"跟进：{text} · {next_step}", created_at=created,
+                due_at=due, state="scheduled")["id"]
+        return self._insert("followups", id=new_id(), text=text, created_at=created,
+                            next_step=next_step, due_at=due, reminder_id=reminder,
+                            state="open", completed_at=None)
 
     def complete_followup(self, id):
         with self._tx(True):

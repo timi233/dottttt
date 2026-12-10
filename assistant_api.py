@@ -5,9 +5,16 @@ import json
 import re
 import socket
 import threading
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from assistant_proposal import propose
 
 ROOT = "/api/assistant"
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
+PROPOSALS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/proposals\Z")
+ZONE_OFFSET = re.compile(r"([+-])(0[0-9]|1[0-4]):([0-5][0-9])\Z")
+ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\Z")
 OFFLINE = "当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。"
 MODEL_ERROR = "本机模型未能返回完整回答。这条消息已保存；请检查模型服务和模型名后再试。未执行任何外部操作。"
 SYSTEM = ("你是本机个人助理，以用户当前的语言简洁回应。你只能生成文本，没有执行、发送、"
@@ -29,6 +36,31 @@ def result(value):
             raise ValueError("记录不存在或状态已改变")
         return {"ok": True}
     return value if isinstance(value, dict) else {"ok": True}
+
+
+def proposal_timezone(raw):
+    if not isinstance(raw, str) or not 1 <= len(raw) <= 64:
+        raise ValueError("需要一个明确时区")
+    match = ZONE_OFFSET.fullmatch(raw)
+    if match:
+        sign, hours, minutes = match.groups()
+        offset = int(hours) * 60 + int(minutes)
+        if offset <= 14 * 60:
+            return timezone(timedelta(minutes=offset if sign == "+" else -offset))
+    elif raw == "UTC":
+        return timezone.utc
+    elif ZONE_NAME.fullmatch(raw):
+        try:
+            return ZoneInfo(raw)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    raise ValueError("无法核对时区")
+
+
+def proposal_wire(view):
+    if view.get("state") != "confirmed":
+        return view
+    return {**view, "state": "approved", "receipt": {**view["receipt"], "state": "approved"}}
 
 
 class AssistantAPI:
@@ -134,10 +166,37 @@ class AssistantAPI:
         finally:
             lock.release()
 
+    def _preview_proposal(self, thread_id, request):
+        text = field(request, "text", 8000)
+        now = datetime.now(timezone.utc)
+        try:
+            zone = proposal_timezone(request["timezone"])
+        except ValueError:
+            # UTC is used solely to detect whether this is plausibly a local
+            # request, never to create a draft when the owner's zone is unknown.
+            probe = propose(text, now=now, tz=timezone.utc)
+            if probe["status"] == "abstain":
+                return probe
+            return {"status": "clarify", "reason": "invalid_timezone",
+                    "message": "请先确认提醒时区，例如 Asia/Shanghai 或固定偏移 +08:00。"}
+        preview = propose(text, now=now, tz=zone)
+        if preview["status"] != "proposal":
+            return preview
+        message = self.store.append(thread_id, "user", text)
+        # The store computes the actual draft from its persisted user message
+        # and anchors it to that message's timestamp, not a client preview.
+        created = self.store.create_proposal(thread_id, message["id"], tz=zone)
+        if "proposal" in created:
+            return {**created, "proposal": proposal_wire(created["proposal"])}
+        return created
+
     def handle(self, method, path, payload=None):
         s = self.store
         match = THREAD.fullmatch(path)
+        proposal_match = PROPOSALS.fullmatch(path)
         if method == "GET":
+            if proposal_match:
+                return {"proposals": [proposal_wire(v) for v in s.proposals(proposal_match[1])]}
             if path == ROOT:
                 s.tick()
                 alerts = s.alerts()
@@ -148,13 +207,21 @@ class AssistantAPI:
                         "alerts": alerts, "drafts": s.drafts(), "followups": s.followups(),
                         "actions": self.actions.list() if self.actions is not None else [],
                         "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
-                        "model_enabled": bool(self.model)}
+                        "model_enabled": bool(self.model), "chat_proposals_enabled": True}
             if match:
                 return {"messages": s.history(match[1])}
             raise ValueError("未知接口")
         if method != "POST" or not isinstance(payload, dict):
             raise ValueError("需要 POST JSON 对象")
         p = payload
+        if proposal_match:
+            key = proposal_match[1]
+            if set(p) == {"text", "timezone"}:
+                return self._preview_proposal(key, p)
+            if set(p) == {"id", "decision"} and p["decision"] in ("approve", "reject"):
+                proposal = s.decide_proposal(key, field(p, "id", 128), p["decision"] == "approve")
+                return {"status": "decided", "proposal": proposal_wire(proposal)}
+            raise ValueError("提议只接收本人输入文字与时区，或对既有提议明确批准／拒绝。")
         if path == ROOT + "/threads" and set(p) == {"title"}:
             thread = s.new_thread(field(p, "title", 160))
             return thread if isinstance(thread, dict) else {"id": thread, "title": p["title"].strip()}

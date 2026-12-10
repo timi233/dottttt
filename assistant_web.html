@@ -10,6 +10,8 @@ header{background:#fbfcf8;border-bottom:1px solid var(--line)}.head{max-width:14
 main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-columns:minmax(160px,.68fr) minmax(330px,2.2fr) minmax(230px,.95fr);gap:1rem;align-items:start}aside,.chat{border:1px solid var(--line);border-radius:15px;background:var(--paper);min-width:0}.rail,.desk{padding:1rem}.line{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:1.08rem}h3{font-size:.95rem}.sectionlabel{margin:.2rem 0 .7rem}.stack{display:grid;gap:.5rem}.threads{list-style:none;margin:.75rem 0 0;padding:0;max-height:54vh;overflow:auto}.threads li{margin:3px 0}.threads button{background:transparent;text-align:left;color:var(--ink);width:100%;font-weight:500;overflow-wrap:anywhere}.threads button[aria-current=true]{background:var(--mint);border-color:#9fc7aa}.chat{overflow:hidden}.chat-head,.composer{padding:1rem 1.15rem}.chat-head{border-bottom:1px solid var(--line)}.messages{min-height:35vh;max-height:55vh;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.85rem;scrollbar-gutter:stable}.bubble{max-width:94%;padding:.65rem .85rem;border:1px solid #dce6dd;border-radius:12px;align-self:flex-start;background:#f7f9f6}.bubble.human{align-self:flex-end;background:var(--mint);border-color:#c7dece}.bubble p,.record p,.wrap{white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:.75rem;font-weight:700;color:#496354;margin-bottom:.18rem}.empty{background:#f5f8f2;padding:1rem;border-radius:10px;color:var(--muted)}.composer{border-top:1px solid var(--line)}label,summary{font-weight:600}textarea,input{width:100%;border-radius:8px;border:1px solid #a4b9aa;padding:.48rem .62rem;background:white;color:var(--ink)}textarea{resize:vertical}form .line{margin-top:.4rem}.fieldlabel{font-size:.84rem}.field{margin-top:.35rem}.mutestatus{font-size:.8rem;color:var(--muted)}details{border-top:1px solid var(--line);padding:.65rem 0}details:first-of-type{margin-top:.55rem}summary{cursor:pointer;overflow-wrap:anywhere}details[open] summary{margin-bottom:.55rem}.recordlist{list-style:none;padding:0;margin:.55rem 0 0;display:grid;gap:.4rem;max-height:44vh;overflow:auto}.record{padding:.55rem .65rem;background:#f5f7f1;border-radius:7px;font-size:.9rem;overflow-wrap:anywhere}.record .line button{padding:.24rem .55rem;font-size:.78rem}.record .line{margin-top:.35rem}.count{color:var(--muted);font-size:.78rem;font-weight:500}.notice{max-width:1440px;margin:.25rem auto;padding:0 1.3rem;font-size:.87rem;color:#77401d;min-height:1.25rem}.desk .meta{margin:.3rem 0 .5rem}.desk form button,.rail form button{font-size:.83rem}.inline-nav{display:none}.foot{max-width:1460px;margin:0 auto 1rem;padding:0 1.3rem}
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
+.proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
+@media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 </style>
 </head>
 <body>
@@ -22,7 +24,17 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="eyebrow">当前对话</div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
 <div class="messages" id="messages" aria-label="会话历史" tabindex="0"></div>
-<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea><div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">Ctrl / ⌘ + Enter 发送</span><button type="submit" id="send">发送</button></div></form>
+<section class="proposal-tray" id="proposalTray" aria-labelledby="proposalTitle" hidden>
+<h3 id="proposalTitle" tabindex="-1">本机会话提议</h3><ul class="proposal-list" id="proposalList" aria-live="polite"></ul>
+</section>
+<form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
+<div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button></div>
+<details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
+<p class="meta">默认用设备时区。需要时可明确指定固定偏移，例如 +08:00。固定偏移不会自动调整夏令时。</p>
+<div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
+<button type="button" id="applyOffset" class="quiet">使用此偏移</button><button type="button" id="resetOffset" class="quiet" hidden>恢复设备时区</button></div>
+<p id="zoneHint" class="meta" role="status"></p></details>
+<div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
 <details id="alertPanel" open><summary>通知 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist"></ul></details>
@@ -39,8 +51,16 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
-const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false};
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
+const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
+const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value);
+function savedOffset(){
+ try{const value=localStorage.getItem(offsetKey);return validOffset(value)?value:''}catch{return ''}
+}
+let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
+const deciding=new Set();
+const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
@@ -49,7 +69,8 @@ async function api(path='',data){
  let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store'})}
  catch{throw Error('无法联系本机服务，请确认服务仍在运行。')}
  let v;try{v=await r.json()}catch{throw Error('本机服务未返回有效数据。')}
- if(!r.ok)throw Error(typeof v.error==='string'?v.error:'操作失败，请刷新核对状态。');return v;
+ if(!r.ok){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
+   error.code=v?.code||v?.reason;throw error}return v;
 }
 function msgList(messages,scroll=false){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
@@ -65,8 +86,9 @@ function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.activ
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
 async function select(id,focus=false){
  if(sending||threadBusy)return;
- active=id;localActive(id);messageKey='';renderKey='';draw();
+ active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);draw();
  const rev=++historyVersion;
+ if(id)void loadProposals(id);
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
  try{const d=await api('/threads/'+encodeURIComponent(id));
@@ -88,6 +110,106 @@ function records(id,rows,empty,build){
  if(!rows.length){list.append(tag('li',empty,'meta'));return}
  for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
 }
+const proposalPath=id=>'/threads/'+encodeURIComponent(id)+'/proposals';
+const proposalKey=(thread,id)=>thread+':'+id;
+const proposalLabels={pending:'待确认',approved:'已批准',rejected:'已拒绝',expired:'已过期'};
+const currentZone=()=>zoneOverride||deviceZone;
+function setZoneLabel(){
+ $('proposalZoneLabel').textContent='本机提议时区 · '+(zoneOverride?'固定 '+zoneOverride:deviceZone||'尚未识别');
+ $('resetOffset').hidden=!zoneOverride;
+}
+function proposalHint(message='',allowChat=false){
+ $('proposalNotice').textContent=message;
+ $('proposalHelp').hidden=!message;
+ $('chatOnly').hidden=!allowChat;
+}
+function resetProposals(thread){
+ ++proposalRevision;proposalThread=thread;proposalRows=[];proposalHint();paintProposals();
+}
+function proposalValid(row){
+ if(!row||typeof row.id!=='string'||!(/^[a-zA-Z0-9_-]{1,128}$/).test(row.id)||
+    !['reminder','followup'].includes(row.kind)||!Object.prototype.hasOwnProperty.call(proposalLabels,row.state))return false;
+ const p=row.payload;
+ if(!p||typeof p.text!=='string'||!p.text.trim())return false;
+ if(row.kind==='followup'&&(typeof p.next_step!=='string'||!p.next_step.trim()))return false;
+ if(row.kind==='reminder'||p.due_at!=null)
+  return typeof p.due_at==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+]00:00)$/.test(p.due_at)&&Number.isFinite(Date.parse(p.due_at));
+ return true;
+}
+function putProposal(thread,row){
+ if(active!==thread||proposalThread!==thread)return;
+ if(!proposalValid(row))throw Error('未收到可核对的完整提议。请刷新后再决定。');
+ proposalRows=[row,...proposalRows.filter(item=>item.id!==row.id)];
+ paintProposals();
+}
+async function loadProposals(thread){
+ if(!thread||!state.chat_proposals_enabled)return;
+ const rev=++proposalRevision;
+ try{
+  const result=await api(proposalPath(thread));
+  if(rev!==proposalRevision||active!==thread||proposalThread!==thread)return;
+  if(!Array.isArray(result.proposals))throw Error('未能读取当前会话的提议。');
+  const restored=result.proposals.filter(proposalValid);
+  // A completed response can be displayed even when GET lists pending only.
+  proposalRows=[...restored,...proposalRows.filter(p=>p.state!=='pending'&&!restored.some(r=>r.id===p.id))];
+  paintProposals();
+ }catch(e){if(rev===proposalRevision&&active===thread&&proposalThread===thread)say(e.message)}
+}
+const exactUTC=value=>value.replace('T',' ').replace(/(?:Z|[+]00:00)$/,' UTC');
+function paintProposals(){
+ const list=$('proposalList'),scope=active===proposalThread&&!!active&&state.chat_proposals_enabled;
+ const rows=scope?proposalRows.filter(r=>r.state==='pending').concat(proposalRows.filter(r=>r.state!=='pending').slice(0,2)):[];
+ $('proposalTray').hidden=!rows.length;list.replaceChildren();
+ for(const row of rows){
+  const owner=proposalThread,p=row.payload,follow=row.kind==='followup',pendingRow=row.state==='pending';
+  const card=tag('li',null,'proposal-card'),heading=tag('div',null,'line between');
+  heading.append(tag('h4',follow?'本机跟进':'本机提醒'),tag('small',proposalLabels[row.state],'pill'));
+  const detail=tag('dl'),field=(name,value)=>{const wrap=tag('dd');wrap.append(value instanceof Node?value:document.createTextNode(value));detail.append(tag('dt',name),wrap)};
+  field(follow?'事项':'内容',p.text);
+  if(follow)field('下一步',p.next_step);
+  if(p.due_at){
+   const stamps=tag('span'),local=row.preview_local_time;
+   if(typeof local==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}:\d{2}$/.test(local)&&Date.parse(local)===Date.parse(p.due_at)){
+    const shown=tag('time',local.replace('T',' '));shown.dateTime=local;stamps.append(shown);
+   }
+   const utc=tag('time',exactUTC(p.due_at));utc.dateTime=p.due_at;stamps.append(utc);field('提醒时间',stamps);
+  }else field('提醒时间','不设置提醒');
+  card.append(heading,detail);
+  if(pendingRow){
+   card.append(tag('p','确认后才会写入本机。','meta'));
+   const bar=tag('div',null,'line'),busy=deciding.has(proposalKey(owner,row.id));
+   const approve=btn(follow?'确认记录跟进':'确认创建提醒',()=>decideProposal(owner,row.id,'approve'),'');
+   const reject=btn('拒绝提议',()=>decideProposal(owner,row.id,'reject'),'quiet');
+   approve.disabled=reject.disabled=busy;bar.append(approve,reject);card.append(bar);
+  }else if(row.state==='approved'&&row.receipt?.id){
+   card.append(tag('small',follow?'已记录跟进 · 回执已保存':'已创建提醒 · 回执已保存'));
+  }else if(row.state==='rejected')card.append(tag('small','未创建记录。'));
+  else if(row.state==='expired')card.append(tag('small','未创建记录。需要时请重新提出。'));
+  list.append(card);
+ }
+}
+async function decideProposal(thread,id,choice){
+ if(!state.chat_proposals_enabled||active!==thread||proposalThread!==thread||
+    !proposalRows.some(row=>row.id===id&&row.state==='pending'))return;
+ const lock=proposalKey(thread,id);if(deciding.has(lock))return;
+ ++proposalRevision;deciding.add(lock);paintProposals();
+ try{
+  const reply=await api(proposalPath(thread),{id,decision:choice});
+  if(active!==thread||proposalThread!==thread)return;
+  if(reply.status!=='decided'||reply.proposal?.id!==id||reply.proposal.state==='pending')
+    throw Error('未收到决定结果。请先核对当前状态。');
+  putProposal(thread,reply.proposal);
+  try{await refresh()}catch{if(active===thread)say('已收到决定；暂时无法刷新本机列表。')}
+ }catch(e){
+  if(active===thread&&proposalThread===thread){say(e.message);void loadProposals(thread)}
+ }finally{deciding.delete(lock);if(active===thread&&proposalThread===thread)paintProposals()}
+}
+function reopenHistory(thread){
+ const rev=++historyVersion;
+ api('/threads/'+encodeURIComponent(thread)).then(result=>{
+  if(rev===historyVersion&&active===thread&&Array.isArray(result.messages))msgList(result.messages,true);
+ }).catch(()=>{});
+}
 const decision=x=>String(x.status??x.state??'pending');
 function stopWatch(rule){
  if(!rule||!confirm('停止监视 '+rule.filename+'？已收到的通知仍可查看。'))return;
@@ -97,7 +219,9 @@ const stateNames={open:'待跟进',pending:'待处理',pending_approval:'待审�
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
- $('modeInfo').textContent=state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。';
+ $('modeInfo').textContent=(state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。')+
+   (state.chat_proposals_enabled?' 明确的提醒、跟进可先在对话中预览。':'');
+ $('proposalZone').hidden=!state.chat_proposals_enabled;
  const watch=state.file_watch, rule=watch.active;
  $('watchPanel').hidden=!watch.enabled;$('watchIdle').hidden=!!rule;$('watchActive').hidden=!rule;
  $('watchCount').textContent=rule?'· 监视中':'· 未开启';$('watchCurrent').textContent=rule?'正在监视：'+rule.filename:'';
@@ -129,13 +253,16 @@ function draw(){
  if(['pending','pending_approval','draft','waiting'].includes(status)){row.append(btn('批准',()=>act('drafts',{id:r.id,approve:true},'已批准草稿。')),btn('拒绝',()=>act('drafts',{id:r.id,approve:false},'已拒绝草稿。'),'danger'))}
  if(status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(idOf(r));link.download='approved-draft.md';row.append(link)}
  li.append(row)});
- $('send').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending?'等待本机回答，请勿重复发送…':'Ctrl / ⌘ + Enter 发送';
+ $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
+ $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
 }
 async function refresh(first=false){
  const rev=++version,d=await api();if(rev!==version)return;
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions'])state[k]=Array.isArray(d[k])?d[k]:[];
- state.model_enabled=Boolean(d.model_enabled);
+ const proposalsWereEnabled=state.chat_proposals_enabled;
+ state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.ready=true;
+ if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
+ if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
  state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
@@ -149,16 +276,63 @@ async function act(path,payload,success,after){
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
  if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
- active=id;localActive(id);++historyVersion;messageKey='';msgList([]);await refresh();return id;
+ active=id;localActive(id);++historyVersion;resetProposals(id);messageKey='';msgList([]);await refresh();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
-$('sendForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
- sending=true;++historyVersion;draw();say('');
- try{let id=active;if(!id)id=await makeThread(text.slice(0,36));const reply=await api('/threads/'+encodeURIComponent(id),{text});
- if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
- msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';say('');await refresh();
- }catch(err){say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。')}finally{sending=false;draw()}};
+async function sendMessage(proposeFirst){
+ if(!state.ready||sending||threadBusy)return;
+ const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
+ sending=true;++historyVersion;draw();say('');proposalHint();
+ let checking=false;
+ try{
+  let id=active;if(!id)id=await makeThread(text.slice(0,36));
+  if(proposeFirst&&state.chat_proposals_enabled){
+   checking=true;++proposalRevision;
+   const result=await api(proposalPath(id),{text,timezone:currentZone()});
+   if(active!==id||proposalThread!==id)return;
+   if(result.status==='clarify'){
+    proposalHint(typeof result.message==='string'?result.message:'请补充明确的日期、时间或下一步。',true);
+    if(result.reason==='invalid_timezone'){$('proposalZone').open=true;$('proposalOffset').focus()}
+    else if($('prompt').value===raw)$('prompt').focus();
+    return;
+   }
+   if(result.status==='proposal'){
+    if(result.proposal?.state!=='pending')throw Error('未收到待确认的提议。');
+    putProposal(id,result.proposal);if($('prompt').value===raw)$('prompt').value='';
+    $('proposalTitle').focus();reopenHistory(id);void loadProposals(id);return;
+   }
+   if(result.status!=='abstain')throw Error('本机未返回可识别的提议状态。');
+   checking=false;
+  }
+  const reply=await api('/threads/'+encodeURIComponent(id),{text});
+  if(active!==id)return;
+  if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
+  msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';await refresh();
+ }catch(err){
+  if(checking){
+   proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);
+   if(active)void loadProposals(active);
+  }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
+ }finally{sending=false;draw()}
+}
+$('sendForm').onsubmit=e=>{e.preventDefault();void sendMessage(true)};
+$('chatOnly').onclick=()=>{if(!$('chatOnly').hidden)void sendMessage(false)};
+$('applyOffset').onclick=()=>{
+ const value=$('proposalOffset').value.trim();
+ if(!validOffset(value)){
+  $('zoneHint').textContent='请输入 ±HH:MM，例如 +08:00。';return;
+ }
+ zoneOverride=value;try{localStorage.setItem(offsetKey,value)}catch{}
+ setZoneLabel();$('zoneHint').textContent='已选择固定偏移。请核对消息后重新发送。';
+ $('prompt').focus();
+};
+$('resetOffset').onclick=()=>{
+ zoneOverride='';try{localStorage.removeItem(offsetKey)}catch{}
+ $('proposalOffset').value='';setZoneLabel();
+ $('zoneHint').textContent=deviceZone?'已恢复设备时区。':'未能识别设备时区，请明确输入偏移。';
+};
+setZoneLabel();
 $('prompt').onkeydown=e=>{if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('sendForm').requestSubmit()}};
 $('memForm').onsubmit=e=>{e.preventDefault();const text=$('memText').value.trim();if(text)act('memory',{text},'记忆已保存。',()=>{$('memText').value=''})};
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;

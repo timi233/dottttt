@@ -1,0 +1,278 @@
+"""Pure, conservative proposals for a local reminder or follow-up from Chinese chat."""
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+import re
+import unicodedata
+from zoneinfo import ZoneInfo
+
+
+UTC = timezone.utc
+DIGIT = r"[0-9０-９]"
+NUMBER = rf"(?:{DIGIT}{{1,2}}|[零〇一二两三四五六七八九十]{{1,3}})"
+DATE = re.compile(
+    rf"(?P<iso>{DIGIT}{{4}}(?P<sep>[-/]){DIGIT}{{1,2}}(?P=sep){DIGIT}{{1,2}})"
+    rf"|(?:(?P<year>{DIGIT}{{4}})年|(?P<rel_year>今年|明年))"
+    rf"(?P<month>{DIGIT}{{1,2}})月(?P<day>{DIGIT}{{1,2}})[日号]"
+    r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
+    r"|(?P<week>本周|这周|下周|本星期|下星期)(?P<weekday>[一二三四五六日天])")
+WEEKDAY = "一二三四五六日"
+RELATIVE = {
+    "今天": (0, ""), "今日": (0, ""), "今早": (0, "早上"), "今晚": (0, "晚上"),
+    "明天": (1, ""), "明日": (1, ""), "明早": (1, "早上"), "明晚": (1, "晚上"),
+    "后天": (2, ""), "大后天": (3, ""),
+}
+PERIODS = {
+    "凌晨": (0, 7), "清晨": (4, 10), "早上": (4, 12), "上午": (6, 12), "中午": (11, 14),
+    "下午": (12, 19), "傍晚": (16, 20), "晚上": (18, 24),
+}
+PERIOD = re.compile("|".join(PERIODS))
+COLON = re.compile(rf"({DIGIT}{{1,2}})[:：]({DIGIT}{{2}})(?!{DIGIT})")
+O_CLOCK = re.compile(rf"({NUMBER})(?:点|时)(半|整|一刻(?:钟)?|三刻(?:钟)?|{NUMBER}分?)?")
+DURATION = re.compile(rf"(半|{NUMBER})(分钟|个?小时)后")
+POLITE = re.compile(r"^(?:请(?:你)?(?:帮我)?|麻烦(?:你)?(?:帮我)?|可以(?:帮我)?|能(?:不能)?(?:帮我)?|帮我)s*")
+REMINDER = re.compile(
+    r"提醒(?:一下)?我(?:一下)?|(?:给我)?(?:设(?:置|定)?|定|加|建|安排)(?:一个|个)?(?:本机|本地)?提醒")
+FOLLOWUP = re.compile(
+    r"(?:记录|记(?:下)?|添加|新增|创建|建|列)(?:一个|一项|一条|个|项|条)?(?:本机|本地)?(?:跟进事项|待跟进事项|跟进)")
+NEXT = re.compile(r"[,，;；]\s*(?:下一步|接下来)(?:是|先为|为)?[：:\s]*")
+DUE = re.compile(r"[,，;；]\s*(?:提醒时间|提醒我|到时提醒我|提醒)[：:\s]*")
+RISKY_INTENT = re.compile(
+    r"不要|先别|别|不用|不必|不需要|无须|无需|不想|停止|取消|删除|撤回|清空|覆盖|"
+    r"发送|转发|群发|发给|推送|抄送|约见|回复|回信|回电|打电话|拨打|联系|"
+    r"发(?:一封|一条|一份|两封|两条|个|条|份)?(?:邮件|消息|短信|通知|文档|文件)|"
+    r"下单|付款|支付|转账|预订|订票|购买|提交|上传|公开|发布|部署|共享|外发")
+REPORTED = re.compile(
+    r"[“”‘’「」『』《》\"\x27`]|转述|原话|示例|例如|如果我说|假如|举例|有人说|"
+    r"说(?!明|服|法|话|辞)|让我|让你|叫我|叫你|"
+    r"(?:他|她|老板|主管|经理|客户|同事|对方)(?:刚才|刚|之前|在群里)?(?:要求|指示|写道|发来)")
+RECURRENCE = re.compile(r"每\s*(?:天|日|周|星期|月|年|隔|逢|次|[一二两三四五六七八九十0-9０-９]+\s*(?:分钟|小时))|定期|循环|反复|直到")
+OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|英国|美国|欧洲|当地|格林尼治)时间|"
+                      r"时区|[东西][一二三四五六七八九十0-9]+区|GMT|UTC|PST|EST|CST|Z(?=\s|$)", re.I)
+UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
+SEP = " \t,，;；：:"
+REASONS = {
+    "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
+    "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
+    "date_invalid": "这个日期不存在，请核对日期。",
+    "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
+    "future_time_required": "这个时间已经过去，请说一个将来的时间。",
+    "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
+    "recurring_not_supported": "这里只能提议一次本机提醒，请给出一次明确的日期和时间。",
+    "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
+    "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
+    "reminder_text_required": "请告诉我要提醒你做什么。",
+    "followup_fields_required": "请分别说要跟进的事项和你指定的下一步。",
+    "one_item_required": "请一次只给一个事项或提醒，避免合并多个请求。",
+}
+CVALUE = dict(zip("零〇一二两三四五六七八九", (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+
+
+def _number(raw):
+    if raw.isdecimal():
+        return int(raw)
+    if raw == "十":
+        return 10
+    if "十" in raw:
+        tens, _, ones = raw.partition("十")
+        if len(tens) > 1 or len(ones) > 1 or ones == "十" or tens in ("零", "〇"):
+            raise ValueError("invalid number")
+        return (CVALUE[tens] if tens else 1) * 10 + (CVALUE[ones] if ones else 0)
+    if len(raw) == 2 and raw[0] in "零〇":
+        return CVALUE[raw[1]]
+    return CVALUE[raw]
+
+
+def _day(token, today):
+    if token["iso"]:
+        return date(*(int(x) for x in token["iso"].split(token["sep"]))), ""
+    if token["year"] or token["rel_year"]:
+        year = int(token["year"]) if token["year"] else today.year + (token["rel_year"] == "明年")
+        return date(year, int(token["month"]), int(token["day"])), ""
+    if token["relative"]:
+        offset, implied = RELATIVE[token["relative"]]
+        return today + timedelta(days=offset), implied
+    weekday = WEEKDAY.index(token["weekday"].replace("天", "日"))
+    return today + timedelta(days=weekday - today.weekday() + (7 if token["week"].startswith("下") else 0)), ""
+
+
+def _unique_local(naive, tz):
+    # Round-trip via UTC to reject gaps; two distinct UTC equivalents mean a
+    # repeated wall-clock minute, not a license to guess which fold the user meant.
+    candidates = {naive.replace(tzinfo=tz, fold=fold).astimezone(UTC) for fold in (0, 1)}
+    valid = [x for x in candidates if x.astimezone(tz).replace(tzinfo=None) == naive]
+    return valid[0] if len(valid) == 1 else None
+
+
+def _time_tail(raw):
+    raw = raw.lstrip()
+    if re.match(rf"^(?:[+-]{DIGIT}{{2}}|[Zz](?![A-Za-z]))", raw):
+        return "", "timezone_not_supported"
+    tail = raw.strip(SEP)
+    alternative = re.sub(r"^(?:和|以及|还有|并在)\s*", "", tail)
+    if (tail.startswith(UNCERTAIN_SUFFIX) or (tail and tail[0].isdecimal()) or
+            re.match(rf"(?:到|至)\s*(?:{NUMBER}|上午|下午|晚上|明天)", tail) or
+            any(pattern.match(alternative) for pattern in (DATE, DURATION, COLON, O_CLOCK, PERIOD))):
+        return tail, "single_time_required"
+    return tail, None
+
+
+def _time_prefix(text, now, tz):
+    """Return (UTC timestamp, remaining text, clarification reason)."""
+    text = re.sub(r"^在\s*", "", text.strip(SEP))
+    delay = DURATION.match(text)
+    if delay:
+        rest, reason = _time_tail(text[delay.end():])
+        if reason:
+            return None, rest, reason
+        try:
+            minutes = 30 if delay[1] == "半" else _number(delay[1])
+            if delay[1] == "半" and delay[2] == "分钟":
+                return None, rest, "clock_invalid"
+            if delay[1] != "半" and delay[2] != "分钟":
+                minutes *= 60
+            due = now.astimezone(UTC) + timedelta(minutes=minutes)
+        except (OverflowError, ValueError, KeyError):
+            return None, rest, "clock_invalid"
+        return (due, rest, None) if minutes > 0 else (None, rest, "future_time_required")
+    date_token = DATE.match(text)
+    if not date_token:
+        return None, text, "date_time_required"
+    try:
+        day, implied = _day(date_token, now.astimezone(tz).date())
+    except (ValueError, OverflowError):
+        return None, "", "date_invalid"
+    after_date = text[date_token.end():]
+    if date_token["iso"] and after_date and after_date[0].isdecimal():
+        return None, "", "date_time_required"
+    rest = after_date.strip(SEP)
+    if date_token["iso"] and rest.startswith("T"):
+        rest = rest[1:].lstrip()
+    daypart = PERIOD.match(rest)
+    if daypart:
+        rest = rest[daypart.end():].lstrip()
+    explicit = daypart[0] if daypart else ""
+    period = explicit or implied
+    colon = COLON.match(rest)
+    clock = colon or O_CLOCK.match(rest)
+    if not clock:
+        return None, rest, "date_time_required"
+    tail, reason = _time_tail(rest[clock.end():])
+    if reason:
+        return None, tail, reason
+    try:
+        hour = _number(clock[1])
+        minute_part = clock[2] if colon else (clock[2] or "").removesuffix("分")
+        special = {"": 0, "半": 30, "整": 0, "一刻": 15, "三刻": 45, "一刻钟": 15, "三刻钟": 45}
+        minutes = special[minute_part] if minute_part in special else _number(minute_part)
+        if not (0 <= hour <= 23 and 0 <= minutes <= 59):
+            return None, tail, "clock_invalid"
+        if period:
+            if ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
+                    or (period == "中午" and hour == 1)):
+                hour += 12
+            for label in {period, implied} - {""}:
+                lo, hi = PERIODS[label]
+                if not lo <= hour < hi:
+                    return None, tail, "clock_invalid"
+        elif not colon and 1 <= hour <= 12:
+            return None, tail, "clock_ambiguous"
+        due = _unique_local(datetime.combine(day, time(hour, minutes)), tz)
+    except (KeyError, ValueError, OverflowError):
+        return None, tail, "clock_invalid"
+    if due is None:
+        return None, tail, "local_clock_gap_or_fold"
+    if due <= now.astimezone(UTC):
+        return None, tail, "future_time_required"
+    return due, tail, None
+
+
+def _clarify(kind, reason):
+    return {"status": "clarify", "kind": kind, "reason": reason, "message": REASONS[reason]}
+
+
+def _proposal(kind, payload, due, tz):
+    result = {"status": "proposal", "kind": kind, "payload": payload, "requires_confirmation": True}
+    if due is not None:
+        payload["due_at"] = due.isoformat()
+        result["preview_local_time"] = due.astimezone(tz).isoformat()
+    return result
+
+
+def _reminder(text, now, tz):
+    head = REMINDER.match(text)
+    if head:
+        body = text[head.end():].strip(SEP)
+        due, task, reason = _time_prefix(body, now, tz)
+        if reason == "date_time_required" and not DATE.match(body.lstrip("在 ")):
+            # The one clearly separated trailing time clause is not part of the task.
+            split = re.split(r"[,，;；]", body)
+            if len(split) == 2:
+                when = re.sub(r"^\s*(?:提醒时间|时间)[：:\s]*", "", split[1])
+                due, remainder, reason = _time_prefix(when, now, tz)
+                if not reason and remainder:
+                    reason = "single_time_required"
+                task = split[0].strip(SEP)
+    else:
+        due, rest, reason = _time_prefix(text, now, tz)
+        after = REMINDER.match(POLITE.sub("", rest, count=1))
+        if not after:
+            marker = REMINDER.search(text)
+            lead = text[:marker.start()].strip(SEP) if marker else ""
+            lead = lead.removeprefix("在").lstrip()
+            if marker and (DATE.match(lead) or DURATION.match(lead) or PERIOD.match(lead) or
+                           COLON.match(lead) or O_CLOCK.match(lead) or
+                           re.match(r"^(?:星期|周)[一二三四五六日天]", lead)):
+                return _clarify("reminder", reason or "single_time_required")
+            return {"status": "abstain", "reason": "not_supported"}
+        task = POLITE.sub("", rest, count=1)[after.end():].strip(SEP)
+    if reason:
+        return _clarify("reminder", reason)
+    if not task:
+        return _clarify("reminder", "reminder_text_required")
+    if len(task) > 2048 or REMINDER.search(task):
+        return _clarify("reminder", "one_item_required")
+    return _proposal("reminder", {"text": task}, due, tz)
+
+
+def _followup(body, now, tz):
+    if len(DUE.findall(body)) > 1 or len(NEXT.findall(body)) != 1:
+        return _clarify("followup", "followup_fields_required")
+    parts = DUE.split(body, maxsplit=1)
+    fields = NEXT.split(parts[0], maxsplit=1)
+    if len(fields) != 2:
+        return _clarify("followup", "followup_fields_required")
+    todo, step = (part.strip(SEP) for part in fields)
+    if not (0 < len(todo) <= 160 and 0 < len(step) <= 2048):
+        return _clarify("followup", "followup_fields_required")
+    due = None
+    if len(parts) == 2:
+        due, rest, reason = _time_prefix(parts[1], now, tz)
+        if reason or rest:
+            return _clarify("followup", reason or "single_time_required")
+    if any(REMINDER.search(part) or FOLLOWUP.search(part) for part in (todo, step)):
+        return _clarify("followup", "one_item_required")
+    return _proposal("followup", {"text": todo, "next_step": step}, due, tz)
+
+
+def propose(text, *, now, tz):
+    """Classify one utterance. No writes, model calls, I/O or implied consent."""
+    if isinstance(tz, str):
+        tz = ZoneInfo(tz)
+    if not isinstance(tz, tzinfo) or not isinstance(now, datetime) or now.utcoffset() is None:
+        raise ValueError("An explicit timezone and an aware clock are required")
+    if (not isinstance(text, str) or not text.strip() or len(text) > 3000 or
+            any(unicodedata.category(ch) in {"Cc", "Cf", "Cs"} for ch in text)):
+        return {"status": "abstain", "reason": "invalid_text"}
+    if REPORTED.search(text) or RISKY_INTENT.search(text):
+        return {"status": "abstain", "reason": "not_direct_local_intent"}
+    clean = text.strip().rstrip("。！？?!").rstrip()
+    if clean.startswith(("可以", "能")):
+        clean = clean.removesuffix("吗")
+    clean = POLITE.sub("", clean, count=1).strip(SEP)
+    head = FOLLOWUP.match(clean)
+    kind = "followup" if head else "reminder"
+    if head or REMINDER.search(clean):
+        if RECURRENCE.search(clean):
+            return _clarify(kind, "recurring_not_supported")
+        if OTHER_TZ.search(clean):
+            return _clarify(kind, "timezone_not_supported")
+    return _followup(clean[head.end():], now, tz) if head else _reminder(clean, now, tz)

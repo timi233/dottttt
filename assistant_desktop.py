@@ -2,6 +2,7 @@
 import argparse
 import http.client
 import json
+import os
 import queue
 import re
 import subprocess
@@ -130,6 +131,23 @@ class AssistantWindow:
         ttk.Label(conv, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=12, state="disabled")
         self.history.pack(fill="both", expand=True, pady=7)
+        self.proposal_frame = ttk.LabelFrame(conv, text="待确认 · 仅本机", padding=10)
+        self.proposal_text = tk.StringVar()
+        ttk.Label(self.proposal_frame, textvariable=self.proposal_text, wraplength=490,
+                  justify="left").pack(anchor="w", fill="x")
+        actionbar = ttk.Frame(self.proposal_frame)
+        actionbar.pack(anchor="w", pady=(6, 0))
+        self.proposal_approve = ttk.Button(actionbar, text="确认创建",
+                                           command=lambda: self.decide_chat_proposal("approve"))
+        self.proposal_approve.pack(side="left")
+        self.proposal_reject = ttk.Button(actionbar, text="不创建",
+                                          command=lambda: self.decide_chat_proposal("reject"))
+        self.proposal_reject.pack(side="left", padx=(6, 0))
+        self.proposal_next = ttk.Button(actionbar, text="下一项", command=self.cycle_chat_proposal)
+        self.proposal_next.pack(side="left", padx=6)
+        self.chat_proposals = []
+        self.proposal_index = 0
+        self.proposal_version = 0
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.compose.pack(fill="x")
@@ -138,9 +156,15 @@ class AssistantWindow:
             self.compose.bind("<Command-Return>", lambda e: self.send_key())
         footer = ttk.Frame(conv)
         footer.pack(fill="x", pady=(5, 0))
+        self.proposal_timezone = tk.StringVar(value=os.environ.get("TZ", ""))
+        self.tz_row = ttk.Frame(footer)
+        ttk.Label(self.tz_row, text="提醒时区").pack(side="left", padx=(0, 4))
+        ttk.Entry(self.tz_row, width=16, textvariable=self.proposal_timezone).pack(side="left")
         ttk.Label(footer, text="Ctrl + Enter 发送").pack(side="left")
         self.send_button = ttk.Button(footer, text="发送", command=self.send)
         self.send_button.pack(side="right")
+        self.chat_only_button = ttk.Button(footer, text="仅聊天", command=lambda: self.send(as_chat=True))
+        self.chat_only_button.pack(side="right", padx=(0, 8))
         self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
@@ -179,6 +203,10 @@ class AssistantWindow:
     def update_controls(self):
         self.send_button.configure(state="disabled" if "send" in self.active else "normal")
         self.new_button.configure(state="disabled" if {"create", "send"} & self.active else "normal")
+        self.chat_only_button.configure(state="disabled" if "send" in self.active else "normal")
+        proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
+        self.proposal_approve.configure(state=proposal_state)
+        self.proposal_reject.configure(state=proposal_state)
 
     def run(self, key, work, on_done, *, on_error=None, notice=None):
         if key in self.active:
@@ -218,6 +246,10 @@ class AssistantWindow:
     def refresh(self, explicit=False):
         def applied(snapshot):
             self.snapshot = snapshot
+            if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
+                self.tz_row.pack(side="left", padx=12)
+            elif not snapshot.get("chat_proposals_enabled") and self.tz_row.winfo_manager():
+                self.tz_row.pack_forget()
             mode = "已连接本地模型" if snapshot.get("model_enabled") else "离线模式（未启用模型）"
             self.connection.set(f"127.0.0.1:{self.api.port}  ·  {mode}")
             self.thread_rows = snapshot.get("threads") or []
@@ -238,6 +270,7 @@ class AssistantWindow:
                 self.activate(row_id(self.thread_rows[0]))
             elif explicit and self.chat_id and not active_chat:
                 self.load_history(self.chat_id)
+                self.load_chat_proposals(self.chat_id)
         def disconnected(msg):
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
             if explicit:
@@ -321,11 +354,76 @@ class AssistantWindow:
             return
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier
+        self.chat_proposals, self.proposal_index = [], 0
+        self.render_chat_proposal()
         self.compose.delete("1.0", "end")
         self.compose.insert("1.0", self.typed.get(identifier, ""))
         self.mark_thread()
         self.write_history([], empty="正在读取会话…")
         self.load_history(identifier)
+        self.load_chat_proposals(identifier)
+
+    def load_chat_proposals(self, identifier):
+        if not self.snapshot.get("chat_proposals_enabled"):
+            return
+        self.proposal_version += 1
+        version = self.proposal_version
+        def loaded(doc):
+            if self.chat_id != identifier or version != self.proposal_version:
+                return
+            selected = self.chat_proposals[self.proposal_index]["id"] if self.chat_proposals else None
+            self.chat_proposals = [item for item in doc.get("proposals", [])
+                                   if item.get("state") == "pending"]
+            self.proposal_index = next((i for i, item in enumerate(self.chat_proposals)
+                                        if item.get("id") == selected), 0)
+            self.render_chat_proposal()
+        self.run(("proposal-list", version),
+                 lambda: self.api.request(thread_path(identifier) + "/proposals"), loaded)
+
+    def render_chat_proposal(self):
+        if not self.chat_proposals:
+            self.proposal_frame.pack_forget()
+            return
+        item = self.chat_proposals[self.proposal_index]
+        payload = item["payload"]
+        lines = ["创建本机提醒" if item["kind"] == "reminder" else "记录本机跟进",
+                 payload["text"]]
+        if payload.get("next_step"):
+            lines.append("下一步：" + payload["next_step"])
+        if payload.get("due_at"):
+            exact = item.get("preview_local_time") or payload["due_at"]
+            lines.append("提醒时间：" + exact.replace("T", " ", 1))
+        else:
+            lines.append("不设置提醒时间")
+        if len(self.chat_proposals) > 1:
+            lines.append(f"第 {self.proposal_index + 1}／{len(self.chat_proposals)} 项")
+        self.proposal_text.set("\n".join(lines))
+        self.proposal_next.configure(state="normal" if len(self.chat_proposals) > 1 else "disabled")
+        if not self.proposal_frame.winfo_manager():
+            self.proposal_frame.pack(fill="x", pady=(0, 8), before=self.compose)
+
+    def cycle_chat_proposal(self):
+        if self.chat_proposals:
+            self.proposal_index = (self.proposal_index + 1) % len(self.chat_proposals)
+            self.render_chat_proposal()
+
+    def decide_chat_proposal(self, decision):
+        if not self.chat_id or not self.chat_proposals:
+            return
+        thread_id = self.chat_id
+        identifier = self.chat_proposals[self.proposal_index]["id"]
+        def done(doc):
+            if self.chat_id != thread_id:
+                return
+            state = (doc.get("proposal") or {}).get("state")
+            self.status.set({"approved": "已创建，可在提醒或跟进中查看。",
+                             "rejected": "已拒绝，没有创建事项。",
+                             "expired": "提议已过期，没有创建事项。"
+                             }.get(state, "请刷新核对本机状态。"))
+            self.load_chat_proposals(thread_id)
+            self.refresh()
+        self.run("decide-proposal", lambda: self.api.request(thread_path(thread_id) + "/proposals",
+                 {"id": identifier, "decision": decision}), done, notice="正在保存本机决定…")
 
     def load_history(self, identifier):
         self.history_number += 1
@@ -365,7 +463,7 @@ class AssistantWindow:
         self.send()
         return "break"
 
-    def send(self):
+    def send(self, *, as_chat=False):
         if "send" in self.active:
             return
         initial = self.chat_id
@@ -374,15 +472,40 @@ class AssistantWindow:
             self.status.set("请输入 1 至 8000 字再发送。")
             return
         created = []
+        proposal_enabled = self.snapshot.get("chat_proposals_enabled") and not as_chat
+        explicit_timezone = self.proposal_timezone.get().strip()
         def work():
             identifier = initial
             if not identifier:
                 doc = self.api.request(BASE + "/threads", {"title": brief(text, 32)})
                 identifier = row_id(doc.get("thread", doc))
                 created.append(identifier)
+            if proposal_enabled:
+                preview = self.api.request(thread_path(identifier) + "/proposals",
+                                           {"text": text, "timezone": explicit_timezone})
+                if preview.get("status") != "abstain":
+                    return identifier, preview
             return identifier, self.api.chat(identifier, text)
         def received(pair):
             identifier, doc = pair
+            proposal_state = doc.get("status")
+            if proposal_state in ("clarify", "proposal"):
+                if self.chat_id not in (initial, identifier):
+                    return
+                self.chat_id = identifier
+                if proposal_state == "clarify":
+                    self.status.set(doc.get("message") or "请补充时间或下一步。")
+                else:
+                    if self.compose.get("1.0", "end-1c").strip() == text:
+                        self.compose.delete("1.0", "end")
+                    self.chat_proposals = [doc["proposal"]]
+                    self.proposal_index = 0
+                    self.render_chat_proposal()
+                    self.load_history(identifier)
+                    self.load_chat_proposals(identifier)
+                    self.status.set("已生成本机预览，尚未创建。")
+                self.refresh()
+                return
             if self.chat_id == initial or self.chat_id == identifier:
                 self.chat_id = identifier
                 self.history_number += 1

@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+PROPOSAL_TEXT = "核对本机合成验收记录"
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -85,6 +87,23 @@ def submit_from_tk(port, marker):
             root.update()
             return marker in app.history.get("1.0", "end") and "send" not in app.active
         until(displayed, "native transcript rendered")
+        # Separate synthetic thread keeps the original desktop-to-Web transcript intact.
+        draft_thread = app.api.request("/api/assistant/threads", {"title": "Synthetic-local-reminder"})["id"]
+        app.activate(draft_thread)
+        app.proposal_timezone.set("+08:00")
+        app.compose.insert("1.0", "十分钟后提醒我" + PROPOSAL_TEXT)
+        app.send_button.invoke()
+        def has_preview():
+            root.update()
+            return app.proposal_frame.winfo_viewable() and PROPOSAL_TEXT in app.proposal_text.get()
+        until(has_preview, "native local action preview")
+        assert not api(port)["reminders"], "preview created a reminder without confirmation"
+        app.proposal_approve.invoke()
+        def has_receipt():
+            root.update()
+            found = [r for r in api(port)["reminders"] if r["text"] == PROPOSAL_TEXT]
+            return len(found) == 1 and "decide-proposal" not in app.active
+        until(has_receipt, "native confirmation created exactly one local reminder")
         app.open_files()
         root.update()
         assert app.files_window.winfo_viewable(), "native attachments window didn't open"
@@ -134,6 +153,8 @@ def test_install(setup, tmp):
             snapshot = api(port)
             assert snapshot["model_enabled"] is False
             assert not first or snapshot["threads"] == []
+            if not first:
+                assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
                 submit_from_tk(port, marker)
                 browser_flow(port, marker)
