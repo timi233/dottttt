@@ -3,36 +3,71 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
-from queue import Queue
+import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+import time
 import unittest
 
+BASE = "/api/assistant"
+_CHILD = """
+from pathlib import Path
+import sys
+from threading import Thread
 from server import serve
 
-BASE = "/api/assistant"
+def publish(app):
+    # The parent closes the pipe on success, startup failure or test failure.
+    def stop_on_eof():
+        sys.stdin.buffer.read(1)
+        app.shutdown()
+    Thread(target=stop_on_eof, daemon=True).start()
+    ready = Path(sys.argv[2])
+    staged = ready.with_suffix(".tmp")
+    staged.write_text(str(app.server_port), encoding="ascii")
+    staged.replace(ready)
+
+serve(Path(sys.argv[1]), 0, on_ready=publish)
+"""
 
 
 @contextmanager
 def local_app(db):
-    events = Queue()
-    def run():
-        try:
-            serve(db, 0, on_ready=events.put)
-        except Exception as exc:
-            events.put(exc)
-    worker = Thread(target=run, daemon=True)
-    worker.start()
-    app = events.get(timeout=8)
-    if isinstance(app, Exception):
-        raise app
-    try:
-        yield app.server_port
-    finally:
-        app.shutdown()
-        worker.join(8)
-        if worker.is_alive():
-            raise AssertionError("loopback application did not stop")
+    # A new interpreter really restarts the service and cannot collect Tk
+    # objects belonging to the unittest process on a server worker thread.
+    with TemporaryDirectory() as control:
+        ready = Path(control) / "port"
+        with (Path(control) / "startup.log").open("w+b") as log, subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready)],
+            cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE,
+            stdout=log, stderr=subprocess.STDOUT,
+        ) as child:
+            def diagnostics():
+                log.seek(0)
+                return log.read(8192).decode("utf-8", errors="replace").strip()
+
+            completed = False
+            try:
+                deadline = time.monotonic() + 8
+                while not ready.is_file():
+                    if child.poll() is not None:
+                        raise RuntimeError(f"local server failed to start: {diagnostics()}")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("local server did not publish its loopback port")
+                    time.sleep(0.025)
+                yield int(ready.read_text(encoding="ascii"))
+                completed = True
+            finally:
+                child.stdin.close()
+                try:
+                    code = child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                    raise AssertionError(f"loopback application did not stop: {diagnostics()}") from None
+                if completed and code != 0:
+                    raise RuntimeError(f"local server failed while stopping: {diagnostics()}")
 
 
 def request(port, path, body=None, *, origin=None):
@@ -51,6 +86,17 @@ class TestProposalHttp(unittest.TestCase):
         code, got = request(port, path, body, origin=origin)
         self.assertEqual(status, code, got)
         return got
+
+    def test_startup_error_is_reported_and_does_not_leave_a_service_running(self):
+        with TemporaryDirectory() as name:
+            db = Path(name).resolve() / "app.sqlite"
+            with closing(sqlite3.connect(f"{db}.service-lock")) as owner:
+                owner.execute("BEGIN IMMEDIATE")
+                with self.assertRaisesRegex(RuntimeError, "该数据库正被另一服务占用"):
+                    with local_app(db):
+                        self.fail("service must not open another owner's workspace")
+            with local_app(db) as port:
+                self.assertEqual(self.call(port, BASE)["reminders"], [])
 
     def test_web_or_tk_can_resume_pending_and_decision_across_process_start(self):
         with TemporaryDirectory() as name:

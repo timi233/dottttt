@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-9lY4ZKOG/8BV2swZSWhXd3d8TawyYdVyQaEEZtbnJjM='">
+<title>配对手机 · 交互演练</title>
+<style>
+:root{font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#15362e;background:#e9ede6;--paper:#fffdf8;--ink:#15362e;--muted:#465c54;--rule:#d7e0d5;--primary:#185741;--error:#8b3527}
+*{box-sizing:border-box}[hidden]{display:none!important}body,h1,h2,p{margin:0}.frame{width:min(100%,33rem);min-height:100vh;min-height:100dvh;margin:auto;background:#f4f6ee;padding:max(1.2rem,env(safe-area-inset-top,0px)) max(1rem,env(safe-area-inset-right,0px)) max(1.2rem,env(safe-area-inset-bottom,0px)) max(1rem,env(safe-area-inset-left,0px))}
+header{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.125rem 0 1.25rem}.brand{display:flex;gap:.56rem;align-items:center;font-size:.96rem;font-weight:760}.brand svg{width:34px;height:34px;flex:none;border-radius:11px;background:#dfeae0;color:var(--primary);padding:7px}.tag{flex:none;background:#e6ebde;border-radius:999px;padding:.29rem .6rem;font-weight:700;font-size:.75rem;color:#365648}
+.hero{padding:.85rem .24rem 1.3rem}.eyebrow{color:var(--primary);font-size:.77rem;letter-spacing:.14em;font-weight:750;margin-bottom:.55rem}h1{font-size:clamp(1.73rem,7.4vw,2.38rem);line-height:1.13;letter-spacing:-.025em;margin-bottom:.55rem}h2{font-size:1.27rem;line-height:1.21;margin-bottom:.5rem}.quiet{color:var(--muted);font-size:.94rem;line-height:1.56}
+.steps{display:flex;gap:.28rem;list-style:none;padding:0;margin:0 0 1rem;align-items:center;font-size:.74rem;color:var(--muted);white-space:nowrap}.steps li{display:flex;align-items:center;flex:1;gap:.32rem;min-width:0;padding:.33rem .15rem;border-bottom:2px solid var(--rule)}.steps li[aria-current=step]{color:#114b36;border-color:#247053;font-weight:800}.steps b{font-size:.69rem;font-variant-numeric:tabular-nums}
+.card{border:1px solid var(--rule);border-radius:21px;background:var(--paper);padding:1.03rem;box-shadow:0 7px 14px #213d2211}.space{margin-top:.9rem}.fields{display:grid;gap:.52rem;margin:.92rem 0}.fields label{font-size:.87rem;font-weight:750}.fields input,.button{font:inherit;width:100%;min-width:0;min-height:49px;border-radius:12px}.fields input{background:#fff;border:1px solid #789082;padding:.64rem .75rem;color:var(--ink)}.fields input::placeholder{color:#5e7069}.fields input[aria-invalid=true]{border-color:var(--error)}
+.button{padding:.53rem .77rem;border:1px solid transparent;cursor:pointer;font-weight:760}.primary{background:var(--primary);color:#fff}.secondary{color:var(--ink);background:#edf1e8;border-color:#b1bfaf}.button:disabled{cursor:not-allowed;background:#e5e9df;color:#44554c;border-color:#bbc7b7}
+:focus-visible{outline:3px solid #00615b;outline-offset:2px}h2:focus{outline:none}.actions{display:grid;gap:.58rem;margin-top:1rem}
+.code{margin:.8rem 0 .72rem;display:grid;justify-items:center;gap:.15rem;background:#e9f1e7;border:1px solid #cdded0;border-radius:14px;padding:.65rem .2rem;color:#174d38}.code span{font:700 clamp(1.6rem,9vw,2.4rem)/1.3 ui-monospace,monospace;letter-spacing:.15em;white-space:nowrap}.code small{font-size:.79rem;font-weight:660}.masked .code span{visibility:hidden}
+.status{color:#36594b;font-size:.86rem;min-height:1.4rem;margin:.65rem 0 0}.status[data-tone=error]{color:var(--error)}.hint{margin:.88rem .22rem 0;color:var(--muted);font-size:.81rem}.hint b{color:var(--ink)}.badge{display:inline-block;font-size:.79rem;font-weight:760;padding:.26rem .52rem;border-radius:999px;color:#184e37;background:#e4eee3;margin-bottom:.65rem}
+@media (prefers-reduced-motion:no-preference){button,input{transition:background-color .12s ease,border-color .12s ease}}
+</style>
+</head>
+<body>
+<main class="frame">
+<header><div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6.5" y="3" width="11" height="18" rx="3"/><path d="M11 17h2M10 6h4"/></svg>手机与设备</div><span class="tag">隔离演练</span></header>
+<div class="hero"><p class="eyebrow">私有连接</p><h1>把手机配给这台电脑</h1><p class="quiet">比对两端显示的六位码，再在电脑上同意。配对不会自动共享对话或文件。</p></div>
+<ol class="steps" aria-label="配对进度"><li id="step1" aria-current="step"><b aria-hidden="true">01</b> 填写邀请码</li><li id="step2"><b aria-hidden="true">02</b> 在电脑确认</li><li id="step3"><b aria-hidden="true">03</b> 完成</li></ol>
+<section id="start" class="card" aria-labelledby="startTitle">
+<h2 id="startTitle" tabindex="-1">输入一次性邀请码</h2><p class="quiet">在电脑上打开「手机与设备」，生成邀请码，再粘贴到这里。</p>
+<form id="join" autocomplete="off" novalidate>
+<div class="fields"><label for="invite">邀请码</label><input id="invite" type="password" inputmode="text" maxlength="64" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="在这里粘贴邀请码" aria-describedby="inviteHelp" disabled><p class="quiet" id="inviteHelp">邀请码仅用于这次配对，不会显示在连接地址中。</p></div>
+<button id="submit" class="button primary" type="submit" disabled>发送配对请求</button>
+</form>
+</section>
+<section id="waiting" class="card" aria-labelledby="waitTitle" hidden>
+<h2 id="waitTitle" tabindex="-1">请在电脑上核对</h2><p class="quiet">电脑与手机的号码一致，才点「同意配对」。号码不一致，请取消并重新开始。</p>
+<div class="code"><span id="pairCode"></span><small>两端应显示同一个核对码</small></div>
+<p class="quiet" id="waitDetail">等待电脑确认，确认后这里会自动更新。</p>
+<div class="actions"><button id="check" class="button primary" type="button">电脑上已确认</button><button id="cancel" class="button secondary" type="button">取消配对</button></div>
+</section>
+<section id="completed" class="card" aria-labelledby="doneTitle" hidden>
+<span class="badge">核对完成</span><h2 id="doneTitle" tabindex="-1">测试配对已完成</h2><p class="quiet">已完成配对流程演练。此页不会连接真实手机，也不会显示任务数据。</p><div class="actions"><button id="disconnect" class="button secondary" type="button">断开测试连接</button></div>
+</section>
+<p class="status" id="status" role="status" aria-live="polite" aria-atomic="true">未配置演练连接，未连接任何设备。</p>
+<p class="hint"><b>关于权限：</b>这是独立的浏览器验收页，不会打开正式连接，不会访问账号或云端。</p>
+<noscript><p class="hint">需要启用浏览器脚本才能运行演练。</p></noscript>
+</main>
+<script>
+'use strict';
+(() => {
+  // Evidence page only. A harness can inject explicitly trusted, isolated
+  // capabilities before the page loads. Ordinary use cannot send a request.
+  const transport = window.dotPairingFixtureTransport;
+  if (!transport || !['claim','redeem','disconnect'].every(k => typeof transport[k] === 'function')) return;
+  const $ = id => document.getElementById(id);
+  const entry = $('invite'), submit = $('submit'), status = $('status'), code = $('pairCode');
+  const start = $('start'), waiting = $('waiting'), completed = $('completed'), check = $('check');
+  const token = value => typeof value === 'string' && value.length === 43 && /^[A-Za-z0-9_-]+$/.test(value);
+  const codeOK = value => typeof value === 'string' && value.length === 6 && /^[0-9]+$/.test(value);
+  const notice = (text, error = false) => {
+    status.textContent = text;
+    status.dataset.tone = error ? 'error' : '';
+  };
+  let phase = 'start', generation = 0, claim = '', until = 0, active = null, poll = null, ttl = null, step = 0;
+  let blockedUntil = 0;
+  const clearTimers = () => {
+    if (poll !== null) clearTimeout(poll);
+    if (ttl !== null) clearTimeout(ttl);
+    poll = ttl = null;
+  };
+  const clearSensitive = () => {
+    entry.value = '';
+    code.textContent = '';
+    claim = '';
+    until = 0;
+    clearTimers();
+  };
+  const resetOperation = () => {
+    ++generation;
+    if (active !== null) active.abort();
+    active = null;
+    clearSensitive();
+    return generation;
+  };
+  const show = (view, focus = true) => {
+    phase = view;
+    [start.hidden, waiting.hidden, completed.hidden] = [view !== 'start', view !== 'waiting', view !== 'done'];
+    const index = view === 'start' ? 1 : view === 'waiting' ? 2 : 3;
+    for (let n = 1; n < 4; n++) {
+      if (n === index) $('step' + n).setAttribute('aria-current', 'step');
+      else $('step' + n).removeAttribute('aria-current');
+    }
+    if (focus) $(view === 'start' ? 'startTitle' : view === 'waiting' ? 'waitTitle' : 'doneTitle').focus();
+  };
+  const expired = () => {
+    resetOperation();
+    submit.disabled = false;
+    show('start');
+    notice('这次配对已过期。请在电脑上生成新的邀请码。', true);
+  };
+  const stopped = (text, isError = false) => {
+    resetOperation();
+    submit.disabled = false;
+    show('start');
+    notice(text, isError);
+  };
+  const authorizeCheck = async id => {
+    if (id !== generation || phase !== 'waiting' || active !== null) return;
+    if (performance.now() >= until) { expired(); return; }
+    if (poll !== null) clearTimeout(poll);
+    poll = null;
+    const pending = new AbortController();
+    active = pending;
+    check.disabled = true;
+    let answer = null;
+    try { answer = await transport.redeem(claim, pending.signal); }
+    catch { /* No credentials or transport details are rendered. */ }
+    if (generation !== id || phase !== 'waiting') return;
+    active = null;
+    check.disabled = false;
+    if (performance.now() >= until || answer?.outcome === 'expired') { expired(); return; }
+    if (answer?.outcome === 'paired') {
+      resetOperation();
+      show('done');
+      notice('测试配对完成；没有读取任务或对话。');
+      return;
+    }
+    if (answer?.outcome === 'denied') {
+      stopped('这次配对未获同意。可在电脑上重新生成邀请码。', true);
+      return;
+    }
+    if (answer?.outcome !== 'waiting') {
+      notice('暂时无法核实。确认电脑上的配对状态后，可再试一次。', true);
+      blockedUntil = performance.now() + 750;
+      return; // Network failures stop automatic calls rather than looping.
+    }
+    notice('还在等待电脑确认。');
+    blockedUntil = performance.now() + 750;
+    scheduleCheck(id);
+  };
+  const scheduleCheck = id => {
+    const delays = [1800, 3000, 4500, 5500];
+    const delay = delays[Math.min(step++, delays.length - 1)];
+    if (performance.now() + delay < until) poll = setTimeout(() => authorizeCheck(id), delay);
+  };
+  $('join').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (phase !== 'start' || active !== null) return;
+    const invitation = entry.value.trim();
+    entry.value = '';
+    entry.removeAttribute('aria-invalid');
+    if (!token(invitation)) {
+      entry.setAttribute('aria-invalid','true');
+      notice('邀请码格式不对。请完整粘贴电脑上的 43 个字符。', true);
+      entry.focus();
+      return;
+    }
+    const id = resetOperation();
+    const pending = new AbortController();
+    active = pending;
+    submit.disabled = true;
+    notice('正在向电脑发送请求…');
+    let reply = null;
+    const requestTimeout = setTimeout(() => {
+      if (generation === id) stopped('暂时无法联系电脑。请重新生成邀请码后再试。', true);
+    }, 10000);
+    try { reply = await transport.claim(invitation, pending.signal); }
+    catch { /* Fixed feedback; never render an exception or secret. */ }
+    finally { clearTimeout(requestTimeout); }
+    if (id !== generation) return;
+    active = null;
+    submit.disabled = false;
+    if (reply?.outcome === 'expired') { expired(); return; }
+    if (reply?.outcome !== 'claimed' || !token(reply.claim) || !codeOK(reply.code) ||
+        !Number.isInteger(reply.expiresInMs) || reply.expiresInMs < 1 || reply.expiresInMs > 120000) {
+      notice(reply?.outcome === 'denied'
+        ? '邀请码不可用。请检查电脑是否允许配对，或生成新的邀请码。'
+        : '暂时无法发起配对。请在电脑上生成新的邀请码后再试。', true);
+      entry.focus();
+      return;
+    }
+    claim = reply.claim;
+    until = performance.now() + reply.expiresInMs;
+    code.textContent = reply.code;
+    step = 0;
+    blockedUntil = 0;
+    check.disabled = false;
+    ttl = setTimeout(expired, reply.expiresInMs);
+    show('waiting');
+    notice('配对请求已送达，等待电脑确认。');
+    scheduleCheck(id);
+  });
+  check.addEventListener('click', () => { if (performance.now() >= blockedUntil) authorizeCheck(generation); });
+  $('cancel').addEventListener('click', () => {
+    stopped('已取消这次演练。再次配对时请生成新邀请码。');
+    // There is no remote cancel claim in the rehearsal protocol. The original
+    // claim is cleared locally and expires naturally; no false server claim.
+  });
+  $('disconnect').addEventListener('click', () => {
+    stopped('本页已断开测试连接，不保留配对信息。');
+    try { Promise.resolve(transport.disconnect()).catch(() => {}); } catch {}
+  });
+  const clearOnLeave = () => {
+    resetOperation();
+    submit.disabled = false;
+    show('start', false);
+    notice('本页没有保留上次的配对信息。');
+  };
+  window.addEventListener('pagehide', clearOnLeave);
+  document.addEventListener('visibilitychange', () => waiting.classList.toggle('masked', document.hidden));
+  entry.disabled = false;
+  submit.disabled = false;
+  notice('准备就绪。没有连接设备。');
+})();
+</script>
+</body>
+</html>

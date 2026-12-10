@@ -1,12 +1,14 @@
 """Proofs for bounded ACL parsing and an isolated real NTFS fixture on Windows."""
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 from mobile_windows_private_acl import (
-    _DIRECTORY, _REPARSE, _Native, _local_shape, _private_sddl, _verify_windows,
+    _ACL, _DIRECTORY, _ENTRY_NAMES, _REPARSE, _TRUSTEES, _Native, _local_shape,
+    _private_sddl, _sid, _verify_windows,
     verify_private_mobile_directory,
 )
 
@@ -15,6 +17,83 @@ USER = "S-1-5-21-111-222-333-1001"
 OTHER = "S-1-5-21-111-222-333-1002"
 SAFE_DIR = f"O:{USER}D:P(A;OICI;FA;;;{USER})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 SAFE_FILE = f"O:{USER}D:AI(A;ID;FA;;;{USER})(A;ID;FA;;;SY)"
+
+
+
+def _diagnostic_acl_shape(sddl, user):
+    """Summarize policy-relevant structure only; omit names, SIDs and raw ACL."""
+    match = _ACL.fullmatch(sddl)
+    if match is None:
+        after_d = sddl.partition("D:")[2] if type(sddl) is str else ""
+        control = re.match(r"[A-Z]{1,12}(?=\()", after_d)
+        return {"grammar": False, "has_owner": "O:" in sddl, "has_dacl": "D:" in sddl,
+                "has_group": "G:" in sddl, "has_sacl": "S:" in sddl,
+                "controls": control[0] if control else "unrecognized"}
+    shapes = []
+    for ace in match[3][1:-1].split(")("):
+        parts = ace.split(";")
+        if len(parts) != 6:
+            shapes.append({"fields": len(parts)})
+            continue
+        kind, flags, rights, obj, inherited, principal = parts
+        trustee = _sid(principal)
+        category = ("owner" if trustee == user else "trusted" if trustee in _TRUSTEES.values()
+                    else "other")
+        shapes.append({"allow": kind == "A", "flags": flags if re.fullmatch(r"[A-Z]{0,16}", flags)
+                       else "unrecognized", "full": rights in ("FA", "0x1f01ff"),
+                       "object": bool(obj or inherited), "trustee": category})
+    return {"grammar": True, "owner_matches": _sid(match[1]) == user,
+            "controls": match[2][:16], "entries": shapes}
+
+
+def _native_diagnostic(path):
+    trace = []
+
+    def observed(phase, run, summarize):
+        try:
+            value = run()
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            trace.append((phase, {"error": type(error).__name__,
+                                  "winerror": getattr(error, "winerror", None)}))
+            raise
+        trace.append((phase, summarize(value)))
+        return value
+
+    class Diagnose(_Native):
+        def __init__(self):
+            self.subject = None
+            super().__init__()
+
+        def fixed_ntfs(self, root):
+            return observed("fixed_ntfs", lambda: super(Diagnose, self).fixed_ntfs(root), bool)
+
+        def user_sid(self):
+            self.subject = observed("token_user", super().user_sid, bool)
+            return self.subject
+
+        def open(self, path, *, read_acl=False):
+            phase = ("open-known-sidecar" if path.rpartition("\\")[2] in _ENTRY_NAMES
+                     else "open-target" if read_acl else "open-ancestor")
+            return observed(phase, lambda: super(Diagnose, self).open(path, read_acl=read_acl), bool)
+
+        def info(self, handle):
+            return observed("handle-info", lambda: super(Diagnose, self).info(handle),
+                            lambda value: {"dir": bool(value[0] & _DIRECTORY),
+                                           "reparse": bool(value[0] & _REPARSE),
+                                           "single_link": value[1] == 1})
+
+        def sddl(self, handle):
+            return observed("descriptor", lambda: super(Diagnose, self).sddl(handle),
+                            lambda value: _diagnostic_acl_shape(value, self.subject))
+
+    try:
+        trace.append(("path_shape", len(_local_shape(path)[1])))
+        result = _verify_windows(path, Diagnose())
+        trace.append(("result", result))
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        trace.append(("raised", {"error": type(error).__name__,
+                                 "winerror": getattr(error, "winerror", None)}))
+    return trace
 
 
 class _Absent(FileNotFoundError):
@@ -105,6 +184,14 @@ class ACLPolicyTests(unittest.TestCase):
                 self.assertFalse(_verify_windows(r"C:\safe\state", win))
                 self.assertEqual(win.closed, [p for p, _ in reversed(win.opened)])
 
+    def test_diagnostic_output_does_not_render_identity_or_raw_acl(self):
+        for acl in (SAFE_DIR, SAFE_DIR + f"(A;OICI;FR;;;{OTHER})",
+                    f"O:{USER}G:{OTHER}D:P(A;OICI;FA;;;{USER})"):
+            out = repr(_diagnostic_acl_shape(acl, USER))
+            self.assertNotIn(USER, out)
+            self.assertNotIn(OTHER, out)
+            self.assertNotIn(acl, out)
+
     @unittest.skipIf(os.name == "nt", "non-Windows fallback only")
     def test_non_windows_never_succeeds(self):
         self.assertFalse(verify_private_mobile_directory(r"C:\synthetic\state"))
@@ -131,7 +218,8 @@ class NativeWindowsACLTests(unittest.TestCase):
         self.command(directory, "/setowner", "*" + self.user)
         self.command(directory, "/grant:r", "*" + self.user + ":(OI)(CI)F")
         self.command(directory, "/inheritance:r")
-        self.assertTrue(verify_private_mobile_directory(directory))
+        if not verify_private_mobile_directory(directory):
+            self.fail(f"redacted native ACL preflight: {_native_diagnostic(directory)}")
         return directory
 
     def test_real_private_folder_then_world_read_denies(self):
@@ -146,7 +234,8 @@ class NativeWindowsACLTests(unittest.TestCase):
         # Ownership normally defaults to the process user. Set it explicitly
         # on our file so elevated CI token defaults cannot mask the test.
         self.command(database, "/setowner", "*" + self.user)
-        self.assertTrue(verify_private_mobile_directory(directory))
+        if not verify_private_mobile_directory(directory):
+            self.fail(f"redacted native ACL preflight: {_native_diagnostic(directory)}")
         self.command(database, "/grant:r", "*S-1-1-0:R")
         self.assertFalse(verify_private_mobile_directory(directory))
 

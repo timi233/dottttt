@@ -1,4 +1,5 @@
 """Exercise actual native widgets and on-disk local owner pairing."""
+import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -23,10 +24,18 @@ class MobilePairingDialogTests(unittest.TestCase):
             if ("no display name" in str(exc) or "couldn't connect to display" in str(exc)):
                 raise unittest.SkipTest("native Tk display is not available") from exc
             raise
-        cls.addClassCleanup(cls.root.destroy)
+        cls.addClassCleanup(cls._close_root)
         cls.root.withdraw()
         from mobile_pairing_dialog import MobilePairingDialog
         cls.panel_type = MobilePairingDialog
+
+    @classmethod
+    def _close_root(cls):
+        try:
+            cls.root.destroy()
+        finally:
+            cls.root = None
+            gc.collect()
 
     def setUp(self):
         self.now = 100
@@ -35,7 +44,14 @@ class MobilePairingDialogTests(unittest.TestCase):
         tmp = self.enterContext(TemporaryDirectory())
         self.file = Path(tmp) / "phone.sqlite"
         self.sessions = self._store()
+        # Run after dialog/host destruction, but still on the Tk owner
+        # thread; later HTTP workers must not finalize these StringVars.
+        self.addCleanup(self._collect_tk_objects)
         self.begin()
+
+    def _collect_tk_objects(self):
+        self.panel = None
+        gc.collect()
 
     def _store(self):
         return MobileSessionStore(self.file, "native-pairing-fixture", now=lambda: self.now)
