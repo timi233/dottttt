@@ -1,0 +1,29 @@
+page{background:#f7eee7;color:#302729;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-size:28rpx;line-height:1.45;}
+view,text,input,button,image,picker,textarea{box-sizing:border-box;}
+button{margin:0;line-height:1.2;font-family:inherit;font-weight:inherit;}
+button::after{border:none;}
+button[disabled]{opacity:.55;}
+.page{width:100%;max-width:620px;margin:0 auto;padding:22rpx 22rpx calc(26rpx + env(safe-area-inset-bottom));}
+.panel{background:#fffaf4;border:1rpx solid #e9dad0;border-radius:26rpx;padding:21rpx;margin-bottom:16rpx;}
+.between{display:flex;align-items:center;justify-content:space-between;}
+.caption{color:#825568;font-size:21rpx;font-weight:720;letter-spacing:2rpx;}
+.section-title{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;color:#3d2c34;font-size:39rpx;font-weight:680;line-height:1.25;margin-top:4rpx;}
+.helper{font-size:25rpx;color:#61534f;line-height:1.55;}
+.micro,.footnote{font-size:23rpx;color:#71615e;line-height:1.55;}
+.footnote{padding:12rpx 0 4rpx;text-align:center;}
+.action,.chip,.inline-action{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18rpx;border-radius:13rpx;font-size:26rpx;line-height:1.15;flex-shrink:0;}
+.action:active,.chip:active,.inline-action:active{opacity:.82;}
+.action--primary{background:#553446;color:#fffaf5;font-weight:690;}
+.action--soft,.chip{background:#f1e3dd;color:#603d4e;}
+.action--left{margin-top:10rpx;}
+.action--full{display:flex;width:100%;}
+.inline-action{padding:0 8rpx;background:transparent;color:#70465b;font-weight:650;font-size:25rpx;}
+.control-row{display:flex;align-items:center;min-width:0;gap:10rpx;}
+.field{min-width:0;height:44px;flex:1;background:#f6ede6;color:#3b2e30;border:1rpx solid #dfcfc4;border-radius:13rpx;padding:0 13rpx;font-size:26rpx;line-height:1.25;}
+.field--plan,.field--search{width:1rpx;}
+.chip-row{display:flex;gap:9rpx;flex-wrap:wrap;margin-top:11rpx;}
+.chip{padding:0 13rpx;font-size:24rpx;text-align:center;}
+.chip--active{background:#5b374d;color:#fff9f3;font-weight:650;}
+.silhouette{width:63%;height:63%;border-radius:37% 37% 19% 19%;box-shadow:inset 0 0 0 2rpx rgba(65,40,50,.14);}
+.spacer-top{margin-top:10rpx;}
+.notice{border-radius:14rpx;padding:12rpx;color:#5c3649;background:#f3e3e3;font-size:24rpx;line-height:1.45;}

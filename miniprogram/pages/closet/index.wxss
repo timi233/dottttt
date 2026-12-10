@@ -1,0 +1,16 @@
+.closet-head{background:#e5d2d1;border-radius:28rpx;padding:28rpx 22rpx;margin-bottom:16rpx;}
+.closet-index{color:#684152;}
+.closet-title-row{gap:10rpx;margin-top:5rpx;}
+.closet-title{font-size:51rpx;margin-bottom:7rpx;}
+.filter-panel{padding:15rpx;}
+.search{width:100%;}
+.closet-grid{display:flex;flex-wrap:wrap;gap:11rpx;}
+.closet-item{width:calc(50% - 6rpx);min-width:0;display:block;padding:7rpx;background:#fffaf4;border:1rpx solid #e8d8ca;border-radius:19rpx;text-align:left;}
+.closet-image{width:100%;height:225rpx;display:flex;align-items:center;justify-content:center;background:#ece0d4;border-radius:13rpx;overflow:hidden;}
+.closet-image image{width:100%;height:100%;display:block;}
+.closet-meta{padding:10rpx 6rpx;min-height:92rpx;}
+.closet-name{font-weight:670;font-size:27rpx;color:#3d3031;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2rpx;}
+.closet-labels{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.closet-empty{min-height:260rpx;padding:25rpx;}
+.closet-empty-mark{color:#98687b;float:right;font-size:52rpx;}
+@media (min-width: 560px){.closet-item{width:calc(33.333% - 8rpx);}.closet-image{height:195rpx;}}

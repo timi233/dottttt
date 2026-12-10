@@ -1,0 +1,25 @@
+{
+  "pages": ["pages/tomorrow/index", "pages/closet/index", "pages/garment/index"],
+  "window": {
+    "navigationBarTitleText": "明日衣橱",
+    "navigationBarBackgroundColor": "#f7f3ee",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f7f3ee"
+  },
+  "tabBar": {
+    "color": "#6d625c",
+    "selectedColor": "#703c48",
+    "backgroundColor": "#fffbf7",
+    "borderStyle": "white",
+    "list": [
+      {"pagePath": "pages/tomorrow/index", "text": "明日搭配"},
+      {"pagePath": "pages/closet/index", "text": "我的衣橱"}
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "permission": {
+    "scope.userFuzzyLocation": {"desc": "用大致位置查明天出门时段的体感、风和雨"}
+  },
+  "requiredPrivateInfos": ["getFuzzyLocation"]
+}

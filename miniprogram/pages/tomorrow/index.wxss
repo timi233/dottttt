@@ -1,0 +1,47 @@
+.hero{position:relative;overflow:hidden;background:#513745;color:#fff7ef;min-height:288rpx;padding:34rpx 30rpx 42rpx;border-radius:34rpx;margin-bottom:20rpx;}
+.hero::after{content:"";position:absolute;right:-48rpx;bottom:-265rpx;width:490rpx;height:490rpx;border:2rpx solid rgba(240,208,193,.26);border-radius:50%;box-shadow:0 0 0 30rpx rgba(240,208,193,.08),0 0 0 63rpx rgba(240,208,193,.065),0 0 0 97rpx rgba(240,208,193,.05);pointer-events:none;}
+.eyebrow,.hero-index{position:relative;z-index:1;font-size:18rpx;font-weight:700;letter-spacing:3rpx;color:#f0d3cf;}
+.hero-index{margin-top:30rpx;color:#f1d2b6;letter-spacing:4rpx;}
+.hero-index text{margin:0 6rpx;color:#aa7e8c;}
+.hero-title{position:relative;z-index:1;margin-top:12rpx;font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;font-weight:700;font-size:62rpx;line-height:1.22;letter-spacing:2rpx;}
+.hero-dot{color:#e0a88b;}
+.hero-lead{position:relative;z-index:1;margin-top:12rpx;font-size:26rpx;color:#f0dcd9;}
+.weather-head{padding-bottom:4rpx;gap:12rpx;}
+.weather-place{margin-top:4rpx;font-size:29rpx;font-weight:650;color:#352b2a;}
+.weather-metrics{display:flex;margin-top:24rpx;gap:10rpx;}
+.metric{flex:1;min-width:0;background:#f3ebe5;border-radius:16rpx;padding:14rpx 12rpx;}
+.metric:first-child{flex:1.23;background:#e9d9db;}
+.metric-name{font-size:21rpx;color:#5f4e4c;white-space:normal;}
+.metric-value{margin-top:2rpx;color:#4b313d;font-size:34rpx;font-weight:730;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.metric-value--small{font-size:29rpx;}
+.weather-detail{margin-top:13rpx;color:#695a56;font-size:23rpx;}
+.weather-help{margin-top:12rpx;}
+.weather-help .micro{margin-top:7rpx;}
+.city-sheet{margin-top:19rpx;border-top:1rpx solid #eee0d4;padding-top:16rpx;}
+.city-result{width:100%;display:flex;align-items:center;gap:12rpx;margin-top:8rpx;background:#f5ede7;color:#483b39;min-height:44px;padding:8rpx 16rpx;border-radius:14rpx;text-align:left;line-height:1.35;}
+.city-context{color:#74645c;font-size:23rpx;}
+.city-arrow{margin-left:auto;}
+.section-heading{margin-bottom:18rpx;}
+.outfit-grid{display:flex;flex-wrap:wrap;gap:12rpx;}
+.outfit-item{flex:1 1 28%;min-width:0;max-width:calc(50% - 6rpx);border-radius:17rpx;padding:7rpx;background:#f6eee8;}
+.outfit-image{width:100%;height:166rpx;display:flex;align-items:center;justify-content:center;background:#e9ddd2;border-radius:12rpx;overflow:hidden;}
+.garment-image{width:100%;height:100%;display:block;}
+.item-caption{padding:6rpx 4rpx 0;font-size:21rpx;color:#695751;}
+.item-name{font-weight:650;font-size:25rpx;line-height:1.35;padding:2rpx 4rpx;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.replace{margin-top:6rpx;width:100%;font-size:22rpx;background:transparent;color:#623b52;}
+.reason{margin-top:17rpx;padding:15rpx;background:#f1e3e4;border-radius:15rpx;color:#543744;font-size:26rpx;line-height:1.5;}
+.reason-mark{padding-right:9rpx;}
+.swap-feedback{margin-top:7rpx;}
+.empty{position:relative;background:#f5ebe4;border-radius:22rpx;padding:20rpx;}
+.empty-symbol{float:right;color:#966e7a;font-size:53rpx;line-height:1;}
+.empty-kicker{font-size:32rpx;font-weight:690;color:#432e37;margin-bottom:7rpx;}
+.empty-link{margin-left:15rpx;}
+.planner-lead{margin:7rpx 0 16rpx;}
+.mood-caption{margin-top:15rpx;}
+.mood-caption text{font-size:22rpx;letter-spacing:0;color:#7b6b63;margin-left:7rpx;}
+@media (min-width: 560px){.hero{min-height:230rpx}.outfit-image{height:165rpx;}}
+
+.hero-feel{position:relative;z-index:1;display:inline-block;color:#f6e4e0;background:#674857;border:1rpx solid #9c7380;margin-top:13rpx;border-radius:25rpx;padding:4rpx 10rpx;font-size:21rpx;}
+.hero-feel text{color:#f1bb8d;}
+.section-heading{gap:8rpx;}
+.outfit-notice{margin-bottom:11rpx;}

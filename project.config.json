@@ -1,0 +1,14 @@
+{
+  "description": "明日衣橱原生微信小程序",
+  "projectname": "mingri-yichu",
+  "miniprogramRoot": "miniprogram/",
+  "compileType": "miniprogram",
+  "appid": "touristappid",
+  "setting": {
+    "urlCheck": true,
+    "es6": true,
+    "postcss": true,
+    "minified": true
+  },
+  "packOptions": {"ignore": [{"type":"folder","value":"tests"}]}
+}

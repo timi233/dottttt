@@ -1,0 +1,75 @@
+<view class="page">
+  <view class="detail-head">
+    <view class="caption">THE CLOSET NOTE</view>
+    <view class="section-title detail-title">{{editing ? '编辑这件衣服' : '收一件衣服'}}</view>
+    <view class="helper">{{editing ? '补全信息，下次就更容易搭到它。' : '拍一张，能确认的信息会自动填好。'}}</view>
+  </view>
+  <view wx:if="{{invalid}}" class="panel">
+    <view class="notice">{{error}}</view>
+    <button class="action action--soft action--left" bindtap="back">返回衣橱</button>
+  </view>
+  <block wx:else>
+    <view class="panel photo-panel">
+      <block wx:if="{{photo}}">
+        <button class="photo-frame" bindtap="preview" aria-label="放大衣物照片">
+          <image class="full-photo" src="{{photo}}" mode="aspectFit" show-menu-by-longpress="{{false}}" />
+        </button>
+        <view class="photo-meta">
+          <view class="caption">衣物照片</view>
+          <view class="micro">点照片放大。照片与文字分开显示。</view>
+          <view wx:if="{{autofilled}}" class="autofill" aria-role="status">{{autofilled}}</view>
+          <view wx:if="{{photoNotice}}" class="micro" aria-role="status">{{photoNotice}}</view>
+        </view>
+      </block>
+      <view wx:else class="photo-placeholder">
+        <view class="photo-mark">✳</view>
+        <view class="photo-title">拍一张衣物照片</view>
+        <view class="helper">自然光、纯色背景，更容易找对主色。</view>
+      </view>
+      <view class="photo-actions">
+        <button class="action action--primary" bindtap="camera" disabled="{{choosing || saving || deleting}}">{{photo ? '重新拍照' : '拍照'}}</button>
+        <button class="action action--soft" bindtap="album" disabled="{{choosing || saving || deleting}}">从相册选</button>
+        <button wx:if="{{visionReady && photo}}" class="action action--soft" bindtap="enableVisionForThisPhoto" disabled="{{choosing || analyzing || saving || deleting}}">识别更多</button>
+      </view>
+    </view>
+
+    <view class="panel garment-form">
+      <view class="caption">这件衣服</view>
+      <view class="section-title">认得它就好</view>
+      <view class="helper spacer-top">不确定的先留空。衣服也可以先收进「未分类」。</view>
+      <view class="form-row form-row--one">
+        <label for="garment-name" class="form-label">名字</label>
+        <input id="garment-name" class="field form-field" aria-label="衣物名字" value="{{draft.name}}" data-field="name" bindinput="textField" maxlength="42" placeholder="如：浅灰针织衫（可不填）" />
+      </view>
+      <view class="form-row">
+        <view class="form-col"><view class="form-label">品类</view>
+          <picker class="form-picker" aria-label="选择品类" mode="selector" range="{{categories}}" value="{{categoryIndex}}" bindchange="pickCategory"><view class="pick-value">{{draft.category}} <text>›</text></view></picker>
+        </view>
+        <view class="form-col"><view class="form-label">主色</view>
+          <picker class="form-picker" aria-label="选择主色" mode="selector" range="{{colors}}" value="{{colorIndex}}" bindchange="pickColor"><view class="pick-value">{{draft.color}} <text>›</text></view></picker>
+        </view>
+      </view>
+      <view class="form-row">
+        <view class="form-col"><view class="form-label">暖度</view>
+          <picker class="form-picker" aria-label="选择暖度" mode="selector" range="{{warmthLevels}}" value="{{warmthIndex}}" bindchange="pickWarmth"><view class="pick-value">{{draft.warmth}} <text>›</text></view></picker>
+        </view>
+        <view class="form-col">
+          <label for="garment-style" class="form-label">风格 <text>选填</text></label>
+          <input id="garment-style" class="field form-field" aria-label="风格" value="{{draft.style}}" data-field="style" bindinput="textField" maxlength="24" placeholder="如：干净利落" />
+        </view>
+      </view>
+      <view class="form-row form-row--one">
+        <view class="form-label">购买日期 <text>选填</text></view>
+        <view class="control-row">
+          <picker class="form-picker form-picker--flex" aria-label="选择购买日期" mode="date" value="{{draft.purchasedAt}}" bindchange="pickDate"><view class="pick-value">{{draft.purchasedAt || '不记得也没关系'}} <text>›</text></view></picker>
+          <button wx:if="{{draft.purchasedAt}}" class="inline-action" bindtap="clearDate">清除</button>
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{error}}" class="notice save-notice" aria-role="status">{{error}}</view>
+    <view class="save-block">
+      <button class="action action--primary action--full" bindtap="save" loading="{{saving}}" disabled="{{choosing || analyzing || saving || deleting}}">{{editing ? '保存修改' : '收进衣橱'}}</button>
+      <button wx:if="{{editing}}" class="inline-action delete-action" bindtap="remove" disabled="{{choosing || analyzing || saving || deleting}}">从衣橱移除</button>
+    </view>
+  </block>
+</view>
