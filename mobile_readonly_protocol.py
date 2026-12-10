@@ -19,6 +19,9 @@ from mobile_sessions import PairClaim
 COOKIE_NAME = "__Host-dot-mobile"
 CLAIM_ROUTE = "/api/mobile/pair/claim"
 REDEEM_ROUTE = "/api/mobile/pair/redeem"
+BROWSER_READ_HEADER = "x-dot-mobile-read"
+BROWSER_READ_VALUE = "v1"
+_BROWSER_METADATA = frozenset({"sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"})
 _MAX_BODY = 128
 _MAX_OUTPUT = 64 * 1024
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -123,6 +126,31 @@ def _fields(headers):
     return fields
 
 
+def _fetch_fields(fields):
+    return {name for name in fields if name.startswith("sec-fetch-")}
+
+
+def _same_origin_fetch(fields, present, *, allowed_modes):
+    # Reject navigations, embeds, partial/duplicate metadata, and contradictions.
+    return (present == _BROWSER_METADATA and fields["sec-fetch-site"] == "same-origin"
+            and fields["sec-fetch-mode"] in allowed_modes and fields["sec-fetch-dest"] == "empty")
+
+
+@dataclass(frozen=True, eq=False)
+class BrowserStatusReadPolicy:
+    """Explicit owner opt-in for the bound endpoint's read-only browser fetch.
+
+    Fetch Metadata and the marker are not authentication. The exact protected
+    session cookie remains mandatory, as do trusted HTTPS endpoint and Host.
+    No CORS, preflight, fallback, or write permission is supplied here.
+    """
+    endpoint: TrustedMobileEndpoint
+
+    def __post_init__(self):
+        if type(self.endpoint) is not TrustedMobileEndpoint:
+            raise TypeError("browser read policy requires a trusted endpoint")
+
+
 def _status_operation(raw_target):
     op = {"/api/assistant": "dashboard_projected", "/api/tasks": "tasks_projected"}.get(raw_target)
     if op is not None:
@@ -159,24 +187,39 @@ class ReadOnlyMobileProtocol:
     """Bind exactly one trusted endpoint and one local read-only capability."""
     endpoint: TrustedMobileEndpoint
     transport: ReadOnlyMobileTransport
+    browser_read_policy: BrowserStatusReadPolicy | None = None
 
     def __post_init__(self):
         if type(self.endpoint) is not TrustedMobileEndpoint or type(self.transport) is not ReadOnlyMobileTransport:
             raise TypeError("trusted endpoint and read-only owner capability are required")
+        policy = self.browser_read_policy
+        if policy is not None and (type(policy) is not BrowserStatusReadPolicy or policy.endpoint is not self.endpoint):
+            raise TypeError("browser read policy must bind to the trusted receiving endpoint")
+
+    def _allows_read_origin(self, fields, fetch_fields):
+        origin = fields.get("origin")
+        if fetch_fields or BROWSER_READ_HEADER in fields:
+            # A browser-shaped request is never retried as a programmatic call.
+            # Real same-origin GET fetch may omit Origin, but any present value
+            # must match. Host, session and object scope are checked separately.
+            return (self.browser_read_policy is not None and origin in (None, self.endpoint.origin)
+                    and fields.get(BROWSER_READ_HEADER) == BROWSER_READ_VALUE
+                    and _same_origin_fetch(fields, fetch_fields, allowed_modes=("same-origin",)))
+        return origin == self.endpoint.origin
 
     def reply(self, *, received_on, method, raw_target, headers, body=b""):
         if (received_on is not self.endpoint or type(method) is not str or method not in ("GET", "POST")
                 or type(raw_target) is not str or not 1 <= len(raw_target) <= 96 or type(body) is not bytes):
             return _DENIED
         fields = _fields(headers)
-        if (fields is None or fields.get("host") != self.endpoint.authority
-                or fields.get("origin") != self.endpoint.origin):
+        if fields is None or fields.get("host") != self.endpoint.authority:
             return _DENIED
+        fetch_fields = _fetch_fields(fields)
         try:
             if method == "GET":
                 operation = _status_operation(raw_target)
-                if (operation is None or body or fields.get("content-length") not in (None, "0")
-                        or "content-type" in fields):
+                if (operation is None or not self._allows_read_origin(fields, fetch_fields) or body
+                        or fields.get("content-length") not in (None, "0") or "content-type" in fields):
                     return _DENIED
                 match = _COOKIE.fullmatch(fields.get("cookie", ""))
                 if match is None:
@@ -186,7 +229,13 @@ class ReadOnlyMobileProtocol:
                         or type(result.body) is not bytes or not 2 <= len(result.body) <= _MAX_OUTPUT):
                     return _DENIED
                 return _reply(200, result.body)
-            if (raw_target not in {CLAIM_ROUTE, REDEEM_ROUTE} or fields.get("content-type") != "application/json"
+            # Pairing is still strict exact Origin with no cookie, never the
+            # browser-read rule. Ordinary fetch's cors mode is OK only when
+            # browser metadata independently reports the *same origin*.
+            if (fields.get("origin") != self.endpoint.origin or BROWSER_READ_HEADER in fields
+                    or fetch_fields and not _same_origin_fetch(fields, fetch_fields,
+                                                               allowed_modes=("same-origin", "cors"))
+                    or raw_target not in {CLAIM_ROUTE, REDEEM_ROUTE} or fields.get("content-type") != "application/json"
                     or not 1 <= len(body) <= _MAX_BODY or fields.get("content-length") != str(len(body))
                     or "cookie" in fields):
                 return _DENIED

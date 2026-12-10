@@ -12,8 +12,10 @@ from mobile_owner_workspace import (
     ReadOnlyMobileTransport, open_mobile_owner_workspace,
 )
 from mobile_readonly_protocol import (
-    CLAIM_ROUTE, COOKIE_NAME, REDEEM_ROUTE, ReadOnlyMobileProtocol, TrustedMobileEndpoint,
+    BROWSER_READ_HEADER, BROWSER_READ_VALUE, CLAIM_ROUTE, COOKIE_NAME, REDEEM_ROUTE,
+    BrowserStatusReadPolicy, ReadOnlyMobileProtocol, TrustedMobileEndpoint,
 )
+from mobile_sessions import PairClaim
 from server import Workbench
 
 
@@ -28,9 +30,21 @@ def _body(fields):
 
 
 class Requests:
-    def bind_protocol(self, transport):
+    def bind_protocol(self, transport, *, browser=False):
         self.endpoint = TrustedMobileEndpoint(ORIGIN)
-        return ReadOnlyMobileProtocol(self.endpoint, transport)
+        policy = BrowserStatusReadPolicy(self.endpoint) if browser else None
+        return ReadOnlyMobileProtocol(self.endpoint, transport, policy)
+
+    def browser_headers(self, *, cookie=None, origin=None, **changes):
+        fields = {"Host": self.endpoint.authority, "Sec-Fetch-Site": "same-origin",
+                  "Sec-Fetch-Mode": "same-origin", "Sec-Fetch-Dest": "empty",
+                  BROWSER_READ_HEADER: BROWSER_READ_VALUE}
+        if cookie is not None:
+            fields["Cookie"] = cookie
+        if origin is not None:
+            fields["Origin"] = origin
+        fields.update(changes)
+        return tuple((key, value) for key, value in fields.items() if value is not None)
 
     def request(self, target, *, method="GET", body=b"", cookie=None, headers=None, **options):
         if headers is None:
@@ -138,6 +152,96 @@ class ProtocolValidationTest(Requests, TestCase):
         self.assert_denied(self.request("/api/tasks", cookie=f"{COOKIE_NAME}={TOKEN}", body=b"{}"))
         self.assert_idle()
 
+    def test_browser_policy_default_off_and_bound_to_exact_configured_endpoint(self):
+        clone = TrustedMobileEndpoint(ORIGIN)
+        transport = self.protocol.transport
+        for wrong in (True, "enabled", BrowserStatusReadPolicy(clone)):
+            with self.assertRaises(TypeError):
+                ReadOnlyMobileProtocol(self.endpoint, transport, wrong)
+        self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+            cookie=f"{COOKIE_NAME}={TOKEN}")))
+        self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+            cookie=f"{COOKIE_NAME}={TOKEN}", origin=ORIGIN)))
+        self.assert_idle()
+
+    def test_opt_in_covers_only_exact_status_reads_and_still_demands_session(self):
+        self.protocol = self.bind_protocol(self.protocol.transport, browser=True)
+        targets = {"/api/assistant": "dashboard_projected", "/api/tasks": "tasks_projected",
+                   "/api/tasks/" + "e" * 32: "task_projected",
+                   "/api/assistant/threads/" + "a" * 32 + "/proposals": "proposals_projected"}
+        for target, operation in targets.items():
+            self.status.return_value = MobileStatus(operation, b'{}')
+            for origin in (None, ORIGIN):
+                headers = self.browser_headers(cookie=f"{COOKIE_NAME}={TOKEN}", origin=origin)
+                result = self.request(target, headers=headers)
+                self.assertEqual(result.status, 200)
+                self.assertFalse(any(name.lower().startswith("access-control-") for name, _ in result.headers))
+                self.status.assert_called_with(target, session_secret=TOKEN, origin_acceptable=True)
+        self.status.reset_mock()
+        self.assert_denied(self.request("/api/tasks", headers=self.browser_headers()))
+        self.assert_denied(self.request("/api/config", headers=self.browser_headers(
+            cookie=f"{COOKIE_NAME}={TOKEN}")))
+        self.assert_denied(self.request("/api/tasks", method="OPTIONS", headers=self.browser_headers(
+            cookie=f"{COOKIE_NAME}={TOKEN}")))
+        self.assert_idle()
+
+    def test_partial_or_contradictory_browser_metadata_never_fall_back_to_origin(self):
+        self.protocol = self.bind_protocol(self.protocol.transport, browser=True)
+        cookie = f"{COOKIE_NAME}={TOKEN}"
+        variants = ({BROWSER_READ_HEADER: None}, {BROWSER_READ_HEADER: "V1"},
+                    {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"},
+                    {"Sec-Fetch-Site": "none"}, {"Sec-Fetch-Site": None},
+                    {"Sec-Fetch-Mode": None}, {"Sec-Fetch-Mode": "cors"},
+                    {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+                    {"Sec-Fetch-Dest": None}, {"Sec-Fetch-Dest": "image"},
+                    {"Sec-Fetch-User": "?1"}, {"Host": "other.test"})
+        for changes in variants:
+            for origin in (None, ORIGIN):
+                self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+                    cookie=cookie, origin=origin, **changes)))
+        for origin in ("null", "https://sibling.test", ORIGIN + "/"):
+            self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+                cookie=cookie, origin=origin)))
+        for duplicate in (("sec-fetch-site", "same-origin"), ("SEC-FETCH-mode", "same-origin"),
+                          ("Sec-Fetch-Dest", "empty"), (BROWSER_READ_HEADER, BROWSER_READ_VALUE)):
+            self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+                cookie=cookie, origin=ORIGIN) + (duplicate,)))
+        self.assert_denied(self.request("/api/tasks", headers=self.browser_headers(
+            cookie=cookie, origin=ORIGIN), received_on=TrustedMobileEndpoint(ORIGIN)))
+        self.assert_idle()
+
+    def test_opt_in_never_weakens_pairing_post_and_no_cors(self):
+        self.protocol = self.bind_protocol(self.protocol.transport, browser=True)
+        raw = _body({"invite": TOKEN})
+        framing = (("Content-Type", "application/json"), ("Content-Length", str(len(raw))))
+        deny = (self.browser_headers(origin=None, **{BROWSER_READ_HEADER: None}),
+                self.browser_headers(origin=ORIGIN),
+                self.browser_headers(origin=ORIGIN, **{BROWSER_READ_HEADER: None,
+                                                       "Sec-Fetch-Site": "same-site"}),
+                self.browser_headers(origin="null", **{BROWSER_READ_HEADER: None}),
+                self.browser_headers(origin=ORIGIN, **{BROWSER_READ_HEADER: None,
+                                                       "Sec-Fetch-Mode": "navigate",
+                                                       "Sec-Fetch-Dest": "document"}))
+        for headers in deny:
+            self.assert_denied(self.request(CLAIM_ROUTE, method="POST", headers=headers + framing, body=raw))
+        self.assert_idle()
+        self.claim.return_value = PairClaim(TOKEN, "123456")
+        for mode in ("cors", "same-origin"):
+            headers = self.browser_headers(origin=ORIGIN, **{BROWSER_READ_HEADER: None, "Sec-Fetch-Mode": mode})
+            result = self.request(CLAIM_ROUTE, method="POST", headers=headers + framing, body=raw)
+            self.assertEqual(result.status, 200)
+            self.claim.assert_called_with(TOKEN, origin_acceptable=True)
+            self.assertFalse(any(name.lower().startswith("access-control-") for name, _ in result.headers))
+
+    def test_strict_origin_programmatic_path_remains_with_or_without_opt_in(self):
+        cookie = f"{COOKIE_NAME}={TOKEN}"
+        self.status.return_value = MobileStatus("tasks_projected", b'{"tasks":[]}')
+        self.assertEqual(self.request("/api/tasks", cookie=cookie).status, 200)
+        self.protocol = self.bind_protocol(self.protocol.transport, browser=True)
+        self.assertEqual(self.request("/api/tasks", cookie=cookie).status, 200)
+        self.assert_denied(self.request("/api/tasks", headers=(("Host", self.endpoint.authority),
+                                                               ("Cookie", cookie))))
+
     def test_wrong_status_kind_and_failed_handlers_remain_generic(self):
         cookie = f"{COOKIE_NAME}={TOKEN}"
         self.status.return_value = MobileStatus("dashboard_projected", b'{"threads":[]}')
@@ -236,6 +340,23 @@ class ActualWorkspaceProtocolTest(Requests, TestCase):
         self.assertTrue(self.workspace.pairing.revoke(da, confirmed=True))
         self.assert_denied(self.request("/api/assistant", cookie=a))
         self.exact(self.request("/api/assistant", cookie=b))
+
+    def test_browser_read_without_origin_uses_real_session_scope_and_revocation(self):
+        first = self.assistant.new_thread(SECRET_TEXT)["id"]
+        a, device = self.pair()
+        self.assertTrue(self.workspace.replace_status_scope(
+            device.device_id, thread_ids=frozenset({first}), confirmed=True))
+        self.assert_denied(self.request("/api/assistant", headers=self.browser_headers(cookie=a)))
+        self.protocol = self.bind_protocol(self.workspace.transport, browser=True)
+        old_headers = self.browser_headers(cookie=a)
+        accepted = self.request("/api/assistant", headers=old_headers)
+        self.exact(accepted)
+        self.assertEqual(json.loads(accepted.body), {"threads": [{"id": first}], "alerts": []})
+        self.assert_denied(self.request("/api/assistant", headers=self.browser_headers(
+            cookie=a, origin=ORIGIN, **{"Sec-Fetch-Site": "same-site"})))
+        self.assert_denied(self.request("/api/assistant", headers=self.browser_headers(cookie=None)))
+        self.assertTrue(self.workspace.pairing.revoke(device, confirmed=True))
+        self.assert_denied(self.request("/api/assistant", headers=old_headers))
 
     def test_bad_http_envelopes_do_not_consume_pairing_tokens(self):
         invite = self.workspace.pairing.new_invitation(confirmed=True).secret
