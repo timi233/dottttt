@@ -5,8 +5,20 @@
 [hidden]{display:none!important}:root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#183536;background:#f3f6f3;line-height:1.55}*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #cbd9d3;background:#fff}header>div,main,footer{max-width:1060px;margin:auto;padding:20px 24px}header>div{display:flex;align-items:center;justify-content:space-between;gap:12px}header h1{font-size:1.23rem;margin:0}.badge,.pill{font-size:.78rem;background:#e1f4e9;color:#1d5b40;padding:4px 11px;border-radius:20px}main{display:grid;grid-template-columns:minmax(240px,31%) minmax(0,1fr);gap:20px}aside,article{background:#fff;padding:22px;border:1px solid #d3dfd7;border-radius:14px;align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:1.25rem}h3{font-size:1rem}small,.muted{color:#516963;font-size:.87rem}label{display:block;margin:16px 0 5px;font-weight:600}textarea,input,button{font:inherit}textarea,input[type=number]{width:100%;border:1px solid #98b1a5;border-radius:7px;padding:9px;color:inherit}textarea{resize:vertical}input[type=file]{width:100%;margin:10px 0}button{border-radius:7px;background:#215e48;color:white;border:0;padding:8px 14px;cursor:pointer;line-height:1.4}button:hover{background:#174635}button:disabled{opacity:.5;cursor:default}button.secondary{color:#215e48;background:#e6f1ea}ul{padding-left:22px}li{margin:4px 0}.tasks{padding:0;list-style:none}.tasks button{text-align:left;background:#f3f6f3;border:1px solid transparent;color:inherit;width:100%;overflow-wrap:anywhere;font-size:.9rem}.tasks button[aria-current=true]{border-color:#347a5a;background:#e5f1e9}.group li{overflow-wrap:anywhere}.group{margin:16px 0;padding-top:16px;border-top:1px solid #dce4df}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.msg{min-height:1.4em;color:#8c3c19}.wrap,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:inherit;padding:12px;background:#f3f6f3;border-radius:7px;max-height:28rem;overflow:auto}article:focus{outline:2px solid #377459}details{margin-top:8px}footer{padding-top:0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #559cdb;outline-offset:2px}@media(max-width:700px){main{display:flex;flex-direction:column-reverse;gap:12px;padding:12px}aside,article{width:100%}header>div,footer{padding:14px}.badge{white-space:nowrap}}
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
+#mobileAssistantLink{display:none}
+@media(max-width:700px){
+ header>div{flex-wrap:wrap;gap:4px 10px}
+ header h1{flex:1 1 100%}
+ #mobileAssistantLink{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:4px 10px;color:#174c37}
+ article,aside{min-width:0}
+ article button,aside button,#downloadResult,#hashes summary{min-height:44px;min-width:44px}
+ #downloadResult{justify-content:center}
+ #picker{min-height:44px;max-width:100%;font-size:16px}
+ #picker::file-selector-button{min-height:42px}
+ #prompt,#count{font-size:16px}
+}
 </style></head>
-<body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span></div></header>
+<body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
 <main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>

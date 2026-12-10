@@ -209,6 +209,80 @@ def attachment_browser_flow(page, port, first, task_id=None):
     return task_id
 
 
+def mobile_attachment_browser_flow(browser, port, task_id):
+    """Check touch layout and handoff without opening the service to any network."""
+    from playwright.sync_api import expect
+
+    home = f"http://127.0.0.1:{port}"
+    target = f"/#task={task_id}"
+    name, body = WORKBENCH_FILES[0]
+
+    def touch_target(locator):
+        expect(locator).to_be_visible()
+        box = locator.bounding_box()
+        assert box is not None and min(box["width"], box["height"]) >= 44, (
+            f"{width}px viewport: {locator} should offer a 44 by 44 CSS px touch target: {box}"
+        )
+
+    def no_horizontal_overflow():
+        layout_width, scroll_width = page.evaluate(
+            "() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]"
+        )
+        assert layout_width == width and scroll_width <= width, (
+            f"{width}px viewport: unexpected layout/scroll widths {layout_width}/{scroll_width}"
+        )
+
+    for width in (320, 390, 430):
+        context = browser.new_context(
+            viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True
+        )
+        try:
+            page = context.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(home + "/assistant")
+            nav = page.locator(".inline-nav a")
+            expect(nav).to_have_count(3)
+            for link in nav.all():
+                touch_target(link)
+            touch_target(page.locator("#send"))
+            no_horizontal_overflow()
+            page.locator('.inline-nav a[href="#desk"]').tap()
+            expect(page).to_have_url(home + "/assistant#desk")
+
+            notification = page.locator(f'#alerts a[href="{target}"]')
+            expect(notification).to_have_count(1)
+            touch_target(notification)
+            notification.tap()
+            expect(page).to_have_url(home + target)
+            expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
+            expect(page.locator("#state")).to_have_text("已完成")
+            expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
+            no_horizontal_overflow()
+
+            for selector in ("#downloadResult", "#hashes summary", "#mobileAssistantLink"):
+                touch_target(page.locator(selector))
+            page.locator("#hashes summary").tap()
+            source = page.get_by_role("button", name="查看原文：" + name, exact=True)
+            touch_target(source)
+            source.tap()
+            expect(page.locator("#sourceName")).to_have_text(name)
+            expect(page.locator("#sourceBody")).to_be_visible()
+            assert page.locator("#sourceBody").text_content() == body
+            no_horizontal_overflow()
+            close_source = page.locator("#sourceClose")
+            touch_target(close_source)
+            close_source.tap()
+            expect(page.locator("#sourcePreview")).to_be_hidden()
+            page.locator("#mobileAssistantLink").tap()
+            expect(page).to_have_url(home + "/assistant")
+            expect(page.locator("#prompt")).to_be_visible()
+            no_horizontal_overflow()
+            assert not errors, errors
+        finally:
+            context.close()
+
+
 def browser_flow(port, marker, first, task_id):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
@@ -226,6 +300,8 @@ def browser_flow(port, marker, first, task_id):
                 page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
             task_id = attachment_browser_flow(page, port, first, task_id)
             assert not errors, errors
+            if not first:
+                mobile_attachment_browser_flow(browser, port, task_id)
             return task_id
         finally:
             browser.close()
@@ -289,7 +365,8 @@ def test_install(setup, tmp):
     uninstall()
     print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
           "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread and attachment "
-          "collection; exact source preview, Markdown export, one notification, and uninstall preserves DB.")
+          "collection; exact source preview, Markdown export, one notification, 320/390/430 px mobile "
+          "touch handoff, and uninstall preserves DB.")
 
 
 if __name__ == "__main__":

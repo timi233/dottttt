@@ -12,6 +12,18 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
+/* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
+@media(max-width:650px){
+ .head{flex-wrap:wrap;column-gap:.65rem;row-gap:.15rem}
+ .headlinks{flex-wrap:wrap}
+ .headlinks a,.inline-nav a,#alerts a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:.2rem .6rem}
+ .inline-nav{gap:.35rem}
+ .inline-nav a{border:1px solid #cbded4;border-radius:.6rem}
+ .chat button,.rail button,.desk button{min-height:44px;min-width:44px}
+ .desk details summary{min-height:44px}
+ #prompt,#title,#desk input,#desk textarea{font-size:16px}
+ .chat,.rail,.desk{scroll-margin-top:.6rem}
+}
 </style>
 </head>
 <body>
