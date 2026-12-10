@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from hmac import compare_digest
 from threading import RLock
 from secrets import token_urlsafe
 import re
@@ -87,6 +88,10 @@ class AssistantStore:
               CHECK (state<>'pending' OR attempts=0));
             CREATE INDEX IF NOT EXISTS assistant_turn_thread
               ON assistant_turn_operations(thread_id);
+            CREATE TABLE IF NOT EXISTS assistant_mobile_turn_origins(
+              operation_id TEXT PRIMARY KEY REFERENCES assistant_turn_operations(id) ON DELETE CASCADE,
+              origin_binding BLOB NOT NULL CHECK(typeof(origin_binding)='blob'
+                                                   AND length(origin_binding)=32)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS assistant_memory(
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS assistant_reminders(
@@ -207,7 +212,7 @@ class AssistantStore:
              ) LIMIT 1
         """, (row["thread_id"], row["user_message_id"], row["thread_id"])).fetchone() is not None
 
-    def _turn_view(self, row, moment):
+    def _turn_state(self, row, moment):
         state = row["state"]
         if state not in ("complete", "superseded") and self._turn_has_newer_user(row):
             state = "superseded"
@@ -217,6 +222,10 @@ class AssistantStore:
             state = "unknown"
         elif state == "pending" and row["expires_at"] <= moment:
             state = "expired"
+        return state
+
+    def _turn_view(self, row, moment):
+        state = self._turn_state(row, moment)
         assistant = row["assistant_message_id"]
         return {**{key: row[key] for key in (
                     "id", "thread_id", "attempts", "created_at", "updated_at", "expires_at")},
@@ -237,6 +246,26 @@ class AssistantStore:
             return {**row, "state": "superseded", "lease_until": None, "updated_at": moment}
         return row
 
+    def _mobile_turn_binding(self, operation_id):
+        row = self._db.execute(
+            "SELECT origin_binding FROM assistant_mobile_turn_origins WHERE operation_id=?",
+            (operation_id,),
+        ).fetchone()
+        return row["origin_binding"] if row is not None else None
+
+    def _insert_pending_turn(self, thread_id, operation_id, text, moment):
+        # Both desktop and mobile admission use the same durable turn queue.
+        message = self._insert("messages", id=new_id(), thread_id=thread_id,
+                               role="user", text=text, created_at=moment)
+        self._db.execute("""
+            UPDATE assistant_turn_operations SET state='superseded',lease_until=NULL,updated_at=?
+            WHERE thread_id=? AND state NOT IN ('complete','superseded')
+        """, (moment, thread_id))
+        return self._insert("turn_operations", id=operation_id, thread_id=thread_id,
+            user_message_id=message["id"], assistant_message_id=None, state="pending", attempts=0,
+            attempt_id=None, lease_until=None, created_at=moment, updated_at=moment,
+            expires_at=utc(datetime.fromisoformat(moment) + TURN_TTL))
+
     def begin_turn(self, thread_id, operation_id, text, *, now=None):
         """Store explicit user text once. The caller must get a separate claim."""
         operation_id, text = _operation_id(operation_id), field(text, 8000)
@@ -247,25 +276,56 @@ class AssistantStore:
                                    (operation_id,)).fetchone()
             if row is not None:
                 # Do not reveal the old thread or payload to a mismatched reuse.
-                if row["thread_id"] != thread_id or self._one("messages", row["user_message_id"])["text"] != text:
+                if (row["thread_id"] != thread_id or self._mobile_turn_binding(operation_id) is not None
+                        or self._one("messages", row["user_message_id"])["text"] != text):
                     raise ValueError("turn ID cannot be reused with this conversation or message")
                 return {"created": False, "turn": self._turn_view(row, moment)}
-            message = self._insert("messages", id=new_id(), thread_id=thread_id,
-                                   role="user", text=text, created_at=moment)
-            self._db.execute("""
-                UPDATE assistant_turn_operations SET state='superseded',lease_until=NULL,updated_at=?
-                WHERE thread_id=? AND state NOT IN ('complete','superseded')
-            """, (moment, thread_id))
-            row = self._insert("turn_operations", id=operation_id, thread_id=thread_id,
-                user_message_id=message["id"], assistant_message_id=None, state="pending", attempts=0,
-                attempt_id=None, lease_until=None, created_at=moment, updated_at=moment,
-                expires_at=utc(datetime.fromisoformat(moment) + TURN_TTL))
+            row = self._insert_pending_turn(thread_id, operation_id, text, moment)
             return {"created": True, "turn": self._turn_view(row, moment)}
+
+    def begin_mobile_model_turn(self, thread_id, operation_id, text, *, origin_binding, now=None):
+        """Admit only after a trusted caller revalidates the exact mobile consent.
+
+        The binding is a domain-separated 32-byte digest derived by the local
+        caller from verified workspace/device/session/consent identity. It is
+        neither a cookie, a consent secret nor an authorization by itself; the
+        caller must not accept it from the wire. This method neither claims
+        the turn nor reads history or invokes a model. Never wire it directly
+        into a remote route.
+        """
+        if type(origin_binding) is not bytes or len(origin_binding) != 32:
+            raise ValueError("mobile turn admission denied")
+        try:
+            thread_id = field(thread_id, 128)
+            operation_id, text = _operation_id(operation_id), field(text, 8000)
+        except ValueError:
+            raise ValueError("mobile turn admission denied") from None
+        with self._tx(True):
+            moment = utc(now)
+            row = self._db.execute("SELECT * FROM assistant_turn_operations WHERE id=?",
+                                   (operation_id,)).fetchone()
+            if row is not None:
+                binding = self._mobile_turn_binding(operation_id)
+                if (row["thread_id"] != thread_id or binding is None
+                        or not compare_digest(binding, origin_binding)
+                        or self._one("messages", row["user_message_id"])["text"] != text):
+                    raise ValueError("mobile turn admission denied")
+                state = "expired" if row["expires_at"] <= moment else self._turn_state(row, moment)
+                return {"created": False, "state": state}
+            if self._db.execute("SELECT 1 FROM assistant_threads WHERE id=?",
+                                (thread_id,)).fetchone() is None:
+                raise ValueError("mobile turn admission denied")
+            self._insert_pending_turn(thread_id, operation_id, text, moment)
+            self._insert("mobile_turn_origins", operation_id=operation_id, origin_binding=origin_binding)
+            return {"created": True, "state": "pending"}
 
     def turn_status(self, thread_id, operation_id, *, now=None):
         """Return local evidence only: this never claims or calls a model."""
         with self._tx():
-            return self._turn_view(self._turn_row(thread_id, operation_id), utc(now))
+            turn = self._turn_view(self._turn_row(thread_id, operation_id), utc(now))
+            if self._mobile_turn_binding(operation_id) is not None:
+                turn["retryable"] = False  # Wait for a separate scoped worker path.
+            return turn
 
     def tracked_turns(self, thread_id, *, now=None):
         """Bounded recovery views for recent operations not already replied to."""
@@ -275,6 +335,8 @@ class AssistantStore:
             return [self._turn_view(row, moment) for row in self._rows("""
                 SELECT * FROM assistant_turn_operations
                 WHERE thread_id=? AND state<>'complete' AND expires_at>?
+                AND NOT EXISTS (SELECT 1 FROM assistant_mobile_turn_origins origin
+                                WHERE origin.operation_id=assistant_turn_operations.id)
                 ORDER BY rowid DESC LIMIT 25
             """, (thread_id, moment))]
 
@@ -291,7 +353,12 @@ class AssistantStore:
             raise ValueError("retry requires the displayed attempt count")
         with self._tx(True):
             moment = utc(now)
-            row = self._turn_supersede(self._turn_row(thread_id, operation_id), moment)
+            row = self._turn_row(thread_id, operation_id)
+            if self._mobile_turn_binding(row["id"]) is not None:
+                # The legacy worker can attach global memory. A future mobile
+                # worker must claim through a separate, origin-scoped path.
+                raise ValueError("unknown turn in this conversation")
+            row = self._turn_supersede(row, moment)
             view = self._turn_view(row, moment)
             if (not view["retryable"] or (retry and row["attempts"] != expected_attempts)
                     or (not retry and view["state"] != "pending")):
