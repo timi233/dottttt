@@ -1,0 +1,66 @@
+name: Feishu SDK offline contract
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - ".github/workflows/feishu-sdk-offline.yml"
+      - "tools/feishu_sdk_offline.py"
+      - "requirements-feishu-ci.txt"
+      - "feishu_live.py"
+      - "feishu_intake.py"
+      - "inbox.py"
+      - "test_feishu_live.py"
+      - "test_feishu_intake.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feishu-sdk-offline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sealed-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12.16"
+          architecture: x64
+      - name: Stage exact public wheels from PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/feishu-sdk-venv"
+          wheels="$RUNNER_TEMP/feishu-sdk-wheelhouse"
+          python -m venv "$venv"
+          "$venv/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input download \
+            --index-url https://pypi.org/simple --only-binary=:all: --require-hashes \
+            -r requirements-feishu-ci.txt --dest "$wheels"
+          "$venv/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input install \
+            --no-index --find-links "$wheels" --only-binary=:all: --require-hashes \
+            -r requirements-feishu-ci.txt
+          "$venv/bin/python" -I -m pip --isolated --disable-pip-version-check check
+      - name: Run real SDK with no routes, no sockets, and no credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/feishu-sdk-venv"
+          offline_home="$(mktemp -d "$RUNNER_TEMP/feishu-sdk-home.XXXXXX")"
+          outside="$(readlink /proc/self/ns/net)"
+          uid="$(id -u)"
+          gid="$(id -g)"
+          python_lib="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+          # Only the namespace setup needs sudo. The test process runs as the
+          # normal runner UID/GID, with all capabilities dropped and env reset.
+          sudo --non-interactive /usr/bin/unshare --net --fork -- \
+            /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+              --no-new-privs --bounding-set=-all -- \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$offline_home" TMPDIR="$offline_home" \
+              LD_LIBRARY_PATH="$python_lib" SEALED_FEISHU_OUTSIDE_NET_NS="$outside" \
+            "$venv/bin/python" -I -B "$GITHUB_WORKSPACE/tools/feishu_sdk_offline.py"
