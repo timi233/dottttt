@@ -6,6 +6,7 @@ import re
 import socket
 import threading
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
@@ -65,7 +66,8 @@ def proposal_wire(view):
 
 
 class AssistantAPI:
-    def __init__(self, store, model=None, model_port=11434, *, actions=None, file_watch=None):
+    def __init__(self, store, model=None, model_port=11434, *, actions=None, file_watch=None,
+                 legacy_turn_fencing=False):
         if type(model_port) is not int or not 1 <= model_port <= 65535:
             raise ValueError("需要本机模型端口")
         if model is not None and (not isinstance(model, str) or len(model) > 256):
@@ -73,6 +75,7 @@ class AssistantAPI:
         self.actions = actions
         self.file_watch = file_watch
         self.store, self.model, self.model_port = store, model, model_port
+        self._legacy_turn_fencing = legacy_turn_fencing is True
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
         self._locks = [threading.Lock() for _ in range(64)]
 
@@ -156,6 +159,17 @@ class AssistantAPI:
         return self._locks[bucket]
 
     def _turn(self, key, text):
+        if self._legacy_turn_fencing:
+            # Enter the tracked lane before taking its non-reentrant thread
+            # lock. This flag is trusted construction only, not wire input.
+            operation = "ld-" + str(uuid4())
+            outcome = self._tracked_turn(key, operation, text=text, _legacy_fence=True)
+            messages = self.store.legacy_desktop_turn_messages(key, operation)
+            state = outcome["state"]
+            # Preserve the legacy success envelope without exposing operation
+            # IDs, attempts or a newer mobile question on this response.
+            return {"messages": messages} if state == "complete" else {
+                "messages": messages, "state": state}
         lock = self._thread_lock(key)
         if not lock.acquire(timeout=5):
             raise ValueError("此对话正有请求在处理，请稍后再试")
@@ -170,17 +184,23 @@ class AssistantAPI:
         finally:
             lock.release()
 
-    def _tracked_turn(self, key, op, *, text=None, retry=False, expected_attempts=None):
+    def _tracked_turn(self, key, op, *, text=None, retry=False, expected_attempts=None,
+                      _legacy_fence=False):
         lock = self._thread_lock(key)
         if not lock.acquire(timeout=5):
             raise ValueError("此对话正有请求在处理。先查看已有状态，不要重复发送。")
         try:
             if not retry:
-                started = self.store.begin_turn(key, op, text)
+                started = (self.store.begin_turn(key, op, text, _legacy_desktop=True)
+                           if _legacy_fence else self.store.begin_turn(key, op, text))
                 if not started["created"]:
                     return started["turn"]
-            claim = (self.store.claim_turn(key, op, retry=True, expected_attempts=expected_attempts)
-                     if retry else self.store.claim_turn(key, op))
+            if _legacy_fence:
+                claim = self.store.claim_turn(key, op, _legacy_desktop=True)
+            elif retry:
+                claim = self.store.claim_turn(key, op, retry=True, expected_attempts=expected_attempts)
+            else:
+                claim = self.store.claim_turn(key, op)
             attempt = claim["attempt_id"]
             if attempt is None:
                 return claim["turn"]
@@ -188,7 +208,11 @@ class AssistantAPI:
             if reply == MODEL_ERROR:
                 # The provider may have worked even though no usable answer
                 # was received. Never announce success or log a fake reply.
+                if _legacy_fence:
+                    return self.store.fail_turn(key, op, attempt, unknown=True, _legacy_desktop=True)
                 return self.store.fail_turn(key, op, attempt, unknown=True)
+            if _legacy_fence:
+                return self.store.complete_turn_fenced(key, op, attempt, reply, _legacy_desktop=True)
             return self.store.complete_turn(key, op, attempt, reply)
         finally:
             lock.release()

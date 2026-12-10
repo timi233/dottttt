@@ -50,8 +50,13 @@ def new_id():
     return uuid4().hex
 
 
-def _operation_id(value):
-    if not isinstance(value, str) or not TURN_ID.fullmatch(value):
+def _operation_id(value, *, _legacy_desktop=False):
+    # The opted-in compatibility lane uses an internal namespace. Local
+    # modern callers and mobile origins may still only supply canonical UUIDs.
+    if not isinstance(value, str):
+        raise ValueError("turn ID must be a canonical UUID v4")
+    candidate = value[3:] if _legacy_desktop is True and value.startswith("ld-") else value
+    if not TURN_ID.fullmatch(candidate) or (_legacy_desktop is True and candidate == value):
         raise ValueError("turn ID must be a canonical UUID v4")
     return value
 
@@ -195,10 +200,10 @@ class AssistantStore:
             return self._insert("messages", id=new_id(), thread_id=thread_id, role=role,
                                 text=field(text, 32768), created_at=utc())
 
-    def _turn_row(self, thread_id, operation_id):
+    def _turn_row(self, thread_id, operation_id, *, _legacy_desktop=False):
         row = self._db.execute("""
             SELECT * FROM assistant_turn_operations WHERE thread_id=? AND id=?
-        """, (field(thread_id, 128), _operation_id(operation_id))).fetchone()
+        """, (field(thread_id, 128), _operation_id(operation_id, _legacy_desktop=_legacy_desktop))).fetchone()
         if row is None:
             raise ValueError("unknown turn in this conversation")
         return dict(row)
@@ -266,9 +271,10 @@ class AssistantStore:
             attempt_id=None, lease_until=None, created_at=moment, updated_at=moment,
             expires_at=utc(datetime.fromisoformat(moment) + TURN_TTL))
 
-    def begin_turn(self, thread_id, operation_id, text, *, now=None):
+    def begin_turn(self, thread_id, operation_id, text, *, now=None, _legacy_desktop=False):
         """Store explicit user text once. The caller must get a separate claim."""
-        operation_id, text = _operation_id(operation_id), field(text, 8000)
+        operation_id = _operation_id(operation_id, _legacy_desktop=_legacy_desktop)
+        text = field(text, 8000)
         with self._tx(True):
             self._one("threads", thread_id)
             moment = utc(now)
@@ -335,25 +341,64 @@ class AssistantStore:
             return [self._turn_view(row, moment) for row in self._rows("""
                 SELECT * FROM assistant_turn_operations
                 WHERE thread_id=? AND state<>'complete' AND expires_at>?
+                AND substr(id,1,3)<>'ld-'
                 AND NOT EXISTS (SELECT 1 FROM assistant_mobile_turn_origins origin
                                 WHERE origin.operation_id=assistant_turn_operations.id)
                 ORDER BY rowid DESC LIMIT 25
             """, (thread_id, moment))]
 
-    def claim_turn(self, thread_id, operation_id, *, retry=False, expected_attempts=None, now=None):
+    def _legacy_desktop_history_locked(self, thread_id, anchor_id, anchor_role, limit):
+        # Scope the history by row order, not by timestamps. Exclude the actual
+        # recorded user and assistant rows of mobile-origin operations in SQL
+        # so their contents are not read into this compatibility lane.
+        return self._rows("""
+            SELECT id,thread_id,role,text,created_at FROM (
+                SELECT m.rowid,m.id,m.thread_id,m.role,m.text,m.created_at
+                FROM assistant_messages m
+                WHERE m.thread_id=? AND m.rowid <= (
+                    SELECT anchor.rowid FROM assistant_messages anchor
+                    WHERE anchor.id=? AND anchor.thread_id=? AND anchor.role=?
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM assistant_turn_operations mobile_op
+                    JOIN assistant_mobile_turn_origins origin ON origin.operation_id=mobile_op.id
+                    WHERE mobile_op.user_message_id=m.id OR mobile_op.assistant_message_id=m.id
+                )
+                ORDER BY m.rowid DESC LIMIT ?
+            ) ORDER BY rowid
+        """, (thread_id, anchor_id, thread_id, anchor_role, limit))
+
+    def legacy_desktop_turn_messages(self, thread_id, operation_id):
+        """Local compatibility view ending at this desktop turn's exact anchor."""
+        with self._tx():
+            row = self._turn_row(thread_id, operation_id, _legacy_desktop=True)
+            if self._mobile_turn_binding(row["id"]) is not None:
+                raise ValueError("unknown turn in this conversation")
+            reply_id = row["assistant_message_id"] if row["state"] == "complete" else None
+            anchor = reply_id or row["user_message_id"]
+            rows = self._legacy_desktop_history_locked(
+                thread_id, anchor, "assistant" if reply_id else "user", -1)
+            if not rows or rows[-1]["id"] != anchor:
+                raise ValueError("original desktop message unavailable")
+            return rows
+
+    def claim_turn(self, thread_id, operation_id, *, retry=False, expected_attempts=None,
+                   now=None, _legacy_desktop=False):
         """Reserve one local attempt. Nothing in this store invokes a model.
 
         The normal initial caller claims only a newly accepted operation. An
         explicit UI retry supplies the displayed attempts value; retransmitting
         that same request cannot reserve a further attempt after a late failure.
         """
+        if type(_legacy_desktop) is not bool:
+            raise ValueError("expected a fixed desktop history policy")
         if type(retry) is not bool or (retry and (
                 type(expected_attempts) is not int or not 0 <= expected_attempts <= MAX_TURN_ATTEMPTS
                 )) or (not retry and expected_attempts is not None):
             raise ValueError("retry requires the displayed attempt count")
         with self._tx(True):
             moment = utc(now)
-            row = self._turn_row(thread_id, operation_id)
+            row = self._turn_row(thread_id, operation_id, _legacy_desktop=_legacy_desktop)
             if self._mobile_turn_binding(row["id"]) is not None:
                 # The legacy worker can attach global memory. A future mobile
                 # worker must claim through a separate, origin-scoped path.
@@ -363,16 +408,20 @@ class AssistantStore:
             if (not view["retryable"] or (retry and row["attempts"] != expected_attempts)
                     or (not retry and view["state"] != "pending")):
                 return {"turn": view, "attempt_id": None, "history": None}
-            history = self._rows("""
-                SELECT id,thread_id,role,text,created_at FROM (
-                    SELECT rowid,id,thread_id,role,text,created_at FROM assistant_messages
-                    WHERE thread_id=? AND rowid <= (
-                       SELECT rowid FROM assistant_messages
-                       WHERE id=? AND thread_id=? AND role='user'
-                    )
-                    ORDER BY rowid DESC LIMIT 24
-                ) ORDER BY rowid
-            """, (thread_id, row["user_message_id"], thread_id))
+            if _legacy_desktop:
+                history = self._legacy_desktop_history_locked(
+                    thread_id, row["user_message_id"], "user", 24)
+            else:
+                history = self._rows("""
+                    SELECT id,thread_id,role,text,created_at FROM (
+                        SELECT rowid,id,thread_id,role,text,created_at FROM assistant_messages
+                        WHERE thread_id=? AND rowid <= (
+                           SELECT rowid FROM assistant_messages
+                           WHERE id=? AND thread_id=? AND role='user'
+                        )
+                        ORDER BY rowid DESC LIMIT 24
+                    ) ORDER BY rowid
+                """, (thread_id, row["user_message_id"], thread_id))
             if not history or history[-1]["id"] != row["user_message_id"]:
                 raise ValueError("original user message unavailable")
             updated = self._reserve_turn(row, moment)
@@ -540,10 +589,10 @@ class AssistantStore:
         except (ValueError, TypeError, sqlite3.Error):
             return None
 
-    def _turn_attempt(self, thread_id, operation_id, attempt_id, moment):
+    def _turn_attempt(self, thread_id, operation_id, attempt_id, moment, *, _legacy_desktop=False):
         if not isinstance(attempt_id, str) or not PROPOSAL_ID.fullmatch(attempt_id):
             raise ValueError("unknown or superseded turn attempt")
-        row = self._turn_row(thread_id, operation_id)
+        row = self._turn_row(thread_id, operation_id, _legacy_desktop=_legacy_desktop)
         if row["attempt_id"] != attempt_id or self._mobile_turn_binding(row["id"]) is not None:
             raise ValueError("unknown or superseded turn attempt")
         return self._turn_supersede(row, moment)
@@ -553,7 +602,8 @@ class AssistantStore:
         return self._complete_turn(thread_id, operation_id, attempt_id, reply,
                                    now=now, require_live_lease=False)
 
-    def complete_turn_fenced(self, thread_id, operation_id, attempt_id, reply, *, now=None):
+    def complete_turn_fenced(self, thread_id, operation_id, attempt_id, reply, *, now=None,
+                             _legacy_desktop=False):
         """Opt-in completion for a worker: publish only while this attempt is live.
 
         Callers must not fall back to legacy completion after a lost lease.
@@ -561,13 +611,15 @@ class AssistantStore:
         An already committed reply stays idempotent for its original attempt.
         """
         return self._complete_turn(thread_id, operation_id, attempt_id, reply,
-                                   now=now, require_live_lease=True)
+                                   now=now, require_live_lease=True, _legacy_desktop=_legacy_desktop)
 
-    def _complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now, require_live_lease):
+    def _complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now, require_live_lease,
+                       _legacy_desktop=False):
         reply = field(reply, 16000)
         with self._tx(True):
             moment = utc(now)
-            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment)
+            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment,
+                                     _legacy_desktop=_legacy_desktop)
             return self._turn_view(self._commit_turn_attempt(row, reply, moment,
                                                               require_live_lease=require_live_lease),
                                    moment)
@@ -597,13 +649,15 @@ class AssistantStore:
     def _close_turn_attempt(self, row, state, moment):
         return self._turn_view(self._update_closed_turn(row, state, moment), moment)
 
-    def fail_turn(self, thread_id, operation_id, attempt_id, *, unknown=False, now=None):
+    def fail_turn(self, thread_id, operation_id, attempt_id, *, unknown=False, now=None,
+                  _legacy_desktop=False):
         """Close an attempt without appending a synthetic assistant reply/error."""
         if type(unknown) is not bool:
             raise ValueError("unknown must be boolean")
         with self._tx(True):
             moment = utc(now)
-            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment)
+            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment,
+                                     _legacy_desktop=_legacy_desktop)
             if row["state"] != "running":
                 return self._turn_view(row, moment)
             return self._close_turn_attempt(row, "unknown" if unknown else "failed", moment)

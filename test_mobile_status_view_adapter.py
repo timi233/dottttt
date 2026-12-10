@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 import unittest
 
 from mobile_projection import (
@@ -145,19 +146,24 @@ def group(scope, task_id):
 
 
 SCENARIOS = ("authorized", "empty", "wrong", "denial", "stale", "malformed")
-NODE_TIMEOUT_S = 10
+NODE_STARTUP_TIMEOUT_S = 30
+NODE_EXECUTION_TIMEOUT_S = 10
+_NODE_POLL_INTERVAL_S = 0.025
+_NODE_STARTED = b'{"phase":"started"}\n'
+_NODE_REPORT_LIMIT = 16_384
 
 
 def _events(report):
-    if not report.is_file():
+    try:
+        with report.open("rb") as source:
+            raw = source.read(_NODE_REPORT_LIMIT + 1)
+    except FileNotFoundError:
         return ()
-    with report.open(encoding="utf-8") as source:
-        text = source.read(16_385)
-    if len(text) > 16_384:
+    if len(raw) > _NODE_REPORT_LIMIT:
         raise AssertionError("Node test report exceeded its local evidence bound")
-    # A hard timeout can cut off a last line mid-write; intact preceding
-    # records still identify the last completed stage.
-    return tuple(json.loads(line) for line in text.splitlines(keepends=True) if line.endswith("\n"))
+    # A killed child may leave a partial final record, including an incomplete
+    # UTF-8 code point. Decode complete records only.
+    return tuple(json.loads(line) for line in raw.split(b"\n")[:-1])
 
 
 def _last_phase(report):
@@ -166,6 +172,52 @@ def _last_phase(report):
         return "before first phase marker"
     row = events[-1]
     return row["phase"] + (" " + row["scenario"] if "scenario" in row else "")
+
+
+def _node_started(report):
+    try:
+        with report.open("rb") as source:
+            return source.read(len(_NODE_STARTED)) == _NODE_STARTED
+    except FileNotFoundError:
+        return False
+
+
+def _wait_for_node(process, report, *, clock=monotonic, pause=sleep):
+    # Budget runner/Node startup separately from loading the fixture, importing
+    # the real module, and running the assertions. Only the first exact marker
+    # changes the deadline; progress never extends the execution budget.
+    started = False
+    deadline = clock() + NODE_STARTUP_TIMEOUT_S
+    while process.poll() is None:
+        now = clock()
+        if now >= deadline:
+            if not started:
+                raise AssertionError(
+                    f"Node startup exceeded {NODE_STARTUP_TIMEOUT_S}s before first phase marker"
+                )
+            raise AssertionError(
+                f"Node execution exceeded {NODE_EXECUTION_TIMEOUT_S}s: {_last_phase(report)}"
+            )
+        if not started and _node_started(report):
+            started = True
+            deadline = clock() + NODE_EXECUTION_TIMEOUT_S
+        pause(min(_NODE_POLL_INTERVAL_S, deadline - now))
+
+
+def _run_node(command, report, error):
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=error) as process:
+        try:
+            _wait_for_node(process, report)
+        finally:
+            # A timeout or a report read failure must not strand Node or leave
+            # a report/error handle open when the temporary folder is removed.
+            try:
+                if process.poll() is None:
+                    process.kill()
+            finally:
+                process.wait()
+        return process.returncode
 
 
 def _exercise_cases(groups):
@@ -180,18 +232,12 @@ def _exercise_cases(groups):
         fixture.write_text(json.dumps({"groups": groups, "scenarios": SCENARIOS}), encoding="utf-8")
         module_url = Path(__file__).with_name("mobile_status_view_adapter.mjs").resolve().as_uri()
         with stderr.open("wb") as error:
-            try:
-                run = subprocess.run([NODE, str(script), str(fixture), module_url, str(report)],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=error,
-                                     check=False, timeout=NODE_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                raise AssertionError(
-                    f"Node did not finish in {NODE_TIMEOUT_S}s: {_last_phase(report)}"
-                ) from None
-        if run.returncode != 0:
+            returncode = _run_node([NODE, str(script), str(fixture), module_url, str(report)],
+                                   report, error)
+        if returncode != 0:
             with stderr.open(encoding="utf-8", errors="replace") as error:
                 detail = error.read(1600)
-            raise AssertionError(f"Node exited {run.returncode}: {_last_phase(report)}: {detail}")
+            raise AssertionError(f"Node exited {returncode}: {_last_phase(report)}: {detail}")
         rows = _events(report)
         stages = ({"phase": "started"}, {"phase": "fixture"}, {"phase": "module"})
         if rows[:3] != stages or len(rows) != 3 + 2 * len(SCENARIOS):
