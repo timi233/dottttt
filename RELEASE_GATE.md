@@ -20,5 +20,5 @@
 ## 仍待验收的边界
 
 - **Windows 文件变化**：托管安装与日常运行回归通过，但不能代替目标电脑。独立的[降权启动对照](https://github.com/timi233/dottttt/actions/runs/48474359448/job/148906154114)没能在相同受限令牌下执行固定 Python 语句，脚本的 NTFS 权限对照未开始。不能据此推断具体的 Windows 权限问题；文件变化监控保持关闭，不降低保护，也不把诊断当作发布通过凭据。
-- **多附件事实及出处**：原文预览核对本机文件，不判断模型答复是否正确。过去逐题正例只被要求输出值，并非值与引用同时通过。后续在相同模型、同三份文件与问题、同采样设置下比较批量与逐题，统一要求每题一行 `LABEL: VALUE | FILENAME`；清洁和合成嵌入样本分别复测。报告值、确切文件名、两者同时正确及调用次数与延迟；不追改旧分数或默认提示。这次新增的[离线评分器](evidence/local-model/grounding_score.py)验证计分规则，不验证模型。自测：`python -B -m unittest discover -s evidence/local-model -p test_grounding_score.py`。
+- **多附件事实及出处**：原文预览核对本机文件，不判断模型答复是否正确。过去逐题正例只被要求输出值，并非值与引用同时通过。[同模型真对照](evidence/local-model/MATCHED_GROUNDING_EVIDENCE.md)统一要求 `LABEL: VALUE | FILENAME`，两轮干净及合成嵌入样本中，批量与逐题的值和正确来源同时得分均为 0/6；逐题调用更多、耗时更长。暂不采用自动逐题重试，不追改旧分数或默认提示。这次新增的[离线评分器](evidence/local-model/grounding_score.py)验证计分规则，不验证模型。自测：`python -B -m unittest discover -s evidence/local-model -p test_grounding_score.py`。
 - **真实个人消息入口与目标机**：只有在明确授权的专用账号及目标电脑上，完成真实消息、重复事件保护和安装恢复之后才计入。合成飞书与托管 Windows 结果分别记录。
