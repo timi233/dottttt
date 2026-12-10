@@ -23,3 +23,18 @@
 .save-notice{margin-bottom:11rpx;}
 .delete-action{margin-top:6rpx;color:#8f454b;}
 @media (min-width: 560px){.photo-frame{height:320rpx;}}
+
+.detail-head{padding:6rpx 3rpx 14rpx;}
+.detail-title{font-size:44rpx;margin-bottom:5rpx;}
+.photo-frame{height:clamp(145px,44vw,250px);}
+.photo-actions{gap:8rpx;flex-wrap:wrap;}
+.form-col,.form-picker,.pick-value{min-width:0;}
+.form-field{display:block;width:100%;height:44px;}
+.pick-value{white-space:normal;overflow-wrap:anywhere;}
+.save-block{padding-bottom:calc(10rpx + env(safe-area-inset-bottom));}
+
+.page--garment{padding-bottom:calc(84px + env(safe-area-inset-bottom));}
+.save-block{position:fixed;z-index:5;left:0;right:0;bottom:0;max-width:620px;margin:0 auto;padding:10rpx 22rpx calc(12rpx + env(safe-area-inset-bottom));background:#f7eee7;border-top:1rpx solid #e9dad0;}
+.garment-manage{text-align:center;padding-top:8rpx;}
+
+.photo-panel .photo-frame{width:100%;max-width:none;margin:0;padding:0;}

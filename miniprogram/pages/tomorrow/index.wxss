@@ -45,3 +45,35 @@
 .hero-feel text{color:#f1bb8d;}
 .section-heading{gap:8rpx;}
 .outfit-notice{margin-bottom:11rpx;}
+
+.hero{min-height:0;padding:22rpx 26rpx 26rpx;border-radius:28rpx;margin-bottom:14rpx;}
+.hero::after{right:-82rpx;bottom:-344rpx;}
+.eyebrow{font-size:20rpx;letter-spacing:3rpx;}
+.hero-title{font-size:55rpx;margin-top:7rpx;line-height:1.13;letter-spacing:1rpx;}
+.hero-lead{margin-top:7rpx;font-size:25rpx;}
+.hero-feel{margin-top:9rpx;}
+.section-heading{margin-bottom:12rpx;gap:10rpx;}
+.section-heading .action{align-self:center;}
+.empty{padding:16rpx;border-radius:18rpx;}
+.empty-symbol{font-size:42rpx;margin-left:12rpx;}
+.empty-kicker{font-size:29rpx;margin-bottom:3rpx;}
+.empty .action--left{margin-top:9rpx;}
+.planner>.control-row{margin-top:13rpx;}
+.planner .chip-row{row-gap:4rpx;column-gap:8rpx;margin-top:7rpx;}
+.mood-caption{margin-top:8rpx;}
+.weather-metrics{margin-top:13rpx;gap:8rpx;}
+.metric{min-width:0;padding:12rpx 9rpx;}
+.metric:first-child{flex:1.37;}
+.metric-value{font-size:31rpx;white-space:normal;overflow-wrap:anywhere;line-height:1.24;}
+.metric-value--small{font-size:27rpx;}
+.weather-help{margin-top:8rpx;}
+.weather-detail{margin-top:9rpx;}
+.outfit-item{flex:0 0 calc((100% - 24rpx) / 3);max-width:none;}
+.outfit-image{height:157rpx;}
+.outfit .replace{width:100%;padding:0 4rpx;min-height:44px;}
+.city-result{white-space:normal;}
+@media(max-width:350px){.hero-title{font-size:51rpx;}.outfit-item{flex-basis:calc((100% - 12rpx) / 2);}}
+
+.outfit .outfit-image{max-width:none;margin:0;padding:0;}
+
+.city-sheet .city-result{width:100%;max-width:none;margin-left:0;margin-right:0;}

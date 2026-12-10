@@ -1,4 +1,4 @@
-<view class="page">
+<view class="page page--garment">
   <view class="detail-head">
     <view class="caption">THE CLOSET NOTE</view>
     <view class="section-title detail-title">{{editing ? '编辑这件衣服' : '收一件衣服'}}</view>
@@ -66,9 +66,11 @@
         </view>
       </view>
     </view>
-    <view wx:if="{{error}}" class="notice save-notice" aria-role="status">{{error}}</view>
     <view class="save-block">
+      <view wx:if="{{error}}" class="notice save-notice" aria-role="status">{{error}}</view>
       <button class="action action--primary action--full" bindtap="save" loading="{{saving}}" disabled="{{choosing || analyzing || saving || deleting}}">{{editing ? '保存修改' : '收进衣橱'}}</button>
+    </view>
+    <view class="garment-manage">
       <button wx:if="{{editing}}" class="inline-action delete-action" bindtap="remove" disabled="{{choosing || analyzing || saving || deleting}}">从衣橱移除</button>
     </view>
   </block>

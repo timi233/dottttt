@@ -27,3 +27,16 @@ button[disabled]{opacity:.55;}
 .silhouette{width:63%;height:63%;border-radius:37% 37% 19% 19%;box-shadow:inset 0 0 0 2rpx rgba(65,40,50,.14);}
 .spacer-top{margin-top:10rpx;}
 .notice{border-radius:14rpx;padding:12rpx;color:#5c3649;background:#f3e3e3;font-size:24rpx;line-height:1.45;}
+
+.page{padding:16rpx 22rpx calc(44rpx + env(safe-area-inset-bottom));}
+.panel{padding:20rpx;margin-bottom:14rpx;}
+.section-title{font-size:34rpx;line-height:1.25;margin-top:0;}
+.helper{line-height:1.46;}
+.between>view{min-width:0;}
+.action.action,.chip.chip,.inline-action.inline-action{width:auto;margin-left:0;margin-right:0;padding:0 18rpx;max-width:100%;white-space:normal;text-align:center;}
+.action.action--full{width:100%;}
+.chip.chip{min-height:44px;padding:0 14rpx;}
+.inline-action.inline-action{padding:0 8rpx;}
+.control-row>.field{flex:1 1 0%;width:auto;height:44px;min-width:0;}
+.control-row>.action.action{flex:0 0 auto;}
+@media(min-width:560px){.page{padding-left:30rpx;padding-right:30rpx;}}

@@ -176,7 +176,9 @@ Page({
   toggleCity() {
     const open = !this.data.cityPanel
     if (!open) this._cityRequest++
-    this.setData({ cityPanel: open, cityNotice: '', citySearching: false })
+    this.setData({ cityPanel: open, cityNotice: '', citySearching: false }, () => {
+      if (open && typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#city-panel', duration: 200 })
+    })
   },
   onCityText(e) {
     this._cityRequest++

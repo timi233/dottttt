@@ -14,3 +14,12 @@
 .closet-empty{min-height:260rpx;padding:25rpx;}
 .closet-empty-mark{color:#98687b;float:right;font-size:52rpx;}
 @media (min-width: 560px){.closet-item{width:calc(33.333% - 8rpx);}.closet-image{height:195rpx;}}
+
+.closet-head{padding:22rpx 20rpx;}
+.closet-title-row>view{flex:1 1 auto;min-width:0;}
+.closet-title{font-size:44rpx;line-height:1.15;}
+.closet-grid{gap:12rpx;}
+.closet-grid .closet-item{width:calc((100% - 12rpx) / 2);padding:7rpx;min-width:0;}
+@media(min-width:560px){.closet-grid .closet-item{width:calc((100% - 24rpx) / 3);}}
+
+.closet-grid .closet-item{margin:0!important;}

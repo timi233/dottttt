@@ -1,16 +1,15 @@
 <view class="page page--tomorrow">
   <view class="hero">
-    <view class="eyebrow">WARDROBE JOURNAL</view>
-    <view class="hero-index">01 <text> / </text> TOMORROW</view>
+    <view class="eyebrow">明日衣橱</view>
     <view class="hero-title">明天穿什么<text class="hero-dot">。</text></view>
-    <view class="hero-lead">从你已经拥有的衣服里，搭一身出门。</view>
+    <view class="hero-lead">只搭你已经拥有的衣服。</view>
     <view wx:if="{{weather}}" class="hero-feel">明日体感 {{weather.feels}} <text> · </text> {{weather.windowLabel || '出门时段'}}</view>
   </view>
 
   <view class="outfit panel">
     <view class="between section-heading">
-      <view><view class="caption">LOOK OF TOMORROW</view><view class="section-title">明日搭配</view></view>
-      <button class="action action--soft" bindtap="showPlanner">聊聊安排</button>
+      <view><view class="section-title">明日搭配</view></view>
+      <button class="action action--soft" bindtap="showPlanner">加个安排</button>
     </view>
     <view wx:if="{{wardrobeError}}" class="empty">
       <view class="empty-kicker">暂未读到衣物</view>
@@ -40,10 +39,25 @@
     <view wx:else class="empty">
       <view class="empty-symbol" aria-hidden="true">✳</view>
       <view class="empty-kicker">{{garmentsCount ? (outfit.status === 'needs_weather' ? '还差一份天气' : '衣橱还差几件') : '先从常穿的衣服开始'}}</view>
-      <view class="helper">{{outfit.reason || '拍下常穿的上衣、裤子或裙子，还有鞋。这里不放示例衣服。'}}</view>
-      <view wx:if="{{outfit.missing.length}}" class="micro">缺少：{{outfit.missingText}}</view>
+      <view class="helper">{{garmentsCount ? outfit.reason : '先收几件常穿的衣服，搭配才会更像你。'}}</view>
+      <view wx:if="{{garmentsCount && outfit.missing.length}}" class="micro">还差：{{outfit.missingText}}</view>
       <button class="action action--primary action--left" bindtap="addGarment">拍一件衣服</button>
       <button wx:if="{{garmentsCount}}" class="inline-action empty-link" bindtap="openCloset">看看我的衣橱</button>
+    </view>
+  </view>
+
+  <view id="plan-entry" class="planner panel">
+    <view class="section-title">明天有什么安排？</view>
+    <view class="control-row">
+      <input class="field field--plan" aria-label="明天的安排" value="{{plan}}" bindinput="onPlan" bindconfirm="applyPlan" maxlength="100" confirm-type="done" placeholder="例如：下午见客户" />
+      <button class="action action--primary" bindtap="applyPlan">搭一套</button>
+    </view>
+    <view class="chip-row">
+      <button wx:for="{{plans}}" wx:key="*this" class="chip {{plan === item ? 'chip--active' : ''}}" data-value="{{item}}" bindtap="onPlanChip">{{item}}</button>
+    </view>
+    <view class="caption mood-caption">想穿得怎样 <text>可选</text></view>
+    <view class="chip-row">
+      <button wx:for="{{moods}}" wx:key="*this" class="chip {{mood === item ? 'chip--active' : ''}}" data-value="{{item}}" bindtap="onMood">{{item}}</button>
     </view>
   </view>
 
@@ -70,7 +84,7 @@
       <button wx:if="{{!city}}" class="action action--soft action--left" bindtap="useLocation">用大致位置查天气</button>
       <view wx:if="{{!city}}" class="micro">只在你点按后申请位置，也可只选城市。</view>
     </view>
-    <view wx:if="{{cityPanel}}" class="city-sheet">
+    <view wx:if="{{cityPanel}}" id="city-panel" class="city-sheet">
       <view class="control-row">
         <input class="field field--search" aria-label="搜索城市" value="{{cityQuery}}" placeholder="城市名，如济南" maxlength="24" confirm-type="search" bindinput="onCityText" bindconfirm="findCities" />
         <button class="action action--primary" bindtap="findCities" loading="{{citySearching}}" disabled="{{citySearching}}">查找</button>
@@ -82,21 +96,5 @@
     </view>
   </view>
 
-  <view id="plan-entry" class="planner panel">
-    <view class="caption">A LITTLE CONTEXT</view>
-    <view class="section-title">明天有什么安排？</view>
-    <view class="helper planner-lead">说一句就行。不填，也可以按天气搭。</view>
-    <view class="control-row">
-      <input class="field field--plan" aria-label="明天的安排" value="{{plan}}" bindinput="onPlan" bindconfirm="applyPlan" maxlength="100" confirm-type="done" placeholder="例如：下午见客户，想穿得自在点" />
-      <button class="action action--primary" bindtap="applyPlan">搭一套</button>
-    </view>
-    <view class="chip-row">
-      <button wx:for="{{plans}}" wx:key="*this" class="chip {{plan === item ? 'chip--active' : ''}}" data-value="{{item}}" bindtap="onPlanChip">{{item}}</button>
-    </view>
-    <view class="caption mood-caption">今天想要的感觉 <text>可选</text></view>
-    <view class="chip-row">
-      <button wx:for="{{moods}}" wx:key="*this" class="chip {{mood === item ? 'chip--active' : ''}}" data-value="{{item}}" bindtap="onMood">{{item}}</button>
-    </view>
-  </view>
   <view class="footnote">衣物和照片留在当前设备。天气来源：Open-Meteo。</view>
 </view>
