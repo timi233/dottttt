@@ -145,8 +145,10 @@ class AssistantWindow:
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
-        self.make_panel("alerts", "通知", "到期提醒和任务结果显示在这里；点选一条可查看全文。",
-                        [("打开任务", self.open_alert_task), ("标为已读", self.dismiss_alert)])
+        self.make_panel("alerts", "通知", "提醒、任务结果和本机文件变更显示在这里。",
+                        [("打开任务", self.open_alert_task), ("标为已读", self.dismiss_alert),
+                         ("准备监视目录", self.prepare_file_watch), ("监视文件", self.arm_file_watch),
+                         ("停止监视", self.stop_file_watch)])
         self.make_panel("actions", "文件写入", "先核对完整正文与绝对路径。仅在本机交付目录新建文件，不覆盖、不发送。",
                         [("批准并写入 / 重试", lambda: self.decide_write(True)),
                          ("拒绝写入", lambda: self.decide_write(False))])
@@ -276,6 +278,12 @@ class AssistantWindow:
         value = row_text(row) if row else "暂无记录。"
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+        if key == "alerts":
+            watch = self.snapshot.get("file_watch") or {}
+            active = watch.get("active")
+            if watch.get("enabled"):
+                value += ("\n\n当前只监视 dot-watch 中的 " + active["filename"] if active
+                          else "\n\n没有启用文件监视。")
         if row and key == "followups":
             value += "\n\n下一步：" + row["next_step"]
             if row.get("due_at"):
@@ -482,13 +490,53 @@ class AssistantWindow:
                                parent=self.root):
             self.mutate("followups", {"id": row_id(r), "complete": True})
 
+    def watch_settings(self):
+        settings = self.snapshot.get("file_watch") or {}
+        if not settings.get("enabled"):
+            self.status.set("未启用文件跟进。可在私有 Linux 工作区使用 --enable-file-watch 启动。")
+            return None
+        return settings
+
+    def prepare_file_watch(self):
+        if self.watch_settings() is not None:
+            self.mutate("file-watch", {"action": "prepare"})
+
+    def arm_file_watch(self):
+        from tkinter import messagebox, simpledialog
+        settings = self.watch_settings()
+        if settings is None:
+            return
+        if settings.get("active"):
+            self.status.set("当前已在监视 " + settings["active"]["filename"] + "。请先停止，再换文件。")
+            return
+        filename = simpledialog.askstring(
+            "监视一个文件",
+            "先把 UTF-8 文本放入工作区的 dot-watch 目录，并设为 0600。\n输入准确的小写文件名（不带路径）：",
+            parent=self.root)
+        if filename and messagebox.askyesno(
+                "确认文件跟进", f"只监视 dot-watch 中的 {filename}？初始版本不会通知。", parent=self.root):
+            self.mutate("file-watch", {"action": "arm", "filename": filename, "confirm": True})
+
+    def stop_file_watch(self):
+        from tkinter import messagebox
+        settings = self.watch_settings()
+        if settings is None:
+            return
+        active = settings.get("active")
+        if not active:
+            self.status.set("没有启用文件监视。")
+            return
+        if messagebox.askyesno("停止监视", f"停止监视 {active['filename']}？已收到的通知仍可查看。",
+                               parent=self.root):
+            self.mutate("file-watch", {"action": "stop", "rule_id": active["rule_id"]})
+
     def open_alert_task(self):
         row = self.require_selection("alerts")
         if not row:
             return
         task_id = row.get("task_id")
         if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
-            self.status.set("这是一条提醒，不附有任务结果。")
+            self.status.set("这条通知没有可打开的任务结果。")
             return
         url = f"http://127.0.0.1:{self.api.port}/#task={task_id}"
         try:

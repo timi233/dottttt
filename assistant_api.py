@@ -32,12 +32,13 @@ def result(value):
 
 
 class AssistantAPI:
-    def __init__(self, store, model=None, model_port=11434, *, actions=None):
+    def __init__(self, store, model=None, model_port=11434, *, actions=None, file_watch=None):
         if type(model_port) is not int or not 1 <= model_port <= 65535:
             raise ValueError("需要本机模型端口")
         if model is not None and (not isinstance(model, str) or len(model) > 256):
             raise ValueError("模型名无效")
         self.actions = actions
+        self.file_watch = file_watch
         self.store, self.model, self.model_port = store, model, model_port
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
         self._locks = [threading.Lock() for _ in range(64)]
@@ -139,9 +140,14 @@ class AssistantAPI:
         if method == "GET":
             if path == ROOT:
                 s.tick()
+                alerts = s.alerts()
+                if self.file_watch is not None:
+                    alerts.extend(self.file_watch.alerts())
+                    alerts.sort(key=lambda item: item["created_at"], reverse=True)
                 return {"threads": s.threads(), "memory": s.memory(), "reminders": s.reminders(),
-                        "alerts": s.alerts(), "drafts": s.drafts(), "followups": s.followups(),
+                        "alerts": alerts, "drafts": s.drafts(), "followups": s.followups(),
                         "actions": self.actions.list() if self.actions is not None else [],
+                        "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
                         "model_enabled": bool(self.model)}
             if match:
                 return {"messages": s.history(match[1])}
@@ -167,7 +173,14 @@ class AssistantAPI:
             if set(p) == {"id", "cancel"} and p["cancel"] is True:
                 return result(s.cancel_reminder(field(p, "id", 128)))
         if path == ROOT + "/alerts" and set(p) == {"id", "dismiss"} and p["dismiss"] is True:
-            return result(s.dismiss(field(p, "id", 128)))
+            key = field(p, "id", 128)
+            if key.startswith("watch:") and self.file_watch is not None:
+                return result(self.file_watch.dismiss(key))
+            return result(s.dismiss(key))
+        if path == ROOT + "/file-watch":
+            if self.file_watch is None:
+                raise ValueError("本机未启用文件跟进。")
+            return self.file_watch.change(p)
         if path == ROOT + "/followups":
             if set(p) in ({"text", "next_step"}, {"text", "next_step", "due_at"}):
                 return result(s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),

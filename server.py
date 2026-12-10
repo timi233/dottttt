@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -438,12 +439,22 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = serve
 
 
-def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *, on_ready=None):
+def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
+          on_ready=None, enable_file_watch=False):
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
+    if enable_file_watch and not sys.platform.startswith("linux"):
+        raise ValueError("文件跟进目前仅支持 Linux。")
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    file_watch = None
     try:
+        if enable_file_watch:
+            from file_watch_workbench import WorkbenchFileWatch, WatchUnavailable
+            try:
+                file_watch = WorkbenchFileWatch(db)
+            except WatchUnavailable:
+                raise ValueError("文件跟进需要已存在的私有本机工作区数据库（目录 0700、数据库 0600）。") from None
         wb = Workbench(db, model, model_port)
         httpd.workbench = wb
         store = None
@@ -453,7 +464,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         try:
             store = AssistantStore(str(db))
             actions = MarkdownActions(db)
-            httpd.assistant = AssistantAPI(store, model, model_port, actions=actions)
+            httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch)
 
             def background():
                 while not stop.is_set():
@@ -466,6 +477,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
 
             scheduler = threading.Thread(target=background, name="local-reminders", daemon=True)
             scheduler.start()
+            if file_watch is not None:
+                file_watch.start()
             print(f"Local Assistant: http://127.0.0.1:{httpd.server_port}/  [" + ("local-model" if model else "offline") + "]", flush=True)
             if on_ready is not None:
                 on_ready(httpd)
@@ -476,12 +489,17 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
             stop.set()
             if scheduler:
                 scheduler.join()
+            if file_watch is not None:
+                file_watch.close()
+                file_watch = None
             wb.close()
             if actions is not None:
                 actions.close()
             if store is not None and hasattr(store, "close"):
                 store.close()
     finally:
+        if file_watch is not None:
+            file_watch.close()
         httpd.server_close()
 
 
@@ -491,8 +509,10 @@ if __name__ == "__main__":
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--model", help="已安装的本机模型名；默认不调用模型")
     p.add_argument("--model-url", default="http://127.0.0.1:11434/v1/chat/completions")
+    p.add_argument("--enable-file-watch", action="store_true",
+                   help="允许为 Linux 私有工作区明确开启一个本机文件跟进；不会自动选择文件")
     args = p.parse_args()
     try:
-        serve(args.db, args.port, args.model, args.model_url)
+        serve(args.db, args.port, args.model, args.model_url, enable_file_watch=args.enable_file_watch)
     except (ValueError, OSError, sqlite3.Error) as exc:
         p.exit(1, "启动失败：" + str(exc) + "\n")

@@ -26,6 +26,11 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
 <details id="alertPanel" open><summary>通知 <span id="alertCount" class="count"></span></summary><ul id="alerts" class="recordlist"></ul></details>
+<details id="watchPanel" hidden><summary>文件变更跟进 <span id="watchCount" class="count"></span></summary>
+<p class="meta">仅跟进私有工作区的 <code>dot-watch</code> 目录里一个文件。文件需为本机私有的 UTF-8 文本；不会保存或上传正文。初始版本不通知。</p>
+<div id="watchIdle" class="stack"><div><button type="button" id="watchPrepare" class="quiet">准备私有目录</button></div>
+<form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
+<div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><ul id="followups" class="recordlist"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><ul id="reminders" class="recordlist"></ul></details>
 <details><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p><form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label><input id="memText" maxlength="1000" required placeholder="例如：周报用中文写"><button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
@@ -34,7 +39,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
-const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],model_enabled:false};
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
 const say=text=>{$('notice').textContent=text};
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
@@ -84,11 +89,18 @@ function records(id,rows,empty,build){
  for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
 }
 const decision=x=>String(x.status??x.state??'pending');
+function stopWatch(rule){
+ if(!rule||!confirm('停止监视 '+rule.filename+'？已收到的通知仍可查看。'))return;
+ act('file-watch',{action:'stop',rule_id:rule.rule_id},'已停止监视，不再读取此文件。');
+}
 const stateNames={open:'待跟进',pending:'待处理',pending_approval:'待审批',draft:'待审批',scheduled:'已计划',fired:'已触发',triggered:'已触发',sent:'已触发',done:'已完成',dismissed:'已读',approved:'已批准',rejected:'已拒绝',denied:'已拒绝',cancelled:'已取消'};
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
  $('modeInfo').textContent=state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。';
+ const watch=state.file_watch, rule=watch.active;
+ $('watchPanel').hidden=!watch.enabled;$('watchIdle').hidden=!!rule;$('watchActive').hidden=!rule;
+ $('watchCount').textContent=rule?'· 监视中':'· 未开启';$('watchCurrent').textContent=rule?'正在监视：'+rule.filename:'';
  const alerts=state.alerts.filter(a=>!a.dismissed&&!a.dismissed_at&&decision(a)!=='dismissed');
  $('alertCount').textContent='('+alerts.length+')';$('memCount').textContent='('+state.memory.length+')';
  $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
@@ -96,6 +108,7 @@ function draw(){
  records('alerts',alerts,'暂无未读通知。',(li,r)=>{
    li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)));
    if(typeof r.task_id==='string'&&/^[a-f0-9]{32}$/.test(r.task_id)){const link=tag('a',r.outcome==='complete'?'查看结果':'查看任务');link.href='/#task='+r.task_id;row.append(link)}
+   if(r.kind==='file-watch'&&rule?.rule_id===r.rule_id)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>act('alerts',{id:r.id,dismiss:true},'通知已标记为已读。')));li.append(row);
  });
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open')row.append(btn('标为完成',()=>{if(confirm('标为完成？该事项未响的提醒会撤回。'))act('followups',{id:r.id,complete:true},'跟进已完成。')}));li.append(row)});
@@ -123,6 +136,7 @@ async function refresh(first=false){
  const rev=++version,d=await api();if(rev!==version)return;
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions'])state[k]=Array.isArray(d[k])?d[k]:[];
  state.model_enabled=Boolean(d.model_enabled);
+ state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
  draw();
@@ -150,6 +164,13 @@ $('memForm').onsubmit=e=>{e.preventDefault();const text=$('memText').value.trim(
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
  if(title.trim()&&text.trim())act('actions',{title,text},'仅生成了预览，未写入文件。',()=>{$('actionTitle').value='';$('actionText').value=''})};
 $('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();if(text)act('drafts',{text},'草稿已进入审批队列。',()=>{$('draftText').value=''})};
+$('watchPrepare').onclick=()=>act('file-watch',{action:'prepare'},'已准备 dot-watch。请将一个私有快照放到该目录。');
+$('watchStop').onclick=()=>stopWatch(state.file_watch.active);
+$('watchForm').onsubmit=e=>{e.preventDefault();const filename=$('watchName').value;
+ if(!/^[a-z0-9][a-z0-9_-]{0,63}\.(txt|md|csv|tsv|json|log)$/.test(filename)){say('输入支持的小写文件名，不要带路径。');return}
+ if(confirm('只监视 dot-watch 中的 '+filename+'？确认后将读取初始版本，但不会发送通知。'))
+  act('file-watch',{action:'arm',filename,confirm:true},'已启用监视。仅在确认真实变化后通知。',()=>{$('watchName').value=''});
+};
 $('followupForm').onsubmit=e=>{e.preventDefault();const text=$('followText').value.trim(),next_step=$('followStep').value.trim(),time=$('followTime').value;
  if(!text||!next_step){say('请填写事项和下一步。');return}
  const payload={text,next_step};
