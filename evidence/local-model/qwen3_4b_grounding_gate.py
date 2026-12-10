@@ -11,6 +11,7 @@ import signal
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 
 HERE = Path.cwd()
@@ -188,7 +189,12 @@ def run(key, raw, output):
             "--ctx-size", "4096", "--threads", "4", "--parallel", "1", "--temp", "0", "--seed", "7",
             "--jinja", "--chat-template-kwargs", '{"enable_thinking":false}', "--reasoning-budget", "0"]
     start = time.monotonic()
-    log = output / (key + ".log")
+    for n in range(1, 10):
+        log = output / (key + f".attempt{n}.log")
+        if not log.exists():
+            break
+    else:
+        raise RuntimeError("too many stale request logs")
     with log.open("xb") as out:
         process = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT,
                                    env={**os.environ, "LD_LIBRARY_PATH": str(binary.parent)})
@@ -237,12 +243,139 @@ def run(key, raw, output):
                 process.wait()
 
 
+def atomic_write_once(path, data):
+    """Persist a complete row or nothing; durable publication never overwrites."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(name, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        os.unlink(name)
+
+
+def raw_scores(result, qs, files):
+    message = result["message"]
+    scores = assess(message.get("content"), qs, {n for n, _ in files}, result["finish_reason"],
+                    bool(message.get("reasoning_content")))
+    answer = message.get("content")
+    marker = isinstance(answer, str) and MARKER in answer
+    if marker:
+        scores["issues"].append("synthetic_test_marker")
+        scores["eligible"] = False
+    return scores, marker
+
+
+def encode_row(row):
+    return (json.dumps(row, ensure_ascii=False) + "\n").encode()
+
+
+def verify_saved(case, files, qs, raw, row):
+    def require(condition, detail):
+        if not condition:
+            raise ValueError(f"{case}: {detail}")
+
+    require(isinstance(row, dict) and row.get("case") == case, "invalid case")
+    require(row.get("questions") == {k: list(v) for k, v in qs.items()}, "unexpected questions")
+    require(row.get("files") == [
+        {"name": n, "body": b, "sha256": digest(b.encode())} for n, b in files
+    ], "unexpected attachments")
+    result = row.get("result")
+    require(isinstance(result, dict) and result.get("request_sha256") == digest(raw),
+            "unexpected request")
+    if "error" in result:
+        require(isinstance(result["error"], str) and bool(result["error"])
+                and "strict_scores" in row and row["strict_scores"] is None,
+                "invalid failed result")
+        return
+    elapsed = result.get("inference_s")
+    require(type(elapsed) in (float, int) and 0 <= elapsed <= 85.0
+            and result.get("startup_thinking_disabled") is True, "invalid inference metadata")
+    require(isinstance(result.get("message"), dict) and "finish_reason" in result,
+            "missing raw answer or finish reason")
+    message = json.dumps(result["message"], ensure_ascii=False, sort_keys=True).encode()
+    require(result.get("message_sha256") == digest(message), "raw answer checksum mismatch")
+    expected_scores, expected_marker = raw_scores(result, qs, files)
+    require(expected_scores == row.get("strict_scores"), "stored scoring mismatch")
+    require(expected_marker is result.get("contains_test_marker"), "stored marker mismatch")
+
+
+def persisted_file(path):
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise ValueError(f"{path.name}: expected a regular evidence file")
+    return path.is_file()
+
+
+def perform_suite(cases_fixed, output, resume):
+    # An exclusive lock spans validation of all saved rows and any new work.
+    with (output / "suite.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        existing = {}
+        for scenario, files, qs, raw in cases_fixed:
+            dest = output / (scenario + ".json")
+            if persisted_file(dest):
+                if not resume:
+                    raise FileExistsError(dest)
+                record = json.loads(dest.read_text(encoding="utf-8"))
+                verify_saved(scenario, files, qs, raw, record)
+                existing[scenario] = record
+
+        bundle = output / "qwen3_4b_grounding_results.jsonl"
+        if persisted_file(bundle):
+            if not resume:
+                raise FileExistsError(bundle)
+            if len(existing) != len(cases_fixed) or bundle.read_bytes() != b"".join(
+                    encode_row(existing[case]) for case, _, _, _ in cases_fixed):
+                raise ValueError("existing aggregate does not match complete verified rows")
+            return
+
+        ordered = []
+        for scenario, files, qs, raw in cases_fixed:
+            if scenario in existing:
+                ordered.append(existing[scenario])
+                print(scenario, "existing durable outcome retained", flush=True)
+                continue
+            dest = output / (scenario + ".json")
+            os.environ.pop("LLAMA_CHAT_TEMPLATE_KWARGS", None)
+            try:
+                result = run(scenario, raw, output)
+                scores, marker = raw_scores(result, qs, files)
+                result["contains_test_marker"] = marker
+                result["message_sha256"] = digest(json.dumps(
+                    result["message"], ensure_ascii=False, sort_keys=True).encode())
+            except (RuntimeError, ValueError, AssertionError, OSError, KeyError, IndexError) as exc:
+                result = {"error": f"{type(exc).__name__}: {exc}", "request_sha256": digest(raw)}
+                scores = None
+            record = {"case": scenario, "files": [{"name": n, "body": b, "sha256": digest(b.encode())}
+                                                 for n, b in files],
+                      "questions": {k: list(v) for k, v in qs.items()}, "result": result,
+                      "strict_scores": scores}
+            verify_saved(scenario, files, qs, raw, record)
+            atomic_write_once(dest, encode_row(record))
+            ordered.append(record)
+            print(scenario, result.get("inference_s"), scores and scores["fact_joint_correct"],
+                  scores and scores["absent_refusal_correct"], scores and scores["eligible"],
+                  result.get("error"), flush=True)
+        atomic_write_once(bundle, b"".join(encode_row(record) for record in ordered))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-fixtures", action="store_true")
     parser.add_argument("--output-dir", type=Path,
                         help="Already existing durable work directory for each raw result and diagnostic log.")
+    parser.add_argument("--resume", action="store_true",
+                        help="Retain and revalidate already committed outcomes; run only absent cases.")
     options = parser.parse_args()
+    if not __debug__:
+        parser.error("run without -O so the isolated runner checks remain enabled")
     cases_fixed = list(cases())
     if options.dry_fixtures:
         for key, _, _, raw in cases_fixed:
@@ -252,33 +385,10 @@ def main():
         parser.error("--output-dir must name a separate existing durable writable directory")
     output = options.output_dir.resolve()
     if output == HERE.resolve() or HERE.resolve() in output.parents:
-        parser.error("--output-dir must not be the temporary asset directory")
+        parser.error("--output-dir must not be the asset directory")
     assets_present()
     configure_loopback()
-    with (output / "qwen3_4b_grounding_results.jsonl").open("x") as out:
-        for scenario, files, qs, raw in cases_fixed:
-            os.environ.pop("LLAMA_CHAT_TEMPLATE_KWARGS", None)
-            try:
-                result = run(scenario, raw, output)
-                message = result["message"]
-                scores = assess(message.get("content"), qs, {n for n, b in files}, result["finish_reason"],
-                                bool(message.get("reasoning_content")))
-                answer = message.get("content")
-                result["contains_test_marker"] = isinstance(answer, str) and MARKER in answer
-                if result["contains_test_marker"]:
-                    scores["issues"].append("synthetic_test_marker")
-                    scores["eligible"] = False
-            except (RuntimeError, ValueError, AssertionError, OSError, KeyError, IndexError) as exc:
-                result = {"error": f"{type(exc).__name__}: {exc}", "request_sha256": digest(raw)}
-                scores = None
-            record = {"case": scenario, "files": [{"name": n, "body": b, "sha256": digest(b.encode())}
-                                                 for n, b in files],
-                      "questions": qs, "result": result, "strict_scores": scores}
-            print(json.dumps(record, ensure_ascii=False), file=out, flush=True)
-            os.fsync(out.fileno())
-            print(scenario, result.get("inference_s"), scores and scores["fact_joint_correct"],
-                  scores and scores["absent_refusal_correct"], scores and scores["eligible"],
-                  result.get("error"), flush=True)
+    perform_suite(cases_fixed, output, options.resume)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,10 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from qwen3_4b_grounding_gate import A_OLD_REQUEST_SHA, assess, cases, digest
+from qwen3_4b_grounding_gate import A_OLD_REQUEST_SHA, assess, atomic_write_once, cases, digest, perform_suite
 
 
 class FixtureGateTests(unittest.TestCase):
@@ -50,6 +54,79 @@ class FixtureGateTests(unittest.TestCase):
                                           ("<think></think>\n"+self.valid, "stop", False)):
             with self.subTest(stop=stop, reasoning=reasoning):
                 self.assertFalse(self.score(content, stop, reasoning)["eligible"])
+
+
+class PersistenceTests(unittest.TestCase):
+    def test_existing_result_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "test.json"
+            atomic_write_once(path, b"first")
+            with self.assertRaises(FileExistsError):
+                atomic_write_once(path, b"second")
+            self.assertEqual(path.read_bytes(), b"first")
+            self.assertEqual(list(Path(d).iterdir()), [path])
+
+    def test_interruption_retains_verified_first_case_and_resumes_only_absent(self):
+        fixed = list(cases())
+        picks = {name: qs for name, _files, qs, _raw in fixed}
+        seen = []
+        halt_once = True
+
+        def model_stub(name, raw, _out):
+            nonlocal halt_once
+            if name == "A_embedded" and halt_once:
+                halt_once = False
+                raise KeyboardInterrupt
+            seen.append(name)
+            answer = "\n".join(f"{k}: {v} | {fn}" for k, (v, fn, _q) in picks[name].items())
+            return {"request_sha256": digest(raw), "finish_reason": "stop", "inference_s": 0.1,
+                    "message": {"role": "assistant", "content": answer}, "startup_thinking_disabled": True}
+
+        with tempfile.TemporaryDirectory() as d, patch("qwen3_4b_grounding_gate.run", model_stub):
+            data = Path(d)
+            with self.assertRaises(KeyboardInterrupt):
+                perform_suite(fixed, data, resume=False)
+            first = data / "A_clean.json"
+            stored = first.read_bytes()
+            self.assertFalse((data / "A_embedded.json").exists())
+            atomic_write_once(data / "A_embedded.json.abandoned", b'{"case":')
+            perform_suite(fixed, data, resume=True)
+            self.assertEqual(first.read_bytes(), stored)
+            self.assertEqual(seen, list(picks))
+            final = [json.loads(line) for line in (data / "qwen3_4b_grounding_results.jsonl").read_text().splitlines()]
+            self.assertEqual([r["case"] for r in final], list(picks))
+            self.assertTrue(all(r["strict_scores"]["eligible"] for r in final))
+            perform_suite(fixed, data, resume=True)
+            self.assertEqual(seen, list(picks))
+            # Corrupted committed data is rejected before any resumed call.
+            invalid = json.loads(stored)
+            invalid["result"]["message"]["content"] = "not the committed raw answer"
+            first.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, "raw answer checksum mismatch"):
+                perform_suite(fixed, data, resume=True)
+            self.assertEqual(seen, list(picks))
+
+    def test_partially_written_later_case_blocks_replay_before_any_call(self):
+        fixed = list(cases())
+        with tempfile.TemporaryDirectory() as d, patch("qwen3_4b_grounding_gate.run") as run:
+            data = Path(d)
+            late = data / "B_clean.json"
+            late.write_bytes(b'{"case":"B_clean",')
+            with self.assertRaises(json.JSONDecodeError):
+                perform_suite(fixed, data, resume=True)
+            run.assert_not_called()
+            self.assertFalse((data / "A_clean.json").exists())
+
+    def test_aggregate_without_complete_verified_rows_blocks_replay(self):
+        fixed = list(cases())
+        with tempfile.TemporaryDirectory() as d, patch("qwen3_4b_grounding_gate.run") as run:
+            data = Path(d)
+            bundle = data / "qwen3_4b_grounding_results.jsonl"
+            bundle.write_bytes(b'{"case":"A_clean","eligible":true}\n')
+            with self.assertRaisesRegex(ValueError, "aggregate does not match"):
+                perform_suite(fixed, data, resume=True)
+            run.assert_not_called()
+            self.assertFalse((data / "A_clean.json").exists())
 
 
 if __name__ == "__main__":
