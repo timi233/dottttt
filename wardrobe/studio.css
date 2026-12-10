@@ -1,0 +1,230 @@
+/* Wardrobe Studio — the dressing table. All garments remain real, focusable controls. */
+:root {
+  --atelier-ink: #2c161b;
+  --atelier-wine: #733745;
+  --atelier-paper: #fcf8f0;
+  --atelier-hairline: #d9cfc1;
+  --atelier-type: "Iowan Old Style","Songti SC","STSong","Noto Serif CJK SC",Georgia,serif;
+}
+.cover-splash {
+  isolation:isolate; position:relative; overflow:hidden;
+  color:var(--atelier-paper); background:#361d24; border:0; border-radius:3px;
+  padding:clamp(22px,4vw,44px); min-height:clamp(280px,66vw,425px);
+  display:grid; grid-template-columns:minmax(0,1.02fr) minmax(0,.75fr);
+  align-items:end;
+  box-shadow:0 12px 30px -18px #301a24a3,0 1px 0 #351e24;
+}
+.cover-splash::before {
+  content:""; position:absolute; inset:0; z-index:-3; pointer-events:none;
+  background:radial-gradient(ellipse at 85% 10%,#985761 0,transparent 65%),linear-gradient(135deg,#542b35,#2c161b 75%);
+}
+.cover-splash::after {
+  content:""; position:absolute; inset:9px; border:1px solid #fcf8f02e; pointer-events:none; z-index:1;
+}
+.cover-splash .feature-art {display:none}
+.cover-photo {
+  position:absolute; z-index:-2; inset:0 0 0 auto; width:55%; height:100%; object-fit:cover;
+  object-position:60% center; pointer-events:none; display:block;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000c 17%,#000 36%);
+  mask-image:linear-gradient(90deg,transparent,#000c 17%,#000 36%);
+}
+.cover-photo > img {width:100%;height:100%;object-fit:cover;object-position:60% center}
+.cover-splash .feature-copy {grid-column:1;position:relative;z-index:2;align-self:end;min-width:0}
+.cover-splash .feature-copy .eyebrow {color:#f1cfc2;font-size:10px;letter-spacing:.17em}
+.cover-splash .feature-copy h2 {color:#fff8ea;margin:.42em 0 .37em;font:500 clamp(30px,7.3vw,45px)/1.15 var(--atelier-type);letter-spacing:-.045em;text-wrap:balance}
+.cover-splash .feature-copy p {color:#f3e5de;max-width:20em;font-size:clamp(12px,2.9vw,14px);line-height:1.65;margin:.5em 0 1.15em}
+#studio-open {min-height:44px;border:1px solid #e8d6c6;border-radius:3px;background:#fcf8f0;color:#331923;box-shadow:none;padding:10px 14px;font-size:14px;font-weight:650}
+#studio-open:hover {background:#f3e3d1;color:#2c161b}
+#studio-open:focus-visible,.studio-piece:focus-visible,.swap-choice:focus-visible,#swap-sheet button:focus-visible {outline:3px solid #9d304c;outline-offset:3px}
+#studio-open:focus-visible {outline-color:white}
+#result.studio {
+  display:flex;flex-flow:column;align-items:stretch;gap:0;position:relative;
+  padding:0;overflow:visible;border:1px solid #cfc3b2;border-radius:3px;
+  color:var(--atelier-ink);background:var(--atelier-paper);
+  box-shadow:0 14px 38px -30px #32212970,0 2px 3px #4931210b;
+}
+#result.studio[hidden] {display:none}
+#result.studio .look-head {order:0;margin:0;padding:17px clamp(15px,4vw,28px) 13px;align-items:flex-start;border-bottom:1px solid var(--atelier-hairline)}
+#result.studio .look-head .eyebrow {color:var(--atelier-wine);font-size:10px;line-height:1.4;letter-spacing:.175em;font-weight:700}
+#result.studio .look-head h2 {font:550 clamp(23px,5.5vw,37px)/1.3 var(--atelier-type);letter-spacing:-.035em;color:var(--atelier-ink);margin:5px 0 0}
+#result.studio .look-head .badge {background:#e7ede2;color:#3c563b;margin-block-start:3px}
+.studio-stage {
+  order:1;isolation:isolate;position:relative;padding:clamp(13px,3vw,20px);
+  background-color:#ede6da;background-image:radial-gradient(ellipse at 24% 9%,#fffcf4bc 0,transparent 51%),linear-gradient(117deg,#faf4e800 43%,#bcae9b25 76%,#fff8ec42);
+  border-bottom:1px solid #d1c4b3;
+}
+.studio-stage::before,.studio-stage::after {content:"";position:absolute;width:13px;height:13px;pointer-events:none;color:#96866c;z-index:-1}
+.studio-stage::before {top:8px;left:8px;border-top:1px solid;border-left:1px solid}
+.studio-stage::after {bottom:8px;right:8px;border-bottom:1px solid;border-right:1px solid}
+#look.studio-grid {
+  position:relative;display:grid;margin:0;padding:0;gap:clamp(4px,1vw,8px);
+  grid-template-columns:minmax(0,1.02fr) minmax(0,.9fr);
+  grid-template-rows:1.12fr 1fr;grid-template-areas:"top outer" "bottom shoes";
+  height:clamp(340px,82vw,505px);align-items:stretch;isolation:isolate;
+}
+#look.studio-grid:has([data-slot="dress"]) {grid-template-columns:minmax(0,1.45fr) minmax(0,.81fr);grid-template-rows:1.2fr .8fr;grid-template-areas:"dress outer" "dress shoes"}
+#look.studio-grid:not(:has([data-slot="outer"],[data-slot="dress"])) {grid-template-columns:minmax(0,1.1fr) minmax(0,.88fr);grid-template-rows:1.16fr .84fr;grid-template-areas:"top bottom" "shoes bottom"}
+#look.studio-grid:not(:has([data-slot="outer"],[data-slot="shoes"],[data-slot="dress"])) {height:clamp(240px,65vw,400px);grid-template-areas:"top bottom";grid-template-rows:1fr}
+#look.studio-grid:has([data-slot="dress"]):not(:has([data-slot="outer"])) {height:clamp(306px,76vw,460px);grid-template-areas:"dress shoes";grid-template-rows:1fr}
+#look.studio-grid:has([data-slot="dress"]):not(:has([data-slot="shoes"])) {grid-template-areas:"dress outer";grid-template-rows:1fr}
+#look.studio-grid:has(.studio-piece:only-child) {height:clamp(265px,70vw,410px);grid-template:1fr / 1fr}
+#look.studio-grid .studio-piece:only-child {grid-area:1 / 1;max-width:85%;width:100%;justify-self:center}
+.studio-piece[data-slot="top"] {grid-area:top;--drape-angle:-4deg}
+.studio-piece[data-slot="bottom"] {grid-area:bottom;--drape-angle:3deg}
+.studio-piece[data-slot="dress"] {grid-area:dress;--drape-angle:-3deg}
+.studio-piece[data-slot="outer"] {grid-area:outer;--drape-angle:4deg}
+.studio-piece[data-slot="shoes"] {grid-area:shoes;--drape-angle:-7deg}
+#look.studio-grid > .studio-piece {
+  box-sizing:border-box;position:relative;display:grid;grid-template-rows:minmax(0,1fr) auto;
+  place-items:stretch;gap:2px;padding:4px 5px;min-width:0;min-height:44px;
+  background:transparent;border:0;border-radius:2px;color:var(--atelier-ink);box-shadow:none;
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+}
+#look .studio-piece:focus-visible {background:#fffaf27f}
+#look .studio-piece .item-photo {display:block;position:relative;isolation:auto;align-self:stretch;width:100%;height:100%;min-height:0;aspect-ratio:auto;border:0;border-radius:0;background:none;overflow:visible}
+#look .studio-piece .item-photo::before,.swap-choice .item-photo::before {content:none}
+#look .studio-piece .item-photo :is(img,svg) {
+  display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:contain;position:absolute;inset:0;
+  background:none;border:0;filter:drop-shadow(1px 5px 3px #49372724);
+  transform:rotate(var(--drape-angle,0deg)) scale(.93);transition:transform .24s ease;
+}
+#look .studio-piece .item-photo > span {height:100%;display:grid;place-items:center;font-size:clamp(24px,6vw,42px);color:#785343}
+#look .studio-piece[data-slot="shoes"] .item-photo :is(img,svg) {transform:rotate(var(--drape-angle)) scale(.83)}
+.studio-label {
+  position:relative;display:block;justify-self:center;max-width:100%;padding:2px 8px 3px;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  background:#faf6efcf;border:1px solid #c6baa5;border-radius:2px;color:#4d3d33;
+  font:550 11px/1.3 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:.045em;
+}
+@media (hover:hover) {
+ #look .studio-piece:hover .item-photo :is(img,svg) {transform:rotate(0deg) scale(.99)}
+ #look .studio-piece:hover .studio-label {background:#fffdf6;border-color:#876760}
+ .swap-choice:hover {background:#f6eee3;border-color:#ac8c76}
+}
+.studio-strip {
+  order:2;display:flex;align-items:center;align-content:flex-start;flex-wrap:wrap;gap:5px 9px;
+  padding:13px clamp(15px,4vw,28px);color:#583f38;margin:0;list-style:none;border-bottom:1px solid var(--atelier-hairline);
+  font:550 12px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+.studio-strip:empty,.studio-palette:empty,.studio-caption:empty {display:none}
+.studio-strip > * {margin:0;min-width:0;overflow-wrap:anywhere}
+.studio-strip > :not(:first-child)::before {content:"/";color:#a48378;padding-right:8px}
+.studio-strip button {border:0;border-radius:0;background:transparent;color:var(--atelier-wine);padding:4px 2px;min-height:44px;text-align:left;font:inherit}
+.studio-palette {display:flex;gap:5px;align-items:center;min-height:14px}
+.studio-palette > * {display:inline-block;width:13px;height:13px;border:1px solid #59414344;border-radius:50%;box-shadow:inset 1px 1px 0 #ffffff36;flex:0 0 auto}
+#result.studio > .studio-palette {order:2;margin:11px clamp(15px,4vw,28px) 0}
+#result.studio .studio-caption,#result.studio > #reason {order:3;margin:0;padding:15px clamp(15px,4vw,28px) 0;color:#553f39;font-size:14px;line-height:1.8}
+#result.studio .studio-caption #reason {margin:0}
+#result.studio > .warnings {order:4;margin:8px clamp(15px,4vw,28px) 0}
+#result.studio > .actions {order:5;padding:0 clamp(15px,4vw,28px) 18px;margin:14px 0 0}
+#result.studio .actions .primary {background:var(--atelier-ink);border-color:var(--atelier-ink);border-radius:4px}
+#result.studio .actions .secondary {border-radius:4px}
+#swap-sheet {
+  position:fixed;inset:auto 0 0;margin:0 auto;box-sizing:border-box;max-width:none;
+  width:min(100%,570px);height:auto;max-height:min(85vh,760px);max-height:min(85dvh,760px);
+  padding:16px 18px max(22px,env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain;
+  color:var(--atelier-ink);background:var(--atelier-paper);border:1px solid #cabaa8;
+  border-radius:20px 20px 0 0;box-shadow:0 -12px 56px #21101730;
+}
+#swap-sheet:not([open]) {display:none}
+#swap-sheet::backdrop {background:#23151ac2}
+#swap-sheet::before {content:"";display:block;width:35px;height:4px;margin:0 auto 16px;border-radius:4px;background:#c9bbad}
+.swap-bar {display:flex;gap:12px;justify-content:space-between;align-items:center;border-bottom:1px solid var(--atelier-hairline);padding:1px 0 12px}
+.swap-bar :is(h2,h3) {margin:2px 0;font:550 clamp(22px,5.4vw,30px)/1.28 var(--atelier-type)}
+.swap-bar :is(p,small) {margin:4px 0;color:#69594f;font-size:13px}
+.swap-bar button {min-height:44px;min-width:44px;color:var(--atelier-wine)}
+.swap-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px;list-style:none;padding:0}
+.swap-choice {position:relative;display:grid;grid-template-columns:1fr;align-content:start;gap:5px;min-width:0;min-height:44px;padding:8px;border-radius:5px;border:1px solid #d5c9b7;background:#fffbf5;color:var(--atelier-ink);text-align:left;line-height:1.4}
+.swap-choice .item-photo {display:grid;place-items:center;position:relative;width:100%;height:clamp(85px,29vw,146px);aspect-ratio:auto;border-radius:3px;background:#eee7dc;overflow:hidden}
+.swap-choice .item-photo :is(img,svg) {width:100%;height:100%;max-height:100%;max-width:100%;object-fit:contain;background:transparent;padding:5px}
+.swap-choice :is(strong,b) {font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.swap-choice :is(small,em) {font-size:12px;color:#655446;font-style:normal}
+.swap-choice[aria-pressed="true"],.swap-choice[aria-selected="true"] {outline:2px solid var(--atelier-wine);outline-offset:-2px}
+@media (min-width:650px) {
+ #swap-sheet {inset:0;margin:auto;width:min(90vw,540px);border-radius:8px;padding:21px 25px 25px;box-shadow:0 24px 80px #1d0d1960}
+ #swap-sheet::before {display:none}
+ .cover-splash {min-height:clamp(342px,35vw,450px)}
+ .studio-strip {gap:6px 13px}
+}
+@media (max-width:365px) {
+ .cover-splash {padding:19px 15px;min-height:250px}
+ .cover-splash .feature-copy h2 {font-size:27px}
+ .studio-strip {padding-inline:12px}
+ #look.studio-grid {height:315px}
+ #swap-sheet {padding-inline:12px}
+}
+@media (prefers-reduced-motion:reduce) {#look .studio-piece .item-photo :is(img,svg) {transition:none}}
+/* Archive masthead, the swatch key, and the single conversational control surface. */
+.cover-splash .cover-photo {
+  background-color:#c0a68e;
+  background-image:url("assets/demo-8.webp"),radial-gradient(ellipse at 38% 28%,#eddfcd 0%,#d2bfb0 44%,#b49681 100%);
+  background-position:center 46%,center;background-repeat:no-repeat;background-size:96% auto,cover;
+}
+.cover-splash .feature-copy .primary {min-height:44px;background:var(--atelier-paper);color:#321920;border:1px solid #e8d6c6;border-radius:3px;box-shadow:none}
+.studio-stage-index {display:flex;align-items:center;gap:8px;color:#665a4b;margin:0 0 4px 3px;font:650 8px/1.3 system-ui,sans-serif;letter-spacing:.19em}
+.studio-stage-index::after {content:"";display:block;flex:1;height:1px;background:linear-gradient(to right,#a99a8566,transparent)}
+.studio-stage-index > span {color:#6d3542;font:italic 15px/1 var(--atelier-type);letter-spacing:0}
+.studio-stage > .studio-palette {gap:4px;justify-content:flex-end;margin-top:5px;padding-right:3px}
+.studio-caption .warnings:empty {display:none}
+.studio-caption .warnings:not(:empty) {margin:7px 0 0}
+#swap-note {font-size:13px;line-height:1.6;color:#655246;margin:12px 0}
+#swap-close {padding:0;width:44px;border-radius:50%;font:400 24px/1 var(--atelier-type)}
+#stylist-panel {
+  margin:16px 0 0;position:relative;min-width:0;border:1px solid #cbbdaa;border-radius:5px;
+  background:#fffaf3;color:var(--atelier-ink);padding:clamp(15px,3.9vw,24px);
+  box-shadow:0 5px 14px -12px #33243070;
+}
+.stylist-head {display:flex;align-items:flex-start;justify-content:space-between;gap:9px}
+.stylist-head .eyebrow {display:flex;align-items:center;gap:8px;font-size:9px;letter-spacing:.18em;color:#78404b}
+.stylist-head .eyebrow::before {content:"";width:8px;height:8px;transform:rotate(45deg);border:1px solid #9a5966;background:#f3e4dc;box-shadow:inset 0 0 0 2px #fffaf3}
+.stylist-head h2 {margin:6px 0 0;font:550 clamp(21px,4.7vw,29px)/1.35 var(--atelier-type);color:var(--atelier-ink)}
+#undo-look {font-size:12px;color:var(--atelier-wine);text-underline-offset:3px;white-space:normal}
+#stylist-reply {margin:12px 0 14px;padding:1px 0 1px 10px;border-left:2px solid #bb928d;color:#664e47;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+#stylist-form {position:relative;display:flex;align-items:center;gap:6px;margin:0;padding:4px 4px 4px 10px;border:1px solid #a58a7e;border-radius:5px;background:#fffdf9}
+#stylist-form:focus-within {border-color:#733745;box-shadow:0 0 0 2px #73374530}
+#stylist-form input {flex:1 1 0;min-width:0;width:100%;padding:6px 2px;border:0;outline:none;border-radius:1px;min-height:44px;background:transparent;color:#2c161b;font-size:16px;box-shadow:none!important}
+#stylist-form input::placeholder {font-size:14px;color:#736861;opacity:1}
+#stylist-form button {flex:0 0 44px;height:44px;min-height:44px;min-width:44px;padding:0;border:0;border-radius:4px;background:var(--atelier-wine);color:white;font:500 24px/1 system-ui,sans-serif}
+#stylist-form button:hover {background:#512735}
+#stylist-form button:focus-visible {outline:2px solid #733745;outline-offset:2px}
+.stylist-chips {display:flex;gap:4px 7px;margin-top:4px;flex-wrap:wrap}
+.stylist-chips > button {position:relative;isolation:isolate;background:transparent;color:#69404a;padding:2px 9px;border:0;font-size:12px}
+.stylist-chips > button::before {content:"";position:absolute;inset:7px 0;z-index:-1;border:1px solid #dfd0c3;border-radius:3px;background:#f6eee6}
+.stylist-chips > button:hover {background:transparent}
+.stylist-chips > button:hover::before {border-color:#ad8c85;background:#f0dfd6}
+#stylist-panel .home-actions {margin:0}
+#stylist-panel .home-actions .text-btn {flex:none;justify-content:start;padding-inline:0;color:#78404b}
+@media (max-width:859px) {
+ #tomorrow:has(#stylist-panel) {display:flex;flex-direction:column;align-items:stretch}
+ #tomorrow:has(#stylist-panel) > * {order:0}
+ #tomorrow:has(#stylist-panel) > .cover-splash,#tomorrow:has(#stylist-panel) > #result {order:2}
+ #tomorrow:has(#stylist-panel) > #trial,#tomorrow:has(#stylist-panel) > #end-demo {order:3}
+ #stylist-panel {margin-top:11px}
+}
+/* The base button is an inline-flex control with centered content. A real trim
+   column must fill its complete board slot, not the intrinsic label width. */
+#look.studio-grid > .studio-piece {grid-template-columns:minmax(0,1fr);justify-content:stretch;align-content:stretch}
+#stylist-form .visually-hidden {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+.cover-splash .feature-copy {align-self:center}
+@media (max-width:600px) {
+ .cover-splash {grid-template-columns:minmax(0,1.08fr) minmax(0,.72fr)}
+ .cover-splash .feature-copy h2 {font-size:clamp(25px,6.35vw,34px);line-height:1.24}
+}
+
+#stylist-next{margin:0 0 8px}
+#stylist-next .secondary{font-size:13px}
+#look .studio-piece[data-changed=true] .item-photo{animation:arrive 260ms ease-out}
+@keyframes arrive{from{opacity:.56;translate:0 5px}to{opacity:1;translate:0 0}}
+@media(prefers-reduced-motion:reduce){#look .studio-piece[data-changed=true] .item-photo{animation:none}}
+/* When there's an outfit, show it higher. The command entry stays within reach. */
+#tomorrow:has(#result:not([hidden])) .home-head{padding-block:18px 12px}
+#tomorrow:has(#result:not([hidden])) .home-head .eyebrow,
+#tomorrow:has(#result:not([hidden])) #home-intro{display:none}
+#tomorrow:has(#result:not([hidden])) .home-head h1{font-size:clamp(26px,7vw,44px);margin:0}
+#tomorrow:has(#result:not([hidden])) #stylist-panel .stylist-head h2{display:none}
+#tomorrow:has(#result:not([hidden])) #stylist-panel #stylist-reply{margin-block:7px 8px}
+@media(max-width:650px){
+ #tomorrow:has(#result:not([hidden])) #stylist-panel{padding:9px 12px}
+ #tomorrow:has(#result:not([hidden])) #stylist-panel .stylist-head{min-height:17px}
+ #tomorrow:has(#result:not([hidden])) #stylist-panel .stylist-chips button{min-height:44px}
+}
