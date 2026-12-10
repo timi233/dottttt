@@ -1,0 +1,404 @@
+/* Private, unmounted mobile composer. This component provides no transport,
+ * credentials, persistence, pairing workflow or trust of its own. */
+const MAX_INPUT = 8000;
+const MAX_REPLY = 16000;
+const MAX_UTF8 = 32768;
+const OP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CONTROLS = ['isPaired', 'subscribeRevocation', 'submit', 'readReply'];
+const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
+const CAN_CHECK = new Set(['waiting','uncertain','offline']);
+const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
+const encoder = new TextEncoder();
+let instance = 0;
+
+function countScalars(text, max) {
+  let n = 0;
+  for (const point of text) {
+    const cp = point.codePointAt(0);
+    if (++n > max || cp === 0 || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+  }
+  return n;
+}
+
+function exactText(text, max) {
+  return typeof text === 'string' && text.length <= max * 2 && Boolean(text.trim())
+    && countScalars(text, max) !== null && encoder.encode(text).length <= MAX_UTF8;
+}
+
+function oneField(value, field) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Reflect.ownKeys(value).length === 1
+    && Object.hasOwn(Object.getOwnPropertyDescriptor(value, field) ?? {}, 'value');
+}
+
+function unpack(value, mode) {
+  if (oneField(value, 'status')) {
+    if (value.status === 'denied' || value.status === 'expired') return ['denied', ''];
+    if (value.status === 'offline' || value.status === 'model_unavailable') return [value.status, ''];
+  }
+  if (oneField(value, 'state') && STATES.has(value.state)) return [value.state === 'expired' ? 'denied' : value.state, ''];
+  if (mode === 'read' && oneField(value, 'text') && exactText(value.text, MAX_REPLY)) return ['text', value.text];
+  return ['unknown', ''];
+}
+
+const COPY = Object.freeze({
+  locked: ['尚未连接', '请在桌面为这台设备配对，并允许它在当前对话续聊。'],
+  revoked: ['连接已断开', '本页的输入和回复已清除。请在桌面重新确认后再继续。'],
+  ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
+  sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
+  waiting: ['等待回复', '消息已接收，回复还没就绪。可以稍后点「查看回复」。'],
+  checking: ['正在查看回复', '只查看这一条消息的回复。'],
+  uncertain: ['暂未确认结果', '可以先查看回复，也可以重试原请求。重试不会换一个请求编号。'],
+  offline: ['桌面暂时离线', '连接恢复后，可以手动查看回复或重试原请求。本页不会自动发送。'],
+  model_unavailable: ['桌面模型未就绪', '请先在桌面检查本地模型，准备好后再重试这一条。'],
+  done: ['已收到回复', '这条回复只显示在本页。你也可以接着问下一条。'],
+});
+
+/**
+ * Uses one exact, opaque paired capability. The trusted host injects local,
+ * synchronous isPaired(capability) and subscribeRevocation(capability, fn)
+ * (returns an unsubscribe function), plus submit/request and readReply/request.
+ * These callbacks must not take consent from URLs or treat this UI as auth.
+ * Each passed request is {capability, operationId, text, signal}. Only the
+ * trusted transport may resolve consent/current device, choose the endpoint,
+ * perform network operations, and make a same-ID retry idempotent.
+ */
+export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
+  if (typeof onChange !== 'function') throw new TypeError('onChange must be a function');
+  let link = null;
+  let operation = null;
+  let inFlight = null;
+  let phase = 'locked';
+  let draft = '';
+  let destroyed = false;
+
+  function getView() {
+    return Object.freeze({
+      phase, draft, question: operation?.text ?? '', reply: operation?.reply ?? '',
+      remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
+      canSend: phase === 'ready' && exactText(draft, MAX_INPUT),
+    });
+  }
+
+  function emit() { onChange(getView()); }
+
+  function disconnect({ revoked = false } = {}) {
+    const oldLink = link;
+    link = null;
+    const task = inFlight;
+    inFlight = null;
+    operation = null;
+    draft = '';
+    phase = revoked === true ? 'revoked' : 'locked';
+    try { task?.abort(); } catch { /* Nothing retains results after detach. */ }
+    try { oldLink?.unsubscribe?.(); } catch { /* A host callback cannot revive old data. */ }
+    if (!destroyed) emit();
+  }
+
+  function paired(candidate) {
+    try { return candidate.transport.isPaired(candidate.capability) === true; }
+    catch { return false; }
+  }
+
+  function connect(options) {
+    if (destroyed) return false;
+    disconnect();
+    if (!options || typeof options !== 'object') return false;
+    const { enabled, capability, transport } = options;
+    if (enabled !== true || !capability || typeof capability !== 'object' || Array.isArray(capability)
+        || !transport || !CONTROLS.every(key => typeof transport[key] === 'function')) return false;
+    const candidate = { capability, transport, unsubscribe: null };
+    if (!paired(candidate)) return false;
+    link = candidate;
+    let unsubscribe;
+    try {
+      unsubscribe = transport.subscribeRevocation(capability, () => {
+        if (link === candidate) disconnect({ revoked: true });
+      });
+    } catch {
+      if (link === candidate) disconnect({ revoked: true });
+      return false;
+    }
+    if (typeof unsubscribe !== 'function') {
+      if (link === candidate) disconnect({ revoked: true });
+      return false;
+    }
+    if (link !== candidate) {
+      try { unsubscribe(); } catch { /* The link is already revoked. */ }
+      return false;
+    }
+    candidate.unsubscribe = unsubscribe;
+    if (!paired(candidate)) {
+      disconnect({ revoked: true });
+      return false;
+    }
+    phase = 'ready';
+    emit();
+    return true;
+  }
+
+  function writeDraft(value) {
+    if (phase !== 'ready' || typeof value !== 'string' || value.length > MAX_INPUT * 2
+        || countScalars(value, MAX_INPUT) === null) return false;
+    draft = value;
+    emit();
+    return true;
+  }
+
+  function stillAttached(match, item, active) {
+    if (destroyed || link !== match || operation !== item || inFlight !== active || active.signal.aborted) {
+      return false;
+    }
+    if (paired(match)) return true;
+    disconnect({ revoked: true });
+    return false;
+  }
+
+  async function launch(mode) {
+    const match = link, item = operation;
+    if (!match || !item || inFlight || destroyed) return false;
+    const active = new AbortController();
+    inFlight = active;
+    phase = mode === 'submit' ? 'sending' : 'checking';
+    emit();
+    try {
+      if (!stillAttached(match, item, active)) return false;
+      const request = Object.freeze({ capability: match.capability, operationId: item.id,
+        text: item.text, signal: active.signal });
+      let [state, result] = unpack(mode === 'submit' ? await match.transport.submit(request)
+        : await match.transport.readReply(request), mode);
+      if (!stillAttached(match, item, active)) return false;
+      if (mode === 'submit' && state === 'complete') {
+        // One guarded read belongs to the explicit send; never poll or start inference again.
+        phase = 'checking';
+        emit();
+        if (!stillAttached(match, item, active)) return false;
+        [state, result] = unpack(await match.transport.readReply(request), 'read');
+        if (!stillAttached(match, item, active)) return false;
+      }
+      if (state === 'denied') {
+        disconnect({ revoked: true });
+        return false;
+      }
+      if (state === 'text') {
+        item.reply = result;
+        phase = 'done';
+      } else {
+        phase = state === 'pending' || state === 'running' ? 'waiting'
+          : state === 'offline' || state === 'model_unavailable' ? state : 'uncertain';
+      }
+      emit();
+      return phase === 'done';
+    } catch {
+      if (stillAttached(match, item, active)) {
+        phase = 'uncertain';
+        emit();
+      }
+      return false;
+    } finally {
+      if (inFlight === active) inFlight = null;
+    }
+  }
+
+  function send() {
+    if (phase !== 'ready' || !link || !exactText(draft, MAX_INPUT) || inFlight) return Promise.resolve(false);
+    if (!paired(link)) {
+      disconnect({ revoked: true });
+      return Promise.resolve(false);
+    }
+    let id;
+    try { id = newId ? newId() : globalThis.crypto?.randomUUID(); }
+    catch { return Promise.resolve(false); }
+    if (typeof id !== 'string' || id.length !== 36 || !OP_ID.test(id)) return Promise.resolve(false);
+    operation = { id, text: draft, reply: '' };
+    draft = '';
+    return launch('submit');
+  }
+
+  function checkReply() {
+    return CAN_CHECK.has(phase) ? launch('read') : Promise.resolve(false);
+  }
+
+  function retry() {
+    return CAN_RETRY.has(phase) ? launch('submit') : Promise.resolve(false);
+  }
+
+  function newMessage() {
+    if (phase !== 'done' || inFlight || !link) return false;
+    if (!paired(link)) {
+      disconnect({ revoked: true });
+      return false;
+    }
+    operation = null;
+    phase = 'ready';
+    emit();
+    return true;
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    disconnect();
+  }
+
+  return Object.freeze({ connect, disconnect, writeDraft, send, checkReply, retry, newMessage, destroy, getView });
+}
+
+const MARKUP = `
+<div class="mc-shell">
+  <header class="mc-bar">
+    <span class="mc-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="mc-name"><strong>小蛙</strong><span>个人助理</span></span>
+    <span class="mc-private">私有续聊</span>
+  </header>
+  <section class="mc-hero">
+    <div class="mc-eyebrow"><span aria-hidden="true"></span>同一个对话</div>
+    <h1 data-el="headline">在手机上，接着聊。</h1>
+    <p>换了设备，不用重头说。把下一条消息接在刚才的对话里。</p>
+  </section>
+  <div class="mc-layout">
+    <div class="mc-main">
+      <section class="mc-sheet mc-conversation" data-el="timeline" aria-label="本页对话" hidden>
+        <div class="mc-message mc-user" data-el="questionBlock" hidden>
+          <span class="mc-avatar" aria-hidden="true">你</span>
+          <div><h2>你刚刚发的消息</h2><p data-el="question"></p></div>
+        </div>
+        <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
+          <span class="mc-avatar" aria-hidden="true">蛙</span>
+          <div><h2>小蛙的回复</h2><p data-el="reply"></p></div>
+        </div>
+        <div class="mc-task-actions" data-el="actions" hidden>
+          <button type="button" data-el="check" class="mc-button mc-secondary">查看回复</button>
+          <button type="button" data-el="retry" class="mc-button mc-secondary">重试原请求</button>
+          <button type="button" data-el="again" class="mc-button mc-secondary">继续提问</button>
+        </div>
+      </section>
+      <form class="mc-sheet mc-composer" data-el="form" autocomplete="off">
+        <label class="mc-label" data-el="label">想接着说点什么？</label>
+        <p class="mc-help" data-el="help">这一条会发到桌面已授权的对话。</p>
+        <textarea data-el="draft" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
+          autocomplete="off" spellcheck="false" autocapitalize="off" disabled></textarea>
+        <div class="mc-controls">
+          <p class="mc-shortcut" data-el="shortcut">Ctrl / ⌘ + Enter 发送</p>
+          <span class="mc-count" data-el="count" aria-hidden="true"></span>
+          <button type="submit" class="mc-button mc-primary" data-el="send"
+            aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
+        </div>
+      </form>
+    </div>
+    <aside class="mc-aside">
+      <section class="mc-sheet mc-access" aria-label="桌面授权状态">
+        <div class="mc-status" data-el="status" role="status" aria-live="polite" aria-atomic="true">
+          <div class="mc-status-row"><span class="mc-light" aria-hidden="true"></span><strong data-el="state"></strong></div>
+          <p data-el="detail"></p>
+        </div>
+        <details class="mc-help-panel"><summary>为什么要桌面确认？</summary>
+          <p>由你在桌面选择要共享的会话。手机不会自动看到其他对话、附件或全局记忆。</p>
+        </details>
+      </section>
+      <p class="mc-footer"><span aria-hidden="true">◇</span> 本页输入和回复不保存在浏览器。</p>
+    </aside>
+  </div>
+</div>`;
+
+/** Trusted shell calls this with its own mount element, never a remote selector. */
+export function mountMobileConversationComposer(root) {
+  const doc = root?.ownerDocument, host = doc?.defaultView;
+  if (!doc || !host || !(root instanceof host.HTMLElement)) throw new TypeError('local mount element required');
+  const template = doc.createElement('template');
+  template.innerHTML = MARKUP; // Constant markup only. Typed messages and replies use textContent.
+  const content = template.content.firstElementChild;
+  const elements = Object.fromEntries([...content.querySelectorAll('[data-el]')].map(node => [node.dataset.el, node]));
+  const prefix = 'mobile-conversation-' + (++instance);
+  elements.draft.id = prefix + '-draft';
+  elements.label.htmlFor = elements.draft.id;
+  elements.help.id = prefix + '-help';
+  elements.detail.id = prefix + '-status';
+  elements.draft.setAttribute('aria-describedby', elements.help.id + ' ' + elements.detail.id);
+  // Use a new native editor from the active document when it becomes writable.
+  // Locking scrubs and drops that editor, including any unfinished IME candidate.
+  const draftAttributes = [...elements.draft.attributes].filter(({name}) => name !== 'disabled')
+    .map(({name, value}) => [name, value]);
+  let draftWritable = false;
+  let composing = false;
+  function replaceDraft(writable) {
+    const old = elements.draft;
+    const next = doc.createElement('textarea');
+    for (const [name, value] of draftAttributes) next.setAttribute(name, value);
+    next.disabled = !writable;
+    composing = false;
+    old.disabled = true;
+    old.value = '';
+    elements.draft = next;
+    draftWritable = writable;
+    old.replaceWith(next);
+  }
+  replaceDraft(false);
+  root.replaceChildren(content);
+  function paint(view) {
+    const writable = view.phase === 'ready';
+    if (draftWritable !== writable) replaceDraft(writable);
+    const [title, help] = COPY[view.phase];
+    content.dataset.phase = view.phase;
+    if (elements.state.textContent !== title) elements.state.textContent = title;
+    if (elements.detail.textContent !== help) elements.detail.textContent = help;
+    if (elements.draft.value !== view.draft) elements.draft.value = view.draft;
+    if (elements.question.textContent !== view.question) elements.question.textContent = view.question;
+    if (elements.reply.textContent !== view.reply) elements.reply.textContent = view.reply;
+    elements.send.disabled = !view.canSend;
+    elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
+    elements.questionBlock.hidden = !view.question;
+    elements.replyBlock.hidden = !view.reply;
+    elements.timeline.hidden = !view.question;
+    elements.count.textContent = view.remaining + ' 字可用';
+    elements.count.hidden = view.phase !== 'ready' || !view.draft;
+    elements.check.hidden = !CAN_CHECK.has(view.phase);
+    elements.retry.hidden = !CAN_RETRY.has(view.phase);
+    elements.again.hidden = view.phase !== 'done';
+    elements.actions.hidden = elements.check.hidden && elements.retry.hidden && elements.again.hidden;
+  }
+  const machine = createMobileComposerState({ onChange: paint });
+  paint(machine.getView());
+
+  elements.form.addEventListener('input', event => {
+    if (event.target !== elements.draft) return;
+    // Never rewrite a browser's Chinese IME candidate mid-composition.
+    if (!composing && !event.isComposing && !machine.writeDraft(elements.draft.value)) paint(machine.getView());
+  });
+  elements.form.addEventListener('compositionstart', event => {
+    if (event.target === elements.draft) composing = true;
+  });
+  elements.form.addEventListener('compositionend', event => {
+    if (event.target !== elements.draft) return;
+    const startedHere = composing;
+    composing = false;
+    if (!startedHere || !machine.writeDraft(elements.draft.value)) paint(machine.getView());
+  });
+  elements.form.addEventListener('keydown', event => {
+    if (event.target !== elements.draft) return;
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey
+        || composing || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (machine.writeDraft(elements.draft.value)) void machine.send();
+  });
+  elements.form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!composing && machine.writeDraft(elements.draft.value)) void machine.send();
+  });
+  elements.check.addEventListener('click', () => { void machine.checkReply(); });
+  elements.retry.addEventListener('click', () => { void machine.retry(); });
+  elements.again.addEventListener('click', () => {
+    if (machine.newMessage()) elements.draft.focus();
+  });
+  const leave = () => { machine.disconnect(); };
+  host.addEventListener('pagehide', leave);
+  return Object.freeze({
+    connect: machine.connect,
+    disconnect: machine.disconnect,
+    destroy() {
+      host.removeEventListener('pagehide', leave);
+      machine.destroy();
+      content.remove();
+    },
+  });
+}
