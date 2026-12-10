@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "replay_status": "passed",
+  "fixture_only_inputs": true,
+  "runner_system": "Linux",
+  "inference": "operator_declared_offline_loopback",
+  "dot_parity": "unverified",
+  "scenarios": {
+    "conversation_and_memory": {
+      "status": "passed",
+      "entries": [
+        "web_http",
+        "native_desktop_http_client"
+      ],
+      "threads": 2,
+      "requests": 5,
+      "memory_next_request": [
+        "saved",
+        "edited",
+        "revoked"
+      ]
+    },
+    "attachment_restart": {
+      "status": "passed",
+      "source": "synthetic_feishu_intake",
+      "files_before_restart": 2,
+      "files_in_result": [
+        {
+          "filename": "fixture-1.txt",
+          "sha256": "a040c8ba4ed8614b0109599016dd69584d2fe845b887609e832343254455a50a"
+        },
+        {
+          "filename": "fixture-2.txt",
+          "sha256": "d0688d453d54d0d24dd4503193d4c4d095627ae3447da4893e749cd79b655ce6"
+        },
+        {
+          "filename": "fixture-3.txt",
+          "sha256": "123b38f476ff6ce74ebfa75282300577291c7f27267391714372a39ef56e6efd"
+        }
+      ],
+      "resource_fetches": 3,
+      "attachment_model_requests": 1,
+      "notices": 1,
+      "dismissal_survived_restart": true
+    },
+    "approval_and_delivery": {
+      "status": "passed",
+      "approved_state": "written",
+      "rejected_state": "rejected",
+      "file_sha256": "a68d3470261c125a1978cd7af0cd42fdb2338dad980ea3f65177be12f8b6e52b",
+      "files_written": 1,
+      "receipt_replayed": true
+    },
+    "post_restart_evidence": {
+      "status": "passed",
+      "thread_separation": true,
+      "revoked_memory_absent": true,
+      "task_result_reopened": true,
+      "once_only_notice_before_dismissal": true
+    }
+  },
+  "unverified": {
+    "real_messaging_account_and_channel": "unverified",
+    "owners_target_windows_machine_and_install": "unverified",
+    "actual_browser_and_tk_rendering_in_this_replay": "unverified",
+    "production_model_quality_and_model_backend_egress": "unverified",
+    "other_proactive_and_external_action_scenarios": "unverified"
+  }
+}

@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from urllib.parse import quote
 
+from result_export import MODEL_ATTACHMENT_LABEL, OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
+
 LIMIT = 256 * 1024
 EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json", ".log")
 STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理中",
@@ -116,9 +118,13 @@ def details(t):
         lines.append("  纯文本任务，无需附件。" if target == 0 else "  尚未添加文件。可分多次选择，均归入本任务。")
     result = t.get("result") or {}
     if result:
-        lines.extend(["", f"处理结果  ·  {result.get('mode', '')}", str(result.get("text") or "")])
-        if result.get("files"):
-            lines.extend(["", "结果引用"])
+        recorded = t.get("state") == "complete" and bool(result.get("files"))
+        label = result.get("mode", "")
+        if recorded:
+            label = {"offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL}.get(label, label)
+        lines.extend(["", f"处理结果  ·  {label}", str(result.get("text") or "")])
+        if recorded:
+            lines.extend(["", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
             lines.extend(f"  {f['filename']}  ·  SHA-256 {f.get('sha256', '')}"
                          for f in result["files"])
     elif t.get("state") == "failed":

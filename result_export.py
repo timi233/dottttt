@@ -5,6 +5,10 @@ import re
 
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _MODE = {"offline": "离线核对（未调用模型）", "local-model": "本机模型结果"}
+MODEL_ATTACHMENT_LABEL = "本机模型生成 · 事实和引用未核验"
+OFFLINE_ATTACHMENT_LABEL = "离线核对与原文节选 · 未调用模型"
+SOURCE_RECORD_TITLE = "原始附件（留存 SHA-256）"
+SOURCE_RECORD_NOTE = "任务处理时按附件字节核对 SHA-256。此处展示留存值，未重新校验文件。"
 
 
 class InvalidExport(ValueError):
@@ -44,12 +48,16 @@ def render_markdown(result, sources):
                 (saved.get("filename"), saved.get("sha256")) != (name, digest)):
             raise InvalidExport()
         lines.append(f"{name}\t{size}\t{digest}")
-    provenance = _fenced("\n".join(lines)) if sources else "无附件：这是一项纯文本任务。"
+    if sources:
+        label = OFFLINE_ATTACHMENT_LABEL if mode == "offline" else MODEL_ATTACHMENT_LABEL
+        provenance = f"## {SOURCE_RECORD_TITLE}\n\n{SOURCE_RECORD_NOTE}\n\n" + _fenced("\n".join(lines))
+    else:
+        label = _MODE[mode]
+        provenance = "## 原始附件与校验值\n\n无附件：这是一项纯文本任务。"
     return (
         "# 任务处理结果\n\n"
-        f"处理方式：{_MODE[mode]}\n\n"
+        f"处理方式：{label}\n\n"
         "## 已保存的结果\n\n"
         f"{_fenced(text)}\n\n"
-        "## 原始附件与校验值\n\n"
         f"{provenance}\n"
     ).encode("utf-8")

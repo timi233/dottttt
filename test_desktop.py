@@ -86,8 +86,24 @@ class DesktopTest(unittest.TestCase):
              "files": [{"filename": f"{n}.txt", "status": "ready"} for n in "ABC"],
              "result": {"mode": "offline", "text": "汇总", "files": [{"filename": "B.txt", "sha256": "123"}]}}
         text = desktop.details(t)
-        for needle in ("已完成", "3 / 3", "A.txt", "B.txt", "C.txt", "汇总", "SHA-256 123"):
+        for needle in ("已完成", "3 / 3", "A.txt", "B.txt", "C.txt", "汇总", "SHA-256 123",
+                       "离线核对与原文节选 · 未调用模型", "原始附件（留存 SHA-256）", "未重新校验文件"):
             self.assertIn(needle, text)
+
+    def test_model_result_keeps_unverified_answer_separate_from_source_manifest(self):
+        raw = "原样答案：引用虚构来源.txt。\n  保留缩进。"
+        task = {"state": "complete", "result": {
+            "mode": "local-model", "text": raw,
+            "files": [{"filename": "真实来源.txt", "sha256": "a" * 64}],
+        }}
+        text = desktop.details(task)
+        answer, manifest = text.split("原始附件（留存 SHA-256）", 1)
+        self.assertIn("本机模型生成 · 事实和引用未核验", answer)
+        self.assertIn(raw, answer)
+        self.assertIn("未重新校验文件", manifest)
+        self.assertIn("真实来源.txt", manifest)
+        self.assertNotIn("虚构来源.txt", manifest)
+        self.assertNotIn("结果引用", text)
 
     def test_explicit_text_mode_submits_zero_manual_sends_null(self):
         gui = object.__new__(desktop.Desktop)

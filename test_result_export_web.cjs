@@ -62,6 +62,12 @@ const fixture=[
     await page.getByRole('link',{name:'查看结果',exact:true}).click();
     await link.waitFor();
     assert.match(await link.getAttribute('href'),/^\/api\/tasks\/[a-f0-9]{32}\/result\.md$/);
+    await page.getByText('本机模型生成 · 事实和引用未核验',{exact:true}).waitFor();
+    assert((await page.locator('#result').textContent()).includes('虚构来源.txt'));
+    await page.getByText('原始附件（留存 SHA-256）',{exact:true}).click();
+    await page.getByText('任务处理时按附件字节核对 SHA-256。此处展示留存值，未重新校验文件。',{exact:true}).waitFor();
+    assert(!(await page.locator('#sources').textContent()).includes('虚构来源.txt'));
+    assert.equal(await page.locator('#sources li').count(),3);
     const saved=page.waitForEvent('download');
     await link.click();
     const file=await saved;
@@ -69,11 +75,14 @@ const fixture=[
     assert.equal(await file.failure(),null);
     const body=readFileSync(await file.path(),'utf8');
     for(const item of files)assert(body.includes(item.name+'\t'+item.buffer.length+'\t'+createHash('sha256').update(item.buffer).digest('hex')));
-    assert(body.includes('核对完毕。'));
+    const parts=body.split('## 原始附件（留存 SHA-256）');
+    assert.equal(parts.length,2);
+    assert(parts[0].includes('本机模型生成 · 事实和引用未核验')&&parts[0].includes('核对完毕。引用：虚构来源.txt。'));
+    assert(parts[1].includes('此处展示留存值，未重新校验文件')&&!parts[1].includes('虚构来源.txt'));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     assert.deepEqual(errors,[]);
     assert(requests.every(url=>url.startsWith(origin+'/')),'browser must not retrieve anything off loopback');
-    console.log('Chromium: split upload → terminal notification → explicit Markdown save with all three original byte lengths and hashes.');
+    console.log('Chromium: split upload → terminal notification → unverified model answer separate from the original manifest on page and in the explicit Markdown download.');
   }finally{
     python.stdin.end('STOP\n');
     if(browser)await browser.close();

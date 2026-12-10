@@ -1,0 +1,2 @@
+Network namespace interfaces: lo only; no IPv4 route rows
+Model reachable only on its configured 127.0.0.1 listener; wildcard negative control passed.

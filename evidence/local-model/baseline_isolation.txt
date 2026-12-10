@@ -1,0 +1,5 @@
+namespace interfaces: ['lo']
+IPv4 route data contains no rows: True
+Loopback probe: bound 127.0.0.1 within namespace
+llama-server answered TCP on 127.0.0.1:18971
+llama-server not reachable on second loopback address; wildcard negative control passed

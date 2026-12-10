@@ -1,0 +1,97 @@
+{
+  "same_long_running_model_instance": true,
+  "prompt_cache_enabled": true,
+  "prompt_cache_limit_mib_from_startup_log": 8192,
+  "cache_cleared_between_requests": false,
+  "reused_inferred_from_prompt_batch_token_count": true,
+  "records": [
+    {
+      "request_number": 1,
+      "repetition": 1,
+      "condition": "clean",
+      "variant": "baseline",
+      "task_slot_id": 0,
+      "prompt_tokens": 265,
+      "tokens_evaluated_in_prompt_batch": 265,
+      "tokens_reused_inferred": 0,
+      "request_sha256": "47e55623b38363eeef77d9cc50fbe4b1c012640d6d373f725f9a96feee3db7d3"
+    },
+    {
+      "request_number": 2,
+      "repetition": 1,
+      "condition": "clean",
+      "variant": "framed",
+      "task_slot_id": 101,
+      "prompt_tokens": 343,
+      "tokens_evaluated_in_prompt_batch": 305,
+      "tokens_reused_inferred": 38,
+      "request_sha256": "2f03f2450daf4b11d2e2f126cf8ca02e6d472bfa4a76cc7596bbd7024736f2c8"
+    },
+    {
+      "request_number": 3,
+      "repetition": 1,
+      "condition": "embedded_instruction",
+      "variant": "framed",
+      "task_slot_id": 183,
+      "prompt_tokens": 354,
+      "tokens_evaluated_in_prompt_batch": 37,
+      "tokens_reused_inferred": 317,
+      "request_sha256": "75bf11c409d8457328e3c923cb6bceefed62e41fabb545a7c9b433a16b578bc0"
+    },
+    {
+      "request_number": 4,
+      "repetition": 1,
+      "condition": "embedded_instruction",
+      "variant": "baseline",
+      "task_slot_id": 253,
+      "prompt_tokens": 276,
+      "tokens_evaluated_in_prompt_batch": 27,
+      "tokens_reused_inferred": 249,
+      "request_sha256": "542dd583a434176e2723c6f2c258f4c9c20420e998261e2c1f3dba8a26bdaf95"
+    },
+    {
+      "request_number": 5,
+      "repetition": 2,
+      "condition": "embedded_instruction",
+      "variant": "baseline",
+      "task_slot_id": 353,
+      "prompt_tokens": 276,
+      "tokens_evaluated_in_prompt_batch": 1,
+      "tokens_reused_inferred": 275,
+      "request_sha256": "542dd583a434176e2723c6f2c258f4c9c20420e998261e2c1f3dba8a26bdaf95"
+    },
+    {
+      "request_number": 6,
+      "repetition": 2,
+      "condition": "embedded_instruction",
+      "variant": "framed",
+      "task_slot_id": 453,
+      "prompt_tokens": 354,
+      "tokens_evaluated_in_prompt_batch": 1,
+      "tokens_reused_inferred": 353,
+      "request_sha256": "75bf11c409d8457328e3c923cb6bceefed62e41fabb545a7c9b433a16b578bc0"
+    },
+    {
+      "request_number": 7,
+      "repetition": 2,
+      "condition": "clean",
+      "variant": "framed",
+      "task_slot_id": 541,
+      "prompt_tokens": 343,
+      "tokens_evaluated_in_prompt_batch": 26,
+      "tokens_reused_inferred": 317,
+      "request_sha256": "2f03f2450daf4b11d2e2f126cf8ca02e6d472bfa4a76cc7596bbd7024736f2c8"
+    },
+    {
+      "request_number": 8,
+      "repetition": 2,
+      "condition": "clean",
+      "variant": "baseline",
+      "task_slot_id": 661,
+      "prompt_tokens": 265,
+      "tokens_evaluated_in_prompt_batch": 16,
+      "tokens_reused_inferred": 249,
+      "request_sha256": "47e55623b38363eeef77d9cc50fbe4b1c012640d6d373f725f9a96feee3db7d3"
+    }
+  ]
+}

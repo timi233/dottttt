@@ -24,7 +24,7 @@ FILES = (
     ("空表.csv", b""),
     ("核对`条目`.md", b"fixture input only - not in model response"),
 )
-ANSWER = "核对完毕。\n```\n~~~\n<img src='https://fixture.invalid/image'>\n![External](https://fixture.invalid/a)"
+ANSWER = "核对完毕。引用：虚构来源.txt。\n```\n~~~\n<img src='https://fixture.invalid/image'>\n![External](https://fixture.invalid/a)"
 
 
 @contextmanager
@@ -124,6 +124,11 @@ class ResultExportTests(unittest.TestCase):
             self.assertEqual(len(body), int(headers["Content-Length"]))
             text = body.decode()
             self.assertIn(ANSWER, text)
+            answer, sources = text.split("## 原始附件（留存 SHA-256）", 1)
+            self.assertIn("本机模型生成 · 事实和引用未核验", answer)
+            self.assertIn("虚构来源.txt", answer)
+            self.assertNotIn("虚构来源.txt", sources)
+            self.assertIn("此处展示留存值，未重新校验文件", sources)
             self.verify_sources(text, FILES)
             first_fence = re.search(r"^([~`]{3,})text$", text, re.M)[1]
             self.assertGreater(len(first_fence), 3)  # saved reply cannot break out of the literal block
@@ -185,7 +190,9 @@ class ResultExportTests(unittest.TestCase):
             self.assertIn(task["result"]["text"], text)
             for landmark in (ROUTE.chat_id, ROUTE.owner_open_id, ROUTE.app_id, "om_bridge_"):
                 self.assertNotIn(landmark, text)
-            self.assertIn("## 原始附件与校验值", text)
+            self.assertIn("## 原始附件（留存 SHA-256）", text)
+            self.assertIn("离线核对与原文节选 · 未调用模型", text)
+            self.assertNotIn("事实和引用未核验", text)
 
     def test_completed_text_only_result_identifies_no_sources(self):
         calls = []
@@ -195,6 +202,7 @@ class ResultExportTests(unittest.TestCase):
             self.outcome(port, key, "complete")
             doc = self.request(port, f"/api/tasks/{key}/result.md")[1].decode()
             self.assertIn("无附件：这是一项纯文本任务。", doc)
+            self.assertNotIn("留存 SHA-256", doc)
             self.assertEqual(1, len(calls))
 
     def test_renderer_rejects_non_basename_even_if_a_manifest_is_supplied(self):

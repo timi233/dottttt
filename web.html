@@ -19,7 +19,8 @@
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
 <div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
 <a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a><pre id="result" hidden></pre>
-<details id="hashes" hidden><summary>核验来源（SHA-256）</summary><ul id="sources"></ul></details></div></section>
+<details id="hashes" hidden><summary>原始附件（留存 SHA-256）</summary>
+<p class="muted">任务处理时按附件字节核对 SHA-256。此处展示留存值，未重新校验文件。</p><ul id="sources"></ul></details></div></section>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
 <footer class="muted">默认离线模式只做附件核对与节选；启动时指定本机模型才会按任务要求分析。数据保存在本机数据库中。</footer>
 <script>
@@ -63,10 +64,13 @@ function draw(){
  if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');
  el('add').hidden=task.state!=='collecting';el('picker').disabled=busy;el('upload').disabled=busy;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
- const r=task.result;el('result').hidden=!r;el('hashes').hidden=!r||!r.files.length;
- const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答'};
+ const r=task.result,hasSources=task.state==='complete'&&r?.files.length>0;
+ el('result').hidden=!r;el('hashes').hidden=!hasSources;
+ const label=hasSources?(r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
+   (r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答');
+ const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:label};
  el('hint').textContent=hints[task.state]||'';el('result').textContent=r?.text||'';el('sources').replaceChildren();
- if(r)for(const f of r.files)line(el('sources'),f.filename+' · '+f.sha256);
+ if(hasSources)for(const f of r.files)line(el('sources'),f.filename+' · '+f.sha256);
 }
 async function refresh(){
  const request=++epoch;const data=await api('');if(epoch!==request)return;
