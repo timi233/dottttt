@@ -1,6 +1,6 @@
 """Local HTTP integration tests. No external provider or network required."""
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from server import Handler, Workbench, endpoint
+from server import BODY_LIMIT, Handler, Workbench, endpoint
 
 
 @contextmanager
@@ -129,7 +129,6 @@ class Tests(unittest.TestCase):
             self.assertEqual(400,self.file(port,t,0,b'raw','abc.pdf')[0])
             self.assertEqual(400,self.file(port,t,1,b'\x00x','abc.txt')[0])
             self.assertEqual(400,self.file(port,t,2,b'x','../abc.txt')[0])
-            self.assertEqual(413,self.file(port,t,3,b'a'*270000)[0])
             self.assertEqual([],self.http(port,'GET',t)[1]['files'])
             with self.assertRaises(ValueError):
                 Workbench(self.db)
@@ -137,6 +136,46 @@ class Tests(unittest.TestCase):
                     'http://127.0.0.1:1234/private','http://token@127.0.0.1:1234/v1/chat/completions'):
             with self.assertRaises(ValueError):
                 endpoint(bad)
+
+    def test_oversize_declared_request_rejected_before_reading_body(self):
+        with live(self.db) as port:
+            task = self.new(port, 1)
+            # Send only the headers. A client that sends an entire rejected
+            # body before reading can race TCP teardown on some platforms;
+            # the server deliberately doesn't drain over-limit bodies.
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+                connection.putrequest("POST", task + "/files")
+                connection.putheader("Content-Type", "application/json")
+                connection.putheader("Content-Length", str(BODY_LIMIT + 1))
+                connection.endheaders()
+                response = connection.getresponse()
+                self.assertEqual(413, response.status)
+                self.assertEqual("请求过大或为空。", json.loads(response.read())["error"])
+            state = self.http(port, "GET", task)[1]
+            self.assertEqual(("collecting", [], 0, None),
+                             (state["state"], state["files"], state["ready"], state["result"]))
+        with live(self.db) as port:
+            self.assertEqual(state, self.http(port, "GET", task)[1])
+
+    def test_decoded_attachment_size_bound_after_reading_body(self):
+        # One extra decoded byte still fits the HTTP JSON envelope, so the
+        # entire body is consumed before the independent file-size rejection.
+        exactly_limit = b"a" * (256 * 1024)
+        with live(self.db) as port:
+            task = self.new(port, 1)
+            code, problem, _ = self.file(port, task, 0, exactly_limit + b"b")
+            self.assertEqual(413, code)
+            self.assertIn("单个文件不得超过", problem["error"])
+            state = self.http(port, "GET", task)[1]
+            self.assertEqual(("collecting", [], 0, None),
+                             (state["state"], state["files"], state["ready"], state["result"]))
+            # The exact limit is still accepted; the rejected upload did not
+            # take the same event ID or put an attachment into the batch.
+            self.assertEqual(200, self.file(port, task, 0, exactly_limit)[0])
+            saved = self.finish(port, task)
+            self.assertEqual("complete", saved["state"])
+            self.assertEqual([{"filename": "0.txt", "sha256": hashlib.sha256(exactly_limit).hexdigest()}],
+                             saved["result"]["files"])
 
     def test_model_receives_all_files_and_failed_response_not_success(self):
         calls=[]

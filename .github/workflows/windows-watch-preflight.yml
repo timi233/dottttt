@@ -25,37 +25,58 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: diagnostic_python
         with:
           python-version: "3.12"
           architecture: x64
       - name: Verify a same-user restricted NTFS token with synthetic fixtures
         shell: pwsh
+        env:
+          PREFLIGHT_PYTHON_EXE: ${{ steps.diagnostic_python.outputs.python-path }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
-          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools/windows_watch_restricted_token_probe.py'
-          $allow = @(
-            'SystemRoot', 'WINDIR', 'RUNNER_TEMP', 'GITHUB_WORKSPACE',
-            'GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF',
-            'GITHUB_WORKFLOW_REF', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'RUNNER_ARCH'
-          )
-          foreach ($key in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
-            if ($allow -notcontains [string]$key) {
-              [Environment]::SetEnvironmentVariable([string]$key, $null, 'Process')
+          try {
+            $python = $env:PREFLIGHT_PYTHON_EXE
+            if ([string]::IsNullOrWhiteSpace($python) -or
+                $python -notmatch '^[A-Za-z]:\\[^\x00-\x1f\x7f]+$' -or
+                $python -cne $python.Trim() -or
+                -not [System.IO.Path]::IsPathFullyQualified($python) -or
+                $python -cne [System.IO.Path]::GetFullPath($python)) {
+              throw 'Unusable setup-python executable'
             }
+            $executable = Get-Item -LiteralPath $python -ErrorAction Stop
+            if ($executable -isnot [System.IO.FileInfo] -or -not $executable.Exists -or
+                $executable.Name -ine 'python.exe' -or
+                ($executable.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+              throw 'Unusable setup-python executable'
+            }
+            $probe = Join-Path $env:GITHUB_WORKSPACE 'tools/windows_watch_restricted_token_probe.py'
+            $allow = @(
+              'SystemRoot', 'WINDIR', 'RUNNER_TEMP', 'GITHUB_WORKSPACE',
+              'GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF',
+              'GITHUB_WORKFLOW_REF', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'RUNNER_ARCH'
+            )
+            foreach ($key in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+              if ($allow -notcontains [string]$key) {
+                [Environment]::SetEnvironmentVariable([string]$key, $null, 'Process')
+              }
+            }
+            $env:Path = Join-Path $env:SystemRoot 'System32'
+            $env:TEMP = $env:RUNNER_TEMP
+            $env:TMP = $env:RUNNER_TEMP
+            # Suppress interpreter-level diagnostics until they match the
+            # probe's sanitized format, including if Python cannot open its script.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = @(& $python -I -B $probe 2>&1)
+            $code = $LASTEXITCODE
+          } catch {
+            Write-Host 'NO-GO: diagnostic runner could not prepare or launch trusted Python'
+            exit 1
           }
-          $env:Path = Join-Path $env:SystemRoot 'System32'
-          $env:TEMP = $env:RUNNER_TEMP
-          $env:TMP = $env:RUNNER_TEMP
-          # Suppress interpreter-level diagnostics until they match the
-          # probe's sanitized format, including if Python cannot open its script.
-          $PSNativeCommandUseErrorActionPreference = $false
-          $output = @(& $python -I -B $probe 2>&1)
-          $code = $LASTEXITCODE
           $pass = $false
           $shown = $false
           foreach ($entry in $output) {
-            $line = $entry.ToString().Trim()
+            $line = ([string]$entry).Trim()
             if ($line -ceq 'PASS: Windows Server build 26100, NTFS, non-admin medium token, same-user check, owner allow / admin-only deny, exact fixture files removed') {
               if ($code -eq 0) {
                 Write-Host $line

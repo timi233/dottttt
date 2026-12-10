@@ -41,3 +41,5 @@
 PYTHONPATH=. python -B evidence/local-model/framing_compare.py --port 18971 \
   --model dot-isolated-qwen-fixture --confirm-isolated-model
 ```
+
+[后续冷进程／热重用对照](COLD_WARM_EVIDENCE.md)在相同请求字节下复现了冷热差异，但没有复现原先 6/6 到 0/6 的具体分数。

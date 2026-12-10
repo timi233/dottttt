@@ -20,10 +20,12 @@
 
 [首次托管作业](https://github.com/timi233/dottttt/actions/runs/48464755601/job/148873832012) 因 Windows Server 2025 未找到 x64 的 3.12.16，在解释器准备阶段失败，探针没有执行。调整版本选择器只解决这一阶段的阻塞；必须等下一次同样受限的托管运行才知道令牌和 NTFS 对照的结果。
 
-工作流清空无关进程变量后，在限定的托管上下文运行：
+[第二次托管作业](https://github.com/timi233/dottttt/actions/runs/48465378420/job/148875929299) 成功准备了 CPython 3.12.10，但按 `PATH` 查找时同时命中正式解释器和 WindowsApps 别名，探针仍没有执行。现在只接受已固定的 setup-python 步骤提供的 [`python-path` 输出](https://github.com/actions/setup-python/blob/ece7cb06caefa5fff74198d8649806c4678c61a1/action.yml)：必须是单个、绝对、已存在的本地 `python.exe` 文件。值通过步骤环境传入，验证后清掉无关环境变量，再按该绝对路径启动。缺失或模糊就仅报告通用 NO-GO，不在 `PATH` 中寻找替代，也不打印解释器路径。新的托管作业尚未验证。
+
+工作流在限定的托管上下文按以下形式启动探针；这里的解释器指上一步已验证的绝对路径，不是按 `PATH` 重新解析：
 
 ```powershell
-python -I -B tools/windows_watch_restricted_token_probe.py
+& $python -I -B tools/windows_watch_restricted_token_probe.py
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
