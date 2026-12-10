@@ -16,7 +16,9 @@
 | 数据权限的差异 | 父进程能打开两份合成空文件的 `FILE_READ_DATA` 句柄；同 SID 的受限子进程仍能打开 owner-only 文件，必须对 admin-only 文件收到访问拒绝。文件丢失、共享错误或父进程也拒绝都不算通过。微软 [Mandatory Integrity Control](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control) 说明创建者可能给对象带来 high integrity，但系统默认仅禁止向上写（NO_WRITE_UP），不会仅因 medium token 而拒绝读；本探针在两个对照中均只请求读权限，不修改 mandatory label。若托管继承带来额外限制，正对照失败即 NO-GO，不放宽标签或 ACL。 |
 | 进程创建失败 | 常见错误 1314 代表现有 runner 未满足启动所需权限。例如系统可能要求父进程有 `SeIncreaseQuotaPrivilege`；限制版调用者主令牌并不总能绕开所有前提。失败只报告 NO-GO，不用管理员子进程替代、不授新特权、不用额外凭据，不改 runner 配置。 |
 
-单独的 `.github/workflows/windows-watch-preflight.yml` 只在 `feat/dot-benchmark` 推送修改本诊断的 3 个确切路径时触发。标准 `windows-2025` runner 使用和飞书验收一样的 actions 版本固定到提交 SHA，固定 Python 3.12.16 x64；只给内容读权限，不持久化 checkout 凭据，不传密钥，不配置缓存、不上传产物，不接受手动调度。该作业不得列入任何发布或合并必需检查。它会把非零结果显示为独立 NO-GO，不用后续命令吞掉失败。
+单独的 `.github/workflows/windows-watch-preflight.yml` 只在 `feat/dot-benchmark` 推送修改本诊断的 3 个确切路径时触发。标准 `windows-2025` runner 上，checkout 和 setup-python 固定到与飞书验收相同的提交 SHA；解释器沿用主 Windows 回归的 CPython 3.12 x64 选择器，不固定到具体补丁版本，实际版本以 setup-python 日志为准。只给内容读权限，不持久化 checkout 凭据，不传密钥，不配置缓存、不上传产物，不接受手动调度。该作业不得列入任何发布或合并必需检查。它会把非零结果显示为独立 NO-GO，不用后续命令吞掉失败。
+
+[首次托管作业](https://github.com/timi233/dottttt/actions/runs/48464755601/job/148873832012) 因 Windows Server 2025 未找到 x64 的 3.12.16，在解释器准备阶段失败，探针没有执行。调整版本选择器只解决这一阶段的阻塞；必须等下一次同样受限的托管运行才知道令牌和 NTFS 对照的结果。
 
 工作流清空无关进程变量后，在限定的托管上下文运行：
 
