@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {loadTomorrow, searchCities} = require('../lib/weather.js');
+const {loadTomorrow, loadToday, searchCities} = require('../lib/weather.js');
 
 const HOUR = 3600000;
 const FETCH_MS = Date.parse('2026-12-10T16:50:00Z');
@@ -237,3 +237,58 @@ test('bad window fails without an unrelated request and a different window canno
     assert.ok(evening.weather.apparentMin > morning.weather.apparentMax);
     assert.equal(m.requests.length, 2);
   }));
+
+test('today uses venue-local current date and never tomorrow temperatures', () =>
+  at(FETCH_MS, async () => {
+    const m = mockWx(request => {
+      const data = payload({hours: request.data.forecast_days * 24});
+      data.hourly.apparent_temperature[8] = 25;
+      return data;
+    });
+    const options = {city: JINAN, outing: {startHour: 8, endHour: 9}};
+    const today = await loadToday(m.api, options);
+    const tomorrow = await loadTomorrow(m.api, options);
+    assert.equal(today.weather.date, '2026-12-11');
+    assert.equal(today.weather.apparentMin, 25);
+    assert.equal(tomorrow.weather.date, '2026-12-12');
+    assert.equal(tomorrow.weather.apparentMin, 4);
+    assert.deepEqual(m.requests.map(req => req.data.forecast_days), [1, 2]);
+  }));
+
+test('today local time shrinks the sample window, even inside the fresh cache interval', () =>
+  at(Date.parse('2026-12-10T23:58:00Z'), async move => {
+    let net = true;
+    const m = mockWx(() => net ? payload({hours:24}) : 'NETWORK');
+    const options = {city: JINAN, outing: {startHour: 7, endHour: 12}};
+    const morning = await loadToday(m.api, options);
+    assert.equal(morning.weather.windowLabel, '08:00–12:00');
+    assert.equal(morning.weather.sampleCount, 4);
+    move(Date.parse('2026-12-11T00:02:00Z'));
+    net = false;
+    assert.equal((await loadToday(m.api, options)).status, 'weather_unavailable');
+    net = true;
+    const later = await loadToday(m.api, options);
+    assert.equal(later.weather.windowLabel, '09:00–12:00');
+    assert.equal(later.weather.sampleCount, 3);
+    assert.equal(m.requests.length, 3);
+    move(Date.parse('2026-12-11T04:15:00Z'));
+    const passed = await loadToday(m.api, options);
+    assert.deepEqual(passed, {status:'window_past', weather:null});
+  }));
+
+test('today does not automatically use fuzzy location without opt in, or reuse yesterday across local midnight', async () => {
+  const empty = mockWx(() => assert.fail('unexpected external request'));
+  assert.equal((await loadToday(empty.api)).status, 'needs_location');
+  assert.equal(empty.locationCalls.length, 0);
+  await at(Date.parse('2026-12-11T15:00:00Z'), async move => {
+    let mode = 'good';
+    const m = mockWx(() => mode === 'good' ? payload({hours:24}) : 'NETWORK');
+    const options = {city:JINAN, outing:{startHour:23,endHour:24}};
+    const old = await loadToday(m.api, options);
+    assert.equal(old.weather.date, '2026-12-11');
+    mode = 'bad';
+    move(Date.parse('2026-12-11T16:01:00Z'));
+    assert.deepEqual(await loadToday(m.api, options), {status:'weather_unavailable',weather:null});
+    assert.equal(m.requests.length, 2);
+  });
+});

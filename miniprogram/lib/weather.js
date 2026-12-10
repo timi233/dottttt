@@ -155,7 +155,7 @@ function atHour(local, date, window) {
   return local.date === date && local.minute === 0
     && local.hour >= window.startHour && local.hour < window.endHour;
 }
-function forecastSummary(payload, now, window) {
+function forecastSummary(payload, now, window, horizon) {
   const timezone = cleanTimeZone(payload.timezone);
   const hourly = payload.hourly;
   if (!timezone || !plainObject(hourly) || !Array.isArray(hourly.time) || !hourly.time.length
@@ -164,16 +164,22 @@ function forecastSummary(payload, now, window) {
     throw formatError('payload');
   }
   const clock = venueClock(timezone);
-  const date = nextDate(clock(now).date);
+  const day = clock(now).date;
+  const date = horizon === 0 ? day : nextDate(day);
   // Establish all intended wall-clock points independently of the response.
   // In particular a skipped or repeated DST hour must not look like a data
   // gap. Current official timezone offsets use 15-minute increments.
   const centre = Date.parse(date + 'T00:00:00Z');
   const expected = new Set();
+  let matchesWallHour = false;
   for (let t = centre - 15 * HOUR; t < centre + 39 * HOUR; t += HOUR / 4) {
-    if (atHour(clock(t), date, window)) expected.add(t / 1000);
+    if (atHour(clock(t), date, window)) {
+      matchesWallHour = true;
+      if (horizon !== 0 || t >= now) expected.add(t / 1000);
+    }
   }
-  if (!expected.size) throw formatError('payload');
+  if (!expected.size) throw formatError(horizon === 0 && matchesWallHour ? 'window_past' : 'payload');
+  const firstSample = expected.values().next().value * 1000;
   const samples = [];
   let last = 0;
   for (let i = 0; i < hourly.time.length; i++) {
@@ -189,7 +195,7 @@ function forecastSummary(payload, now, window) {
   }
   if (expected.size || !samples.length) throw formatError('payload');
   const apparent = samples.map(row => row.apparent);
-  return {
+  const weather = {
     date, timezone,
     apparentMin: Math.min(...apparent), apparentMax: Math.max(...apparent),
     morningApparent: (samples.find(row => row.hour >= 7 && row.hour <= 10) || {}).apparent ?? null,
@@ -197,8 +203,11 @@ function forecastSummary(payload, now, window) {
     windMax: Math.max(...samples.map(row => row.wind)), gustMax: Math.max(...samples.map(row => row.gust)),
     rainChanceMax: Math.max(...samples.map(row => row.probability)),
     precipitationTotal: Math.round(samples.reduce((sum, row) => sum + row.amount, 0) * 100) / 100,
-    sampleCount: samples.length, windowLabel: pad(window.startHour) + ':00–' + pad(window.endHour) + ':00',
+    sampleCount: samples.length,
+    windowLabel: pad(horizon === 0 ? samples[0].hour : window.startHour) + ':00–' + pad(window.endHour) + ':00',
   };
+  if (horizon === 0) weather.horizon = 'today';
+  return {weather, cacheThrough: horizon === 0 ? firstSample : null};
 }
 
 function getBucket(wxApi) {
@@ -213,10 +222,13 @@ function remember(bucket, key, weather) {
   bucket.set(key, weather);
   if (bucket.size > 12) bucket.delete(bucket.keys().next().value);
 }
-function freshEnough(weather, now, maximum) {
-  if (!weather || now < weather.fetchedAt || now - weather.fetchedAt >= maximum) return false;
-  try { return weather.date === nextDate(venueClock(weather.timezone)(now).date); }
-  catch (_) { return false; }
+function freshEnough(record, now, maximum, horizon) {
+  if (!record || now < record.weather.fetchedAt || now - record.weather.fetchedAt >= maximum
+      || (record.cacheThrough !== null && now > record.cacheThrough)) return false;
+  try {
+    const day = venueClock(record.weather.timezone)(now).date;
+    return record.weather.date === (horizon === 0 ? day : nextDate(day));
+  } catch (_) { return false; }
 }
 function present(weather, stale, source, label) {
   return {status: 'ready', weather: {...weather, stale, locationSource: source, cityLabel: label}};
@@ -227,7 +239,7 @@ function unavailable(status) { return {status, weather: null}; }
  * A chosen city wins over location. Only an explicit, consent-scoped boolean
  * may invoke WeChat's fuzzy location API. No precise API or raw-position return.
  */
-async function loadTomorrow(wxApi, options = {}) {
+async function load(wxApi, options, horizon) {
   if (!plainObject(options)) return unavailable('needs_location');
   const window = outingWindow(options.outing);
   if (!window) return unavailable('weather_unavailable');
@@ -252,30 +264,36 @@ async function loadTomorrow(wxApi, options = {}) {
   const label = city ? city.name : '附近';
   const request = {
     latitude: coordinates.latitude, longitude: coordinates.longitude, timezone: city?.timezone || 'auto',
-    hourly: FIELDS.join(','), forecast_days: 2, timeformat: 'unixtime',
+    hourly: FIELDS.join(','), forecast_days: horizon === 0 ? 1 : 2, timeformat: 'unixtime',
     temperature_unit: 'celsius', wind_speed_unit: 'kmh', precipitation_unit: 'mm',
   };
   const cache = getBucket(wxApi);
-  const key = [request.latitude, request.longitude, request.timezone, window.startHour, window.endHour].join('|');
+  const key = [horizon, request.latitude, request.longitude, request.timezone, window.startHour, window.endHour].join('|');
   const before = Date.now();
   if (cache) for (const [entryKey, entry] of cache) {
-    if (before < entry.fetchedAt || before - entry.fetchedAt >= MAX_STALE) cache.delete(entryKey);
+    if (before < entry.weather.fetchedAt || before - entry.weather.fetchedAt >= MAX_STALE) cache.delete(entryKey);
   }
   const cached = cache && cache.get(key);
-  if (freshEnough(cached, before, TTL)) return present(cached, false, source, label);
+  if (freshEnough(cached, before, TTL, horizon)) return present(cached.weather, false, source, label);
   try {
     const json = await getJson(wxApi, FORECAST, request);
     const readAt = Date.now();
-    const weather = {...forecastSummary(json, readAt, window), fetchedAt: readAt};
-    remember(cache, key, weather);
-    return present(weather, false, source, label);
+    const record = forecastSummary(json, readAt, window, horizon);
+    record.weather.fetchedAt = readAt;
+    remember(cache, key, record);
+    return present(record.weather, false, source, label);
   } catch (err) {
     const now = Date.now();
-    if (err && err.code === 'transport' && freshEnough(cached, now, MAX_STALE)) {
-      return present(cached, true, source, label);
+    if (err && err.code === 'window_past') return unavailable('window_past');
+    if (err && err.code === 'transport' && freshEnough(cached, now, MAX_STALE, horizon)) {
+      return present(cached.weather, true, source, label);
     }
     return unavailable('weather_unavailable');
   }
 }
 
-module.exports = {loadTomorrow, searchCities};
+// Preserve the original tomorrow method, result fields and fixed date scope.
+function loadTomorrow(wxApi, options = {}) { return load(wxApi, options, 1); }
+function loadToday(wxApi, options = {}) { return load(wxApi, options, 0); }
+
+module.exports = {loadTomorrow, loadToday, searchCities};

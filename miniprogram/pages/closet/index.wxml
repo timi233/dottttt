@@ -1,46 +1,62 @@
-<view class="page">
+<view class="page closet-page">
   <view class="closet-head">
-    <view class="caption closet-index">02 / YOUR CLOSET</view>
-    <view class="between closet-title-row">
-      <view><view class="section-title closet-title">我的衣橱</view><view class="helper">在这台设备收纳了 {{total}} 件</view></view>
-      <button class="action action--primary" bindtap="add">＋ 加衣服</button>
+    <view class="closet-kicker"><text>02</text><text>衣橱索引</text></view>
+    <view class="closet-title-row">
+      <view class="closet-heading">
+        <view class="section-title closet-title">我的衣橱</view>
+        <view class="closet-count">在这台设备收纳了 {{total}} 件</view>
+      </view>
+      <button class="closet-button closet-button--primary" bindtap="add"><text class="closet-plus" aria-hidden="true">+</text>加衣服</button>
     </view>
   </view>
-  <view wx:if="{{failed}}" class="panel">
-    <view class="section-title">暂未读到衣橱</view>
-    <view class="helper spacer-top">下拉或点下面重试，衣物不会被清空。</view>
-    <button class="action action--soft action--left" bindtap="reload">重试</button>
+  <view wx:if="{{failed}}" class="closet-state">
+    <view class="closet-state-kicker">读取衣橱</view>
+    <view class="section-title closet-state-title">暂未读到衣橱</view>
+    <view class="closet-state-copy">下拉或点下面重试，衣物不会被清空。</view>
+    <button class="closet-button closet-button--outline" bindtap="reload">重试</button>
   </view>
   <block wx:elif="{{total}}">
-    <view class="panel filter-panel">
-      <input class="field search" aria-label="搜索衣橱" value="{{query}}" maxlength="40" placeholder="搜衣服、颜色或风格" bindinput="onSearch" />
-      <view class="chip-row">
-        <button wx:for="{{groups}}" wx:key="*this" class="chip {{group === item ? 'chip--active' : ''}}" data-group="{{item}}" bindtap="onFilter">{{item}}</button>
+    <view class="closet-filters">
+      <view class="closet-search-bar">
+        <view class="closet-search-icon" aria-hidden="true"></view>
+        <input class="search" aria-label="搜索衣橱" value="{{query}}" maxlength="40" placeholder="搜衣服、颜色或风格" placeholder-class="closet-search-placeholder" bindinput="onSearch" />
+      </view>
+      <view class="closet-chips" aria-label="衣物品类">
+        <button wx:for="{{groups}}" wx:key="*this" class="closet-chip {{group === item ? 'closet-chip--active' : ''}}" data-group="{{item}}" bindtap="onFilter">{{item}}</button>
       </view>
     </view>
-    <view wx:if="{{garments.length}}" class="closet-grid">
-      <button wx:for="{{garments}}" wx:key="id" class="closet-item" data-id="{{item.id}}" bindtap="edit" aria-label="编辑{{item.name}}">
-        <view class="closet-image">
-          <image wx:if="{{item.photo}}" src="{{item.photo}}" mode="aspectFit" lazy-load />
-          <view wx:else class="silhouette" style="background:{{item.swatch}}"></view>
-        </view>
-        <view class="closet-meta">
-          <view class="caption">{{item.category}}</view>
-          <view class="closet-name">{{item.name}}</view>
-          <view wx:if="{{item.labels}}" class="micro closet-labels">{{item.labels}}</view>
-        </view>
-      </button>
+    <view wx:if="{{garments.length}}" class="closet-results">
+      <view class="closet-result-heading">
+        <text>{{group}}单品</text><text>{{garments.length}} 件</text>
+      </view>
+      <view class="closet-grid">
+        <button wx:for="{{garments}}" wx:key="id" class="closet-item" data-id="{{item.id}}" bindtap="edit" aria-label="编辑{{item.name}}">
+          <view class="closet-image">
+            <image wx:if="{{item.photo}}" src="{{item.photo}}" mode="aspectFit" lazy-load />
+            <view wx:else class="closet-no-photo">
+              <view class="closet-swatch" style="background:{{item.swatch}}"></view>
+              <text>无照片</text>
+            </view>
+          </view>
+          <view class="closet-meta">
+            <view class="closet-category">{{item.category}}</view>
+            <view class="closet-name">{{item.name}}</view>
+            <view wx:if="{{item.labels}}" class="closet-labels">{{item.labels}}</view>
+          </view>
+        </button>
+      </view>
     </view>
-    <view wx:else class="panel">
-      <view class="section-title">没找到这件</view>
-      <view class="helper spacer-top">可以换个关键词，或查看全部衣服。</view>
-      <button class="action action--soft action--left" bindtap="clearFilters">查看全部</button>
+    <view wx:else class="closet-state">
+      <view class="closet-state-kicker">筛选结果</view>
+      <view class="section-title closet-state-title">没找到这件</view>
+      <view class="closet-state-copy">可以换个关键词，或查看全部衣服。</view>
+      <button class="closet-button closet-button--outline" bindtap="clearFilters">查看全部</button>
     </view>
   </block>
-  <view wx:else class="panel closet-empty">
-    <view class="closet-empty-mark" aria-hidden="true">✳</view>
-    <view class="section-title">不用一次拍完整柜</view>
-    <view class="helper spacer-top">先拍最常穿的几件。小程序会从你的衣橱里找明天的组合。</view>
-    <button class="action action--primary action--left" bindtap="add">添加第一件</button>
+  <view wx:else class="closet-state closet-state--empty">
+    <view class="closet-state-kicker">衣橱第一件</view>
+    <view class="section-title closet-state-title">不用一次拍完整柜</view>
+    <view class="closet-state-copy">先拍最常穿的几件。小程序会从你的衣橱里找明天的组合。</view>
+    <button class="closet-button closet-button--primary" bindtap="add">添加第一件</button>
   </view>
 </view>

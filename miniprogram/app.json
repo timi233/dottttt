@@ -1,18 +1,18 @@
 {
-  "pages": ["pages/tomorrow/index", "pages/closet/index", "pages/garment/index"],
+  "pages": ["pages/tomorrow/index", "pages/closet/index", "pages/garment/index", "pages/choices/choices"],
   "window": {
     "navigationBarTitleText": "明日衣橱",
-    "navigationBarBackgroundColor": "#f7f3ee",
+    "navigationBarBackgroundColor": "#F6F4ED",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#f7f3ee"
+    "backgroundColor": "#F6F4ED"
   },
   "tabBar": {
-    "color": "#6d625c",
-    "selectedColor": "#703c48",
-    "backgroundColor": "#fffbf7",
+    "color": "#4F5D54",
+    "selectedColor": "#24493C",
+    "backgroundColor": "#FFFCF5",
     "borderStyle": "white",
     "list": [
-      {"pagePath": "pages/tomorrow/index", "text": "明日搭配"},
+      {"pagePath": "pages/tomorrow/index", "text": "做决定"},
       {"pagePath": "pages/closet/index", "text": "我的衣橱"}
     ]
   },

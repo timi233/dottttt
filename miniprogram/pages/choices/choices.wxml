@@ -1,0 +1,149 @@
+<view class="page choices-page choices-page--{{kind}}">
+  <view class="choice-hero">
+    <view class="choice-kicker">周末路线手记 · {{kind === 'food' ? '吃' : '玩'}}</view>
+    <view class="choice-hero-row">
+      <view><view class="choice-title">{{copy.title}}<text>。</text></view><view class="choice-lead">{{copy.lead}}</view></view>
+
+    </view>
+    <view class="choice-segment">
+      <button class="choice-segment-btn {{kind === 'food' ? 'choice-segment-btn--selected' : ''}}" data-kind="food" bindtap="switchKind" aria-label="切换到吃什么">吃什么</button>
+      <button class="choice-segment-btn {{kind === 'play' ? 'choice-segment-btn--selected' : ''}}" data-kind="play" bindtap="switchKind" aria-label="切换到去哪玩">去哪玩</button>
+    </view>
+  </view>
+
+  <view class="panel choice-panel choice-context">
+    <view class="choice-panel-head">
+      <view class="choice-section-title">{{copy.contextTitle}}</view>
+      <button class="choice-btn choice-btn--ghost" bindtap="showHistory">历史 {{entriesCount}}</button>
+    </view>
+    <view wx:if="{{result}}" class="choice-result" aria-role="status">
+      <view class="choice-result-head"><view class="choice-result-meta">{{copy.resultTitle}} · {{result.ratingText}}</view><button class="choice-btn choice-btn--ghost choice-result-next" bindtap="draw">换一个</button></view>
+      <view class="choice-result-title">{{result.venue}}</view>
+      <view wx:if="{{result.detail}}" class="choice-result-detail">{{result.detail}}</view>
+      <view class="choice-result-sub">{{result.labels}}{{result.dateText ? ' · ' + result.dateText : ''}}</view>
+    </view>
+    <view class="choice-grid">
+      <view class="choice-col">
+        <label for="draw-city" class="choice-label">城市</label>
+        <input id="draw-city" class="choice-input" value="{{context.city}}" maxlength="60" data-field="city" bindinput="onContext" placeholder="如：济南" />
+      </view>
+      <view class="choice-col">
+        <label for="draw-scope" class="choice-label">{{copy.scopeLabel}}</label>
+        <input id="draw-scope" class="choice-input" value="{{scope}}" maxlength="{{kind === 'food' ? 80 : 60}}" data-field="scope" bindinput="onContext" placeholder="{{copy.scopePlaceholder}}" />
+      </view>
+    </view>
+    <view wx:if="{{citySuggestions.length}}" class="choice-known">
+      <view class="choice-hint">历史城市</view>
+      <view class="choice-chips">
+        <button wx:for="{{citySuggestions}}" wx:key="*this" class="choice-chip {{context.city === item ? 'choice-chip--selected' : ''}}" data-field="city" data-value="{{item}}" bindtap="tapContext">{{item}}</button>
+      </view>
+    </view>
+    <view wx:if="{{scopeSuggestions.length}}" class="choice-known">
+      <view class="choice-hint">{{kind === 'food' ? '这个城市去过的商场' : '这个城市去过的区县'}}</view>
+      <view class="choice-chips">
+        <button wx:for="{{scopeSuggestions}}" wx:key="*this" class="choice-chip {{scope === item ? 'choice-chip--selected' : ''}}" data-field="scope" data-value="{{item}}" bindtap="tapContext">{{item}}</button>
+      </view>
+    </view>
+
+    <view wx:if="{{!ready}}" class="choice-hint choice-draw-note">{{kind === 'food' ? '先选城市和商场，再从那里的好评里抽。' : '选个城市即可；加区县可以缩小范围。'}}</view>
+    <view wx:elif="{{contextNote}}" class="choice-hint choice-draw-note" aria-role="status">{{contextNote}}</view>
+    <button wx:if="{{!result}}" class="choice-btn choice-btn--primary choice-draw" bindtap="draw" disabled="{{!ready || storageError}}">抽一个</button>
+    <view wx:if="{{storageError}}" class="choice-status" aria-role="status">{{error}}<button class="choice-btn choice-btn--ghost" bindtap="reload">重试</button></view>
+    <view wx:if="{{drawMessage}}" class="choice-status" aria-role="status">{{drawMessage}}</view>
+  </view>
+
+  <view class="choice-panel choice-entry">
+    <view class="choice-panel-head">
+      <view><view class="choice-section-title">{{formOpen && form.id ? copy.edit : copy.track}}</view><view class="choice-hint">{{formOpen ? copy.pool + '，不喜欢也能记。' : '把真正去过的留下来。'}}</view></view>
+      <button wx:if="{{!formOpen}}" class="choice-btn choice-btn--soft" bindtap="openForm" disabled="{{storageError}}">记录一次</button>
+      <button wx:else class="choice-btn choice-btn--ghost" bindtap="closeForm">收起</button>
+    </view>
+
+    <view wx:if="{{formOpen}}" id="choice-entry">
+      <view class="choice-quick">
+        <label for="entry-quick" class="choice-label">一句话快填 <text>可选</text></label>
+        <view class="choice-hint">{{copy.quickHelp}}</view>
+        <view class="choice-inline">
+          <input id="entry-quick" class="choice-input choice-input--flex" value="{{quick}}" maxlength="180" bindinput="onQuick" confirm-type="done" bindconfirm="prepareQuick" placeholder="{{copy.quickPlaceholder}}" />
+          <button class="choice-btn choice-btn--soft" bindtap="prepareQuick">预览</button>
+        </view>
+        <view wx:if="{{suggestion}}" class="choice-suggestion">
+          <view>将建议填入：{{suggestion.summary}}</view>
+          <button class="choice-btn choice-btn--soft" bindtap="acceptQuick">填到下方</button>
+        </view>
+        <button wx:if="{{quickUndo}}" class="choice-btn choice-btn--ghost" bindtap="undoQuickFill">撤销快填</button>
+      </view>
+
+      <view class="choice-grid">
+        <view class="choice-col">
+          <label for="entry-city" class="choice-label">城市</label>
+          <input id="entry-city" class="choice-input" value="{{form.city}}" data-field="city" maxlength="60" bindinput="onField" placeholder="如：济南" />
+        </view>
+        <view wx:if="{{kind === 'food'}}" class="choice-col">
+          <label for="entry-mall" class="choice-label">商场</label>
+          <input id="entry-mall" class="choice-input" value="{{form.mall}}" data-field="mall" maxlength="80" bindinput="onField" placeholder="如：万象城" />
+        </view>
+        <view wx:else class="choice-col">
+          <label for="entry-district" class="choice-label">区县</label>
+          <input id="entry-district" class="choice-input" value="{{form.district}}" data-field="district" maxlength="60" bindinput="onField" placeholder="如：历下区" />
+        </view>
+      </view>
+      <view class="choice-grid">
+        <view class="choice-col">
+          <label for="entry-venue" class="choice-label">{{copy.venue}}</label>
+          <input id="entry-venue" class="choice-input" value="{{form.venue}}" data-field="venue" maxlength="80" bindinput="onField" placeholder="{{copy.venuePlaceholder}}" />
+        </view>
+        <view class="choice-col">
+          <label for="entry-detail" class="choice-label">{{copy.detail}}</label>
+          <input id="entry-detail" class="choice-input" value="{{form.detail}}" data-field="detail" maxlength="140" bindinput="onField" placeholder="{{copy.detailPlaceholder}}" />
+        </view>
+      </view>
+      <view wx:if="{{formExtra}}" class="choice-form-section">
+        <label for="entry-extra" class="choice-label">{{kind === 'play' ? '所在商场' : '区县'}} <text>选填</text></label>
+        <input id="entry-extra" class="choice-input" value="{{kind === 'play' ? form.mall : form.district}}" data-field="{{kind === 'play' ? 'mall' : 'district'}}" maxlength="{{kind === 'play' ? 80 : 60}}" bindinput="onField" placeholder="{{kind === 'play' ? '实际在商场里才填' : '如：历下区'}}" />
+      </view>
+      <button wx:else class="choice-btn choice-btn--ghost" bindtap="showExtra">{{kind === 'play' ? '＋ 所在商场（选填）' : '＋ 区县（选填）'}}</button>
+      <view class="choice-form-section">
+        <view class="choice-label">体验日期 <text>可选</text></view>
+        <picker mode="date" value="{{form.visitedAt}}" bindchange="onDate" aria-label="选择体验日期">
+          <view class="choice-date">{{form.visitedAt || '默认记为今天'}}<text>›</text></view>
+        </picker>
+      </view>
+      <view class="choice-form-section">
+        <view class="choice-label">你觉得？</view>
+        <view class="choice-chips">
+          <button class="choice-chip {{form.rating === 'liked' ? 'choice-chip--selected' : ''}}" data-value="liked" bindtap="chooseRating">{{copy.liked}}</button>
+          <button class="choice-chip {{form.rating === 'disliked' ? 'choice-chip--selected' : ''}}" data-value="disliked" bindtap="chooseRating">{{copy.disliked}}</button>
+        </view>
+      </view>
+      <view wx:if="{{formError}}" class="choice-status" aria-role="status">{{formError}}</view>
+      <button class="choice-btn choice-btn--primary choice-btn--block choice-save" bindtap="save" loading="{{saving}}" disabled="{{saving}}">{{form.id ? '保存修改' : '记到历史'}}</button>
+    </view>
+  </view>
+
+  <view id="choice-history" class="choice-panel choice-history">
+    <view class="choice-panel-head">
+      <view class="choice-section-title">体验历史</view><view class="choice-count">{{likedCount}} 条好评</view>
+    </view>
+    <view wx:if="{{historyUndo}}" class="choice-undo" aria-role="status"><view>{{historyUndo}}</view><button class="choice-btn choice-btn--ghost" bindtap="undoRating">撤销</button></view>
+    <view wx:if="{{flash}}" class="choice-status" aria-role="status">{{flash}}</view>
+    <view wx:if="{{!history.length && !storageError}}" class="choice-empty">还没有记录。把喜欢与不喜欢的都留在这里。</view>
+    <view wx:for="{{history}}" wx:key="id" class="choice-row">
+      <view class="choice-history-head">
+        <view class="choice-history-main">
+          <view class="choice-history-title">{{item.venue}}</view>
+          <view wx:if="{{item.detail}}" class="choice-history-detail">{{item.detail}}</view>
+        </view>
+        <view class="choice-badge {{item.rating === 'liked' ? 'choice-badge--liked' : ''}}">{{item.ratingText}}</view>
+      </view>
+      <view class="choice-history-labels">{{item.labels}}{{item.dateText ? ' ｜ ' + item.dateText : ''}}</view>
+      <view class="choice-history-actions">
+        <button class="choice-btn choice-btn--ghost" data-id="{{item.id}}" bindtap="edit">编辑</button>
+        <button class="choice-btn choice-btn--ghost" data-id="{{item.id}}" bindtap="changeRating">改为{{item.rating === 'liked' ? copy.disliked : copy.liked}}</button>
+        <button class="choice-btn choice-btn--ghost choice-delete" data-id="{{item.id}}" bindtap="remove" disabled="{{deleting}}">移除</button>
+      </view>
+    </view>
+    <button wx:if="{{moreHistory}}" class="choice-btn choice-btn--soft choice-more" bindtap="more">查看更多</button>
+  </view>
+  <view class="footnote">只从你自己记过的地方抽。记录留在当前设备。</view>
+</view>
