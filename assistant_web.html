@@ -27,6 +27,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <section class="proposal-tray" id="proposalTray" aria-labelledby="proposalTitle" hidden>
 <h3 id="proposalTitle" tabindex="-1">本机会话提议</h3><ul class="proposal-list" id="proposalList" aria-live="polite"></ul>
 </section>
+<section id="turnTray" class="proposal-tray" aria-label="未完成的回复" hidden>
+<ul id="turnList" class="proposal-list" aria-live="polite"></ul></section>
 <form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
 <div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button></div>
 <details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
@@ -51,7 +53,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
-const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,ready:false};
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
 const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
 const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value);
@@ -59,6 +61,9 @@ function savedOffset(){
  try{const value=localStorage.getItem(offsetKey);return validOffset(value)?value:''}catch{return ''}
 }
 let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
+let trackedRows=[], trackedRevision=0, unacknowledgedTurn=null;
+const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
+const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
@@ -86,9 +91,9 @@ function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.activ
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
 async function select(id,focus=false){
  if(sending||threadBusy)return;
- active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);draw();
+ active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();draw();
  const rev=++historyVersion;
- if(id)void loadProposals(id);
+ if(id){void loadProposals(id);void loadTracked(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
  try{const d=await api('/threads/'+encodeURIComponent(id));
@@ -109,6 +114,40 @@ function records(id,rows,empty,build){
  const list=$(id);list.replaceChildren();
  if(!rows.length){list.append(tag('li',empty,'meta'));return}
  for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
+}
+function resetTracked(){++trackedRevision;trackedRows=[];paintTracked()}
+function paintTracked(){
+ const tray=$('turnTray'), list=$('turnList');list.replaceChildren();
+ const rows=state.turn_resume_enabled&&active?trackedRows.filter(r=>r.thread_id===active&&Object.hasOwn(trackedLabels,r.state)).slice(0,3):[];
+ tray.hidden=!rows.length;
+ for(const r of rows){
+  const row=tag('li',null,'proposal-card');
+  row.append(tag('p',trackedLabels[r.state]),tag('p',textOf(r.user_message||{}).slice(0,180),'meta wrap'));
+  if(r.retryable===true){
+   const button=btn('继续这条回复',()=>retryTracked(r.thread_id,r.id,r.attempts));button.disabled=sending||threadBusy;
+   row.append(button);
+  }
+  list.append(row);
+ }
+}
+async function loadTracked(thread){
+ if(!thread||!state.turn_resume_enabled)return;
+ const rev=++trackedRevision;
+ try{const doc=await api(trackedPath(thread));
+  if(active!==thread||rev!==trackedRevision||!Array.isArray(doc.turns))return;
+  const rows=doc.turns.filter(r=>r&&r.thread_id===thread&&typeof r.id==='string');
+  const previous=JSON.stringify(trackedRows);trackedRows=rows;
+  if(previous!==JSON.stringify(rows))paintTracked();
+ }catch{/* Normal chat is still usable; do not generate or retry on read failure. */}
+}
+async function retryTracked(thread,id,attempts){
+ if(active!==thread||sending||threadBusy||!trackedRows.some(x=>x.id===id&&x.retryable===true&&x.attempts===attempts))return;
+ sending=true;draw();paintTracked();say('正在继续这条回复…');
+ try{
+  const doc=await api(trackedPath(thread),{id,retry:true,expected_attempts:attempts});
+  if(active===thread&&Array.isArray(doc.messages)){msgList(doc.messages,true);say(doc.turn?.state==='complete'?'回复已保存。':trackedLabels[doc.turn?.state]||'请核对回复状态。')}
+ }catch(e){if(active===thread)say(e.message+' 请先核对回复状态。')}
+ finally{sending=false;draw();paintTracked();if(active===thread)void loadTracked(thread)}
 }
 const proposalPath=id=>'/threads/'+encodeURIComponent(id)+'/proposals';
 const proposalKey=(thread,id)=>thread+':'+id;
@@ -260,9 +299,10 @@ async function refresh(first=false){
  const rev=++version,d=await api();if(rev!==version)return;
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions'])state[k]=Array.isArray(d[k])?d[k]:[];
  const proposalsWereEnabled=state.chat_proposals_enabled;
- state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.ready=true;
+ state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
  if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
+ if(!first&&!sending&&active)void loadTracked(active);
  state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
@@ -276,15 +316,15 @@ async function act(path,payload,success,after){
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
  if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
- active=id;localActive(id);++historyVersion;resetProposals(id);messageKey='';msgList([]);await refresh();return id;
+ active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();messageKey='';msgList([]);await refresh();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
 async function sendMessage(proposeFirst){
  if(!state.ready||sending||threadBusy)return;
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
- sending=true;++historyVersion;draw();say('');proposalHint();
- let checking=false;
+ sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
+ let checking=false,workId=null,workThread=null;
  try{
   let id=active;if(!id)id=await makeThread(text.slice(0,36));
   if(proposeFirst&&state.chat_proposals_enabled){
@@ -305,16 +345,29 @@ async function sendMessage(proposeFirst){
    if(result.status!=='abstain')throw Error('本机未返回可识别的提议状态。');
    checking=false;
   }
-  const reply=await api('/threads/'+encodeURIComponent(id),{text});
+  let reply;
+  if(state.turn_resume_enabled&&typeof crypto.randomUUID==='function'){
+   workId=unacknowledgedTurn?.thread===id&&unacknowledgedTurn.text===text?unacknowledgedTurn.id:crypto.randomUUID();
+   workThread=id;unacknowledgedTurn={thread:id,text,id:workId};
+   reply=await api(trackedPath(id),{id:workId,text});
+   if(reply.turn?.user_message)unacknowledgedTurn=null;
+  }else reply=await api('/threads/'+encodeURIComponent(id),{text});
   if(active!==id)return;
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
-  msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';await refresh();
+  msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';
+  if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
+  await refresh();
  }catch(err){
   if(checking){
    proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);
    if(active)void loadProposals(active);
+  }else if(workId&&active===workThread){
+   say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
+   try{const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId));
+    if(active===workThread&&found.turn?.user_message){unacknowledgedTurn=null;if($('prompt').value===raw)$('prompt').value='';reopenHistory(workThread)}
+   }catch{/* If saving was not confirmed, preserve the unsent editor. */}
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
- }finally{sending=false;draw()}
+ }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }
 $('sendForm').onsubmit=e=>{e.preventDefault();void sendMessage(true)};
 $('chatOnly').onclick=()=>{if(!$('chatOnly').hidden)void sendMessage(false)};

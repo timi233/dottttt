@@ -12,6 +12,11 @@ from zoneinfo import ZoneInfoNotFoundError
 
 PROPOSAL_TTL = timedelta(minutes=15)
 PROPOSAL_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+TURN_TTL = timedelta(hours=24)
+TURN_LEASE = timedelta(seconds=120)
+MAX_TURN_ATTEMPTS = 3
+TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+
 
 
 TASK_ALERT_SCHEMA = """CREATE TABLE IF NOT EXISTS assistant_task_alerts(
@@ -44,6 +49,12 @@ def new_id():
     return uuid4().hex
 
 
+def _operation_id(value):
+    if not isinstance(value, str) or not TURN_ID.fullmatch(value):
+        raise ValueError("turn ID must be a canonical UUID v4")
+    return value
+
+
 class AssistantStore:
     """Thread-safe managed connection to a private, trusted local workspace."""
     def __init__(self, db_path):
@@ -60,6 +71,22 @@ class AssistantStore:
               id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES assistant_threads(id),
               role TEXT NOT NULL,text TEXT NOT NULL,created_at TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS thread_history ON assistant_messages(thread_id);
+            CREATE TABLE IF NOT EXISTS assistant_turn_operations(
+              id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES assistant_threads(id),
+              user_message_id TEXT NOT NULL UNIQUE REFERENCES assistant_messages(id),
+              assistant_message_id TEXT UNIQUE REFERENCES assistant_messages(id),
+              state TEXT NOT NULL CHECK(state IN
+                ('pending','running','failed','unknown','complete','superseded')),
+              attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 3),
+              attempt_id TEXT UNIQUE, lease_until TEXT,
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+              CHECK ((attempts=0) = (attempt_id IS NULL)),
+              CHECK ((state='running') = (lease_until IS NOT NULL)),
+              CHECK ((state='complete') = (assistant_message_id IS NOT NULL)),
+              CHECK (state IN ('pending','superseded') OR attempts>0),
+              CHECK (state<>'pending' OR attempts=0));
+            CREATE INDEX IF NOT EXISTS assistant_turn_thread
+              ON assistant_turn_operations(thread_id);
             CREATE TABLE IF NOT EXISTS assistant_memory(
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS assistant_reminders(
@@ -162,6 +189,182 @@ class AssistantStore:
             self._one("threads", thread_id)
             return self._insert("messages", id=new_id(), thread_id=thread_id, role=role,
                                 text=field(text, 32768), created_at=utc())
+
+    def _turn_row(self, thread_id, operation_id):
+        row = self._db.execute("""
+            SELECT * FROM assistant_turn_operations WHERE thread_id=? AND id=?
+        """, (field(thread_id, 128), _operation_id(operation_id))).fetchone()
+        if row is None:
+            raise ValueError("unknown turn in this conversation")
+        return dict(row)
+
+    def _turn_has_newer_user(self, row):
+        return self._db.execute("""
+            SELECT 1 FROM assistant_messages
+             WHERE thread_id=? AND role='user' AND rowid > (
+                SELECT rowid FROM assistant_messages
+                 WHERE id=? AND thread_id=? AND role='user'
+             ) LIMIT 1
+        """, (row["thread_id"], row["user_message_id"], row["thread_id"])).fetchone() is not None
+
+    def _turn_view(self, row, moment):
+        state = row["state"]
+        if state not in ("complete", "superseded") and self._turn_has_newer_user(row):
+            state = "superseded"
+        elif state == "running" and row["lease_until"] <= moment:
+            # Lease elapsed without a local receipt. The previous model call,
+            # if any, might still have run; do not call that success or failure.
+            state = "unknown"
+        elif state == "pending" and row["expires_at"] <= moment:
+            state = "expired"
+        assistant = row["assistant_message_id"]
+        return {**{key: row[key] for key in (
+                    "id", "thread_id", "attempts", "created_at", "updated_at", "expires_at")},
+                "state": state, "max_attempts": MAX_TURN_ATTEMPTS,
+                "retryable": (state in ("pending", "failed", "unknown")
+                              and row["attempts"] < MAX_TURN_ATTEMPTS
+                              and row["expires_at"] > moment),
+                "lease_until": row["lease_until"] if state in ("running", "unknown") else None,
+                "user_message": self._one("messages", row["user_message_id"]),
+                "assistant_message": self._one("messages", assistant) if assistant else None}
+
+    def _turn_supersede(self, row, moment):
+        if row["state"] not in ("complete", "superseded") and self._turn_has_newer_user(row):
+            self._db.execute("""
+                UPDATE assistant_turn_operations SET state='superseded',lease_until=NULL,updated_at=?
+                WHERE id=?
+            """, (moment, row["id"]))
+            return {**row, "state": "superseded", "lease_until": None, "updated_at": moment}
+        return row
+
+    def begin_turn(self, thread_id, operation_id, text, *, now=None):
+        """Store explicit user text once. The caller must get a separate claim."""
+        operation_id, text = _operation_id(operation_id), field(text, 8000)
+        with self._tx(True):
+            self._one("threads", thread_id)
+            moment = utc(now)
+            row = self._db.execute("SELECT * FROM assistant_turn_operations WHERE id=?",
+                                   (operation_id,)).fetchone()
+            if row is not None:
+                # Do not reveal the old thread or payload to a mismatched reuse.
+                if row["thread_id"] != thread_id or self._one("messages", row["user_message_id"])["text"] != text:
+                    raise ValueError("turn ID cannot be reused with this conversation or message")
+                return {"created": False, "turn": self._turn_view(row, moment)}
+            message = self._insert("messages", id=new_id(), thread_id=thread_id,
+                                   role="user", text=text, created_at=moment)
+            self._db.execute("""
+                UPDATE assistant_turn_operations SET state='superseded',lease_until=NULL,updated_at=?
+                WHERE thread_id=? AND state NOT IN ('complete','superseded')
+            """, (moment, thread_id))
+            row = self._insert("turn_operations", id=operation_id, thread_id=thread_id,
+                user_message_id=message["id"], assistant_message_id=None, state="pending", attempts=0,
+                attempt_id=None, lease_until=None, created_at=moment, updated_at=moment,
+                expires_at=utc(datetime.fromisoformat(moment) + TURN_TTL))
+            return {"created": True, "turn": self._turn_view(row, moment)}
+
+    def turn_status(self, thread_id, operation_id, *, now=None):
+        """Return local evidence only: this never claims or calls a model."""
+        with self._tx():
+            return self._turn_view(self._turn_row(thread_id, operation_id), utc(now))
+
+    def tracked_turns(self, thread_id, *, now=None):
+        """Bounded recovery views for recent operations not already replied to."""
+        with self._tx():
+            self._one("threads", thread_id)
+            moment = utc(now)
+            return [self._turn_view(row, moment) for row in self._rows("""
+                SELECT * FROM assistant_turn_operations
+                WHERE thread_id=? AND state<>'complete' AND expires_at>?
+                ORDER BY rowid DESC LIMIT 25
+            """, (thread_id, moment))]
+
+    def claim_turn(self, thread_id, operation_id, *, retry=False, expected_attempts=None, now=None):
+        """Reserve one local attempt. Nothing in this store invokes a model.
+
+        The normal initial caller claims only a newly accepted operation. An
+        explicit UI retry supplies the displayed attempts value; retransmitting
+        that same request cannot reserve a further attempt after a late failure.
+        """
+        if type(retry) is not bool or (retry and (
+                type(expected_attempts) is not int or not 0 <= expected_attempts <= MAX_TURN_ATTEMPTS
+                )) or (not retry and expected_attempts is not None):
+            raise ValueError("retry requires the displayed attempt count")
+        with self._tx(True):
+            moment = utc(now)
+            row = self._turn_supersede(self._turn_row(thread_id, operation_id), moment)
+            view = self._turn_view(row, moment)
+            if (not view["retryable"] or (retry and row["attempts"] != expected_attempts)
+                    or (not retry and view["state"] != "pending")):
+                return {"turn": view, "attempt_id": None, "history": None}
+            history = self._rows("""
+                SELECT id,thread_id,role,text,created_at FROM (
+                    SELECT rowid,id,thread_id,role,text,created_at FROM assistant_messages
+                    WHERE thread_id=? AND rowid <= (
+                       SELECT rowid FROM assistant_messages
+                       WHERE id=? AND thread_id=? AND role='user'
+                    )
+                    ORDER BY rowid DESC LIMIT 24
+                ) ORDER BY rowid
+            """, (thread_id, row["user_message_id"], thread_id))
+            if not history or history[-1]["id"] != row["user_message_id"]:
+                raise ValueError("original user message unavailable")
+            lease = utc(datetime.fromisoformat(moment) + TURN_LEASE)
+            attempt = token_urlsafe(32)
+            attempts = row["attempts"] + 1
+            self._db.execute("""
+                UPDATE assistant_turn_operations
+                SET state='running',attempts=?,attempt_id=?,lease_until=?,updated_at=? WHERE id=?
+            """, (attempts, attempt, lease, moment, operation_id))
+            updated = {**row, "state": "running", "attempts": attempts, "attempt_id": attempt,
+                       "lease_until": lease, "updated_at": moment}
+            return {"turn": self._turn_view(updated, moment), "attempt_id": attempt, "history": history}
+
+    def _turn_attempt(self, thread_id, operation_id, attempt_id, moment):
+        if not isinstance(attempt_id, str) or not PROPOSAL_ID.fullmatch(attempt_id):
+            raise ValueError("unknown or superseded turn attempt")
+        row = self._turn_row(thread_id, operation_id)
+        if row["attempt_id"] != attempt_id:
+            raise ValueError("unknown or superseded turn attempt")
+        return self._turn_supersede(row, moment)
+
+    def complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now=None):
+        """Append and receipt one real validated local reply in the same transaction."""
+        reply = field(reply, 16000)
+        with self._tx(True):
+            moment = utc(now)
+            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment)
+            if row["state"] in ("complete", "superseded"):
+                return self._turn_view(row, moment)
+            if row["state"] != "running":
+                raise ValueError("turn attempt already closed without a reply")
+            if row["expires_at"] <= moment:
+                return self._close_turn_attempt(row, "unknown", moment)
+            message = self._insert("messages", id=new_id(), thread_id=thread_id,
+                                   role="assistant", text=reply, created_at=moment)
+            self._db.execute("""
+                UPDATE assistant_turn_operations SET state='complete',lease_until=NULL,
+                    updated_at=?,assistant_message_id=? WHERE id=?
+            """, (moment, message["id"], operation_id))
+            return self._turn_view({**row, "state": "complete", "lease_until": None,
+                                    "updated_at": moment, "assistant_message_id": message["id"]}, moment)
+
+    def _close_turn_attempt(self, row, state, moment):
+        self._db.execute("""
+            UPDATE assistant_turn_operations SET state=?,lease_until=NULL,updated_at=? WHERE id=?
+        """, (state, moment, row["id"]))
+        return self._turn_view({**row, "state": state, "lease_until": None,
+                                "updated_at": moment}, moment)
+
+    def fail_turn(self, thread_id, operation_id, attempt_id, *, unknown=False, now=None):
+        """Close an attempt without appending a synthetic assistant reply/error."""
+        if type(unknown) is not bool:
+            raise ValueError("unknown must be boolean")
+        with self._tx(True):
+            moment = utc(now)
+            row = self._turn_attempt(thread_id, operation_id, attempt_id, moment)
+            if row["state"] != "running":
+                return self._turn_view(row, moment)
+            return self._close_turn_attempt(row, "unknown" if unknown else "failed", moment)
 
     def _proposal_source(self, thread_id, message_id):
         self._one("threads", thread_id)

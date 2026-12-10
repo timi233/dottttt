@@ -12,6 +12,7 @@ from assistant_proposal import propose
 
 ROOT = "/api/assistant"
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
+TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 PROPOSALS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/proposals\Z")
 ZONE_OFFSET = re.compile(r"([+-])(0[0-9]|1[0-4]):([0-5][0-9])\Z")
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\Z")
@@ -150,9 +151,12 @@ class AssistantAPI:
                 deadline.cancel()
             conn.close()
 
-    def _turn(self, key, text):
+    def _thread_lock(self, key):
         bucket = int.from_bytes(hashlib.sha256(key.encode()).digest()[:2], "big") % len(self._locks)
-        lock = self._locks[bucket]
+        return self._locks[bucket]
+
+    def _turn(self, key, text):
+        lock = self._thread_lock(key)
         if not lock.acquire(timeout=5):
             raise ValueError("此对话正有请求在处理，请稍后再试")
         try:
@@ -163,6 +167,29 @@ class AssistantAPI:
                 reply = OFFLINE
             self.store.append(key, "assistant", reply)
             return {"messages": self.store.history(key)}
+        finally:
+            lock.release()
+
+    def _tracked_turn(self, key, op, *, text=None, retry=False, expected_attempts=None):
+        lock = self._thread_lock(key)
+        if not lock.acquire(timeout=5):
+            raise ValueError("此对话正有请求在处理。先查看已有状态，不要重复发送。")
+        try:
+            if not retry:
+                started = self.store.begin_turn(key, op, text)
+                if not started["created"]:
+                    return started["turn"]
+            claim = (self.store.claim_turn(key, op, retry=True, expected_attempts=expected_attempts)
+                     if retry else self.store.claim_turn(key, op))
+            attempt = claim["attempt_id"]
+            if attempt is None:
+                return claim["turn"]
+            reply = self._answer(claim["history"], self.store.memory()) if self.model else OFFLINE
+            if reply == MODEL_ERROR:
+                # The provider may have worked even though no usable answer
+                # was received. Never announce success or log a fake reply.
+                return self.store.fail_turn(key, op, attempt, unknown=True)
+            return self.store.complete_turn(key, op, attempt, reply)
         finally:
             lock.release()
 
@@ -194,7 +221,11 @@ class AssistantAPI:
         s = self.store
         match = THREAD.fullmatch(path)
         proposal_match = PROPOSALS.fullmatch(path)
+        turn_match = TRACKED_TURNS.fullmatch(path)
         if method == "GET":
+            if turn_match:
+                thread_id, op = turn_match.groups()
+                return {"turn": s.turn_status(thread_id, op)} if op else {"turns": s.tracked_turns(thread_id)}
             if proposal_match:
                 return {"proposals": [proposal_wire(v) for v in s.proposals(proposal_match[1])]}
             if path == ROOT:
@@ -207,13 +238,25 @@ class AssistantAPI:
                         "alerts": alerts, "drafts": s.drafts(), "followups": s.followups(),
                         "actions": self.actions.list() if self.actions is not None else [],
                         "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
-                        "model_enabled": bool(self.model), "chat_proposals_enabled": True}
+                        "model_enabled": bool(self.model), "chat_proposals_enabled": True,
+                        "turn_resume_enabled": True}
             if match:
                 return {"messages": s.history(match[1])}
             raise ValueError("未知接口")
         if method != "POST" or not isinstance(payload, dict):
             raise ValueError("需要 POST JSON 对象")
         p = payload
+        if turn_match and turn_match[2] is None:
+            key = turn_match[1]
+            if set(p) == {"id", "text"}:
+                turn = self._tracked_turn(key, field(p, "id", 36), text=field(p, "text", 8000))
+            elif (set(p) == {"id", "retry", "expected_attempts"} and p["retry"] is True
+                  and type(p["expected_attempts"]) is int and 0 <= p["expected_attempts"] < 3):
+                turn = self._tracked_turn(key, field(p, "id", 36), retry=True,
+                                          expected_attempts=p["expected_attempts"])
+            else:
+                raise ValueError("发送和继续是两步；继续不能替换原始消息。")
+            return {"turn": turn, "messages": s.history(key)}
         if proposal_match:
             key = proposal_match[1]
             if set(p) == {"text", "timezone"}:

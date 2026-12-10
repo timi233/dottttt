@@ -69,8 +69,10 @@ def close_owned_window(pid, title):
         raise OSError("Could not close test-owned window")
 
 
-def submit_from_tk(port, marker):
+def submit_from_tk(port, marker, db):
     import tkinter as tk
+    from uuid import uuid4
+    from assistant_store import AssistantStore
     from assistant_desktop import AssistantAPI
     from windows_launcher import InstalledWindow
     root = tk.Tk()
@@ -104,6 +106,28 @@ def submit_from_tk(port, marker):
             found = [r for r in api(port)["reminders"] if r["text"] == PROPOSAL_TEXT]
             return len(found) == 1 and "decide-proposal" not in app.active
         until(has_receipt, "native confirmation created exactly one local reminder")
+        # Simulate interruption immediately after the user message was saved.
+        # Write only to this test runner's synthetic, disposable application DB.
+        local = AssistantStore(db)
+        try:
+            resume_thread = local.new_thread("Synthetic-native-resume")["id"]
+            resume_op = str(uuid4())
+            saved = "合成测试：一条中断后继续的原话"
+            local.begin_turn(resume_thread, resume_op, saved)
+        finally:
+            local.close()
+        app.activate(resume_thread)
+        def has_retry():
+            root.update()
+            return app.retry_button.winfo_viewable() and not app.retry_button.instate(["disabled"])
+        until(has_retry, "native unfinished reply is recoverable")
+        app.retry_button.invoke()
+        def native_resumed():
+            root.update()
+            turns = api(port, "/api/assistant/threads/"+resume_thread)["messages"]
+            return (len(turns) == 2 and turns[0]["text"] == saved and turns[1]["role"] == "assistant"
+                    and "retry-turn" not in app.active)
+        until(native_resumed, "native retry kept one source and wrote one offline response")
         app.open_files()
         root.update()
         assert app.files_window.winfo_viewable(), "native attachments window didn't open"
@@ -156,7 +180,7 @@ def test_install(setup, tmp):
             if not first:
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
-                submit_from_tk(port, marker)
+                submit_from_tk(port, marker, db)
                 browser_flow(port, marker)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]

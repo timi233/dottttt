@@ -12,9 +12,13 @@ import webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 from desktop import ClientError, LocalAPI
 
 BASE = "/api/assistant"
+TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": "本机正在生成回复。",
+               "failed": "消息已保存，但没有生成回复。", "unknown": "没有收到可确认的回复。",
+               "expired": "已过恢复期限。", "superseded": "之后已有新消息，不会补插旧回复。"}
 
 
 def thread_path(identifier):
@@ -46,10 +50,12 @@ def local_stamp(raw):
 class AssistantAPI(LocalAPI):
     def chat(self, identifier, text):
         """Give long chat turns a separate local read timeout."""
-        path = thread_path(identifier)
+        return self.chat_post(thread_path(identifier), {"text": text})
+
+    def chat_post(self, path, payload):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=135)
         try:
-            body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             conn.request("POST", path, body, {"Accept": "application/json", "Content-Type": "application/json"})
             response = conn.getresponse()
             limit = 8 * 1024 * 1024
@@ -148,6 +154,14 @@ class AssistantWindow:
         self.chat_proposals = []
         self.proposal_index = 0
         self.proposal_version = 0
+        self.tracked_turn_version = 0
+        self.tracked_turn = None
+        self.unacknowledged_turn = None
+        self.tracked_frame = ttk.LabelFrame(conv, text="未完成的回复", padding=8)
+        self.tracked_text = tk.StringVar()
+        ttk.Label(self.tracked_frame, textvariable=self.tracked_text, wraplength=460).pack(anchor="w")
+        self.retry_button = ttk.Button(self.tracked_frame, text="继续这条回复", command=self.retry_turn)
+        self.retry_button.pack(anchor="w", pady=(4, 0))
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.compose.pack(fill="x")
@@ -204,6 +218,8 @@ class AssistantWindow:
         self.send_button.configure(state="disabled" if "send" in self.active else "normal")
         self.new_button.configure(state="disabled" if {"create", "send"} & self.active else "normal")
         self.chat_only_button.configure(state="disabled" if "send" in self.active else "normal")
+        turn_busy = bool({"send", "retry-turn"} & self.active)
+        self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
         proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
         self.proposal_approve.configure(state=proposal_state)
         self.proposal_reject.configure(state=proposal_state)
@@ -241,6 +257,8 @@ class AssistantWindow:
 
     def tick(self):
         self.refresh(False)
+        if self.chat_id and not ({"send", "retry-turn"} & self.active):
+            self.load_tracked_turn(self.chat_id)
         self.root.after(7000, self.tick)
 
     def refresh(self, explicit=False):
@@ -271,6 +289,7 @@ class AssistantWindow:
             elif explicit and self.chat_id and not active_chat:
                 self.load_history(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
+                self.load_tracked_turn(self.chat_id)
         def disconnected(msg):
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
             if explicit:
@@ -355,6 +374,8 @@ class AssistantWindow:
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier
         self.chat_proposals, self.proposal_index = [], 0
+        self.tracked_turn = None
+        self.paint_tracked_turn()
         self.render_chat_proposal()
         self.compose.delete("1.0", "end")
         self.compose.insert("1.0", self.typed.get(identifier, ""))
@@ -362,6 +383,53 @@ class AssistantWindow:
         self.write_history([], empty="正在读取会话…")
         self.load_history(identifier)
         self.load_chat_proposals(identifier)
+        self.load_tracked_turn(identifier)
+
+    def paint_tracked_turn(self):
+        turn = self.tracked_turn
+        if not turn:
+            self.tracked_frame.pack_forget()
+            return
+        self.tracked_text.set(TURN_LABELS.get(turn["state"], "") + "  " + brief(row_text(turn.get("user_message") or {}), 92))
+        if not self.tracked_frame.winfo_manager():
+            self.tracked_frame.pack(fill="x", pady=(0, 6), before=self.compose)
+        if turn.get("retryable"):
+            self.retry_button.pack(anchor="w", pady=(4, 0))
+        else:
+            self.retry_button.pack_forget()
+        self.update_controls()
+
+    def load_tracked_turn(self, identifier):
+        if not self.snapshot.get("turn_resume_enabled"):
+            return
+        self.tracked_turn_version += 1
+        version = self.tracked_turn_version
+        def received(doc):
+            if self.chat_id != identifier or version != self.tracked_turn_version:
+                return
+            candidates = [r for r in doc.get("turns", [])
+                          if r.get("thread_id") == identifier and r.get("state") in TURN_LABELS]
+            self.tracked_turn = next((r for r in candidates if r.get("retryable")), None)
+            self.tracked_turn = self.tracked_turn or (candidates[0] if candidates else None)
+            self.paint_tracked_turn()
+        self.run(("tracked-turns", version), lambda: self.api.request(thread_path(identifier) + "/turns"),
+                 received, on_error=lambda _: None)
+
+    def retry_turn(self):
+        item = self.tracked_turn
+        identifier = self.chat_id
+        if not item or item.get("thread_id") != identifier or not item.get("retryable") or "send" in self.active:
+            return
+        def received(doc):
+            if self.chat_id == identifier:
+                self.history_number += 1
+                self.write_history(doc.get("messages", []))
+                state = (doc.get("turn") or {}).get("state")
+                self.status.set("回复已保存。" if state == "complete" else TURN_LABELS.get(state, "请核对回复状态。"))
+                self.load_tracked_turn(identifier)
+        self.run("retry-turn", lambda: self.api.chat_post(thread_path(identifier) + "/turns",
+                 {"id":item["id"], "retry":True, "expected_attempts":item["attempts"]}), received,
+                 notice="正在继续这条本机回复…")
 
     def load_chat_proposals(self, identifier):
         if not self.snapshot.get("chat_proposals_enabled"):
@@ -464,14 +532,16 @@ class AssistantWindow:
         return "break"
 
     def send(self, *, as_chat=False):
-        if "send" in self.active:
+        if {"send", "retry-turn"} & self.active:
             return
         initial = self.chat_id
         text = self.compose.get("1.0", "end-1c").strip()
         if not text or len(text) > 8000:
             self.status.set("请输入 1 至 8000 字再发送。")
             return
-        created = []
+        created, tracked = [], []
+        resume_enabled = self.snapshot.get("turn_resume_enabled")
+        unacknowledged = self.unacknowledged_turn
         proposal_enabled = self.snapshot.get("chat_proposals_enabled") and not as_chat
         explicit_timezone = self.proposal_timezone.get().strip()
         def work():
@@ -485,10 +555,16 @@ class AssistantWindow:
                                            {"text": text, "timezone": explicit_timezone})
                 if preview.get("status") != "abstain":
                     return identifier, preview
+            if resume_enabled:
+                op = unacknowledged[2] if unacknowledged and unacknowledged[:2] == (identifier, text) else str(uuid4())
+                tracked.append((identifier, op))
+                return identifier, self.api.chat_post(thread_path(identifier) + "/turns", {"id":op,"text":text})
             return identifier, self.api.chat(identifier, text)
         def received(pair):
             identifier, doc = pair
             proposal_state = doc.get("status")
+            if tracked and (doc.get("turn") or {}).get("user_message"):
+                self.unacknowledged_turn = None
             if proposal_state in ("clarify", "proposal"):
                 if self.chat_id not in (initial, identifier):
                     return
@@ -514,12 +590,29 @@ class AssistantWindow:
                 self.write_history(doc.get("messages", []))
             elif self.typed.get(initial, "").strip() == text:
                 self.typed.pop(initial, None)
-            self.status.set("回复已保存至本机会话。")
+            result_state = (doc.get("turn") or {}).get("state", "complete")
+            self.status.set("回复已保存至本机会话。" if result_state == "complete" else TURN_LABELS.get(result_state, "请核对回复状态。"))
+            if self.chat_id == identifier:
+                self.load_tracked_turn(identifier)
             self.refresh()
         def failed(msg):
             if created and self.chat_id is None:
                 self.chat_id = created[0]
             self.status.set(msg)
+            if tracked and self.chat_id == tracked[0][0]:
+                identifier, op = tracked[0]
+                self.unacknowledged_turn = (identifier, text, op)
+                def checked(doc):
+                    if self.chat_id != identifier or not (doc.get("turn") or {}).get("user_message"):
+                        return
+                    if self.unacknowledged_turn == (identifier, text, op):
+                        self.unacknowledged_turn = None
+                    if self.compose.get("1.0", "end-1c").strip() == text:
+                        self.compose.delete("1.0", "end")
+                    self.load_history(identifier)
+                    self.load_tracked_turn(identifier)
+                self.run(("tracked-status", op), lambda: self.api.request(thread_path(identifier) + "/turns/" + op),
+                         checked, on_error=lambda _: None)
             self.refresh()
         self.run("send", work, received, on_error=failed, notice="正在等待本机助手回复，可切换标签查看其他内容…")
 

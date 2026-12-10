@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from inbox import Inbox
+from result_export import render_markdown
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -28,7 +29,7 @@ TYPES = {".txt", ".md", ".csv", ".json", ".tsv", ".log"}
 PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
-TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files))?\Z")
+TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
 
 
 class LoopbackPortUnavailable(OSError):
@@ -192,6 +193,27 @@ class Workbench:
             v.update(state=row["outcome"] or v["state"], result=json.loads(row["result"]) if row["result"] else None,
                      error=row["error"])
             return v
+
+    def export_result(self, key):
+        with self.lock:
+            row = self.row(key)
+            if row["outcome"] != "complete" or not row["result"] or row["error"] is not None:
+                raise Problem(409, "任务还没有可下载的结果。")
+            scope = json.dumps(self._task_scope(row), ensure_ascii=False, separators=(",", ":"))
+            # Read sizes directly from the immutable queued source batch without
+            # reopening local paths or materializing the original attachment blobs.
+            sources = self.db.execute("""
+                SELECT b.expected, f.filename, f.digest AS sha256, length(f.content) AS size
+                FROM batches b LEFT JOIN files f ON f.batch_id=b.id AND f.scope=b.scope
+                WHERE b.id=? AND b.scope=? AND b.state='queued' ORDER BY f.seq
+            """, (key, scope)).fetchall()
+            if not sources or (sources[0]["filename"] is None and sources[0]["expected"] != 0):
+                raise Problem(409, "原始附件记录不完整，未生成下载。")
+            files = sources if sources[0]["filename"] is not None else []
+            try:
+                return render_markdown(json.loads(row["result"]), files)
+            except (ValueError, RecursionError):
+                raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
     def tasks(self):
         with self.lock:
@@ -387,6 +409,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def download_markdown(self, body, name):
+        # Names are fixed server constants, never taken from task data.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/markdown; charset=utf-8")
+        self.send_header("Content-Disposition", f"attachment; filename={name}")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
     def serve(self):
         try:
             hosts = {f"{h}:{self.server.server_port}" for h in ("127.0.0.1", "localhost")}
@@ -413,16 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                                      if d.get("id") == artifact[1] and (d.get("state") or d.get("status")) == "approved"), None)
                     if not approved:
                         raise Problem(404, "找不到已批准的交付物。")
-                    b = approved["text"].encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                    self.send_header("Content-Disposition", "attachment; filename=approved-output.md")
-                    self.send_header("Content-Length", str(len(b)))
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(b)
-                    return
+                    return self.download_markdown(approved["text"].encode("utf-8"), "approved-output.md")
                 if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
                     return self.reply(200, self.server.assistant.handle("GET", self.path))
                 if self.path == "/api/config":
@@ -433,6 +459,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, wb.tasks())
                 if match and not match[2]:
                     return self.reply(200, wb.status(match[1]))
+                if match and match[2] == "result.md":
+                    # Browsers must use the explicit link in this origin. The
+                    # absence of Fetch Metadata allows native/loopback clients.
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if site and site != ["same-origin"]:
+                        raise Problem(403, "请从当前任务页面下载结果。")
+                    return self.download_markdown(wb.export_result(match[1]), "workbench-result.md")
             elif self.command == "POST":
                 if self.headers.get_content_type() != "application/json":
                     raise Problem(415, "需要 application/json。")

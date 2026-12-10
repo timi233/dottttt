@@ -3,6 +3,7 @@
 <title>小蛙 · 本地任务工作台</title>
 <style>
 [hidden]{display:none!important}:root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#183536;background:#f3f6f3;line-height:1.55}*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #cbd9d3;background:#fff}header>div,main,footer{max-width:1060px;margin:auto;padding:20px 24px}header>div{display:flex;align-items:center;justify-content:space-between;gap:12px}header h1{font-size:1.23rem;margin:0}.badge,.pill{font-size:.78rem;background:#e1f4e9;color:#1d5b40;padding:4px 11px;border-radius:20px}main{display:grid;grid-template-columns:minmax(240px,31%) minmax(0,1fr);gap:20px}aside,article{background:#fff;padding:22px;border:1px solid #d3dfd7;border-radius:14px;align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:1.25rem}h3{font-size:1rem}small,.muted{color:#516963;font-size:.87rem}label{display:block;margin:16px 0 5px;font-weight:600}textarea,input,button{font:inherit}textarea,input[type=number]{width:100%;border:1px solid #98b1a5;border-radius:7px;padding:9px;color:inherit}textarea{resize:vertical}input[type=file]{width:100%;margin:10px 0}button{border-radius:7px;background:#215e48;color:white;border:0;padding:8px 14px;cursor:pointer;line-height:1.4}button:hover{background:#174635}button:disabled{opacity:.5;cursor:default}button.secondary{color:#215e48;background:#e6f1ea}ul{padding-left:22px}li{margin:4px 0}.tasks{padding:0;list-style:none}.tasks button{text-align:left;background:#f3f6f3;border:1px solid transparent;color:inherit;width:100%;overflow-wrap:anywhere;font-size:.9rem}.tasks button[aria-current=true]{border-color:#347a5a;background:#e5f1e9}.group li{overflow-wrap:anywhere}.group{margin:16px 0;padding-top:16px;border-top:1px solid #dce4df}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.msg{min-height:1.4em;color:#8c3c19}.wrap,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:inherit;padding:12px;background:#f3f6f3;border-radius:7px;max-height:28rem;overflow:auto}article:focus{outline:2px solid #377459}details{margin-top:8px}footer{padding-top:0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #559cdb;outline-offset:2px}@media(max-width:700px){main{display:flex;flex-direction:column-reverse;gap:12px;padding:12px}aside,article{width:100%}header>div,footer{padding:14px}.badge{white-space:nowrap}}
+#downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 </style></head>
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span></div></header>
 <main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
@@ -16,7 +17,8 @@
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
 <p class="muted">仅 UTF-8 文本：TXT / MD / CSV / TSV / JSON / LOG，每份最多 256 KiB。</p>
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
-<div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p><pre id="result" hidden></pre>
+<div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
+<a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a><pre id="result" hidden></pre>
 <details id="hashes" hidden><summary>核验来源（SHA-256）</summary><ul id="sources"></ul></details></div></section>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
 <footer class="muted">默认离线模式只做附件核对与节选；启动时指定本机模型才会按任务要求分析。数据保存在本机数据库中。</footer>
@@ -51,6 +53,9 @@ function draw(){
  if(!items.length)line(list,'还没有任务。');
  const task=items.find(t=>t.batch_id===selected);
  el('compose').hidden=!!task;el('detail').hidden=!task;el('new').disabled=busy;el('create').disabled=busy;
+ const download=el('downloadResult'),canDownload=task?.state==='complete'&&task.result&&/^[a-f0-9]{32}$/.test(task.batch_id);
+ download.hidden=!canDownload;
+ if(canDownload)download.href='/api/tasks/'+task.batch_id+'/result.md';else download.removeAttribute('href');
  if(!task)return;
  el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
