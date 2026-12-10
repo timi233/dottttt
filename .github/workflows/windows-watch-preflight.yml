@@ -1,0 +1,73 @@
+name: Windows watch token preflight (diagnostic)
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - ".github/workflows/windows-watch-preflight.yml"
+      - "tools/windows_watch_restricted_token_probe.py"
+      - "WINDOWS_WATCH_EVIDENCE_NEXT.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-watch-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  token-preflight:
+    name: Restricted-token diagnostic (not a release gate)
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12.16"
+          architecture: x64
+      - name: Verify a same-user restricted NTFS token with synthetic fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'tools/windows_watch_restricted_token_probe.py'
+          $allow = @(
+            'SystemRoot', 'WINDIR', 'RUNNER_TEMP', 'GITHUB_WORKSPACE',
+            'GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REF',
+            'GITHUB_WORKFLOW_REF', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'RUNNER_ARCH'
+          )
+          foreach ($key in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+            if ($allow -notcontains [string]$key) {
+              [Environment]::SetEnvironmentVariable([string]$key, $null, 'Process')
+            }
+          }
+          $env:Path = Join-Path $env:SystemRoot 'System32'
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          # Suppress interpreter-level diagnostics until they match the
+          # probe's sanitized format, including if Python cannot open its script.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $output = @(& $python -I -B $probe 2>&1)
+          $code = $LASTEXITCODE
+          $pass = $false
+          $shown = $false
+          foreach ($entry in $output) {
+            $line = $entry.ToString().Trim()
+            if ($line -ceq 'PASS: Windows Server build 26100, NTFS, non-admin medium token, same-user check, owner allow / admin-only deny, exact fixture files removed') {
+              if ($code -eq 0) {
+                Write-Host $line
+                $shown = $true
+                $pass = $true
+              }
+            } elseif ($line -cmatch '^NO-GO: [A-Za-z0-9_ (),=-]{1,140}$' -and
+                      $line -notmatch '\bS-\d+-\d+(?:-\d+)+\b') {
+              Write-Host $line
+              $shown = $true
+            }
+          }
+          if (-not $shown) { Write-Host 'NO-GO: no valid diagnostic result' }
+          if ($code -ne 0) { exit $code }
+          if (-not $pass) { exit 1 }
