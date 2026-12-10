@@ -328,7 +328,21 @@ class AssistantStore:
         return self._turn_supersede(row, moment)
 
     def complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now=None):
-        """Append and receipt one real validated local reply in the same transaction."""
+        """Append and receipt one real validated local reply (legacy local behavior)."""
+        return self._complete_turn(thread_id, operation_id, attempt_id, reply,
+                                   now=now, require_live_lease=False)
+
+    def complete_turn_fenced(self, thread_id, operation_id, attempt_id, reply, *, now=None):
+        """Opt-in completion for a worker: publish only while this attempt is live.
+
+        Callers must not fall back to legacy completion after a lost lease.
+        This store check does not substitute for a channel's authorization.
+        An already committed reply stays idempotent for its original attempt.
+        """
+        return self._complete_turn(thread_id, operation_id, attempt_id, reply,
+                                   now=now, require_live_lease=True)
+
+    def _complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now, require_live_lease):
         reply = field(reply, 16000)
         with self._tx(True):
             moment = utc(now)
@@ -337,7 +351,7 @@ class AssistantStore:
                 return self._turn_view(row, moment)
             if row["state"] != "running":
                 raise ValueError("turn attempt already closed without a reply")
-            if row["expires_at"] <= moment:
+            if row["expires_at"] <= moment or (require_live_lease and row["lease_until"] <= moment):
                 return self._close_turn_attempt(row, "unknown", moment)
             message = self._insert("messages", id=new_id(), thread_id=thread_id,
                                    role="assistant", text=reply, created_at=moment)
