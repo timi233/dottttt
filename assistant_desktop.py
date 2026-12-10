@@ -90,11 +90,13 @@ def row_text(row):
 
 
 class AssistantWindow:
-    def __init__(self, root, api):
+    def __init__(self, root, api, *, mobile_pairing=None):
         import tkinter as tk
         from tkinter import ttk
         from tkinter.scrolledtext import ScrolledText
         self.tk, self.ttk, self.root, self.api = tk, ttk, root, api
+        self._mobile_pairing = mobile_pairing
+        self._mobile_dialog = None
         self.inbox = queue.Queue()
         self.active = set()
         self.chat_id, self.history_number = None, 0
@@ -116,6 +118,8 @@ class AssistantWindow:
         ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold")).pack(side="left")
         ttk.Button(top, text="多文件工作台 ↗", command=self.open_files).pack(side="right")
         ttk.Button(top, text="刷新", command=lambda: self.refresh(True)).pack(side="right", padx=8)
+        self.mobile_button = ttk.Button(top, text="手机与设备", command=self.open_mobile_devices)
+        self.mobile_button.pack(side="right")
         self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
         ttk.Label(outer, textvariable=self.connection).pack(anchor="w", pady=(3, 9))
         self.tabs = ttk.Notebook(outer)
@@ -197,6 +201,15 @@ class AssistantWindow:
         self.root.after(50, self.pump)
         self.root.after(0, lambda: self.refresh(True))
         self.root.after(7000, self.tick)
+
+    def open_mobile_devices(self):
+        from mobile_pairing_dialog import MobilePairingDialog
+
+        if self._mobile_dialog is not None and self._mobile_dialog.winfo_exists():
+            self._mobile_dialog.deiconify()
+            self._mobile_dialog.lift()
+            return
+        self._mobile_dialog = MobilePairingDialog(self.root, self._mobile_pairing)
 
     def make_panel(self, key, title, hint, actions):
         from tkinter.scrolledtext import ScrolledText

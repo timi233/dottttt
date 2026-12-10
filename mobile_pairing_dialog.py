@@ -1,0 +1,260 @@
+"""Native desktop-only phone pairing panel; never exposed through HTTP."""
+import re
+import time
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from mobile_pairing_owner import OwnerMobilePairing
+from mobile_sessions import MAX_DEVICES
+
+_POLL_MS = 800
+_PHONE_CODE = re.compile(r"[0-9]{6}")
+
+
+class MobilePairingDialog(tk.Toplevel):
+    """A desktop owner can pair or remove devices without exposing a new route.
+
+    Only a trusted local bootstrap may inject a transport-backed controller.
+    With no controller the window explains why mobile access is unavailable.
+    """
+
+    def __init__(self, parent, controller=None, *, clock=time.monotonic):
+        if controller is not None and type(controller) is not OwnerMobilePairing:
+            raise TypeError("expected a local OwnerMobilePairing controller")
+        super().__init__(parent)
+        self.withdraw()
+        self.title("手机与设备")
+        self.transient(parent)
+        self.resizable(True, False)
+        self._injected = controller is not None
+        self._controller = controller or OwnerMobilePairing()
+        self._clock = clock
+        self._timer = None
+        self._deadline = None
+        self._comparison = None
+        self._phones = object()
+        self._device_buttons = {}
+        self._status = tk.StringVar(self)
+        self._notice = tk.StringVar(self)
+        self._invite_secret = tk.StringVar(self)
+        self._invite_hint = tk.StringVar(self)
+        self._desk_code = tk.StringVar(self)
+        self._phone_code = tk.StringVar(self)
+
+        outer = ttk.Frame(self, padding=(20, 16))
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="手机与设备", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
+        ttk.Label(outer, textvariable=self._status).pack(anchor="w", pady=(4, 2))
+        ttk.Label(
+            outer, wraplength=436, justify="left",
+            text="配对后，手机只能查看明确授权的任务状态。配对不代表设备在线，也不会自动共享聊天或文件。",
+        ).pack(anchor="w", pady=(0, 10))
+
+        self._invite_button = ttk.Button(outer, text="生成一次性邀请码", command=self._new_invite)
+        self._invite_button.pack(anchor="w")
+        self._invite_frame = ttk.LabelFrame(outer, text="一次性邀请码", padding=8)
+        ttk.Label(self._invite_frame, textvariable=self._invite_secret,
+                  font="TkFixedFont", wraplength=420).pack(anchor="w")
+        ttk.Label(self._invite_frame, textvariable=self._invite_hint,
+                  wraplength=410, justify="left").pack(anchor="w", pady=(4, 0))
+        ttk.Button(self._invite_frame, text="隐藏邀请码", command=self._hide_invite).pack(anchor="w", pady=(6, 0))
+
+        self._compare_frame = ttk.LabelFrame(outer, text="核对正在配对的手机", padding=8)
+        ttk.Label(self._compare_frame, textvariable=self._desk_code).pack(anchor="w")
+        ttk.Label(self._compare_frame, text="两端号码一致时，输入手机上显示的六位码：").pack(anchor="w", pady=(3, 0))
+        prompt = ttk.Frame(self._compare_frame)
+        prompt.pack(fill="x", pady=(5, 0))
+        self._code_entry = ttk.Entry(prompt, width=9, textvariable=self._phone_code,
+                                     exportselection=False)
+        self._code_entry.pack(side="left")
+        self._approve_button = ttk.Button(prompt, text="同意配对", command=self._approve)
+        self._approve_button.pack(side="left", padx=(8, 4))
+        self._reject_button = ttk.Button(prompt, text="拒绝", command=self._reject)
+        self._reject_button.pack(side="left")
+        self._code_entry.bind("<Return>", self._approve_from_keyboard)
+
+        self._device_frame = ttk.LabelFrame(outer, text="已配对设备", padding=8)
+        self._device_frame.pack(fill="x", pady=(10, 6))
+        footer = ttk.Frame(outer)
+        footer.pack(fill="x")
+        self._revoke_all_button = ttk.Button(footer, text="解除全部配对", command=self._revoke_all)
+        self._revoke_all_button.pack(side="left")
+        ttk.Button(footer, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Label(outer, textvariable=self._notice, wraplength=436,
+                  justify="left").pack(fill="x", pady=(8, 0))
+
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.bind("<Unmap>", self._on_unmap, add="+")
+        self.deiconify()
+        self._tick()
+
+    def _tick(self):
+        self._timer = None
+        self._refresh()
+        self._timer = self.after(_POLL_MS, self._tick)
+
+    def _on_unmap(self, event):
+        if event.widget is self:
+            self._hide_invite()
+            self._phone_code.set("")
+
+    def _hide_invite(self):
+        self._deadline = None
+        self._invite_secret.set("")
+        self._invite_hint.set("")
+        self._invite_frame.pack_forget()
+
+    def _render_devices(self, phones):
+        if self._phones == phones:
+            return
+        self._phones = phones
+        self._device_buttons.clear()
+        for child in self._device_frame.winfo_children():
+            child.destroy()
+        if not phones:
+            text = "设备列表暂不可用" if phones is None else "暂无已配对设备"
+            ttk.Label(self._device_frame, text=text).pack(anchor="w")
+            return
+        for phone in phones:
+            row = ttk.Frame(self._device_frame)
+            row.pack(fill="x", pady=1)
+            ttk.Label(row, text=phone.label).pack(side="left")
+            button = ttk.Button(row, text="解除配对", command=lambda p=phone: self._revoke(p))
+            button.pack(side="right")
+            self._device_buttons[phone.device_id] = button
+
+    def _refresh(self):
+        """Read only a local snapshot, and never include raw errors in the UI."""
+        try:
+            view = self._controller.snapshot()
+        except Exception:
+            self._status.set("暂时无法读取本机配对状态")
+            self._hide_invite()
+            self._show_comparison(None)
+            self._render_devices(None)
+            self._invite_button.state(["disabled"])
+            self._revoke_all_button.state(["disabled"])
+            return False
+        self._status.set(view.status_text)
+        available = view.state != "unavailable"
+        can_invite = available and len(view.phones) < MAX_DEVICES
+        self._invite_button.state(["!disabled"] if can_invite else ["disabled"])
+        # With an injected (but offline) controller, preserve local revocation,
+        # including an outstanding invite which by design has no status row.
+        has_controls = available or self._injected
+        self._revoke_all_button.state(["!disabled"] if has_controls else ["disabled"])
+        self._show_comparison(view.comparison)
+        self._render_devices(view.phones)
+        if self._deadline is not None:
+            seconds = self._deadline - self._clock()
+            if not available or view.comparison is not None or seconds <= 0:
+                self._hide_invite()
+            else:
+                self._invite_hint.set(
+                    f"{int(seconds + 0.999)} 秒后失效。只在自己的手机配对页面输入，不要转发或截图。"
+                )
+        return True
+
+    def _show_comparison(self, comparison):
+        if comparison != self._comparison:
+            self._phone_code.set("")
+        self._comparison = comparison
+        if comparison is None:
+            self._desk_code.set("")
+            self._compare_frame.pack_forget()
+        else:
+            self._desk_code.set(f"本机显示：{comparison.code}")
+            if not self._compare_frame.winfo_manager():
+                self._compare_frame.pack(fill="x", pady=(6, 0), before=self._device_frame)
+
+    def _action(self, callback):
+        try:
+            return callback()
+        except Exception:
+            self._notice.set("本机暂时无法完成此操作，请稍后重试。")
+            return None
+
+    def _new_invite(self):
+        if not messagebox.askyesno(
+            "生成邀请码", "新的邀请码会替换上一张邀请和未完成的配对请求。已配对的设备不受影响。继续？",
+            parent=self, default="no",
+        ):
+            return
+        self._hide_invite()
+        started = self._clock()
+        invite = self._action(lambda: self._controller.new_invitation(confirmed=True))
+        if invite is None:
+            self._notice.set("没有生成邀请码。连接可能未启用，或设备数已达上限。")
+        else:
+            self._notice.set("")
+            self._deadline = started + invite.valid_for_seconds
+            self._invite_secret.set(invite.secret)
+            self._invite_frame.pack(fill="x", pady=(6, 0), before=self._device_frame)
+        self._refresh()
+
+    def _approve_from_keyboard(self, event):
+        self._approve()
+        return "break"
+
+    def _approve(self):
+        shown = self._comparison
+        code = self._phone_code.get().strip()
+        if shown is None:
+            return
+        if _PHONE_CODE.fullmatch(code) is None:
+            self._notice.set("请输入手机上显示的六位数字。")
+            return
+        approved = self._action(lambda: self._controller.approve(shown, code))
+        self._phone_code.set("")
+        if approved is True:
+            self._notice.set("已同意。请回到手机完成配对；设备出现在下方列表才算成功。")
+        elif approved is False:
+            self._notice.set("核对码不匹配，或这条请求已经失效。没有配对任何新设备。")
+        self._refresh()
+
+    def _reject(self):
+        shown = self._comparison
+        if shown is None:
+            return
+        rejected = self._action(lambda: self._controller.reject(shown))
+        if rejected is True:
+            self._notice.set("已拒绝这条配对请求。")
+        elif rejected is False:
+            self._notice.set("这条请求已不存在。")
+        self._refresh()
+
+    def _revoke(self, phone):
+        if not messagebox.askyesno(
+            "解除配对", f"解除 {phone.label} 的配对？这台设备会立即失去访问权限，其他设备不受影响。",
+            parent=self, default="no",
+        ):
+            return
+        revoked = self._action(lambda: self._controller.revoke(phone, confirmed=True))
+        if revoked is True:
+            self._notice.set(f"已解除 {phone.label} 的配对。")
+        elif revoked is False:
+            self._notice.set("这台设备已经不在配对列表。")
+        self._refresh()
+
+    def _revoke_all(self):
+        if not messagebox.askyesno(
+            "解除全部配对", "所有手机都会失去访问权限，尚未完成的配对和邀请码也会作废。继续？",
+            parent=self, default="no",
+        ):
+            return
+        count = self._action(lambda: self._controller.revoke_all(confirmed=True))
+        if type(count) is int:
+            self._hide_invite()
+            self._notice.set("已清除现有设备的配对和所有未完成的邀请。")
+        self._refresh()
+
+    def destroy(self):
+        if self._timer is not None:
+            self.after_cancel(self._timer)
+            self._timer = None
+        self._hide_invite()
+        self._phone_code.set("")
+        self._desk_code.set("")
+        self._comparison = None
+        super().destroy()
