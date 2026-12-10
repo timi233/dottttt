@@ -463,6 +463,33 @@ class AssistantStore:
             completed = self._commit_turn_attempt(row, reply, moment, require_live_lease=True)
             return self._mobile_turn_ack(completed, moment)
 
+    @staticmethod
+    def _valid_mobile_reply_scope(thread_id, operation_id, origin_binding):
+        return (type(thread_id) is str and re.fullmatch(r"[0-9a-f]{32}", thread_id) is not None
+                and type(operation_id) is str and TURN_ID.fullmatch(operation_id) is not None
+                and type(origin_binding) is bytes and len(origin_binding) == 32)
+
+    def _completed_mobile_reply_locked(self, row, moment, *, expected_text=None):
+        if (row["state"] != "complete" or not row["updated_at"] <= moment < row["expires_at"]
+                or self._turn_has_newer_user(row)):
+            return None
+        # Check the actual persisted reply and its original user anchor in the
+        # same snapshot as the operation, never a desktop-facing turn view.
+        result = self._db.execute("""SELECT reply.text
+            FROM assistant_messages reply JOIN assistant_messages anchor
+              ON anchor.id=? AND anchor.thread_id=reply.thread_id AND anchor.role='user'
+            WHERE reply.id=? AND reply.thread_id=? AND reply.role='assistant'
+              AND reply.rowid > anchor.rowid AND reply.created_at=?
+              AND (? IS NULL OR anchor.text=?)""",
+            (row["user_message_id"], row["assistant_message_id"], row["thread_id"],
+             row["updated_at"], expected_text, expected_text)).fetchone()
+        # Match the model boundary's reply budget even for a DB row inserted
+        # by a different trusted desktop path.
+        if result is None or type(result["text"]) is not str:
+            return None
+        reply = field(result["text"], 16000)
+        return reply if len(reply.encode("utf-8")) <= 32768 else None
+
     def read_completed_mobile_model_reply(self, thread_id, operation_id, attempt_id,
                                           *, origin_binding, now=None):
         """Trusted only: read one exact completed reply, never a whole turn view.
@@ -473,32 +500,44 @@ class AssistantStore:
         inside the local coordinator/receipt resolver, never on the wire.
         This does not authorize network writes: don't hold DB locks during I/O.
         """
-        if (type(thread_id) is not str or re.fullmatch(r"[0-9a-f]{32}", thread_id) is None
-                or type(operation_id) is not str or TURN_ID.fullmatch(operation_id) is None
-                or type(attempt_id) is not str or PROPOSAL_ID.fullmatch(attempt_id) is None
-                or type(origin_binding) is not bytes or len(origin_binding) != 32):
+        if (not self._valid_mobile_reply_scope(thread_id, operation_id, origin_binding)
+                or type(attempt_id) is not str or PROPOSAL_ID.fullmatch(attempt_id) is None):
             return None
         try:
             with self._tx():
                 row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
-                moment = utc(now)
-                if (row["state"] != "complete" or not row["attempt_id"]
-                        or not compare_digest(row["attempt_id"], attempt_id)
-                        or not row["updated_at"] <= moment < row["expires_at"]
-                        or self._turn_has_newer_user(row)):
+                if type(row["attempt_id"]) is not str or not compare_digest(row["attempt_id"], attempt_id):
                     return None
-                result = self._db.execute("""SELECT text FROM assistant_messages
-                    WHERE id=? AND thread_id=? AND role='assistant'
-                    AND EXISTS (SELECT 1 FROM assistant_messages anchor
-                                WHERE anchor.id=? AND anchor.thread_id=? AND anchor.role='user')""",
-                    (row["assistant_message_id"], thread_id, row["user_message_id"], thread_id)).fetchone()
-                # Match the model boundary's reply budget even for a DB row
-                # inserted by a different trusted desktop path.
-                if result is None or type(result["text"]) is not str:
+                return self._completed_mobile_reply_locked(row, utc(now))
+        except (ValueError, TypeError, sqlite3.Error):
+            return None
+
+    def read_completed_mobile_model_reply_for_count(self, thread_id, operation_id, *,
+                                                    expected_attempts, expected_text,
+                                                    origin_binding, now=None):
+        """Resolve a displayed count to the exact current persisted attempt.
+
+        Trusted caller only, under live consent. Count is a concurrency
+        fence, not an identity or a credential: the original operation,
+        thread, origin binding and exact prompt must match in one snapshot.
+        The supported lifecycle retains the operation ID after expiry and
+        increments count on every claim. Retention must never recycle IDs.
+        No internal attempt ID, history or operation metadata is returned.
+        """
+        if (not self._valid_mobile_reply_scope(thread_id, operation_id, origin_binding)
+                or type(expected_attempts) is not int or not 1 <= expected_attempts <= MAX_TURN_ATTEMPTS
+                or type(expected_text) is not str):
+            return None
+        try:
+            field(expected_text, 8000)
+            with self._tx():
+                row = self._bound_mobile_turn(thread_id, operation_id, origin_binding)
+                attempt = row["attempt_id"]
+                if (row["attempts"] != expected_attempts or type(attempt) is not str
+                        or PROPOSAL_ID.fullmatch(attempt) is None):
                     return None
-                reply = field(result["text"], 16000)
-                return reply if len(reply.encode("utf-8")) <= 32768 else None
-        except (ValueError, sqlite3.Error):
+                return self._completed_mobile_reply_locked(row, utc(now), expected_text=expected_text)
+        except (ValueError, TypeError, sqlite3.Error):
             return None
 
     def _turn_attempt(self, thread_id, operation_id, attempt_id, moment):

@@ -5,8 +5,8 @@ all grants/revocations and the short calls below. The authority probe must
 verify the exact device, session, consent generation, thread, and selected
 prompt/history for this request and yield its current 32-byte binding, or
 None. The context may hold a short persistent consent transaction across a
-store call; it must not reacquire the process mutex or share the app DB. This is not a session verifier or a
-wire API; do not construct requests from mobile input or let a phone select
+store call; it must not reacquire the process mutex or share the app DB.
+This is not a session verifier or a wire API; do not construct requests from mobile input or let a phone select
 its binding or history. There is no background or restart dispatch.
 
 The provider is a trusted in-process, text-only callable. It is not sandboxed,
@@ -46,6 +46,16 @@ class TrustedMobileModelRequest:
     prior_user_texts: tuple[SelectedPriorUserText, ...] = ()
 
 
+@dataclass(frozen=True, repr=False)
+class TrustedMobileCompletedReplyRequest:
+    """Exact receipt selector, deliberately without a history selection."""
+
+    thread_id: str
+    operation_id: str
+    original_prompt: str
+    origin_binding: bytes
+
+
 def _token(value):
     return type(value) is bytes and len(value) == 32
 
@@ -61,13 +71,21 @@ def _timestamp(value):
         return False
 
 
+def _exact_prompt_digest(thread_id, operation_id, text, origin_binding):
+    if (not _matches(_THREAD, thread_id) or not _matches(TURN_ID, operation_id)
+            or not _token(origin_binding)
+            or type(text) is not str or len(text) > MAX_TEXT_CHARS
+            or not text.strip() or "\0" in text):
+        return None
+    try:
+        encoded = text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return sha256(encoded).hexdigest() if len(encoded) <= MAX_CONTEXT_BYTES else None
+
+
 def _prompt_digest(request):
     if (type(request) is not TrustedMobileModelRequest
-            or not _matches(_THREAD, request.thread_id)
-            or not _matches(TURN_ID, request.operation_id)
-            or not _token(request.origin_binding)
-            or type(request.text) is not str or len(request.text) > MAX_TEXT_CHARS
-            or not request.text.strip() or "\0" in request.text
             or type(request.prior_user_texts) is not tuple
             or len(request.prior_user_texts) > MAX_PRIOR):
         return None
@@ -75,19 +93,15 @@ def _prompt_digest(request):
     for selected in request.prior_user_texts:
         if (type(selected) is not SelectedPriorUserText
                 or not _matches(_THREAD, selected.message_id)
-                or not _matches(_DIGEST, selected.text_sha256)
-                or selected.message_id in seen):
+                or not _matches(_DIGEST, selected.text_sha256) or selected.message_id in seen):
             return None
         seen.add(selected.message_id)
-    try:
-        encoded = request.text.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return sha256(encoded).hexdigest() if len(encoded) <= MAX_CONTEXT_BYTES else None
+    return _exact_prompt_digest(request.thread_id, request.operation_id, request.text,
+                                request.origin_binding)
 
 
 class MobileModelCoordinator:
-    """Explicit local calls return only the bound, state-only store acknowledgement."""
+    """Separate state-only acknowledgements from a guarded, local reply read."""
 
     def __init__(self, store, *, authority_gate, authorize, local_provider,
                  enabled=False, clock=monotonic, budget_seconds=60):
@@ -127,6 +141,33 @@ class MobileModelCoordinator:
                 if authorized and self._same_stored_prompt(request):
                     return self._ack(request)
             return None
+        except Exception:
+            return None
+        finally:
+            self._gate.release()
+
+    def read_completed_reply(self, request, *, expected_attempts):
+        """Return only the current completed reply to a trusted local caller.
+
+        This is not an authorized wire response. Only the exact displayed
+        attempt count, persisted prompt/binding, and freshly retained consent
+        permit a read. Busy, invalid, expired and revoked all return None.
+        No provider, claim, or restart recovery can run from this method.
+        """
+        if (not self._enabled or type(request) is not TrustedMobileCompletedReplyRequest
+                or type(expected_attempts) is not int or not 1 <= expected_attempts <= MAX_TURN_ATTEMPTS
+                or _exact_prompt_digest(request.thread_id, request.operation_id, request.original_prompt,
+                                        request.origin_binding) is None
+                or not self._gate.acquire(False)):
+            return None
+        try:
+            with self._authorized(request) as authorized:
+                if not authorized:
+                    return None
+                return self._store.read_completed_mobile_model_reply_for_count(
+                    request.thread_id, request.operation_id,
+                    expected_attempts=expected_attempts, expected_text=request.original_prompt,
+                    origin_binding=request.origin_binding)
         except Exception:
             return None
         finally:
