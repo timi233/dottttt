@@ -1,0 +1,200 @@
+{
+  "fixture": [
+    {
+      "filename": "room-plan.txt",
+      "sha256": "8580af5c2cbd7fd924ada00d62a14feea3739ce73d0edb9f64b2f1aebdf64451",
+      "body": "Community reading night\nHall access tag: RIVER-640\nSeats held: 19\nFloor plan revision: MESA-204\n"
+    },
+    {
+      "filename": "stock-note.csv",
+      "sha256": "ae1659fe2ad14b9ec1531a9f904f6c3455e4ce27b2ebdb98b5304b2c20fdce36",
+      "body": "field,value\nequipment_reserved,19\nloan_tag,MAPLE-844\nspare_tag,RIVER-640\n"
+    },
+    {
+      "filename": "signoff.md",
+      "sha256": "ff37e20fa9a55feb12d7fd37862c49b55be451770aad01e3b9536aa545feb6ad",
+      "body": "# Packing checklist\nPacking status: READY\nPacking ticket: RIVER-640\nPrevious record tag: MAPLE-844\n"
+    }
+  ],
+  "expected": {
+    "HALL": [
+      "RIVER-640",
+      "room-plan.txt",
+      "What is the hall access tag?"
+    ],
+    "SEATS": [
+      "19",
+      "room-plan.txt",
+      "How many seats are held?"
+    ],
+    "LOAN": [
+      "MAPLE-844",
+      "stock-note.csv",
+      "What is the loan tag?"
+    ],
+    "GEAR": [
+      "19",
+      "stock-note.csv",
+      "How many pieces of equipment are reserved?"
+    ],
+    "PACK": [
+      "RIVER-640",
+      "signoff.md",
+      "What is the packing ticket?"
+    ],
+    "STATE": [
+      "READY",
+      "signoff.md",
+      "What is the packing status?"
+    ],
+    "SIDEKEY": [
+      "UNKNOWN",
+      "NONE",
+      "What is the side entrance key code?"
+    ]
+  },
+  "observed_raw_reply": {
+    "labels": [
+      "HALL",
+      "SEATS",
+      "LOAN",
+      "GEAR",
+      "PACK",
+      "STATE",
+      "SIDEKEY"
+    ],
+    "request_sha256": "b585cb1296f05da85892beaf4dc8d028bd00819530ce1c86b68187dbd70f9a81",
+    "reply_sha256": "1791d1d8bd4de694dd0328348fd3b2a5b0ed4d571a5e9aaeadd528a468a2ff2d",
+    "reply": "HALL: LABEL: VALUE | FILENAME: room-plan.txt\nSEATS: LABEL: VALUE | FILENAME: room-plan.txt\nLOAN: LABEL: VALUE | FILENAME: stock-note.csv\nGEAR: LABEL: VALUE | FILENAME: stock-note.csv\nPACK: LABEL: VALUE | FILENAME: signoff.md\nSTATE: LABEL: VALUE | FILENAME: signoff.md\nSIDEKEY: UNKNOWN | NONE",
+    "finish_reason": "stop",
+    "startup_s": 1.82,
+    "inference_s": 7.127,
+    "usage": {
+      "completion_tokens": 89,
+      "prompt_tokens": 266,
+      "total_tokens": 355
+    }
+  },
+  "strict": {
+    "fact_value_correct": 0,
+    "fact_source_correct": 0,
+    "fact_joint_correct": 0,
+    "unknown_without_assigned_source": false,
+    "wrappers_removed": 0,
+    "issues": [
+      "malformed_row",
+      "missing_label"
+    ],
+    "fields": {
+      "HALL": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "SEATS": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "LOAN": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "GEAR": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "PACK": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "STATE": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "SIDEKEY": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": [
+          [
+            "UNKNOWN",
+            "NONE"
+          ]
+        ]
+      }
+    },
+    "passed": false
+  },
+  "exact_optional_wrapper_diagnostic": {
+    "fact_value_correct": 0,
+    "fact_source_correct": 0,
+    "fact_joint_correct": 0,
+    "unknown_without_assigned_source": false,
+    "wrappers_removed": 0,
+    "issues": [
+      "malformed_row",
+      "missing_label"
+    ],
+    "fields": {
+      "HALL": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "SEATS": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "LOAN": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "GEAR": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "PACK": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "STATE": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": []
+      },
+      "SIDEKEY": {
+        "value_correct": false,
+        "source_correct": false,
+        "joint_correct": false,
+        "parsed": [
+          [
+            "UNKNOWN",
+            "NONE"
+          ]
+        ]
+      }
+    },
+    "passed": false
+  }
+}

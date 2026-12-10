@@ -22,3 +22,14 @@
 - **Windows 文件变化**：托管安装与日常运行回归通过，但不能代替目标电脑。独立的[降权启动对照](https://github.com/timi233/dottttt/actions/runs/48474359448/job/148906154114)没能在相同受限令牌下执行固定 Python 语句，脚本的 NTFS 权限对照未开始。不能据此推断具体的 Windows 权限问题；文件变化监控保持关闭，不降低保护，也不把诊断当作发布通过凭据。
 - **多附件事实及出处**：原文预览核对本机文件，不判断模型答复是否正确。过去逐题正例只被要求输出值，并非值与引用同时通过。[同模型真对照](evidence/local-model/MATCHED_GROUNDING_EVIDENCE.md)统一要求 `LABEL: VALUE | FILENAME`，两轮干净及合成嵌入样本中，批量与逐题的值和正确来源同时得分均为 0/6；逐题调用更多、耗时更长。暂不采用自动逐题重试，不追改旧分数或默认提示。这次新增的[离线评分器](evidence/local-model/grounding_score.py)验证计分规则，不验证模型。自测：`python -B -m unittest discover -s evidence/local-model -p test_grounding_score.py`。
 - **真实个人消息入口与目标机**：只有在明确授权的专用账号及目标电脑上，完成真实消息、重复事件保护和安装恢复之后才计入。合成飞书与托管 Windows 结果分别记录。
+
+### 桌面与手机分别验收
+
+- Windows 安装包必须用真实安装程序在隔离环境覆盖桌面、浏览器续办和卸载重装恢复。[目标机只读预检](evidence/desktop/README.md)用于技术人员核验安装物、冲突及数据保留，不能替代目标机实际验收；不要把此项交给用户排错。
+- 手机布局先回归 320、390、430 CSS 像素：没有横向溢出，主要操作具备至少 44 像素的触控区域，从通知进入准确的附件任务、核对原文并返回对话。浏览器模拟不是实际手机接入。跨设备还须有[私有接入与撤销](evidence/mobile/PRIVATE_MOBILE_ACCEPTANCE.md)的端到端证据；仅独立请求策略通过不表示配对或远程网关已启用。
+- 真实个人消息的专用通道、身份与权限按[飞书试点验收](evidence/feishu-pilot/README.md)核对；仅合成资料测试、无真实账号时不标通过。
+- 对话中新增的附件按钮只打开明确的工作台操作；不得从时间、文件名或全局通知推断一项附件工作归属某个会话。
+
+补充：同样的 0.5B [格式约束](evidence/local-model/GRAMMAR_GROUNDING_EVIDENCE.md)与[无关示例](evidence/local-model/GRAMMAR_EXAMPLE_EVIDENCE.md)未改善事实和出处。1.5B [原题](evidence/local-model/MODEL_SIZE_GROUNDING_EVIDENCE.md)包含可识别的值与来源，但未遵守约定格式；[未见题](evidence/local-model/HELDOUT_GROUNDING_EVIDENCE.md)仍未达到联合门槛，不能据此启用新模型默认值。
+
+会话中的关联卡片仅来自该会话的明确关联记录；从工作台选择任务，在当前会话确认后才保存，切换会话丢弃旧响应。不得把外部渠道任务改绑到任意本机会话。

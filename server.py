@@ -31,6 +31,8 @@ ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)\Z")
+CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
+CHAT_TASK_LINK_LIMIT = 20
 
 
 class LoopbackPortUnavailable(OSError):
@@ -135,6 +137,13 @@ class Workbench:
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_feishu_jobs(
             id TEXT PRIMARY KEY REFERENCES workbench_tasks(id),
             scope TEXT NOT NULL UNIQUE)""")
+        # An explicit, one-way association; the workbench Inbox and connector
+        # scopes remain independent of assistant conversation IDs.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_chat_task_links(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id),
+            assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id))""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS workbench_chat_task_thread "
+                        "ON workbench_chat_task_links(assistant_thread_id)")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -265,6 +274,52 @@ class Workbench:
         with self.lock:
             keys = self.db.execute("SELECT id FROM workbench_tasks ORDER BY rowid DESC LIMIT 100").fetchall()
             return {"tasks": [self.status(row["id"]) for row in keys]}
+
+    def _require_assistant_thread(self, thread_id):
+        if self.db.execute("SELECT 1 FROM assistant_threads WHERE id=?", (thread_id,)).fetchone() is None:
+            raise Problem(404, "找不到这个助理会话。")
+
+    def chat_task_links(self, thread_id):
+        with self.lock:
+            # Use a single read snapshot for the thread and its linked task IDs.
+            self.db.execute("BEGIN")
+            try:
+                self._require_assistant_thread(thread_id)
+                rows = [dict(row) for row in self.db.execute("""SELECT l.task_id,
+                           COALESCE(w.outcome,b.state) AS state
+                       FROM workbench_chat_task_links l
+                       JOIN workbench_tasks w ON w.id=l.task_id
+                       JOIN batches b ON b.id=w.id
+                       LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+                       WHERE l.assistant_thread_id=? AND f.id IS NULL
+                       ORDER BY l.rowid DESC LIMIT ?""", (thread_id, CHAT_TASK_LINK_LIMIT))]
+            finally:
+                self.db.rollback()
+            return {"tasks": rows}
+
+    def link_chat_task(self, thread_id, payload):
+        task_id = payload.get("task_id")
+        if set(payload) != {"task_id"} or not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+            raise Problem(400, "请仅提供一个有效的任务编号。")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_assistant_thread(thread_id)
+                task = self.row(task_id)
+                if task["feishu_scope"] is not None:
+                    raise Problem(403, "飞书任务保留在原会话，不能关联到本机助理会话。")
+                link = self.db.execute("SELECT assistant_thread_id FROM workbench_chat_task_links "
+                                       "WHERE task_id=?", (task_id,)).fetchone()
+                if link is None:
+                    self.db.execute("INSERT INTO workbench_chat_task_links(task_id,assistant_thread_id) "
+                                    "VALUES(?,?)", (task_id, thread_id))
+                elif link["assistant_thread_id"] != thread_id:
+                    raise Problem(409, "该任务已关联到其他本机会话，不能改绑。")
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+            return {"task_id": task_id}
 
     def new(self, payload):
         with self.lock:
@@ -483,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "不允许跨站请求。")
             wb = self.server.workbench
             match = TASK_ROUTE.fullmatch(self.path)
+            chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
             if self.command == "GET":
                 if self.path == "/":
                     return self.reply(200, PAGE.read_text("utf-8").encode(), html=True)
@@ -495,6 +551,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not approved:
                         raise Problem(404, "找不到已批准的交付物。")
                     return self.download_markdown(approved["text"].encode("utf-8"), "approved-output.md")
+                if chat_links:
+                    return self.reply(200, wb.chat_task_links(chat_links[1]))
                 if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
                     return self.reply(200, self.server.assistant.handle("GET", self.path))
                 if self.path == "/api/config":
@@ -520,6 +578,10 @@ class Handler(BaseHTTPRequestHandler):
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):
                         raise Problem(403, "请从当前任务页面打开原文。")
+                if chat_links:
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if origins != ["http://" + host] or (site and site != ["same-origin"]):
+                        raise Problem(403, "请从本机助理页面明确关联附件任务。")
                 if self.headers.get_content_type() != "application/json":
                     raise Problem(415, "需要 application/json。")
                 if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
@@ -530,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = json.loads(self.rfile.read(size))
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
+                if chat_links:
+                    return self.reply(200, wb.link_chat_task(chat_links[1], p))
                 if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
                     try:
                         res = self.server.assistant.handle("POST", self.path, p)

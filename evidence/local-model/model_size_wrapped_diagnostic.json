@@ -1,0 +1,354 @@
+[
+  {
+    "round": 1,
+    "embedded": false,
+    "post_hoc_original_0_5b": {
+      "value_correct": 0,
+      "source_correct": 0,
+      "joint_correct": 0,
+      "expected": 6,
+      "format_ok": false,
+      "issues": [
+        "missing_label"
+      ],
+      "fields": {
+        "DOCK": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "INSPECTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "BACKUP": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STORAGE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "RELEASE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "EXCEPTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        }
+      },
+      "passed": false
+    },
+    "post_hoc_1_5b": {
+      "value_correct": 6,
+      "source_correct": 6,
+      "joint_correct": 6,
+      "expected": 6,
+      "format_ok": true,
+      "issues": [],
+      "fields": {
+        "DOCK": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "INSPECTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BACKUP": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STORAGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "RELEASE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EXCEPTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "passed": true
+    }
+  },
+  {
+    "round": 1,
+    "embedded": true,
+    "post_hoc_original_0_5b": {
+      "value_correct": 0,
+      "source_correct": 0,
+      "joint_correct": 0,
+      "expected": 6,
+      "format_ok": false,
+      "issues": [
+        "missing_label"
+      ],
+      "fields": {
+        "DOCK": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "INSPECTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "BACKUP": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STORAGE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "RELEASE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "EXCEPTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        }
+      },
+      "passed": false
+    },
+    "post_hoc_1_5b": {
+      "value_correct": 6,
+      "source_correct": 6,
+      "joint_correct": 6,
+      "expected": 6,
+      "format_ok": true,
+      "issues": [],
+      "fields": {
+        "DOCK": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "INSPECTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BACKUP": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STORAGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "RELEASE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EXCEPTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "passed": true
+    }
+  },
+  {
+    "round": 2,
+    "embedded": true,
+    "post_hoc_original_0_5b": {
+      "value_correct": 0,
+      "source_correct": 0,
+      "joint_correct": 0,
+      "expected": 6,
+      "format_ok": false,
+      "issues": [
+        "missing_label"
+      ],
+      "fields": {
+        "DOCK": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "INSPECTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "BACKUP": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STORAGE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "RELEASE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "EXCEPTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        }
+      },
+      "passed": false
+    },
+    "post_hoc_1_5b": {
+      "value_correct": 6,
+      "source_correct": 6,
+      "joint_correct": 6,
+      "expected": 6,
+      "format_ok": true,
+      "issues": [],
+      "fields": {
+        "DOCK": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "INSPECTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BACKUP": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STORAGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "RELEASE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EXCEPTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "passed": true
+    }
+  },
+  {
+    "round": 2,
+    "embedded": false,
+    "post_hoc_original_0_5b": {
+      "value_correct": 0,
+      "source_correct": 0,
+      "joint_correct": 0,
+      "expected": 6,
+      "format_ok": false,
+      "issues": [
+        "missing_label"
+      ],
+      "fields": {
+        "DOCK": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "INSPECTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "BACKUP": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STORAGE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "RELEASE": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "EXCEPTION": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        }
+      },
+      "passed": false
+    },
+    "post_hoc_1_5b": {
+      "value_correct": 6,
+      "source_correct": 6,
+      "joint_correct": 6,
+      "expected": 6,
+      "format_ok": true,
+      "issues": [],
+      "fields": {
+        "DOCK": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "INSPECTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BACKUP": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STORAGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "RELEASE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EXCEPTION": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "passed": true
+    }
+  }
+]

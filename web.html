@@ -13,6 +13,7 @@
  article,aside{min-width:0}
  article button,aside button,#downloadResult,#hashes summary{min-height:44px;min-width:44px}
  #downloadResult{justify-content:center}
+ #attachToChat{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:4px 10px}
  #picker{min-height:44px;max-width:100%;font-size:16px}
  #picker::file-selector-button{min-height:42px}
  #prompt,#count{font-size:16px}
@@ -25,7 +26,7 @@
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：对比三份项目周报，列出共同风险，并注明依据。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
-<section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span></div><p id="instruction" class="wrap"></p>
+<section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
 <p class="muted">仅 UTF-8 文本：TXT / MD / CSV / TSV / JSON / LOG，每份最多 256 KiB。</p>
@@ -123,6 +124,9 @@ function draw(){
  if(!items.length)line(list,'还没有任务。');
  const task=items.find(t=>t.batch_id===selected);
  el('compose').hidden=!!task;el('detail').hidden=!task;el('new').disabled=busy;el('create').disabled=busy;
+ const attach=el('attachToChat'),canAttach=!busy&&task&&task.source!=='feishu'&&task.expected!==0&&/^[a-f0-9]{32}$/.test(task.batch_id);
+ attach.hidden=!canAttach;
+ if(canAttach)attach.href='/assistant#attach='+task.batch_id;else attach.removeAttribute('href');
  const download=el('downloadResult'),canDownload=task?.state==='complete'&&task.result&&/^[a-f0-9]{32}$/.test(task.batch_id);
  download.hidden=!canDownload;
  if(canDownload)download.href='/api/tasks/'+task.batch_id+'/result.md';else download.removeAttribute('href');

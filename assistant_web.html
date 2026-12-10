@@ -16,7 +16,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 @media(max-width:650px){
  .head{flex-wrap:wrap;column-gap:.65rem;row-gap:.15rem}
  .headlinks{flex-wrap:wrap}
- .headlinks a,.inline-nav a,#alerts a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:.2rem .6rem}
+ .headlinks a,.inline-nav a,#alerts a,#chatAttachmentTask,#linkedTaskList a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:.2rem .6rem}
  .inline-nav{gap:.35rem}
  .inline-nav a{border:1px solid #cbded4;border-radius:.6rem}
  .chat button,.rail button,.desk button{min-height:44px;min-width:44px}
@@ -34,8 +34,15 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel">会话</h2>
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="eyebrow">当前对话</div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
+<section id="taskAttachTray" class="proposal-tray" aria-labelledby="taskAttachTitle" hidden>
+<h3 id="taskAttachTitle">关联附件任务</h3><p id="taskAttachPreview" class="meta wrap"></p><p id="taskAttachThread" class="meta wrap"></p>
+<p id="taskAttachStatus" class="meta" role="status"></p>
+<div class="line"><button id="taskAttachConfirm" type="button" disabled>确认关联当前会话</button><button id="taskAttachCancel" class="quiet" type="button">取消</button></div>
+</section>
 <div class="messages" id="messages" aria-label="会话历史" tabindex="0"></div>
+<section id="linkedTaskTray" class="proposal-tray" aria-labelledby="linkedTaskTitle" hidden>
+<h3 id="linkedTaskTitle">本会话的附件任务</h3><ul id="linkedTaskList" class="proposal-list" aria-live="polite"></ul></section>
 <section class="proposal-tray" id="proposalTray" aria-labelledby="proposalTitle" hidden>
 <h3 id="proposalTitle" tabindex="-1">本机会话提议</h3><ul class="proposal-list" id="proposalList" aria-live="polite"></ul>
 </section>
@@ -75,6 +82,12 @@ function savedOffset(){
 let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
 let trackedRows=[], trackedRevision=0, unacknowledgedTurn=null;
 const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
+const linkedTasksPath=id=>'/threads/'+encodeURIComponent(id)+'/task-links';
+const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
+const linkedTaskState=Object.freeze({collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'未完成'});
+let linkedTaskRevision=0, linkedTaskRows=[];
+const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
+let attachCandidate=initialAttach, attachTask=null, attachBusy=false;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
@@ -99,13 +112,79 @@ function msgList(messages,scroll=false){
  }
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
 }
+function drawLinkedTasks(){
+ const list=$('linkedTaskList');list.replaceChildren();
+ $('linkedTaskTray').hidden=!linkedTaskRows.length;
+ for(const {task_id,state:taskState} of linkedTaskRows){
+  const row=tag('li',null,'proposal-card line');
+  const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
+  link.href='/#task='+task_id;
+  row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
+  list.append(row);
+ }
+}
+function resetLinkedTasks(){++linkedTaskRevision;linkedTaskRows=[];drawLinkedTasks()}
+async function loadLinkedTasks(thread){
+ if(!isTaskId(thread))return;
+ const revision=++linkedTaskRevision;
+ try{
+  const result=await api(linkedTasksPath(thread));
+  if(active!==thread||revision!==linkedTaskRevision||!Array.isArray(result.tasks))return;
+  const rows=result.tasks.slice(0,20).filter(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state));
+  if(JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
+ }catch{/* The current conversation remains usable without task availability. */}
+}
+function paintTaskAttach(){
+ $('taskAttachTray').hidden=!attachCandidate;
+ $('taskAttachPreview').textContent=attachTask?'待关联：'+attachTask.instruction:'';
+ const thread=state.threads.find(t=>idOf(t)===active);
+ $('taskAttachThread').textContent=thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。'
+                                      :'请先选择或新建要关联的会话。';
+ $('taskAttachConfirm').disabled=!attachTask||!thread||!isTaskId(active)||attachBusy||!state.ready;
+ $('taskAttachCancel').disabled=attachBusy;
+}
+function clearTaskAttach(){
+ attachCandidate=null;attachTask=null;$('taskAttachStatus').textContent='';
+ if(initialAttach&&location.hash==='#attach='+initialAttach)history.replaceState(history.state,'',location.pathname+location.search);
+ paintTaskAttach();
+}
+async function prepareTaskAttach(id){
+ if(!isTaskId(id))return;
+ paintTaskAttach();$('taskAttachStatus').textContent='正在核对本机任务…';
+ try{
+  const response=await fetch('/api/tasks/'+id,{cache:'no-store'});
+  if(!response.ok)throw Error();
+  const row=await response.json();
+  if(attachCandidate!==id)return;
+  if(row?.batch_id!==id||row.source==='feishu'||row.expected===0||typeof row.instruction!=='string')throw Error();
+  attachTask={id,instruction:row.instruction.slice(0,180)};
+  $('taskAttachStatus').textContent='请核对任务和当前会话，再确认。';
+ }catch{
+  if(attachCandidate===id)$('taskAttachStatus').textContent='未能核对这个本机附件任务，请从任务页重新打开。';
+ }
+ if(attachCandidate===id)paintTaskAttach();
+}
+$('taskAttachCancel').onclick=clearTaskAttach;
+$('taskAttachConfirm').onclick=async()=>{
+ const thread=active,task=attachTask?.id;
+ if($('taskAttachConfirm').disabled||!isTaskId(thread)||task!==attachCandidate)return;
+ attachBusy=true;paintTaskAttach();$('taskAttachStatus').textContent='正在保存关联…';
+ try{
+  const receipt=await api(linkedTasksPath(thread),{task_id:task});
+  if(receipt?.task_id!==task)throw Error('没有收到关联确认，请核对后再试。');
+  clearTaskAttach();
+  if(active===thread){say('已关联到当前会话。');void loadLinkedTasks(thread)}
+ }catch(error){
+  if(attachCandidate===task)$('taskAttachStatus').textContent=error.message;
+ }finally{attachBusy=false;paintTaskAttach()}
+};
 function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.active',id);else localStorage.removeItem('dottttt.assistant.active')}catch{}}
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
 async function select(id,focus=false){
  if(sending||threadBusy)return;
- active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();draw();
+ active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion;
- if(id){void loadProposals(id);void loadTracked(id)}
+ if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
  try{const d=await api('/threads/'+encodeURIComponent(id));
@@ -268,7 +347,7 @@ function stopWatch(rule){
 }
 const stateNames={open:'待跟进',pending:'待处理',pending_approval:'待审批',draft:'待审批',scheduled:'已计划',fired:'已触发',triggered:'已触发',sent:'已触发',done:'已完成',dismissed:'已读',approved:'已批准',rejected:'已拒绝',denied:'已拒绝',cancelled:'已取消'};
 function draw(){
- const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();
+ const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
  $('modeInfo').textContent=(state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。')+
    (state.chat_proposals_enabled?' 明确的提醒、跟进可先在对话中预览。':'');
@@ -314,7 +393,7 @@ async function refresh(first=false){
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
  if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
- if(!first&&!sending&&active)void loadTracked(active);
+ if(!first&&active){if(!sending)void loadTracked(active);void loadLinkedTasks(active)}
  state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
@@ -328,7 +407,7 @@ async function act(path,payload,success,after){
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
  if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
- active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();messageKey='';msgList([]);await refresh();return id;
+ active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);await refresh();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
@@ -420,6 +499,7 @@ $('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(
  act('reminders',{text,due_at:due.toISOString()},'提醒已设定。',()=>{$('remText').value='';$('remTime').value=''})};
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
 refresh(true).catch(e=>say(e.message));
+void prepareTaskAttach(initialAttach);
 setInterval(()=>{if(!document.hidden)refresh().catch(()=>say('与本机服务的连接中断。'))},10000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh().catch(e=>say(e.message))});
 </script>
