@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-d2ttXVoc8tIjQ28RYUcDVc4yVHw0PBRJyCUKyISjAd4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-Vg6MEY4UsBASBEw/FdrtxEV7FcsmO15ORQnBKFiZpSM='">
 <title>小蛙 · 手机工作台</title>
 <style>
 :root{font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#18392d;background:#eaf1e9;--quiet:#52665b;--line:#dce6db;--paper:#fff}
@@ -52,8 +52,8 @@ details>p{margin:0 .2rem .4rem}.preview{margin:.75rem 0 0;padding:.45rem .6rem;b
 // Presentation-only fixture. Ordinary navigation never reads an adapter,
 // initiates pairing, consults storage, or sends a network request.
 if(location.search==='?fixture=synthetic'){
- const view=window.dotMobileSyntheticFixture;
- if(view&&typeof view==='object'){
+ const renderSyntheticFixture=view=>{
+  if(!view||typeof view!=='object')return;
   const $=id=>document.getElementById(id);
   $('previewLabel').hidden=false;
   const connections={
@@ -67,15 +67,20 @@ if(location.search==='?fixture=synthetic'){
   $('connectionDetail').textContent=detail;
   $('connectionBadge').dataset.tone=tone;
   const states={collecting:['收集中','busy'],queued:['已排队','busy'],running:['处理中','busy'],complete:['已完成','ok'],failed:['未完成','issue']};
+  const p=$('taskProgress');p.hidden=true;p.max=1;p.value=0;
+  $('taskBadge').hidden=true;$('taskBadge').dataset.tone='';$('taskState').textContent='';
+  $('taskDetail').textContent='未连接时不读取任务或附件。';
   const task=view.task;
   if(view.connection==='ready'&&task&&known(states,task.state)&&Number.isInteger(task.received)&&task.received>=0&&task.received<=32&&
      (task.expected===null||(Number.isInteger(task.expected)&&task.expected>=1&&task.expected<=32&&task.received<=task.expected))){
    const [state,taskTone]=states[task.state];
    $('taskBadge').hidden=false;$('taskBadge').dataset.tone=taskTone;$('taskState').textContent=state;
    $('taskDetail').textContent=task.expected===null?'已收到 '+task.received+' 份附件':'已收 '+task.received+' / '+task.expected+' 份附件';
-   if(task.expected!==null){const p=$('taskProgress');p.max=task.expected;p.value=task.received;p.hidden=false}
+   if(task.expected!==null){p.max=task.expected;p.value=task.received;p.hidden=false}
   }else if(view.connection==='ready')$('taskDetail').textContent='没有可显示的任务状态。';
- }
+ };
+ window.dotMobileRenderSyntheticFixture=renderSyntheticFixture;
+ renderSyntheticFixture(window.dotMobileSyntheticFixture);
 }
 </script>
 </body>
