@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-d2ttXVoc8tIjQ28RYUcDVc4yVHw0PBRJyCUKyISjAd4='">
+<title>小蛙 · 手机工作台</title>
+<style>
+:root{font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#18392d;background:#eaf1e9;--quiet:#52665b;--line:#dce6db;--paper:#fff}
+*{box-sizing:border-box}body{margin:0}h1,h2,p{margin:0}body,main{min-width:0}
+.shell{max-width:490px;min-height:100dvh;margin:auto;padding:calc(1rem + env(safe-area-inset-top,0px)) max(1rem,env(safe-area-inset-right,0px)) calc(1.25rem + env(safe-area-inset-bottom,0px)) max(1rem,env(safe-area-inset-left,0px));background:#f5f8f2}
+.brand{display:flex;align-items:center;gap:.6rem;font-weight:700}.mark{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:#205a45;color:#fff;font-size:.97rem}.brand small{margin-left:auto;color:var(--quiet);font-weight:600}
+.hero{margin:1.7rem 0 1rem}.eyebrow{color:#446653;font-size:.84rem;font-weight:750;letter-spacing:.06em}
+h1{margin:.16rem 0 0;font-size:clamp(1.7rem,7vw,2.2rem);line-height:1.17;letter-spacing:-.025em}
+.hero>p:last-child{margin:.55rem 0 0;color:var(--quiet)}.card{margin:.75rem 0;padding:1rem;border:1px solid var(--line);border-radius:17px;background:var(--paper)}
+.row{display:flex;align-items:center;gap:.4rem .6rem;justify-content:space-between;flex-wrap:wrap}
+h2{font-size:.98rem}.quiet{color:var(--quiet);font-size:.88rem}.detail{margin-top:.55rem}.badge{display:inline-flex;align-items:center;gap:.34rem;padding:.24rem .55rem;border-radius:99px;background:#edf0eb;color:#44564b;font-size:.8rem;font-weight:700}
+.badge[data-tone="ok"]{background:#e2f1e7;color:#225a43}.badge[data-tone="busy"]{background:#f6eed7;color:#694712}.badge[data-tone="issue"]{background:#fcece7;color:#802f20}
+.status-dot{width:.48rem;height:.48rem;border-radius:50%;background:currentColor;flex:none}
+progress{display:block;width:100%;height:.55rem;margin:.7rem 0 .25rem;border:none;border-radius:99px;background:#e9efe7;color:#28684e;accent-color:#28684e}
+progress::-webkit-progress-bar{border-radius:99px;background:#e9efe7}progress::-webkit-progress-value{border-radius:99px;background:#28684e}progress::-moz-progress-bar{border-radius:99px;background:#28684e}
+.actions{margin:1rem 0}.actions p{margin:.45rem 0 0}.primary{width:100%;min-height:48px;border:1px solid #d4e0d3;border-radius:12px;padding:.6rem .7rem;font:inherit;font-weight:760;touch-action:manipulation}.primary:disabled{background:#e9eee7;color:#4b5f51}
+details{margin:.6rem 0;border-top:1px solid var(--line)}summary{display:flex;align-items:center;gap:.55rem;min-height:44px;min-width:44px;padding:.35rem .2rem;cursor:pointer;color:#244e3b;font-weight:710;touch-action:manipulation;list-style:none}summary::-webkit-details-marker{display:none}
+summary::before{content:"+";display:grid;place-items:center;width:1.35rem;height:1.35rem;border:1px solid #cddcce;border-radius:7px;flex:none}details[open]>summary::before{content:"−"}summary:focus-visible{outline:3px solid #2b7858;outline-offset:1px;border-radius:7px}
+details>p{margin:0 .2rem .4rem}.preview{margin:.75rem 0 0;padding:.45rem .6rem;border:1px solid #e8d9bb;border-radius:8px;background:#fcf5e4;color:#634317;font-size:.84rem}
+[hidden]{display:none!important}@media(min-width:490px){.shell{border-inline:1px solid var(--line)}}
+</style>
+</head>
+<body><main class="shell">
+ <header class="brand"><span class="mark" aria-hidden="true">蛙</span><span>小蛙 · 助理</span><small>手机界面</small></header>
+ <p class="preview" id="previewLabel" hidden>合成预览 · 未连接任何设备</p>
+ <div class="hero"><p class="eyebrow">只读状态页</p><h1>手机工作台</h1><p>在一个地方查看桌面连接和手头任务。</p></div>
+ <section class="card" aria-labelledby="connectionTitle">
+  <div class="row"><h2 id="connectionTitle">桌面连接</h2><p class="badge" id="connectionBadge" role="status"><span class="status-dot" aria-hidden="true"></span><span id="connectionLabel">未连接</span></p></div>
+  <p class="quiet detail" id="connectionDetail">此页面尚未接入私有配对，不会尝试连接你的桌面。</p>
+ </section>
+ <section class="card" aria-labelledby="taskTitle">
+  <div class="row"><h2 id="taskTitle">当前附件任务</h2><p class="badge" id="taskBadge" hidden role="status"><span id="taskState"></span></p></div>
+  <p class="quiet detail" id="taskDetail">未连接时不读取任务或附件。</p>
+  <progress id="taskProgress" aria-label="附件收集进度" max="1" value="0" hidden></progress>
+ </section>
+ <section class="actions" aria-label="对话入口">
+  <button type="button" class="primary" id="openConversation" disabled aria-describedby="unavailableNote">打开对话</button>
+  <p class="quiet" id="unavailableNote">连接后的入口尚未开放。这里不会发送消息。</p>
+ </section>
+ <details><summary id="connectionHelp">为什么现在不能连接？</summary><p class="quiet">以后需要在桌面端主动发起配对。此页面不会搜索设备、读取文件或保存配对信息。</p></details>
+</main>
+<script>
+'use strict';
+// Presentation-only fixture. Ordinary navigation never reads an adapter,
+// initiates pairing, consults storage, or sends a network request.
+if(location.search==='?fixture=synthetic'){
+ const view=window.dotMobileSyntheticFixture;
+ if(view&&typeof view==='object'){
+  const $=id=>document.getElementById(id);
+  $('previewLabel').hidden=false;
+  const connections={
+   disconnected:['未连接','合成示例 · 当前没有连接。',''],
+   waiting:['等待配对 · 示例','合成示例 · 这里不发起实际配对。','busy'],
+   ready:['已配对 · 示例','合成示例 · 没有真实设备连接。','ok']
+  };
+  const known=(map,key)=>typeof key==='string'&&Object.hasOwn(map,key);
+  const [label,detail,tone]=known(connections,view.connection)?connections[view.connection]:connections.disconnected;
+  $('connectionLabel').textContent=label;
+  $('connectionDetail').textContent=detail;
+  $('connectionBadge').dataset.tone=tone;
+  const states={collecting:['收集中','busy'],queued:['已排队','busy'],running:['处理中','busy'],complete:['已完成','ok'],failed:['未完成','issue']};
+  const task=view.task;
+  if(view.connection==='ready'&&task&&known(states,task.state)&&Number.isInteger(task.received)&&task.received>=0&&task.received<=32&&
+     (task.expected===null||(Number.isInteger(task.expected)&&task.expected>=1&&task.expected<=32&&task.received<=task.expected))){
+   const [state,taskTone]=states[task.state];
+   $('taskBadge').hidden=false;$('taskBadge').dataset.tone=taskTone;$('taskState').textContent=state;
+   $('taskDetail').textContent=task.expected===null?'已收到 '+task.received+' 份附件':'已收 '+task.received+' / '+task.expected+' 份附件';
+   if(task.expected!==null){const p=$('taskProgress');p.max=task.expected;p.value=task.received;p.hidden=false}
+  }else if(view.connection==='ready')$('taskDetail').textContent='没有可显示的任务状态。';
+ }
+}
+</script>
+</body>
+</html>

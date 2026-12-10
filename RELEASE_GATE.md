@@ -33,3 +33,5 @@
 补充：同样的 0.5B [格式约束](evidence/local-model/GRAMMAR_GROUNDING_EVIDENCE.md)与[无关示例](evidence/local-model/GRAMMAR_EXAMPLE_EVIDENCE.md)未改善事实和出处。1.5B [原题](evidence/local-model/MODEL_SIZE_GROUNDING_EVIDENCE.md)包含可识别的值与来源，但未遵守约定格式；[未见题](evidence/local-model/HELDOUT_GROUNDING_EVIDENCE.md)仍未达到联合门槛，不能据此启用新模型默认值。
 
 会话中的关联卡片仅来自该会话的明确关联记录；从工作台选择任务，在当前会话确认后才保存，切换会话丢弃旧响应。不得把外部渠道任务改绑到任意本机会话。
+
+移动端准备项：配对/撤销存储、只读最小化状态和手机状态页目前彼此独立，不连接现有服务，默认断开。真实配对仍须经过已授权的私网 HTTPS、许可资源映射、显式退出与真机验证。出处原句校验仅在离线回放中使用，证明字面来自已准入文件，不能证明该句支持答案，也不作为默认模型已达标的证据。

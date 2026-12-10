@@ -13,6 +13,7 @@ import tempfile
 import time
 
 PROPOSAL_TEXT = "核对本机合成验收记录"
+UNRELATED_THREAD = "Synthetic-local-reminder"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -90,7 +91,7 @@ def submit_from_tk(port, marker, db):
             return marker in app.history.get("1.0", "end") and "send" not in app.active
         until(displayed, "native transcript rendered")
         # Separate synthetic thread keeps the original desktop-to-Web transcript intact.
-        draft_thread = app.api.request("/api/assistant/threads", {"title": "Synthetic-local-reminder"})["id"]
+        draft_thread = app.api.request("/api/assistant/threads", {"title": UNRELATED_THREAD})["id"]
         app.activate(draft_thread)
         app.proposal_timezone.set("+08:00")
         app.compose.insert("1.0", "十分钟后提醒我" + PROPOSAL_TEXT)
@@ -283,7 +284,52 @@ def mobile_attachment_browser_flow(browser, port, task_id):
             context.close()
 
 
-def browser_flow(port, marker, first, task_id):
+def browser_task_link(page, port, marker, task_id, *, verify_after_restart=False):
+    """Link the completed fixture through packaged UI once, then verify across a service exit."""
+    from playwright.sync_api import expect
+
+    home = f"http://127.0.0.1:{port}"
+    target = f"/#task={task_id}"
+    titles = {row["title"]: row["id"] for row in api(port)["threads"]}
+    selected, unrelated = titles[marker], titles[UNRELATED_THREAD]
+    link_path = f"/api/assistant/threads/{selected}/task-links"
+
+    def assert_relationships(expected):
+        assert [row["task_id"] for row in api(port, link_path)["tasks"]] == expected
+        assert api(port, f"/api/assistant/threads/{unrelated}/task-links")["tasks"] == []
+
+    posts = []
+    page.on("request", lambda request: posts.append(request.url)
+            if request.method == "POST" and request.url.endswith("/task-links") else None)
+    if verify_after_restart:
+        page.goto(home + "/assistant")
+        page.locator("#threads").get_by_role("button", name=marker, exact=True).click()
+        assert_relationships([task_id])
+    else:
+        assert_relationships([])
+        button = page.locator("#attachToChat")
+        expect(button).to_have_attribute("href", f"/assistant#attach={task_id}")
+        button.click()
+        expect(page.locator("#taskAttachPreview")).to_have_text("待关联：" + WORKBENCH_TASK)
+        page.locator("#threads").get_by_role("button", name=marker, exact=True).click()
+        expect(page.locator("#taskAttachThread")).to_contain_text(marker)
+        expect(page.locator("#taskAttachConfirm")).to_be_enabled()
+        assert posts == [], "association request sent without explicit confirmation"
+        assert_relationships([])
+        page.locator("#taskAttachConfirm").click()
+        expect(page.locator("#taskAttachTray")).to_be_hidden()
+        assert_relationships([task_id])
+
+    links = page.locator("#linkedTaskList a")
+    expect(links).to_have_count(1)
+    expect(links).to_have_attribute("href", target)
+    page.locator("#threads").get_by_role("button", name=UNRELATED_THREAD, exact=True).click()
+    expect(page.locator("#linkedTaskTray")).to_be_hidden()
+    expect(links).to_have_count(0)
+    assert posts == ([] if verify_after_restart else [home + link_path])
+
+
+def browser_flow(port, marker, first, task_id, *, verify_after_restart=False):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge",headless=True)
@@ -291,6 +337,10 @@ def browser_flow(port, marker, first, task_id):
             page = browser.new_page()
             errors=[]
             page.on("pageerror", lambda e: errors.append(str(e)))
+            if verify_after_restart:
+                browser_task_link(page, port, marker, task_id, verify_after_restart=True)
+                assert not errors, errors
+                return task_id
             if first:
                 page.goto(f"http://127.0.0.1:{port}/assistant")
                 page.locator("#threads button").filter(has_text=marker).click()
@@ -299,9 +349,10 @@ def browser_flow(port, marker, first, task_id):
                 page.locator("#send").click()
                 page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
             task_id = attachment_browser_flow(page, port, first, task_id)
-            assert not errors, errors
             if not first:
+                browser_task_link(page, port, marker, task_id)
                 mobile_attachment_browser_flow(browser, port, task_id)
+            assert not errors, errors
             return task_id
         finally:
             browser.close()
@@ -323,7 +374,7 @@ def test_install(setup, tmp):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
-    def cycle(first, task_id=None):
+    def cycle(first, task_id=None, *, verify_after_restart=False):
         p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
         try:
             until(lambda: window(p.pid,"Dottttt · 个人助手"), "installed GUI started")
@@ -334,7 +385,7 @@ def test_install(setup, tmp):
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
                 submit_from_tk(port, marker, db)
-            task_id = browser_flow(port, marker, first, task_id)
+            task_id = browser_flow(port, marker, first, task_id, verify_after_restart=verify_after_restart)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]
@@ -362,11 +413,12 @@ def test_install(setup, tmp):
     uninstall()
     subprocess.run(args,check=True,timeout=120)
     assert cycle(False, task_id) == task_id
+    assert cycle(False, task_id, verify_after_restart=True) == task_id
     uninstall()
     print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
           "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread and attachment "
           "collection; exact source preview, Markdown export, one notification, 320/390/430 px mobile "
-          "touch handoff, and uninstall preserves DB.")
+          "touch handoff, explicit per-thread task link across restart, and uninstall preserves DB.")
 
 
 if __name__ == "__main__":
