@@ -20,7 +20,9 @@
 
 [首次托管作业](https://github.com/timi233/dottttt/actions/runs/48464755601/job/148873832012) 因 Windows Server 2025 未找到 x64 的 3.12.16，在解释器准备阶段失败，探针没有执行。调整版本选择器只解决这一阶段的阻塞；必须等下一次同样受限的托管运行才知道令牌和 NTFS 对照的结果。
 
-[第二次托管作业](https://github.com/timi233/dottttt/actions/runs/48465378420/job/148875929299) 成功准备了 CPython 3.12.10，但按 `PATH` 查找时同时命中正式解释器和 WindowsApps 别名，探针仍没有执行。现在只接受已固定的 setup-python 步骤提供的 [`python-path` 输出](https://github.com/actions/setup-python/blob/ece7cb06caefa5fff74198d8649806c4678c61a1/action.yml)：必须是单个、绝对、已存在的本地 `python.exe` 文件。值通过步骤环境传入，验证后清掉无关环境变量，再按该绝对路径启动。缺失或模糊就仅报告通用 NO-GO，不在 `PATH` 中寻找替代，也不打印解释器路径。新的托管作业尚未验证。
+[第二次托管作业](https://github.com/timi233/dottttt/actions/runs/48465378420/job/148875929299) 成功准备了 CPython 3.12.10，但按 `PATH` 查找时同时命中正式解释器和 WindowsApps 别名，探针仍没有执行。现在只接受已固定的 setup-python 步骤提供的 [`python-path` 输出](https://github.com/actions/setup-python/blob/ece7cb06caefa5fff74198d8649806c4678c61a1/action.yml)：必须是单个、绝对、已存在的本地 `python.exe` 文件。值通过步骤环境传入，验证后清掉无关环境变量，再按该绝对路径启动。缺失或模糊就仅报告通用 NO-GO，不在 `PATH` 中寻找替代，也不打印解释器路径。
+
+[第三次托管作业](https://github.com/timi233/dottttt/actions/runs/48466015628/job/148878119182) 启动父端并取得受限子进程句柄，但只收到未归类的终止状态。此轮未证明子端 Python 已进入诊断，令牌对照也未通过验收。[微软文档](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw#return-value)说明进程创建可在子进程初始化前返回。新版仅以保留退出状态回传诊断阶段；普通 0 不算通过。不识别的返回只说明未收到阶段，不能断定是 Python、依赖加载或异常退出。日志不打印原始退出码、路径、SID、标识或异常文本；任何失败维持 NO-GO。
 
 工作流在限定的托管上下文按以下形式启动探针；这里的解释器指上一步已验证的绝对路径，不是按 `PATH` 重新解析：
 
@@ -29,7 +31,7 @@
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
-程序不读真实文件、不触发 watcher、不运行 SQLite，不产生远程通信。涉及同一 SID 的校验只经子进程环境传输散列，不保存、不输出。清理只通过两个普通文件 CREATE_NEW 时返回、且仍匹配其标识的原始句柄删除本次新文件，绝不按名字回退、递归清理、删除未知对象或修复 ACL。CreateDirectoryW 不返回创建句柄，打开目录和创建目录之间不能证明还在同一个对象，因此持有的目录句柄不请求 DELETE 权限，探针永不删除目录。空目录或失败后留下的私有夹具交由一次性 VM 释放。通过只说明现有 runner 可以再承载「同一账户降权」的系统调用/ACL 证据。**不证明**另一个 SID 无法访问、不代表客户机配置、不证明 Windows 11，也不是 Watcher 可启用证据。请只记录仓库 commit、系统 build、NTFS、父子对照的布尔结果；不要输出 SID 或合成目录路径。这个候选脚本只在 Linux 做了语法、x64 FFI 布局、合成路径负样本和拒绝运行检查，Windows 原生执行尚未进行。
+程序不读真实文件、不触发 watcher、不运行 SQLite，不产生远程通信。涉及同一 SID 的校验只经子进程环境传输散列，不保存、不输出。清理只通过两个普通文件 CREATE_NEW 时返回、且仍匹配其标识的原始句柄删除本次新文件，绝不按名字回退、递归清理、删除未知对象或修复 ACL。CreateDirectoryW 不返回创建句柄，打开目录和创建目录之间不能证明还在同一个对象，因此持有的目录句柄不请求 DELETE 权限，探针永不删除目录。空目录或失败后留下的私有夹具交由一次性 VM 释放。通过只说明现有 runner 可以再承载「同一账户降权」的系统调用/ACL 证据。**不证明**另一个 SID 无法访问、不代表客户机配置、不证明 Windows 11，也不是 Watcher 可启用证据。请只记录仓库 commit、系统 build、NTFS、父子对照的布尔结果；不要输出 SID 或合成目录路径。退出阶段修改只在 Linux 完成静态和模拟分支检查，尚未在托管 Windows 复跑。
 
 ## 受限令牌通过后，最小可证伪的路径矩阵
 

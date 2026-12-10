@@ -79,6 +79,27 @@ FIXTURE_NAME = re.compile(FIXTURE_PREFIX + r"[0-9a-f]{24}\Z")
 STAMP = re.compile(r"[0-9a-f]{16}:[0-9a-f]{32}\Z")
 OWNER_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
+# Private parent/child protocol: a normal process exit (even 0) is not evidence.
+CHILD_OK = 20
+CHILD_TOKEN = 21
+CHILD_FIXTURE = 22
+CHILD_OWNER_DENIED = 23
+CHILD_ADMIN_ALLOWED = 24
+CHILD_HOST = 25
+CHILD_NATIVE = 26
+CHILD_INPUT = 27
+CHILD_INTERNAL = 28
+CHILD_ERRORS = {
+    CHILD_TOKEN: "Restricted child token checks failed",
+    CHILD_FIXTURE: "Restricted child fixture checks failed",
+    CHILD_OWNER_DENIED: "Owner-only positive fixture denied",
+    CHILD_ADMIN_ALLOWED: "Administrator-only negative fixture was allowed",
+    CHILD_HOST: "Restricted child hosted environment checks failed",
+    CHILD_NATIVE: "Restricted child native API initialization failed",
+    CHILD_INPUT: "Restricted child fixture metadata checks failed",
+    CHILD_INTERNAL: "Restricted child encountered an unexpected diagnostic error",
+}
+
 
 class SecurityAttributes(c.Structure):
     _fields_ = [("length", DWORD), ("descriptor", POINTER), ("inherit", BOOL)]
@@ -415,39 +436,66 @@ def child(native, runner_temp):
     name = os.environ.get("DOT_WATCH_FIXTURE_NAME", "")
     expected_owner = os.environ.get("DOT_WATCH_EXPECTED_OWNER", "")
     identities = os.environ.get("DOT_WATCH_FIXTURE_IDS", "").split("|")
-    require(FIXTURE_NAME.fullmatch(name) and OWNER_DIGEST.fullmatch(expected_owner)
-            and len(identities) == 3 and all(STAMP.fullmatch(value) for value in identities),
-            "Invalid synthetic child fixture")
+    if not (FIXTURE_NAME.fullmatch(name) and OWNER_DIGEST.fullmatch(expected_owner)
+            and len(identities) == 3 and all(STAMP.fullmatch(value) for value in identities)):
+        return CHILD_INPUT
     arena = runner_temp / name
     try:
         owner = native.check_child_token()
         require(secrets.compare_digest(owner_stamp(owner), expected_owner),
                 "Restricted child changed user identity")
     except (NoGo, OSError):
-        return 21
+        return CHILD_TOKEN
     try:
         with native.hold_runner_temp(runner_temp) as volume, native.open_checked(
                 arena, directory=True, volume=volume, share=7) as (_, actual):
             require(actual == (volume, identities[0]), "Unexpected child arena identity")
             if not native.can_open_data_handle(arena / "owner.txt", (volume, identities[1])):
-                return 23
+                return CHILD_OWNER_DENIED
             if native.can_open_data_handle(arena / "admins.txt", (volume, identities[2])):
-                return 24
+                return CHILD_ADMIN_ALLOWED
     except (NoGo, OSError):
-        return 22
-    return 0
+        return CHILD_FIXTURE
+    return CHILD_OK
 
 
 
-def main(argv):
+def hosted_runner_temp():
     require(sys.platform == "win32", "Only the disposable hosted Windows job is supported")
     version = sys.getwindowsversion()
     require(platform.machine().upper() in ("AMD64", "X86_64") and version.product_type == 3
             and version.build == 26100, "Expected the Windows Server 2025 x64 runner")
-    runner_temp = Path(hosted_temp(os.environ))
-    native = Native()
-    if argv == ["--child"]:
+    return Path(hosted_temp(os.environ))
+
+
+def child_main():
+    # Report via exit status only. No inherited handles, raw exception text,
+    # or extra files are needed to observe a restricted child.
+    try:
+        runner_temp = hosted_runner_temp()
+    except Exception:
+        return CHILD_HOST
+    try:
+        native = Native()
+    except Exception:
+        return CHILD_NATIVE
+    try:
         return child(native, runner_temp)
+    except Exception:
+        return CHILD_INTERNAL
+
+
+def require_child_evidence(code):
+    require(code == CHILD_OK, CHILD_ERRORS.get(
+        code, "Restricted child did not report a diagnostic stage"))
+
+
+def main(argv):
+    if argv == ["--child"]:
+        return child_main()
+    runner_temp = hosted_runner_temp()
+    version = sys.getwindowsversion()
+    native = Native()
     require(not argv and not any(key.startswith("DOT_WATCH_") for key in os.environ),
             "The parent probe accepts no overrides")
     require(native.admin_membership(), "Hosted job lacks the parent control token")
@@ -463,12 +511,7 @@ def main(argv):
                         "Parent positive fixture access failed")
                 ids.append(identity[1])
             code = native.start_child(parent, arena, runner_temp, owner, ids)
-            require(code == 0, {
-                21: "Restricted child token checks failed",
-                22: "Restricted child fixture checks failed",
-                23: "Owner-only positive fixture denied",
-                24: "Administrator-only negative fixture was allowed",
-            }.get(code, "Restricted child failed without valid evidence"))
+            require_child_evidence(code)
     print(f"PASS: Windows Server build {version.build}, NTFS, non-admin medium token, "
           "same-user check, owner allow / admin-only deny, exact fixture files removed")
     return 0
