@@ -76,8 +76,6 @@ class NativeChooserBrowserTLS(unittest.TestCase):
             stable = root.winfo_children()
             app.mobile_button.invoke()
             self.assertEqual(root.winfo_children(), stable)
-            with patch("mobile_pairing_dialog.messagebox.askyesno", return_value=True):
-                panel._invite_button.invoke()
             context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True,
                                           has_touch=True, service_workers="block")
             context.add_init_script(shell.INIT.replace(shell.CLAIM, CLAIM_ROUTE).replace(shell.REDEEM, REDEEM_ROUTE))
@@ -86,6 +84,9 @@ class NativeChooserBrowserTLS(unittest.TestCase):
             page.route(static_url, lambda route: route.fulfill(status=200,
                 content_type="text/html; charset=utf-8", body=shell.HTML))
             page.goto(static_url)
+            # Start the invitation only once the browser document has loaded.
+            with patch("mobile_pairing_dialog.messagebox.askyesno", return_value=True):
+                panel._invite_button.invoke()
             page.get_by_label("邀请码", exact=True).fill(panel._invite_secret.get())
             page.get_by_role("button", name="发送配对请求").tap()
             expect(page.get_by_role("heading", name="请在电脑上核对")).to_be_visible()
@@ -93,9 +94,13 @@ class NativeChooserBrowserTLS(unittest.TestCase):
             code = page.locator("#pairCode").inner_text()
             self.assertTrue(panel._desk_code.get() == "本机显示：" + code)
             panel._phone_code.set(code)
-            panel._approve_button.invoke()
-            page.get_by_role("button", name="电脑上已确认").tap()
-            expect(page.get_by_role("heading", name="测试配对已完成")).to_be_visible(timeout=7000)
+            # The waiting page polls automatically. After native approval it
+            # can redeem and hide the retry button before Playwright can tap it.
+            # Wait for the actual successful browser request instead.
+            with page.expect_response(lambda response: response.url == host.origin + REDEEM_ROUTE
+                                      and response.status == 200, timeout=15000):
+                panel._approve_button.invoke()
+            expect(page.get_by_role("heading", name="测试配对已完成")).to_be_visible()
             cookie, = context.cookies([host.origin])
             self.assertEqual((cookie["name"], cookie["httpOnly"], cookie["secure"]), (COOKIE_NAME, True, True))
             panel._refresh()

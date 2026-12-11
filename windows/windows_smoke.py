@@ -41,13 +41,14 @@ def api(port, path="/api/assistant"):
         c.close()
 
 
-def window(pid, title):
+def window(pid, title, *, window_class=None):
     u = ctypes.windll.user32
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     u.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
     u.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     u.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     u.IsWindowVisible.argtypes = (wintypes.HWND,)
+    u.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     found = []
     @callback_type
     def visit(hwnd, unused):
@@ -57,6 +58,10 @@ def window(pid, title):
             name = ctypes.create_unicode_buffer(256)
             u.GetWindowTextW(hwnd, name, len(name))
             if name.value == title:
+                if window_class is not None:
+                    u.GetClassNameW(hwnd, name, len(name))
+                    if name.value != window_class:
+                        return True
                 found.append(hwnd)
                 return False
         return True
@@ -421,19 +426,104 @@ def browser_flow(port, marker, first, task_id, *, verify_after_restart=False):
             browser.close()
 
 
-def startup_error_dialog(app, env, port, title):
+def startup_dialog_control(pid, title, message):
+    """Return only a ready, unambiguous MessageBoxW and its actual OK control."""
+    u = ctypes.windll.user32
+    hwnd = window(pid, title, window_class="#32770")
+    if not hwnd:
+        return None, "no matching visible #32770"
+
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    u.EnumChildWindows.argtypes = (wintypes.HWND, callback_type, wintypes.LPARAM)
+    u.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
+    u.GetWindow.restype = wintypes.HWND
+    u.GetParent.argtypes = (wintypes.HWND,)
+    u.GetParent.restype = wintypes.HWND
+    u.IsWindowEnabled.argtypes = (wintypes.HWND,)
+    u.GetDlgCtrlID.argtypes = (wintypes.HWND,)
+    u.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                     wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                     ctypes.POINTER(ctypes.c_size_t))
+    u.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+    def owned(handle):
+        owner = wintypes.DWORD()
+        return bool(u.GetWindowThreadProcessId(handle, ctypes.byref(owner)) and
+                    owner.value == pid)
+
+    # Tk uses a withdrawn temporary root. Any native owner must still be ours.
+    owner = u.GetWindow(hwnd, 4)  # GW_OWNER
+    if owner and not owned(owner):
+        return None, "matching dialog has an unexpected owner"
+
+    children = []
+
+    @callback_type
+    def visit(child, unused):
+        if owned(child) and u.GetParent(child) == hwnd and u.IsWindowVisible(child):
+            children.append(child)
+        return True
+
+    u.EnumChildWindows(hwnd, visit, 0)
+    found_body = False
+    buttons = []
+    classes = []
+    for child in children:
+        name = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(child, name, len(name))
+        control_id = u.GetDlgCtrlID(child)
+        classes.append((name.value, control_id))
+        if name.value.casefold() == "static":
+            # GetWindowTextW does not read controls in a different process.
+            body = ctypes.create_unicode_buffer(max(512, len(message) + 2))
+            size = ctypes.c_size_t()
+            if u.SendMessageTimeoutW(child, 0x000D, len(body), ctypes.addressof(body),
+                                     0x0002, 250, ctypes.byref(size)):  # WM_GETTEXT
+                found_body |= body.value == message
+        elif name.value.casefold() == "button" and u.IsWindowEnabled(child):
+            buttons.append((child, control_id))
+    state = f"matching dialog: exact body={found_body}, controls={classes!r}"
+    if not found_body or len(buttons) != 1:
+        return None, state
+
+    ok, control_id = buttons[0]
+    if control_id != 1:  # IDOK is standard, but never assume an alternate ID.
+        default = ctypes.c_size_t()
+        if not (0 < control_id <= 0xffff and
+                u.SendMessageTimeoutW(hwnd, 0x0400, 0, 0, 0x0002, 250,
+                                      ctypes.byref(default)) and  # DM_GETDEFID
+                default.value >> 16 == 0x534B and  # DC_HASDEFID
+                default.value & 0xffff == control_id):
+            return None, state + ", sole button is neither IDOK nor the native default"
+    return (hwnd, ok, control_id), state
+
+
+def startup_error_dialog(app, env, port, title, message):
     """Use only the newly started synthetic test process and its own modal."""
     p = subprocess.Popen([str(app), "--port", str(port)], env=env)
+    state = "dialog not yet observed"
+
+    def ready():
+        nonlocal state
+        if p.poll() is not None:
+            raise AssertionError(f"startup process exited ({p.returncode}) before showing {title!r}")
+        result, state = startup_dialog_control(p.pid, title, message)
+        return result
+
     try:
-        hwnd = until(lambda: window(p.pid, title), title)
+        try:
+            until(ready, title)
+        except RuntimeError as exc:
+            raise AssertionError(f"startup error dialog was not ready for {title!r}: {state}") from exc
+        # Re-identify just before posting; never send keys, change focus, or click
+        # by coordinates. WM_COMMAND carries the selected control ID + HWND.
+        target = ready()
+        assert target, f"startup error dialog changed before acknowledgement: {state}"
+        hwnd, ok, control_id = target
         u = ctypes.windll.user32
-        u.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
-        u.GetDlgItem.restype = wintypes.HWND
-        ok = u.GetDlgItem(hwnd, 1)  # IDOK in native Tk's Windows showerror
-        assert ok, "missing OK on startup error dialog"
         u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-        if not u.PostMessageW(hwnd, 0x0111, 1, ok):  # WM_COMMAND / IDOK; test-owned dialog
-            raise OSError("could not dismiss startup dialog")
+        if not u.PostMessageW(hwnd, 0x0111, control_id, ok):  # WM_COMMAND / BN_CLICKED
+            raise OSError("could not acknowledge test-owned startup dialog")
         assert p.wait(timeout=20) == 1, "startup failure was reported as success"
     finally:
         if p.poll() is None:
@@ -499,8 +589,12 @@ def test_install(setup, tmp):
     bad_db.parent.mkdir(parents=True)
     original = b"SYNTHETIC-NOT-A-DATABASE\\x00" * 32
     bad_db.write_bytes(original)
-    startup_error_dialog(app, {**env, "LOCALAPPDATA": str(unreadable_profile)},
-                         port, "Dottttt · 本机数据无法读取")
+    startup_error_dialog(
+        app, {**env, "LOCALAPPDATA": str(unreadable_profile)}, port,
+        "Dottttt · 本机数据无法读取",
+        "SQLite 无法识别或读取本机数据文件。请先关闭此提示，退出所有助手实例，"
+        "完整备份 %LOCALAPPDATA%\\Dottttt\\data 后再处理。"
+        "不要删除数据库或锁文件；本次不会重置数据。")
     assert bad_db.read_bytes() == original, "failed start changed original bytes"
     with closing(sqlite3.connect(str(bad_db) + ".service-lock", timeout=0)) as check:
         check.execute("BEGIN IMMEDIATE")
@@ -512,7 +606,10 @@ def test_install(setup, tmp):
         occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         occupied.bind(("127.0.0.1", port))
         occupied.listen(1)
-        startup_error_dialog(app, env, port, "Dottttt · 本机端口不可用")
+        startup_error_dialog(
+            app, env, port, "Dottttt · 本机端口不可用",
+            "所选端口已被占用或保留。若已启动助手，请返回原来的助手或本机服务窗口。"
+            "如果是其他程序占用，请另选端口；本次不会连接或关闭该程序。")
         assert occupied.getsockname()[1] == port and not db.exists()
         occupied.setblocking(False)
         try:
@@ -527,7 +624,10 @@ def test_install(setup, tmp):
     db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(str(db) + ".service-lock", timeout=0)) as held:
         held.execute("BEGIN IMMEDIATE")
-        startup_error_dialog(app, env, port, "Dottttt · 无法锁定本机数据")
+        startup_error_dialog(
+            app, env, port, "Dottttt · 无法锁定本机数据",
+            "可能已有助手在运行，或当前目录无法加锁。请先查看原来的本机服务窗口；"
+            "确认已退出并有目录写权限后再试。不要删除锁文件。")
         assert held.in_transaction and not db.exists()
         held.rollback()
     print("Packaged startup recovery: distinct port, unreadable-data and workspace-lock "
