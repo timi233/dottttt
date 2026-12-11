@@ -70,7 +70,7 @@ jobs:
         run: ./windows/build.ps1
       - name: Verify install, native window, Web handoff, restart and uninstall
         run: python windows/windows_smoke.py windows-output/Dottttt-Setup-x64.exe
-      - name: Verify native owner phone authorization and browser status on disposable TLS
+      - name: Verify native owner phone authorization, browser status and composer on disposable TLS
         shell: pwsh
         run: |
           $edge = Join-Path "${env:ProgramFiles(x86)}" "Microsoft/Edge/Application/msedge.exe"
@@ -87,4 +87,7 @@ jobs:
           }
           $env:CHROME = $edge
           $env:PYTHONPATH = $PWD.Path
-          python -B evidence/mobile/test_native_thread_chooser_tls.py
+          python -B evidence/mobile/test_native_thread_chooser_tls.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B evidence/mobile/test_mobile_composer_continuation_tls.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
