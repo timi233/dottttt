@@ -43,6 +43,18 @@ const garment={id:'test-1',name:'测试蓝色上衣',photo:'wxfile://usr/mr-clos
   assert.match(str(outfit),/测试蓝色上衣.*需要雨具/s)
   assert.ok(flatten(outfit).some(n=>n&&n.attr&&n.attr.bindtap==='swapItem'))
   assert.match(str(weather),/缓存预报/)
+  const city={name:'济南'}
+  const manual=render({...common,panelView:'weather',city,savedCity:city,weatherStatus:'ready'})
+  const failed=render({...common,panelView:'weather',city,savedCity:city,weather:null,weatherStatus:'weather_unavailable'})
+  const fuzzy=render({...common,panelView:'weather',city:null,savedCity:city,weatherStatus:'ready'})
+  for(const state of [manual,failed]) {
+    assert.ok(flatten(state).some(n=>n?.attr?.bindtap==='useLocation'))
+    assert.doesNotMatch(str(state),/用上次选的城市/)
+    assertHandlers(state,def)
+  }
+  assert.ok(flatten(fuzzy).some(n=>n?.attr?.bindtap==='useSavedCity'))
+  assert.match(str(fuzzy),/大致位置.*用上次选的城市：济南/s)
+  assertHandlers(fuzzy,def)
   assert.match(str(planner),/穿搭偏好/)
   assert.match(str(ready),/测试餐厅.*长菜名.*换个安排/s)
   assert.doesNotMatch(str(ready),/之前喜欢/)

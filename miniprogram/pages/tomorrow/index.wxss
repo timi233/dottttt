@@ -100,7 +100,8 @@
 .metric-value--small{font-size:27rpx;}
 .weather-detail{margin-top:9rpx;color:#4F5D54;font-size:23rpx;}
 .weather-help{margin-top:8rpx;}
-.weather-help .micro{margin-top:7rpx;}
+.weather-source{margin-top:8rpx;}
+.weather-source .micro{margin-top:7rpx;}
 .city-sheet{margin-top:16rpx;border-top:1px solid #DADDD3;padding-top:13rpx;}
 .city-sheet .city-result{width:100%;max-width:none;display:flex;align-items:center;gap:12rpx;margin:8rpx 0 0;background:#F6F4ED;color:#212924;min-height:44px;padding:8rpx 16rpx;border-radius:8rpx;text-align:left;line-height:1.35;white-space:normal;}
 .city-context{color:#4F5D54;font-size:23rpx;}

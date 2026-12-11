@@ -20,13 +20,16 @@ const rows = [
 const weather = {apparentMin:12,apparentMax:17,windMax:8,rainChanceMax:10,cityLabel:'济南',locationSource:'city',windowLabel:'17:00–23:00'}
 const fixtureOutfit = {status:'ready',weatherUsed:true,items:[{id:'c',name:'外套',category:'外套',color:'米色'}],missing:[]}
 
-function scene({settingsCity, planResult, customForecast, readChoices = () => rows} = {}) {
+const CITY_KEY = 'tomorrow-wardrobe:city:v1'
+const APPROX_KEY = 'tomorrow-wardrobe:prefer-approximate:v1'
+function scene({settingsCity, planResult, customForecast, readChoices = () => rows, store = new Map([[CITY_KEY, settingsCity]]), consent = false} = {}) {
   let page
   const calls = []
   const wx = {
-    getStorageSync(key) { calls.push(['getStorage',key]); return key === 'tomorrow-wardrobe:city:v1' ? settingsCity : '' },
-    setStorageSync(key,value) { calls.push(['setStorage',key,value]) },
-    removeStorageSync(key) { calls.push(['removeStorage',key]) },
+    getStorageSync(key) { calls.push(['getStorage',key]); return store.get(key) },
+    setStorageSync(key,value) { calls.push(['setStorage',key,value]); store.set(key,value) },
+    removeStorageSync(key) { calls.push(['removeStorage',key]); store.delete(key) },
+    getSetting({success}) { success({authSetting:{'scope.userFuzzyLocation':consent}}) },
     navigateTo({url}) { calls.push(['navigate',url]) },
     pageScrollTo({selector}) { calls.push(['scroll',selector]) },
     switchTab({url}) { calls.push(['tab',url]) },
@@ -279,4 +282,65 @@ test('returning from a changed rating clears outdated combined card but keeps in
   assert.equal(page.data.dayResult,null)
   assert.equal(page.data.dayText,'今天去历下区')
   assert.equal(page.data.dayHorizon,'today')
+})
+
+
+const responseFor = options => ({status:'ready',weather:{...weather,
+  cityLabel:options.city?.name || '附近',locationSource:options.city ? 'city' : 'approximate'}})
+
+test('manual city → explicit approximate → restart → restore previous city without another search', async () => {
+  const store = new Map([[CITY_KEY, city]])
+  const first=scene({store,customForecast: responseFor})
+  await first.page.refreshWeather()
+  assert.equal(first.page.data.city.name,'济南')
+  assert.equal(first.calls.filter(([kind,options])=>kind==='weather'&&options.allowApproximateLocation).length,0)
+  await first.page.useLocation()
+  assert.equal(first.page.data.city,null)
+  assert.equal(first.page.data.weather.locationSource,'approximate')
+  assert.equal(store.get(CITY_KEY),city)
+  assert.equal(store.get(APPROX_KEY),true)
+  const next=scene({store,consent:true,customForecast:responseFor})
+  await next.page.refreshWeather()
+  assert.equal(next.page.data.city,null)
+  assert.equal(next.page.data.savedCity.name,'济南')
+  await next.page.useSavedCity()
+  assert.equal(next.page.data.city.name,'济南')
+  assert.equal(next.page.data.weather.locationSource,'city')
+  assert.equal(store.has(APPROX_KEY),false)
+  assert.equal(next.calls.filter(([kind,options])=>kind==='weather'&&options.allowApproximateLocation).length,1)
+})
+
+test('declined location preserves a successful or failed city forecast and never changes preference', async () => {
+  for(const manualOkay of [true,false]) {
+    const store=new Map([[CITY_KEY,city]])
+    const {page}=scene({store,customForecast:o=>o.city && manualOkay ? responseFor(o)
+      : {status:o.city ? 'weather_unavailable' : 'location_unavailable'}})
+    await page.refreshWeather()
+    const previous=page.data.weather
+    await page.useLocation()
+    assert.equal(page.data.city.name,'济南')
+    assert.equal(page.data.weather,previous)
+    assert.equal(page.data.weatherStatus,manualOkay?'ready':'weather_unavailable')
+    assert.match(page.data.locationNotice,/仍使用当前城市/)
+    assert.equal(store.has(APPROX_KEY),false)
+  }
+})
+
+test('late location result cannot overwrite a newer manual selection', async () => {
+  const changsha={name:'长沙',latitude:28.2,longitude:112.9}
+  const store=new Map([[CITY_KEY,city]])
+  let delayed
+  const {page}=scene({store,customForecast:o=>o.city?responseFor(o)
+    : new Promise(resolve=>{delayed=()=>resolve(responseFor(o))})})
+  await page.refreshWeather()
+  const pending=page.useLocation()
+  assert.equal(typeof delayed,'function')
+  page.setData({cityResults:[{city:changsha}]})
+  await page.chooseCity({currentTarget:{dataset:{index:0}}})
+  delayed()
+  await pending
+  assert.equal(page.data.city.name,'长沙')
+  assert.equal(page.data.weather.cityLabel,'长沙')
+  assert.equal(store.has(APPROX_KEY),false)
+  assert.equal(store.get(CITY_KEY).name,'长沙')
 })

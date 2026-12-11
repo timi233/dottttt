@@ -157,9 +157,15 @@
       <view wx:if="{{weatherStatus === 'weather_unavailable'}}" class="helper">天气服务暂不可用，不会用猜测的温度搭配。<button class="inline-action" bindtap="refreshTap">重试</button></view>
       <view wx:elif="{{weatherStatus === 'window_past'}}" class="helper">今天这段没有后续天气点，可以改个时段或看明天。</view>
       <view wx:else class="helper">自动查体感、风和雨，不用手输温度。</view>
-      <button wx:if="{{!city}}" class="action action--soft action--left" bindtap="useLocation">用大致位置查天气</button>
-      <view wx:if="{{!city}}" class="micro">只在你点按后申请位置，也可只选城市。</view>
     </view>
+    <view wx:if="{{weatherStatus !== 'loading' && (city || !weather)}}" class="weather-source">
+      <button class="action action--soft action--left" bindtap="useLocation">用大致位置查天气</button>
+      <view wx:if="{{!weather}}" class="micro">只在你点按后申请位置，也可只选城市。</view>
+    </view>
+    <view wx:if="{{!city && savedCity}}" class="weather-source">
+      <button class="action action--soft action--left" bindtap="useSavedCity">用上次选的城市：{{savedCity.name}}</button>
+    </view>
+    <view wx:if="{{locationNotice}}" class="micro weather-source" aria-role="status">{{locationNotice}}</view>
     <view wx:if="{{cityPanel}}" id="city-panel" class="city-sheet">
       <view class="control-row">
         <input class="field field--search" aria-label="搜索城市" value="{{cityQuery}}" placeholder="城市名，如济南" maxlength="24" confirm-type="search" bindinput="onCityText" bindconfirm="findCities" />

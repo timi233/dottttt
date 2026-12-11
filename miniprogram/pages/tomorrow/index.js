@@ -146,7 +146,8 @@ function dayView(plan, horizon) {
 
 Page({
   data: {
-    garmentsCount: 0, wardrobeError: false, city: null, weather: null, weatherStatus: 'idle',
+    garmentsCount: 0, wardrobeError: false, city: null, savedCity: null, weather: null, weatherStatus: 'idle',
+    locationNotice: '',
     cityPanel: false, cityQuery: '', citySearching: false, cityResults: [], cityNotice: '',
     plan: '', mood: '', plans: PLACEHOLDER_PLAN, moods: MOODS,
     dayText: '', dayResult: null, dayBusy: false, dayHorizon: 'tomorrow', dayScopeNotice: '',
@@ -178,8 +179,10 @@ Page({
     this._prefsLoaded = true
     try {
       const city = wx.getStorageSync(CITY_KEY)
-      if (city && typeof city === 'object' && city.name) this.setData({ city })
       this._preferApproximate = wx.getStorageSync(APPROX_KEY) === true
+      if (city && typeof city === 'object' && city.name) {
+        this.setData({ savedCity: city, city: this._preferApproximate ? null : city })
+      }
     } catch (_) {}
   },
   onShow() {
@@ -295,6 +298,10 @@ Page({
         return
       }
     }
+    // A switch is provisional: keep same-scope city weather if the optional
+    // location lookup is declined or fails. Later requests still fence it out.
+    const previous = allowApproximateLocation && this.data.city
+      ? {weather: this.data.weather, weatherStatus: this.data.weatherStatus} : null
     const hadWeather = !!this.data.weather
     this.setData({ weatherStatus: 'loading', weather: null })
     // Never keep wearing yesterday's fit. Avoid scoring a large closet twice
@@ -325,17 +332,18 @@ Page({
         this._preferApproximate = true
         try {
           wx.setStorageSync(APPROX_KEY, true)
-          wx.removeStorageSync(CITY_KEY)
         } catch (_) {}
       }
       this.setData({
         city: allowApproximateLocation ? null : city,
-        weather: weatherView(result.weather), weatherStatus: 'ready', cityPanel: false, cityNotice: '',
+        weather: weatherView(result.weather), weatherStatus: 'ready', cityPanel: false, cityNotice: '', locationNotice: '',
       })
     } else {
+      const failed = {weather: null, weatherStatus: result.status === 'ready' ? 'weather_unavailable' : result.status}
       this.setData({
-        weather: null, weatherStatus: result.status === 'ready' ? 'weather_unavailable' : result.status,
-        cityNotice: allowApproximateLocation ? '没有获得天气，可改用常用城市。' : '',
+        ...(previous || failed),
+        locationNotice: allowApproximateLocation
+          ? (previous ? '没能用大致位置查天气，仍使用当前城市。' : '没能用大致位置查天气，也可以手动选城市。') : '',
       })
     }
     this.recommend()
@@ -344,7 +352,7 @@ Page({
     if (this.data.weatherStatus === 'loading') return
     this._dayRequest++
     this._previousDayPlan = null
-    this.setData({ dayBusy: false, dayResult: null })
+    this.setData({ dayBusy: false, dayResult: null, locationNotice: '' })
     return this.refreshWeather({ allowApproximateLocation: true })
   },
   refreshTap() { return this.refreshWeather() },
@@ -385,15 +393,22 @@ Page({
   chooseCity(e) {
     const candidate = this.data.cityResults[Number(e.currentTarget.dataset.index)]
     if (!candidate) return
+    return this.selectWeatherCity(candidate.city)
+  },
+  useSavedCity() {
+    if (this.data.savedCity) return this.selectWeatherCity(this.data.savedCity)
+  },
+  selectWeatherCity(city) {
+    this._cityRequest++
     this._preferApproximate = false
     this._dayRequest++
     this._previousDayPlan = null
     let saved = true
     try {
-      wx.setStorageSync(CITY_KEY, candidate.city)
+      wx.setStorageSync(CITY_KEY, city)
       wx.removeStorageSync(APPROX_KEY)
     } catch (_) { saved = false }
-    this.setData({ city: candidate.city, cityPanel: false, cityResults: [], cityNotice: '', dayBusy: false, dayResult: null })
+    this.setData({ city, savedCity: city, cityPanel: false, cityResults: [], cityNotice: '', citySearching: false, locationNotice: '', dayBusy: false, dayResult: null })
     if (!saved) wx.showToast({ title: '本次已切换，城市未保存', icon: 'none' })
     return this.refreshWeather()
   },
@@ -407,7 +422,7 @@ Page({
     this._previousDayPlan = null
     this._weatherFetchedAt = 0
     // A different day must not keep displaying the former date's temperature or result.
-    this.setData({ dayHorizon: next, dayResult: null, dayBusy: false, dayScopeNotice: '', dayProofOpen: false, weather: null, weatherStatus: 'idle' })
+    this.setData({ dayHorizon: next, dayResult: null, dayBusy: false, dayScopeNotice: '', dayProofOpen: false, weather: null, weatherStatus: 'idle', locationNotice: '' })
     return this.refreshWeather()
   },
   onDayText(e) {
