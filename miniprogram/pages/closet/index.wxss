@@ -46,6 +46,8 @@
 }
 .closet-button, .closet-chip {
   display: inline-flex;
+  width: auto;
+  max-width: none;
   align-items: center;
   justify-content: center;
   min-height: 44px;
@@ -157,6 +159,7 @@
   flex-direction: column;
   align-items: stretch;
   width: calc((100% - 17rpx) / 2);
+  max-width: none;
   min-width: 0;
   min-height: 44px;
   border: 0;
