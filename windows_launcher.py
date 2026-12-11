@@ -3,14 +3,50 @@ import argparse
 from pathlib import Path
 import os
 import queue
+import sqlite3
 import threading
 import webbrowser
 
 from assistant_desktop import AssistantAPI, AssistantWindow
 from desktop import Desktop, LocalAPI
-from server import serve
+from server import LoopbackPortUnavailable, serve
 
 CONTROL_TITLE = "Dottttt · 本机服务"
+
+
+class StartupFailure(RuntimeError):
+    def __init__(self, title, note):
+        super().__init__(note)
+        self.title = title
+
+
+def startup_failure(exc):
+    """Only classify explicit server/SQLite conditions; never probe or repair."""
+    if isinstance(exc, LoopbackPortUnavailable):
+        return StartupFailure("Dottttt · 本机端口不可用",
+                              "所选端口已被占用或保留。若已启动助手，请返回原来的助手或本机服务窗口。"
+                              "如果是其他程序占用，请另选端口；本次不会连接或关闭该程序。")
+    if isinstance(exc, sqlite3.Error):
+        code = getattr(exc, "sqlite_errorcode", None)
+        primary = code & 0xff if isinstance(code, int) else None
+        if primary in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return StartupFailure("Dottttt · 本机数据无法读取",
+                                  "SQLite 无法识别或读取本机数据文件。请先关闭此提示，退出所有助手实例，"
+                                  "完整备份 %LOCALAPPDATA%\\Dottttt\\data 后再处理。"
+                                  "不要删除数据库或锁文件；本次不会重置数据。")
+        if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return StartupFailure("Dottttt · 本机数据正在使用",
+                                  "SQLite 暂时无法取得所需的锁。请先退出其他助手或正在使用该数据的应用，"
+                                  "再重新打开。不要删除数据库或锁文件。")
+    # Workbench deliberately collapses all service-lock acquisition failures.
+    # Do not claim the lock definitely belongs to a running second process.
+    if type(exc) is ValueError and exc.args == ("该数据库正被另一服务占用，或无法加锁。",):
+        return StartupFailure("Dottttt · 无法锁定本机数据",
+                              "可能已有助手在运行，或当前目录无法加锁。请先查看原来的本机服务窗口；"
+                              "确认已退出并有目录写权限后再试。不要删除锁文件。")
+    return StartupFailure("Dottttt 启动失败",
+                          "本机服务未启动，原因未能确认。请检查数据目录的访问权限和磁盘空间后再试。"
+                          "不会接管其他服务或自动重置数据。")
 
 
 class Backend:
@@ -28,7 +64,9 @@ class Backend:
         try:
             serve(*self._args, on_ready=ready)
         except Exception as exc:
-            self._error = exc
+            # Keep user-facing diagnosis, not a traceback retaining SQLite
+            # connections/locks from a partially constructed workbench.
+            self._error = startup_failure(exc)
             if self._server is None:
                 self._ready.put(None)
 
@@ -38,8 +76,7 @@ class Backend:
         port = self._ready.get()
         if port is None:
             self._thread.join()
-            raise RuntimeError("无法启动自己的本机服务。端口可能被占用，或数据目录不可写。"
-                               "不会接管或结束其他服务。") from self._error
+            raise self._error from None
         return port
 
     def close(self):
@@ -147,7 +184,8 @@ def main(argv=None):
     except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
         note = str(exc)
         try:
-            messagebox.showerror("Dottttt 启动失败", note)
+            title = exc.title if isinstance(exc, StartupFailure) else "Dottttt 启动失败"
+            messagebox.showerror(title, note)
         except tk.TclError:
             pass
         return 1

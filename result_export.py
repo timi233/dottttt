@@ -2,9 +2,11 @@
 from pathlib import PureWindowsPath
 import re
 
+from literal_fields import FIELD_LABEL
+
 
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
-_MODE = {"offline": "离线核对（未调用模型）", "local-model": "本机模型结果"}
+_MODE = {"offline": "离线核对（未调用模型）", "local-model": "本机模型结果", "literal-fields": FIELD_LABEL}
 MODEL_ATTACHMENT_LABEL = "本机模型生成 · 事实和引用未核验"
 OFFLINE_ATTACHMENT_LABEL = "离线核对与原文节选 · 未调用模型"
 SOURCE_RECORD_TITLE = "原始附件（留存 SHA-256）"
@@ -40,6 +42,8 @@ def render_markdown(result, sources):
     if (not isinstance(mode, str) or mode not in _MODE or not isinstance(text, str) or
             not text.strip() or not isinstance(manifest, list) or len(manifest) != len(sources)):
         raise InvalidExport()
+    if mode == "literal-fields" and not sources:
+        raise InvalidExport()
     lines = ["原始文件名\t字节数\tSHA-256"]
     for saved, source in zip(manifest, sources):
         name, digest, size = source["filename"], source["sha256"], source["size"]
@@ -49,7 +53,7 @@ def render_markdown(result, sources):
             raise InvalidExport()
         lines.append(f"{name}\t{size}\t{digest}")
     if sources:
-        label = OFFLINE_ATTACHMENT_LABEL if mode == "offline" else MODEL_ATTACHMENT_LABEL
+        label = {"literal-fields": FIELD_LABEL, "offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL}[mode]
         provenance = f"## {SOURCE_RECORD_TITLE}\n\n{SOURCE_RECORD_NOTE}\n\n" + _fenced("\n".join(lines))
     else:
         label = _MODE[mode]

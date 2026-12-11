@@ -11,7 +11,7 @@
  header h1{flex:1 1 100%}
  #mobileAssistantLink{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:4px 10px;color:#174c37}
  article,aside{min-width:0}
- article button,aside button,#downloadResult,#hashes summary{min-height:44px;min-width:44px}
+ article button,aside button,#downloadResult,article summary{min-height:44px;min-width:44px}
  #downloadResult{justify-content:center}
  #attachToChat{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:4px 10px}
  #picker{min-height:44px;max-width:100%;font-size:16px}
@@ -23,6 +23,7 @@
 <main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
+<details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，只添加 TXT 或 LOG 文件。逐行查找确切的“字段：值”，附文件名和行号；多处匹配不猜，不调用模型。</p></details>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：对比三份项目周报，列出共同风险，并注明依据。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
@@ -140,7 +141,7 @@ function draw(){
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const r=task.result,hasSources=task.state==='complete'&&r?.files.length>0;
  el('result').hidden=!r;
- const label=hasSources?(r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
+ const label=hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
    (r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答');
  const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:label};
  el('hint').textContent=hints[task.state]||'';el('result').textContent=r?.text||'';

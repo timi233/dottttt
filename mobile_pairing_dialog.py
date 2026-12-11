@@ -18,7 +18,7 @@ class MobilePairingDialog(tk.Toplevel):
     With no controller the window explains why mobile access is unavailable.
     """
 
-    def __init__(self, parent, controller=None, *, clock=time.monotonic):
+    def __init__(self, parent, controller=None, *, clock=time.monotonic, select_thread=None):
         if controller is not None and type(controller) is not OwnerMobilePairing:
             raise TypeError("expected a local OwnerMobilePairing controller")
         super().__init__(parent)
@@ -34,6 +34,9 @@ class MobilePairingDialog(tk.Toplevel):
         self._comparison = None
         self._phones = object()
         self._device_buttons = {}
+        self._thread_buttons = {}
+        self._select_thread = select_thread
+        self._thread_dialog = None
         self._status = tk.StringVar(self)
         self._notice = tk.StringVar(self)
         self._invite_secret = tk.StringVar(self)
@@ -110,6 +113,7 @@ class MobilePairingDialog(tk.Toplevel):
             return
         self._phones = phones
         self._device_buttons.clear()
+        self._thread_buttons.clear()
         for child in self._device_frame.winfo_children():
             child.destroy()
         if not phones:
@@ -123,6 +127,29 @@ class MobilePairingDialog(tk.Toplevel):
             button = ttk.Button(row, text="解除配对", command=lambda p=phone: self._revoke(p))
             button.pack(side="right")
             self._device_buttons[phone.device_id] = button
+            if self._select_thread is not None:
+                manage = ttk.Button(row, text="当前对话的续聊权限", command=lambda p=phone: self._open_thread(p))
+                manage.pack(side="right", padx=(2, 6))
+                self._thread_buttons[phone.device_id] = manage
+
+    def _open_thread(self, phone):
+        from mobile_model_consent_dialog import MobileModelConsentDialog
+
+        # Do not carry an earlier device or conversation through a new selection.
+        old = self._thread_dialog
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        self._thread_dialog = None
+        selected = self._select_thread(phone)
+        if selected is None:
+            self._notice.set("请先选择一段已向这台设备共享状态、且标题可区分的对话；未更改任何权限。")
+            return
+        controls, target = selected
+        self._notice.set("")
+        self._thread_dialog = MobileModelConsentDialog(
+            self, enabled=True, controls=controls, target=target,
+            selection_current=lambda: self._select_thread(phone) == (controls, target),
+        )
 
     def _refresh(self):
         """Read only a local snapshot, and never include raw errors in the UI."""

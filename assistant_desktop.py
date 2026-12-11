@@ -90,11 +90,18 @@ def row_text(row):
 
 
 class AssistantWindow:
-    def __init__(self, root, api, *, mobile_pairing=None):
+    def __init__(self, root, api, *, mobile_pairing=None, mobile_thread_access=None):
         import tkinter as tk
         from tkinter import ttk
         from tkinter.scrolledtext import ScrolledText
         self.tk, self.ttk, self.root, self.api = tk, ttk, root, api
+        if mobile_thread_access is not None:
+            from mobile_native_thread_access import NativeThreadAccess
+            if (type(mobile_thread_access) is not NativeThreadAccess
+                    or (mobile_pairing is not None and mobile_thread_access.pairing is not mobile_pairing)):
+                raise ValueError("mobile chooser and pairing must have the same native owner")
+            mobile_pairing = mobile_thread_access.pairing
+        self._mobile_thread_access = mobile_thread_access
         self._mobile_pairing = mobile_pairing
         self._mobile_dialog = None
         self.inbox = queue.Queue()
@@ -209,7 +216,11 @@ class AssistantWindow:
             self._mobile_dialog.deiconify()
             self._mobile_dialog.lift()
             return
-        self._mobile_dialog = MobilePairingDialog(self.root, self._mobile_pairing)
+        access = self._mobile_thread_access
+        self._mobile_dialog = MobilePairingDialog(
+            self.root, self._mobile_pairing,
+            select_thread=None if access is None else lambda phone: access.select(phone, self.chat_id),
+        )
 
     def make_panel(self, key, title, hint, actions):
         from tkinter.scrolledtext import ScrolledText

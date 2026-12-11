@@ -15,6 +15,7 @@ from feishu_live import (
     ConfigurationError, ENABLE, ResourceFetcher, _require_safe_environment,
     read_settings, run_transport,
 )
+from feishu_route_plan import check_route_plan, report as report_route_plan
 from server import LoopbackPortUnavailable, serve
 
 
@@ -91,12 +92,15 @@ def _local_workbench(db, port):
             worker.join(.2)
 
 
-def main(argv=None, *, env=None, sdk_loader=None, http_loader=None, out=None, err=None):
+def main(argv=None, *, env=None, sdk_loader=None, http_loader=None, out=None, err=None, plan_input=None):
     env = os.environ if env is None else env
     out, err = (sys.stdout if out is None else out), (sys.stderr if err is None else err)
     parser = argparse.ArgumentParser(description="Opt-in receive-only Feishu pilot with local task results")
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--check-config", action="store_true", help="no network, SDK import or database I/O")
+    modes.add_argument("--preflight", action="store_true", help="check independently reviewed plan on stdin; offline")
+    parser.add_argument("--require-route-plan", action="store_true",
+                        help="with --run, reject any drift from the reviewed plan on stdin before opening anything")
     modes.add_argument("--run", action="store_true", help=f"requires {ENABLE}=1 and an explicitly authorized DM")
     parser.add_argument("--db", help="explicit SQLite path in a private directory")
     parser.add_argument("--port", type=int, default=8766, help="local Workbench loopback port; 0 selects a free port")
@@ -110,7 +114,21 @@ def main(argv=None, *, env=None, sdk_loader=None, http_loader=None, out=None, er
             raise ConfigurationError("--retry-one-file requires --run")
         if not 0 <= args.port <= 65535:
             raise ConfigurationError("--port must be between 0 and 65535")
-        settings = read_settings(env, require_secret=args.run)
+        if args.require_route_plan and not args.run:
+            raise ConfigurationError("--require-route-plan requires --run; use --preflight to check without starting")
+        if args.preflight:
+            # The offline readiness path requires no secret and does not inspect one.
+            selectors = {key: env[key] for key in ("DOT_FEISHU_PLATFORM", "DOT_FEISHU_APP_ID",
+                         "DOT_FEISHU_TENANT_KEY", "DOT_FEISHU_CHAT_ID", "DOT_FEISHU_OWNER_OPEN_ID") if key in env}
+            settings = read_settings(selectors)
+        else:
+            settings = read_settings(env, require_secret=args.run)
+        if args.preflight or args.require_route_plan:
+            stream = plan_input if plan_input is not None else getattr(sys.stdin, "buffer", None)
+            check_route_plan(settings, stream)
+            if args.preflight:
+                report_route_plan(out)
+                return 0
         if args.check_config:
             print("Feishu pilot route syntax OK; no network, SDK import or database opened.", file=out)
             return 0

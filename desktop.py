@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 from urllib.parse import quote
 
+from literal_fields import FIELD_LABEL
 from result_export import MODEL_ATTACHMENT_LABEL, OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
 
 LIMIT = 256 * 1024
@@ -121,7 +122,7 @@ def details(t):
         recorded = t.get("state") == "complete" and bool(result.get("files"))
         label = result.get("mode", "")
         if recorded:
-            label = {"offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL}.get(label, label)
+            label = {"offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL, "literal-fields": FIELD_LABEL}.get(label, label)
         lines.extend(["", f"处理结果  ·  {label}", str(result.get("text") or "")])
         if recorded:
             lines.extend(["", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
@@ -169,7 +170,7 @@ class Desktop:
         self.tree.bind("<<TreeviewSelect>>", self.choose)
         form = ttk.LabelFrame(right, text=" 新建任务 ", padding=8)
         form.pack(fill="x")
-        ttk.Label(form, text="你希望得到什么结果？可配合附件，或直接提问。").pack(anchor="w")
+        ttk.Label(form, text="任务要求 · 直接提问，或输入「查原文字段：负责人、截止日期」核对 TXT / LOG。").pack(anchor="w")
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)

@@ -70,3 +70,21 @@ jobs:
         run: ./windows/build.ps1
       - name: Verify install, native window, Web handoff, restart and uninstall
         run: python windows/windows_smoke.py windows-output/Dottttt-Setup-x64.exe
+      - name: Verify native owner phone authorization and browser status on disposable TLS
+        shell: pwsh
+        run: |
+          $edge = Join-Path "${env:ProgramFiles(x86)}" "Microsoft/Edge/Application/msedge.exe"
+          if (!(Test-Path -LiteralPath $edge)) {
+            $edge = Join-Path $env:ProgramFiles "Microsoft/Edge/Application/msedge.exe"
+          }
+          if (!(Test-Path -LiteralPath $edge)) { throw "Hosted Chromium-based Edge is missing" }
+          if (!(Get-Command openssl -ErrorAction SilentlyContinue)) {
+            $gitTools = Join-Path $env:ProgramFiles "Git/mingw64/bin"
+            if (!(Test-Path -LiteralPath (Join-Path $gitTools "openssl.exe"))) {
+              throw "Hosted OpenSSL is missing for synthetic TLS"
+            }
+            $env:PATH = "$gitTools;$env:PATH"
+          }
+          $env:CHROME = $edge
+          $env:PYTHONPATH = $PWD.Path
+          python -B evidence/mobile/test_native_thread_chooser_tls.py

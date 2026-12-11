@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from inbox import Inbox, MAX_FILES
 from result_export import render_markdown
+from literal_fields import Lookup, requested as requested_fields
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -443,6 +444,13 @@ class Workbench:
 
     def _process(self, key, scope):
         task = self.core.status(scope, key)
+        try:
+            keys = requested_fields(task["instruction"]) if scope == self.scope(scope[3]) else None
+        except ValueError as exc:
+            raise Problem(400, str(exc)) from None
+        lookup = Lookup(keys) if keys is not None else None
+        if lookup is not None and not task["files"]:
+            raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
         if not self.model and not task["files"]:
             raise Problem(400, "纯文本任务没有可用的本机模型；请配置模型后新建任务。")
         docs, manifest, excerpts = [], [], []
@@ -454,7 +462,9 @@ class Workbench:
                 raise Problem(500, "附件完整性检查未通过。")
             s = text_file(f["filename"], raw)
             manifest.append({"filename": f["filename"], "sha256": sha})
-            if self.model:
+            if lookup is not None:
+                lookup.admit(f["filename"], raw, sha, len(manifest))
+            elif self.model:
                 chars += len(s) + len(f["filename"])
                 if chars > MODEL_CHARS:
                     raise Problem(400, "任务和附件总计超过 24,000 字符，未调用模型；请拆分或精简后重试。")
@@ -462,6 +472,8 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
+        if lookup is not None:
+            return {"mode": "literal-fields", "text": lookup.report(), "files": manifest}
         if self.model:
             out = ask_model(self.model_port, self.model, task["instruction"], docs)
         else:

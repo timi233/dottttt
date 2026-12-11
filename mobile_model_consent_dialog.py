@@ -1,7 +1,7 @@
 """Isolated native desktop dialog for granting a selected phone model access.
 
-A trusted, localized desktop chooser can open the dialog for one exact match.
-This module neither mounts an application control nor exposes a network route.
+Opened from the native devices panel for one exact selected conversation.
+This module exposes no network route.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -72,7 +72,8 @@ def _expiry_copy(expires_at):
 class MobileModelConsentDialog(tk.Toplevel):
     """One immutable device/conversation target, no app or route wiring."""
 
-    def __init__(self, parent, *, enabled=False, controls=None, target=None, clock=time.time):
+    def __init__(self, parent, *, enabled=False, controls=None, target=None, clock=time.time,
+                 selection_current=None):
         active = enabled is True
         if active and (type(controls) is not OwnerMobileModelControl
                        or type(target) is not MobileModelDialogTarget or not callable(clock)):
@@ -89,6 +90,8 @@ class MobileModelConsentDialog(tk.Toplevel):
         self._view = None
         self._timer = None
         self._closed = False
+        self._selection_current = selection_current if active else None
+        self._selection_lost = False
         self._confirming = False
         self._status = tk.StringVar(self)
         self._expiry = tk.StringVar(self)
@@ -97,7 +100,7 @@ class MobileModelConsentDialog(tk.Toplevel):
         outer = ttk.Frame(self, padding=(20, 16))
         outer.pack(fill="both", expand=True)
         ttk.Label(outer, text="手机续聊权限", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
-        ttk.Label(outer, text="配对后默认只共享单独授权的状态。续聊需要另行允许。",
+        ttk.Label(outer, text="配对不会自动共享对话。这里仅管理续聊权限，不会连接手机或启动模型。",
                   wraplength=440, justify="left").pack(anchor="w", pady=(4, 12))
         if self._target is not None:
             selected = ttk.LabelFrame(outer, text="本次只涉及", padding=(10, 7))
@@ -150,6 +153,9 @@ class MobileModelConsentDialog(tk.Toplevel):
         self._allow_button.state(["disabled"])
         self._revoke_button.state(["disabled"])
         self._expiry.set("")
+        if self._selection_lost:
+            self._status.set("所选设备或对话已改变。请关闭此窗口，重新选择。")
+            return None
         if self._controls is None:
             self._status.set(_INACTIVE)
             return None
@@ -178,8 +184,23 @@ class MobileModelConsentDialog(tk.Toplevel):
             self._notice.set("")  # no stale success after expiry or disconnect
         return self._view
 
+    def _still_selected(self):
+        # Check at both action boundaries (not on every idle Tk poll). A
+        # nested modal may outlive the selected chat or its readable title.
+        if self._selection_current is None:
+            return True
+        try:
+            if self._selection_current() is True:
+                return True
+        except Exception:
+            pass
+        self._selection_lost = True
+        self._notice.set("未更改权限。")
+        self._refresh()
+        return False
+
     def _change(self, action):
-        if self._closed or self._confirming or self._controls is None:
+        if self._closed or self._confirming or self._controls is None or not self._still_selected():
             return
         desired = "available" if action == "allow" else "allowed"
         start = self._refresh()
@@ -206,6 +227,8 @@ class MobileModelConsentDialog(tk.Toplevel):
         finally:
             self._confirming = False
         if self._closed:
+            return
+        if not self._still_selected():
             return
         latest = self._refresh()  # the modal nested event loop could change scope
         if confirmed is not True:
@@ -239,7 +262,7 @@ class MobileModelConsentDialog(tk.Toplevel):
         if self._timer is not None:
             self.after_cancel(self._timer)
             self._timer = None
-        self._target = self._controls = self._clock = self._view = None
+        self._target = self._controls = self._clock = self._view = self._selection_current = None
         self._status.set("")
         self._expiry.set("")
         self._notice.set("")

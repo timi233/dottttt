@@ -1,5 +1,6 @@
 """Windows acceptance for an actually built installer. Dedicated temporary profile only."""
 import argparse
+from contextlib import closing
 import ctypes
 from ctypes import wintypes
 import http.client
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -419,6 +421,26 @@ def browser_flow(port, marker, first, task_id, *, verify_after_restart=False):
             browser.close()
 
 
+def startup_error_dialog(app, env, port, title):
+    """Use only the newly started synthetic test process and its own modal."""
+    p = subprocess.Popen([str(app), "--port", str(port)], env=env)
+    try:
+        hwnd = until(lambda: window(p.pid, title), title)
+        u = ctypes.windll.user32
+        u.GetDlgItem.argtypes = (wintypes.HWND, ctypes.c_int)
+        u.GetDlgItem.restype = wintypes.HWND
+        ok = u.GetDlgItem(hwnd, 1)  # IDOK in native Tk's Windows showerror
+        assert ok, "missing OK on startup error dialog"
+        u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        if not u.PostMessageW(hwnd, 0x0111, 1, ok):  # WM_COMMAND / IDOK; test-owned dialog
+            raise OSError("could not dismiss startup dialog")
+        assert p.wait(timeout=20) == 1, "startup failure was reported as success"
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            p.wait(timeout=15)
+
+
 def test_install(setup, tmp):
     appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
     profile.mkdir()
@@ -470,6 +492,48 @@ def test_install(setup, tmp):
         until(lambda:not app.exists(), "uninstaller removed software")
         assert db.is_file(), "uninstaller removed personal data"
 
+    # Do not mix a deliberately unreadable fixture with a real profile or the
+    # clean acceptance DB. Both failures use the actual installed executable.
+    unreadable_profile = tmp / "Unreadable synthetic profile"
+    bad_db = unreadable_profile / "Dottttt" / "data" / "assistant.sqlite"
+    bad_db.parent.mkdir(parents=True)
+    original = b"SYNTHETIC-NOT-A-DATABASE\\x00" * 32
+    bad_db.write_bytes(original)
+    startup_error_dialog(app, {**env, "LOCALAPPDATA": str(unreadable_profile)},
+                         port, "Dottttt · 本机数据无法读取")
+    assert bad_db.read_bytes() == original, "failed start changed original bytes"
+    with closing(sqlite3.connect(str(bad_db) + ".service-lock", timeout=0)) as check:
+        check.execute("BEGIN IMMEDIATE")
+        check.rollback()
+    assert not db.exists(), "separate fixture touched the clean profile"
+
+    # A live foreign port must not be adopted, killed, or connected to.
+    with socket.socket() as occupied:
+        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        occupied.bind(("127.0.0.1", port))
+        occupied.listen(1)
+        startup_error_dialog(app, env, port, "Dottttt · 本机端口不可用")
+        assert occupied.getsockname()[1] == port and not db.exists()
+        occupied.setblocking(False)
+        try:
+            connection, _ = occupied.accept()
+        except BlockingIOError:
+            pass
+        else:
+            connection.close()
+            raise AssertionError("conflicting launch connected to another service")
+    # A database owner lock is not a port collision. The blocked launch must
+    # leave the legitimate holder intact and must not create the primary DB.
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(db) + ".service-lock", timeout=0)) as held:
+        held.execute("BEGIN IMMEDIATE")
+        startup_error_dialog(app, env, port, "Dottttt · 无法锁定本机数据")
+        assert held.in_transaction and not db.exists()
+        held.rollback()
+    print("Packaged startup recovery: distinct port, unreadable-data and workspace-lock "
+          "dialogs; no foreign listener contacted, original bytes and holder preserved.")
+
+    # Explicit relaunch on the same port (no hidden retry) must now succeed.
     task_id = cycle(True)
     uninstall()
     subprocess.run(args,check=True,timeout=120)
