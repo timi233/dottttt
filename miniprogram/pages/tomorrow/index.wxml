@@ -1,75 +1,90 @@
-<view class="page page--tomorrow">
-
-
-  <view class="day-hero">
-    <view class="day-brand">
-      <text class="day-brand-name">选择一下明天</text>
-      <text class="day-series">生活手记</text>
+<view class="page page--tomorrow" id="decision-top">
+  <block wx:if="{{!panelView && !cityPanel}}">
+    <view class="day-toolbar">
+      <view class="day-horizon" aria-label="安排哪一天">
+        <button class="day-horizon-button {{dayHorizon === 'today' ? 'day-horizon-button--current' : ''}}" data-day="today" bindtap="onDayHorizon" aria-label="今天{{dayHorizon === 'today' ? '，已选' : ''}}">今天</button>
+        <button class="day-horizon-button {{dayHorizon !== 'today' ? 'day-horizon-button--current' : ''}}" data-day="tomorrow" bindtap="onDayHorizon" aria-label="明天{{dayHorizon !== 'today' ? '，已选' : ''}}">明天</button>
+      </view>
+      <button wx:if="{{!city && !weather}}" class="scope-button" bindtap="openCityPicker" aria-label="选择出门城市"><text class="map-pin" aria-hidden="true"></text><text class="scope-name">选城市</text><text class="scope-arrow" aria-hidden="true">›</text></button>
+      <button wx:else class="scope-button" data-view="weather" bindtap="toggleDetail" aria-label="查看{{city.name || '当前位置'}}的体感、风和雨"><text class="map-pin" aria-hidden="true"></text><text class="scope-name">{{city.name || '大致位置'}}</text><text wx:if="{{weather}}" class="scope-temp">{{weather.feels}}{{weather.stale ? ' · 缓存' : ''}}</text><text class="scope-arrow" aria-hidden="true">›</text></button>
     </view>
-    <view class="day-heading">
-      <view class="day-heading-text">
+
+    <view wx:if="{{!dayResult}}" class="day-hero">
+      <view class="day-intro">
+        <view class="hero-eyebrow"><view class="ink-rule"></view>出门手记</view>
         <view class="day-title">{{dayHorizon === 'today' ? '今天，' : '明天，'}}<text>怎么安排？</text></view>
-        <view class="day-lead">穿什么、吃什么、去哪玩，一起决定。</view>
+        <view class="day-map" aria-hidden="true"><view class="map-leaf leaf-one"></view><view class="map-leaf leaf-two"></view><view class="map-route"></view><view class="route-origin"></view><view class="route-target"></view></view>
       </view>
-      <view class="day-map" aria-hidden="true">
-        <view class="day-map-track"></view>
-        <view class="day-map-stop day-map-stop--start"></view>
-        <view class="day-map-stop day-map-stop--middle"></view>
-        <view class="day-map-stop day-map-stop--end"></view>
-      </view>
+      <view class="day-lead">从你的衣橱、吃过的店、喜欢的去处里选。</view>
+      <view class="day-prompt"><button class="day-action" bindtap="decideDay" loading="{{dayBusy}}" disabled="{{dayBusy}}" aria-label="帮我决定这一天的安排"><text>{{dayBusy ? '正在选…' : '帮我决定'}}</text><text class="action-arrow" aria-hidden="true">→</text></button></view>
     </view>
-    <view class="day-horizon" aria-label="选择安排日期">
-      <button class="day-horizon-button {{dayHorizon === 'today' ? 'day-horizon-button--current' : ''}}" data-day="today" bindtap="onDayHorizon" aria-label="今天{{dayHorizon === 'today' ? '，已选' : ''}}">今天</button>
-      <button class="day-horizon-button {{dayHorizon === 'tomorrow' ? 'day-horizon-button--current' : ''}}" data-day="tomorrow" bindtap="onDayHorizon" aria-label="明天{{dayHorizon === 'tomorrow' ? '，已选' : ''}}">明天</button>
-    </view>
-    <view wx:if="{{weather}}" class="day-weather" aria-label="{{dayHorizon === 'today' ? '今天' : '明天'}}出门体感 {{weather.feels}}">
-      <text class="day-weather-mark">体感</text><text>{{weather.feels}}</text><text class="day-weather-window">{{weather.windowLabel || '出门时段'}}</text>
-    </view>
-    <view class="day-prompt">
-      <input class="day-input" aria-label="说一句出门安排，可以留空" value="{{dayText}}" bindinput="onDayText" bindconfirm="decideDay" maxlength="100" confirm-type="done" placeholder="{{dayHorizon === 'today' ? '今晚在历下区，轻松一点' : '明晚在历下区，轻松一点'}}" placeholder-class="day-placeholder" />
-      <button class="day-action" bindtap="decideDay" loading="{{dayBusy}}" disabled="{{dayBusy}}" aria-label="帮我决定这一天的安排">帮我决定 <text aria-hidden="true">↗</text></button>
-    </view>
-    <view class="day-caption">
-      <text>{{city ? '留空，按' + city.name + '和你喜欢的地点来。' : '也可以留空，沿用你已经选好的地点。'}}</text>
-      <button wx:if="{{!city && !dayResult}}" class="day-mini" bindtap="openCityPicker" aria-label="直接选择常用城市">选城市</button>
-    </view>
-  </view>
 
-  <view wx:if="{{dayResult}}" id="day-result" class="day-result panel" aria-label="所选日期安排结果">
-    <view class="day-result-kicker">计划手记</view>
-    <view class="day-result-title section-title">{{dayResult.title}}</view>
-    <view wx:if="{{dayResult.context}}" class="helper day-result-context">{{dayResult.context}}</view>
-    <view wx:if="{{dayResult.items.length}}" class="day-result-list">
-      <view wx:for="{{dayResult.items}}" wx:key="key" class="day-result-item">
-        <view class="day-result-pin" aria-hidden="true"></view>
-        <view class="day-result-text">
-          <view class="day-result-role">{{item.label}}</view>
-          <view class="day-result-name">{{item.title}}</view>
-          <view wx:if="{{item.detail}}" class="micro">{{item.detail}}</view>
+    <view wx:if="{{dayResult}}" id="day-result" class="day-result" aria-label="所选日期安排结果">
+      <view class="hero-eyebrow"><view class="ink-rule"></view>{{dayHorizon === 'today' ? '今日' : '明日'}}提案</view>
+      <view wx:if="{{dayResult.weatherPending}}" class="weather-pending" aria-role="status">{{dayResult.items.length ? '穿搭还在看天气，其他安排不用等。' : '正在查出门时段的天气。'}}</view>
+      <block wx:if="{{dayResult.items.length}}">
+        <view wx:if="{{dayResult.context}}" class="result-scope">{{dayResult.context}}</view>
+        <view class="day-result-list">
+          <view wx:for="{{dayResult.items}}" wx:key="key" class="day-result-item {{index === 0 ? 'result-lead' : ''}}">
+            <view class="result-index" aria-hidden="true">0{{index+1}}</view>
+            <view class="day-result-text">
+              <view class="day-result-role">{{item.label}}</view>
+              <view class="day-result-name">{{item.title}}</view>
+              <view wx:if="{{item.fact}}" class="day-result-fact">{{item.fact}}</view>
+              <view wx:if="{{item.caveat}}" class="result-caveat">{{item.caveat}}</view>
+              <button wx:if="{{item.key === 'clothes'}}" class="day-mini day-result-view" bindtap="showOutfit" aria-label="查看所选衣物与搭配详情">看搭配 <text aria-hidden="true">›</text></button>
+            </view>
+          </view>
         </view>
-        <button wx:if="{{item.key === 'clothes'}}" class="inline-action day-result-view" bindtap="showOutfit" aria-label="查看这一天的穿搭推荐详情">看搭配</button>
+        <view wx:if="{{dayResult.notice}}" class="day-result-notice" aria-role="status">{{dayResult.notice}}</view>
+        <view class="day-prompt"><button class="day-action" bindtap="rerollDay" disabled="{{dayBusy}}" aria-label="保持日期与地点，换个安排"><text>换个安排</text><text class="action-arrow" aria-hidden="true">↻</text></button></view>
+        <button class="day-mini proof-toggle" bindtap="toggleDayProof" aria-expanded="{{dayProofOpen}}">{{dayProofOpen ? '收起选择依据' : '为什么这样选？'}}</button>
+        <view wx:if="{{dayProofOpen}}" class="proof-body">
+          <view wx:for="{{dayResult.items}}" wx:key="key" class="proof-line"><text class="proof-role">{{item.label}}　</text>{{item.basis || item.detail}}</view>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="result-empty-title">{{dayResult.title}}</view>
+        <view wx:if="{{dayResult.notice}}" class="empty-message" aria-role="status">{{dayResult.notice}}</view>
+        <view class="day-prompt">
+          <button wx:if="{{dayResult.nextAction === 'date' || dayResult.nextAction === 'context' || (dayResult.nextAction === 'scope' && city)}}" class="day-action" data-open="true" bindtap="toggleDayContext"><text>{{dayResult.nextAction === 'date' ? '改一下日期' : '补一句地点'}}</text><text class="action-arrow" aria-hidden="true">→</text></button>
+          <button wx:elif="{{dayResult.nextAction === 'scope'}}" class="day-action" bindtap="openCityPicker"><text>选出门城市</text><text class="action-arrow" aria-hidden="true">→</text></button>
+          <button wx:elif="{{dayResult.nextAction === 'record'}}" class="day-action" data-kind="food" bindtap="openChoice"><text>去我的餐食记录</text><text class="action-arrow" aria-hidden="true">→</text></button>
+          <button wx:elif="{{dayResult.nextAction === 'outfit'}}" class="day-action" bindtap="addGarment"><text>拍一件常穿的衣服</text><text class="action-arrow" aria-hidden="true">→</text></button>
+          <button wx:elif="{{dayResult.nextAction === 'retry'}}" class="day-action" bindtap="decideDay"><text>再试一次</text><text class="action-arrow" aria-hidden="true">→</text></button>
+        </view>
+      </block>
+    </view>
+
+    <view class="day-context-area">
+      <button class="day-mini day-context-toggle" bindtap="toggleDayContext" aria-expanded="{{editingContext}}"><text class="context-mark" aria-hidden="true">{{editingContext ? '−' : '+'}}</text><text>{{editingContext ? '收起' : dayText ? '修改我的安排' : '加一句想法'}}</text></button>
+      <view wx:if="{{editingContext}}" class="context-entry" id="day-context">
+        <label class="context-label" for="day-input">想去哪、什么时候出门？</label>
+        <input id="day-input" class="day-input" aria-label="说一句出门安排，可以留空" value="{{dayText}}" bindinput="onDayText" bindconfirm="decideDay" maxlength="100" confirm-type="done" placeholder="{{dayHorizon === 'today' ? '比如：今晚在历下区吃饭' : '比如：明晚在历下区吃饭'}}" placeholder-class="day-placeholder" />
+        <button wx:if="{{dayResult}}" class="day-mini" bindtap="decideDay">按这句话再选</button>
+      </view>
+      <view wx:elif="{{dayText}}" class="context-value">{{dayText}}</view>
+    </view>
+
+    <view class="day-shortcuts" aria-label="只决定一件事">
+      <view class="day-shortcuts-label">只想决定一件事？</view>
+      <view class="day-shortcut-row">
+        <button class="day-shortcut" bindtap="showOutfit" aria-label="穿什么，查看选定日期穿搭">穿什么 <text aria-hidden="true">›</text></button>
+        <button class="day-shortcut" data-kind="food" bindtap="openChoice" aria-label="吃什么，查看喜欢的餐食">吃什么 <text aria-hidden="true">›</text></button>
+        <button class="day-shortcut" data-kind="play" bindtap="openChoice" aria-label="去哪玩，查看喜欢的去处">去哪玩 <text aria-hidden="true">›</text></button>
       </view>
     </view>
-    <view wx:if="{{dayResult.notice}}" class="day-result-notice helper" aria-role="status">{{dayResult.notice}}</view>
-    <view class="day-result-actions">
-      <button wx:if="{{!city && dayResult.items.length < 3}}" class="day-mini" bindtap="openCityPicker" aria-label="直接选择常用城市">选城市</button>
-      <button wx:if="{{dayResult.items.length}}" class="day-mini" bindtap="rerollDay" disabled="{{dayBusy}}" aria-label="保持日期与地点，换个安排">换个安排 ↻</button>
-    </view>
-  </view>
+  </block>
 
-  <view class="day-shortcuts" aria-label="只决定一件事">
-    <text class="day-shortcuts-label">单独决定</text>
-    <view class="day-shortcut-row">
-      <button class="day-shortcut" bindtap="showOutfit" aria-label="穿什么，查看选定日期穿搭">穿什么</button>
-      <button class="day-shortcut" data-kind="food" bindtap="openChoice" aria-label="吃什么，查看吃饭选择">吃什么</button>
-      <button class="day-shortcut" data-kind="play" bindtap="openChoice" aria-label="去哪玩，查看出游选择">去哪玩</button>
-    </view>
+  <view wx:if="{{panelView || cityPanel}}" class="detail-toolbar">
+    <button wx:if="{{panelView === 'planner'}}" class="day-mini" bindtap="showOutfit"><text aria-hidden="true">‹</text> 返回搭配</button>
+    <button wx:else class="day-mini" bindtap="backToDecision"><text aria-hidden="true">‹</text> 返回{{dayResult ? '这次安排' : '做决定'}}</button>
+    <view class="detail-day">{{dayHorizon === 'today' ? '今天' : '明天'}}{{city.name ? ' · ' + city.name : ''}}</view>
   </view>
-
-  <view id="outfit-entry" class="outfit panel">
+  <view wx:if="{{panelView === 'outfit'}}" id="outfit-entry" class="outfit panel">
     <view class="between section-heading">
       <view><view class="section-title">{{dayHorizon === 'today' ? '今日搭配' : '明日搭配'}}</view></view>
-      <button class="action action--soft" bindtap="showPlanner">加个安排</button>
+      <button class="action action--soft" bindtap="showPlanner">调整偏好</button>
     </view>
     <view wx:if="{{wardrobeError}}" class="empty">
       <view class="empty-kicker">暂未读到衣物</view>
@@ -105,7 +120,7 @@
     </view>
   </view>
 
-  <view id="plan-entry" class="planner panel">
+  <view wx:if="{{panelView === 'planner'}}" id="plan-entry" class="planner panel">
     <view class="section-title">穿搭偏好</view>
     <view class="control-row">
       <input class="field field--plan" aria-label="选定日期的穿搭场合" value="{{plan}}" bindinput="onPlan" bindconfirm="applyPlan" maxlength="100" confirm-type="done" placeholder="例如：下午见客户" />
@@ -121,7 +136,7 @@
     </view>
   </view>
 
-  <view class="weather panel" aria-label="{{dayHorizon === 'today' ? '今天' : '明天'}}出门天气">
+  <view wx:if="{{panelView === 'weather' || cityPanel}}" id="weather-entry" class="weather panel" aria-label="{{dayHorizon === 'today' ? '今天' : '明天'}}出门天气">
     <view class="between weather-head">
       <view>
         <view class="caption">{{dayHorizon === 'today' ? '今日出门天气' : '明日出门天气'}}</view>
@@ -157,5 +172,5 @@
     </view>
   </view>
 
-  <view class="footnote">衣物和照片留在当前设备。天气来源：Open-Meteo。</view>
+  <view wx:if="{{panelView === 'weather' || cityPanel}}" class="footnote">天气来源：Open-Meteo</view>
 </view>

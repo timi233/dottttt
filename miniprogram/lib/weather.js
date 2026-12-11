@@ -234,6 +234,20 @@ function present(weather, stale, source, label) {
   return {status: 'ready', weather: {...weather, stale, locationSource: source, cityLabel: label}};
 }
 function unavailable(status) { return {status, weather: null}; }
+function forecastKey(horizon, lat, lon, tz, window) {
+  return [horizon, lat, lon, tz || 'auto', window.startHour, window.endHour].join('|');
+}
+// Synchronous memory-only lookup for a chosen city. No persistent location,
+// stale fallback, permission prompt or network; same validity checks as load.
+function readFreshCity(wxApi, options, day) {
+  if (!options || (day !== 'today' && day !== 'tomorrow')) return null;
+  const city = readCity(options.city), window = outingWindow(options.outing);
+  if (!city || !window) return null;
+  const horizon = day === 'today' ? 0 : 1;
+  const cache = BUCKETS.get(wxApi);
+  const hit = cache && cache.get(forecastKey(horizon, city.latitude, city.longitude, city.timezone, window));
+  return freshEnough(hit, Date.now(), TTL, horizon) ? present(hit.weather, false, 'city', city.name) : null;
+}
 
 /**
  * A chosen city wins over location. Only an explicit, consent-scoped boolean
@@ -268,7 +282,7 @@ async function load(wxApi, options, horizon) {
     temperature_unit: 'celsius', wind_speed_unit: 'kmh', precipitation_unit: 'mm',
   };
   const cache = getBucket(wxApi);
-  const key = [horizon, request.latitude, request.longitude, request.timezone, window.startHour, window.endHour].join('|');
+  const key = forecastKey(horizon, request.latitude, request.longitude, request.timezone, window);
   const before = Date.now();
   if (cache) for (const [entryKey, entry] of cache) {
     if (before < entry.weather.fetchedAt || before - entry.weather.fetchedAt >= MAX_STALE) cache.delete(entryKey);
@@ -296,4 +310,4 @@ async function load(wxApi, options, horizon) {
 function loadTomorrow(wxApi, options = {}) { return load(wxApi, options, 1); }
 function loadToday(wxApi, options = {}) { return load(wxApi, options, 0); }
 
-module.exports = {loadTomorrow, loadToday, searchCities};
+module.exports = {loadTomorrow, loadToday, searchCities, readFreshCity};

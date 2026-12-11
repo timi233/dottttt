@@ -50,9 +50,13 @@ function scene({settingsCity, planResult, customForecast, readChoices = () => ro
       },
     },
     '../../lib/choices': {createChoiceStore(api) { assert.equal(api,wx); return {list(){return readChoices()}} }},
-    '../../lib/daily-plan': {createDailyPlan(options) {
+    '../../lib/daily-plan': {prepareDailyPlan(options) {
       calls.push(['daily',options])
-      return typeof planResult === 'function' ? planResult(options) : planResult
+      const plan=typeof planResult === 'function' ? planResult(options) : planResult
+      return {plan,withWeather(outfit,weather) {
+        calls.push(['complete', {outfit,weather}])
+        return plan.outfit && outfit.weatherUsed ? {...plan,outfit} : plan
+      }}
     }},
   }
   vm.runInNewContext(JS, {Page(spec) { page=spec }, wx, require(name) { assert.ok(stubs[name],name);return stubs[name] }})
@@ -112,7 +116,7 @@ test('no remembered location or viable choices: no weather request and no false 
   assert.deepEqual(calls.filter(row=>row[0]==='scroll'),[['scroll','#day-result']])
 })
 
-test('typed window automatically updates weather before choosing and passes complete context', async () => {
+test('typed window starts weather and scopes local choices immediately; outfit arrives separately', async () => {
   const {page,calls}=scene({settingsCity:city,planResult: options => ({
     state:'ready', outfit:options.outfit, outing:rows[2], food:rows[0],
     location:{city:'济南',district:'历下区',mall:'万象城'},
@@ -130,7 +134,8 @@ test('typed window automatically updates weather before choosing and passes comp
   assert.equal(submitted.context,'明晚在历下区，轻松一点')
   assert.equal(submitted.city,'济南')
   assert.equal(submitted.choices,rows)
-  assert.equal(submitted.weather.cityLabel,'济南')
+  assert.equal(submitted.weather,null)
+  assert.equal(calls.find(row=>row[0]==='complete')[1].weather.cityLabel,'济南')
   assert.equal(page.data.dayResult.items.length,3)
   assert.equal(page.data.dayResult.items[0].title,'外套')
   assert.equal(page.data.dayResult.items[1].title,'喜欢的餐厅')
@@ -142,11 +147,12 @@ test('partial result may show only exact stored venues; ignored stale complete r
   let finish
   const first = scene({
     settingsCity:city, customForecast:()=>new Promise(resolve=>{finish=resolve}),
-    planResult: () => assert.fail('An edited request must not give a stale plan'),
+    planResult: () => ({state:'partial', food:rows[0], location:{city:'济南'}}),
   })
   first.page.onDayText(input('明晚去历下区'))
   const promise = first.page.decideDay()
-  assert.equal(first.page.data.dayBusy,true)
+  assert.equal(first.page.data.dayBusy,false)
+  assert.equal(first.page.data.dayResult.items[0].title,rows[0].venue)
   first.page.onDayText(input('明天上午'))
   finish({status:'ready',weather})
   await promise
@@ -184,7 +190,8 @@ test('today switch clears tomorrow weather immediately and gives the planner onl
   await page.decideDay()
   assert.deepEqual(calls.filter(row=>row[0]==='weather').map(row=>row[2]),['tomorrow','today','today'])
   assert.equal(calls.find(row=>row[0]==='daily')[1].horizon,'today')
-  assert.equal(calls.find(row=>row[0]==='daily')[1].weather.horizon,'today')
+  assert.equal(calls.find(row=>row[0]==='daily')[1].weather,null)
+  assert.equal(calls.find(row=>row[0]==='complete')[1].weather.horizon,'today')
   assert.equal(page.data.dayResult.notice,'这个范围没有可推荐的地点。')
 })
 
@@ -227,7 +234,7 @@ test('reroll retains current scope and passes prior choice; sends trusted city, 
   const {page,calls}=scene({
     settingsCity:city,
     planResult: options => {
-      assert.equal(options.previous,selected || null)
+      assert.equal(options.previous && options.previous.food,selected && selected.food || null)
       assert.equal(options.city,'济南')
       selected = {state:'partial',location:{city:'济南',mall:'万象城',district:'历下区'},outing:rows[2],food:rows[0]}
       return selected
@@ -261,6 +268,7 @@ test('returning from a changed rating clears outdated combined card but keeps in
     planResult:()=>({state:'partial',food:live[0],location:{city:'济南'}}),
   })
   page.onShow()
+  page.onReady()
   page.onDayText(input('今天去历下区'))
   await page.decideDay()
   assert.equal(page.data.dayResult.items[0].title,'喜欢的餐厅')

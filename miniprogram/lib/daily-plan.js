@@ -285,7 +285,7 @@ function clothing(input, scope, clues, horizon) {
  * routes/coverage. Future decision types need their own verified scope and
  * evidence adapters; unknown choice kinds never participate in this plan.
  */
-function createDailyPlan(input = {}, rng = Math.random) {
+function prepareDailyPlan(input = {}, rng = Math.random) {
   if (!input || typeof input !== 'object') input = {};
   const given = { city: cityName(input.city), district: text(input.district), mall: text(input.mall) };
   const horizon = input.horizon === undefined ? 'tomorrow' : input.horizon;
@@ -299,11 +299,23 @@ function createDailyPlan(input = {}, rng = Math.random) {
   const result = { state: 'empty', horizon: supportedDay ? horizon : null, location: scope.location,
     outfit, outing: null, food: null,
     reasons: { outfit: outfitReason, outing: '', food: '' }, clarification: scope.message };
+  // Keep only the date/place guards, not the history. Adding a late forecast
+  // cannot re-draw or re-interpret the food and outing that the person saw.
+  const outfitCity = input.outfitCity;
+  const region = {c: scope.c, issue: scope.issue};
+  const guards = {unresolved: clues.unresolved, city: clues.city.slice()};
+  const prepared = {plan: result, withWeather(nextOutfit, weather) {
+    const [outfit, reason] = clothing({outfit:nextOutfit, weather, outfitCity},
+      region, guards, horizon);
+    const count = Number(Boolean(outfit)) + Number(Boolean(result.outing)) + Number(Boolean(result.food));
+    return {...result, outfit, reasons:{...result.reasons, outfit:reason},
+      state: result.state === 'needs_scope' ? result.state : count === 3 ? 'ready' : count ? 'partial' : 'empty'};
+  }};
   if (scope.message) {
     result.state = 'needs_scope';
     result.reasons.outing = scope.issue === 'date' ? '先选好日期，再一起安排去处。' : '地点还没定，不随便替你选。';
     result.reasons.food = scope.issue === 'date' ? '确认是哪一天，再从同一行程地点选吃的。' : '先确认同一段行程的地点。';
-    return result;
+    return prepared;
   }
 
   function excluded(r) {
@@ -371,7 +383,9 @@ function createDailyPlan(input = {}, rng = Math.random) {
   }
   const count = Number(Boolean(outfit)) + Number(Boolean(outing)) + Number(Boolean(meal));
   result.state = count === 3 ? 'ready' : count > 0 ? 'partial' : 'empty';
-  return result;
+  return prepared;
 }
 
-module.exports = { createDailyPlan };
+function createDailyPlan(input, rng) { return prepareDailyPlan(input, rng).plan; }
+
+module.exports = { createDailyPlan, prepareDailyPlan };

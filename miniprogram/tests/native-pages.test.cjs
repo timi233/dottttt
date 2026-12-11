@@ -70,7 +70,7 @@ const suite = async (src) => {
     load('miniprogram/pages/' + name + '/index.js')
     const page=activePage
     page.data=structuredClone(page.data)
-    page.setData=v=>Object.assign(page.data,v)
+    page.setData=(v,callback)=>{Object.assign(page.data,v); if (callback) callback()}
     page.onLoad?.(opts)
     return page
   }
@@ -79,6 +79,7 @@ const suite = async (src) => {
   const wardrobe=load('miniprogram/lib/wardrobe.js')
   const tomorrow=make('tomorrow')
   tomorrow.onShow()
+  tomorrow.onReady()
   await tomorrow.refreshWeather()
   assert.equal(tomorrow.data.weatherStatus,'needs_location')
   assert.equal(fuzzyCalls,0)
@@ -88,6 +89,8 @@ const suite = async (src) => {
   assert.equal(storage.get('tomorrow-wardrobe:prefer-approximate:v1'),true)
   for(const [key,val] of storage) if(key!=='tomorrow-wardrobe:prefer-approximate:v1')assert(!JSON.stringify(val).includes('36.67'))
   const second=make('tomorrow')
+  second.onShow()
+  second.onReady()
   await second.refreshWeather()
   assert.equal(second.data.weatherStatus,'needs_location')
   assert.equal(fuzzyCalls,1)

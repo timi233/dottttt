@@ -1,7 +1,9 @@
-const wardrobe = require('../../lib/wardrobe')
-const forecast = require('../../lib/weather')
-const choices = require('../../lib/choices')
-const { createDailyPlan } = require('../../lib/daily-plan')
+// Do not evaluate the wardrobe modeller, place-matching index or weather
+// clock before WeChat has presented the home shell. Native require is cached.
+const closetCore = () => require('../../lib/wardrobe')
+const forecastCore = () => require('../../lib/weather')
+const choiceCore = () => require('../../lib/choices')
+const plannerCore = () => require('../../lib/daily-plan')
 
 const CITY_KEY = 'tomorrow-wardrobe:city:v1'
 const APPROX_KEY = 'tomorrow-wardrobe:prefer-approximate:v1'
@@ -113,7 +115,9 @@ function dayView(plan, horizon) {
     const names = (Array.isArray(plan.outfit.items) ? plan.outfit.items : []).slice(0, 3)
       .map(item => dayLabel(item && item.name)).filter(Boolean)
       .map(name => name.length > 22 ? name.slice(0, 22) + '…' : name)
-    visible.push({ key: 'clothes', label: '穿什么', title: names.join(' · ') || '已搭好一套', detail: dayLabel(reasons.outfit) })
+    const basis = dayLabel(reasons.outfit)
+    visible.push({ key: 'clothes', label: '穿什么', title: names.join(' · ') || '已搭好一套', detail: basis, fact: '', basis,
+      caveat: basis.includes('上次获取') ? '使用缓存天气，出门前再确认。' : '' })
   }
   for (const [field, key, label] of [['food', 'food', '吃什么'], ['outing', 'play', '去哪玩']]) {
     const record = plan[field]
@@ -121,8 +125,10 @@ function dayView(plan, horizon) {
     if (title) {
       // Choice detail is already validated to the storage limit by the planner.
       const storedDetail = typeof record.detail === 'string' ? record.detail : ''
-      const detail = [storedDetail, dayLabel(reasons[field]) || dayLocation(record)].filter(Boolean).join(' · ')
-      visible.push({ key, label, title, detail })
+      const basis = dayLabel(reasons[field]) || dayLocation(record)
+      const detail = [storedDetail, basis].filter(Boolean).join(' · ')
+      const caveat = (basis.match(/没有别的同样能配上餐食的去处。|暂无其他符合地点的去处。|当前范围暂无别的喜欢餐食。/) || [])[0] || ''
+      visible.push({ key, label, title, detail, fact: storedDetail, basis, caveat })
     }
   }
   let title = '先攒几个喜欢的选项'
@@ -132,7 +138,9 @@ function dayView(plan, horizon) {
     || !plan.food && dayLabel(reasons.food) || !plan.outing && dayLabel(reasons.outing)
   const notice = dayLabel(plan.clarification) || missingReason || (!visible.length
     ? '从衣橱和喜欢的地点里选。不认识的地方不会替你乱猜。' : '')
-  return { title, context: scope, items: visible, notice }
+  const nextAction = state === 'needs_scope' ? (scope ? 'context' : 'scope')
+    : !visible.length ? 'record' : ''
+  return { title, context: scope, items: visible, notice, nextAction }
 }
 
 Page({
@@ -141,20 +149,32 @@ Page({
     cityPanel: false, cityQuery: '', citySearching: false, cityResults: [], cityNotice: '',
     plan: '', mood: '', plans: PLACEHOLDER_PLAN, moods: MOODS,
     dayText: '', dayResult: null, dayBusy: false, dayHorizon: 'tomorrow', dayScopeNotice: '',
-    outfit: { status: 'needs_weather', items: [], missing: [], missingText: '', reason: '' },
+    outfit: { status: 'needs_weather', weatherUsed: false, items: [], missing: [], missingText: '', reason: '' },
     swapMessage: '', canUndo: false,
+    panelView: '', editingContext: false, dayProofOpen: false,
   },
   onLoad() {
     this._weatherRequest = 0
     this._cityRequest = 0
     this._dayRequest = 0
     this._manualDay = false
+    this._manualOutfitPlan = ''
     this._dayChoicesKey = ''
     this._previousDayPlan = null
     this._garments = []
     this._preferApproximate = false
     this._beforeSwap = null
     this._weatherFetchedAt = 0
+    this._visible = false
+    this._homeReady = false
+    this._prefsLoaded = false
+    this._inventoryLoaded = false
+    this._inventoryKey = ''
+    this._weatherFlight = null
+  },
+  readPreferences() {
+    if (this._prefsLoaded) return
+    this._prefsLoaded = true
     try {
       const city = wx.getStorageSync(CITY_KEY)
       if (city && typeof city === 'object' && city.name) this.setData({ city })
@@ -163,30 +183,49 @@ Page({
   },
   onShow() {
     if (typeof this._weatherRequest !== 'number') return
-    const previousInventory = JSON.stringify(this._garments || [])
+    this._visible = true
+    if (this._homeReady) this.resumeHome()
+  },
+  onReady() {
+    this._homeReady = true
+    if (this._visible) this.resumeHome()
+  },
+  onHide() { this._visible = false; this._returning = true },
+  readInventory() {
+    const previousInventory = this._inventoryKey
+    const previousError = this.data.wardrobeError
+    this._inventoryLoaded = true
     try {
-      this._garments = wardrobe.readGarments(wx)
+      this._garments = closetCore().readGarments(wx)
       this.setData({ garmentsCount: this._garments.length, wardrobeError: false })
     } catch (_) {
       this._garments = []
       this.setData({ garmentsCount: 0, wardrobeError: true })
     }
     const nextInventory = JSON.stringify(this._garments || [])
-    const inventoryChanged = previousInventory !== nextInventory
-    if (!this._shown || inventoryChanged) this.recommend()
-    if (this._shown && this.data.dayResult && this.data.dayResult.items.length) {
+    this._inventoryKey = nextInventory
+    return previousInventory !== nextInventory || previousError !== this.data.wardrobeError
+  },
+  resumeHome() {
+    this.readPreferences()
+    const inventoryChanged = (!this._shown && this._inventoryLoaded) || this.readInventory()
+    if (this._shown && this.data.dayResult) {
       let choicesChanged = false
-      try { choicesChanged = JSON.stringify(choices.createChoiceStore(wx).list()) !== this._dayChoicesKey }
+      try { choicesChanged = JSON.stringify(choiceCore().createChoiceStore(wx).list()) !== this._dayChoicesKey }
       catch (_) { choicesChanged = true }
       if (inventoryChanged || choicesChanged) {
         this._dayRequest++
         this.setData({ dayBusy: false, dayResult: null })
       }
     }
+    const firstOrChanged = !this._shown || inventoryChanged
     this._shown = true
-    if (!this._weatherFetchedAt || Date.now() - this._weatherFetchedAt >= 20 * 60 * 1000) {
-      if (this.data.weatherStatus !== 'loading') this.refreshWeather()
+    const returning = this._returning
+    this._returning = false
+    if (returning || !this._weatherFetchedAt || Date.now() - this._weatherFetchedAt >= 20 * 60 * 1000) {
+      if (this.data.weatherStatus !== 'loading') { this.refreshWeather(); return }
     }
+    if (firstOrChanged) this.recommend()
   },
   onUnload() { this._weatherRequest++; this._cityRequest++; this._dayRequest++ },
   onPullDownRefresh() {
@@ -199,22 +238,69 @@ Page({
   },
   recommend() {
     this._beforeSwap = null
-    if (this.data.wardrobeError) return
-    const outfit = wardrobe.chooseOutfit(this._garments || [], this.outfitOptions())
+    if (this.data.wardrobeError) {
+      this.setData({outfit:{status:'missing_items', items:[], missing:[], missingText:'', weatherUsed:false, reason:''}, swapMessage:'', canUndo:false})
+      return
+    }
+    const outfit = closetCore().chooseOutfit(this._garments || [], this.outfitOptions())
     this.setData({ outfit: { ...outfit, items: outfit.items.map(inventoryCard), missingText: (outfit.missing || []).join('、') }, swapMessage: '', canUndo: false })
   },
-  async refreshWeather({ allowApproximateLocation = false } = {}) {
-    const request = ++this._weatherRequest
+  refreshWeather({ allowApproximateLocation = false } = {}) {
+    this.readPreferences()
     const horizon = this.data.dayHorizon
     const city = allowApproximateLocation ? null : this.data.city
+    const outing = outingFromPlan(this.outfitOptions().plan)
+    const key = JSON.stringify([horizon, city && [city.name, city.latitude, city.longitude, city.timezone],
+      allowApproximateLocation, this._preferApproximate, outing && outing.startHour, outing && outing.endHour])
+    const active = this._weatherFlight
+    if (active && active.key === key && active.id === this._weatherRequest) return active.promise
+    // Returning from background or manual refresh must invalidate the old
+    // clothing evidence, not the person's already selected meal and outing.
+    const linked = this._visibleDecision
+    const resume = linked && linked.weatherKey && linked.version === this._dayRequest && this.data.dayResult
+    if (resume && linked.weatherKey !== key) {
+      this._dayRequest++
+      this.setData({dayResult:null})
+    }
+    const id = ++this._weatherRequest
+    const flight = {key, id}
+    this._weatherFlight = flight
+    flight.promise = this.fetchWeatherFor(id, {horizon, city, outing, allowApproximateLocation}).finally(() => {
+      if (this._weatherFlight === flight) this._weatherFlight = null
+    })
+    if (resume && linked.version === this._dayRequest && linked.weatherKey === key) {
+      const waiting = this.data.weatherStatus === 'loading'
+      linked.update(waiting)
+      if (waiting) flight.promise.then(() => {
+        if (id === this._weatherRequest && linked.version === this._dayRequest) linked.update(false)
+      })
+    }
+    return flight.promise
+  },
+  async fetchWeatherFor(request, {horizon, city, outing, allowApproximateLocation}) {
     const canAttemptFuzzy = allowApproximateLocation || (!city && this._preferApproximate)
     if (!city && !canAttemptFuzzy) {
       this.setData({ weatherStatus: 'needs_location', weather: null })
       this.recommend()
       return
     }
+    if (city) {
+      const cache = forecastCore().readFreshCity
+      const fresh = cache && cache(wx, {city, outing}, horizon)
+      if (fresh) {
+        this._weatherFetchedAt = fresh.weather.fetchedAt
+        this.setData({weather: weatherView(fresh.weather), weatherStatus:'ready'})
+        this.recommend()
+        return
+      }
+    }
+    const hadWeather = !!this.data.weather
     this.setData({ weatherStatus: 'loading', weather: null })
-    this.recommend()
+    // Never keep wearing yesterday's fit. Avoid scoring a large closet twice
+    // just because a request with no previous forecast started.
+    if (hadWeather || this.data.outfit.weatherUsed) {
+      this.setData({outfit:{status:'needs_weather', items:[], missing:[], missingText:'', weatherUsed:false, reason:'正在查出门时段的天气。'}, swapMessage:'', canUndo:false})
+    }
     const useFuzzy = allowApproximateLocation || (!city && await alreadyAllowedApproximateLocation())
     if (request !== this._weatherRequest) return
     if (!city && !useFuzzy) {
@@ -224,9 +310,9 @@ Page({
     }
     let result
     try {
-      const fetchDay = horizon === 'today' ? forecast.loadToday : forecast.loadTomorrow
+      const fetchDay = horizon === 'today' ? forecastCore().loadToday : forecastCore().loadTomorrow
       result = await fetchDay(wx, {
-        city, outing: outingFromPlan(this.outfitOptions().plan), allowApproximateLocation: Boolean(useFuzzy),
+        city, outing, allowApproximateLocation: Boolean(useFuzzy),
       })
     } catch (_) { result = { status: 'weather_unavailable' } }
     if (request !== this._weatherRequest) return
@@ -264,7 +350,7 @@ Page({
   toggleCity() {
     const open = !this.data.cityPanel
     if (!open) this._cityRequest++
-    this.setData({ cityPanel: open, cityNotice: '', citySearching: false }, () => {
+    this.setData({ panelView: 'weather', cityPanel: open, cityNotice: '', citySearching: false }, () => {
       if (open && typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#city-panel', duration: 200 })
     })
   },
@@ -281,7 +367,7 @@ Page({
     const request = ++this._cityRequest
     this.setData({ citySearching: true, cityNotice: '', cityResults: [] })
     try {
-      const result = await forecast.searchCities(wx, query)
+      const result = await forecastCore().searchCities(wx, query)
       if (request !== this._cityRequest) return
       const list = Array.isArray(result) ? result : (result && Array.isArray(result.cities) ? result.cities : [])
       const cityResults = list.slice(0, 8).map((city, index) => ({
@@ -320,14 +406,14 @@ Page({
     this._previousDayPlan = null
     this._weatherFetchedAt = 0
     // A different day must not keep displaying the former date's temperature or result.
-    this.setData({ dayHorizon: next, dayResult: null, dayBusy: false, dayScopeNotice: '', weather: null, weatherStatus: 'idle' })
+    this.setData({ dayHorizon: next, dayResult: null, dayBusy: false, dayScopeNotice: '', dayProofOpen: false, weather: null, weatherStatus: 'idle' })
     return this.refreshWeather()
   },
   onDayText(e) {
     const text = e && e.detail && typeof e.detail.value === 'string' ? e.detail.value.slice(0, 100) : ''
     this._manualDay = false
     this._dayRequest++
-    this.setData({ dayText: text, dayResult: null, dayBusy: false, dayScopeNotice: '' })
+    this.setData({ dayText: text, dayResult: null, dayBusy: false, dayScopeNotice: '', dayProofOpen: false })
   },
   async decideDay() {
     if (this.data.dayBusy) return
@@ -335,7 +421,7 @@ Page({
     const text = this.data.dayText.trim()
     const mentionedDay = requestedHorizon(text)
     if (mentionedDay === 'unsupported' || (this._manualDay && mentionedDay && mentionedDay !== this.data.dayHorizon)) {
-      this.setData({ dayResult: { title: '先定一下日期', context: '', items: [], notice: horizonNotice(mentionedDay) }, dayBusy: false })
+      this.setData({ dayResult: { title: '先定一下日期', context: '', items: [], notice: horizonNotice(mentionedDay), nextAction: 'date' }, dayBusy: false })
       return
     }
     const previousDay = this.data.dayHorizon
@@ -347,48 +433,107 @@ Page({
       this._weatherFetchedAt = 0
       this.setData({ dayHorizon: horizon, weather: null, weatherStatus: 'idle' })
     }
-    this.setData({ dayBusy: true, dayResult: null, dayScopeNotice: '' })
-    let view
-    try {
-      const changedPlan = Boolean(text && text !== this.data.plan)
-      if (changedPlan) this.setData({ plan: text })
-      const nextWeather = changedPlan || dayChanged || !this.data.weather || horizon === 'today'
-      if (nextWeather && (this.data.city || this._preferApproximate)) await this.refreshWeather()
-      else if (changedPlan || dayChanged) this.recommend()
+    this.readPreferences()
+    if (!this._inventoryLoaded) this.readInventory()
+    let pending = null
+    let forecastVersion = this._weatherRequest
+    let prepared
+    const publish = (plan, isPending, first) => {
       if (request !== this._dayRequest) return
-      const choiceList = choices.createChoiceStore(wx).list()
-      const plan = createDailyPlan({
+      const view = dayView(plan, horizon)
+      if (!view) return
+      view.weatherPending = isPending && !this.data.wardrobeError && this._garments.length > 0
+      if (view.weatherPending && !dayLabel(plan.clarification)) {
+        view.notice = ''
+        if (!view.items.length) {
+          view.title = '先看看出门天气'
+          view.nextAction = ''
+        }
+      } else if (this.data.weatherStatus === 'window_past' && !plan.outfit && !dayLabel(plan.clarification)) {
+        view.notice = '今天这个时段已没有后续天气点，未用来搭配。'
+      }
+      if (view.items.length) this._previousDayPlan = plan
+      this.setData({ dayBusy: false, dayResult: view, dayScopeNotice: '' }, () => {
+        if (first && request === this._dayRequest && typeof wx.pageScrollTo === 'function') {
+          wx.pageScrollTo({ selector: '#day-result', duration: 220 })
+        }
+      })
+    }
+    try {
+      const nextPlan = text || this._manualOutfitPlan
+      const changedPlan = nextPlan !== this.data.plan
+      if (changedPlan) this.setData({ plan: nextPlan })
+      // Revalidate a rendered forecast as well: local midnight and the next
+      // hourly sample can arrive while the app is open. Fresh same-scope
+      // reads are served by the forecast library's cache.
+      if (this.data.city || this._preferApproximate) {
+        pending = this.refreshWeather()
+        forecastVersion = this._weatherRequest
+      } else if (changedPlan || dayChanged) this.recommend()
+      const choiceList = choiceCore().createChoiceStore(wx).list()
+      prepared = plannerCore().prepareDailyPlan({
         context: text, city: this.data.city && this.data.city.name || '',
         outfit: this.data.outfit, weather: this.data.weather, choices: choiceList,
         previous: this._previousDayPlan, horizon,
       })
-      view = dayView(plan, horizon)
-      if (view && this.data.weatherStatus === 'window_past' && !plan.outfit && !dayLabel(plan.clarification)) {
-        view.notice = '今天这个时段已没有后续天气点，未用来搭配。'
-      }
-      if (view && view.items.length) {
-        this._previousDayPlan = plan
-        this._dayChoicesKey = JSON.stringify(choiceList)
+      this._dayChoicesKey = JSON.stringify(choiceList)
+      this._visibleDecision = {version: request, weatherKey: pending && this._weatherFlight && this._weatherFlight.key,
+        update: waiting => publish(prepared.withWeather(waiting ? null : this.data.outfit,
+          waiting ? null : this.data.weather), waiting, false)}
+      const waitingForWeather = Boolean(pending && this.data.weatherStatus === 'loading')
+      publish(prepared.plan, waitingForWeather, true)
+      if (waitingForWeather) {
+        await pending
+        if (request !== this._dayRequest || forecastVersion !== this._weatherRequest) return
+        publish(prepared.withWeather(this.data.outfit, this.data.weather), false, false)
       }
     } catch (_) {
-      view = { title: '暂时没能排好', context: '', items: [], notice: '你的衣橱和收藏都没改动，可以再试一次。' }
-    }
-    if (request !== this._dayRequest) return
-    this.setData({ dayBusy: false, dayResult: view }, () => {
-      if (request === this._dayRequest && view && typeof wx.pageScrollTo === 'function') {
-        wx.pageScrollTo({ selector: '#day-result', duration: 220 })
+      if (request === this._dayRequest && !prepared) {
+        this.setData({ dayBusy: false, dayResult: { title: '暂时没能排好', context: '', items: [],
+          notice: '你的衣橱和收藏都没改动，可以再试一次。', nextAction: 'retry' } })
       }
-    })
+    }
   },
   rerollDay() { return this.decideDay() },
   openCityPicker() {
     if (!this.data.cityPanel) return this.toggleCity()
     if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#city-panel', duration: 200 })
   },
-  showOutfit() {
-    if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#outfit-entry', duration: 220 })
+  scrollTo(selector) {
+    if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector, duration: 220 })
   },
+  openDetail(view) {
+    const selectors = { outfit: '#outfit-entry', planner: '#plan-entry', weather: '#weather-entry' }
+    if (!Object.prototype.hasOwnProperty.call(selectors, view)) return
+    if (this.data.cityPanel && view !== 'weather') this._cityRequest++
+    const update = { panelView: view }
+    if (view !== 'weather') { update.cityPanel = false; update.citySearching = false }
+    this.setData(update, () => this.scrollTo(selectors[view]))
+  },
+  toggleDetail(e) {
+    const view = e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.view
+    if (view !== 'outfit' && view !== 'planner' && view !== 'weather') return
+    if (this.data.panelView === view) return this.backToDecision()
+    return this.openDetail(view)
+  },
+  backToDecision() {
+    if (this.data.cityPanel) this._cityRequest++
+    this.setData({ panelView: '', cityPanel: false, citySearching: false }, () => this.scrollTo('#decision-top'))
+  },
+  toggleDayProof() {
+    this.setData({ dayProofOpen: !this.data.dayProofOpen })
+  },
+  toggleDayContext(e) {
+    const open = e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.open
+    if (open === true || open === 'true') return this.editDayContext()
+    this.setData({ editingContext: !this.data.editingContext })
+  },
+  editDayContext() {
+    this.setData({ editingContext: true }, () => this.scrollTo('#decision-top'))
+  },
+  showOutfit() { return this.openDetail('outfit') },
   openChoice(e) {
+    this.readPreferences()
     const kind = e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.kind
     const route = kind === 'food' ? '/pages/choices/choices?kind=food'
       : kind === 'play' ? '/pages/choices/choices?kind=play' : ''
@@ -405,10 +550,14 @@ Page({
     }
     wx.navigateTo({ url: route + (args.length ? '&' + args.join('&') : '') })
   },
-  showPlanner() { wx.pageScrollTo({ selector: '#plan-entry', duration: 220 }) },
-  onPlan(e) { this.setData({ plan: e.detail.value }) },
+  showPlanner() { return this.openDetail('planner') },
+  onPlan(e) {
+    this._manualOutfitPlan = e.detail.value
+    this.setData({ plan: this._manualOutfitPlan })
+  },
   onPlanChip(e) {
-    this.setData({ plan: e.currentTarget.dataset.value || '' })
+    this._manualOutfitPlan = e.currentTarget.dataset.value || ''
+    this.setData({ plan: this._manualOutfitPlan })
     return this.applyPlan()
   },
   onMood(e) {
@@ -437,7 +586,7 @@ Page({
     const fixedIds = new Set(fixed.map(item => item.id))
     const locks = {}
     fixed.forEach(item => { locks[item.category] = item.id })
-    const next = wardrobe.chooseOutfit(this._garments, {
+    const next = closetCore().chooseOutfit(this._garments, {
       ...this.outfitOptions(), locks, swapCategory: original.category, exclude: [id],
     })
     const replacement = next.items.find(item => !fixedIds.has(item.id))
