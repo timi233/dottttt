@@ -441,6 +441,8 @@ def startup_dialog_control(pid, title, message):
     u.GetParent.restype = wintypes.HWND
     u.IsWindowEnabled.argtypes = (wintypes.HWND,)
     u.GetDlgCtrlID.argtypes = (wintypes.HWND,)
+    u.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    u.GetWindowLongW.restype = wintypes.LONG
     u.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
                                      wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
                                      ctypes.POINTER(ctypes.c_size_t))
@@ -450,6 +452,15 @@ def startup_dialog_control(pid, title, message):
         owner = wintypes.DWORD()
         return bool(u.GetWindowThreadProcessId(handle, ctypes.byref(owner)) and
                     owner.value == pid)
+
+    def control_text(handle, capacity):
+        # GetWindowTextW cannot read child control text in a different process.
+        value = ctypes.create_unicode_buffer(capacity)
+        size = ctypes.c_size_t()
+        if u.SendMessageTimeoutW(handle, 0x000D, len(value), ctypes.addressof(value),
+                                 0x0002, 250, ctypes.byref(size)):  # WM_GETTEXT
+            return value.value
+        return None
 
     # Tk uses a withdrawn temporary root. Any native owner must still be ours.
     owner = u.GetWindow(hwnd, 4)  # GW_OWNER
@@ -474,27 +485,24 @@ def startup_dialog_control(pid, title, message):
         control_id = u.GetDlgCtrlID(child)
         classes.append((name.value, control_id))
         if name.value.casefold() == "static":
-            # GetWindowTextW does not read controls in a different process.
-            body = ctypes.create_unicode_buffer(max(512, len(message) + 2))
-            size = ctypes.c_size_t()
-            if u.SendMessageTimeoutW(child, 0x000D, len(body), ctypes.addressof(body),
-                                     0x0002, 250, ctypes.byref(size)):  # WM_GETTEXT
-                found_body |= body.value == message
-        elif name.value.casefold() == "button" and u.IsWindowEnabled(child):
+            found_body |= control_text(child, max(512, len(message) + 2)) == message
+        elif name.value.casefold() == "button":
             buttons.append((child, control_id))
     state = f"matching dialog: exact body={found_body}, controls={classes!r}"
     if not found_body or len(buttons) != 1:
         return None, state
 
     ok, control_id = buttons[0]
-    if control_id != 1:  # IDOK is standard, but never assume an alternate ID.
-        default = ctypes.c_size_t()
-        if not (0 < control_id <= 0xffff and
-                u.SendMessageTimeoutW(hwnd, 0x0400, 0, 0, 0x0002, 250,
-                                      ctypes.byref(default)) and  # DM_GETDEFID
-                default.value >> 16 == 0x534B and  # DC_HASDEFID
-                default.value & 0xffff == control_id):
-            return None, state + ", sole button is neither IDOK nor the native default"
+    # The MessageBoxW *result* IDOK is not its control ID: Windows Server
+    # 2025 presents the sole OK button as IDCANCEL (2), also used for Esc.
+    # Verify the actual label and Win32 pushbutton style before acknowledging.
+    caption = control_text(ok, 64)
+    confirms = caption is not None and caption.replace("&", "").strip().casefold() in (
+        "ok", "确定", "確定")
+    style = u.GetWindowLongW(ok, -16)  # GWL_STYLE
+    pushbutton = bool(style & 0x40000000) and (style & 0x000F) in (0, 1)
+    if not (control_id in (1, 2) and confirms and pushbutton and u.IsWindowEnabled(ok)):
+        return None, state + f", sole button: confirms={confirms}, pushbutton={pushbutton}"
     return (hwnd, ok, control_id), state
 
 
