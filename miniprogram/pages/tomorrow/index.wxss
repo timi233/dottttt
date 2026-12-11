@@ -27,7 +27,7 @@
 .day-lead,.empty-message{margin-top:14px;color:#49574B;font-size:15px;line-height:1.65;overflow-wrap:anywhere;}
 .day-prompt{margin-top:21px;min-width:0;}
 .day-prompt:empty{display:none;}
-.day-action{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:44px;margin:0;padding:15px 20px;border:0;border-radius:13px;background:#24493C;color:#FFFCF5;font-size:17px;font-weight:650;line-height:1.35;text-align:left;white-space:normal;}
+.day-action{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;max-width:none;min-height:44px;margin:0;padding:15px 20px;border:0;border-radius:13px;background:#24493C;color:#FFFCF5;font-size:17px;font-weight:650;line-height:1.35;text-align:left;white-space:normal;}
 .day-action:active{background:#17362B;}
 .action-arrow{font-weight:400;font-size:22px;line-height:1;color:#F0F6EA;}
 .day-context-area{margin:3px 0 0;}

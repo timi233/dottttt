@@ -49,7 +49,7 @@ const cases=[
  ['weather',{panelView:'weather',city:demoCity,weather}],['city-search',{panelView:'weather',cityPanel:true,cityResults:[{name:'济南',region:'山东省',key:'1'}]}]
 ]
 const widths=[320,375,390,430,768,1024]
-const componentBase='*{box-sizing:border-box}html,body{margin:0;min-height:100%;width:100%}wx-view,wx-page{display:block}wx-text{display:inline}button{display:block;width:100%;padding:0 14px;border:0;font:inherit;text-align:center;background:#f8f8f8}input{display:block}header,footer{display:flex;align-items:center;justify-content:center;font-family:sans-serif;color:#344B3C;background:#F6F4ED;height:46px}header{font-size:16px;font-weight:660}footer{position:fixed;left:0;bottom:0;right:0;height:72px;gap:18%;align-items:flex-start;padding-top:11px;border-top:1px solid #DADDD3;background:#FFFCF5;font-size:13px}body{background:#F6F4ED}'
+const componentBase='*{box-sizing:border-box}html,body{margin:0;min-height:100%;width:100%}wx-view,wx-page{display:block}wx-text{display:inline}button{display:block;width:100%;max-width:184px;padding:0 14px;border:0;font:inherit;text-align:center;background:#f8f8f8}input{display:block}header,footer{display:flex;align-items:center;justify-content:center;font-family:sans-serif;color:#344B3C;background:#F6F4ED;height:46px}header{font-size:16px;font-weight:660}footer{position:fixed;left:0;bottom:0;right:0;height:72px;gap:18%;align-items:flex-start;padding-top:11px;border-top:1px solid #DADDD3;background:#FFFCF5;font-size:13px}body{background:#F6F4ED}'
 ;(async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME||undefined})
  const failures=[], shots=process.env.SHOTS
@@ -86,7 +86,11 @@ const componentBase='*{box-sizing:border-box}html,body{margin:0;min-height:100%;
       }
       if(state==='waiting'&&(!qs('.weather-pending')||qs('.day-prompt button')))bad('premature empty CTA')
       if(state==='partial'&&!qs('.weather-pending'))bad('missing pending cue')
-      if(state==='no-records'&&!qs('.day-action[data-tap="openChoice"]'))bad('no history route')
+      if(state==='no-records'){
+        const primary=qs('.day-action[data-tap="openChoice"]');
+        if(!primary)bad('no history route');
+        else if(Math.abs(primary.getBoundingClientRect().width-primary.parentElement.getBoundingClientRect().width)>1)bad('native max width squeezed main action');
+      }
       if(state==='date'&&!qs('.day-action[data-tap="toggleDayContext"]'))bad('no date fix')
       if(['weather','city-search','outfit','planner'].includes(state)&&qsa('.weather,.outfit,.planner').length!==1)bad('mixed detail modes')
       for(const e of qsa('button,input')){

@@ -49,7 +49,7 @@
         <view class="day-prompt">
           <button wx:if="{{dayResult.nextAction === 'date' || dayResult.nextAction === 'context' || (dayResult.nextAction === 'scope' && city)}}" class="day-action" data-open="true" bindtap="toggleDayContext"><text>{{dayResult.nextAction === 'date' ? '改一下日期' : '补一句地点'}}</text><text class="action-arrow" aria-hidden="true">→</text></button>
           <button wx:elif="{{dayResult.nextAction === 'scope'}}" class="day-action" bindtap="openCityPicker"><text>选出门城市</text><text class="action-arrow" aria-hidden="true">→</text></button>
-          <button wx:elif="{{dayResult.nextAction === 'record'}}" class="day-action" data-kind="food" bindtap="openChoice"><text>去我的餐食记录</text><text class="action-arrow" aria-hidden="true">→</text></button>
+          <button wx:elif="{{dayResult.nextAction === 'record'}}" class="day-action" data-kind="food" bindtap="openChoice"><text>记一顿喜欢的</text><text class="action-arrow" aria-hidden="true">→</text></button>
           <button wx:elif="{{dayResult.nextAction === 'outfit'}}" class="day-action" bindtap="addGarment"><text>拍一件常穿的衣服</text><text class="action-arrow" aria-hidden="true">→</text></button>
           <button wx:elif="{{dayResult.nextAction === 'retry'}}" class="day-action" bindtap="decideDay"><text>再试一次</text><text class="action-arrow" aria-hidden="true">→</text></button>
         </view>

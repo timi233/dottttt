@@ -136,10 +136,11 @@ function dayView(plan, horizon) {
   else if (state === 'needs_scope') title = '先定一个地点'
   const missingReason = !plan.outfit && dayLabel(reasons.outfit)
     || !plan.food && dayLabel(reasons.food) || !plan.outing && dayLabel(reasons.outing)
-  const notice = dayLabel(plan.clarification) || missingReason || (!visible.length
-    ? '从衣橱和喜欢的地点里选。不认识的地方不会替你乱猜。' : '')
   const nextAction = state === 'needs_scope' ? (scope ? 'context' : 'scope')
     : !visible.length ? 'record' : ''
+  const notice = dayLabel(plan.clarification) || (nextAction === 'record'
+    ? '当前范围还没有可推荐的收藏。先记一顿喜欢的，下次就能从这里选。'
+    : missingReason)
   return { title, context: scope, items: visible, notice, nextAction }
 }
 
