@@ -1,9 +1,9 @@
-const { inferPhotoColor } = require('./wardrobe')
+const { COLORS: WARDROBE_COLORS, inferPhotoColor } = require('./wardrobe')
 const MAX_BYTES = 6 * 1024 * 1024
 const MAX_EDGE = 12000
 const OWNED = /^mr-closet-[0-9a-z]+-[0-9a-z]+\.(?:jpeg|png|webp|gif|heic|bmp|img)$/
 const FILL_FIELDS = ['color', 'name', 'category', 'style', 'warmth']
-const COLORS = new Set(['黑色','白色','灰色','米色','棕色','红色','粉色','橙色','黄色','绿色','蓝色','紫色'])
+const COLORS = new Set(WARDROBE_COLORS)
 
 function invoke(object, method, options) {
   return new Promise((resolve, reject) => {

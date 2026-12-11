@@ -3,7 +3,7 @@ const photos = require('../../lib/photo')
 
 const CATEGORIES = ['未分类', '上衣', '下装', '连衣裙', '外套', '鞋履', '配饰']
 const WARMS = ['未知', '轻薄', '适中', '保暖', '厚实']
-const COLORS = ['未知', '黑色', '白色', '灰色', '米色', '棕色', '红色', '粉色', '橙色', '黄色', '绿色', '蓝色', '紫色']
+const COLORS = ['未知', ...wardrobe.COLORS]
 const FIELDS = ['name', 'category', 'color', 'style', 'warmth', 'purchasedAt']
 const FILL_FIELDS = ['name', 'category', 'color', 'style', 'warmth']
 const DEFAULTS = { name: '', category: '未分类', color: '未知', style: '', warmth: '未知', purchasedAt: '' }

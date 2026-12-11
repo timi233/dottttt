@@ -142,10 +142,11 @@ const suite = async (src) => {
   assert.equal(newGarment.data.photo,'wxfile://tmp_camera')
   assert.equal(newGarment.data.draft.category,'未分类')
   newGarment.textField(event('我改的名字','name'))
-  resolveColor({name:'模型候选',color:'蓝色'})
+  resolveColor({name:'模型候选',color:'藏蓝'})
   await picker
   assert.equal(newGarment.data.draft.name,'我改的名字')
-  assert.equal(newGarment.data.draft.color,'蓝色')
+  assert.equal(newGarment.data.draft.color,'藏蓝')
+  assert.equal(newGarment.data.colors[newGarment.data.colorIndex],'藏蓝')
   assert.match(newGarment.data.autofilled,/颜色/)
   newGarment.preview()
   assert.equal(navigation,'wxfile://tmp_camera')
@@ -160,6 +161,8 @@ const suite = async (src) => {
   assert.equal(newGarment.data.draft.category,'未分类')
   assert.equal(navigation,'back')
   const editing=make('garment',{id:saved.id})
+  assert.equal(saved.color,'藏蓝')
+  assert.equal(editing.data.draft.color,'藏蓝')
   await editing.remove()
   assert(wardrobe.readGarments(wx).some(item=>item.id===saved.id))
   cancelled=false

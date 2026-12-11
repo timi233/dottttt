@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const {choosePhoto,extractPhotoColor,analyzePhoto,persistPhoto,removePhoto} = require('../lib/photo')
-function mock() {
+function mock(pixel = [13,37,194,255]) {
   const calls=[], path='wxfile://tmp/garment.jpeg', files=new Set()
   const fs={
     getFileInfo({success}) {success({size:128})},
@@ -17,7 +17,7 @@ function mock() {
       return {createImage(){return {set src(_){this.onload()}}}, getContext(){
         return {drawImage(){}, getImageData(){
           const data=new Uint8ClampedArray(width*height*4)
-          for(let i=0;i<data.length;i+=4) data.set([13,37,194,255],i)
+          for(let i=0;i<data.length;i+=4) data.set(pixel,i)
           return {data}
         }}
       }}
@@ -42,6 +42,10 @@ test('extracts color from pixels; vision requires an explicit enable',async()=>{
   assert.equal(used,0)
   assert.deepEqual(await analyzePhoto(m.wx,m.path,{visionProvider,allowVision:true}),{category:'上衣',color:'蓝色'})
   assert.equal(used,1)
+})
+test('navy pixels remain a first-class local draft color', async () => {
+  const m = mock([22,57,105,255])
+  assert.deepEqual(await analyzePhoto(m.wx,m.path), {color:'藏蓝'})
 })
 test('unsupported images do not fabricate tags or read an external URL',async()=>{
   const m=mock();delete m.wx.createOffscreenCanvas
