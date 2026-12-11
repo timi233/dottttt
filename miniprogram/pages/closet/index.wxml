@@ -22,7 +22,9 @@
         <input class="search" aria-label="搜索衣橱" value="{{query}}" maxlength="40" placeholder="搜衣服、颜色或风格" placeholder-class="closet-search-placeholder" bindinput="onSearch" />
       </view>
       <view class="closet-chips" aria-label="衣物品类">
-        <button wx:for="{{groups}}" wx:key="*this" class="closet-chip {{group === item ? 'closet-chip--active' : ''}}" data-group="{{item}}" bindtap="onFilter">{{item}}</button>
+        <view wx:for="{{groups}}" wx:key="*this" class="closet-chip-slot">
+          <button class="closet-chip {{group === item ? 'closet-chip--active' : ''}}" data-group="{{item}}" bindtap="onFilter">{{item}}</button>
+        </view>
       </view>
     </view>
     <view wx:if="{{garments.length}}" class="closet-results">

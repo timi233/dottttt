@@ -123,9 +123,17 @@
   gap: 8rpx;
   padding: 12rpx 0 19rpx;
 }
+.closet-chip-slot {
+  flex: 0 0 calc((100% - 24rpx) / 4);
+  width: calc((100% - 24rpx) / 4);
+  min-width: 0;
+}
+.closet-chip-slot .closet-chip {
+  display: flex;
+  width: 100%;
+}
 .closet-chip {
-  flex: 0 0 auto;
-  padding: 0 14rpx;
+  padding: 0 4rpx;
   background: transparent;
   color: #4F5D54;
   border: 1rpx solid #DADDD3;
