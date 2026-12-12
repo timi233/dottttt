@@ -41,6 +41,21 @@ def await_value(predicate, *, detail, event_loop=None, seconds=12):
     raise RuntimeError(f"Timed out: {detail}")
 
 
+def mac_startup_stack(proc):
+    # Sample only this test's child before it is terminated, without modifying
+    # the child startup path or the host's settings.
+    if sys.platform != "darwin" or proc.poll() is not None:
+        return ""
+    try:
+        report = subprocess.run(["/usr/bin/sample", str(proc.pid), "1", "1"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=6, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"macOS child sample unavailable: {type(exc).__name__}"
+    decoded = report.stdout.decode("utf-8", errors="replace")
+    _, sep, graph = decoded.partition("Call graph:")
+    return ("macOS child call graph:" + graph[:5000]) if sep else decoded[:1200]
+
+
 @contextmanager
 def running_server(workspace, index):
     diagnostic = workspace / f"server-{index}.log"
@@ -72,8 +87,9 @@ def running_server(workspace, index):
                                   seconds=STARTUP_SECONDS)
             except RuntimeError as exc:
                 output = diagnostic.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
+                sample = mac_startup_stack(proc)
                 raise RuntimeError(f"CLI start {index} on {sys.platform}: {exc}; "
-                                   f"exit={proc.poll()!r}; log={output or '(empty)'}") from exc
+                                   f"exit={proc.poll()!r}; log={output or '(empty)'}\n{sample}") from exc
             yield api
         finally:
             if proc.poll() is None:

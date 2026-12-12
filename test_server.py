@@ -12,12 +12,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from server import BODY_LIMIT, Handler, Workbench, endpoint
+from server import BODY_LIMIT, Handler, ThreadingHTTPServer as WorkbenchHTTPServer, Workbench, endpoint
 
 
 @contextmanager
-def live(db, model=None, model_port=11434):
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+def live(db, model=None, model_port=11434, *, http_server=ThreadingHTTPServer):
+    httpd = http_server(("127.0.0.1", 0), Handler)
     wb = Workbench(db, model, model_port)
     httpd.workbench = wb
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -68,6 +68,15 @@ class Tests(unittest.TestCase):
                 return t
             time.sleep(.02)
         self.fail('Task did not finish in five seconds')
+
+    def test_numeric_workbench_boots_and_serves_without_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS must not run")) as lookup:
+            with live(self.db, http_server=WorkbenchHTTPServer) as port:
+                self.assertGreater(port, 0)
+                status, config, _ = self.http(port, "GET", "/api/config")
+                self.assertEqual(status, 200)
+                self.assertEqual(config["mode"], "offline")
+            lookup.assert_not_called()
 
     def test_three_files_isolated_duplicate_persistent(self):
         contents=[b'alpha',b'beta',b'gamma']

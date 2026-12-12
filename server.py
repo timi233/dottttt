@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 import re
 import socket
+from socketserver import TCPServer
 import sqlite3
 import sys
 import threading
@@ -55,7 +56,10 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
             self.allow_reuse_port = False
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
-            super().server_bind()
+            # HTTPServer.server_bind does an unnecessary getfqdn() after binding.
+            # This service uses a fixed numeric loopback identity; do not make its
+            # startup depend on the operating system's reverse resolver.
+            TCPServer.server_bind(self)
         except OSError as exc:
             # An exclusive listener/reservation on Windows can surface as
             # WSAEACCES instead of WSAEADDRINUSE. This branch wraps bind only.
@@ -64,6 +68,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
             )):
                 raise LoopbackPortUnavailable("本机端口不可用（已占用或保留），请换一个端口。") from None
             raise
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Problem(Exception):
