@@ -1,0 +1,22 @@
+# botd 配置示例（合成数据）。复制到 ~/.botd/ 后按需修改。
+timezone = "Asia/Shanghai"
+memory_index_limit = 4000          # 每次运行注入的 MEMORY.md 最大字数
+
+[models]
+# 只允许这两个按量模型被定时任务和 bot 使用；bot.toml 写别的模型会被拒绝加载。
+# 用 `omp models` 确认本机的确切写法（provider/model-id）。
+default = "example/flash-model"    # 日常诊断，便宜
+review  = "example/review-model"   # 复核、升级
+
+[runner]
+kind = "omp-rpc"                   # omp-rpc（推荐）| omp-print | fake
+omp = "omp"                        # 可写绝对路径；launchd 下 PATH 很短，建议写绝对路径
+timeout_seconds = 600
+extra_args = []                    # 例如 ["--thinking", "low"]（未核实，先别加）
+
+[notify]
+kind = "log"                       # macos | log | phone（phone 是占位，未实现）；可写成 ["macos", "log"]
+
+[web]
+host = "127.0.0.1"
+port = 8787

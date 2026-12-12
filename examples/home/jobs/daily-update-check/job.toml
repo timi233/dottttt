@@ -1,0 +1,6 @@
+bot = "ops-demo"
+description = "每天 09:30 看一眼系统更新结果（示例）"
+schedule = "30 9 * * *"
+precheck = "precheck.sh"
+prompt = "prompt.md"
+catch_up_hours = 6                # Mac 早上 9:30 没开机，开机后 6 小时内补跑一次

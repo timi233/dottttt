@@ -1,0 +1,4 @@
+kind = "memory-upkeep"
+description = "每周整理一次有活动的 bot 的 MEMORY.md，生成提案等主人确认"
+schedule = "0 21 * * 0"           # 周日 21:00
+catch_up_hours = 24

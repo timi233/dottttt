@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd 只负责把 botd 拉起来并保活；所有定时都在 botd 里。
+  替换四个占位符后放到 ~/Library/LaunchAgents/（文件名与 Label 一致），见 README。
+    __LABEL__    例如 com.yourname.botd
+    __PYTHON__   python3.11+ 的绝对路径，例如 /opt/homebrew/bin/python3
+    __REPO__     本仓库 feat/bot 分支的绝对路径
+    __HOME_DIR__ botd 配置目录的绝对路径，例如 /Users/you/.botd
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>__LABEL__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON__</string>
+    <string>-m</string>
+    <string>botd</string>
+    <string>--home</string>
+    <string>__HOME_DIR__</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd 的 PATH 很短；omp、ssh 所在目录要写进来 -->
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME_DIR__/state/botd.log</string>
+  <key>StandardErrorPath</key><string>__HOME_DIR__/state/botd.log</string>
+</dict>
+</plist>

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>botd · 本地 bot 面板</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6a66; --line:#e3e1dc;
+          --ok:#2f7d4f; --warn:#a86b00; --fail:#b3261e; --accent:#2b5cad; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --card:#1f1f1d; --ink:#ecebe7; --muted:#9a9893; --line:#33322f;
+            --ok:#6cc08b; --warn:#e0a640; --fail:#f08a82; --accent:#8ab0f0; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+         background:var(--bg); color:var(--ink); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px;
+           align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:var(--muted); font-size:12px; }
+  main { padding:16px 24px 48px; display:grid; gap:20px; max-width:1200px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  section h2 { font-size:14px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-top:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; border-top:none; }
+  .pill { display:inline-block; padding:0 7px; border-radius:9px; font-size:12px; border:1px solid currentColor; }
+  .ok { color:var(--ok); } .warn,.attention { color:var(--warn); } .fail,.error { color:var(--fail); }
+  .skipped,.running { color:var(--muted); }
+  button { font:inherit; padding:3px 10px; border:1px solid var(--line); border-radius:6px;
+           background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .muted { color:var(--muted); } .small { font-size:12px; }
+  .bots { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:10px; }
+  .bot { border:1px solid var(--line); border-radius:8px; padding:10px; cursor:pointer; }
+  .bot:hover { border-color:var(--accent); }
+  .bot b { display:block; }
+  textarea { width:100%; min-height:220px; font:12px/1.5 ui-monospace,Menlo,monospace;
+             background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:8px; }
+  pre { white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace,Menlo,monospace;
+        background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; max-height:360px; overflow:auto; }
+  dialog { width:min(900px,94vw); border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); }
+  dialog::backdrop { background:rgba(0,0,0,.35); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .errors { color:var(--fail); }
+  .tabs button.on { border-color:var(--accent); color:var(--accent); }
+  tr.click { cursor:pointer; } tr.click:hover td { background:var(--bg); }
+</style>
+</head>
+<body>
+<header>
+  <h1>botd</h1>
+  <span class="meta" id="meta">加载中…</span>
+  <span style="flex:1"></span>
+  <button id="reload">重新读取配置</button>
+</header>
+<main>
+  <section id="errors-sec" hidden><h2 class="errors">配置问题</h2><ul id="errors" class="errors"></ul></section>
+  <section id="approvals-sec"><h2>待你确认</h2><div id="approvals" class="muted">没有待确认的事</div></section>
+  <section>
+    <h2>任务</h2>
+    <table><thead><tr><th>任务</th><th>bot</th><th>时间</th><th>下次运行</th><th>上次结果</th><th></th></tr></thead>
+    <tbody id="jobs"></tbody></table>
+  </section>
+  <section><h2>Bots</h2><div class="bots" id="bots"></div></section>
+  <section>
+    <div class="row"><h2 style="margin:0">运行记录</h2><span style="flex:1"></span>
+      <span class="small muted" id="runs-filter"></span><button id="runs-clear" hidden>看全部</button></div>
+    <table><thead><tr><th>时间</th><th>任务 / bot</th><th>档位</th><th>结果</th><th>摘要</th></tr></thead>
+    <tbody id="runs"></tbody></table>
+  </section>
+  <section><h2>最近通知</h2><table><tbody id="notifs"></tbody></table></section>
+</main>
+
+<dialog id="dlg"><div id="dlg-body"></div><div class="row" style="margin-top:12px"><span style="flex:1"></span><button id="dlg-close">关闭</button></div></dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) n.append(k instanceof Node ? k : String(k));
+  return n;
+};
+const api = async (path, body) => {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Botd": "1" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
+const fmt = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+};
+const STATUS = { ok: "正常", attention: "需关注", error: "出错", skipped: "跳过", running: "运行中" };
+const LEVEL = { ok: "ok", warn: "warn", fail: "fail" };
+const pill = (cls, text) => el("span", { class: `pill ${cls}` }, text);
+let runFilter = null;
+
+function openDialog(...nodes) { $("dlg-body").replaceChildren(...nodes); $("dlg").showModal(); }
+$("dlg-close").onclick = () => $("dlg").close();
+
+async function refresh() {
+  let s;
+  try { s = await api("/api/state"); } catch (e) { $("meta").textContent = "连接失败：" + e.message; return; }
+  $("meta").textContent = `默认 ${s.models.default} · 复核 ${s.models.review} · 运行器 ${s.runner} · 通知 ${s.notifier} · ${s.timezone}`;
+  $("errors-sec").hidden = !s.errors.length;
+  $("errors").replaceChildren(...s.errors.map((e) => el("li", {}, e)));
+
+  $("approvals").replaceChildren(...(s.approvals.length ? s.approvals.map(approvalRow) : [el("span", { class: "muted" }, "没有待确认的事")]));
+
+  $("jobs").replaceChildren(...s.jobs.map((j) => el("tr", {},
+    el("td", {}, el("b", {}, j.name), j.description ? el("div", { class: "small muted" }, j.description) : null),
+    el("td", {}, j.bot || "—"),
+    el("td", {}, j.schedule_text, el("div", { class: "small muted" }, j.schedule), j.enabled ? null : el("div", { class: "small fail" }, "已停用")),
+    el("td", {}, j.running ? pill("running", "运行中") : fmt(j.next_run)),
+    el("td", {}, j.last ? [pill(j.last.status, STATUS[j.last.status] || j.last.status), " ", j.last.level ? pill(j.last.level, j.last.level) : null,
+      el("div", { class: "small muted" }, fmt(j.last.started_at) + " " + (j.last.summary || ""))] : el("span", { class: "muted" }, "还没跑过")),
+    el("td", {}, el("button", { onclick: async (ev) => { ev.target.disabled = true; try { await api(`/api/jobs/${encodeURIComponent(j.name)}/run`, {}); } catch (e) { alert(e.message); } setTimeout(refresh, 800); } }, "立即运行"),
+      " ", el("button", { onclick: () => { runFilter = { job: j.name }; loadRuns(); } }, "记录")),
+  )));
+
+  $("bots").replaceChildren(...s.bots.map((b) => el("div", { class: "bot", onclick: () => openBot(b.name) },
+    el("b", {}, b.name), el("div", { class: "small muted" }, b.model),
+    el("div", { class: "small" }, b.jobs.length ? "任务：" + b.jobs.join("、") : "无定时任务"))));
+
+  $("notifs").replaceChildren(...s.notifications.map((n) => el("tr", {},
+    el("td", { class: "small muted" }, fmt(n.created_at)), el("td", {}, el("b", {}, n.title), " ", n.body),
+    el("td", { class: n.delivered ? "small ok" : "small fail" }, n.delivered ? n.channel : "未送达：" + (n.error || "")))));
+  loadRuns();
+}
+
+function approvalRow(a) {
+  const decide = async (approve) => {
+    try { const r = await api(`/api/approvals/${a.id}`, { approve, binding: a.binding }); alert(r.message); }
+    catch (e) { alert(e.message); }
+    refresh();
+  };
+  const detail = a.kind === "memory_apply"
+    ? el("details", {}, el("summary", {}, "看新旧 MEMORY.md"),
+        el("div", { class: "small muted" }, "现在的："), el("pre", {}, a.payload.old || "（空）"),
+        el("div", { class: "small muted" }, "整理后："), el("pre", {}, a.payload.text))
+    : el("pre", {}, a.payload.command.join(" "));
+  return el("div", { style: "padding:8px 0;border-top:1px solid var(--line)" },
+    el("div", { class: "row" }, el("b", {}, a.title), el("span", { class: "small muted" }, fmt(a.created_at)),
+      el("span", { style: "flex:1" }), el("button", { class: "primary", onclick: () => decide(true) }, a.kind === "memory_apply" ? "写入" : "批准并执行"),
+      el("button", { onclick: () => decide(false) }, "拒绝")),
+    detail);
+}
+
+async function loadRuns() {
+  const q = runFilter ? "?" + new URLSearchParams({ ...runFilter, limit: 60 }) : "?limit=60";
+  $("runs-filter").textContent = runFilter ? "只看：" + (runFilter.job || runFilter.bot) : "";
+  $("runs-clear").hidden = !runFilter;
+  const runs = await api("/api/runs" + q);
+  $("runs").replaceChildren(...runs.map((r) => el("tr", { class: "click", onclick: () => openRun(r.id) },
+    el("td", { class: "small" }, fmt(r.started_at)),
+    el("td", {}, r.job || (r.kind === "ask" ? "提问" : r.kind), el("div", { class: "small muted" }, r.bot || "")),
+    el("td", {}, r.level ? pill(r.level, r.level) : "—"),
+    el("td", {}, pill(r.status, STATUS[r.status] || r.status)),
+    el("td", { class: "small" }, r.summary))));
+}
+$("runs-clear").onclick = () => { runFilter = null; loadRuns(); };
+
+async function openRun(id) {
+  const r = await api("/api/runs/" + id);
+  openDialog(
+    el("h3", {}, (r.job || r.kind) + " · " + fmt(r.started_at)),
+    el("div", { class: "row" }, pill(r.status, STATUS[r.status] || r.status), r.level ? pill(r.level, "档位 " + r.level) : null,
+      r.verdict ? pill(r.verdict === "ok" ? "ok" : "warn", "结论 " + r.verdict) : null, el("span", { class: "small muted" }, "触发：" + r.trigger)),
+    el("p", {}, r.summary),
+    r.precheck_output ? [el("h4", {}, "预检输出"), el("pre", {}, r.precheck_output)] : null,
+    ...r.steps.map((s) => [el("h4", {}, `${s.label} · ${s.model} · ${s.duration}s`),
+      s.question ? el("div", { class: "small muted" }, "问：" + s.question) : null,
+      s.ok ? el("pre", {}, s.output) : el("pre", { class: "fail" }, s.error)]),
+  );
+}
+
+async function openBot(name) {
+  const f = await api(`/api/bots/${encodeURIComponent(name)}/files`);
+  const area = el("textarea", {});
+  const status = el("span", { class: "small muted" });
+  let which = "soul";
+  const shas = { soul: f.soul_sha, memory: f.memory_sha };
+  const texts = { soul: f.soul, memory: f.memory };
+  const tabs = el("div", { class: "row tabs" });
+  const show = (w) => { which = w; area.value = texts[w]; for (const b of tabs.children) b.classList.toggle("on", b.dataset.w === w); };
+  tabs.append(el("button", { "data-w": "soul", onclick: () => show("soul") }, "SOUL.md"),
+              el("button", { "data-w": "memory", onclick: () => show("memory") }, "MEMORY.md"));
+  const save = el("button", { class: "primary", onclick: async () => {
+    try { const r = await api(`/api/bots/${encodeURIComponent(name)}/files`, { file: which, text: area.value, expected_sha: shas[which] });
+      shas.soul = r.soul_sha; shas.memory = r.memory_sha; texts.soul = r.soul; texts.memory = r.memory; status.textContent = "已保存"; }
+    catch (e) { status.textContent = "没保存：" + e.message; } } }, "保存");
+  const q = el("textarea", { style: "min-height:70px", placeholder: "问这个 bot 一个问题（新会话，只带 SOUL 和记忆索引，无工具）" });
+  const ask = el("button", { onclick: async () => {
+    try { await api(`/api/bots/${encodeURIComponent(name)}/ask`, { question: q.value }); q.value = ""; status.textContent = "已提问，回答会出现在运行记录里"; runFilter = { bot: name }; setTimeout(loadRuns, 1500); }
+    catch (e) { status.textContent = e.message; } } }, "提问");
+  const notes = el("div", { class: "row small" }, "日记：", ...f.notes.map((d) => el("button", { onclick: async () => {
+    const n = await api(`/api/bots/${encodeURIComponent(name)}/notes/${d}`); notePre.textContent = n.text; } }, d)));
+  const notePre = el("pre", {}, f.notes.length ? "点日期查看" : "还没有日记");
+  openDialog(el("h3", {}, name), tabs, area, el("div", { class: "row" }, save, status), el("h4", {}, "提问"), q, ask, el("h4", {}, "日记"), notes, notePre);
+  show("soul");
+}
+
+$("reload").onclick = async () => {
+  try { const r = await api("/api/reload", {}); alert(r.errors.length ? "有配置问题：\n" + r.errors.join("\n") : "已重新读取"); } catch (e) { alert(e.message); }
+  refresh();
+};
+refresh();
+setInterval(() => { if (!$("dlg").open) refresh(); }, 15000);
+</script>
+</body>
+</html>

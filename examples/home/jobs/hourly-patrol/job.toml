@@ -1,0 +1,15 @@
+bot = "ops-demo"
+description = "每小时巡检（示例）：预检正常就不调用模型"
+schedule = "17 * * * *"
+precheck = "precheck.sh"          # 退出码 0=ok 1=warn 其他=fail；stdout 是给模型看的短摘要
+precheck_timeout = 60
+prompt = "prompt.md"
+escalate_on_fail = true           # fail 时 Flash 诊断后再让复核模型看一遍
+notify_cooldown_minutes = 360     # 同一条告警 6 小时内只通知一次
+catch_up_hours = 0                # 每小时的任务不补跑
+
+# 可选：主人预先登记、模型只能“申请”的动作。批准前不会执行，批准后只执行一次。
+[actions.restart-demo-web]
+description = "重启演示服务 demo-web"
+command = ["/bin/echo", "would restart demo-web"]
+timeout = 60
