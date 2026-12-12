@@ -1,6 +1,7 @@
 """Local, synthetic attachment batching; channel authentication belongs in an adapter."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import sqlite3
@@ -36,6 +37,16 @@ def _filename(name):
     return name
 
 
+@dataclass(frozen=True, repr=False)
+class _NativeAttachmentReservation:
+    task_id: str
+    scope: str
+    thread_id: str
+    expected: int
+    instruction_digest: bytes
+    owner_binding: bytes
+
+
 class Inbox:
     """Trusted local API. One collecting batch per scope, one outbox row per batch."""
 
@@ -59,6 +70,13 @@ class Inbox:
                 CHECK((digest IS NULL) = (content IS NULL)), UNIQUE(scope, event_id)
             );
             CREATE INDEX IF NOT EXISTS files_by_batch ON files(batch_id, seq);
+            CREATE TABLE IF NOT EXISTS native_attachment_reservations(
+                batch_id TEXT PRIMARY KEY NOT NULL REFERENCES batches(id),
+                scope TEXT NOT NULL, thread_id TEXT NOT NULL, expected INTEGER NOT NULL,
+                instruction_digest BLOB NOT NULL CHECK(typeof(instruction_digest)='blob'
+                                                        AND length(instruction_digest)=32),
+                owner_binding BLOB NOT NULL CHECK(typeof(owner_binding)='blob' AND length(owner_binding)=32)
+            );
             CREATE TABLE IF NOT EXISTS outbox(
                 serial INTEGER PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id),
                 payload TEXT NOT NULL
@@ -149,41 +167,95 @@ class Inbox:
             raise ValueError("batch has missing or failed attachments")
         return view
 
+    @staticmethod
+    def _reservation_row(db, batch_id):
+        row = db.execute("""SELECT batch_id,scope,thread_id,expected,instruction_digest,owner_binding
+                           FROM native_attachment_reservations WHERE batch_id=?""", (batch_id,)).fetchone()
+        return _NativeAttachmentReservation(*row) if row is not None else None
+
+    def _reserve_native_locked(self, reservation):
+        """Only the trusted Workbench writer calls inside its validated transaction."""
+        if not self._db.in_transaction or type(reservation) is not _NativeAttachmentReservation:
+            raise ValueError("native attachment writer required")
+        batch = self._batch(reservation.scope, reservation.task_id)
+        if batch["state"] != "collecting" or batch["expected"] != reservation.expected:
+            return False
+        existing = self._reservation_row(self._db, batch["id"])
+        if existing is not None:
+            return existing == reservation
+        if self._db.execute("SELECT 1 FROM files WHERE batch_id=? LIMIT 1", (batch["id"],)).fetchone():
+            return False
+        self._db.execute("INSERT INTO native_attachment_reservations VALUES(?,?,?,?,?,?)",
+                         (reservation.task_id, reservation.scope, reservation.thread_id,
+                          reservation.expected, reservation.instruction_digest, reservation.owner_binding))
+        return True
+
+    def _attachment_origin_locked(self, batch, reservation):
+        actual = self._reservation_row(self._db, batch["id"])
+        if reservation is None:
+            if actual is not None:
+                raise ValueError("this batch accepts only its reserved native source")
+        elif type(reservation) is not _NativeAttachmentReservation or actual != reservation or (
+                batch["id"] != reservation.task_id or batch["scope"] != reservation.scope
+                or batch["expected"] != reservation.expected):
+            raise ValueError("native attachment reservation does not match this batch")
+
     def receive(self, scope, event_id, filename, data):
         key = _scope_key(scope)
+        with self._transaction(write=True):
+            return self._receive_locked(key, event_id, filename, data)
+
+    def _receive_to_batch(self, scope, batch_id, event_id, filename, data):
+        """Keep a Workbench upload pinned to the task that was selected."""
+        with self._transaction(write=True):
+            return self._receive_locked(_scope_key(scope), event_id, filename, data, task_id=batch_id)
+
+    def _receive_locked(self, key, event_id, filename, data, *, task_id=None, reservation=None):
+        if not self._db.in_transaction:
+            raise ValueError("attachment writer transaction required")
         _text(event_id, 256)
         _filename(filename)
         if data is not None and (not isinstance(data, bytes) or len(data) > MAX_BYTES):
             raise ValueError(f"data must be bytes (at most {MAX_BYTES}) or None")
         digest = sha256(data).hexdigest() if data is not None else None
-        with self._transaction(write=True):
-            existing = self._db.execute("""SELECT batch_id,filename,digest FROM files
-                WHERE scope=? AND event_id=?""", (key, event_id)).fetchone()
-            if existing:
-                batch = self._batch(key, existing["batch_id"])
-                if existing["filename"] != filename or (
-                    digest is not None and existing["digest"] not in (None, digest)
-                ):
-                    raise ValueError("event identifier already used for another payload")
-                if existing["digest"] is None and digest is not None and batch["state"] == "collecting":
-                    self._db.execute("UPDATE files SET digest=?,content=? WHERE scope=? AND event_id=?",
-                                     (digest, data, key, event_id))
-                return self._maybe_queue(batch)
-            batch = self._db.execute("SELECT * FROM batches WHERE scope=? AND state='collecting'",
-                                     (key,)).fetchone()
-            if batch is None:
-                raise ValueError("no collecting batch in this scope")
-            n = self._db.execute("SELECT COUNT(*) FROM files WHERE batch_id=?",
-                                 (batch["id"],)).fetchone()[0]
-            if n >= (batch["expected"] or MAX_FILES):
-                raise ValueError("batch already has its maximum number of attachment events")
-            self._db.execute("""INSERT INTO files(scope,event_id,batch_id,filename,digest,content)
-                VALUES(?,?,?,?,?,?)""", (key, event_id, batch["id"], filename, digest, data))
+        if task_id is not None:
+            selected = self._batch(key, task_id)
+            self._attachment_origin_locked(selected, reservation)
+        existing = self._db.execute("""SELECT batch_id,filename,digest FROM files
+            WHERE scope=? AND event_id=?""", (key, event_id)).fetchone()
+        if existing:
+            batch = self._batch(key, existing["batch_id"])
+            if task_id is not None and batch["id"] != task_id:
+                raise ValueError("event identifier belongs to a different attachment task")
+            if task_id is None:
+                self._attachment_origin_locked(batch, reservation)
+            if existing["filename"] != filename or (
+                digest is not None and existing["digest"] not in (None, digest)
+            ):
+                raise ValueError("event identifier already used for another payload")
+            if existing["digest"] is None and digest is not None and batch["state"] == "collecting":
+                self._db.execute("UPDATE files SET digest=?,content=? WHERE scope=? AND event_id=?",
+                                 (digest, data, key, event_id))
             return self._maybe_queue(batch)
+        batch = self._db.execute("SELECT * FROM batches WHERE scope=? AND state='collecting'",
+                                 (key,)).fetchone()
+        if batch is None or (task_id is not None and batch["id"] != task_id):
+            raise ValueError("no collecting batch for the selected attachment task")
+        if task_id is None:
+            self._attachment_origin_locked(batch, reservation)
+        n = self._db.execute("SELECT COUNT(*) FROM files WHERE batch_id=?",
+                             (batch["id"],)).fetchone()[0]
+        if n >= (batch["expected"] or MAX_FILES):
+            raise ValueError("batch already has its maximum number of attachment events")
+        self._db.execute("""INSERT INTO files(scope,event_id,batch_id,filename,digest,content)
+            VALUES(?,?,?,?,?,?)""", (key, event_id, batch["id"], filename, digest, data))
+        return self._maybe_queue(batch)
 
     def start(self, scope, batch_id):
         with self._transaction(write=True):
-            return self._maybe_queue(self._batch(_scope_key(scope), batch_id), manual=True)
+            batch = self._batch(_scope_key(scope), batch_id)
+            self._attachment_origin_locked(batch, None)
+            return self._maybe_queue(batch, manual=True)
 
     def jobs(self):
         """Trusted local worker view; does not mark jobs consumed or call any provider."""

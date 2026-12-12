@@ -24,8 +24,9 @@ import threading
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
+from weakref import WeakSet
 
-from inbox import Inbox, MAX_FILES
+from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
 from literal_fields import Lookup, requested as requested_fields
 from approved_action import MarkdownActions
@@ -129,6 +130,27 @@ def ask_model(port, model, instruction, docs):
         conn.close()
 
 
+@dataclass(frozen=True, repr=False)
+class _NativeAttachmentIntent:
+    """Exactly one already authorized local reservation/check/append."""
+    action: str
+    task_id: str
+    thread_id: str
+    expected: int
+    instruction_digest: bytes
+    owner_binding: bytes
+    event_id: str | None = None
+    filename: str | None = None
+    data: bytes | None = None
+
+
+class _NativeAttachmentPort:
+    def __init__(self, take):
+        # Trusted in-process callback; identity check/take only, never I/O
+        # or entry into another lock or transaction while Workbench is held.
+        self._take = take
+
+
 class Workbench:
     def __init__(self, db, model=None, model_port=11434):
         self.model, self.model_port = model, model_port
@@ -144,6 +166,7 @@ class Workbench:
             self.owner.close()
             raise ValueError("该数据库正被另一服务占用，或无法加锁。") from None
         self.core = Inbox(str(self.db_path))
+        self._native_attachment_ports = WeakSet()
         self.db = sqlite3.connect(str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -367,7 +390,7 @@ class Workbench:
                 raise Problem(400, "data 必须是有效的 Base64。") from None
             text_file(p.get("filename"), b)
             # No collector can share a scope with another task, even across restarts.
-            self.core.receive(scope, p.get("event_id"), p.get("filename"), b)
+            self.core._receive_to_batch(scope, key, p.get("event_id"), p.get("filename"), b)
             self.wake.set()
             return self.status(key)
 
@@ -376,6 +399,81 @@ class Workbench:
             self.core.start(self._web_scope(key), key)
             self.wake.set()
             return self.status(key)
+
+    def _bind_native_attachments(self, take):
+        """Private native assembly only; has no request/HTTP entry point."""
+        if not callable(take):
+            raise ValueError("trusted native attachment caller required")
+        with self.lock:
+            if self.stop.is_set():
+                raise ValueError("workbench has stopped")
+            port = _NativeAttachmentPort(take)
+            self._native_attachment_ports.add(port)
+            return port
+
+    @staticmethod
+    def _native_attachment_reservation(db, intent):
+        if (type(intent) is not _NativeAttachmentIntent or type(intent.action) is not str
+                or intent.action not in ("reserve", "receive", "check")
+                or type(intent.task_id) is not str or TASK_ID.fullmatch(intent.task_id) is None
+                or type(intent.thread_id) is not str or TASK_ID.fullmatch(intent.thread_id) is None
+                or type(intent.expected) is not int or not 1 <= intent.expected <= MAX_FILES
+                or type(intent.owner_binding) is not bytes or len(intent.owner_binding) != 32
+                or type(intent.instruction_digest) is not bytes or len(intent.instruction_digest) != 32):
+            return None
+        row = db.execute("""SELECT b.scope,b.state,b.expected,b.instruction,w.thread,w.outcome
+            FROM workbench_tasks w JOIN batches b ON b.id=w.id
+            JOIN workbench_chat_task_links l ON l.task_id=w.id
+            JOIN assistant_threads c ON c.id=l.assistant_thread_id
+            LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+            WHERE w.id=? AND c.id=? AND f.id IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+        """, (intent.task_id, intent.thread_id)).fetchone()
+        if (row is None or row["expected"] != intent.expected or type(row["thread"]) is not str
+                or TASK_ID.fullmatch(row["thread"]) is None
+                or row["scope"] != _scope_key(Workbench.scope(row["thread"]))
+                or row["state"] not in ("collecting", "queued")
+                or (row["state"] == "collecting" and row["outcome"] is not None)
+                or type(row["instruction"]) is not str or requested_fields(row["instruction"]) is None
+                or hashlib.sha256(row["instruction"].encode("utf-8")).digest() != intent.instruction_digest):
+            return None
+        return _NativeAttachmentReservation(intent.task_id, row["scope"], intent.thread_id,
+                                            intent.expected, intent.instruction_digest, intent.owner_binding)
+
+    def _apply_native_attachment(self, port, proof):
+        """Consume one opaque current native proof; the legacy writer cannot opt in."""
+        with self.lock:
+            if (self.stop.is_set() or type(port) is not _NativeAttachmentPort
+                    or port not in self._native_attachment_ports or type(proof) is not object):
+                return False
+            with self.core._transaction(write=True):
+                # Wait on the app writer before checking the one-use proof.
+                # Expired/stopped native authority is not carried across a
+                # busy writer, and no other work/thread can consume it.
+                if self.stop.is_set():
+                    return False
+                intent = port._take(proof)
+                if type(intent) is not _NativeAttachmentIntent:
+                    return False
+                if intent.action == "receive" and (
+                        type(intent.data) is not bytes or not 1 <= len(intent.data) <= FILE_LIMIT
+                        or type(intent.filename) is not str or Path(intent.filename).suffix.lower()
+                        not in (".txt", ".log")):
+                    return False
+                db = self.core._db
+                reservation = self._native_attachment_reservation(db, intent)
+                if reservation is None:
+                    return False
+                if intent.action == "reserve":
+                    return self.core._reserve_native_locked(reservation)
+                if self.core._reservation_row(db, intent.task_id) != reservation:
+                    return False
+                if intent.action == "check":
+                    return True
+                text_file(intent.filename, intent.data)
+                self.core._receive_locked(reservation.scope, intent.event_id, intent.filename,
+                                          intent.data, task_id=intent.task_id, reservation=reservation)
+            self.wake.set()
+            return True
 
     def register_feishu_jobs(self, intake):
         """Register queued jobs from an explicitly enabled local FeishuIntake.
@@ -459,6 +557,21 @@ class Workbench:
             keys = requested_fields(task["instruction"]) if scope == self.scope(scope[3]) else None
         except ValueError as exc:
             raise Problem(400, str(exc)) from None
+        # A reserved batch must still match the original literal instruction
+        # and native task link before any worker reads file bytes or calls a
+        # provider. Desktop tasks keep their preexisting processing modes.
+        with self.lock:
+            reservation = self.core._reservation_row(self.db, key)
+            if reservation is not None:
+                intent = _NativeAttachmentIntent(
+                    "check", key, reservation.thread_id, reservation.expected,
+                    reservation.instruction_digest, reservation.owner_binding)
+                if (keys is None or reservation.expected != task["expected"]
+                        or reservation.scope != _scope_key(scope)
+                        or hashlib.sha256(task["instruction"].encode("utf-8")).digest()
+                        != reservation.instruction_digest
+                        or self._native_attachment_reservation(self.db, intent) != reservation):
+                    raise Problem(409, "手机附件任务的原始范围无法核对，未读取附件。")
         lookup = Lookup(keys) if keys is not None else None
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")

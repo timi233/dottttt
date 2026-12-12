@@ -7,7 +7,6 @@ store attachments, enqueue the finished batch and publish a local result.
 The only eligible task is an explicit, already-linked, deterministic literal
 field lookup. Doc bytes do not enter chat, an assistant prompt or a model.
 """
-from base64 import b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,6 +15,8 @@ from pathlib import Path
 import re
 from secrets import token_bytes, token_urlsafe
 import sqlite3
+from threading import get_ident
+from time import monotonic
 from unicodedata import category
 
 from assistant_store import AssistantStore, TURN_ID
@@ -26,12 +27,13 @@ from mobile_grants import _ID, _match
 from mobile_owner_workspace import _Workspace
 from mobile_pairing_owner import PairedPhone
 from mobile_sessions import IDLE_SESSION_TTL_S, _digest
-from server import FILE_LIMIT, Problem, Workbench, text_file
+from server import FILE_LIMIT, Problem, Workbench, _NativeAttachmentIntent, text_file
 
 
 MAX_ATTACHMENT_COUNT = 8
 MAX_ACTIVE_GRANTS = 8
 _WORKBENCH_LOCK_SECONDS = .25
+_NATIVE_PROOF_SECONDS = 1.0
 ATTACHMENT_GRANT_SECONDS = 15 * 60
 _EVENT = re.compile(r"fp-attachment-v1:([0-9a-f-]{36}):([0-9a-f]{64})\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -126,11 +128,45 @@ class _AttachmentAdmission:
                  WHERE d.device_id=mobile_attachment_grant.device_id
                    AND d.session_digest=mobile_attachment_grant.session_digest
                    AND g.kind='thread' AND g.object_id=mobile_attachment_grant.thread_id)""")
+        self._issued = None
+        self._port = workbench._bind_native_attachments(self._take_intent)
 
     def close(self):
         """Latch this native adapter closed; normal workspace lifecycle owns unpairing."""
         with self._workspace._lock:
             self._closed = True
+            self._issued = None
+
+    def _take_intent(self, proof):
+        # Workbench calls this with its lock held. It must not reacquire the
+        # native workspace lock or DB transaction, perform I/O, or retain a
+        # reference to its caller. A same-thread opaque proof is single-use.
+        issued = self._issued
+        if (issued is None or self._closed or issued[0] != get_ident() or issued[1] is not proof):
+            return None
+        self._issued = None
+        # Take only inside the app writer, not just before waiting for it.
+        if (not self._alive() or monotonic() >= issued[5]
+                or not issued[3] <= self._sessions._read_clock() < issued[4]):
+            return None
+        return issued[2]
+
+    def _use_native(self, action, *, secret, device, task_id, expected, instruction,
+                    issued_at, expires_at, event_id=None, filename=None, data=None):
+        if self._issued is not None or not self._alive():
+            return False
+        binding = mac(secret, b"dot.mobile.attachment.owner.v1\0"
+                      + self._sessions._scope.encode("ascii") + b"\0" + bytes.fromhex(device)
+                      + bytes.fromhex(self._selected) + bytes.fromhex(task_id)
+                      + bytes([expected]) + instruction, "sha256")
+        attempt = object()
+        self._issued = (get_ident(), attempt, _NativeAttachmentIntent(
+            action, task_id, self._selected, expected, instruction, binding, event_id, filename, data),
+            issued_at, expires_at, monotonic() + _NATIVE_PROOF_SECONDS)
+        try:
+            return self._workbench._apply_native_attachment(self._port, attempt)
+        finally:
+            self._issued = None
 
     def _alive(self):
         # _Workspace._ready() can revoke using its own mobile transaction.
@@ -271,8 +307,15 @@ class _AttachmentAdmission:
                 key = self._secret(db)
                 with self._app() as app:
                     task = self._task(task_id, expected, phone.device_id, key) if app else None
-                    if task is None or task.state != "collecting" or not self._alive():
+                    if (task is None or task.state != "collecting" or not self._use_native(
+                            "reserve", secret=key, device=phone.device_id, task_id=task_id,
+                            expected=expected, instruction=task.instruction_digest, issued_at=now,
+                            expires_at=min(device["absolute_expires_at"], device["idle_expires_at"]))):
                         return None
+                    # The Inbox reservation already committed. If the mobile
+                    # transaction fails below, there is no grant, and the
+                    # durable fence cannot be released/claimed by another
+                    # device or desktop. A fresh exact owner grant may retry.
                     reference = token_urlsafe(32)
                     until = min(now + ATTACHMENT_GRANT_SECONDS, device["absolute_expires_at"])
                     db.execute("INSERT INTO mobile_attachment_grant VALUES(?,?,?,?,?,?,?,?)",
@@ -333,8 +376,8 @@ class _AttachmentAdmission:
                     task = self._task(task_id, expected, device["device_id"], secret,
                                       pinned=grant["instruction_digest"]) if app else None
                     checked = self._sessions._read_clock()
-                    if (task is None or not self._alive() or not now <= checked < min(
-                            grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])):
+                    expires_at = min(grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])
+                    if task is None or not self._alive() or not now <= checked < expires_at:
                         return None
                     bound_event = self._event_key(secret, device=device["device_id"], task_id=task_id,
                                                   expected=expected, instruction=task.instruction_digest,
@@ -344,14 +387,22 @@ class _AttachmentAdmission:
                     matching = next((row for row in task.files if _EVENT.fullmatch(row["event_id"])[1] == event_id),
                                     None)
                     if matching is not None:
-                        if matching["filename"] != filename or not compare_digest(matching["digest"], payload_hash):
+                        if (matching["filename"] != filename or not compare_digest(matching["digest"], payload_hash)
+                                or not self._use_native("check", secret=secret, device=device["device_id"],
+                                                        task_id=task_id, expected=expected,
+                                                        instruction=task.instruction_digest, issued_at=checked,
+                                                        expires_at=expires_at)):
                             return None
                         out = MobileAttachmentReceipt(expected, len(task.files), task.state, True)
                     else:
                         if task.state != "collecting":
                             return None
-                        self._workbench.upload(task_id, {"event_id": bound_event, "filename": filename,
-                                                         "data": b64encode(data).decode("ascii")})
+                        if not self._use_native("receive", secret=secret, device=device["device_id"],
+                                                task_id=task_id, expected=expected,
+                                                instruction=task.instruction_digest, event_id=bound_event,
+                                                issued_at=checked, expires_at=expires_at,
+                                                filename=filename, data=data):
+                            return None
                         admitted = self._task(task_id, expected, device["device_id"], secret,
                                               pinned=task.instruction_digest)
                         if (admitted is None or len(admitted.files) != len(task.files) + 1

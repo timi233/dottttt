@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from assistant_store import AssistantStore
+from inbox import Inbox
 from mobile_first_party_attachments import (
     MAX_ATTACHMENT_COUNT, MobileAttachmentReceipt,
     open_first_party_attachment_admission,
@@ -220,7 +221,8 @@ class NativeAttachmentAdmissionTest(TestCase):
                     ("false.csv", b"header,1"), ("blank.txt", b" \n"), ("x.txt", b"\xff\x80"),
                     ("x.txt", b"hello\x00 there"), ("x.txt", b"foo\rbar"), ("x.txt", b"a"*(FILE_LIMIT+1)),
                     ("x.txt", "old\u202econtent".encode()), ("y\u202e.txt", b"safe"), ("z.txt", bytearray(b"text")))
-        with patch.object(self.workbench, "upload", side_effect=AssertionError("invalid content reached Workbench")):
+        with patch.object(self.workbench, "_apply_native_attachment",
+                          side_effect=AssertionError("invalid content reached Workbench")):
             for name, raw in rejected:
                 self.assertIsNone(self.send(phone, task, grant, doc=(name, raw)))
         self.assertEqual(self.count(task), (0, 0, 1, 0))
@@ -269,6 +271,10 @@ class NativeAttachmentAdmissionTest(TestCase):
         self.assertNotEqual(replacement.device_id, original.device_id)
         self.assertIsNone(self.send(original, task, old))
         self.assertIsNone(self.grant(replacement, task))
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.upload(task, self._desktop_payload())
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.start(task)
         self.assertEqual(self.workbench.status(task), before)
         self.assertEqual(self.count(task), (1, 0, 1, 0))
 
@@ -297,7 +303,7 @@ class NativeAttachmentAdmissionTest(TestCase):
         task = self.task()
         grant = self.grant(phone, task)
         entered, release, revoking = Event(), Event(), Event()
-        upload = self.workbench.upload
+        upload = self.workbench._apply_native_attachment
 
         def bounded_upload(*args, **kwargs):
             entered.set()
@@ -310,7 +316,7 @@ class NativeAttachmentAdmissionTest(TestCase):
             # This calls its own SQLite connection, not the adapter's owner lock.
             return self.workspace._sessions.revoke(phone.device_id)
 
-        with patch.object(self.workbench, "upload", side_effect=bounded_upload):
+        with patch.object(self.workbench, "_apply_native_attachment", side_effect=bounded_upload):
             with ThreadPoolExecutor(max_workers=2) as worker:
                 pending = worker.submit(self.send, phone, task, grant)
                 try:
@@ -347,7 +353,8 @@ class NativeAttachmentAdmissionTest(TestCase):
             self.assertIsNone(self.send(phone, task, grant, last, FILES[2]))
         self.assertEqual(self.finish(task)["result"]["mode"], "literal-fields")
         self.assertEqual(self.count(task), (3, 1, 1, 1))
-        with patch.object(self.workbench, "upload", side_effect=AssertionError("duplicate rewrites attachment")):
+        with patch.object(self.workbench.core, "_receive_locked",
+                          side_effect=AssertionError("duplicate rewrites attachment")):
             self.assertEqual(self.send(phone, task, grant, last, FILES[2]),
                              MobileAttachmentReceipt(3, 3, "queued", True))
         self.assertEqual(self.count(task), (3, 1, 1, 1))
@@ -384,15 +391,216 @@ class NativeAttachmentAdmissionTest(TestCase):
         self.assertEqual(self.send(phone, task, grant, event),
                          MobileAttachmentReceipt(3, 1, "collecting", False))
 
-    def test_independent_desktop_append_after_grant_cannot_be_adopted_or_completed_by_phone(self):
+    def _desktop_payload(self, event_id="desktop-event"):
+        return {"event_id": event_id, "filename": "ordinary.txt",
+                "data": b64encode(b"local desktop bytes").decode()}
+
+    def _task_scope(self, task):
+        with self.workbench.lock:
+            return self.workbench.scope(self.workbench.row(task)["thread"])
+
+    def test_desktop_upload_start_and_prefix_cannot_bypass_native_reservation(self):
         self._open()
         phone, task = self.pair(), self.task()
         grant = self.grant(phone, task)
+        self.assertIsNotNone(grant)
+        self.assertEqual(self.count(task), (0, 0, 1, 0))
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.upload(task, self._desktop_payload("fp-attachment-v1:" + str(uuid4())) |
+                                  {"native": True, "proof": grant.reference})
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.start(task)
         self.assertIsNotNone(self.send(phone, task, grant))
-        self.workbench.upload(task, {"event_id": "local-desktop-file", "filename": "ordinary.txt",
-                                     "data": b64encode(b"from different admission").decode()})
+        event = self.workbench.status(task)["files"][0]["event_id"]
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.upload(task, {"event_id": event, "filename": FILES[0][0],
+                                          "data": b64encode(FILES[0][1]).decode()})
+        self.assertIsNotNone(self.send(phone, task, grant, doc=FILES[1]))
+        self.assertIsNotNone(self.send(phone, task, grant, doc=FILES[2]))
+        self.assertEqual(self.finish(task)["result"]["mode"], "literal-fields")
+        self.assertEqual(self.count(task), (3, 1, 1, 1))
+
+        # Even a standalone Inbox that creates a different collecting batch
+        # in the same scope cannot redirect Workbench.upload(old_task_id).
+        separate = Inbox(self.db)
+        try:
+            scope = self._task_scope(task)
+            later = separate.begin(scope, "independent Inbox", expected=1)
+            with self.assertRaisesRegex(ValueError, "reserved native source"):
+                self.workbench.upload(task, self._desktop_payload("not-native"))
+            self.assertEqual(separate.status(scope, later)["files"], [])
+            self.assertEqual(separate.receive(scope, "normal", "normal.txt", b"normal")["state"], "queued")
+        finally:
+            separate.close()
+        other = self.task(count=1)
+        self.assertIsNotNone(self.workbench.upload(other, self._desktop_payload()))
+        self.assertEqual(self.finish(other)["result"]["mode"], "literal-fields")
+        self.assertEqual(self.count(other), (1, 1, 1, 1))
+
+    def test_reserve_wins_against_second_legacy_inbox_connection(self):
+        self._open()
+        phone, task = self.pair(), self.task()
+        scope = self._task_scope(task)
+        separate = Inbox(self.db)
+        entered, appending, release = Event(), Event(), Event()
+        reserve = self.workbench.core._reserve_native_locked
+
+        def pause_reservation(spec):
+            entered.set()  # Existing application writer already acquired.
+            if not release.wait(3):
+                raise ValueError("fixture did not release the reserved writer")
+            return reserve(spec)
+
+        def desktop():
+            appending.set()
+            return separate.receive(scope, "direct-extra", "ordinary.txt", b"ordinary")
+
+        try:
+            with patch.object(self.workbench.core, "_reserve_native_locked", side_effect=pause_reservation):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    choosing = pool.submit(self.grant, phone, task)
+                    self.assertTrue(entered.wait(2))
+                    try:
+                        legacy = pool.submit(desktop)
+                        self.assertTrue(appending.wait(1))
+                        self.assertFalse(legacy.done())
+                    finally:
+                        release.set()
+                    self.assertIsNotNone(choosing.result(3))
+                    with self.assertRaisesRegex(ValueError, "reserved native source"):
+                        legacy.result(2)
+            self.assertEqual(self.count(task), (0, 0, 1, 0))
+        finally:
+            separate.close()
+
+    def test_existing_legacy_write_wins_without_overwriting_or_reserving(self):
+        self._open()
+        phone, task = self.pair(), self.task()
+        scope = self._task_scope(task)
+        separate = Inbox(self.db)
+        entered, sequence, release = Event(), Event(), Event()
+        original = separate._receive_locked
+
+        def pause_append(*args, **kwargs):
+            result = original(*args, **kwargs)
+            entered.set()  # Legacy connection appended but has not committed.
+            if not release.wait(3):
+                raise ValueError("fixture did not release the legacy writer")
+            return result
+
+        def mobile():
+            sequence.set()
+            return self.grant(phone, task)
+
+        try:
+            with patch.object(separate, "_receive_locked", side_effect=pause_append):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    legacy = pool.submit(separate.receive, scope, "direct-first", "ordinary.txt", b"ordinary")
+                    self.assertTrue(entered.wait(2))
+                    try:
+                        choosing = pool.submit(mobile)
+                        self.assertTrue(sequence.wait(1))
+                        self.assertFalse(choosing.done())
+                    finally:
+                        release.set()
+                    self.assertEqual(legacy.result(2)["ready"], 1)
+                    self.assertIsNone(choosing.result(2))
+            self.assertEqual(self.workbench.upload(task, self._desktop_payload())["ready"], 2)
+            self.assertEqual(self.count(task), (2, 0, 1, 0))
+        finally:
+            separate.close()
+
+    def test_grant_expiring_while_waiting_for_app_writer_cannot_be_used(self):
+        self._open()
+        phone, task = self.pair(), self.task()
+        grant = self.grant(phone, task)
+        entered = Event()
+        separate = Inbox(self.db)
+        action = self.workbench._apply_native_attachment
+        now = [grant.expires_at - 1]
+
+        def after_native_check(*args):
+            entered.set()  # the native proof exists; app writer is still busy
+            return action(*args)
+
+        try:
+            with patch.object(self.workspace._sessions, "_now", side_effect=lambda: now[0]), patch.object(
+                    self.workbench, "_apply_native_attachment", side_effect=after_native_check):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with separate._transaction(write=True):
+                        result = pool.submit(self.send, phone, task, grant)
+                        self.assertTrue(entered.wait(2))
+                        self.assertFalse(result.done())
+                        now[0] = grant.expires_at
+                    self.assertIsNone(result.result(2))
+            self.assertEqual(self.count(task), (0, 0, 1, 0))
+        finally:
+            separate.close()
+
+    def test_one_use_proof_and_reserved_fingerprint_block_forged_or_changed_intake(self):
+        self._open()
+        phone, task = self.pair(), self.task()
+        grant = self.grant(phone, task)
+        actual = self.workbench._apply_native_attachment
+        recorded = []
+
+        def remember(port, proof):
+            recorded.append((port, proof))
+            return actual(port, proof)
+
+        with patch.object(self.workbench, "_apply_native_attachment", side_effect=remember):
+            self.assertIsNotNone(self.send(phone, task, grant))
+        port, proof = recorded[-1]
+        self.assertFalse(actual(port, proof), "consumed proof must not survive the local transaction")
+        self.assertFalse(actual(port, object()))
+        self.assertFalse(actual(grant.reference, "fp-attachment-v1:"))
+        with self.workbench.lock:
+            self.workbench.db.execute("UPDATE batches SET instruction=? WHERE id=?",
+                                      ("查原文字段：不同字段", task))
         self.assertIsNone(self.send(phone, task, grant, doc=FILES[1]))
-        self.assertEqual(self.count(task), (2, 0, 1, 0))
+        self.assertEqual(self.count(task), (1, 0, 1, 0))
+
+    def test_worker_never_reads_or_calls_model_after_reserved_instruction_changes(self):
+        self._open()
+        phone, task = self.pair(), self.task()
+        grant = self.grant(phone, task)
+        with patch.object(self.workbench, "_claim", return_value=None):
+            for item in FILES:
+                self.assertIsNotNone(self.send(phone, task, grant, doc=item))
+            self.assertEqual(self.count(task), (3, 1, 1, 0))
+            with self.workbench.lock:
+                # Simulate local DB corruption outside the app's write APIs.
+                self.workbench.db.execute("UPDATE batches SET instruction=? WHERE id=?",
+                                          ("请调用模型解释正文", task))
+        with patch.object(self.workbench.core, "read_bytes", side_effect=AssertionError("no attachment read")) as read:
+            self.workbench.wake.set()
+            end = monotonic() + 3
+            while (status := self.workbench.status(task))["state"] not in ("failed", "complete"):
+                self.assertLess(monotonic(), end)
+                sleep(.008)
+            self.assertEqual(status["state"], "failed")
+            self.assertIn("未读取附件", status["error"])
+            read.assert_not_called()
+        self.assertEqual(self.count(task), (3, 1, 1, 1))
+
+    def test_fence_survives_lost_grant_commit_and_empty_task_is_not_transferable(self):
+        self._open()
+        device, other, task = self.pair(), self.pair(), self.task()
+        mobile_tx = self.workspace._sessions._tx
+
+        @contextmanager
+        def failed_grant_commit():
+            with mobile_tx() as db:
+                yield db
+                raise sqlite3.OperationalError("synthetic lost commit after reserving an empty batch")
+
+        with patch.object(self.workspace._sessions, "_tx", new=failed_grant_commit):
+            self.assertIsNone(self.grant(device, task))
+        self.assertEqual(self.count(task), (0, 0, 1, 0))
+        with self.assertRaisesRegex(ValueError, "reserved native source"):
+            self.workbench.upload(task, self._desktop_payload())
+        self.assertIsNone(self.grant(other, task))
+        self.assertIsNotNone(self.grant(device, task))
 
     def test_exact_expiry_and_status_revoke_deny_later_intake_before_store_access(self):
         self._open()
@@ -402,7 +610,8 @@ class NativeAttachmentAdmissionTest(TestCase):
         revocable = self.grant(other, other_task)
         self.assertTrue(self.workspace.replace_status_scope(
             other.device_id, thread_ids=frozenset(), confirmed=True))
-        with patch.object(self.workbench, "upload", side_effect=AssertionError("revocation bypass")):
+        with patch.object(self.workbench, "_apply_native_attachment",
+                          side_effect=AssertionError("revocation bypass")):
             self.assertIsNone(self.send(other, other_task, revocable))
             with patch.object(self.workspace._sessions, "_now",
                               side_effect=(active.expires_at - 1, active.expires_at)):
