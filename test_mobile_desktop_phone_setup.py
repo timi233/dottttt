@@ -8,6 +8,7 @@ from dataclasses import asdict, replace
 import hashlib
 import os
 from pathlib import Path
+from secrets import token_hex
 from shutil import which
 from subprocess import DEVNULL, run
 import ssl
@@ -29,8 +30,9 @@ _MODEL = "synthetic-local-model"
 _URL = "http://127.0.0.1:11434/v1/chat/completions"
 
 
-def openssl(*args):
-    return run([_OPENSSL, *args], check=True, stdin=DEVNULL, capture_output=True, timeout=15).stdout
+def openssl(*args, input_bytes=None):
+    source = {"stdin": DEVNULL} if input_bytes is None else {"input": input_bytes}
+    return run([_OPENSSL, *args], check=True, capture_output=True, timeout=15, **source).stdout
 
 
 @unittest.skipUnless(_OPENSSL and os.name == "posix", "isolated POSIX setup and disposable OpenSSL TLS fixtures")
@@ -45,7 +47,8 @@ class DesktopPhoneSetupChecks(unittest.TestCase):
         cls.other_cert, cls.other_key = cls.pair("other-ca", "IP:127.0.0.1")
         cls.password_key = cls.tls / "passphrase.key"
         cls.password_key.write_bytes(openssl("pkcs8", "-topk8", "-in", str(cls.key), "-v2", "aes-256-cbc",
-                                             "-passout", "pass:disposable-fixture"))
+                                             "-passout", "stdin",
+                                             input_bytes=(token_hex(32) + "\n").encode("ascii")))
         cls.password_key.chmod(0o600)
 
     @classmethod
