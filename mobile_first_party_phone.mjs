@@ -31,7 +31,7 @@ const button = document.getElementById('connection-action');
 const composer = mountMobileConversationComposer(root);
 const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
 
-let link = null, previous = null, probe = null;
+let link = null, previous = null, probe = null, pendingRestore = null;
 const notPaired = () => ({status: 'denied'});
 const offline = () => ({status: 'offline'});
 
@@ -731,7 +731,7 @@ async function dispatch(route, requestData) {
   return offline();
 }
 
-async function connect() {
+async function connect(expectedThread = null) {
   if (!secure || probe) return;
   if (link) return reset('closed');
   const checking = new AbortController();
@@ -742,6 +742,11 @@ async function connect() {
   probe = null;
   if (result.kind !== 'ok' || !live(result.send)) {
     render(result.kind === 'offline' ? 'offline' : 'unavailable');
+    return;
+  }
+  if (expectedThread !== null && expectedThread !== result.thread) {
+    // Restore may recheck the old scope, not enter a different conversation.
+    reset('changed', true);
     return;
   }
   if (previous !== null && previous !== result.thread) {
@@ -774,10 +779,22 @@ button.addEventListener('click', () => {
   else void attachmentPanel?.check();
   void connect();
 });
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', event => {
+  // Preserve at most the bound thread identifier as a restore constraint.
+  // An explicitly disconnected or idle refused page must not reconnect.
+  pendingRestore = event.persisted && (link || probe)
+    ? {thread: link?.thread ?? previous} : null;
   attachmentPanel?.close();
   reset('closed');
   previous = null;
+});
+window.addEventListener('pageshow', event => {
+  const candidate = pendingRestore;
+  pendingRestore = null;
+  if (event.persisted && candidate && !document.hidden && !link && !probe) {
+    // Existing same-origin bootstrap only; no operation or draft is resumed.
+    void connect(candidate.thread);
+  }
 });
 if (secure) void connect();
 else render('insecure');

@@ -311,13 +311,23 @@ class _InstalledMobileOwner:
                 host._ready.clear()
 
 
+def _release_tk_view(view, worker_fields):
+    # Outstanding local I/O may retain a view closure after the GUI quits.
+    # Preserve only the plain API/queue used by that work, dropping Tcl
+    # objects on their owning thread instead of on a worker.
+    state = vars(view)
+    for name in tuple(state):
+        if name not in worker_fields:
+            state.pop(name, None)
+
+
 class InstalledWindow(AssistantWindow):
     def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None, model_setup=None):
         if mobile_owner is not None and type(mobile_owner) is not _InstalledMobileOwner:
             raise TypeError("expected exact native mobile owner bridge")
         if phone_setup_context is not None and (not callable(phone_setup_context) or mobile_owner is not None):
             raise TypeError("ordinary phone setup preview and live pairing must stay separate")
-        self.files_window, self._installed_mobile = None, mobile_owner
+        self.files_window, self._files_view, self._installed_mobile = None, None, mobile_owner
         self._phone_setup_context = phone_setup_context
         self._model_setup, self._model_setup_dialog = model_setup, None
         self._phone_setup_dialog, self._phone_setup_generation = None, 0
@@ -332,6 +342,19 @@ class InstalledWindow(AssistantWindow):
         if self._model_setup is not None:
             self.ttk.Button(self.mobile_button.master, text="本机模型",
                             command=self.open_model_setup).pack(side="right", padx=8)
+
+    def run(self, key, work, on_done, *, on_error=None, notice=None):
+        # Keep worker error callbacks on the view, not a bound StringVar.set.
+        return super().run(key, work, on_done, on_error=on_error or self._show_worker_error,
+                           notice=notice)
+
+    def _show_worker_error(self, message):
+        self.status.set(message)
+
+    def _release_native_view(self):
+        if self._files_view is not None:
+            _release_tk_view(self._files_view, {"api", "events"})
+        _release_tk_view(self, {"api", "inbox"})
 
     def open_model_setup(self):
         if self._model_setup is None:
@@ -415,18 +438,21 @@ class InstalledWindow(AssistantWindow):
             self.files_window.deiconify()
             self.files_window.lift()
             return
+        if self._files_view is not None:
+            _release_tk_view(self._files_view, {"api", "events"})
         self.files_window = tk.Toplevel(self.root)
         # The installed executable is not a Python interpreter: use the real UI
         # in this process rather than attempting to invoke an unpacked .py file.
-        Desktop(self.files_window, LocalAPI(self.api.port))
+        self._files_view = Desktop(self.files_window, LocalAPI(self.api.port))
         self.files_window.protocol("WM_DELETE_WINDOW", self.files_window.withdraw)
 
 
 def _clear_owned_timers(root):
-    # This launcher owns the entire Tcl interpreter. An outstanding app
-    # timer must not execute against the destroyed window on a later Tk run.
+    # Stop Tcl events without deleting a child widget's registered Tcl
+    # command through the root registry. Each widget unregisters its own
+    # commands as it is destroyed.
     for timer in root.tk.splitlist(root.tk.call("after", "info")):
-        root.after_cancel(timer)
+        root.tk.call("after", "cancel", timer)
 
 
 def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None):
@@ -485,15 +511,20 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     try:
         root.mainloop()
     finally:
-        app.close_model_setup()
-        app.close_phone_setup()
-        if mobile_owner is not None:
-            mobile_owner.close()
-            if app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
-                app._mobile_dialog.destroy()
-                app._mobile_dialog = None
-            _clear_owned_timers(root)
-        root.destroy()
+        try:
+            app.close_model_setup()
+            app.close_phone_setup()
+            if mobile_owner is not None:
+                mobile_owner.close()
+                if app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
+                    app._mobile_dialog.destroy()
+                    app._mobile_dialog = None
+        finally:
+            try:
+                _clear_owned_timers(root)
+                root.destroy()
+            finally:
+                app._release_native_view()
 
 
 def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web=False,

@@ -234,6 +234,107 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 3)
         self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
 
+    @staticmethod
+    def signal_lifecycle(page, phase, persisted=True):
+        # Deliberately dispatched, not proof the runner enables BFCache for
+        # our no-store document. JS, TLS and authorization remain real.
+        page.evaluate("([phase, persisted]) => dispatchEvent(new PageTransitionEvent(phase, {persisted}))",
+                      [phase, persisted])
+
+    def test_dispatched_restore_rechecks_once_and_discards_old_operation_and_draft(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            page.wait_for_load_state("load")
+            self.signal_lifecycle(page, "pageshow", persisted=False)
+            self.assertEqual(attempts.count(BOOTSTRAP_ROUTE), 1)
+            phone = self.allow(context, page, wire, workspace, controls)
+            wire.drop_send_ack.set()
+            self.send(page, "已落盘、但回执丢失的旧操作")
+            expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+            expect(page.locator("[data-el=question]")).to_have_text("已落盘、但回执丢失的旧操作")
+            old = selected.record()
+            self.signal_lifecycle(page, "pagehide")
+            expect(self.box(page)).to_be_disabled()
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            self.signal_lifecycle(page, "pageshow")
+            self.signal_lifecycle(page, "pageshow")
+            expect(self.box(page)).to_be_enabled()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual(selected.record(), old + ((BOOTSTRAP_ROUTE, 200, None),))
+            self.assertEqual(len(captured()), 1)
+            self.box(page).fill("草稿不应进入另一对话")
+            self.signal_lifecycle(page, "pagehide")
+            self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                            thread_ids=frozenset({self.other}), confirmed=True))
+            self.assertEqual(controls.allow(phone, self.other, confirmed=True).state, "allowed")
+            selected.switch(self.other)
+            self.signal_lifecycle(page, "pageshow")
+            expect(page.get_by_text("当前会话已变更", exact=True)).to_be_visible()
+            expect(self.box(page)).to_be_disabled()
+            expect(self.box(page)).to_have_value("")
+            self.assertEqual(selected.record(), old + ((BOOTSTRAP_ROUTE, 200, None),) * 2)
+            self.assertEqual(len(captured()), 1)
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_enabled()
+            page.get_by_role("button", name="断开此页", exact=True).tap()
+            before = list(attempts)
+            self.signal_lifecycle(page, "pagehide")
+            self.signal_lifecycle(page, "pageshow")
+            expect(self.box(page)).to_be_disabled()
+            self.assertEqual(attempts, before, "explicit disconnect reconnected on restore")
+            self.no_leak(page, attempts)
+        self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
+
+    def test_dispatched_restore_late_bootstrap_cannot_overwrite_revocation(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            phone = self.allow(context, page, wire, workspace, controls)
+            page.get_by_role("button", name="断开此页", exact=True).tap()
+            # Hold a genuine received 200 past browser abort, using only its
+            # already received JSON. No credentials or responses are invented.
+            page.evaluate("""(boot) => {
+                const original = fetch.bind(window);
+                let next = true;
+                let release;
+                const wait = new Promise(resolve => { release = resolve; });
+                window.releaseOldBootstrap = release;
+                window.fetch = async (path, options) => {
+                    const hold = path === boot && next;
+                    if (hold) next = false;
+                    const response = await original(path, options);
+                    if (!hold || response.status !== 200) return response;
+                    const received = await response.json();
+                    Object.defineProperty(response, 'json', {value: async () => {
+                      document.documentElement.dataset.fixtureOldBootstrap = 'delivered';
+                      return received;
+                    }});
+                    document.documentElement.dataset.fixtureOldBootstrap = 'ready';
+                    await wait;
+                    return response;
+                };
+            }""", BOOTSTRAP_ROUTE)
+            old = selected.record()
+            try:
+                page.get_by_role("button", name="检查连接", exact=True).tap()
+                expect(page.locator("html")).to_have_attribute("data-fixture-old-bootstrap", "ready")
+                expect(page.get_by_text("正在检查连接", exact=True)).to_be_visible()
+                self.signal_lifecycle(page, "pagehide")
+                self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+                self.signal_lifecycle(page, "pageshow")
+                expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+                page.evaluate("window.releaseOldBootstrap()")
+                expect(page.locator("html")).to_have_attribute("data-fixture-old-bootstrap", "delivered")
+                page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
+                expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+                expect(self.box(page)).to_be_disabled()
+                self.assertEqual(selected.record(), old + ((BOOTSTRAP_ROUTE, 200, None),
+                                                           (BOOTSTRAP_ROUTE, 403, None)))
+                self.assertEqual(captured(), ())
+                self.no_leak(page, attempts)
+            finally:
+                page.evaluate("window.releaseOldBootstrap()")
+
     def test_new_scope_after_cache_expiry_clears_without_sending_old_draft(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 390)
