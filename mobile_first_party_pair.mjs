@@ -4,6 +4,7 @@ const PAIR = '/mobile/pair/';
 const CHAT = '/mobile/chat/';
 const CLAIM = '/api/mobile/pair/claim';
 const REDEEM = '/api/mobile/pair/redeem';
+const CLEAR_INVALID = '/api/mobile/pair/clear-invalid';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const CODE = /^[0-9]{6}$/;
 const MAX_HOLD_MS = 120_000; // Upper bound only; the computer may expire an invite sooner.
@@ -17,6 +18,7 @@ const pane = el('compare-step');
 const code = el('comparison-code');
 const redeemButton = el('redeem-action');
 const resetButton = el('reset-action');
+const clearInvalid = el('clear-invalid-action');
 const feedback = el('pair-status');
 const secure = window.isSecureContext && location.protocol === 'https:' && location.pathname === PAIR;
 
@@ -27,7 +29,7 @@ let current = null;
 let hidden = false;
 
 const say = (text) => { feedback.textContent = text; };
-function showInvite(message = '', focus = false) {
+function showInvite(message = '', focus = false, offerClear = false) {
   clearTimeout(expiryTimer);
   expiryTimer = null;
   claim = null;
@@ -39,6 +41,7 @@ function showInvite(message = '', focus = false) {
   form.hidden = false;
   invite.disabled = claimButton.disabled = !secure || hidden;
   redeemButton.disabled = resetButton.disabled = true;
+  clearInvalid.hidden = clearInvalid.disabled = !secure || hidden || !offerClear;
   say(message);
   if (focus && !invite.disabled) invite.focus();
 }
@@ -57,18 +60,19 @@ function showCompare(result, duration) {
   code.textContent = result.code;
   code.setAttribute('aria-label', `配对码：${result.code.split('').join(' ')}`);
   redeemButton.disabled = resetButton.disabled = false;
+  clearInvalid.hidden = clearInvalid.disabled = true;
   say('配对码已生成。请先在电脑上核对。');
   el('compare-title').focus();
 }
 
-async function request(path, data) {
+async function request(path, data, headers = {}) {
   const controller = new AbortController();
   current = controller;
   const timer = setTimeout(() => controller.abort(), REQUEST_MS);
   try {
     const response = await fetch(path, {
       method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store',
-      redirect:'error', signal:controller.signal, headers:{'Content-Type':'application/json'},
+      redirect:'error', signal:controller.signal, headers:{'Content-Type':'application/json', ...headers},
       body:JSON.stringify(data),
     });
     if (current !== controller || hidden) return {state:'ignored'};
@@ -94,7 +98,7 @@ form.addEventListener('submit', async (event) => {
     showInvite('请粘贴电脑生成的完整邀请串，不是六位配对码。', true);
     return;
   }
-  invite.disabled = claimButton.disabled = true;
+  invite.disabled = claimButton.disabled = clearInvalid.disabled = true;
   say('正在向电脑核对邀请…');
   const started = performance.now();
   const waiting = request(CLAIM, {invite:value});
@@ -102,7 +106,7 @@ form.addEventListener('submit', async (event) => {
   const {state, result} = await waiting;
   if (state === 'ignored' || hidden) return;
   if (state === 'denied') {
-    showInvite('邀请无法使用。请在电脑上生成新邀请；如已配对，可直接打开续聊。', true);
+    showInvite('邀请无法使用。如果原配对已失效，可以先清除再试；已配对则可直接打开续聊。', true, true);
     return;
   }
   const duration = MAX_HOLD_MS - (performance.now() - started);
@@ -142,6 +146,21 @@ redeemButton.addEventListener('click', async () => {
 
 resetButton.addEventListener('click', () => {
   if (!current && !hidden) showInvite('请在电脑上生成新邀请。', true);
+});
+clearInvalid.addEventListener('click', async () => {
+  if (!secure || hidden || current || clearInvalid.hidden || clearInvalid.disabled || claim !== null) return;
+  invite.value = '';
+  invite.disabled = claimButton.disabled = clearInvalid.disabled = true;
+  say('正在请电脑核对失效配对…');
+  const {state, result} = await request(CLEAR_INVALID, {}, {'X-Dot-Mobile-Clear-Invalid':'v1'});
+  if (state === 'ignored' || hidden) return;
+  if (state === 'ok' && result?.state === 'cleared') {
+    showInvite('已清除失效配对。请粘贴有效的邀请，再次配对。', true);
+  } else if (state === 'denied') {
+    showInvite('电脑没有清除配对。已配对可直接打开续聊；如无法续聊，可用新无痕窗口配对。', true);
+  } else {
+    showInvite('没能确认是否清除。请重新粘贴有效的邀请再试。', true);
+  }
 });
 window.addEventListener('pagehide', () => {
   hidden = true;

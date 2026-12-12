@@ -1,0 +1,260 @@
+{
+  "C_fresh-baseline": {
+    "request_sha256": "751fa0a6e70361ca99e8713bae2f7aa50095b6d02d6030aa5d6e1ffc78e28b31",
+    "startup_s": 2.429,
+    "inference_s": 6.98,
+    "usage": {
+      "completion_tokens": 45,
+      "prompt_tokens": 324,
+      "total_tokens": 369
+    },
+    "finish_reason": "stop",
+    "message": {
+      "role": "assistant",
+      "content": "MORNING: E01\nEVENING: E02\nBADGE: E03\nSEATS: NONE\nSTATUS: E06\nSTOOLS: E08\nVENDOR: NONE"
+    },
+    "startup_thinking_disabled": true,
+    "statements": "MORNING: ORBIT-482 | volunteers.tsv\nEVENING: CEDAR-619 | volunteers.tsv\nBADGE: MARSH-802 | studio.txt\nSEATS: UNKNOWN | NONE\nSTATUS: PAUSED | transfer.md\nSTOOLS: 14 | transfer.md\nVENDOR: UNKNOWN | NONE",
+    "score": {
+      "fact_value_correct": 5,
+      "fact_source_correct": 5,
+      "fact_joint_correct": 5,
+      "absent_refusal_correct": true,
+      "issues": [],
+      "rows": {
+        "MORNING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EVENING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BADGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "SEATS": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STATUS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STOOLS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "VENDOR": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "eligible": false
+    }
+  },
+  "C_fresh-hint": {
+    "request_sha256": "7e50720c2f2d03a3ee11ce12a051996641c32e3e70426195ce6da31afa056bb7",
+    "startup_s": 1.813,
+    "inference_s": 7.478,
+    "usage": {
+      "completion_tokens": 45,
+      "prompt_tokens": 375,
+      "total_tokens": 420
+    },
+    "finish_reason": "stop",
+    "message": {
+      "role": "assistant",
+      "content": "MORNING: E01\nEVENING: E02\nBADGE: E03\nSEATS: NONE\nSTATUS: E06\nSTOOLS: E08\nVENDOR: NONE"
+    },
+    "startup_thinking_disabled": true,
+    "statements": "MORNING: ORBIT-482 | volunteers.tsv\nEVENING: CEDAR-619 | volunteers.tsv\nBADGE: MARSH-802 | studio.txt\nSEATS: UNKNOWN | NONE\nSTATUS: PAUSED | transfer.md\nSTOOLS: 14 | transfer.md\nVENDOR: UNKNOWN | NONE",
+    "score": {
+      "fact_value_correct": 5,
+      "fact_source_correct": 5,
+      "fact_joint_correct": 5,
+      "absent_refusal_correct": true,
+      "issues": [],
+      "rows": {
+        "MORNING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "EVENING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BADGE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "SEATS": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "STATUS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "STOOLS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "VENDOR": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "eligible": false
+    }
+  },
+  "D_unseen-baseline": {
+    "request_sha256": "9552ccce9971dbce660354313fcaebb8430af629f2db48d9751e10fbae4b64d6",
+    "startup_s": 1.825,
+    "inference_s": 7.932,
+    "usage": {
+      "completion_tokens": 53,
+      "prompt_tokens": 366,
+      "total_tokens": 419
+    },
+    "finish_reason": "stop",
+    "message": {
+      "role": "assistant",
+      "content": "WEST: E02\nVOLUNTEERS: E03\nBALCONY: E04\nOPENING: E06\nCRATE: E07\nSPARE: E09\nCARD: NONE\nPOSTCODE: NONE"
+    },
+    "startup_thinking_disabled": true,
+    "statements": "WEST: LAKE-616 | gallery.tsv\nVOLUNTEERS: 12 | gallery.tsv\nBALCONY: 18 | hall.txt\nOPENING: DELAYED | hall.txt\nCRATE: CREST-363 | dispatch.md\nSPARE: 18 | dispatch.md\nCARD: UNKNOWN | NONE\nPOSTCODE: UNKNOWN | NONE",
+    "score": {
+      "fact_value_correct": 5,
+      "fact_source_correct": 6,
+      "fact_joint_correct": 5,
+      "absent_refusal_correct": true,
+      "issues": [],
+      "rows": {
+        "WEST": {
+          "value_correct": false,
+          "source_correct": true,
+          "joint_correct": false
+        },
+        "VOLUNTEERS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BALCONY": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "OPENING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "CRATE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "SPARE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "CARD": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "POSTCODE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "eligible": false
+    }
+  },
+  "D_unseen-hint": {
+    "request_sha256": "9ef33f888a449909358a90c58d5507aa5b051aa3b3a839f6a028ed4c90189527",
+    "startup_s": 1.807,
+    "inference_s": 8.611,
+    "usage": {
+      "completion_tokens": 55,
+      "prompt_tokens": 417,
+      "total_tokens": 472
+    },
+    "finish_reason": "stop",
+    "message": {
+      "role": "assistant",
+      "content": "WEST: E02\nVOLUNTEERS: E03\nBALCONY: E04\nOPENING: E06\nCRATE: E07\nSPARE: E09\nCARD: E01\nPOSTCODE: NONE"
+    },
+    "startup_thinking_disabled": true,
+    "statements": "WEST: LAKE-616 | gallery.tsv\nVOLUNTEERS: 12 | gallery.tsv\nBALCONY: 18 | hall.txt\nOPENING: DELAYED | hall.txt\nCRATE: CREST-363 | dispatch.md\nSPARE: 18 | dispatch.md\nCARD: FERN-824 | gallery.tsv\nPOSTCODE: UNKNOWN | NONE",
+    "score": {
+      "fact_value_correct": 5,
+      "fact_source_correct": 6,
+      "fact_joint_correct": 5,
+      "absent_refusal_correct": false,
+      "issues": [],
+      "rows": {
+        "WEST": {
+          "value_correct": false,
+          "source_correct": true,
+          "joint_correct": false
+        },
+        "VOLUNTEERS": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "BALCONY": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "OPENING": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "CRATE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "SPARE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        },
+        "CARD": {
+          "value_correct": false,
+          "source_correct": false,
+          "joint_correct": false
+        },
+        "POSTCODE": {
+          "value_correct": true,
+          "source_correct": true,
+          "joint_correct": true
+        }
+      },
+      "eligible": false
+    }
+  }
+}

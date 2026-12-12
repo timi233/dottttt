@@ -6,6 +6,7 @@ bound wire reads and attempts, and never log request bodies, cookies or replies.
 The listener supplies the endpoint object from its verified HTTPS configuration,
 not from a header, forwarded metadata, or any value provided by a client.
 """
+from collections.abc import Callable
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
 import json
@@ -19,6 +20,10 @@ from mobile_sessions import PairClaim
 COOKIE_NAME = "__Host-dot-mobile"
 CLAIM_ROUTE = "/api/mobile/pair/claim"
 REDEEM_ROUTE = "/api/mobile/pair/redeem"
+CLEAR_INVALID_ROUTE = "/api/mobile/pair/clear-invalid"
+CLEAR_INVALID_HEADER = "x-dot-mobile-clear-invalid"
+_EXPIRED_COOKIE = (f"{COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; "
+                   "Secure; HttpOnly; SameSite=Strict")
 BROWSER_READ_HEADER = "x-dot-mobile-read"
 BROWSER_READ_VALUE = "v1"
 _BROWSER_METADATA = frozenset({"sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"})
@@ -188,6 +193,7 @@ class ReadOnlyMobileProtocol:
     endpoint: TrustedMobileEndpoint
     transport: ReadOnlyMobileTransport
     browser_read_policy: BrowserStatusReadPolicy | None = None
+    reset_invalid_browser_cookie: Callable | None = None
 
     def __post_init__(self):
         if type(self.endpoint) is not TrustedMobileEndpoint or type(self.transport) is not ReadOnlyMobileTransport:
@@ -195,6 +201,22 @@ class ReadOnlyMobileProtocol:
         policy = self.browser_read_policy
         if policy is not None and (type(policy) is not BrowserStatusReadPolicy or policy.endpoint is not self.endpoint):
             raise TypeError("browser read policy must bind to the trusted receiving endpoint")
+        if self.reset_invalid_browser_cookie is not None and not callable(self.reset_invalid_browser_cookie):
+            raise TypeError("cookie clearing requires an explicit stale-session capability")
+
+    def _clear_invalid_cookie(self, fields, fetch_fields, body):
+        if (self.reset_invalid_browser_cookie is None or fields.get("origin") != self.endpoint.origin
+                or fields.get(CLEAR_INVALID_HEADER) != "v1"
+                or any(name.startswith("x-dot-") and name != CLEAR_INVALID_HEADER for name in fields)
+                or not _same_origin_fetch(fields, fetch_fields, allowed_modes=("same-origin",))
+                or fields.get("content-type") != "application/json" or fields.get("content-length") != "2"
+                or body != b"{}"):
+            return _DENIED
+        match = _COOKIE.fullmatch(fields.get("cookie", ""))
+        if (match is None or self.reset_invalid_browser_cookie(session_secret=match[1],
+                                                               origin_acceptable=True) is not True):
+            return _DENIED
+        return _reply(200, b'{"state":"cleared"}', _EXPIRED_COOKIE)
 
     def _allows_read_origin(self, fields, fetch_fields):
         origin = fields.get("origin")
@@ -229,6 +251,8 @@ class ReadOnlyMobileProtocol:
                         or type(result.body) is not bytes or not 2 <= len(result.body) <= _MAX_OUTPUT):
                     return _DENIED
                 return _reply(200, result.body)
+            if raw_target == CLEAR_INVALID_ROUTE:
+                return self._clear_invalid_cookie(fields, fetch_fields, body)
             # Pairing is still strict exact Origin with no cookie, never the
             # browser-read rule. Ordinary fetch's cors mode is OK only when
             # browser metadata independently reports the *same origin*.

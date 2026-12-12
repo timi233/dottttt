@@ -25,6 +25,17 @@ INVITE_TTL_S = 120
 IDLE_SESSION_TTL_S = 30 * 60
 ABSOLUTE_SESSION_TTL_S = 7 * 24 * 60 * 60
 MAX_DEVICES = 8
+MAX_COOKIE_RESET_PROOFS = 64
+# Retain at most the newest 56 detached proofs, plus at most eight proofs
+# whose expired devices still exist. Protect consumed proofs of those rows so
+# a later request cannot recreate an evicted one-use decision from that row.
+_PRUNE_COOKIE_RESET_PROOFS = f"""
+    DELETE FROM mobile_cookie_reset
+    WHERE retain_until <= (SELECT last_time FROM mobile_meta WHERE one=1)
+       OR (session_digest NOT IN (SELECT session_digest FROM mobile_device)
+           AND rowid NOT IN (SELECT rowid FROM mobile_cookie_reset ORDER BY rowid DESC
+                             LIMIT {MAX_COOKIE_RESET_PROOFS - MAX_DEVICES}))
+"""
 _SCOPE = re.compile(r"[a-zA-Z0-9_-]{1,80}")
 _PUBLIC_ID = re.compile(r"[0-9a-f]{32}")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -103,12 +114,26 @@ class MobileSessionStore:
                 device_id TEXT PRIMARY KEY, session_digest BLOB NOT NULL UNIQUE,
                 csrf_digest BLOB NOT NULL, absolute_expires_at INTEGER NOT NULL,
                 idle_expires_at INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS mobile_cookie_reset(
+                session_digest BLOB PRIMARY KEY NOT NULL, retain_until INTEGER NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1)))""")
+            # A revocation remains independent of the current wall clock.
+            # Record only this workspace's deleted session digest and its
+            # original absolute expiry; never preserve raw cookie/device data.
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS mobile_keep_retired_cookie
+                AFTER DELETE ON mobile_device BEGIN
+                    INSERT OR IGNORE INTO mobile_cookie_reset(session_digest,retain_until)
+                    SELECT OLD.session_digest, OLD.absolute_expires_at
+                    FROM mobile_meta WHERE one=1 AND OLD.absolute_expires_at>last_time;
+                    {_PRUNE_COOKIE_RESET_PROOFS};
+                END""")
             existing = db.execute("SELECT workspace FROM mobile_meta WHERE one=1").fetchone()
             if existing is None:
                 db.execute("INSERT INTO mobile_meta VALUES (1, ?, ?)",
                            (self._scope, self._read_clock()))
             elif existing["workspace"] != self._scope:
                 raise ValueError("session store is bound to a different workspace")
+            db.execute(_PRUNE_COOKIE_RESET_PROOFS)
 
     @contextmanager
     def _tx(self):
@@ -223,6 +248,7 @@ class MobileSessionStore:
             if row is None or not row["approved"] or not compare_digest(digest, row["claim_digest"]):
                 return None
             db.execute("DELETE FROM mobile_device WHERE absolute_expires_at<=? OR idle_expires_at<=?", (now, now))
+            db.execute(_PRUNE_COOKIE_RESET_PROOFS)
             if db.execute("SELECT count(*) FROM mobile_device").fetchone()[0] >= MAX_DEVICES:
                 return None
             device_id, session, csrf = self._random(16).hex(), self._secret(), self._secret()
@@ -249,6 +275,42 @@ class MobileSessionStore:
             db.execute("UPDATE mobile_device SET idle_expires_at=? WHERE device_id=?",
                        (min(row["absolute_expires_at"], now + IDLE_SESSION_TTL_S), row["device_id"]))
             return SessionContext(row["device_id"], self._scope)
+
+    def consume_invalid_browser_cookie_reset(self, session_secret):
+        """Confirm one stale cookie issued here; never authorize, renew or unpair.
+
+        A host cookie can be shared by different ports in the same browser.
+        An unknown token is not evidence of a stale session for this workspace.
+        This exact digest is eligible once, before its original absolute expiry.
+        """
+        digest = _digest("session", session_secret)
+        if digest is None:
+            return False
+        with self._tx() as db:
+            now = self._read_clock()
+            meta = db.execute("SELECT workspace,last_time FROM mobile_meta WHERE one=1").fetchone()
+            if (meta is None or meta["workspace"] != self._scope
+                    or type(meta["last_time"]) is not int or now < meta["last_time"]):
+                return False
+            device = db.execute("""SELECT absolute_expires_at,idle_expires_at FROM mobile_device
+                                   WHERE session_digest=?""", (digest,)).fetchone()
+            if device is not None:
+                absolute, idle = device["absolute_expires_at"], device["idle_expires_at"]
+                if type(absolute) is not int or type(idle) is not int or not 0 <= idle <= now < absolute:
+                    return False  # live, absolute-expired, or inconsistent; don't renew it
+                db.execute("""INSERT OR IGNORE INTO mobile_cookie_reset(session_digest,retain_until)
+                              VALUES (?,?)""", (digest, absolute))
+            mark = db.execute("""SELECT retain_until,used FROM mobile_cookie_reset
+                                 WHERE session_digest=?""", (digest,)).fetchone()
+            if (mark is None or type(mark["retain_until"]) is not int or mark["retain_until"] <= now
+                    or mark["used"] != 0 or (device is not None and mark["retain_until"] != absolute)):
+                return False
+            used = db.execute("UPDATE mobile_cookie_reset SET used=1 WHERE session_digest=? AND used=0",
+                              (digest,)).rowcount == 1
+            if used:
+                db.execute("UPDATE mobile_meta SET last_time=? WHERE one=1", (now,))
+                db.execute(_PRUNE_COOKIE_RESET_PROOFS)
+            return used
 
     def authorize_read(self, session_secret):
         return self._authorize(session_secret, None, False)

@@ -8,10 +8,12 @@ phone, account, or relay. Only the certificate and model reply are synthetic.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from http.client import HTTPSConnection
+from hashlib import sha256
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 from tempfile import TemporaryDirectory
@@ -19,7 +21,7 @@ from threading import Event
 from time import monotonic, sleep
 import unittest
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from assistant_store import AssistantStore
 from mobile_first_party_chat import SEND_ROUTE
@@ -37,6 +39,20 @@ from test_mobile_local_provider_composed import _ANSWER, _synthetic_provider
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = "/mobile/chat/"
 DENIED = {"status": "denied"}
+_PHONE_ASSET_FILES = {
+    PAGE: "mobile_first_party_phone.html",
+    PAGE + "mobile_first_party_phone.mjs": "mobile_first_party_phone.mjs",
+    PAGE + "mobile_conversation_composer.mjs": "mobile_conversation_composer.mjs",
+    PAGE + "mobile_first_party_phone.css": "mobile_first_party_phone.css",
+    PAGE + "mobile_conversation_composer.css": "mobile_conversation_composer.css",
+}
+_BOOT_TIMEOUT_MS = 14_000  # Asset load + the browser module's own 8.5-second bootstrap budget.
+_PHONE_PHASES = {
+    "等待连接电脑": "document-only", "正在检查连接": "checking",
+    "未获得续聊权限": "denied", "暂时联系不上电脑": "offline",
+    "需要电脑提供的私有链接": "insecure", "已核对当前会话": "ready",
+}
+_NET_ERROR = re.compile(r"net::ERR_[A-Z0-9_]{1,48}")
 LATE = "这是关停前抵达电脑的合成消息。"
 HIDDEN = "别的会话正文应始终留在电脑。"
 PROMPT = "这条消息经过真实的第一方 HTTPS 监听。"
@@ -79,11 +95,80 @@ class FirstPartyListenerTLS(unittest.TestCase):
         context = self.enterContext(closing(browser.new_context(
             viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True, service_workers="block")))
         page = context.new_page()
-        response = page.goto(host.origin + PAGE, wait_until="domcontentloaded")
-        self.assertEqual(response.status, 200)
-        self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
-        self.assertTrue(page.evaluate("isSecureContext"))
-        expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+        expected = {(host.origin + path, "GET"): path for path in _PHONE_ASSET_FILES}
+        expected[host.origin + BOOTSTRAP_ROUTE, "POST"] = BOOTSTRAP_ROUTE
+        started, observed, failed = set(), {}, {}
+
+        def request_path(request):
+            return expected.get((request.url, request.method))
+
+        def on_request(request):
+            if path := request_path(request):
+                started.add(path)
+
+        def on_response(response):
+            if path := request_path(response.request):
+                observed[path] = response
+
+        def on_failed(request):
+            if path := request_path(request):
+                reason = request.failure or ""
+                failed[path] = reason if _NET_ERROR.fullmatch(reason) else "request-failed"
+
+        page.on("request", on_request)
+        page.on("response", on_response)
+        page.on("requestfailed", on_failed)
+        try:
+            # The browser itself issues bootstrap after its real ES module
+            # graph loads. A 200 navigation alone does not establish this.
+            with page.expect_response(lambda item: request_path(item.request) == BOOTSTRAP_ROUTE,
+                                      timeout=_BOOT_TIMEOUT_MS) as initial_bootstrap:
+                response = page.goto(host.origin + PAGE, wait_until="domcontentloaded",
+                                     timeout=_BOOT_TIMEOUT_MS)
+            self.assertIsNotNone(response, "first-party navigation returned no response")
+            self.assertEqual(response.status, 200)
+            self.assertIn("frame-ancestors 'none'", response.headers.get("content-security-policy", ""))
+            self.assertTrue(page.evaluate("isSecureContext"))
+            for path, filename in _PHONE_ASSET_FILES.items():
+                asset = observed.get(path)
+                self.assertIsNotNone(asset, "missing browser response for " + path)
+                self.assertEqual(asset.status, 200, path)
+                self.assertEqual(asset.headers.get("cache-control"), "no-store", path)
+                expected_file = (ROOT / filename).read_bytes()
+                self.assertEqual(asset.headers.get("content-length"), str(len(expected_file)), path)
+                # Corroborate exact bytes through the same immutable
+                # listener's bounded raw TLS GET. CDP body retrieval is not
+                # a bounded operation on the browser's closed connections.
+                try:
+                    code, raw_headers, raw_asset = self.raw(host, "GET", path)
+                except (OSError, HTTPException) as exc:
+                    raise AssertionError(f"bounded TLS asset check at {path}: {type(exc).__name__}") from None
+                self.assertEqual(code, 200, path)
+                self.assertEqual(raw_headers.get("Content-Type"), asset.headers.get("content-type"), path)
+                self.assertEqual(sha256(raw_asset).hexdigest(), sha256(expected_file).hexdigest(), path)
+            bootstrap = initial_bootstrap.value
+            self.assertEqual(bootstrap.status, 403)
+            self.assertEqual(bootstrap.headers.get("cache-control"), "no-store")
+            self.assertEqual(bootstrap.headers.get("content-type"), "application/json")
+            self.assertEqual(bootstrap.headers.get("content-length"),
+                             str(len(json.dumps(DENIED, separators=(",", ":")))))
+            expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+        except (AssertionError, BrowserError) as exc:
+            try:
+                label = page.locator("#connection-title").text_content(timeout=300)
+                phase = _PHONE_PHASES.get(label, "unknown")
+            except BrowserError:
+                phase = "unreadable"
+            # Fixed paths, status codes, network classes and known UI phases
+            # only: do not dump request/response bodies, cookies or credentials.
+            paths = tuple(_PHONE_ASSET_FILES) + (BOOTSTRAP_ROUTE,)
+            summary = {path: failed.get(path) or (observed[path].status if path in observed
+                       else "pending" if path in started else "not requested") for path in paths}
+            raise AssertionError(f"pre-pair browser startup: phase={phase}; routes={summary}") from exc
+        finally:
+            page.remove_listener("request", on_request)
+            page.remove_listener("response", on_response)
+            page.remove_listener("requestfailed", on_failed)
         return context, page
 
     def post(self, page, route, data, headers=None):

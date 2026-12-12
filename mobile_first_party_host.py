@@ -28,7 +28,8 @@ from mobile_model_live_consent import MobileModelLiveConsent
 from mobile_model_owner_control import open_mobile_model_owner_control
 from mobile_owner_workspace import open_mobile_owner_workspace
 from mobile_readonly_protocol import (
-    CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply, ReadOnlyMobileProtocol, TrustedMobileEndpoint, _DENIED, _fields,
+    CLAIM_ROUTE, CLEAR_INVALID_ROUTE, REDEEM_ROUTE, MobileWireReply, ReadOnlyMobileProtocol,
+    TrustedMobileEndpoint, _DENIED, _fields,
 )
 
 
@@ -44,7 +45,7 @@ _ASSETS = MappingProxyType({
     _PHONE_ROOT + "mobile_first_party_phone.css": ("mobile_first_party_phone.css", "text/css; charset=utf-8"),
     _PHONE_ROOT + "mobile_conversation_composer.css": ("mobile_conversation_composer.css", "text/css; charset=utf-8"),
 })
-_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, BOOTSTRAP_ROUTE: 2,
+_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CLEAR_INVALID_ROUTE: 2, BOOTSTRAP_ROUTE: 2,
            SEND_ROUTE: MAX_BODY_BYTES, REPLY_ROUTE: MAX_BODY_BYTES})
 _CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
         "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
@@ -231,7 +232,7 @@ class _Server(TCPServer):
             if method == "GET":
                 reply = self.assets[target]
             else:
-                adapter = self.pairing if target in (CLAIM_ROUTE, REDEEM_ROUTE) else self.chat
+                adapter = self.pairing if target in (CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE) else self.chat
                 reply = adapter.reply(received_on=self.endpoint, method=method, raw_target=target,
                                       headers=headers, body=body)
             _send(conn, reply if self.ready.is_set() else _DENIED)
@@ -351,7 +352,9 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
         browser_chat = open_first_party_browser_send(enabled=True, chat=backend_chat, thread_id=thread_id)
         if browser_chat is None:
             raise RuntimeError("could not bind private browser session scope")
-        server.configure(assets, ReadOnlyMobileProtocol(server.endpoint, workspace.transport), browser_chat)
+        pairing = ReadOnlyMobileProtocol(server.endpoint, workspace.transport,
+                                         reset_invalid_browser_cookie=workspace.reset_invalid_browser_cookie)
+        server.configure(assets, pairing, browser_chat)
 
         def serve():
             try:

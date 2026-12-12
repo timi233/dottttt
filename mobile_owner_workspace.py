@@ -151,6 +151,12 @@ class _Workspace:
                                            session_secret=session_secret, origin_acceptable=True),
             origin_acceptable=origin_acceptable)
 
+    def reset_invalid_browser_cookie(self, *, session_secret, origin_acceptable=False):
+        # No projected status/credentials or owner grant. A database error,
+        # unavailable lease, or lost transport can never approve clearing.
+        return self._read_only(lambda: self._sessions.consume_invalid_browser_cookie_reset(session_secret),
+                               origin_acceptable=origin_acceptable) is True
+
     def replace_status_scope(self, device_id, *, thread_ids=frozenset(),
                              task_ids=frozenset(), proposal_ids=frozenset(), confirmed=False):
         """Native owner only; exact objects, no source/chat/approval/write grants."""

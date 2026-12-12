@@ -47,6 +47,7 @@ class NativeHistoryReview:
     selection: TrustedTurnSelection
     current_text: str
     candidates: tuple[NativeHistoryCandidate, ...]
+    deadline: float | None = None  # Absolute monotonic cutoff supplied by native dispatch.
 
 
 @dataclass(frozen=True, repr=False)
@@ -353,6 +354,7 @@ class _NativeHistoryDispatch:
             raise _NativeHistoryRejected
         if not review.candidates:
             return None
+        review = replace(review, deadline=deadline)
         decision = self.reviewer.decide(review, deadline)
         if decision is None:
             return None
