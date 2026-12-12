@@ -20,6 +20,7 @@ from threading import Lock
 
 from assistant_store import AssistantStore, TURN_ID, utc
 from evidence.mobile.outbound_coordinator_fixture import Dispatch, FixtureScope, _as_text, _valid_scope
+from mobile_model_context import SelectedPriorUserText, TrustedTurnSelection, read_mobile_model_context
 
 
 _THREAD = re.compile(r"[a-f0-9]{32}\Z")
@@ -121,11 +122,12 @@ class _FixtureOwner:
 
 
 class _Adapter:
-    def __init__(self, store, owner, synthetic_provider, now, hold_live):
+    def __init__(self, store, owner, synthetic_provider, now, hold_live, prior_user_texts):
         self._store, self._owner = store, owner
         self._provider, self._now = synthetic_provider, now
         self._fresh = self._running = None
         self._hold_live = hold_live
+        self._prior_user_texts = prior_user_texts
 
     @contextmanager
     def _reviewed(self):
@@ -234,8 +236,15 @@ class _Adapter:
                 if (not live or self._owner._origin(grant, scope, text, self._store) != origin
                         or self._snapshot(scope, origin, text, utc(self._now())) != ("running", 1, attempt)):
                     return None
+                model_input = text
+                if self._prior_user_texts is not None:
+                    model_input = read_mobile_model_context(self._store, TrustedTurnSelection(
+                        scope.thread, scope.turn, attempt, sha256(text.encode()).hexdigest(), self._prior_user_texts,
+                    ), enabled=True)
+                    if model_input is None:
+                        return None
             try:
-                reply = self._provider(text)  # synthetic text only, no variables/tools/history
+                reply = self._provider(model_input)  # Never supplement the exact selected input.
             except Exception:
                 return None  # uncertain after dispatch; no retry or fabricated failure
             if _as_text(reply) is None:
@@ -284,12 +293,12 @@ def open_fixture_owner(*, enabled=False, store=None, scope=None, owner_identity=
         return None
 
 
-def _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live):
+def _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live, prior_user_texts=None):
     if (enabled is not True or type(store) is not AssistantStore or type(owner) is not _FixtureOwner
             or not callable(synthetic_provider) or not callable(now)):
         return None
     try:
-        return (_Adapter(store, owner, synthetic_provider, now, hold_live)
+        return (_Adapter(store, owner, synthetic_provider, now, hold_live, prior_user_texts)
                 if _database(store) == owner._database else None)
     except _ERRORS:
         return None
@@ -305,3 +314,12 @@ def open_enrolled_adapter(*, enabled=False, store=None, owner=None, synthetic_pr
     if not callable(hold_live):
         return None
     return _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live)
+
+
+def open_enrolled_context_adapter(*, enabled=False, store=None, owner=None, synthetic_provider=None,
+                                  now=utc, hold_live=None, prior_user_texts=None):
+    """Explicit evidence-only selection; never revert to an unscoped text call."""
+    if (not callable(hold_live) or type(prior_user_texts) is not tuple
+            or any(type(item) is not SelectedPriorUserText for item in prior_user_texts)):
+        return None
+    return _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live, prior_user_texts)

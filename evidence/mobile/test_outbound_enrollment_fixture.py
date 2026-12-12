@@ -57,7 +57,8 @@ def _post(page, path, value, headers=None):
     }""", [path, value, headers or {}])
 
 
-class IsolatedOutboundEnrollment(unittest.TestCase):
+class EnrollmentHarness:
+    """Reusable real enrollment fixture; contains no discoverable tests."""
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory(prefix="dot-isolated-outbound-enroll-")))
         self.server_ca, self.cert, self.server_key = tls_fixture.certs(self.root)
@@ -189,6 +190,8 @@ class IsolatedOutboundEnrollment(unittest.TestCase):
         self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
         self.assertTrue(all("?" not in url and "#" not in url for _, url in self.observed))
 
+
+class IsolatedOutboundEnrollment(EnrollmentHarness, unittest.TestCase):
     def test_sealed_real_two_browser_invite_claim_native_confirmation_then_exact_round_trip(self):
         first, handset = self.page()
         other, spectator = self.page()

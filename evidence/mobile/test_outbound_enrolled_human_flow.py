@@ -2,6 +2,7 @@
 from contextlib import closing
 from http.client import HTTPSConnection
 import ssl
+import unittest
 from time import monotonic, sleep
 from unittest.mock import patch
 
@@ -17,7 +18,7 @@ from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
 MESSAGE = "Continue only this selected weekend conversation."
 
 
-class HumanFlow(joint.AuthenticatedDurable):
+class HumanFlow(joint.DurableHarness, unittest.TestCase):
     def mount(self):
         self.sequence += 1
         home = self.root / f"fixture-{self.sequence}"

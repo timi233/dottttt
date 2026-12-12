@@ -1,8 +1,13 @@
-"""Fixture-only Tk evidence from installed PYZ against the ordinary installed EXE."""
+"""Disposable installed PYZ Tk and deterministic offline queue evidence for the ordinary EXE."""
 import argparse
+import base64
+from contextlib import closing
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import socket
+import stat
 import time
 from unittest.mock import patch
 import sys
@@ -18,6 +23,104 @@ PHASES = ("save-local", "save-offline", "restored-offline")
 MODEL = "packaged-model-fixture:test"
 OFFLINE = "离线模式（未启用模型）"
 CONFIGURED = "本机模型已配置（未检查连通性）"
+STAGE_PHASE = "stage-offline-queue"
+QUEUED_INSTRUCTION = "核对已在离线模式排队的合成附件"
+QUEUED_SOURCE = b"Synthetic previous offline attachment; no personal data.\n"
+QUEUED_FILE = {"filename": "old-offline-fixture.txt", "sha256": sha256(QUEUED_SOURCE).hexdigest()}
+
+
+def task_manifest(files):
+    return [{name: item[name] for name in QUEUED_FILE} for item in files]
+
+
+def stage_offline_queue(data, assistant_port, model_port):
+    """Use the frozen app's normal writers, with only this test worker paused."""
+    from assistant_store import AssistantStore
+    from desktop_local_model_dialog import ModelSetupPreview
+    from desktop_local_model_settings import LocalModelPreferences, choose_model_launch
+    from server import Workbench
+
+    db = data / "assistant.sqlite"
+    prefs = LocalModelPreferences(data)
+    launch = choose_model_launch(prefs, assistant_port=assistant_port, cli_model=None, cli_url=None)
+    assert db.is_file() and launch.source == "offline" and launch.name is None
+    config = data / "model-preferences" / "startup-v1.json"
+    before = config.read_bytes()
+    assert json.loads(before) == {"version": 1, "mode": "offline"}
+
+    def deny_io(*_args, **_kwargs):
+        raise AssertionError("the offline staging and save helper must not initiate networking")
+
+    with patch.object(socket, "socket", side_effect=deny_io), \
+            patch.object(socket, "getaddrinfo", side_effect=deny_io):
+        # Acquire the app's real Workbench lock. The previous EXE exited;
+        # keeping this one fixture worker idle makes the old queue deterministic.
+        with patch.object(Workbench, "_run", new=lambda _worker: None):
+            with closing(Workbench(db, model=None, model_port=model_port)) as offline:
+                assert offline.tasks()["tasks"] == [], "use only the empty disposable task profile"
+                queued = offline.new({"expected": 1, "instruction": QUEUED_INSTRUCTION})
+                assert queued["state"] == "collecting" and queued["files"] == []
+                task = queued["batch_id"]
+                saved = offline.upload(task, {"event_id": "synthetic-offline-upload",
+                                              "filename": QUEUED_FILE["filename"],
+                                              "data": base64.b64encode(QUEUED_SOURCE).decode("ascii")})
+                assert saved["state"] == "queued" and saved["ready"] == 1 and saved["result"] is None
+                assert task_manifest(saved["files"]) == [QUEUED_FILE]
+        with closing(AssistantStore(str(db))) as store:
+            assert store.alerts() == [], "old queued attachment already produced a notice"
+        assert config.read_bytes() == before, "attachment was not staged in an offline preference lifetime"
+        # Exactly the next-launch review/confirm path used by the Tk dialog.
+        # Its native dialog/buttons are exercised separately in the normal phases.
+        choice = ModelSetupPreview(prefs, launch, assistant_port)
+        proposed = (True, MODEL, str(model_port))
+        assert choice.check(*proposed) is not None
+        assert config.read_bytes() == before, "format preview changed the stored offline preference"
+        choice.apply(*proposed, confirmed=True)
+        assert json.loads(config.read_bytes()) == {"version": 1, "mode": "local",
+                                                   "model": MODEL, "port": model_port}
+    return task
+
+
+def stage_frozen_queue(executable, sandbox, assistant_port, model_port):
+    required = frozenset((*LOCAL_MODEL_MODULES, "assistant_store", "inbox", "server"))
+    mount = FrozenProduct(executable, required=required)
+    sys.meta_path.insert(0, mount)
+    task = stage_offline_queue(sandbox / "Dottttt" / "data", assistant_port, model_port)
+    if not required <= mount.loaded:
+        raise RuntimeError("required installed queue and settings modules did not execute")
+    # Machine-only output to the smoke hook (never echo a task ID in the runner log).
+    print(task)
+
+
+def check_stage_profile(executable, sandbox):
+    if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise ValueError("staging is reserved for the disposable Windows CI runner")
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    selected = Path(os.environ["LOCALAPPDATA"])
+    temp = sandbox.parent
+    install = temp / "Program Files fixture"
+    data = sandbox / "Dottttt" / "data"
+    if (selected != sandbox or temp.parent != runner or executable != install / "Dottttt.exe"
+            or not temp.name.startswith("dottttt-win-") or sandbox.name != "Model settings fixture"):
+        raise ValueError("staging requires this installer and its disposable Windows smoke profile")
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    def plain(path, kind, *, optional=False):
+        try:
+            meta = path.lstat()
+        except FileNotFoundError:
+            if optional:
+                return
+            raise
+        if not kind(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & reparse:
+            raise ValueError("staging data and installer must be plain files and directories")
+
+    for path in (temp, install, sandbox, data.parent, data):
+        plain(path, stat.S_ISDIR)
+    for path in (executable, data / "assistant.sqlite", data / "assistant.sqlite.service-lock"):
+        plain(path, stat.S_ISREG)
+    for stem in ("assistant.sqlite", "assistant.sqlite.service-lock"):
+        for suffix in ("-wal", "-shm", "-journal"):
+            plain(data / (stem + suffix), stat.S_ISREG, optional=True)
 
 
 def exercise_frozen(executable, sandbox, port, model_port, phase):
@@ -132,7 +235,7 @@ if __name__ == "__main__":
     parser.add_argument("sandbox", type=Path)
     parser.add_argument("assistant_port", type=int)
     parser.add_argument("model_port", type=int)
-    parser.add_argument("phase", choices=PHASES)
+    parser.add_argument("phase", choices=(*PHASES, STAGE_PHASE))
     args = parser.parse_args()
     sandbox = args.sandbox.resolve(strict=True)
     if sandbox.name != "Model settings fixture" or not sandbox.parent.name.startswith("dottttt-win-"):
@@ -140,4 +243,14 @@ if __name__ == "__main__":
     if args.assistant_port == args.model_port or not all(1 <= port <= 65535
                                                         for port in (args.assistant_port, args.model_port)):
         parser.error("requires two distinct numeric fixture ports")
-    exercise_frozen(args.executable.resolve(strict=True), sandbox, args.assistant_port, args.model_port, args.phase)
+    executable = args.executable.resolve(strict=True)
+    if args.phase == STAGE_PHASE:
+        try:
+            if args.sandbox != sandbox or args.executable != executable:
+                raise ValueError("staging requires canonical fixture paths")
+            check_stage_profile(executable, sandbox)
+        except (OSError, KeyError, ValueError) as exc:
+            parser.error(str(exc) if isinstance(exc, ValueError) else "cannot verify staging fixture paths")
+        stage_frozen_queue(executable, sandbox, args.assistant_port, args.model_port)
+    else:
+        exercise_frozen(executable, sandbox, args.assistant_port, args.model_port, args.phase)

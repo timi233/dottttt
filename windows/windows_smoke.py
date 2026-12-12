@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import subprocess
@@ -20,7 +21,15 @@ UNRELATED_THREAD = "Synthetic-local-reminder"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from windows.installed_local_model import PHASES
+from windows.installed_local_model import (
+    MODEL,
+    PHASES,
+    QUEUED_FILE,
+    QUEUED_INSTRUCTION,
+    QUEUED_SOURCE,
+    STAGE_PHASE,
+    task_manifest,
+)
 from windows.mobile_bundle import verify_phone_package
 
 
@@ -542,6 +551,30 @@ def startup_error_dialog(app, env, port, title, message):
             p.wait(timeout=15)
 
 
+def verify_restored_offline_attachment(port, task_id):
+    state = api(port)
+    assert state["model_enabled"] is True and api(port, "/api/config")["model"] == MODEL
+    endpoint = "/api/tasks/" + task_id
+
+    def finished():
+        row = api(port, endpoint)
+        return row if row and row["state"] in ("complete", "failed") else None
+
+    task = until(finished, "old attachment completed after installed restart")
+    assert task["batch_id"] == task_id and task["instruction"] == QUEUED_INSTRUCTION
+    assert task["state"] == "complete" and task["error"] is None, "queued attachment failed on restore"
+    assert task["ready"] == task["expected"] == 1 and task_manifest(task["files"]) == [QUEUED_FILE]
+    result = task["result"]
+    assert result["mode"] == "offline" and result["files"] == [QUEUED_FILE], (
+        "old offline attachment was processed outside its original offline scope")
+    assert "未发送给模型" in result["text"] and QUEUED_SOURCE.decode("ascii").strip() in result["text"]
+    # Real HTTP reads: the exact same attachment task and outcome, only one notice.
+    for _ in range(2):
+        alerts = [row for row in api(port)["alerts"] if row.get("task_id") == task_id]
+        assert len(alerts) == 1 and alerts[0]["outcome"] == "complete" and alerts[0]["state"] == "unread"
+        assert api(port, endpoint) == task
+
+
 def verify_local_model_settings(app, tmp):
     """Use the exact installer EXE with a separate empty profile; never send chat."""
     profile = tmp / "Model settings fixture"
@@ -552,8 +585,8 @@ def verify_local_model_settings(app, tmp):
                        PATH=os.path.join(runtime_env["SystemRoot"], "System32"))
     driver = ROOT / "windows" / "installed_local_model.py"
     with socket.socket() as probe:
-        # Hold the explicitly configured model port throughout all three
-        # starts. Never answer it; any attempted connection is a failure.
+        # Hold the configured model port across every start. An attempted
+        # TCP connection of any kind (probe or inference) fails this gate.
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         probe.bind(("127.0.0.1", 0))
         model_port = probe.getsockname()[1]
@@ -562,14 +595,21 @@ def verify_local_model_settings(app, tmp):
             port = reserve.getsockname()[1]
         probe.listen(1)
         probe.setblocking(False)
-        for phase in PHASES:
+
+        def assert_model_untouched():
+            try:
+                connection, _ = probe.accept()
+            except BlockingIOError:
+                return
+            connection.close()
+            raise AssertionError("the installed settings or restored offline queue reached the model port")
+
+        def launch(check):
+            assert_model_untouched()
             p = subprocess.Popen([str(app), "--port", str(port)], cwd=tmp, env=runtime_env)
             try:
                 until(lambda: window(p.pid, "Dottttt · 个人助手"), "installed settings fixture started")
-                assert api(port)["model_enabled"] is (phase == "save-offline"), "wrong installed startup mode"
-                subprocess.run([sys.executable, "-B", "-s", "-X", "utf8", str(driver), str(app),
-                                str(profile), str(port), str(model_port), phase],
-                               cwd=tmp, env=runtime_env, check=True, timeout=35)
+                check()
                 close_owned_window(p.pid, "Dottttt · 个人助手")
                 close_owned_window(p.pid, "Dottttt · 本机服务")
                 assert p.wait(timeout=20) == 0
@@ -577,15 +617,31 @@ def verify_local_model_settings(app, tmp):
                 if p.poll() is None:
                     p.terminate()
                     p.wait(timeout=15)
-            try:
-                connection, _ = probe.accept()
-            except BlockingIOError:
-                pass
-            else:
-                connection.close()
-                raise AssertionError("the installed settings fixture tried to reach the model")
-    print("Installed desktop model settings verified in an independent profile: offline, configured (not probed), "
-          "then offline again only after restart; frozen Tk labels, cancellation and confirmation checked.")
+                assert_model_untouched()
+
+        def driver_command(phase):
+            return [sys.executable, "-B", "-s", "-X", "utf8", str(driver), str(app),
+                    str(profile), str(port), str(model_port), phase]
+
+        for phase in PHASES:
+            def native_checks():
+                assert api(port)["model_enabled"] is (phase == "save-offline"), "wrong installed startup mode"
+                subprocess.run(driver_command(phase), cwd=tmp, env=runtime_env, check=True, timeout=35)
+            launch(native_checks)
+
+        # Start after the actual offline executable has cleanly shut down. The
+        # frozen test-only writer stages a genuinely queued task without racing
+        # a live worker, then explicitly saves model settings for the next start.
+        staged_env = {**runtime_env, "GITHUB_ACTIONS": os.environ["GITHUB_ACTIONS"],
+                      "RUNNER_TEMP": os.environ["RUNNER_TEMP"]}
+        staged = subprocess.run(driver_command(STAGE_PHASE), cwd=tmp, env=staged_env,
+                                check=True, timeout=35, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        task_id = staged.stdout.strip()
+        assert re.fullmatch(r"[a-f0-9]{32}", task_id), "frozen stage did not return an exact task ID"
+        launch(lambda: verify_restored_offline_attachment(port, task_id))
+    print("Installed desktop model settings: offline, configured (not probed), offline again only after restart; "
+          "frozen Tk labels, cancellation and confirmation checked. With a model configured on the next start, "
+          "a previously queued offline attachment retained its digest and one notice; zero model connections.")
 
 
 def test_installed_model_settings(setup, tmp):

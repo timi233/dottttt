@@ -21,9 +21,10 @@ from assistant_store import AssistantStore
 from evidence.mobile import test_outbound_enrollment_fixture as enrollment
 from evidence.mobile.outbound_coordinator_fixture import Dispatch
 from evidence.mobile.outbound_desktop_handoff_fixture import (
-    FixtureApproval, _database, open_enrolled_adapter, open_fixture_owner,
+    FixtureApproval, _database, open_enrolled_adapter, open_enrolled_context_adapter, open_fixture_owner,
 )
 from evidence.mobile.outbound_enrollment_fixture import WORK, require_isolation
+from mobile_model_context import MobileModelContext
 from mobile_readonly_protocol import REDEEM_ROUTE
 
 
@@ -43,7 +44,7 @@ def verify_namespace():
 
 
 class PinnedWorker:
-    def __init__(self, test, prompt, reply, provider=None):
+    def __init__(self, test, prompt, reply, provider=None, *, prior_user_texts=None):
         identity, desktop, store = test.identity, test.desktop, test.store
         cert, key = test.clients[0]
         leaf = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
@@ -53,6 +54,8 @@ class PinnedWorker:
         self.port = desktop.server_port
         self.digest = sha256(prompt.encode()).digest()
         self.prompt, self.reply, self.provider = prompt, reply, provider
+        self._consecutive = identity._consecutive_store is not None
+        self._prior_user_texts = prior_user_texts
         self.physical = _database(store)
         self.events = Queue()
         self.poll, self.continue_provider, self.stop = Event(), Event(), Event()
@@ -80,7 +83,10 @@ class PinnedWorker:
     def ask(self, operation, payload=None):
         # Actual literal-loopback TLS, verification on both ends. No old
         # synthetic identity header, browser credentials or borrowed proxy.
-        body = json.dumps({} if payload is None else payload, separators=(",", ":")).encode()
+        packet = {} if payload is None else dict(payload)
+        if self._consecutive:
+            packet["operation_id"] = self.scope.turn
+        body = json.dumps(packet, separators=(",", ":")).encode()
         with closing(HTTPSConnection("127.0.0.1", self.port, timeout=4, context=self.trust)) as client:
             client.request("POST", WORK + operation, body, {"Content-Type": "application/json"})
             with closing(client.getresponse()) as response:
@@ -90,14 +96,20 @@ class PinnedWorker:
                     raise RuntimeError("invalid bounded desktop fixture response")
                 return response.status, json.loads(data)
 
-    def _provider(self, prompt):
+    def _provider(self, model_input):
+        if self._prior_user_texts is not None:
+            if type(model_input) is not MobileModelContext or not model_input.history:
+                raise ValueError("enrolled evidence requires only the selected immutable model input")
+            prompt = model_input.history[-1]["text"]
+        else:
+            prompt = model_input
         if prompt != self.prompt or self.calls:
             raise ValueError("unexpected fixture prompt or duplicate call")
         self.calls += 1
         self.events.put("provider-held")
         if not self.continue_provider.wait(12) or self.stop.is_set():
             return None
-        return self.provider(prompt) if self.provider is not None else self.reply
+        return self.provider(model_input) if self.provider is not None else self.reply
 
     def _run(self):
         try:
@@ -115,8 +127,13 @@ class PinnedWorker:
                                          confirmed=True)
                 if open_enrolled_adapter(enabled=True, store=store, owner=gate, synthetic_provider=self._provider):
                     raise RuntimeError("missing native liveness fell back to the independent storage fixture")
-                adapter = open_enrolled_adapter(enabled=True, store=store, owner=gate,
-                                                synthetic_provider=self._provider, hold_live=self.hold)
+                if self._prior_user_texts is None:
+                    adapter = open_enrolled_adapter(enabled=True, store=store, owner=gate,
+                                                    synthetic_provider=self._provider, hold_live=self.hold)
+                else:
+                    adapter = open_enrolled_context_adapter(
+                        enabled=True, store=store, owner=gate, synthetic_provider=self._provider,
+                        hold_live=self.hold, prior_user_texts=self._prior_user_texts)
                 if adapter is None:
                     raise RuntimeError("could not attach the enrolled durable adapter")
                 if self.ask("connect") != (200, {"state": "online"}):
@@ -161,7 +178,8 @@ class PinnedWorker:
             raise RuntimeError("the bounded joint fixture worker did not shut down")
 
 
-class AuthenticatedDurable(enrollment.IsolatedOutboundEnrollment):
+class DurableHarness(enrollment.EnrollmentHarness):
+    """Shared TLS/SQLite harness without inheriting a different test mode."""
     def setUp(self):
         verify_namespace()
         super().setUp()
@@ -243,6 +261,8 @@ class AuthenticatedDurable(enrollment.IsolatedOutboundEnrollment):
         self.no_secrets_in_browser_storage(handset)
         self.no_secrets_in_browser_storage(spectator)
 
+
+class AuthenticatedDurable(DurableHarness, unittest.TestCase):
     def test_approved_browser_and_pinned_worker_commit_one_durable_result(self):
         self.one_result(PROMPT, ANSWER)
 
