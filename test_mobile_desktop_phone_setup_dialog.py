@@ -213,7 +213,7 @@ class PreviewHeadlessTests(unittest.TestCase):
         exposed = repr(panel._heading.set.mock_calls) + repr(panel._detail.set.mock_calls)
         self.assertNotIn(_PRIVATE, exposed)
 
-    def test_default_main_hands_only_ordinary_live_store_selector_to_gui(self):
+    def test_default_main_hands_only_ordinary_native_setup_scopes_to_gui(self):
         with TemporaryDirectory(prefix="dot-native-preview-main-") as folder, \
              patch.dict(os.environ, {"LOCALAPPDATA":folder}), \
              patch.object(launcher.Backend, "start", return_value=29874), \
@@ -222,7 +222,10 @@ class PreviewHeadlessTests(unittest.TestCase):
             self.assertEqual(launcher.main(["--port", "29874", "--model", _MODEL]), 0)
             args, kwargs = run.call_args
             self.assertEqual(args, (29874, False))
-            self.assertEqual(set(kwargs), {"phone_setup_context"})
+            self.assertEqual(set(kwargs), {"phone_setup_context", "model_setup"})
+            prefs, model_launch = kwargs["model_setup"]
+            self.assertIs(type(prefs), launcher.LocalModelPreferences)
+            self.assertEqual((model_launch.name, model_launch.source), (_MODEL, "cli"))
             choose = kwargs["phone_setup_context"]
             self.assertIs(type(choose.__self__), launcher.Backend)
             self.assertIsNone(choose.__self__._mobile_loopback)

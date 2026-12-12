@@ -21,6 +21,14 @@ TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": 
                "expired": "已过恢复期限。", "superseded": "之后已有新消息，不会补插旧回复。"}
 
 
+def local_model_status(configured):
+    if configured is True:
+        return "本机模型已配置（未检查连通性）"
+    if configured is False:
+        return "离线模式（未启用模型）"
+    return "本机模型状态未确认"
+
+
 def thread_path(identifier):
     if not isinstance(identifier, str) or not identifier or identifier in (".", ".."):
         raise ClientError("会话编号无效。")
@@ -292,7 +300,7 @@ class AssistantWindow:
                 self.tz_row.pack(side="left", padx=12)
             elif not snapshot.get("chat_proposals_enabled") and self.tz_row.winfo_manager():
                 self.tz_row.pack_forget()
-            mode = "已连接本地模型" if snapshot.get("model_enabled") else "离线模式（未启用模型）"
+            mode = local_model_status(snapshot.get("model_enabled"))
             self.connection.set(f"127.0.0.1:{self.api.port}  ·  {mode}")
             self.thread_rows = snapshot.get("threads") or []
             self.threads.delete(0, "end")

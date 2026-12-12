@@ -1,0 +1,152 @@
+"""Native owner settings, checked locally and applied only on a later launch."""
+from desktop_local_model_settings import LocalModelPreferences, ModelLaunch, preview_model_setting
+
+
+class ModelSetupPreview:
+    def __init__(self, prefs, launch, assistant_port):
+        if type(prefs) is not LocalModelPreferences or type(launch) is not ModelLaunch:
+            raise TypeError("expected the native launcher's own preference scope")
+        self.prefs, self.launch, self.port = prefs, launch, assistant_port
+        self.saved = prefs.load()
+        self._proposal = None
+
+    def invalidate(self):
+        self._proposal = None
+
+    def check(self, enabled, name, port):
+        self.invalidate()
+        value = preview_model_setting(enabled=enabled, name=name.strip(), port=port.strip(), assistant_port=self.port)
+        self._proposal = (enabled, name, port, value)
+        return value
+
+    def apply(self, enabled, name, port, *, confirmed):
+        proposal = self._proposal
+        if confirmed is not True or proposal is None or proposal[:3] != (enabled, name, port):
+            raise ValueError("未保存，请先检查现在显示的设置。")
+        self.prefs.save(proposal[3], checked=self.saved, confirmed=True)
+        self.invalidate()
+
+
+class LocalModelDialog:
+    def __init__(self, parent, prefs, launch, assistant_port):
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+        self.preview = ModelSetupPreview(prefs, launch, assistant_port)
+        self._messagebox = messagebox
+        self.window = tk.Toplevel(parent)
+        self.window.transient(parent)
+        self.window.title("本机模型设置")
+        self.window.minsize(460, 320)
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _event: self.close())
+        body = ttk.Frame(self.window, padding=18)
+        body.pack(fill="both", expand=True)
+
+        def label(text, *, style=None):
+            widget = ttk.Label(body, text=text, wraplength=460, justify="left", style=style)
+            widget.pack(fill="x", anchor="w", pady=(0, 6))
+            return widget
+
+        ttk.Label(body, text="本机模型", font=("TkDefaultFont", 14, "bold")).pack(anchor="w", pady=(0, 5))
+        label("当前助手：本机模型已配置，未检查是否可用。" if launch.name else "当前助手：离线模式，未启用本机模型。")
+        label("只接入你已经安装并运行的本机模型。不下载，不需要密钥；仅检查格式，不会连接或发送聊天。")
+        notices = {
+            "cli": "本次使用启动参数。下次若仍带启动参数，优先使用那些参数。",
+            "port_conflict": "原设置与本机服务使用了同一端口，本次仍离线。",
+            "invalid": "上次的设置格式异常，本次仍离线；原文件不会被覆盖。",
+            "unavailable": "无法核对私有设置目录；本次不会使用或覆盖其中的设置。",
+        }
+        if launch.source in notices:
+            label(notices[launch.source])
+
+        previous = self.preview.saved
+        model = previous.selection
+        self.enabled = tk.BooleanVar(self.window, value=model is not None)
+        self.name = tk.StringVar(self.window, value=model.name if model else "")
+        self.port = tk.StringVar(self.window, value=str(model.port) if model else "11434")
+        self.detail = tk.StringVar(self.window, value="尚未检查。不会改变当前运行状态。")
+        self.toggle = ttk.Checkbutton(body, text="下次启动时启用本机模型", variable=self.enabled)
+        self.toggle.pack(anchor="w", pady=5)
+        form = ttk.Frame(body)
+        form.pack(fill="x", pady=6)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="模型名称").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.name_field = ttk.Entry(form, textvariable=self.name)
+        self.name_field.grid(row=0, column=1, sticky="ew")
+        ttk.Label(form, text="端口").grid(row=1, column=0, sticky="w", pady=5)
+        self.port_field = ttk.Entry(form, textvariable=self.port, width=8)
+        self.port_field.grid(row=1, column=1, sticky="w", pady=5)
+        label("地址固定为本机 127.0.0.1。请从你已运行的模型服务里复制名称和端口。")
+        ttk.Label(body, textvariable=self.detail, wraplength=460, justify="left").pack(fill="x", pady=5)
+        actions = ttk.Frame(body)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check)
+        self.check_button.pack(side="left")
+        self.save_button = ttk.Button(actions, text="保存到下次启动", command=self.apply, state="disabled")
+        self.save_button.pack(side="left", padx=8)
+        ttk.Button(actions, text="关闭", command=self.close).pack(side="right")
+
+        for variable in (self.enabled, self.name, self.port):
+            variable.trace_add("write", self.changed)
+        self.changed()
+        self._focus_job = self.window.after_idle(self._focus_first)
+
+    def _focus_first(self):
+        self._focus_job = None
+        (self.name_field if self.enabled.get() else self.toggle).focus_set()
+
+    def _fields(self):
+        return self.enabled.get(), self.name.get(), self.port.get()
+
+    def changed(self, *_args):
+        self.preview.invalidate()
+        state = "normal" if self.enabled.get() else "disabled"
+        self.name_field.configure(state=state)
+        self.port_field.configure(state=state)
+        self.save_button.configure(state="disabled")
+        self.detail.set("尚未检查。不会改变当前运行状态。")
+
+    def check(self):
+        try:
+            value = self.preview.check(*self._fields())
+        except ValueError as exc:
+            self.detail.set(str(exc))
+            self.save_button.configure(state="disabled")
+            return
+        suffix = ("格式正确，尚未连接或检查模型是否可用。" if value is not None
+                  else "格式正确：下次保持离线。")
+        if self.preview.saved.status not in {"missing", "configured", "offline"}:
+            self.detail.set(suffix + " 原设置无法安全核对，仅预览，不会覆盖。")
+            return
+        self.detail.set(suffix + " 保存后仅在下次手动启动时生效。")
+        self.save_button.configure(state="normal")
+
+    def apply(self):
+        fields = self._fields()
+        if not self._messagebox.askyesno("确认下次启动设置",
+            "只保存在本机。当前会话和服务不变，不会自动退出或重启。保存吗？",
+            parent=self.window, default=self._messagebox.NO):
+            return
+        if self._fields() != fields:
+            self.changed()
+            return
+        try:
+            self.preview.apply(*fields, confirmed=True)
+        except ValueError as exc:
+            self.detail.set(str(exc))
+            self.save_button.configure(state="disabled")
+            return
+        self.save_button.configure(state="disabled")
+        self.check_button.configure(state="disabled")
+        self.toggle.configure(state="disabled")
+        self.name_field.configure(state="disabled")
+        self.port_field.configure(state="disabled")
+        self.detail.set("已保存。想现在切换时，请先从「本机服务」退出，再手动打开助理。")
+
+    def close(self):
+        self.preview.invalidate()
+        if self.window.winfo_exists():
+            if self._focus_job is not None:
+                self.window.after_cancel(self._focus_job)
+                self._focus_job = None
+            self.window.destroy()

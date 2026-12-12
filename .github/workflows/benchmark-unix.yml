@@ -24,16 +24,59 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Prepare distro Python and a disposable display
+      - name: Install Python/Tk and a disposable display from signed Ubuntu archives
+        shell: bash
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends python3-tk openssl xvfb xauth
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_CODENAME" = noble
+          test "$(dpkg --print-architecture)" = amd64
+          test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          # The runner can contain unrelated vendor sources. Scope both apt
+          # commands to Noble's signed archives without changing those files.
+          scope=$(mktemp -d /tmp/dot-ubuntu-apt.XXXXXX)
+          trap 'sudo rm -rf -- "$scope"' EXIT
+          # Keep _apt unprivileged, with read/search access to this scratch tree.
+          chmod 0755 "$scope"
+          mkdir -m 0755 "$scope/empty" "$scope/lists" "$scope/archives"
+          cat > "$scope/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu/
+          Suites: noble-security
+          Components: main universe
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          chmod 0644 "$scope/ubuntu.sources"
+          apt_scope=(
+            -o "Dir::Etc::sourcelist=$scope/ubuntu.sources"
+            -o "Dir::Etc::sourceparts=$scope/empty"
+            -o "Dir::State::lists=$scope/lists"
+            -o "Dir::Cache::archives=$scope/archives"
+            -o Dir::Cache::pkgcache=
+            -o Dir::Cache::srcpkgcache=
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowDowngradeToInsecureRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+          )
+          sudo apt-get "${apt_scope[@]}" -o APT::Update::Error-Mode=any -q update
+          sudo apt-get "${apt_scope[@]}" install -y --no-install-recommends python3-tk openssl xvfb xauth
       - name: Run real local HTTP and Tk on Ubuntu
         run: |
           grep -Fx 'ID=ubuntu' /etc/os-release
           xvfb-run -a /usr/bin/python3 evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python3 -m unittest discover -v
           /usr/bin/python3 benchmark_smoke.py
+      - name: Verify offline outbound handoff with durable fixture state
+        run: /usr/bin/python3 -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
 
   arch:
     name: Arch Linux userland (x86_64 container)
@@ -63,6 +106,8 @@ jobs:
           xvfb-run -a /usr/bin/python evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python -m unittest discover -v
           /usr/bin/python benchmark_smoke.py
+      - name: Verify offline outbound handoff with durable fixture state
+        run: /usr/bin/python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
 
   macos:
     name: macOS native runner (Apple silicon)
@@ -83,3 +128,5 @@ jobs:
           python evidence/desktop/unix_runtime_smoke.py
           python -m unittest discover -v
           python benchmark_smoke.py
+      - name: Verify offline outbound handoff with durable fixture state
+        run: python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture

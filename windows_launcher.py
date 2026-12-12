@@ -12,6 +12,7 @@ from weakref import ref
 
 from assistant_desktop import AssistantAPI, AssistantWindow
 from desktop import Desktop, LocalAPI
+from desktop_local_model_settings import LocalModelPreferences, choose_model_launch
 from server import DesktopMobileLoopback, LoopbackPortUnavailable, serve
 
 CONTROL_TITLE = "Dottttt · 本机服务"
@@ -291,13 +292,14 @@ class _InstalledMobileOwner:
 
 
 class InstalledWindow(AssistantWindow):
-    def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None):
+    def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None, model_setup=None):
         if mobile_owner is not None and type(mobile_owner) is not _InstalledMobileOwner:
             raise TypeError("expected exact native mobile owner bridge")
         if phone_setup_context is not None and (not callable(phone_setup_context) or mobile_owner is not None):
             raise TypeError("ordinary phone setup preview and live pairing must stay separate")
         self.files_window, self._installed_mobile = None, mobile_owner
         self._phone_setup_context = phone_setup_context
+        self._model_setup, self._model_setup_dialog = model_setup, None
         self._phone_setup_dialog, self._phone_setup_generation = None, 0
         if mobile_owner is not None:
             # Do not start AssistantWindow's default refresh/timers on the
@@ -307,6 +309,25 @@ class InstalledWindow(AssistantWindow):
         super().__init__(root, api)
         if phone_setup_context is not None:
             self.mobile_button.configure(text="手机续聊设置检查")
+        if self._model_setup is not None:
+            self.ttk.Button(self.mobile_button.master, text="本机模型",
+                            command=self.open_model_setup).pack(side="right", padx=8)
+
+    def open_model_setup(self):
+        if self._model_setup is None:
+            return
+        dialog = self._model_setup_dialog
+        if dialog is not None and dialog.window.winfo_exists():
+            dialog.window.deiconify()
+            dialog.window.lift()
+            return
+        from desktop_local_model_dialog import LocalModelDialog
+        self._model_setup_dialog = LocalModelDialog(self.root, *self._model_setup, self.api.port)
+
+    def close_model_setup(self):
+        dialog, self._model_setup_dialog = self._model_setup_dialog, None
+        if dialog is not None:
+            dialog.close()
 
     def activate(self, identifier):
         if identifier and identifier != self.chat_id:
@@ -383,7 +404,7 @@ def _clear_owned_timers(root):
         root.after_cancel(timer)
 
 
-def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None):
+def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None):
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk() if root is None else root
@@ -392,7 +413,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     control.title(CONTROL_TITLE)
     control.resizable(False, False)
     app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
-                          phone_setup_context=phone_setup_context)
+                          phone_setup_context=phone_setup_context, model_setup=model_setup)
     web_url = f"http://127.0.0.1:{port}/assistant"
     box = ttk.Frame(control, padding=20)
     box.pack(fill="both", expand=True)
@@ -407,6 +428,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         root.after_idle(lambda: app.compose.focus_set())
 
     def show_control():
+        app.close_model_setup()
         app.close_phone_setup()
         if app.files_window is not None and app.files_window.winfo_exists():
             app.files_window.withdraw()
@@ -438,6 +460,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     try:
         root.mainloop()
     finally:
+        app.close_model_setup()
         app.close_phone_setup()
         if mobile_owner is not None:
             mobile_owner.close()
@@ -484,7 +507,7 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--web", action="store_true", help="先打开 Web 客户端")
     p.add_argument("--model", help="仅指定已经安装并运行的本机模型；不自动下载")
-    p.add_argument("--model-url", default="http://127.0.0.1:11434/v1/chat/completions")
+    p.add_argument("--model-url", help="只接受本机 127.0.0.1 的兼容模型地址")
     args = p.parse_args(argv)
     if not 1 <= args.port <= 65535:
         p.error("port must be in 1..65535")
@@ -495,9 +518,11 @@ def main(argv=None):
             raise RuntimeError("找不到当前 Windows 用户的数据目录。")
         data = Path(base) / "Dottttt" / "data"
         data.mkdir(parents=True, exist_ok=True)
-        backend = Backend(data / "assistant.sqlite", args.port, args.model, args.model_url)
+        prefs = LocalModelPreferences(data)
+        launch = choose_model_launch(prefs, assistant_port=args.port, cli_model=args.model, cli_url=args.model_url)
+        backend = Backend(data / "assistant.sqlite", args.port, launch.name, launch.url)
         port = backend.start()
-        run_gui(port, args.web, phone_setup_context=backend.phone_setup_context)
+        run_gui(port, args.web, phone_setup_context=backend.phone_setup_context, model_setup=(prefs, launch))
     except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
         note = str(exc)
         try:
