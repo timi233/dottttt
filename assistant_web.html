@@ -115,7 +115,7 @@ async function api(path='',data,signal){
  if(!r.ok){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
    error.code=v?.code||v?.reason;error.status=r.status;throw error}return v;
 }
-let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0;
+let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0,memoryReceipt=0;
 function memoryLookupResult(message='',value=null){
  $('memLookupStatus').textContent=message;
  $('memLookupValue').textContent=value??'';
@@ -475,11 +475,31 @@ async function refresh(first=false){
  draw();
  if(first){const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];await select(t?idOf(t):null)}
 }
+function applyMemoryReceipt(payload,receipt){
+ const removing=payload.delete===true,id=removing?payload.id:receipt?.id;
+ if(typeof id!=='string'||!id||(removing?receipt?.ok!==true:receipt?.text!==payload.text||(payload.id!=null&&id!==payload.id)))
+  throw Error('未收到有效的记忆回执。');
+ if(removing)state.memory=state.memory.filter(row=>idOf(row)!==id);
+ else if(state.memory.some(row=>idOf(row)===id))state.memory=state.memory.map(row=>idOf(row)===id?receipt:row);
+ else state.memory=[receipt,...state.memory];
+ draw();
+}
 async function act(path,payload,success,after){
  const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
  if(path==='memory'){++memoryWrites;invalidateMemoryLookup()}
- try{await api('/'+path,payload);if(after)after();await refresh();say(success)}catch(e){say(e.message)}
- finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
+ try{
+  const receipt=await api('/'+path,payload);
+  if(path==='memory'){
+   // The mutation receipt, not the next best-effort GET, confirms the change.
+   applyMemoryReceipt(payload,receipt);if(after)after();say(success);
+   const rev=++memoryReceipt;
+   void refresh().catch(()=>{
+    if(rev===memoryReceipt&&$('notice').textContent===success)say(success+' 其他变化暂未核对，请稍后刷新。');
+   });
+  }else{if(after)after();await refresh();say(success)}
+ }catch(e){
+  say(path==='memory'&&(!e.status||e.status>=500)?'记忆操作未确认。请先刷新核对，不要直接重试。':e.message);
+ }finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
 }
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);

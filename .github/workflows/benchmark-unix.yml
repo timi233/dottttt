@@ -74,6 +74,7 @@ jobs:
           grep -Fx 'ID=ubuntu' /etc/os-release
           xvfb-run -a /usr/bin/python3 evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python3 -m unittest discover -v
+          xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_ordinary_memory_native
           /usr/bin/python3 benchmark_smoke.py
       - name: Verify offline outbound handoff with durable fixture state
         run: /usr/bin/python3 -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture

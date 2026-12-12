@@ -1,0 +1,290 @@
+"""Real offline Unix launcher/Tk memory controls and SQLite across app restarts.
+
+Run with a native display and isolated loopback: python -B -m unittest -v
+evidence.desktop.test_ordinary_memory_native
+Fault injection only delays or discards completed real HTTP responses.
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, get_ident
+from time import monotonic
+import os
+import sys
+import traceback
+import unittest
+from unittest.mock import patch
+from weakref import ref
+
+from assistant_desktop import AssistantAPI, BASE
+from desktop import ClientError
+import unix_launcher
+
+
+NOTES = BASE + "/memory"
+KEEP = "SAFE-A01 未修改的合成笔记"
+OLD = "SAFE-B01 原本的合成笔记"
+EDITED = "SAFE-B02 改后的合成笔记"
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin") and (sys.platform == "darwin" or os.getenv("DISPLAY")),
+                     "native Unix display required")
+class OrdinaryMemoryNative(unittest.TestCase):
+    def run_app(self, db, driver):
+        real = unix_launcher._window
+        failures = []
+
+        def attach(root, port, **kwargs):
+            app = real(root, port, **kwargs)
+            deadline = monotonic() + 12
+            root.report_callback_exception = lambda *problem: (
+                failures.append("".join(traceback.format_exception(*problem))), root.quit())
+
+            def stop():
+                root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+
+            def poll():
+                try:
+                    self.assertLess(monotonic(), deadline, "native memory controls did not settle")
+                    if driver(app):
+                        stop()
+                    else:
+                        if callback := poll_ref():
+                            root.after(25, callback)
+                except Exception:
+                    failures.append(traceback.format_exc())
+                    stop()
+
+            poll_ref = ref(poll)
+            root.after(50, poll)
+            return app
+
+        with patch.object(unix_launcher, "_window", attach):
+            self.assertEqual(unix_launcher.main(["--db", str(db), "--port", "0"]), 0)
+        if failures:
+            self.fail(failures[0])
+
+    def open_panel(self, app):
+        frame, _, box, detail = app.panels["memory"]
+        app.tabs.select(frame)
+        return frame, box, detail
+
+    def pane(self, app, expected, *, detail):
+        frame, box, editor = self.open_panel(app)
+        self.assertEqual(list(box.get(0, "end")), expected)
+        self.assertEqual(app.tabs.tab(frame, "text"), f" 记忆 ({len(expected)}) ")
+        self.assertEqual(editor.get("1.0", "end-1c"), detail)
+
+    def click(self, frame, text):
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        button, = [w for w in descendants(frame) if w.winfo_class() == "TButton" and w.cget("text") == text]
+        button.invoke()
+
+    def edit_dialog(self, app, button, *, title, default, value):
+        frame, _, _ = self.open_panel(app)
+        observed = []
+        closed = False
+
+        def fill():
+            if closed:
+                return
+            dialogs = [w for w in app.root.winfo_children() if w.winfo_class() == "Toplevel" and w.title() == title]
+            if not dialogs:
+                app.root.after(10, fill)
+                return
+            dialog, = dialogs
+            observed.append(dialog.entry.get())
+            dialog.entry.delete(0, "end")
+            dialog.entry.insert(0, value)
+            # Registered native dialog handler, not a synthetic answer returned to the caller.
+            dialog.ok()
+
+        def close_unexpected_dialog():
+            for child in app.root.winfo_children():
+                if child.winfo_class() == "Toplevel":
+                    child.destroy()
+
+        alarm = app.root.after(2500, close_unexpected_dialog)
+        try:
+            app.root.after(5, fill)
+            self.click(frame, button)
+        finally:
+            closed = True
+            app.root.after_cancel(alarm)
+        self.assertEqual(observed, [default])
+
+    def delete_dialog(self, app, answer):
+        frame, _, _ = self.open_panel(app)
+        actual = []
+        closed = False
+        # X11 Tk uses a native Tk Toplevel message box. Aqua/Win system
+        # message boxes cannot be driven reliably with this Tk-only harness.
+        self.assertEqual(app.root.tk.call("tk", "windowingsystem"), "x11")
+
+        def finish():
+            if closed:
+                return
+            msg = ".__tk__messagebox"
+            if not int(app.root.tk.call("winfo", "exists", msg)):
+                app.root.after(10, finish)
+                return
+            actual.append(app.root.tk.call("wm", "title", msg))
+            app.root.tk.call(msg + "." + answer, "invoke")
+
+        timeout = app.root.after(2500, lambda: app.root.tk.call("destroy", ".__tk__messagebox"))
+        try:
+            app.root.after(5, finish)
+            self.click(frame, "删除所选")
+        finally:
+            closed = True
+            app.root.after_cancel(timeout)
+        self.assertEqual(actual, ["删除记忆"])
+
+    @unittest.skipUnless(sys.platform == "linux", "native X11 confirmation driver")
+    def test_actual_create_edit_cancel_delete_and_reopen_no_stale_snapshot(self):
+        work = TemporaryDirectory(prefix="dot-memory-native-")
+        self.addCleanup(work.cleanup)
+        db = Path(work.name).resolve() / "owned.sqlite"
+        progress = ["start"]
+        def add_edit(app):
+            if not app.snapshot or {"snapshot", "change-memory"} & app.active:
+                return False
+            current = [r["text"] for r in app.snapshot["memory"]]
+            self.assertFalse(app.snapshot["model_enabled"])
+            if progress[0] == "start":
+                self.pane(app, [], detail="暂无记录。")
+                self.edit_dialog(app, "新增记忆", title="新增记忆", default="", value=KEEP)
+                progress[0] = "keep"
+            elif progress[0] == "keep" and current == [KEEP]:
+                self.pane(app, [KEEP], detail=KEEP)
+                self.edit_dialog(app, "新增记忆", title="新增记忆", default="", value=OLD)
+                progress[0] = "old"
+            elif progress[0] == "old" and current == [OLD, KEEP]:
+                self.pane(app, [OLD, KEEP], detail=KEEP)
+                _, box, _ = self.open_panel(app)
+                box.selection_clear(0, "end")
+                box.selection_set(0)
+                box.event_generate("<<ListboxSelect>>")
+                self.edit_dialog(app, "编辑所选", title="编辑记忆", default=OLD, value=EDITED)
+                progress[0] = "edited"
+            elif progress[0] == "edited" and current == [EDITED, KEEP]:
+                self.pane(app, [EDITED, KEEP], detail=EDITED)
+                return True
+            return False
+        self.run_app(db, add_edit)
+
+        get_captured, arm, released, stale_arrived = Event(), Event(), Event(), Event()
+        real_request = AssistantAPI.request
+        writes = []
+        main_thread = get_ident()
+
+        def read(api, path, data=None):
+            result = real_request(api, path, data)
+            # Interrupt only a snapshot of the OLD, actually persisted record,
+            # after HTTP completes; direct control reads bypass interposition.
+            if path == BASE and data is None and arm.is_set() and not get_captured.is_set() and get_ident() != main_thread:
+                self.assertEqual([r["text"] for r in result["memory"]], [EDITED, KEEP])
+                get_captured.set()
+                if not released.wait(6):
+                    raise AssertionError("fixture did not release its captured HTTP snapshot")
+                stale_arrived.set()
+            if path == NOTES and data is not None:
+                writes.append((data, result))
+            return result
+
+        progress[0] = "start"
+        def delete(app):
+            if not app.snapshot:
+                return False
+            if progress[0] == "start":
+                self.pane(app, [EDITED, KEEP], detail=EDITED)
+                self.delete_dialog(app, "no")
+                self.assertEqual(writes, [])
+                arm.set()
+                app.refresh()
+                progress[0] = "waiting"
+            elif progress[0] == "waiting" and get_captured.is_set():
+                self.delete_dialog(app, "yes")
+                progress[0] = "deleted"
+            elif progress[0] == "deleted" and writes and "change-memory" not in app.active:
+                try:
+                    self.assertEqual(writes[0][1], {"ok": True})
+                    self.assertTrue(writes[0][0]["delete"])
+                    self.assertEqual([r["text"] for r in real_request(app.api, BASE)["memory"]], [KEEP])
+                    self.pane(app, [KEEP], detail=KEEP)
+                    self.assertIn(app.status.get(), ("记忆已删除。", "已保存。"))
+                finally:
+                    released.set()
+                progress[0] = "released"
+            elif progress[0] == "released" and stale_arrived.is_set() and "snapshot" not in app.active:
+                self.pane(app, [KEEP], detail=KEEP)
+                self.assertEqual(len(writes), 1, "neither cancel nor reconciliation may repeat DELETE")
+                return True
+            return False
+        try:
+            with patch.object(AssistantAPI, "request", read):
+                self.run_app(db, delete)
+        finally:
+            released.set()
+
+        def reopen(app):
+            if not app.snapshot:
+                return False
+            self.pane(app, [KEEP], detail=KEEP)
+            self.assertEqual([r["text"] for r in app.snapshot["memory"]], [KEEP])
+            self.assertFalse(app.snapshot["model_enabled"])
+            return True
+        self.run_app(db, reopen)
+
+    @unittest.skipUnless(sys.platform == "linux", "native X11 confirmation driver")
+    def test_native_lost_mutation_receipt_is_unknown_and_never_retried(self):
+        work = TemporaryDirectory(prefix="dot-memory-lost-receipt-")
+        self.addCleanup(work.cleanup)
+        db = Path(work.name).resolve() / "owned.sqlite"
+        real_request = AssistantAPI.request
+        saved = []
+
+        def seed(app):
+            if not app.snapshot:
+                return False
+            saved.append(real_request(app.api, NOTES, {"text": EDITED}))
+            return True
+
+        self.run_app(db, seed)
+        seen = []
+
+        def lose_receipt(api, path, data=None):
+            result = real_request(api, path, data)
+            if path == NOTES and data is not None:
+                seen.append((data, result))
+                raise ClientError("合成实验丢弃了这次回执。")
+            return result
+
+        progress = ["start"]
+
+        def check(app):
+            if not app.snapshot:
+                return False
+            if progress[0] == "start":
+                self.pane(app, [EDITED], detail=EDITED)
+                self.delete_dialog(app, "yes")
+                progress[0] = "unknown"
+            elif progress[0] == "unknown" and "change-memory" not in app.active:
+                self.assertEqual(seen, [({"id": saved[0]["id"], "delete": True}, {"ok": True})])
+                self.assertEqual(real_request(app.api, BASE)["memory"], [])
+                self.pane(app, [EDITED], detail=EDITED)
+                self.assertIn("未确认", app.status.get())
+                self.assertNotIn("已删除", app.status.get())
+                self.click(app.root, "刷新")
+                progress[0] = "reconciled"
+            elif progress[0] == "reconciled" and "snapshot" not in app.active:
+                self.pane(app, [], detail="暂无记录。")
+                self.assertEqual(len(seen), 1)
+                return True
+            return False
+
+        with patch.object(AssistantAPI, "request", lose_receipt):
+            self.run_app(db, check)

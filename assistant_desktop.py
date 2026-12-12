@@ -116,6 +116,7 @@ class AssistantWindow:
         self.active = set()
         self.chat_id, self.history_number = None, 0
         self.snapshot = {}
+        self._memory_revision = 0
         self.thread_rows = []
         self.typed = {}
         self.panels = {}
@@ -294,7 +295,14 @@ class AssistantWindow:
         self.root.after(7000, self.tick)
 
     def refresh(self, explicit=False):
+        memory_revision = self._memory_revision
+
         def applied(snapshot):
+            stale_memory = memory_revision != self._memory_revision
+            if stale_memory:
+                # A captured GET can arrive after a successful local memory
+                # write. Keep its other panels, but never restore that old list.
+                snapshot = {**snapshot, "memory": self.snapshot["memory"]}
             self.snapshot = snapshot
             if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
                 self.tz_row.pack(side="left", padx=12)
@@ -314,7 +322,7 @@ class AssistantWindow:
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
                 self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
-            if explicit and not self.thread_rows and not active_chat:
+            if explicit and not stale_memory and not self.thread_rows and not active_chat:
                 self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
             if self.chat_id is None and self.thread_rows and not active_chat:
                 self.activate(row_id(self.thread_rows[0]))
@@ -322,9 +330,13 @@ class AssistantWindow:
                 self.load_history(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
+            if stale_memory:
+                self.refresh()
         def disconnected(msg):
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
-            if explicit:
+            if memory_revision != self._memory_revision:
+                self.refresh()
+            elif explicit:
                 self.status.set(msg)
         self.run("snapshot", lambda: self.api.request(BASE), applied,
                  on_error=disconnected, notice="正在刷新…" if explicit else None)
@@ -649,11 +661,42 @@ class AssistantWindow:
         self.run("send", work, received, on_error=failed, notice="正在等待本机助手回复，可切换标签查看其他内容…")
 
     def mutate(self, area, data):
-        def done(_):
-            self.status.set("已保存。")
+        def unconfirmed(message=None):
+            note = "记忆操作未确认。请先刷新核对，不要直接重试。"
+            self.status.set(note + (" " + message if message else ""))
+
+        def done(receipt):
+            if area == "memory":
+                if not self._apply_memory_receipt(data, receipt):
+                    unconfirmed()
+                    return
+            else:
+                self.status.set("已保存。")
             self.refresh()
         self.run("change-" + area, lambda: self.api.request(BASE + "/" + area, data), done,
-                 notice="正在保存至本机…")
+                 on_error=unconfirmed if area == "memory" else None, notice="正在保存至本机…")
+
+    def _apply_memory_receipt(self, data, receipt):
+        deleting = data.get("delete") is True
+        requested = data.get("id")
+        identifier = requested if deleting else receipt.get("id")
+        if (not isinstance(identifier, str) or not identifier
+                or (deleting and receipt.get("ok") is not True)
+                or (not deleting and (receipt.get("text") != data["text"]
+                                      or (requested is not None and identifier != requested)))):
+            return False
+        rows = self.snapshot.get("memory") or []
+        if deleting:
+            rows = [row for row in rows if row_id(row) != identifier]
+        elif any(row_id(row) == identifier for row in rows):
+            rows = [receipt if row_id(row) == identifier else row for row in rows]
+        else:
+            rows = [receipt, *rows]
+        self._memory_revision += 1
+        self.snapshot["memory"] = rows
+        self.fill_panel("memory")
+        self.status.set("记忆已删除。" if deleting else "记忆已更新。" if requested else "记忆已保存。")
+        return True
 
     def prompt_text(self, title, question, initialvalue=None):
         from tkinter import simpledialog

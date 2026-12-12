@@ -1,0 +1,162 @@
+"""Ordinary local Web retains committed memory changes when the snapshot is lost.
+
+Run: CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_ordinary_memory_receipt_browser.py
+Only synthetic data; no configured model. Faults affect response delivery, not SQLite.
+"""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+
+from playwright.sync_api import expect, sync_playwright
+
+from test_memory_snapshot_browser import BASE, NOTES, ROOT, DesktopClient, change_memory, memory_rows
+
+
+OLD, EDIT, KEEP, UNSURE = ("WEB-A01 原本的合成笔记", "WEB-A02 修改后的合成笔记",
+                           "WEB-B02 保留的合成笔记", "WEB-C03 合成的未确认回执")
+READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]{1,5})/  \[offline\]\r?$", re.M)
+
+
+@contextmanager
+def ordinary_app(work, run):
+    log = work / f"offline-app-{run}.log"
+    with log.open("wb") as output:
+        child = subprocess.Popen([sys.executable, "-B", "-u", str(ROOT / "server.py"),
+                                  "--db", str(work / "ordinary.sqlite"), "--port", "0"],
+                                 cwd=work, stdout=output, stderr=subprocess.STDOUT,
+                                 env={**os.environ, "HOME": str(work), "USERPROFILE": str(work)})
+        try:
+            deadline = monotonic() + 12
+            while monotonic() < deadline and child.poll() is None:
+                if match := READY.search(log.read_bytes()):
+                    yield int(match[1])
+                    return
+                sleep(.025)
+            raise AssertionError(f"ordinary offline server did not start (exit={child.poll()})")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+
+
+@contextmanager
+def ordinary_web(browser, port, width):
+    origin = f"http://127.0.0.1:{port}"
+    context = browser.new_context(viewport={"width": width, "height": 800})
+    errors, outside, writes = [], [], []
+
+    def local_only(route):
+        if route.request.url.startswith(origin + "/"):
+            route.continue_()
+        else:
+            outside.append(True)
+            route.abort()
+
+    context.route("**/*", local_only)
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "POST" and r.url == origin + NOTES else None)
+    try:
+        assert page.goto(origin + "/assistant").status == 200
+        expect(page.locator("#mode")).to_have_text("离线模式")
+        page.locator("#memPanel summary").click()
+        yield page, origin, writes
+        assert not errors and not outside, (errors, outside)
+    finally:
+        context.close()
+
+
+def committed_delete_when_list_response_lost(browser, work, width):
+    with ordinary_app(work, 1) as port:
+        local = DesktopClient(port)
+        retained = local.request(NOTES, {"text": KEEP})
+        deleted = local.request(NOTES, {"text": OLD})
+        with ordinary_web(browser, port, width) as (page, origin, writes):
+            memory_rows(page, [OLD, KEEP])
+            discarded = []
+
+            def lose_refetch(route):
+                assert route.request.method == "GET"
+                discarded.append(route.fetch().status)
+                route.abort("connectionfailed")
+
+            page.route(origin + BASE, lose_refetch, times=1)
+            change_memory(page, OLD, edit=EDIT)
+            expect(page.locator("#notice")).to_contain_text("记忆已更新。")
+            expect(page.locator("#notice")).to_contain_text("暂未核对")
+            memory_rows(page, [EDIT, KEEP])
+            assert local.request(BASE)["memory"] == [{**deleted, "text": EDIT}, retained]
+
+            page.route(origin + BASE, lose_refetch, times=1)
+            change_memory(page, EDIT)
+            expect(page.locator("#notice")).to_have_text("记忆已删除。 其他变化暂未核对，请稍后刷新。")
+            assert discarded == [200, 200], "both real committed reconciliation GETs must be lost"
+            assert writes == [{"id": deleted["id"], "text": EDIT}, {"id": deleted["id"], "delete": True}]
+            assert local.request(BASE)["memory"] == [retained], "DELETE actually committed"
+            memory_rows(page, [KEEP])
+            expect(page.locator("#notice")).to_contain_text("记忆已删除。")
+            expect(page.locator("#notice")).to_contain_text("暂未核对")
+            assert page.evaluate("document.documentElement.scrollWidth===window.innerWidth")
+    with ordinary_app(work, 2) as port, ordinary_web(browser, port, width) as (page, _, writes):
+        memory_rows(page, [KEEP])
+        assert not writes and DesktopClient(port).request(BASE)["memory"] == [retained]
+
+
+def unknown_delete_response_never_claims_success_or_repeats(browser, work):
+    with ordinary_app(work, 1) as port:
+        local = DesktopClient(port)
+        unsure = local.request(NOTES, {"text": UNSURE})
+        with ordinary_web(browser, port, 390) as (page, origin, writes):
+            memory_rows(page, [UNSURE])
+            discarded = []
+
+            def lose_post_receipt(route):
+                assert route.request.method == "POST"
+                reply = route.fetch()
+                discarded.append((reply.status, reply.json()))
+                route.abort("connectionfailed")
+
+            page.route(origin + NOTES, lose_post_receipt, times=1)
+            change_memory(page, UNSURE)
+            expect(page.locator("#notice")).to_contain_text("未确认")
+            expect(page.locator("#notice")).not_to_contain_text("已删除")
+            expect(page.locator("#notice")).not_to_contain_text("失败")
+            expect(page.get_by_role("button", name="查记忆")).to_be_enabled()
+            assert discarded == [(200, {"ok": True})] and local.request(BASE)["memory"] == []
+            assert writes == [{"id": unsure["id"], "delete": True}]
+            memory_rows(page, [UNSURE])  # No receipt: do not speculate locally.
+            assert page.reload().status == 200
+            expect(page.locator("#mode")).to_have_text("离线模式")
+            memory_rows(page, [])
+            assert len(writes) == 1
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="dot-ordinary-web-memory-") as path, sync_playwright() as pw:
+        expect.set_options(timeout=6000)
+        browser = pw.chromium.launch(executable_path=os.environ["CHROME"], args=[
+            "--no-sandbox", "--no-proxy-server", "--disable-background-networking", "--disable-component-update",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ])
+        try:
+            work = Path(path)
+            destinations = [work / name for name in ("narrow", "wide", "unknown")]
+            for candidate in destinations:
+                candidate.mkdir()
+            committed_delete_when_list_response_lost(browser, destinations[0], 320)
+            committed_delete_when_list_response_lost(browser, destinations[1], 1440)
+            unknown_delete_response_never_claims_success_or_repeats(browser, destinations[2])
+            print(f"PASS: Chromium {browser.version}; committed edit/delete and failed reconciliation at 320/1440, "
+                  "fresh application reopen, lost mutation receipt stays unknown and is never retried; offline.")
+        finally:
+            browser.close()

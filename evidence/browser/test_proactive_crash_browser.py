@@ -31,6 +31,7 @@ SECOND = "合成纯文本任务：旧启动中排队，不能自动发送"
 THIRD = "合成纯文本任务：重启后新提交的任务"
 RESULT = "合成模型的固定结果：仅用于核对通知链接。"
 LATE = "合成的迟到回复：不能给中断任务生成成功通知。"
+RECENT_TASK_LIMIT = 100
 READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+?)/  \[local-model\]\r?$", re.M)
 
 
@@ -186,6 +187,39 @@ def alert_link(page, label, task, completed):
     return card, link
 
 
+def download_result(page):
+    with page.expect_download() as event:
+        page.locator("#downloadResult").click()
+    download = event.value
+    assert download.suggested_filename == "workbench-result.md"
+    return download.path().read_bytes()
+
+
+def push_result_out_of_recent_list(client, excluded):
+    # Leave 100 newer tasks deliberately collecting: create them through the
+    # real application API without files, processing, alerts or direct SQL.
+    created = set()
+    for index in range(RECENT_TASK_LIMIT):
+        task = client.create(f"合成任务列表边界：未提交附件 {index + 1:03}", 1)
+        assert task["state"] == "collecting" and task["ready"] == 0
+        created.add(task["batch_id"])
+    assert len(created) == RECENT_TASK_LIMIT
+    assert created.isdisjoint(excluded)
+    assert {task["batch_id"] for task in client.tasks()} == created
+    return created
+
+
+def check_old_result(page, origin, task_id, markdown):
+    assert page.url == origin + "/#task=" + task_id
+    expect(page.locator("#instruction")).to_have_text(THIRD)
+    expect(page.locator("#state")).to_have_text("已完成")
+    expect(page.locator("#result")).to_have_text(RESULT)
+    active = page.locator('#list button[aria-current="true"]')
+    expect(active).to_have_count(1)
+    expect(active).to_contain_text(THIRD)
+    assert download_result(page) == markdown, "old task link did not lead to the original export bytes"
+
+
 def verify(browser, folder, model_url, started, release, late_attempt, calls):
     with application(folder, model_url, 1) as (port, child):
         native = DesktopClient(port)
@@ -261,13 +295,10 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             expect(page.locator("#instruction")).to_have_text(THIRD)
             expect(page.locator("#state")).to_have_text("已完成")
             expect(page.locator("#result")).to_have_text(RESULT)
-            with page.expect_download() as event:
-                page.locator("#downloadResult").click()
-            download = event.value
-            assert download.suggested_filename == "workbench-result.md"
-            markdown = download.path().read_text(encoding="utf-8")
-            assert markdown.count(RESULT) == 1 and "本机模型结果" in markdown
-            assert "无附件：这是一项纯文本任务。" in markdown and LATE not in markdown
+            markdown = download_result(page)
+            export = markdown.decode("utf-8")
+            assert export.count(RESULT) == 1 and "本机模型结果" in export
+            assert "无附件：这是一项纯文本任务。" in export and LATE not in export
 
             page.goto(origin + "/assistant")
             failure, _ = alert_link(page, FIRST, interrupted, False)
@@ -295,17 +326,54 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
                 raise AssertionError("duplicate acknowledgement must not report a second mutation")
             assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
 
+        newer = push_result_out_of_recent_list(native, {interrupted, queued, fresh})
+        assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
+        assert calls() == (FIRST, THIRD)
+
     with application(folder, model_url, 3) as (port, _child), browser_tab(browser, port) as (page, origin):
         native = DesktopClient(port)
         page.goto(origin + "/assistant")
         expect(page.locator("#alertCount")).to_have_text("(2)")
         expect(page.locator("#alerts")).not_to_contain_text(FIRST)
         alert_link(page, SECOND, queued, False)
-        alert_link(page, THIRD, fresh, True)
+        _, old_result = alert_link(page, THIRD, fresh, True)
         assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
         assert native.task(interrupted) == failed and native.task(queued) == refused
         assert native.task(fresh) == complete
-        assert calls() == (FIRST, THIRD), "reopening must not rerun a task or its notification"
+        assert {row["batch_id"] for row in native.tasks()} == newer
+
+        # Click the persistent notification, not a memorized task ID or a list
+        # row. The browser must resolve that one missing record through HTTP.
+        with page.expect_response(lambda r: r.request.method == "GET"
+                                  and r.url == origin + native.path(fresh)) as loaded:
+            old_result.click()
+        assert loaded.value.status == 200 and loaded.value.json() == complete
+        check_old_result(page, origin, fresh, markdown)
+
+        page.goto(origin + "/assistant")
+        card, _ = alert_link(page, THIRD, fresh, True)
+        read = {"id": "task:" + fresh, "dismiss": True}
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url == origin + ALERTS) as ack:
+            card.get_by_role("button", name="标为已读", exact=True).click()
+        assert ack.value.request.post_data_json == read
+        assert ack.value.status == 200 and ack.value.json() == {"ok": True}
+        expect(page.locator("#alertCount")).to_have_text("(1)")
+        expect(page.locator("#alerts")).not_to_contain_text(THIRD)
+        assert native.task(fresh) == complete
+        assert calls() == (FIRST, THIRD), "reopening or reading must not rerun a task"
+
+    with application(folder, model_url, 4) as (port, _child), browser_tab(browser, port) as (page, origin):
+        native = DesktopClient(port)
+        page.goto(origin + "/assistant")
+        expect(page.locator("#alertCount")).to_have_text("(1)")
+        expect(page.locator("#alerts")).not_to_contain_text(FIRST)
+        expect(page.locator("#alerts")).not_to_contain_text(THIRD)
+        assert_cards(alert_rows(native), {(queued, "failed")})
+        # Mark-read does not remove the result or revoke its existing link.
+        # This does not imply the recent list now has a task-history search.
+        page.goto(origin + "/#task=" + fresh)
+        check_old_result(page, origin, fresh, markdown)
+        assert calls() == (FIRST, THIRD)
 
 
 if __name__ == "__main__":
@@ -319,6 +387,7 @@ if __name__ == "__main__":
             verify(browser, Path(tmp), *model)
             print(f"PASS: Chromium {browser.version}; real crash, one interrupted failure and one withheld queue, "
                   "zero provider calls for the old queued task, one fresh completion and download, "
-                  "lost mark-read response, duplicate denied, no resurrection across restart.")
+                  "lost mark-read response, duplicate denied, exact older result beyond the recent 100, "
+                  "byte-identical download after successful mark-read and another service restart.")
         finally:
             browser.close()
