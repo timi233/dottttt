@@ -8,8 +8,11 @@ launcher path enables the host. Native extensions come from the runner Python.
 import argparse
 from importlib.abc import Loader, MetaPathFinder
 from importlib.util import spec_from_file_location
+from io import BytesIO
+import marshal
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,6 +22,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = "_internal"
+INSTALLED_LAUNCHER = "windows_launcher"
 SUITES = (
     ("test_mobile_first_party_attachment_host_tls.BrowserAttachmentHostTLS", 2),
     ("test_mobile_attachment_panel_browser.PhoneAttachmentPanelBrowser", 5),
@@ -34,26 +38,44 @@ INSTALL_FLAGS = ["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOI
 
 class FrozenProduct(MetaPathFinder, Loader):
     """Fail closed for root product imports; only evidence/tests use source."""
-    def __init__(self, executable, *, required=REQUIRED):
+    def __init__(self, executable, *, required=REQUIRED, installed_launcher=False):
         from PyInstaller import __version__
-        from PyInstaller.archive.readers import CArchiveReader
+        from PyInstaller.archive.readers import CArchiveReader, PKG_ITEM_PYSOURCE
 
         if __version__ != "6.16.0":
             raise RuntimeError("installed evidence must use the pinned PyInstaller reader")
-        self.pyz = CArchiveReader(str(executable)).open_embedded_archive("PYZ.pyz")
+        archive = CArchiveReader(str(executable))
+        self.pyz = archive.open_embedded_archive("PYZ.pyz")
+        self.launcher = None
+        if installed_launcher:
+            # This one named top-level script is in CArchive, not PYZ. Do not
+            # execute a bootloader hook or fall back to checkout source.
+            entry = archive.toc.get(INSTALLED_LAUNCHER)
+            if (entry is None or INSTALLED_LAUNCHER in self.pyz.toc or entry[-1] != PKG_ITEM_PYSOURCE
+                    or not 1 <= entry[1] <= 256 * 1024 or not 1 <= entry[2] <= 256 * 1024):
+                raise RuntimeError("missing or unexpected installed desktop CArchive entry")
+            raw = archive.extract(INSTALLED_LAUNCHER)
+            if len(raw) != entry[2]:
+                raise RuntimeError("installed launcher archive length mismatch")
+            stream = BytesIO(raw)
+            self.launcher = marshal.load(stream)
+            if (not isinstance(self.launcher, CodeType) or stream.read(1)
+                    or self.launcher.co_filename != INSTALLED_LAUNCHER + ".py"):
+                raise RuntimeError("installed launcher entry is not frozen code")
         self.runtime = executable.parent / RUNTIME
         self.product = {file.stem for file in ROOT.glob("*.py") if not file.stem.startswith("test_")}
         self.loaded = set()
-        if not self.runtime.is_dir() or not required <= self.pyz.toc.keys():
+        frozen = self.pyz.toc.keys() | ({INSTALLED_LAUNCHER} if self.launcher is not None else set())
+        if not self.runtime.is_dir() or not required <= frozen:
             raise RuntimeError("the installed executable is missing its runtime directory or required modules: "
-                               + ", ".join(sorted(required - self.pyz.toc.keys())))
+                               + ", ".join(sorted(required - frozen)))
         if self.product & sys.modules.keys():
             raise RuntimeError("checkout product modules already loaded before installed proof")
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname not in self.product:
             return None
-        if fullname not in self.pyz.toc:
+        if fullname not in self.pyz.toc and not (fullname == INSTALLED_LAUNCHER and self.launcher is not None):
             raise ImportError("product module missing in installed archive: " + fullname)
         # Match PyInstaller onedir's __file__ parent for runtime static assets.
         return spec_from_file_location(fullname, self.runtime / (fullname + ".py"), loader=self)
@@ -62,7 +84,8 @@ class FrozenProduct(MetaPathFinder, Loader):
         return None
 
     def exec_module(self, module):
-        code = self.pyz.extract(module.__name__)
+        code = (self.launcher if module.__name__ == INSTALLED_LAUNCHER and self.launcher is not None
+                else self.pyz.extract(module.__name__))
         if not isinstance(code, CodeType):
             raise ImportError("non-code entry in installed product module archive")
         exec(code, module.__dict__)
@@ -89,6 +112,41 @@ def exercise_frozen(executable):
         raise RuntimeError("a product module escaped the installed artifact loader")
     print("Installed PYZ modules and runtime assets exercised via disposable attachment host; "
           "the ordinary installed executable is not started by this gate.")
+    return 0
+
+
+def exercise_installed_owner(executable):
+    if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("frozen native owner evidence is reserved for disposable Windows CI")
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    temp = executable.parent.parent
+    fixtures = temp / "TLS fixtures"
+    if (executable != executable.resolve(strict=True) or temp.parent != runner
+            or not temp.name.startswith("dot-installed-attachment-")
+            or executable.parent.name != "Program Files fixture" or executable.name != "Dottttt.exe"
+            or Path(os.environ["TEMP"]) != fixtures or Path(os.environ["TMP"]) != fixtures):
+        raise RuntimeError("native owner evidence requires the current disposable installer artifact")
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    for path, is_expected in ((temp, stat.S_ISDIR), (executable.parent, stat.S_ISDIR),
+                              (executable, stat.S_ISREG), (fixtures, stat.S_ISDIR)):
+        info = path.lstat()
+        if not is_expected(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse:
+            raise RuntimeError("native owner fixture must use a plain installed executable and directories")
+    required = REQUIRED | {INSTALLED_LAUNCHER, "assistant_desktop", "mobile_pairing_dialog",
+                          "mobile_native_thread_access", "mobile_model_consent_dialog"}
+    mount = FrozenProduct(executable, required=required, installed_launcher=True)
+    sys.meta_path.insert(0, mount)
+    sys.path.insert(0, str(ROOT / "evidence" / "mobile"))
+    from windows.installed_mobile_owner import InstalledOwnerBrowser
+    result = unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(InstalledOwnerBrowser))
+    if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
+        return 1
+    if not required <= mount.loaded or any(
+            getattr(sys.modules[name], "__loader__", None) is not mount
+            for name in mount.product & sys.modules.keys()):
+        raise RuntimeError("installed launcher/owner gate did not execute exact packaged code")
+    print("Frozen launcher and owner controls verified in the isolated driver, not the EXE startup.")
     return 0
 
 
@@ -125,6 +183,9 @@ def installed_test(setup):
             subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
                             "--frozen-executable", str(executable)],
                            cwd=temp, env=evidence_env, check=True, timeout=240)
+            subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
+                            "--installed-owner-executable", str(executable)],
+                           cwd=temp, env=evidence_env, check=True, timeout=120)
         finally:
             uninstaller, = appdir.glob("unins*.exe")
             subprocess.run([str(uninstaller), *INSTALL_FLAGS], cwd=temp, env=installer_env, check=True, timeout=90)
@@ -137,8 +198,11 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--installer", type=Path)
     mode.add_argument("--frozen-executable", type=Path, help="test the named onedir build; does not install")
+    mode.add_argument("--installed-owner-executable", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     if args.installer:
         installed_test(args.installer.resolve(strict=True))
+    elif args.installed_owner_executable:
+        raise SystemExit(exercise_installed_owner(args.installed_owner_executable))
     else:
         raise SystemExit(exercise_frozen(args.frozen_executable.resolve(strict=True)))
