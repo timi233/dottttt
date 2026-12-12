@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<title>小蛙 · 连接电脑</title>
+<link rel="stylesheet" href="/mobile/pair/mobile_first_party_pair.css">
+<script type="module" src="/mobile/pair/mobile_first_party_pair.mjs"></script>
+</head>
+<body>
+<main class="pair-shell">
+ <header class="pair-heading">
+  <p class="pair-brand"><span aria-hidden="true"></span> 小蛙 / 设备连接</p>
+  <h1>连接你的电脑</h1>
+  <p>在电脑上生成一次性邀请，完成核对后，再由电脑决定这台设备可以续聊哪个会话。</p>
+ </header>
+ <section class="pair-card" aria-label="设备配对">
+  <form id="invite-form" autocomplete="off" novalidate>
+   <div class="pair-step">01 <span>粘贴邀请</span></div>
+   <label for="invite">电脑上的邀请串</label>
+   <input id="invite" type="password" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴一次性邀请" required disabled>
+   <button id="claim-action" type="submit" disabled>下一步：核对配对码</button>
+  </form>
+  <section id="compare-step" aria-labelledby="compare-title" hidden>
+   <div class="pair-step">02 <span>确认设备</span></div>
+   <h2 id="compare-title" tabindex="-1">在电脑上核对这六位数</h2>
+   <p class="pair-explain">两边完全一致时，先在电脑上确认。不要把配对码发给别人。</p>
+   <strong class="pair-code" id="comparison-code" aria-label="配对码"></strong>
+   <button id="redeem-action" type="button" disabled>电脑已确认，完成配对</button>
+   <button id="reset-action" class="pair-secondary" type="button" disabled>使用新邀请</button>
+  </section>
+  <p id="pair-status" class="pair-status" role="status" aria-live="polite" aria-atomic="true"></p>
+  <noscript><p class="pair-status">需要 JavaScript 才能连接电脑。没有提交任何信息。</p></noscript>
+ </section>
+ <footer class="pair-footer">
+  <a href="/mobile/chat/">已经配对？打开续聊</a>
+  <details>
+   <summary>配对遇到问题</summary>
+   <p>邀请很快失效，也只能用一次。如果已配过对但无法续聊，请在新的无痕窗口打开配对页，再到电脑上生成新邀请。成功后，请在同一个窗口打开续聊。</p>
+  </details>
+ </footer>
+</main>
+</body>
+</html>

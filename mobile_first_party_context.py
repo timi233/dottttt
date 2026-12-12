@@ -1,33 +1,30 @@
-"""Unmounted, owner-only previous user text for one admitted first-party turn.
+"""Owner-only previous user text for one admitted first-party turn.
 
-Ordinary pairing, status, and SEND consent do not approve history. A trusted
-native UI may display the exact candidate IDs/text and ask for a *separate*
-explicit review of an immutable TrustedTurnSelection, after admission/claim.
-Neither this object nor that selection is a transport request or response.
-
-Assemble one instance for the native workspace. Use on a coordinator-owned
-worker before provider invocation, OUTSIDE an already-entered consent transaction. This API serializes workspace -> live
-mobile authorization -> app read, then releases every lock. Integration must
-retain the original fenced completion/readback checks and must not append
-other history, memory, attachments, tools, or replay context. No wire hook or
-native UI calls this candidate today.
-
-Only selected completed mobile-origin user messages from the same active
-session/thread/consent generation qualify. Assistant output has no trusted
-per-message context provenance and is not eligible.
+Pairing, status and SEND consent do not approve history. Only a trusted
+local reviewer can opt in to exact bounded excerpts from the same active
+device, thread and consent generation. These objects are never on the wire.
+Authorizations serialize workspace -> live mobile authority -> app DB and
+release every lock before asking the owner or processing text. Old assistant
+replies have no safe context provenance and cannot qualify.
 """
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from hashlib import sha256
 from hmac import compare_digest
 import math
 import os
 import sqlite3
+from queue import Empty, Queue
+from threading import Lock, Thread
 from time import monotonic
 from types import MappingProxyType
 
 from assistant_store import AssistantStore, utc
 from mobile_backend_local import bind_local_status_backend, _main_database
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_context import (
-    MAX_CONTEXT_BYTES, MAX_CONTEXT_CHARS, MobileModelContext, TrustedTurnSelection,
+    MAX_CONTEXT_BYTES, MAX_CONTEXT_CHARS, MAX_PRIOR, MAX_TEXT_CHARS, MobileModelContext,
+    SelectedPriorUserText, TrustedTurnSelection,
     _exact_bytes, _valid,
 )
 from mobile_model_live_consent import MobileModelAuthority
@@ -35,6 +32,38 @@ from mobile_model_owner_control import OwnerMobileModelControl
 
 CONTEXT_APPROVAL_SECONDS = 30
 MAX_ACTIVE_CONTEXT_APPROVALS = 8
+NATIVE_HISTORY_REVIEW_SECONDS = 10
+_REVIEW_FAILED = object()
+
+
+@dataclass(frozen=True, repr=False)
+class NativeHistoryCandidate:
+    source: SelectedPriorUserText
+    text: str
+
+
+@dataclass(frozen=True, repr=False)
+class NativeHistoryReview:
+    selection: TrustedTurnSelection
+    current_text: str
+    candidates: tuple[NativeHistoryCandidate, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class NativeHistoryDecision:
+    """In-process owner review only. Return the exact displayed review object.
+
+    Reviewers return None to proceed with current text alone, or return this
+    decision after explicit confirmation. Never accept text, IDs, decisions,
+    or purported owner interaction originating from the phone or model.
+    """
+    review: NativeHistoryReview
+    selected: tuple[SelectedPriorUserText, ...]
+    confirmed: bool
+
+
+class _NativeHistoryRejected(Exception):
+    """An opted-in review could not be safely used; do not invoke a model."""
 
 
 class _ContextApproval:
@@ -86,15 +115,18 @@ class _FirstPartyContext:
                 and _valid(selection) and bool(selection.prior_user_texts)
                 and authority._thread_id == selection.thread_id)
 
-    def _snapshot(self, authority, selection):
+    @contextmanager
+    def _current(self, authority, selection):
         with self._consent.revalidate(authority) as live:
             if live is not authority:
-                return None
+                yield None
+                return
             store = self._assistant
             with store._tx():
                 db = store._db
                 if _db_identity(db) != self._app_identity:
-                    return None
+                    yield None
+                    return
                 moment = utc()
                 bound = store._bound_mobile_turn(selection.thread_id, selection.operation_id,
                                                  live.origin_binding)
@@ -103,47 +135,93 @@ class _FirstPartyContext:
                         or not bound["updated_at"] <= moment < bound["lease_until"]
                         or bound["expires_at"] <= moment
                         or store._turn_has_newer_user(bound)):
-                    return None
+                    yield None
+                    return
                 current = db.execute("""
                     SELECT rowid, text FROM assistant_messages
                     WHERE id=? AND thread_id=? AND role='user'
                       AND length(CAST(text AS BLOB))<=?
                 """, (bound["user_message_id"], selection.thread_id, MAX_CONTEXT_BYTES)).fetchone()
                 if current is None:
-                    return None
+                    yield None
+                    return
                 prompt = _exact_bytes(current["text"], selection.current_text_sha256)
-                if prompt is None:
-                    return None
-                accepted = {p.message_id: p.text_sha256 for p in selection.prior_user_texts}
-                if any(compare_digest(digest, selection.current_text_sha256) for digest in accepted.values()):
-                    return None
-                keys = ",".join("?" for _ in accepted)
-                previous = db.execute(f"""
-                    SELECT msg.id, msg.text FROM assistant_messages msg
-                    JOIN assistant_turn_operations prior
-                      ON prior.user_message_id=msg.id AND prior.thread_id=msg.thread_id
-                    JOIN assistant_mobile_turn_origins origin ON origin.operation_id=prior.id
-                    WHERE msg.thread_id=? AND msg.role='user' AND msg.rowid<?
-                      AND prior.state='complete' AND origin.origin_binding=?
-                      AND prior.updated_at<=? AND length(CAST(msg.text AS BLOB))<=? AND msg.id IN ({keys})
-                    ORDER BY msg.rowid
-                """, (selection.thread_id, current["rowid"], live.origin_binding,
-                      bound["created_at"], MAX_CONTEXT_BYTES, *accepted)).fetchall()
-                if len(previous) != len(accepted):
-                    return None
-                chars, octets = len(current["text"]), len(prompt)
-                texts = []
-                for row in previous:
-                    admitted = _exact_bytes(row["text"], accepted[row["id"]])
-                    if admitted is None:
+                yield (db, bound, current, prompt) if prompt is not None else None
+
+    @staticmethod
+    def _previous_rows(authority, selection, db, bound, current, ids=()):
+        # Both review and subsequent use use the same authority, provenance,
+        # completed operation and earlier-row filters. Only fixed SQL and
+        # parameter placeholders, never strings supplied by a caller.
+        terms = " AND msg.id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
+        return db.execute("""
+            SELECT msg.id, msg.text FROM assistant_messages msg
+            JOIN assistant_turn_operations prior
+              ON prior.user_message_id=msg.id AND prior.thread_id=msg.thread_id
+            JOIN assistant_mobile_turn_origins origin ON origin.operation_id=prior.id
+            WHERE msg.thread_id=? AND msg.role='user' AND msg.rowid<?
+              AND prior.state='complete' AND origin.origin_binding=?
+              AND prior.updated_at<=? AND length(CAST(msg.text AS BLOB))<=?
+              AND length(msg.text)<=?
+        """ + terms + " ORDER BY msg.rowid DESC LIMIT ?", (
+            selection.thread_id, current["rowid"], authority.origin_binding, bound["created_at"],
+            MAX_CONTEXT_BYTES, MAX_TEXT_CHARS, *ids, MAX_PRIOR)).fetchall()
+
+    def preview(self, authority, selection):
+        """Only a native reviewer gets this bounded, immutable exact preview."""
+        if (type(authority) is not MobileModelAuthority or not _valid(selection)
+                or selection.prior_user_texts or authority._thread_id != selection.thread_id):
+            return None
+        with self._owner._lock:
+            if not self._owner._ready():
+                return None
+            try:
+                with self._current(authority, selection) as scoped:
+                    if scoped is None:
                         return None
-                    chars += len(row["text"])
-                    octets += len(admitted)
-                    if chars > MAX_CONTEXT_CHARS or octets > MAX_CONTEXT_BYTES:
-                        return None
-                    texts.append(row["text"])
-                texts.append(current["text"])
-                return MobileModelContext(tuple(MappingProxyType({"role": "user", "text": v}) for v in texts))
+                    db, bound, current, prompt = scoped
+                    chars, octets = len(current["text"]), len(prompt)
+                    candidates = []
+                    for row in self._previous_rows(authority, selection, db, bound, current):
+                        text = row["text"]
+                        digest = sha256(text.encode("utf-8")).hexdigest()
+                        admitted = _exact_bytes(text, digest)
+                        if (admitted is None or compare_digest(digest, selection.current_text_sha256)
+                                or chars + len(text) > MAX_CONTEXT_CHARS
+                                or octets + len(admitted) > MAX_CONTEXT_BYTES):
+                            continue
+                        chars += len(text)
+                        octets += len(admitted)
+                        candidates.append(NativeHistoryCandidate(SelectedPriorUserText(row["id"], digest), text))
+                    out = NativeHistoryReview(selection, current["text"], tuple(reversed(candidates)))
+                return out if self._owner._ready() else None
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError):
+                return None
+
+    def _snapshot(self, authority, selection):
+        with self._current(authority, selection) as scoped:
+            if scoped is None:
+                return None
+            db, bound, current, prompt = scoped
+            accepted = {p.message_id: p.text_sha256 for p in selection.prior_user_texts}
+            if any(compare_digest(digest, selection.current_text_sha256) for digest in accepted.values()):
+                return None
+            prior = self._previous_rows(authority, selection, db, bound, current, tuple(accepted))
+            if len(prior) != len(accepted):
+                return None
+            chars, octets = len(current["text"]), len(prompt)
+            texts = []
+            for row in reversed(prior):
+                admitted = _exact_bytes(row["text"], accepted[row["id"]])
+                if admitted is None:
+                    return None
+                chars += len(row["text"])
+                octets += len(admitted)
+                if chars > MAX_CONTEXT_CHARS or octets > MAX_CONTEXT_BYTES:
+                    return None
+                texts.append(row["text"])
+            texts.append(current["text"])
+            return MobileModelContext(tuple(MappingProxyType({"role": "user", "text": v}) for v in texts))
 
     def approve(self, authority, selection, *, confirmed=False):
         """Native owner only: exact prior excerpts reviewed for this live attempt."""
@@ -209,3 +287,97 @@ def open_first_party_context(*, enabled=False, owner_control=None, assistant=Non
             return _FirstPartyContext(owner_control, assistant)
         except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
             return None
+
+
+class _NativeHistoryReviewer:
+    """One bounded owner callback at a time for this native chat assembly."""
+
+    def __init__(self, reader, callback, provider):
+        if (type(reader) is not _FirstPartyContext or not callable(callback)
+                or type(provider) is not LoopbackMobileTextProvider or not provider._enabled):
+            raise ValueError("exact scoped history reader, local provider and native callback required")
+        self._reader, self._callback, self._provider = reader, callback, provider
+        self._slot = Lock()
+
+    def for_send(self, authority):
+        return _NativeHistoryDispatch(self, authority)
+
+    def decide(self, review, deadline):
+        if deadline <= monotonic() or not self._slot.acquire(False):
+            raise _NativeHistoryRejected
+        result = Queue(maxsize=1)
+
+        def ask():
+            decision = _REVIEW_FAILED
+            try:
+                decision = self._callback(review)
+            except BaseException:
+                # Thread-local review failures do not log private native data.
+                pass
+            finally:
+                result.put_nowait(decision)
+                self._slot.release()
+
+        worker = Thread(target=ask, name="dot-native-history-review", daemon=True)
+        try:
+            worker.start()
+        except BaseException:
+            self._slot.release()
+            raise
+        try:
+            decision = result.get(timeout=max(0, deadline - monotonic()))
+        except Empty:
+            raise _NativeHistoryRejected from None
+        if monotonic() >= deadline or decision is _REVIEW_FAILED:
+            raise _NativeHistoryRejected
+        return decision
+
+
+@dataclass(frozen=True, repr=False)
+class _NativeHistoryDispatch:
+    reviewer: _NativeHistoryReviewer
+    authority: MobileModelAuthority
+
+    def fits(self, store, provider, binding):
+        return (type(self.reviewer) is _NativeHistoryReviewer
+                and self.reviewer._reader._assistant is store
+                and self.reviewer._provider is provider
+                and type(self.authority) is MobileModelAuthority
+                and compare_digest(self.authority.origin_binding, binding))
+
+    def prepare(self, selection, *, remaining_seconds):
+        reader = self.reviewer._reader
+        deadline = monotonic() + min(NATIVE_HISTORY_REVIEW_SECONDS, remaining_seconds)
+        review = reader.preview(self.authority, selection)
+        if review is None or monotonic() >= deadline:
+            raise _NativeHistoryRejected
+        if not review.candidates:
+            return None
+        decision = self.reviewer.decide(review, deadline)
+        if decision is None:
+            return None
+        if (type(decision) is not NativeHistoryDecision or decision.review is not review
+                or decision.confirmed is not True or type(decision.selected) is not tuple
+                or not 1 <= len(decision.selected) <= len(review.candidates)):
+            raise _NativeHistoryRejected
+        allowed = {item.source for item in review.candidates}
+        # Match exact selections only from this specific native preview. No
+        # arbitrary text, dataclass subclass, or context supplied by a callback.
+        if any(type(item) is not SelectedPriorUserText or type(item.message_id) is not str
+               or type(item.text_sha256) is not str or item not in allowed for item in decision.selected):
+            raise _NativeHistoryRejected
+        approved = reader.approve(self.authority, replace(selection, prior_user_texts=decision.selected),
+                                  confirmed=True)
+        if approved is None or monotonic() >= deadline:
+            raise _NativeHistoryRejected
+        return approved
+
+    def invoke(self, approval, current_context, *, still_within_budget):
+        # Called only by the provider boundary. Final source snapshot happens
+        # after its live probe, outside the coordinator lock/consent section.
+        # The scope locks and app read are all released before the HTTP call.
+        context = self.reviewer._reader.consume(self.authority, approval)
+        if (context is None or context.history[-1] != current_context.history[-1]
+                or not still_within_budget()):
+            raise _NativeHistoryRejected
+        return self.reviewer._provider._call_approved_history(context)

@@ -33,7 +33,11 @@ from mobile_readonly_protocol import (
 
 
 _PHONE_ROOT = "/mobile/chat/"
+_PAIR_ROOT = "/mobile/pair/"
 _ASSETS = MappingProxyType({
+    _PAIR_ROOT: ("mobile_first_party_pair.html", "text/html; charset=utf-8"),
+    _PAIR_ROOT + "mobile_first_party_pair.mjs": ("mobile_first_party_pair.mjs", "text/javascript; charset=utf-8"),
+    _PAIR_ROOT + "mobile_first_party_pair.css": ("mobile_first_party_pair.css", "text/css; charset=utf-8"),
     _PHONE_ROOT: ("mobile_first_party_phone.html", "text/html; charset=utf-8"),
     _PHONE_ROOT + "mobile_first_party_phone.mjs": ("mobile_first_party_phone.mjs", "text/javascript; charset=utf-8"),
     _PHONE_ROOT + "mobile_conversation_composer.mjs": ("mobile_conversation_composer.mjs", "text/javascript; charset=utf-8"),
@@ -302,12 +306,17 @@ class FirstPartyMobileHost:
 
 def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=None, thread_id=None,
                                   local_model=None, cert_file=None, key_file=None,
-                                  verify_private_directory=None):
-    """Start a private, ephemeral loopback host only with trusted explicit opt-in."""
+                                  verify_private_directory=None, native_history_review=None):
+    """Start the private loopback host. Optional history review is native-only.
+
+    Programmatic owners may supply a trusted local callback for separate
+    per-attempt review. No CLI, wire input, or product defaults enable it.
+    """
     if enabled is not True:
         return None
     if (type(thread_id) is not str or not _THREAD.fullmatch(thread_id)
-            or type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled):
+            or type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled
+            or (native_history_review is not None and not callable(native_history_review))):
         raise ValueError("select one existing conversation and enable a verified local text adapter")
     code_root = Path(__file__).resolve().parent
     assets = _asset_bundle(code_root)
@@ -337,7 +346,8 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
                                           binding_key=secrets.token_bytes(32), enabled=True)
         controls = open_mobile_model_owner_control(enabled=True, workspace=workspace, consent=consent)
         backend_chat = open_first_party_mobile_chat(enabled=True, endpoint=server.endpoint, assistant=assistant,
-                                                   owner_control=controls, local_model=local_model)
+                                                   owner_control=controls, local_model=local_model,
+                                                   native_history_review=native_history_review)
         browser_chat = open_first_party_browser_send(enabled=True, chat=backend_chat, thread_id=thread_id)
         if browser_chat is None:
             raise RuntimeError("could not bind private browser session scope")

@@ -1,4 +1,4 @@
-"""Unmounted composition for opt-in, explicitly requested local model turns.
+"""Opt-in composition for explicitly requested local model turns.
 
 One trusted workspace must use the same non-reentrant process-local mutex for
 all grants/revocations and the short calls below. The authority probe must
@@ -23,7 +23,8 @@ import re
 from threading import Lock
 from time import monotonic
 
-from assistant_store import AssistantStore, MAX_TURN_ATTEMPTS, TURN_ID
+from assistant_store import AssistantStore, MAX_TURN_ATTEMPTS, TURN_ID, utc
+from mobile_first_party_context import _NativeHistoryDispatch
 from mobile_model_call import InternalMobileModelDraft, MobileModelCallBoundary
 from mobile_model_context import (
     MAX_CONTEXT_BYTES, MAX_PRIOR, MAX_TEXT_CHARS, SelectedPriorUserText,
@@ -173,9 +174,10 @@ class MobileModelCoordinator:
         finally:
             self._gate.release()
 
-    def submit(self, request):
-        """Only a newly persisted operation can start this initial attempt."""
-        return self._run(request, expected_attempts=0, initial=True)
+    def submit(self, request, *, first_party_history=None):
+        """Only a fresh operation can invoke an optional in-process native review."""
+        return self._run(request, expected_attempts=0, initial=True,
+                         first_party_history=first_party_history)
 
     def resume(self, request, *, expected_attempts):
         """Continue only when an authorized caller supplies the displayed count."""
@@ -183,9 +185,13 @@ class MobileModelCoordinator:
             return None
         return self._run(request, expected_attempts=expected_attempts, initial=False)
 
-    def _run(self, request, *, expected_attempts, initial):
+    def _run(self, request, *, expected_attempts, initial, first_party_history=None):
         digest = _prompt_digest(request) if self._enabled else None
-        if digest is None or not self._gate.acquire(False):
+        if digest is None or (first_party_history is not None and (
+                not initial or request.prior_user_texts
+                or type(first_party_history) is not _NativeHistoryDispatch
+                or not first_party_history.fits(self._store, self._provider, request.origin_binding)
+                )) or not self._gate.acquire(False):
             return None
         aliases = {"origin_binding": request.origin_binding}
         thread, operation = request.thread_id, request.operation_id
@@ -220,8 +226,38 @@ class MobileModelCoordinator:
             self._gate.release()
 
         def same_attempt():
-            ack = self._ack(request)
-            return ack["state"] == "running" and ack["attempts"] == count
+            with self._store._tx():
+                row = self._store._bound_mobile_turn(thread, operation, request.origin_binding)
+                now = utc()
+                if (row["attempts"] != count or type(row["attempt_id"]) is not str
+                        or not compare_digest(row["attempt_id"], attempt)
+                        or not row["updated_at"] <= now
+                        or self._store._mobile_turn_ack(row, now)["state"] != "running"):
+                    return False
+                anchor = self._store._one("messages", row["user_message_id"])
+                return (anchor["thread_id"] == thread and anchor["role"] == "user"
+                        and anchor["text"] == request.text)
+
+        def within_budget():
+            moment = self._clock()
+            return _timestamp(moment) and started <= moment < deadline
+
+        provider = self._provider
+        if first_party_history is not None:
+            try:
+                moment = self._clock()
+                if not _timestamp(moment) or not started <= moment < deadline:
+                    return None
+                # The reviewer is invoked only after a new claim and after
+                # all initial locks are released. Replay/status/resume don't
+                # ask for review and cannot dispatch a history permit.
+                approval = first_party_history.prepare(selection, remaining_seconds=deadline - moment)
+            except Exception:
+                return None
+            if approval is not None:
+                def provider(current):
+                    return first_party_history.invoke(approval, current,
+                                                       still_within_budget=within_budget)
 
         def live_attempt():
             # Boundary calls this under our same gate and the short authority
@@ -230,7 +266,7 @@ class MobileModelCoordinator:
                 return request.origin_binding if authorized and same_attempt() else None
 
         boundary = MobileModelCallBoundary(
-            authority_gate=self._gate, live_authority=live_attempt, local_provider=self._provider,
+            authority_gate=self._gate, live_authority=live_attempt, local_provider=provider,
             enabled=True, clock=self._clock)
         draft = boundary.run(context, expected_authority=request.origin_binding, deadline=deadline)
         if type(draft) is not InternalMobileModelDraft or not self._gate.acquire(False):

@@ -7,8 +7,10 @@ preserve the raw target and all header occurrences, and pass its own exact
 endpoint object. Do not log requests, session material or reply bodies.
 
 The companion still needs separate SEND credential delivery; the read-only
-STATUS proof is not accepted here. No prior messages, global memory, tools
-or attachments are passed to the model. No body-controlled retries exist.
+STATUS proof is not accepted here. Ordinary sends stay current-only. A
+separately wired trusted native review may approve exact earlier user text;
+no wire parameters select it. No global memory, tools, attachments, or
+body-controlled retries exist.
 """
 from contextlib import contextmanager
 import json
@@ -17,6 +19,7 @@ from threading import Lock
 
 from assistant_store import TURN_ID
 from mobile_backend_local import bind_local_status_backend
+from mobile_first_party_context import _NativeHistoryReviewer, open_first_party_context
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_context import MAX_CONTEXT_BYTES, MAX_TEXT_CHARS
 from mobile_model_coordinator import (
@@ -62,7 +65,7 @@ def _wire_json(data):
 
 
 class FirstPartyMobileChat:
-    def __init__(self, *, endpoint, assistant, owner_control, local_model):
+    def __init__(self, *, endpoint, assistant, owner_control, local_model, native_history_review=None):
         if (type(endpoint) is not TrustedMobileEndpoint
                 or type(owner_control) is not OwnerMobileModelControl
                 or type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled
@@ -79,6 +82,12 @@ class FirstPartyMobileChat:
         self._assistant = assistant
         self._provider = local_model
         self._gate = Lock()
+        self._history = None
+        if native_history_review is not None:
+            if not callable(native_history_review):
+                raise ValueError("expected a trusted local owner history reviewer")
+            reader = open_first_party_context(enabled=True, owner_control=owner_control, assistant=assistant)
+            self._history = _NativeHistoryReviewer(reader, native_history_review, local_model)
 
     def reply(self, *, received_on, method, raw_target, headers, body=b""):
         """Handle only exact POST send/reply requests; all other input is denied."""
@@ -144,7 +153,8 @@ class FirstPartyMobileChat:
         )
         if target == SEND_ROUTE:
             request = TrustedMobileModelRequest(thread, operation, prompt, retained.origin_binding)
-            result = coordinator.submit(request)
+            native_history = self._history.for_send(retained) if self._history is not None else None
+            result = coordinator.submit(request, first_party_history=native_history)
             if type(result) is dict and type(result.get("state")) is str and result["state"] in _STATES:
                 return _wire_json({"state": result["state"]})
         elif target == REPLY_ROUTE:
@@ -158,9 +168,10 @@ class FirstPartyMobileChat:
 
 
 def open_first_party_mobile_chat(*, enabled=False, endpoint=None, assistant=None,
-                                owner_control=None, local_model=None):
+                                owner_control=None, local_model=None, native_history_review=None):
     """By default, do not inspect arguments, open stores or dispatch messages."""
     if enabled is not True:
         return None
     return FirstPartyMobileChat(endpoint=endpoint, assistant=assistant,
-                                owner_control=owner_control, local_model=local_model)
+                                owner_control=owner_control, local_model=local_model,
+                                native_history_review=native_history_review)
