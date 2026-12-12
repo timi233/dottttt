@@ -1,15 +1,18 @@
 """Installed Windows entry point. Own, never adopt, one loopback server."""
 import argparse
+from dataclasses import replace
 from pathlib import Path
 import os
 import queue
+import re
 import sqlite3
 import threading
 import webbrowser
+from weakref import ref
 
 from assistant_desktop import AssistantAPI, AssistantWindow
 from desktop import Desktop, LocalAPI
-from server import LoopbackPortUnavailable, serve
+from server import DesktopMobileLoopback, LoopbackPortUnavailable, serve
 
 CONTROL_TITLE = "Dottttt · 本机服务"
 
@@ -50,7 +53,11 @@ def startup_failure(exc):
 
 
 class Backend:
-    def __init__(self, db, port, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions"):
+    def __init__(self, db, port, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
+                 mobile_loopback=None):
+        if mobile_loopback is not None and type(mobile_loopback) is not DesktopMobileLoopback:
+            raise TypeError("expected approved in-process mobile configuration")
+        self._mobile_loopback = mobile_loopback
         self._ready = queue.Queue(maxsize=1)
         self._server = None
         self._error = None
@@ -62,7 +69,10 @@ class Backend:
             self._server = server
             self._ready.put(server.server_port)
         try:
-            serve(*self._args, on_ready=ready)
+            if self._mobile_loopback is None:
+                serve(*self._args, on_ready=ready)
+            else:
+                serve(*self._args, on_ready=ready, mobile_loopback=self._mobile_loopback)
         except Exception as exc:
             # Keep user-facing diagnosis, not a traceback retaining SQLite
             # connections/locks from a partially constructed workbench.
@@ -86,10 +96,216 @@ class Backend:
             self._thread.join()
 
 
+class _InstalledMobileOwner:
+    """Trusted owner handoff between the Windows backend worker and Tk.
+
+    Only an already-approved in-process configuration may create this bridge.
+    The private host still owns its app store and scope, does not expose an
+    approval route, and closes/revokes before server.serve closes the stores.
+    """
+
+    def __init__(self, root, db, approved, *, review_history=False):
+        if (threading.current_thread() is not threading.main_thread()
+                or type(approved) is not DesktopMobileLoopback
+                or type(approved.thread_id) is not str
+                or re.fullmatch(r"[0-9a-f]{32}", approved.thread_id) is None
+                or not callable(approved.on_owner_ready) or type(review_history) is not bool
+                or approved.native_history_review is not None):
+            raise ValueError("expected an already approved native conversation and TLS configuration")
+        self._approved = approved
+        self._db = os.path.normcase(str(Path(db).resolve(strict=True)))
+        identity = os.stat(self._db)
+        self._db_identity = (identity.st_dev, identity.st_ino)
+        self._root = ref(root)
+        self._port = None
+        self._handoff = queue.Queue(maxsize=1)
+        self._handoff_lock = threading.Lock()
+        self._closing = threading.Event()
+        self._host, self._assistant, self._access, self._window = None, None, None, None
+        from mobile_first_party_history_dialog import open_native_history_review
+        self._history = open_native_history_review(enabled=review_history, parent=root,
+                                                   scope_current=self._current_history)
+
+    def configuration(self):
+        return replace(self._approved, on_owner_ready=self._from_backend, native_history_review=self._history)
+
+    def _verified_workspace(self, host):
+        from assistant_store import AssistantStore
+        from mobile_backend_local import _main_database
+        from mobile_first_party_chat import FirstPartyMobileChat
+        from mobile_first_party_host import FirstPartyMobileHost
+        from mobile_first_party_send_bootstrap import FirstPartyBrowserSend
+        from mobile_model_owner_control import OwnerMobileModelControl
+
+        if type(host) is not FirstPartyMobileHost or not host._ready.is_set():
+            raise ValueError("expected the exact running first-party owner")
+        workspace = host._workspace
+        chat = host._server.chat
+        if type(chat) is not FirstPartyBrowserSend or type(chat._chat) is not FirstPartyMobileChat:
+            raise ValueError("expected the exact configured private host")
+        assistant = chat._chat._assistant
+        workbench = workspace._workbench()
+        if (type(host.owner_controls) is not OwnerMobileModelControl
+                or host.owner_controls._workspace is not workspace or chat._thread_id != self._approved.thread_id
+                or chat._workspace is not workspace or chat._chat._workspace is not workspace
+                or workbench is None or type(assistant) is not AssistantStore
+                or host.pairing is not workspace.pairing):
+            raise ValueError("mobile owner conversation or workspace does not match")
+        with assistant._tx():
+            database = os.path.normcase(str(Path(_main_database(assistant._db)).resolve(strict=True)))
+        identity = os.stat(database)
+        if database != self._db or (identity.st_dev, identity.st_ino) != self._db_identity:
+            raise ValueError("mobile owner conversation or workspace does not match")
+        return assistant, workbench
+
+    def _from_backend(self, host):
+        # Service startup thread. This stage verifies the actual bound objects
+        # and publishes a local-only handle without touching any Tcl variables.
+        self._verified_workspace(host)
+        with self._handoff_lock:
+            if self._closing.is_set():
+                raise ValueError("native mobile owner already closed")
+            self._handoff.put_nowait(host)
+        self._approved.on_owner_ready(host)
+
+    def attach(self, desktop_server):
+        """Tk thread: install only the handle from this same server startup."""
+        if (threading.current_thread() is not threading.main_thread()
+                or self._closing.is_set() or self._host is not None):
+            raise ValueError("expected a live native mobile handoff on the Tk thread")
+        try:
+            host = self._handoff.get_nowait()
+        except queue.Empty:
+            raise ValueError("expected a live native mobile handoff on the Tk thread") from None
+        assistant, workbench = self._verified_workspace(host)
+        port = getattr(desktop_server, "server_port", None)
+        if (getattr(desktop_server, "workbench", None) is not workbench
+                or getattr(getattr(desktop_server, "assistant", None), "store", None) is not assistant
+                or type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError("mobile owner does not belong to this desktop service")
+        from mobile_native_thread_access import open_native_thread_access
+        self._access = open_native_thread_access(enabled=True, controls=host.owner_controls,
+                                                 assistant=assistant)
+        self._host, self._assistant, self._port = host, assistant, port
+
+    def bind_window(self, window):
+        if (threading.current_thread() is not threading.main_thread()
+                or self._closing.is_set() or self._host is None or self._window is not None
+                or type(window) is not InstalledWindow or window.root is not self._root()
+                or window.api.port != self._port):
+            raise ValueError("expected one Tk window for the verified desktop service")
+        self._window = ref(window)
+
+    def _selected(self, thread_id):
+        window = self._window() if self._window is not None else None
+        host = self._host
+        return (not self._closing.is_set() and host is not None and host._ready.is_set()
+                and window is not None and window.chat_id == thread_id == self._approved.thread_id)
+
+    def _current_history(self, review):
+        # Main-thread UI liveness only: no IO, waits, or SQLite. The model
+        # boundary separately revalidates the exact origin/generation/lease.
+        return self._selected(review.selection.thread_id)
+
+    def select(self, phone, thread_id):
+        return self._access.select(phone, thread_id) if self._selected(thread_id) else None
+
+    def _share_target(self, phone, thread_id):
+        if not self._selected(thread_id):
+            return None
+        from mobile_model_consent_dialog import MobileModelDialogTarget
+        from mobile_pairing_owner import PairedPhone
+        if type(phone) is not PairedPhone:
+            return None
+        host = self._host
+        with host._workspace._lock:
+            view = host.owner_controls.snapshot(phone, thread_id)
+            if view.state != "not_shared":
+                return None
+            phones = host.pairing.snapshot().phones
+            if phone not in phones or sum(p.label == phone.label for p in phones) != 1:
+                return None
+            with self._assistant._tx():
+                db = self._assistant._db
+                row = db.execute("SELECT title FROM assistant_threads WHERE id=?", (thread_id,)).fetchone()
+                if row is None or db.execute(
+                        "SELECT 1 FROM assistant_threads WHERE id<>? AND title=? COLLATE NOCASE LIMIT 1",
+                        (thread_id, row[0])).fetchone():
+                    return None
+                return MobileModelDialogTarget(phone, thread_id, phone.label, row[0])
+
+    def share(self, phone, parent):
+        """One status-only owner action, independent of SEND and history."""
+        from tkinter import messagebox
+        thread = self._approved.thread_id
+        shown = self._share_target(phone, thread)
+        if shown is None:
+            return False
+        if not messagebox.askyesno(
+            "共享当前对话的状态？",
+            f"设备：{shown.phone_label}\n对话：{shown.thread_label}\n\n"
+            "将此设备的状态查看范围改为仅此对话。不共享聊天原文、文件或记忆，也不会允许续聊。",
+            parent=parent, default="no",
+        ):
+            return None
+        with self._host._workspace._lock:
+            # The nested native confirm can outlive a selected thread, phone,
+            # title, host, or another local authorization. Never carry it over.
+            if shown != self._share_target(phone, thread):
+                return False
+            return self._host.allow_status_for_thread(phone, confirmed=True)
+
+    def revoke(self, device_id, thread_id):
+        """Notification only, after successful native revocation."""
+        if self._history is not None:
+            if device_id is None and thread_id is None:
+                self._history.cancel()
+            elif thread_id is None or thread_id == self._approved.thread_id:
+                self._history.cancel_scope(device_id, self._approved.thread_id)
+
+    def close(self):
+        # Wake a blocked native callback before the server drains its host.
+        with self._handoff_lock:
+            self._closing.set()
+            # A startup/identity failure can leave a staged reference.
+            try:
+                staged = self._handoff.get_nowait()
+            except queue.Empty:
+                staged = None
+        if self._history is not None:
+            self._history.close()
+        # Only set the already-bound host's in-memory fence here (no SQLite,
+        # socket shutdown, or wait on Tk). serve() owns physical teardown,
+        # revocation and worker drain before it closes the workspace.
+        for host in (self._host, staged):
+            if host is not None:
+                host._ready.clear()
+
+
 class InstalledWindow(AssistantWindow):
-    def __init__(self, root, api):
-        self.files_window = None
+    def __init__(self, root, api, *, mobile_owner=None):
+        if mobile_owner is not None and type(mobile_owner) is not _InstalledMobileOwner:
+            raise TypeError("expected exact native mobile owner bridge")
+        self.files_window, self._installed_mobile = None, mobile_owner
+        if mobile_owner is not None:
+            # Do not start AssistantWindow's default refresh/timers on the
+            # wrong main window, service or port.
+            self.root, self.api = root, api
+            mobile_owner.bind_window(self)
         super().__init__(root, api)
+
+    def open_mobile_devices(self):
+        owner = self._installed_mobile
+        if owner is None:
+            return super().open_mobile_devices()
+        if self._mobile_dialog is not None and self._mobile_dialog.winfo_exists():
+            self._mobile_dialog.deiconify()
+            self._mobile_dialog.lift()
+            return
+        from mobile_pairing_dialog import MobilePairingDialog
+        self._mobile_dialog = MobilePairingDialog(
+            self.root, owner._host.pairing, select_thread=lambda phone: owner.select(phone, self.chat_id),
+            share_thread=owner.share, on_revoked=owner.revoke)
 
     def open_files(self):
         import tkinter as tk
@@ -104,15 +320,22 @@ class InstalledWindow(AssistantWindow):
         self.files_window.protocol("WM_DELETE_WINDOW", self.files_window.withdraw)
 
 
-def run_gui(port, web=False):
+def _clear_owned_timers(root):
+    # This launcher owns the entire Tcl interpreter. An outstanding app
+    # timer must not execute against the destroyed window on a later Tk run.
+    for timer in root.tk.splitlist(root.tk.call("after", "info")):
+        root.after_cancel(timer)
+
+
+def run_gui(port, web=False, *, root=None, mobile_owner=None):
     import tkinter as tk
     from tkinter import ttk
-    root = tk.Tk()
+    root = tk.Tk() if root is None else root
     control = tk.Toplevel(root)
     control.withdraw()
     control.title(CONTROL_TITLE)
     control.resizable(False, False)
-    app = InstalledWindow(root, AssistantAPI(port))
+    app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner)
     web_url = f"http://127.0.0.1:{port}/assistant"
     box = ttk.Frame(control, padding=20)
     box.pack(fill="both", expand=True)
@@ -157,7 +380,42 @@ def run_gui(port, web=False):
     try:
         root.mainloop()
     finally:
+        if mobile_owner is not None:
+            mobile_owner.close()
+            if app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
+                app._mobile_dialog.destroy()
+                app._mobile_dialog = None
+            _clear_owned_timers(root)
         root.destroy()
+
+
+def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web=False,
+                               review_history=False):
+    """Explicit, in-process-only composition. No CLI/env opt-in or route.
+
+    The caller must have already approved this exact private configuration.
+    Device pairing, status, SEND and per-attempt history remain separate.
+    """
+    import tkinter as tk
+    if threading.current_thread() is not threading.main_thread():
+        raise ValueError("desktop must own Tk on its main thread")
+    root = tk.Tk()
+    owner, backend = None, None
+    try:
+        owner = _InstalledMobileOwner(root, db, approved, review_history=review_history)
+        backend = Backend(db, port, model, model_url, mobile_loopback=owner.configuration())
+        actual_port = backend.start()
+        owner.attach(backend._server)
+        run_gui(actual_port, web, root=root, mobile_owner=owner)
+    finally:
+        if owner is not None:
+            owner.close()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+        if backend is not None:
+            backend.close()
 
 
 def main(argv=None):

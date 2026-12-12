@@ -736,6 +736,7 @@ class DesktopMobileLoopback:
     key_file: str | Path
     on_owner_ready: Callable
     verify_private_directory: Callable | None = None
+    native_history_review: Callable | None = None
 
 
 def _mobile_existing_file(value):
@@ -762,7 +763,8 @@ def _desktop_mobile_options(config, db, model, model_port):
     if (type(config) is not DesktopMobileLoopback or not callable(config.on_owner_ready)
             or type(config.thread_id) is not str or TASK_ID.fullmatch(config.thread_id) is None
             or any(not isinstance(x, (str, Path)) for x in (db, config.cert_file, config.key_file))
-            or config.verify_private_directory is not None and not callable(config.verify_private_directory)):
+            or config.verify_private_directory is not None and not callable(config.verify_private_directory)
+            or config.native_history_review is not None and not callable(config.native_history_review)):
         raise ValueError("手机续聊需要本机所有者明确选择会话和提供 TLS 配置。")
     from mobile_first_party_host import _tls_file
     from mobile_loopback_text_provider import LoopbackMobileTextProvider
@@ -796,7 +798,8 @@ def _desktop_mobile_options(config, db, model, model_port):
         # Don't log filesystem paths, TLS details or selected record IDs.
         raise ValueError("手机续聊的私有工作区或 TLS 文件不可用。") from None
     return dict(enabled=True, thread_id=config.thread_id, local_model=provider, cert_file=cert, key_file=key,
-                verify_private_directory=config.verify_private_directory)
+                verify_private_directory=config.verify_private_directory,
+                native_history_review=config.native_history_review)
 
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,

@@ -1,10 +1,10 @@
-"""Explicit first-party HTTPS phone host, currently literal loopback only.
+"""Explicit first-party HTTPS phone host; literal loopback by default.
 
 Trusted app code supplies already-open local owners, the owner's one selected
 conversation, an enabled local model, and existing certificate/key files
-outside the code directory. No runtime discovery, raw request logs, external
-listener, CLI, background model retries, or automatic startup is provided.
-Network publication and device trust are separate work, not implied here.
+outside the code directory. One native Linux private interface may be
+separately confirmed by trusted caller code; no wildcard/public listening,
+relay, CLI, automatic startup, OS configuration, or handset trust is implied.
 """
 from dataclasses import dataclass, field
 from email.utils import formatdate
@@ -176,25 +176,57 @@ class _Server(TCPServer):
     allow_reuse_address = False
     request_queue_size = MAX_WORKERS
 
-    def __init__(self, tls, ready):
+    def __init__(self, tls, ready, binding=None):
         self.tls = tls
         self.ready = ready
         self.lock = Lock()
         self.workers = {}
         self.stopped = False
-        # No address argument; this app lane cannot listen on LAN/public IPs.
-        super().__init__(("127.0.0.1", 0), None)
-        if self.server_address[0] != "127.0.0.1" or self.socket.family != socket.AF_INET:
+        self._private_binding = binding
+        self._next_device_check = 0.0
+        if binding is None:
+            super().__init__(("127.0.0.1", 0), None)
+            if self.server_address[0] != "127.0.0.1" or self.socket.family != socket.AF_INET:
+                self.server_close()
+                raise RuntimeError("expected literal IPv4 loopback")
+            self.endpoint = TrustedMobileEndpoint(f"https://127.0.0.1:{self.server_address[1]}")
+            return
+        super().__init__(binding.address, None, bind_and_activate=False)
+        try:
+            # Applying and verifying the kernel interface pin precedes bind.
+            # The listener authority is from preflight, never request headers.
+            binding.prepare_socket(self.socket)
+            self.server_bind()
+            if not binding.still_ready(self.socket):
+                raise ValueError("private handset listener did not acquire the approved interface")
+            self.endpoint = binding.endpoint
+            self.server_activate()
+        except BaseException:
             self.server_close()
-            raise RuntimeError("expected literal IPv4 loopback")
-        self.endpoint = TrustedMobileEndpoint(f"https://127.0.0.1:{self.server_address[1]}")
+            raise
+
+    def _require_private_device(self):
+        binding = self._private_binding
+        if binding is not None and (self.stopped or not binding.still_ready(self.socket)):
+            self.ready.clear()
+            self.refuse_and_disconnect()
+            raise OSError("approved private interface no longer verified")
+
+    def service_actions(self):
+        if self._private_binding is not None and monotonic() >= self._next_device_check:
+            self._next_device_check = monotonic() + .5
+            self._require_private_device()
 
     def configure(self, assets, pairing, chat):
         self.assets, self.pairing, self.chat = assets, pairing, chat
 
     def process_request(self, conn, peer):
+        binding = self._private_binding
+        permitted = peer[0] == "127.0.0.1" if binding is None else binding.permits_peer(peer)
+        if permitted and binding is not None:
+            self._require_private_device()
         with self.lock:
-            if (self.stopped or not self.ready.is_set() or peer[0] != "127.0.0.1"
+            if (self.stopped or not self.ready.is_set() or not permitted
                     or len(self.workers) >= MAX_WORKERS):
                 self.shutdown_request(conn)
                 return
@@ -307,11 +339,12 @@ class FirstPartyMobileHost:
 
 def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=None, thread_id=None,
                                   local_model=None, cert_file=None, key_file=None,
-                                  verify_private_directory=None, native_history_review=None):
-    """Start the private loopback host. Optional history review is native-only.
+                                  verify_private_directory=None, native_history_review=None,
+                                  private_network=None, confirm_private_network=False):
+    """Start the loopback host or one separately approved Linux interface.
 
-    Programmatic owners may supply a trusted local callback for separate
-    per-attempt review. No CLI, wire input, or product defaults enable it.
+    Private binding and per-attempt history review are separate trusted owner
+    options. No CLI, wire input, or product defaults enable either.
     """
     if enabled is not True:
         return None
@@ -321,15 +354,25 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
         raise ValueError("select one existing conversation and enable a verified local text adapter")
     code_root = Path(__file__).resolve().parent
     assets = _asset_bundle(code_root)
-    cert = _tls_file(cert_file, secret=False, code_root=code_root)
-    key = _tls_file(key_file, secret=True, code_root=code_root)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.set_alpn_protocols(["http/1.1"])
-    try:
-        tls.load_cert_chain(cert, key)
-    except (OSError, ssl.SSLError):
-        raise ValueError("private TLS certificate or key unavailable") from None
+    binding = None
+    if private_network is not None:
+        if confirm_private_network is not True:
+            raise ValueError("explicit local owner approval is required for the exact private interface")
+        from mobile_private_phone_network import prepare_private_phone_network
+        binding = prepare_private_phone_network(config=private_network, cert_file=cert_file, key_file=key_file)
+        tls = binding.context
+    elif confirm_private_network is not False:
+        raise ValueError("private transport approval requires the exact interface settings")
+    else:
+        cert = _tls_file(cert_file, secret=False, code_root=code_root)
+        key = _tls_file(key_file, secret=True, code_root=code_root)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.set_alpn_protocols(["http/1.1"])
+        try:
+            tls.load_cert_chain(cert, key)
+        except (OSError, ssl.SSLError):
+            raise ValueError("private TLS certificate or key unavailable") from None
     # Verify the same actual app database before acquiring a listening socket.
     backend = bind_local_status_backend(workspace_scope="first-party-local-host", assistant=assistant,
                                         workbench=workbench)
@@ -337,7 +380,7 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
             "threads": [{"id": thread_id}], "alerts": []}:
         raise ValueError("selected conversation unavailable")
     ready = Event()
-    server = _Server(tls, ready)
+    server = _Server(tls, ready, binding)
     workspace = None
     try:
         ready.set()

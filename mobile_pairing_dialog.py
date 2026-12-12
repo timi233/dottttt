@@ -18,9 +18,12 @@ class MobilePairingDialog(tk.Toplevel):
     With no controller the window explains why mobile access is unavailable.
     """
 
-    def __init__(self, parent, controller=None, *, clock=time.monotonic, select_thread=None):
+    def __init__(self, parent, controller=None, *, clock=time.monotonic, select_thread=None,
+                 share_thread=None, on_revoked=None):
         if controller is not None and type(controller) is not OwnerMobilePairing:
             raise TypeError("expected a local OwnerMobilePairing controller")
+        if any(fn is not None and not callable(fn) for fn in (share_thread, on_revoked)):
+            raise TypeError("expected trusted native scope callbacks")
         super().__init__(parent)
         self.withdraw()
         self.title("手机与设备")
@@ -35,7 +38,9 @@ class MobilePairingDialog(tk.Toplevel):
         self._phones = object()
         self._device_buttons = {}
         self._thread_buttons = {}
+        self._share_buttons = {}
         self._select_thread = select_thread
+        self._share_thread, self._on_revoked = share_thread, on_revoked
         self._thread_dialog = None
         self._status = tk.StringVar(self)
         self._notice = tk.StringVar(self)
@@ -114,6 +119,7 @@ class MobilePairingDialog(tk.Toplevel):
         self._phones = phones
         self._device_buttons.clear()
         self._thread_buttons.clear()
+        self._share_buttons.clear()
         for child in self._device_frame.winfo_children():
             child.destroy()
         if not phones:
@@ -131,6 +137,22 @@ class MobilePairingDialog(tk.Toplevel):
                 manage = ttk.Button(row, text="当前对话的续聊权限", command=lambda p=phone: self._open_thread(p))
                 manage.pack(side="right", padx=(2, 6))
                 self._thread_buttons[phone.device_id] = manage
+            if self._share_thread is not None:
+                share = ttk.Button(row, text="共享当前对话状态…", command=lambda p=phone: self._share(p))
+                share.pack(side="right", padx=(2, 6))
+                self._share_buttons[phone.device_id] = share
+
+    def _share(self, phone):
+        result = self._action(lambda: self._share_thread(phone, self))
+        if result is True:
+            self._notice.set("已共享当前对话的状态。续聊和历史原文仍要单独允许。")
+        elif result is False:
+            self._notice.set("未更改权限：请选中此连接绑定的对话，再核对设备。")
+        self._refresh()
+
+    def _notify_revoked(self, device_id, thread_id=None):
+        if self._on_revoked is not None:
+            self._action(lambda: self._on_revoked(device_id, thread_id))
 
     def _open_thread(self, phone):
         from mobile_model_consent_dialog import MobileModelConsentDialog
@@ -149,6 +171,7 @@ class MobilePairingDialog(tk.Toplevel):
         self._thread_dialog = MobileModelConsentDialog(
             self, enabled=True, controls=controls, target=target,
             selection_current=lambda: self._select_thread(phone) == (controls, target),
+            on_revoked=self._on_revoked,
         )
 
     def _refresh(self):
@@ -259,6 +282,7 @@ class MobilePairingDialog(tk.Toplevel):
             return
         revoked = self._action(lambda: self._controller.revoke(phone, confirmed=True))
         if revoked is True:
+            self._notify_revoked(phone.device_id)
             self._notice.set(f"已解除 {phone.label} 的配对。")
         elif revoked is False:
             self._notice.set("这台设备已经不在配对列表。")
@@ -272,6 +296,8 @@ class MobilePairingDialog(tk.Toplevel):
             return
         count = self._action(lambda: self._controller.revoke_all(confirmed=True))
         if type(count) is int:
+            if count > 0:
+                self._notify_revoked(None)
             self._hide_invite()
             self._notice.set("已清除现有设备的配对和所有未完成的邀请。")
         self._refresh()
@@ -284,4 +310,15 @@ class MobilePairingDialog(tk.Toplevel):
         self._phone_code.set("")
         self._desk_code.set("")
         self._comparison = None
+        injected_scope = self._share_thread is not None or self._on_revoked is not None
+        self._share_thread = self._on_revoked = None
         super().destroy()
+        if injected_scope:
+            # Release Tk-owned variables on Tk, not on a service worker
+            # that may next collect the closed window's Python references.
+            self._thread_dialog = self._select_thread = None
+            self._status = self._notice = self._invite_secret = self._invite_hint = None
+            self._desk_code = self._phone_code = None
+            self._device_buttons.clear()
+            self._thread_buttons.clear()
+            self._share_buttons.clear()

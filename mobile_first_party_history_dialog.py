@@ -181,7 +181,7 @@ class _HistoryWindow(tk.Toplevel):
             decide(selected)
 
     def set_remaining(self, seconds):
-        self._time.configure(text=f"请在 {max(0, ceil(seconds))} 秒内确认。超时不会发送历史。")
+        self._time.configure(text=f"请在 {max(0, ceil(seconds))} 秒内确认。超时会取消这次请求。")
 
     def destroy(self):
         choices, self._choices = self._choices, []
@@ -245,6 +245,18 @@ class _NativeHistoryTkReview:
         with self._mutex:
             if self._pending is not None:
                 self._end_locked(self._pending, _CANCEL)
+
+    def cancel_scope(self, device_id, thread_id):
+        """Cancel just the exact native device/thread, without accessing Tk."""
+        if type(device_id) is not str or type(thread_id) is not str:
+            return False
+        with self._mutex:
+            pending = self._pending
+            if (pending is None or pending.review._device_id != device_id
+                    or pending.review.selection.thread_id != thread_id):
+                return False
+            self._end_locked(pending, _CANCEL)
+            return True
 
     def close(self):
         """Stop all reviews permanently. Next Tk tick removes the popup and timer."""

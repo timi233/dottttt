@@ -20,6 +20,8 @@ UNRELATED_THREAD = "Synthetic-local-reminder"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from windows.mobile_bundle import verify_phone_package
+
 
 def until(fn, why, timeout=25):
     end = time.monotonic() + timeout
@@ -546,7 +548,7 @@ def test_install(setup, tmp):
     args = [str(setup), *flags, "/DIR=" + str(appdir)]
     subprocess.run(args, check=True, timeout=120)
     app = appdir / "Dottttt.exe"
-    assert app.is_file()
+    verify_phone_package(app)  # Read installed assets/code before launching any app.
     # No Python on the *application* PATH; Python is only the outer CI test driver.
     env = dict(os.environ, LOCALAPPDATA=str(profile), PATH=os.path.join(os.environ["SystemRoot"],"System32"))
     db = profile / "Dottttt" / "data" / "assistant.sqlite"
@@ -645,6 +647,7 @@ def test_install(setup, tmp):
     task_id = cycle(True)
     uninstall()
     subprocess.run(args,check=True,timeout=120)
+    verify_phone_package(app)
     assert cycle(False, task_id) == task_id
     assert cycle(False, task_id, verify_after_restart=True) == task_id
     uninstall()

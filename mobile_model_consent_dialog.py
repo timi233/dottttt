@@ -73,10 +73,11 @@ class MobileModelConsentDialog(tk.Toplevel):
     """One immutable device/conversation target, no app or route wiring."""
 
     def __init__(self, parent, *, enabled=False, controls=None, target=None, clock=time.time,
-                 selection_current=None):
+                 selection_current=None, on_revoked=None):
         active = enabled is True
         if active and (type(controls) is not OwnerMobileModelControl
-                       or type(target) is not MobileModelDialogTarget or not callable(clock)):
+                       or type(target) is not MobileModelDialogTarget or not callable(clock)
+                       or (on_revoked is not None and not callable(on_revoked))):
             raise TypeError("expected an enabled local owner control and exact selected scope")
         super().__init__(parent)
         self.withdraw()
@@ -91,6 +92,7 @@ class MobileModelConsentDialog(tk.Toplevel):
         self._timer = None
         self._closed = False
         self._selection_current = selection_current if active else None
+        self._on_revoked = on_revoked if active else None
         self._selection_lost = False
         self._confirming = False
         self._status = tk.StringVar(self)
@@ -251,6 +253,11 @@ class MobileModelConsentDialog(tk.Toplevel):
         if result is True and current is not None and (
                 (action == "allow" and current.state == "allowed")
                 or (action == "revoke" and current.state == "available")):
+            if action == "revoke" and self._on_revoked is not None:
+                try:
+                    self._on_revoked(target.device.device_id, target.thread_id)
+                except Exception:
+                    pass  # The underlying revoke already succeeded.
             self._notice.set("已允许续聊。" if action == "allow" else "已撤回续聊权限。")
         else:
             self._notice.set("没有确认这项更改。请先核对当前状态。")
@@ -263,7 +270,11 @@ class MobileModelConsentDialog(tk.Toplevel):
             self.after_cancel(self._timer)
             self._timer = None
         self._target = self._controls = self._clock = self._view = self._selection_current = None
+        injected_scope = self._on_revoked is not None
+        self._on_revoked = None
         self._status.set("")
         self._expiry.set("")
         self._notice.set("")
         super().destroy()
+        if injected_scope:
+            self._status = self._expiry = self._notice = None

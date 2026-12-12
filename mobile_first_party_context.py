@@ -48,6 +48,7 @@ class NativeHistoryReview:
     current_text: str
     candidates: tuple[NativeHistoryCandidate, ...]
     deadline: float | None = None  # Absolute monotonic cutoff supplied by native dispatch.
+    _device_id: str | None = None  # Native cancellation binding only; never display or serialize.
 
 
 @dataclass(frozen=True, repr=False)
@@ -354,7 +355,7 @@ class _NativeHistoryDispatch:
             raise _NativeHistoryRejected
         if not review.candidates:
             return None
-        review = replace(review, deadline=deadline)
+        review = replace(review, deadline=deadline, _device_id=self.authority._device_id)
         decision = self.reviewer.decide(review, deadline)
         if decision is None:
             return None
