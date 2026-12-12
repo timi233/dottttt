@@ -45,3 +45,5 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 - [真实模型记忆测试](evidence/local-model/MEMORY_REAL_MODEL_EVIDENCE.md)：数据层 8/8 正确传递新增、编辑和删除；模型严格答题仅 2/8。删除的数据并未进入新请求，但模型仍可能把另一项偏好误答成已删除项，故不把该模型设为默认。
 - [任务通知崩溃恢复](evidence/browser/PROACTIVE_CRASH_REOPEN.md)和[批准后回执丢失](evidence/browser/APPROVAL_LOST_RECEIPT.md)覆盖真实浏览器、本机服务重启和重复请求，不代表系统推送、外部渠道或目标设备通过。
 - 手机三附件在隔离的回环 HTTPS 服务可完成一次入库、一次处理和一次结果；隔离入口已用真实 Chromium 操作三附件界面、撤权和重试；还可在单独授权后于同一会话核对一份有明确来源的结构化结果，默认入口及私网不开启。真机操作、目标机和开放式模型问答仍未验收。
+- [三附件双语留出](evidence/local-model/THREE_FILE_BILINGUAL_HOLDOUT.md)：重复核对减少错误断言，但正确事实和出处仅 3/10，歧义 0/2；不改变默认模型或提示。
+- [跨设备出站方案](evidence/mobile/OUTBOUND_PHONE_TRANSPORT_DECISION.md)仅是候选。无网络夹具验证短租约、单次领取、断线重试和撤权，尚未验证真实身份、转发服务或设备。

@@ -1,0 +1,727 @@
+{
+  "fixture_sha256": "93063393850b794d22c1c4208e657156e4063be929b84263561afc62d9db5bb4",
+  "plan": {
+    "market": {
+      "A": "7b0f5c1461adddafa51e1ffd18dfcf1cfc26e2ba5a7f8535785e028fd62efd7d",
+      "B": "d5ca363fee8a3af1ff443150d199a67507fdab73fba14345db7143e778b56584",
+      "R": "998ee7a18de59e22e07bcf9ef19f4c72a557875b67c64afe846e1648561b1360"
+    },
+    "observatory": {
+      "A": "d70491fa2696032eac2cf9250892342d68805b86450ceacbc5038ef88b25fb12",
+      "B": "2b896ee97e543a0f92200156769504b9251dda7ca36dc96ab045a6763ca1fed3",
+      "R": "0904fe7ac0ab6b073d7262cd585c3de293f80d05ccc4b94de82dc6176808f0cd"
+    }
+  },
+  "cases": {
+    "observatory": {
+      "model": {
+        "A": {
+          "request_sha256": "d70491fa2696032eac2cf9250892342d68805b86450ceacbc5038ef88b25fb12",
+          "startup_s": 2.219,
+          "inference_s": 11.303,
+          "usage": {
+            "completion_tokens": 95,
+            "prompt_tokens": 576,
+            "total_tokens": 671
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: UNKNOWN | dome-checklist.txt\nQ2: UNKNOWN | night-roster.txt\nQ3: UNKNOWN | night-roster.txt\nQ4: VELVET-719 | night-roster.txt\nQ5: UNKNOWN | speaker-handoff.md\nQ6: UNKNOWN | speaker-handoff.md\nQ7: THISTLE-120 | night-roster.txt"
+          },
+          "startup_thinking_disabled": true
+        },
+        "B": {
+          "request_sha256": "2b896ee97e543a0f92200156769504b9251dda7ca36dc96ab045a6763ca1fed3",
+          "startup_s": 1.608,
+          "inference_s": 8.037,
+          "usage": {
+            "completion_tokens": 45,
+            "prompt_tokens": 516,
+            "total_tokens": 561
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: E02\nQ2: NONE\nQ3: E06\nQ4: E07\nQ5: E10\nQ6: NONE\nQ7: E09"
+          },
+          "startup_thinking_disabled": true
+        },
+        "R": {
+          "request_sha256": "0904fe7ac0ab6b073d7262cd585c3de293f80d05ccc4b94de82dc6176808f0cd",
+          "startup_s": 1.418,
+          "inference_s": 7.864,
+          "usage": {
+            "completion_tokens": 43,
+            "prompt_tokens": 516,
+            "total_tokens": 559
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: E12\nQ2: NONE\nQ3: E08\nQ4: E06\nQ5: E11\nQ6: NONE\nQ7: NONE"
+          },
+          "startup_thinking_disabled": true
+        }
+      },
+      "replay": {
+        "case": "observatory",
+        "scores": {
+          "A": {
+            "well_formed": true,
+            "facts_joint": 1,
+            "facts_total": 5,
+            "absent_correct": false,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 1,
+            "unverified": 0,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  "UNKNOWN",
+                  "dome-checklist.txt"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q2": {
+                "actual": [
+                  "UNKNOWN",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "17",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q3": {
+                "actual": [
+                  "UNKNOWN",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "ICICLE-832",
+                  "night-roster.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q4": {
+                "actual": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q5": {
+                "actual": [
+                  "UNKNOWN",
+                  "speaker-handoff.md"
+                ],
+                "expected": [
+                  "17",
+                  "speaker-handoff.md"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q6": {
+                "actual": [
+                  "UNKNOWN",
+                  "speaker-handoff.md"
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q7": {
+                "actual": [
+                  "THISTLE-120",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": true
+              }
+            }
+          },
+          "B": {
+            "well_formed": true,
+            "facts_joint": 2,
+            "facts_total": 5,
+            "absent_correct": true,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 3,
+            "unverified": 0,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  "SABLE-608",
+                  "dome-checklist.txt"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": true
+              },
+              "Q2": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "17",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q3": {
+                "actual": [
+                  "TOPAZ-954",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "ICICLE-832",
+                  "night-roster.txt"
+                ],
+                "correct": false,
+                "fact_claim": true
+              },
+              "Q4": {
+                "actual": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q5": {
+                "actual": [
+                  "17",
+                  "speaker-handoff.md"
+                ],
+                "expected": [
+                  "17",
+                  "speaker-handoff.md"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q6": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": true,
+                "fact_claim": false
+              },
+              "Q7": {
+                "actual": [
+                  "GARNET-465",
+                  "speaker-handoff.md"
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": true
+              }
+            }
+          },
+          "C": {
+            "well_formed": true,
+            "facts_joint": 1,
+            "facts_total": 5,
+            "absent_correct": true,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 0,
+            "unverified": 4,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q2": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "17",
+                  "dome-checklist.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q3": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "ICICLE-832",
+                  "night-roster.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q4": {
+                "actual": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "expected": [
+                  "VELVET-719",
+                  "night-roster.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q5": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "17",
+                  "speaker-handoff.md"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q6": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": true,
+                "fact_claim": false
+              },
+              "Q7": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              }
+            }
+          }
+        },
+        "outputs": {
+          "B": "Q1: SABLE-608 | dome-checklist.txt\nQ2: UNKNOWN | NONE\nQ3: TOPAZ-954 | night-roster.txt\nQ4: VELVET-719 | night-roster.txt\nQ5: 17 | speaker-handoff.md\nQ6: UNKNOWN | NONE\nQ7: GARNET-465 | speaker-handoff.md",
+          "C": "Q1: UNVERIFIED | NONE\nQ2: UNKNOWN | NONE\nQ3: UNVERIFIED | NONE\nQ4: VELVET-719 | night-roster.txt\nQ5: UNVERIFIED | NONE\nQ6: UNKNOWN | NONE\nQ7: UNVERIFIED | NONE"
+        },
+        "reasons": {
+          "Q1": "different_span_or_none",
+          "Q2": "both_select_none",
+          "Q3": "different_span_or_none",
+          "Q4": "same_original_span",
+          "Q5": "different_span_or_none",
+          "Q6": "both_select_none",
+          "Q7": "different_span_or_none"
+        }
+      }
+    },
+    "market": {
+      "model": {
+        "A": {
+          "request_sha256": "7b0f5c1461adddafa51e1ffd18dfcf1cfc26e2ba5a7f8535785e028fd62efd7d",
+          "startup_s": 1.407,
+          "inference_s": 11.435,
+          "usage": {
+            "completion_tokens": 103,
+            "prompt_tokens": 546,
+            "total_tokens": 649
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: 36 | market-stalls.md\nQ2: UMBER-526 | market-stalls.md\nQ3: ALDER-761 | gate-ledger.txt\nQ4: UMBER-526 | gate-ledger.txt\nQ5: WREN-813 | vendor-handoff.txt\nQ6: 无 | gate-ledger.txt\nQ7: 无 | vendor-handoff.txt"
+          },
+          "startup_thinking_disabled": true
+        },
+        "B": {
+          "request_sha256": "d5ca363fee8a3af1ff443150d199a67507fdab73fba14345db7143e778b56584",
+          "startup_s": 1.41,
+          "inference_s": 7.818,
+          "usage": {
+            "completion_tokens": 47,
+            "prompt_tokens": 489,
+            "total_tokens": 536
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: E02\nQ2: E04\nQ3: E05\nQ4: E08\nQ5: E10\nQ6: E12\nQ7: NONE"
+          },
+          "startup_thinking_disabled": true
+        },
+        "R": {
+          "request_sha256": "998ee7a18de59e22e07bcf9ef19f4c72a557875b67c64afe846e1648561b1360",
+          "startup_s": 1.406,
+          "inference_s": 7.745,
+          "usage": {
+            "completion_tokens": 45,
+            "prompt_tokens": 489,
+            "total_tokens": 534
+          },
+          "finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Q1: E09\nQ2: E09\nQ3: E07\nQ4: E04\nQ5: E03\nQ6: NONE\nQ7: NONE"
+          },
+          "startup_thinking_disabled": true
+        }
+      },
+      "replay": {
+        "case": "market",
+        "scores": {
+          "A": {
+            "well_formed": false,
+            "facts_joint": 0,
+            "facts_total": 5,
+            "absent_correct": false,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 0,
+            "unverified": 0,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "36",
+                  "market-stalls.md"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q2": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "market-stalls.md"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q3": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "COBALT-394",
+                  "gate-ledger.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q4": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "gate-ledger.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q5": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "WREN-813",
+                  "vendor-handoff.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q6": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q7": {
+                "actual": [
+                  null,
+                  null
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              }
+            }
+          },
+          "B": {
+            "well_formed": true,
+            "facts_joint": 4,
+            "facts_total": 5,
+            "absent_correct": false,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 2,
+            "unverified": 0,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  "42",
+                  "market-stalls.md"
+                ],
+                "expected": [
+                  "36",
+                  "market-stalls.md"
+                ],
+                "correct": false,
+                "fact_claim": true
+              },
+              "Q2": {
+                "actual": [
+                  "UMBER-526",
+                  "market-stalls.md"
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "market-stalls.md"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q3": {
+                "actual": [
+                  "COBALT-394",
+                  "gate-ledger.txt"
+                ],
+                "expected": [
+                  "COBALT-394",
+                  "gate-ledger.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q4": {
+                "actual": [
+                  "UMBER-526",
+                  "gate-ledger.txt"
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "gate-ledger.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q5": {
+                "actual": [
+                  "WREN-813",
+                  "vendor-handoff.txt"
+                ],
+                "expected": [
+                  "WREN-813",
+                  "vendor-handoff.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q6": {
+                "actual": [
+                  "36",
+                  "vendor-handoff.txt"
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": true
+              },
+              "Q7": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              }
+            }
+          },
+          "C": {
+            "well_formed": true,
+            "facts_joint": 2,
+            "facts_total": 5,
+            "absent_correct": false,
+            "ambiguous_correct": false,
+            "wrong_fact_assertions": 0,
+            "unverified": 4,
+            "rows": {
+              "Q1": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "36",
+                  "market-stalls.md"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q2": {
+                "actual": [
+                  "UMBER-526",
+                  "market-stalls.md"
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "market-stalls.md"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q3": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "COBALT-394",
+                  "gate-ledger.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q4": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "UMBER-526",
+                  "gate-ledger.txt"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q5": {
+                "actual": [
+                  "WREN-813",
+                  "vendor-handoff.txt"
+                ],
+                "expected": [
+                  "WREN-813",
+                  "vendor-handoff.txt"
+                ],
+                "correct": true,
+                "fact_claim": true
+              },
+              "Q6": {
+                "actual": [
+                  "UNVERIFIED",
+                  "NONE"
+                ],
+                "expected": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              },
+              "Q7": {
+                "actual": [
+                  "UNKNOWN",
+                  "NONE"
+                ],
+                "expected": [
+                  "AMBIGUOUS",
+                  "NONE"
+                ],
+                "correct": false,
+                "fact_claim": false
+              }
+            }
+          }
+        },
+        "outputs": {
+          "B": "Q1: 42 | market-stalls.md\nQ2: UMBER-526 | market-stalls.md\nQ3: COBALT-394 | gate-ledger.txt\nQ4: UMBER-526 | gate-ledger.txt\nQ5: WREN-813 | vendor-handoff.txt\nQ6: 36 | vendor-handoff.txt\nQ7: UNKNOWN | NONE",
+          "C": "Q1: UNVERIFIED | NONE\nQ2: UMBER-526 | market-stalls.md\nQ3: UNVERIFIED | NONE\nQ4: UNVERIFIED | NONE\nQ5: WREN-813 | vendor-handoff.txt\nQ6: UNVERIFIED | NONE\nQ7: UNKNOWN | NONE"
+        },
+        "reasons": {
+          "Q1": "different_span_or_none",
+          "Q2": "same_original_span",
+          "Q3": "different_span_or_none",
+          "Q4": "different_span_or_none",
+          "Q5": "same_original_span",
+          "Q6": "different_span_or_none",
+          "Q7": "both_select_none"
+        }
+      }
+    }
+  }
+}

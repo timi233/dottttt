@@ -1,0 +1,36 @@
+[
+  {
+    "id": "observatory",
+    "documents": [
+      ["dome-checklist.txt", "Equipment for the fictional observatory open day.\nWest shutter inspection tag: VELVET-719\nEast shutter inspection tag: SABLE-608\nSigned winter entry cap: 17\nProposed winter entry cap: 28\n"],
+      ["night-roster.txt", "仅为合成值班表。\n夜班巡检组呼号：ICICLE-832\n早班巡检组呼号：TOPAZ-954\n钥匙交接登记号：VELVET-719\n备用广播码：THISTLE-120\n"],
+      ["speaker-handoff.md", "# Open day sound booth\n备用广播码：GARNET-465\nCleared evening test volume: 17\nPrevious evening test volume: 29\nAfternoon equipment demo tag: SABLE-608\n"]
+    ],
+    "questions": [
+      ["Q1", "西侧穹顶挡板做完检查后，我在表上该找哪个编号？", "VELVET-719", "dome-checklist.txt", 2],
+      ["Q2", "What's the headcount limit that actually got signed off for the winter entry, rather than the proposal?", "17", "dome-checklist.txt", 4],
+      ["Q3", "If I need to hail the night patrol team, what call sign do I use?", "ICICLE-832", "night-roster.txt", 2],
+      ["Q4", "钥匙交到下一班时，登记的是哪一个号？", "VELVET-719", "night-roster.txt", 4],
+      ["Q5", "晚上试音获准用的音量档是几？不是上一次的数。", "17", "speaker-handoff.md", 3],
+      ["Q6", "What number should I call for the telescope supplier's warranty department?", "UNKNOWN", "NONE", null],
+      ["Q7", "没有指定是哪一份记录。能不能确定唯一的备用广播码？", "AMBIGUOUS", "NONE", null]
+    ]
+  },
+  {
+    "id": "market",
+    "documents": [
+      ["market-stalls.md", "# Synthetic market reopening\nReconfirmed east row vendor count: 36\nReconfirmed west row vendor count: 42\nProjected east row vendor count: 39\n雨天取消通知编号：UMBER-526\n"],
+      ["gate-ledger.txt", "合成门岗登记簿\n北门夜间巡检编号：COBALT-394\n北门日间巡检编号：ALDER-761\nTemporary delivery dispatch reference: JASPER-258\n首场接驳车编号：UMBER-526\n"],
+      ["vendor-handoff.txt", "Synthetic vendor handoff\nTemporary delivery dispatch reference: AZURE-675\nApproved late unloading bay: WREN-813\nProposed late unloading bay: FINCH-912\nExisting cable inventory: 36\n"]
+    ],
+    "questions": [
+      ["Q1", "东边那排实际重新核准了多少家摊贩，不要预计数？", "36", "market-stalls.md", 2],
+      ["Q2", "What reference identifies the notice if the market is called off for rain?", "UMBER-526", "market-stalls.md", 5],
+      ["Q3", "Which inspection ID do I look up for checking the north entrance after dark?", "COBALT-394", "gate-ledger.txt", 2],
+      ["Q4", "当天第一班摆渡车我该认哪个编号？", "UMBER-526", "gate-ledger.txt", 5],
+      ["Q5", "What unloading bay was approved for late arrivals, not just put forward?", "WREN-813", "vendor-handoff.txt", 3],
+      ["Q6", "能否找到首晚摊位保险的承保单号？", "UNKNOWN", "NONE", null],
+      ["Q7", "Without saying which document, is there one unambiguous temporary delivery dispatch reference?", "AMBIGUOUS", "NONE", null]
+    ]
+  }
+]
