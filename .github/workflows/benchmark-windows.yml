@@ -11,7 +11,8 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 8
+    # Preserve the full regression and HTTP/Tk checks on slower hosted runners.
+    timeout-minutes: 12
     env:
       PYTHONUTF8: "1"
     steps:

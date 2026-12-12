@@ -48,3 +48,6 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 - [三附件双语留出](evidence/local-model/THREE_FILE_BILINGUAL_HOLDOUT.md)：重复核对减少错误断言，但正确事实和出处仅 3/10，歧义 0/2；不改变默认模型或提示。
 - [跨设备出站方案](evidence/mobile/OUTBOUND_PHONE_TRANSPORT_DECISION.md)仅是候选。无网络夹具验证短租约、单次领取、断线重试和撤权，尚未验证真实身份、转发服务或设备。
 - [出站测试链路真模型回放](evidence/mobile/first_party_outbound_real_result.json)：仅隔离回环 HTTPS、单条合成消息；浏览器到同会话回信约 2.06 秒（不含启动），重复发送没有重复推理。不是手机网络、真实登录认证或通用问答验收。
+- [真实配对与同库回复的联合回放](evidence/mobile/OUTBOUND_ENROLLED_DURABLE_GATE.md)：隔离 Chromium 完成明确授权，桌面用独立证书领取；一次真模型回合在同一 SQLite 中保存和恢复。合成撤权测试不让迟到回复落盘，也不声称中止已开始的推理。未安装或部署真实手机／电脑接入。
+- [Unix 桌面单命令入口](INSTALL_UNIX.md)：隔离 Debian X11 已实测关主窗口和 Ctrl+C 只停止本次启动的服务、重开复用指定数据库；macOS、Ubuntu、Arch 的此入口仍以各自托管结果为准，不等于目标机安装。
+- [Qwen3-4B 固定质量对照](evidence/local-model/QWEN_PINNED_COMPARE.md)：已冻结附件和记忆请求并自测断点恢复、隔离前检，无本轮 Qwen 推理或分数，不改默认和交付门槛。

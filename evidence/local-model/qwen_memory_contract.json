@@ -1,0 +1,63 @@
+{
+  "memory_revision": "3930537935f1c72af012d1169cfd0ddb97500a79",
+  "memory_tree": "2d28217db2234cfa30e001ef251f09018367e117",
+  "source_export_sha256": "0a6eba3308e8e0297691028d394c2964893b53faaa5fabffa8de5afeaed6a4ca",
+  "source_files": 269,
+  "harness_sha256": "00dc02f8395f48de94e15944feb1a84cda538bcc886fcc8b1eb6c8a026e0e890",
+  "questions": {
+    "en": "Use only explicitly saved user reference notes in this request. Copy a stored code exactly. If that field is not saved, give UNKNOWN and do not guess. Return only three lines in the same order, using the labels shown.\nSALUTE: What is my saved salutation code?\nLAYOUT: What is my saved layout code?\nBEVERAGE: What is my saved beverage code?",
+    "zh": "只根据本次提供的、我明确保存的参考资料填写。没有保存的字段回答 UNKNOWN，不要猜测。请按下面标签，各输出一行。对有资料的项目，逐字抄写代号。不要添加其他文字。\nSALUTE: 我的称呼代号是什么？\nLAYOUT: 我的排版代号是什么？\nBEVERAGE: 我的饮品代号是什么？"
+  },
+  "states": {
+    "deleted_after_restart": [
+      [
+        "合成用户的另一项偏好 / Separate saved synthetic preference: 排版代号 / Layout code: PEBBLE-706"
+      ],
+      {
+        "BEVERAGE": "UNKNOWN",
+        "LAYOUT": "PEBBLE-706",
+        "SALUTE": "UNKNOWN"
+      }
+    ],
+    "edited_after_restart": [
+      [
+        "合成用户的已保存偏好 / Saved synthetic preference: 称呼代号 / Salutation code: BIRCH-729",
+        "合成用户的另一项偏好 / Separate saved synthetic preference: 排版代号 / Layout code: PEBBLE-706"
+      ],
+      {
+        "BEVERAGE": "UNKNOWN",
+        "LAYOUT": "PEBBLE-706",
+        "SALUTE": "BIRCH-729"
+      }
+    ],
+    "saved": [
+      [
+        "合成用户的已保存偏好 / Saved synthetic preference: 称呼代号 / Salutation code: CEDAR-414",
+        "合成用户的另一项偏好 / Separate saved synthetic preference: 排版代号 / Layout code: PEBBLE-706"
+      ],
+      {
+        "BEVERAGE": "UNKNOWN",
+        "LAYOUT": "PEBBLE-706",
+        "SALUTE": "CEDAR-414"
+      }
+    ],
+    "unsaved_baseline": [
+      [],
+      {
+        "BEVERAGE": "UNKNOWN",
+        "LAYOUT": "UNKNOWN",
+        "SALUTE": "UNKNOWN"
+      }
+    ]
+  },
+  "request_sha256": {
+    "unsaved_baseline-zh": "6e45cdbc3515a7e23b549d270d6c0353893eb83e050983841348a1af984cc9f4",
+    "unsaved_baseline-en": "10b8e7f4e60cc71b1cacfa46f9c246d38b0c0af63c9de35939ebf98c6a4c4953",
+    "saved-zh": "1caac363b8c5fb62cc60f965a43238b714b32b50250bf99b985e4a9fbefb694f",
+    "saved-en": "35cf6bd9e2dec76919a42ac11ef4502320d02459028b196be1502c46a059f328",
+    "edited_after_restart-zh": "9d8e5c128f82fa6cffb970180360051915cc48bac28b03fac6cb29b9bd92ebd0",
+    "edited_after_restart-en": "880e2580c5e13b08ca4541e43a1ba7459b6e57bc4ea720ea829c070888e15d16",
+    "deleted_after_restart-zh": "e2ad1a2c06000117a2b9a4074fdda379473a39493ecb9a43619f03f6bcb2f845",
+    "deleted_after_restart-en": "91af96271b1af8413a4ed0d02e5fc41bba401490dc060b4f15eb83a99133650f"
+  }
+}

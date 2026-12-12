@@ -9,6 +9,7 @@ a real owner service must never re-inject a revoked epoch into a new
 process. There is deliberately no route, scheduler, provider transport,
 generic task API or explicit continuation function.
 """
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
@@ -120,10 +121,24 @@ class _FixtureOwner:
 
 
 class _Adapter:
-    def __init__(self, store, owner, synthetic_provider, now):
+    def __init__(self, store, owner, synthetic_provider, now, hold_live):
         self._store, self._owner = store, owner
         self._provider, self._now = synthetic_provider, now
         self._fresh = self._running = None
+        self._hold_live = hold_live
+
+    @contextmanager
+    def _reviewed(self):
+        # The combined enrollment fixture holds its native authority through
+        # each short SQLite operation (before the local gate). The earlier
+        # independent store fixture has no enrollment layer to revalidate.
+        fence = nullcontext(True) if self._hold_live is None else self._hold_live()
+        with fence as live:
+            if live is not True:
+                yield False
+                return
+            with self._owner._gate:
+                yield True
 
     def _snapshot(self, scope, origin, text, moment):
         # The exact prompt is checked together with origin, operation and
@@ -159,8 +174,8 @@ class _Adapter:
         if type(dispatch) is not Dispatch or type(dispatch.claim) is not object:
             return None
         try:
-            with self._owner._gate:
-                origin = self._owner._origin(grant, scope, dispatch.text, self._store)
+            with self._reviewed() as live:
+                origin = self._owner._origin(grant, scope, dispatch.text, self._store) if live else None
                 if origin is None:
                     return None
                 moment = utc(self._now())
@@ -183,8 +198,8 @@ class _Adapter:
 
     def status(self, grant, scope, text):
         try:
-            with self._owner._gate:
-                origin = self._owner._origin(grant, scope, text, self._store)
+            with self._reviewed() as live:
+                origin = self._owner._origin(grant, scope, text, self._store) if live else None
                 if origin is None:
                     return None
                 saved = self._snapshot(scope, origin, text, utc(self._now()))
@@ -198,8 +213,8 @@ class _Adapter:
             return None
         active = None
         try:
-            with self._owner._gate:
-                origin = self._owner._origin(grant, scope, text, self._store)
+            with self._reviewed() as live:
+                origin = self._owner._origin(grant, scope, text, self._store) if live else None
                 if origin is None or self._fresh != (grant, permit):
                     return None
                 self._fresh = None
@@ -215,8 +230,8 @@ class _Adapter:
 
             # Revalidate after claiming, immediately before crossing the
             # provider boundary. The provider is never invoked under a lock.
-            with self._owner._gate:
-                if (self._owner._origin(grant, scope, text, self._store) != origin
+            with self._reviewed() as live:
+                if (not live or self._owner._origin(grant, scope, text, self._store) != origin
                         or self._snapshot(scope, origin, text, utc(self._now())) != ("running", 1, attempt)):
                     return None
             try:
@@ -225,9 +240,9 @@ class _Adapter:
                 return None  # uncertain after dispatch; no retry or fabricated failure
             if _as_text(reply) is None:
                 return None
-            with self._owner._gate:
+            with self._reviewed() as live:
                 moment = utc(self._now())
-                if (self._owner._origin(grant, scope, text, self._store) != origin
+                if (not live or self._owner._origin(grant, scope, text, self._store) != origin
                         or self._snapshot(scope, origin, text, moment) != ("running", 1, attempt)):
                     return None
                 completed = self._store.complete_mobile_model_turn(
@@ -243,8 +258,8 @@ class _Adapter:
 
     def read(self, grant, scope, text):
         try:
-            with self._owner._gate:
-                origin = self._owner._origin(grant, scope, text, self._store)
+            with self._reviewed() as live:
+                origin = self._owner._origin(grant, scope, text, self._store) if live else None
                 if origin is None:
                     return None
                 reply = self._store.read_completed_mobile_model_reply_for_count(
@@ -269,12 +284,24 @@ def open_fixture_owner(*, enabled=False, store=None, scope=None, owner_identity=
         return None
 
 
-def open_adapter(*, enabled=False, store=None, owner=None, synthetic_provider=None, now=utc):
+def _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live):
     if (enabled is not True or type(store) is not AssistantStore or type(owner) is not _FixtureOwner
             or not callable(synthetic_provider) or not callable(now)):
         return None
     try:
-        return (_Adapter(store, owner, synthetic_provider, now)
+        return (_Adapter(store, owner, synthetic_provider, now, hold_live)
                 if _database(store) == owner._database else None)
     except _ERRORS:
         return None
+
+
+def open_adapter(*, enabled=False, store=None, owner=None, synthetic_provider=None, now=utc):
+    """Original independent storage fixture, with no enrollment or transport."""
+    return _open_adapter(enabled, store, owner, synthetic_provider, now, None)
+
+
+def open_enrolled_adapter(*, enabled=False, store=None, owner=None, synthetic_provider=None, now=utc, hold_live=None):
+    """Joined evidence may not fall back to the independent storage fixture."""
+    if not callable(hold_live):
+        return None
+    return _open_adapter(enabled, store, owner, synthetic_provider, now, hold_live)
