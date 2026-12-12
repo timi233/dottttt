@@ -120,6 +120,22 @@ def _tk():
         raise ValueError("无法打开 Tk 窗口。请在图形桌面用 python3 -m tkinter 检查，或按 INSTALL_UNIX.md 启动纯本机 Web。") from None
 
 
+def _initialize_tk(record_signal, handled):
+    # Older Aqua Tk replaces the actual POSIX handlers during Tk_Init; even
+    # signal.getsignal() can still report the pre-Tk Python handler. Re-arm
+    # unconditionally before releasing an interrupt queued during startup.
+    # See CPython issue 157672 (Tcl_Exit(1), which bypasses Python cleanup).
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, handled)
+    try:
+        return _tk()
+    finally:
+        try:
+            for number in handled:
+                signal.signal(number, record_signal)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Dottttt Unix 本机桌面：一条命令启动并拥有离线服务，关窗即停止。")
     parser.add_argument("--db", required=True, metavar="ABSOLUTE_PATH", help="原数据文件的绝对路径；不选择默认工作区")
@@ -146,7 +162,11 @@ def main(argv=None):
     os.umask(previous_mask | 0o077)
     try:
         db = _database(args.db)
-        tk, root = _tk()
+        if interrupted:
+            return 128 + interrupted
+        tk, root = _initialize_tk(record_signal, originals)
+        if interrupted:
+            return 128 + interrupted
         root.withdraw()
         if interrupted:
             return 128 + interrupted
@@ -163,12 +183,25 @@ def main(argv=None):
 
         app = _window(root, backend.server.server_port)
         root.protocol("WM_DELETE_WINDOW", root.quit)
+        if interrupted:
+            return 128 + interrupted
+        announced = False
 
         def check_lifetime():
+            nonlocal announced
             if interrupted or backend.finished.is_set():
                 root.quit()
-            else:
-                root.after(80, check_lifetime)
+                return
+            root.after(80, check_lifetime)
+            # The earlier HTTP startup line proves the worker, not the Tk UI.
+            if not announced and root.winfo_viewable():
+                announced = True
+                system = root.tk.call("tk", "windowingsystem")
+                version = root.tk.call("package", "provide", "Tk")
+                try:
+                    print(f"Local Desktop: ready ({system}, Tk {version})", flush=True)
+                except OSError:
+                    pass  # A closed output pipe is not a desktop failure.
 
         root.after(0, check_lifetime)
         root.deiconify()

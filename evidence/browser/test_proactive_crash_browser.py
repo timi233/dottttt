@@ -27,7 +27,8 @@ MODEL = "proactive-crash-synthetic"
 MODEL_PATH = "/v1/chat/completions"
 ALERTS = BASE + "/alerts"
 FIRST = "合成纯文本任务：运行中的进程被中断"
-SECOND = "合成纯文本任务：关窗后完成的排队任务"
+SECOND = "合成纯文本任务：旧启动中排队，不能自动发送"
+THIRD = "合成纯文本任务：重启后新提交的任务"
 RESULT = "合成模型的固定结果：仅用于核对通知链接。"
 LATE = "合成的迟到回复：不能给中断任务生成成功通知。"
 READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+?)/  \[local-model\]\r?$", re.M)
@@ -35,8 +36,9 @@ READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+?)/  \[local-
 
 @contextmanager
 def model_capture():
-    started = {FIRST: Event(), SECOND: Event()}
-    release = {FIRST: Event(), SECOND: Event()}
+    # SECOND must never be observed by the provider, even during restart.
+    started = {FIRST: Event(), THIRD: Event()}
+    release = {FIRST: Event(), THIRD: Event()}
     late_attempt = Event()
     received, lock = [], Lock()
 
@@ -163,15 +165,15 @@ def assert_cards(rows, outcomes):
     }
 
 
-def wait_complete(client, key):
+def wait_terminal(client, key, expected):
     until = monotonic() + 8
     while monotonic() < until:
         row = client.task(key)
         if row["state"] in ("complete", "failed"):
-            assert row["state"] == "complete"
+            assert row["state"] == expected
             return row
         sleep(.025)
-    raise AssertionError("queued replacement-process task did not reach a terminal state")
+    raise AssertionError("synthetic task did not reach the expected terminal state")
 
 
 def alert_link(page, label, task, completed):
@@ -209,43 +211,63 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
 
     with application(folder, model_url, 2) as (port, _child):
         native = DesktopClient(port)
-        assert started[SECOND].wait(7) and calls() == (FIRST, SECOND)
-        failed = native.task(interrupted)
-        assert failed["state"] == "failed" and failed["result"] is None
-        assert "上次服务中断" in failed["error"]
-        assert native.task(queued)["state"] == "running"
-        assert_cards(alert_rows(native), {(interrupted, "failed")})
+        failed = wait_terminal(native, interrupted, "failed")
+        refused = wait_terminal(native, queued, "failed")
+        old_alerts = {(interrupted, "failed"), (queued, "failed")}
+        assert failed["result"] is None and "上次服务中断" in failed["error"]
+        assert refused["result"] is None and "未发送给模型" in refused["error"]
+        assert calls() == (FIRST,), "a previous-boot queued task must not reach the provider"
+        assert_cards(alert_rows(native), old_alerts)
         # The old provider attempts to write after the original process died.
         release[FIRST].set()
         assert late_attempt.wait(4)
-        assert native.task(interrupted) == failed
-        assert_cards(alert_rows(native), {(interrupted, "failed")})
+        assert native.task(interrupted) == failed and native.task(queued) == refused
+        assert_cards(alert_rows(native), old_alerts)
 
-        # No browser was open during either transition. Complete the queued
-        # control in this replacement process before opening a fresh browser.
-        release[SECOND].set()
-        complete = wait_complete(native, queued)
+        # A real click creates a fresh task in the new service lifetime. Close
+        # every tab before releasing that provider's reply to cover background
+        # completion without treating a previous-boot queue as a grant.
+        with browser_tab(browser, port) as (page, origin):
+            page.goto(origin + "/")
+            create_pure_text(page, THIRD)
+            keys = {row["instruction"]: row["batch_id"] for row in native.tasks()}
+            assert set(keys) == {FIRST, SECOND, THIRD}
+            fresh = keys[THIRD]
+            assert started[THIRD].wait(7) and calls() == (FIRST, THIRD)
+            assert native.task(fresh)["state"] == "running"
+            assert_cards(alert_rows(native), old_alerts)
+        release[THIRD].set()
+        complete = wait_terminal(native, fresh, "complete")
         assert complete["result"] == {"mode": "local-model", "text": RESULT, "files": []}
-        assert calls() == (FIRST, SECOND)
-        assert_cards(alert_rows(native), {(interrupted, "failed"), (queued, "complete")})
+        assert calls() == (FIRST, THIRD)
+        new_alerts = old_alerts | {(fresh, "complete")}
+        assert_cards(alert_rows(native), new_alerts)
 
         with browser_tab(browser, port) as (page, origin):
-            page.goto(origin + "/assistant")
-            expect(page.locator("#alertCount")).to_have_text("(2)")
-            _, failure_link = alert_link(page, FIRST, interrupted, False)
-            failure_link.click()
-            expect(page.locator("#instruction")).to_have_text(FIRST)
-            expect(page.locator("#state")).to_have_text("失败")
-            expect(page.locator("#hint")).to_contain_text("上次服务中断")
-            expect(page.locator("#result")).to_be_hidden()
-            expect(page.locator("#downloadResult")).to_be_hidden()
+            for label, key, error in ((FIRST, interrupted, "上次服务中断"), (SECOND, queued, "未发送给模型")):
+                page.goto(origin + "/assistant")
+                expect(page.locator("#alertCount")).to_have_text("(3)")
+                _, failure_link = alert_link(page, label, key, False)
+                failure_link.click()
+                expect(page.locator("#instruction")).to_have_text(label)
+                expect(page.locator("#state")).to_have_text("失败")
+                expect(page.locator("#hint")).to_contain_text(error)
+                expect(page.locator("#result")).to_be_hidden()
+                expect(page.locator("#downloadResult")).to_be_hidden()
 
             page.goto(origin + "/assistant")
-            _, result_link = alert_link(page, SECOND, queued, True)
+            _, result_link = alert_link(page, THIRD, fresh, True)
             result_link.click()
-            expect(page.locator("#instruction")).to_have_text(SECOND)
+            expect(page.locator("#instruction")).to_have_text(THIRD)
             expect(page.locator("#state")).to_have_text("已完成")
             expect(page.locator("#result")).to_have_text(RESULT)
+            with page.expect_download() as event:
+                page.locator("#downloadResult").click()
+            download = event.value
+            assert download.suggested_filename == "workbench-result.md"
+            markdown = download.path().read_text(encoding="utf-8")
+            assert markdown.count(RESULT) == 1 and "本机模型结果" in markdown
+            assert "无附件：这是一项纯文本任务。" in markdown and LATE not in markdown
 
             page.goto(origin + "/assistant")
             failure, _ = alert_link(page, FIRST, interrupted, False)
@@ -264,24 +286,26 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             failure.get_by_role("button", name="标为已读", exact=True).click()
             expect(page.locator("#notice")).to_have_text("无法联系本机服务，请确认服务仍在运行。")
             assert committed == [True]
-            assert_cards(alert_rows(native), {(queued, "complete")})
+            assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
             try:
                 native.request(ALERTS, read)
             except ClientError as error:
                 assert str(error) == "记录不存在或状态已改变"
             else:
                 raise AssertionError("duplicate acknowledgement must not report a second mutation")
-            assert_cards(alert_rows(native), {(queued, "complete")})
+            assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
 
     with application(folder, model_url, 3) as (port, _child), browser_tab(browser, port) as (page, origin):
         native = DesktopClient(port)
         page.goto(origin + "/assistant")
-        expect(page.locator("#alertCount")).to_have_text("(1)")
+        expect(page.locator("#alertCount")).to_have_text("(2)")
         expect(page.locator("#alerts")).not_to_contain_text(FIRST)
-        alert_link(page, SECOND, queued, True)
-        assert_cards(alert_rows(native), {(queued, "complete")})
-        assert native.task(interrupted) == failed and native.task(queued) == complete
-        assert calls() == (FIRST, SECOND), "reopening must not rerun either task or its notification"
+        alert_link(page, SECOND, queued, False)
+        alert_link(page, THIRD, fresh, True)
+        assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
+        assert native.task(interrupted) == failed and native.task(queued) == refused
+        assert native.task(fresh) == complete
+        assert calls() == (FIRST, THIRD), "reopening must not rerun a task or its notification"
 
 
 if __name__ == "__main__":
@@ -293,7 +317,8 @@ if __name__ == "__main__":
         ])
         try:
             verify(browser, Path(tmp), *model)
-            print(f"PASS: Chromium {browser.version}; real crash, one failure + one completion, exact links, "
+            print(f"PASS: Chromium {browser.version}; real crash, one interrupted failure and one withheld queue, "
+                  "zero provider calls for the old queued task, one fresh completion and download, "
                   "lost mark-read response, duplicate denied, no resurrection across restart.")
         finally:
             browser.close()

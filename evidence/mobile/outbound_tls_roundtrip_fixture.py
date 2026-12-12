@@ -128,12 +128,14 @@ def _json(data):
 class Bridge:
     """Owns only fixture actors, current opaque handles, and counters in RAM."""
 
-    def __init__(self, scope):
+    def __init__(self, scope, *, realtime=False):
         self.scope = scope
         self.actors = FixtureIdentities(object(), object(), object())
         self._lock = Lock()
         self._time = 1_000
-        self.core = open_fixture(enabled=True, scope=scope, verified=self.actors, clock=lambda: self._time)
+        started = monotonic() if realtime is True else None
+        clock = (lambda: self._time) if started is None else (lambda: self._time + int(monotonic() - started))
+        self.core = open_fixture(enabled=True, scope=scope, verified=self.actors, clock=clock)
         self._generation = self.core.grant(self.actors.owner, scope, confirmed=True)
         self._link = self.core.phone_connect(self.actors.phone, scope, self._generation).link
         self._lease = self._claim = self._ticket = None

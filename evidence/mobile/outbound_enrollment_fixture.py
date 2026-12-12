@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from assistant_store import AssistantStore
 from evidence.mobile.outbound_coordinator_fixture import FixtureScope, _as_text
+from evidence.mobile.outbound_enrollment_presentation import EnrollmentPresentation, TITLE, VIEW
 from evidence.mobile.outbound_tls_roundtrip_fixture import (
     Bridge, DESK_HEADER, FixtureHandler, PHONE, PHONE_HEADER, WORK, _WORK_PATHS, _Server, require_isolation,
 )
@@ -61,7 +62,7 @@ class _ChatBoundary:
 
 
 class _Identity:
-    def __init__(self, workspace, endpoint, thread, turn, fixture_owner):
+    def __init__(self, workspace, endpoint, thread, turn, fixture_owner, *, presentation=False):
         self._workspace, self.endpoint = workspace, endpoint
         self.thread, self.turn = thread, turn
         self._owner, self._lock = fixture_owner, RLock()
@@ -76,6 +77,7 @@ class _Identity:
         self._browser = FirstPartyBrowserSend(_ChatBoundary(self), thread)
         self._pending = self._authority = self._relay = None
         self._used = False
+        self._realtime_presence = presentation is True
 
     def advance(self, owner, seconds):
         if owner is not self._owner or type(seconds) is not int or not 0 <= seconds <= 10_000:
@@ -157,7 +159,7 @@ class _Identity:
             # This fixture never replays a used turn as a new generation.
             if not self._used:
                 scope = FixtureScope(self._consent._workspace, phone.device_id, thread, self.turn)
-                self._relay = Bridge(scope)
+                self._relay = Bridge(scope, realtime=self._realtime_presence)
             return True
 
     def _drop(self):
@@ -296,11 +298,16 @@ class _IdentityHandler(FixtureHandler):
 
     def do_GET(self):
         fields = self._headers()
-        if (self.server.desktop is not None or fields is None or self.path != PAGE
+        if (self.server.desktop is not None or fields is None
                 or fields.get("content-length") not in (None, "0") or "content-type" in fields):
-            self._write(_DENIED)
-        else:
+            return self._write(_DENIED)
+        presentation = self.server.presentation
+        if presentation is not None and self.path in presentation.assets:
+            self._write(presentation.static(self.path))
+        elif self.path == PAGE:
             self._send(200, _GET_DOCUMENT, "text/html; charset=utf-8")
+        else:
+            self._write(_DENIED)
 
     def do_POST(self):
         fields = self._headers()
@@ -310,8 +317,10 @@ class _IdentityHandler(FixtureHandler):
                 or PHONE_HEADER in fields or DESK_HEADER in fields):
             return self._write(_DENIED)
         try:
+            presentation = self.server.presentation
+            is_view = presentation is not None and self.path == VIEW
             if self.server.desktop is None:
-                if (self.path not in _PHONE_ROUTES or fields.get("origin") != self.server.origin
+                if ((self.path not in _PHONE_ROUTES and not is_view) or fields.get("origin") != self.server.origin
                         or not _same_origin_fetch(fields, _fetch_fields(fields), allowed_modes=("same-origin",))):
                     return self._write(_DENIED)
             else:
@@ -326,6 +335,8 @@ class _IdentityHandler(FixtureHandler):
                 return self._write(_DENIED)
             if self.server.desktop is None:
                 headers = tuple(self.headers.raw_items())
+                if is_view:
+                    return self._write(presentation.view(self.server.identity, headers, body))
                 if self.path in (CLAIM_ROUTE, REDEEM_ROUTE):
                     return self._write(self.server.identity.pairing(self.path, headers, fields, body))
                 return self._write(self.server.identity.browser(self.path, headers, body))
@@ -349,6 +360,7 @@ class _IdentityListener(_Server):
         try:
             self.RequestHandlerClass = _IdentityHandler
             self.desktop = desktop_pin
+            self.presentation = None
             if desktop_pin is not None:
                 if type(desktop_pin) is not bytes or len(desktop_pin) != 32:
                     raise ValueError("a fixed test client certificate is required")
@@ -374,7 +386,8 @@ def _listen(stack, listener, identity):
 
 
 @contextmanager
-def isolated_enrollment(*, enabled=False, room=None, certificate=None, key=None, client_ca=None, desktop_certificate=None):
+def isolated_enrollment(*, enabled=False, room=None, certificate=None, key=None, client_ca=None,
+                        desktop_certificate=None, presentation=False):
     if enabled is not True:
         yield None
         return
@@ -389,7 +402,7 @@ def isolated_enrollment(*, enabled=False, room=None, certificate=None, key=None,
         stack.callback(store.close)
         workbench = Workbench(path)
         stack.callback(workbench.close)
-        selected = store.new_thread("only the selected synthetic thread")["id"]
+        selected = store.new_thread(TITLE if presentation is True else "only the selected synthetic thread")
         other = store.new_thread("separate synthetic thread")["id"]
         owner, ready = object(), True
         workspace = open_mobile_owner_workspace(enabled=True, assistant=store, workbench=workbench,
@@ -401,7 +414,10 @@ def isolated_enrollment(*, enabled=False, room=None, certificate=None, key=None,
         stack.callback(phone.server_close)
         desktop = _IdentityListener(certificate, key, client_ca=client_ca, desktop_pin=pin)
         stack.callback(desktop.server_close)
-        identity = _Identity(workspace, TrustedMobileEndpoint(phone.origin), selected, str(uuid4()), owner)
+        if presentation is True:
+            phone.presentation = EnrollmentPresentation(selected)
+        identity = _Identity(workspace, TrustedMobileEndpoint(phone.origin), selected["id"], str(uuid4()), owner,
+                             presentation=presentation)
         stack.callback(identity.close)
         _listen(stack, phone, identity)
         _listen(stack, desktop, identity)

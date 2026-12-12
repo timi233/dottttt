@@ -301,15 +301,15 @@ def replay(report, db, target_port, model):
             alerts = task_notices(port, key)
             expected = [{"filename": name, "sha256": sha256(data).hexdigest()} for name, data in FILES.items()]
             require(task["state"] == "complete" and task["source"] == "feishu" and
-                    task["result"]["files"] == expected and model_sources == [expected] and
-                    bool(task["result"]["text"]),
-                    "attachment_result_has_all_sources")
+                    task["result"]["files"] == expected and task["result"]["mode"] == "offline" and
+                    not model_sources and bool(task["result"]["text"]),
+                    "restored_attachment_stays_offline_with_all_sources")
             require(len(alerts) == 1 and alerts[0]["outcome"] == "complete", "one_attachment_notice")
             require(wb.register_feishu_jobs(intake) == [], "replay_does_not_register_twice")
             report["scenarios"]["attachment_restart"] = {
                 "status": "passed", "source": "synthetic_feishu_intake", "files_before_restart": 2,
                 "files_in_result": expected, "resource_fetches": len(downloads),
-                "attachment_model_requests": len(model_sources), "notices": 1,
+                "attachment_model_requests": len(model_sources), "result_mode": "offline", "notices": 1,
             }
             report["stage"] = "approval_and_delivery"
             grant, deny, receipt, reject, good, bad = approve_delivery(port, db, expected)
@@ -317,7 +317,7 @@ def replay(report, db, target_port, model):
         report["stage"] = "post_restart_evidence"
         with FeishuIntake(db, ROUTE, fetch) as intake, app(db, probe_port, model) as (port, wb):
             require(wb.register_feishu_jobs(intake) == [] and task_notices(port, key) == alerts and
-                    len(model_sources) == 1,
+                    not model_sources,
                     "result_notice_durable_not_duplicated")
             require(request(port, "/api/tasks/" + key) == task, "task_result_durable")
             client = DesktopAssistant(port)

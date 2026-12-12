@@ -32,8 +32,9 @@ class AcceptanceReplayTests(unittest.TestCase):
         self.assertEqual((2, 5), (conv["threads"], conv["requests"]))
         self.assertEqual(["saved", "edited", "revoked"], conv["memory_next_request"])
         attachments = evidence["scenarios"]["attachment_restart"]
-        self.assertEqual((2, 3, 1, 1), (attachments["files_before_restart"], attachments["resource_fetches"],
+        self.assertEqual((2, 3, 0, 1), (attachments["files_before_restart"], attachments["resource_fetches"],
                                         attachments["attachment_model_requests"], attachments["notices"]))
+        self.assertEqual("offline", attachments["result_mode"])
         self.assertTrue(attachments["dismissal_survived_restart"])
         self.assertEqual([sha256(data).hexdigest() for data in replay.FILES.values()],
                          [f["sha256"] for f in attachments["files_in_result"]])
@@ -77,7 +78,7 @@ class AcceptanceReplayTests(unittest.TestCase):
                                 "--local-model-url", f"http://127.0.0.1:{port}{replay.MODEL_PATH}",
                                 "--confirm-isolated-model"], capture_output=True, text=True, timeout=35)
         self.assertEqual(0, p.returncode, p.stdout)
-        self.assertEqual((5, 1), (len(notes), len(manifests)))
+        self.assertEqual((5, 0), (len(notes), len(manifests)))
         doc = json.loads(p.stdout)
         self.assertEqual("operator_declared_offline_loopback", doc["inference"])
         self.assertEqual("unverified", doc["dot_parity"])

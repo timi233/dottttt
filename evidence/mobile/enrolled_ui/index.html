@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>手机续聊 · 隔离演练</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./flow.mjs"></script>
+</head>
+<body>
+<main>
+  <header><p class="eyebrow">Personal Agent <span>隔离演练</span></p><h1>手机续聊</h1></header>
+  <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">正在确认安全连接…</p>
+  <section id="pairing" aria-labelledby="pair-title">
+    <h2 id="pair-title">先配对这台手机</h2>
+    <p>打开电脑上的续聊设置，把它生成的邀请粘贴到这里。</p>
+    <form id="invite-form" autocomplete="off">
+      <label for="invite">电脑邀请</label>
+      <input id="invite" type="text" maxlength="43" autocomplete="off" spellcheck="false"
+             autocapitalize="off" aria-describedby="invite-hint" disabled>
+      <small id="invite-hint">完整邀请不是六位配对码。</small>
+      <button id="claim" type="submit" disabled>核对邀请</button>
+    </form>
+    <div id="comparison" hidden>
+      <h3 id="compare-title" tabindex="-1">在电脑上核对配对码</h3>
+      <output id="code" aria-label="配对码"></output>
+      <button id="redeem" type="button" disabled>电脑已确认</button>
+    </div>
+    <button id="already" class="secondary" type="button" disabled>已配对，检查授权</button>
+  </section>
+  <section id="conversation" aria-labelledby="conversation-title" hidden>
+    <p class="eyebrow">电脑允许续聊的会话</p>
+    <h2 id="conversation-title" tabindex="-1"></h2>
+    <form id="composer">
+      <label for="message">发给电脑</label>
+      <textarea id="message" rows="3" maxlength="8000" autocomplete="off"></textarea>
+      <button id="send" type="submit" disabled>发送到这条会话</button>
+    </form>
+    <section id="receipt" class="receipt" aria-labelledby="receipt-title" hidden>
+      <h3 id="receipt-title">电脑的回执</h3>
+      <p id="reply"></p>
+    </section>
+  </section>
+  <button id="refresh" class="secondary" type="button" hidden>检查授权和电脑</button>
+</main>
+</body>
+</html>

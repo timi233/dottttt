@@ -114,13 +114,31 @@ class NativeLaunchTest(unittest.TestCase):
     @contextmanager
     def active_cli(self):
         child = subprocess.Popen([sys.executable, "-B", str(ENTRY), "--db", str(self.db), "--port", "0"],
-                                 cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            self.assertTrue(select.select([child.stdout], [], [], 12)[0], "launch did not announce readiness")
-            line = child.stdout.readline()
-            found = re.fullmatch(r"Local Assistant: http://127\.0\.0\.1:([0-9]+)/  \[offline\]\n", line)
-            self.assertIsNotNone(found, "foreground CLI did not announce its own offline listener")
-            yield child, int(found.group(1))
+            deadline = time.monotonic() + 12
+            prefix = bytearray()
+            expected = b"aqua" if sys.platform == "darwin" else b"x11"
+            desktop = rb"^Local Desktop: ready \(" + expected + rb", Tk [^\r\n]+\)\n"
+            # Read from the pipe's fd, not TextIO's separate prefetch buffer.
+            while (remaining := deadline - time.monotonic()) > 0 and len(prefix) < 8192:
+                if not select.select([child.stdout], [], [], remaining)[0]:
+                    break
+                chunk = os.read(child.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                prefix.extend(chunk)
+                if re.search(desktop, prefix, re.MULTILINE):
+                    break
+            found = re.search(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+)/  \[offline\]\n",
+                              prefix, re.MULTILINE)
+            if not found or not re.search(desktop, prefix, re.MULTILINE):
+                error = b""
+                if child.poll() is not None:
+                    _, error = child.communicate(timeout=5)
+                self.fail(f"expected owned HTTP and mapped native Tk: exit={child.poll()!r}, "
+                          f"stdout={bytes(prefix)!r}, stderr={error!r}")
+            yield child, int(found.group(1)), bytes(prefix)
         finally:
             if child.poll() is None:
                 child.send_signal(signal.SIGINT)
@@ -150,7 +168,7 @@ class NativeLaunchTest(unittest.TestCase):
                 incoming.close()
 
     def test_same_profile_denied_on_different_port_then_sigint_releases_owned_port(self):
-        with self.active_cli() as (child, port):
+        with self.active_cli() as (child, port, ready):
             api = AssistantAPI(port)
             self.assertFalse(api.request(BASE)["model_enabled"])
             new_thread = api.request(BASE + "/threads", {"title": "Unix synthetic CLI"})
@@ -159,13 +177,62 @@ class NativeLaunchTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("正被另一服务占用", result.stderr)
             self.assertEqual([r["id"] for r in api.request(BASE)["threads"]], [new_thread["id"]])
+            if child.poll() is not None:
+                output, error = child.communicate(timeout=5)
+                self.fail(f"desktop exited before SIGINT: exit={child.returncode}, "
+                          f"stdout={ready + output!r}, stderr={error!r}")
             child.send_signal(signal.SIGINT)
-            _, error = child.communicate(timeout=10)
-            self.assertEqual(child.returncode, 130)
-            self.assertEqual(error, "")
+            output, error = child.communicate(timeout=10)
+            self.assertEqual(child.returncode, 130, f"stdout={ready + output!r}; stderr={error!r}")
+            self.assertEqual(error, b"")
         _rebind(port)
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_interrupt_queued_during_tk_signal_override_does_not_start_service(self):
+        real_tk = launcher._tk
+        third_party = []
+
+        def tk_overwrites_handler():
+            widgets = real_tk()
+            signal.signal(signal.SIGINT, lambda *_: third_party.append("bad"))
+            signal.raise_signal(signal.SIGINT)
+            return widgets
+
+        with patch.object(launcher, "_tk", tk_overwrites_handler), \
+                patch.object(launcher, "_OwnedService", side_effect=AssertionError("unexpected server")):
+            self.assertEqual(launcher.main(["--db", str(self.db), "--port", "0"]), 130)
+        self.assertEqual(third_party, [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_termination_signal_after_tk_overrides_handler_releases_owned_port(self):
+        real_tk, real_window = launcher._tk, launcher._window
+        third_party, listener = [], []
+
+        def tk_overwrites_handler():
+            widgets = real_tk()
+            signal.signal(signal.SIGTERM, lambda *_: third_party.append("bad"))
+            return widgets
+
+        def send_from_mainloop(root, port):
+            window = real_window(root, port)
+            listener.append(port)
+
+            def terminate():
+                signal.raise_signal(signal.SIGTERM)
+                # Do not hang a regression when the wrong handler runs.
+                if third_party:
+                    root.quit()
+
+            root.after_idle(terminate)
+            return window
+
+        with patch.object(launcher, "_tk", tk_overwrites_handler), \
+                patch.object(launcher, "_window", send_from_mainloop):
+            self.assertEqual(launcher.main(["--db", str(self.db), "--port", "0"]), 143)
+        self.assertEqual(third_party, [])
+        self.assertEqual(len(listener), 1)
+        _rebind(listener[0])
 
     @unittest.skipUnless(sys.platform == "linux", "Linux has no display when DISPLAY is absent")
     def test_no_display_does_not_start_service_or_touch_profile(self):

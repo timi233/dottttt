@@ -171,6 +171,17 @@ class Workbench:
         self.db = sqlite3.connect(str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
+        # Inbox batch identities are append-only. Fence all pre-boot rows
+        # before starting the worker, including collecting/imported batches
+        # which might not yet have a Workbench row. MAX(rowid) is bounded;
+        # nothing is read from old instructions or attachments during boot.
+        bound = self.db.execute("SELECT MAX(rowid) FROM batches").fetchone()
+        maximum = bound[0] if bound is not None else None
+        self._boot_batch_watermark = (
+            0 if bound is not None and maximum is None
+            else maximum if type(maximum) is int and maximum >= 0
+            else None
+        )
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_tasks(
             id TEXT PRIMARY KEY, thread TEXT NOT NULL UNIQUE, outcome TEXT, result TEXT, error TEXT)""")
         # Keep connector routing separate from legacy local task rows. Enforce
@@ -576,6 +587,20 @@ class Workbench:
             self.db.execute("UPDATE workbench_tasks SET outcome='running' WHERE id=?", (row["id"],))
             return row["id"], scope
 
+    def _batch_in_this_lifetime(self, key, scope):
+        # This only fences off pre-boot batches from the existing model
+        # path. It does not authorize a provider from an alias or port.
+        watermark = self._boot_batch_watermark
+        if type(watermark) is not int or watermark < 0:
+            return False
+        try:
+            with self.lock:
+                batch = self.db.execute("SELECT rowid FROM batches WHERE id=? AND scope=? AND state='queued'",
+                                        (key, _scope_key(scope))).fetchone()
+        except sqlite3.Error:
+            return False
+        return batch is not None and type(batch[0]) is int and batch[0] > watermark
+
     def _process(self, key, scope):
         task = self.core.status(scope, key)
         try:
@@ -600,7 +625,12 @@ class Workbench:
         lookup = Lookup(keys) if keys is not None else None
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
-        if not self.model and not task["files"]:
+        configured = self.model if lookup is None else None
+        withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
+        model = configured if configured and not withheld_on_start else None
+        if model is None and not task["files"]:
+            if withheld_on_start:
+                raise Problem(400, "这是之前登记或无法核对提交时间的纯文本任务，未发送给模型。请重新发起任务。")
             raise Problem(400, "纯文本任务没有可用的本机模型；请配置模型后新建任务。")
         docs, manifest, excerpts = [], [], []
         chars = len(task["instruction"])
@@ -613,7 +643,7 @@ class Workbench:
             manifest.append({"filename": f["filename"], "sha256": sha})
             if lookup is not None:
                 lookup.admit(f["filename"], raw, sha, len(manifest))
-            elif self.model:
+            elif model is not None:
                 chars += len(s) + len(f["filename"])
                 if chars > MODEL_CHARS:
                     raise Problem(400, "任务和附件总计超过 24,000 字符，未调用模型；请拆分或精简后重试。")
@@ -627,12 +657,15 @@ class Workbench:
             if projection is not None and len(projection) > _MOBILE_LITERAL_RESULT_BYTES:
                 raise Problem(409, "本次手机字段结果超过安全上限；未发布。")
             return {"mode": "literal-fields", "text": lookup.report(), "files": manifest}, projection
-        if self.model:
-            out = ask_model(self.model_port, self.model, task["instruction"], docs)
+        if model is not None:
+            out = ask_model(self.model_port, model, task["instruction"], docs)
         else:
+            boundary = ("此批次在本次启动前已登记，或无法确认是本次新建；未发送给模型。\n\n"
+                        if withheld_on_start else "")
             out = ("离线核对（非模型分析）：已读取并校验全部 " + str(len(manifest)) +
-                   " 个附件。以下是逐份摘要信息与原文节选，不是对任务指令的推理回答。\n\n" + "\n\n".join(excerpts))
-        return {"mode": "local-model" if self.model else "offline", "text": out, "files": manifest}, None
+                   " 个附件。以下是逐份摘要信息与原文节选，不是对任务指令的推理回答。\n\n" +
+                   boundary + "\n\n".join(excerpts))
+        return {"mode": "local-model" if model is not None else "offline", "text": out, "files": manifest}, None
 
     def _short_terminal_write(self, run, deadline=None):
         # Poll the owner lock as well as the database writer, so stopping
