@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest, digest as mac
+import json
 from os import getpid
 from pathlib import Path
 import re
@@ -43,6 +44,8 @@ BROWSER_ATTACHMENT_PROOF_SECONDS = 45
 _BROWSER_PROOF = re.compile(r"[A-Za-z0-9_-]{66}\Z")
 _BROWSER_DOMAIN = b"dot.mobile.browser.attachments.upload.v1\0"
 _BROWSER_VERSION = b"\x01"
+_RESULT_VERSION = b"\x02"
+_RESULT_DOMAIN = b"dot.mobile.browser.attachments.result.v1\0"
 _EVENT = re.compile(r"fp-attachment-v1:([0-9a-f-]{36}):([0-9a-f]{64})\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _EXTENSIONS = frozenset({".txt", ".log"})
@@ -70,6 +73,20 @@ class _Task:
     instruction_digest: bytes
     state: str
     files: tuple
+
+
+@dataclass(frozen=True, repr=False)
+class _ResultConsent:
+    device_id: str
+    session_digest: bytes
+    attachment_generation: bytes
+    result_digest: bytes
+    generation: bytes
+    expires_at: int
+
+
+def _result_digest(rows):
+    return sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")).digest()
 
 
 def _is_hex_id(value):
@@ -122,18 +139,23 @@ class _BrowserAttachmentPort:
         self._key = token_bytes(32)
         self._pid = getpid()
 
-    def _mac(self, workspace, thread, grant, device, prefix):
+    def _mac(self, workspace, thread, grant, device, prefix, result_generation=None):
         fields = (workspace.encode("ascii"), self.endpoint.origin.encode("ascii"),
                   bytes.fromhex(thread), bytes.fromhex(self._task_id), bytes([self._expected]),
                   bytes.fromhex(device["device_id"]), device["session_digest"], device["csrf_digest"],
                   grant["grant_digest"], grant["instruction_digest"], grant["expires_at"].to_bytes(8, "big"),
                   prefix)
-        return mac(self._key, _BROWSER_DOMAIN + b"".join(
+        domain = _BROWSER_DOMAIN
+        if result_generation is not None:
+            domain = _RESULT_DOMAIN
+            fields += (result_generation,)
+        return mac(self._key, domain + b"".join(
             len(value).to_bytes(2, "big") + value for value in fields), "sha256")
 
-    def _issue(self, workspace, thread, grant, device, now, until):
-        prefix = _BROWSER_VERSION + now.to_bytes(8, "big") + until.to_bytes(8, "big")
-        sealed = prefix + self._mac(workspace, thread, grant, device, prefix)
+    def _issue(self, workspace, thread, grant, device, now, until, *, result_generation=None):
+        version = _BROWSER_VERSION if result_generation is None else _RESULT_VERSION
+        prefix = version + now.to_bytes(8, "big") + until.to_bytes(8, "big")
+        sealed = prefix + self._mac(workspace, thread, grant, device, prefix, result_generation)
         return urlsafe_b64encode(sealed).decode("ascii").rstrip("=")
 
     def _panel_scope(self, workspace, thread, grant, device):
@@ -141,18 +163,23 @@ class _BrowserAttachmentPort:
         # shape and not accepted as a session, upload or native credential.
         return self._mac(workspace, thread, grant, device, b"panel-scope").hex()
 
-    def _verify(self, workspace, thread, grant, device, proof, now, limit):
+    def _result_scope(self, workspace, thread, grant, device, generation):
+        return self._mac(workspace, thread, grant, device, b"result-view", generation).hex()
+
+    def _verify(self, workspace, thread, grant, device, proof, now, limit, *, result_generation=None):
         if type(proof) is not str or len(proof) != 66 or not _BROWSER_PROOF.fullmatch(proof):
             return None
         raw = urlsafe_b64decode(proof + "==")
-        if (len(raw) != 49 or raw[:1] != _BROWSER_VERSION
+        version = _BROWSER_VERSION if result_generation is None else _RESULT_VERSION
+        if (len(raw) != 49 or raw[:1] != version
                 or urlsafe_b64encode(raw).decode("ascii").rstrip("=") != proof):
             return None
         start = int.from_bytes(raw[1:9], "big")
         end = int.from_bytes(raw[9:17], "big")
         if not start <= now < end <= min(limit, start + BROWSER_ATTACHMENT_PROOF_SECONDS):
             return None
-        return end if compare_digest(raw[17:], self._mac(workspace, thread, grant, device, raw[:17])) else None
+        return end if compare_digest(
+            raw[17:], self._mac(workspace, thread, grant, device, raw[:17], result_generation)) else None
 
 
 class _AttachmentAdmission:
@@ -193,6 +220,7 @@ class _AttachmentAdmission:
         self._issued = None
         self._authority_issuer = object()
         self._browser_ports = WeakSet()
+        self._result_consents = {}  # Ephemeral: reopening the workspace releases no result.
         self._port = workbench._bind_native_attachments(self._take_intent)
 
     def close(self):
@@ -201,6 +229,7 @@ class _AttachmentAdmission:
             self._closed = True
             self._issued = None
             self._browser_ports.clear()
+            self._result_consents.clear()
 
     def _take_intent(self, proof):
         # Workbench calls this with its lock held. It must not reacquire the
@@ -417,6 +446,140 @@ class _AttachmentAdmission:
         if device is None or not compare_digest(device["session_digest"], session):
             return None
         return grant, device, min(grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])
+
+    def _read_completed_result(self, db, now, task_id, expected, grant, device, expires_at):
+        # Only through the existing one-use Workbench capability, under the
+        # current mobile writer and the same original-device checks.
+        secret = self._secret(db)
+        with self._app() as app:
+            task = self._task(task_id, expected, device["device_id"], secret,
+                              pinned=grant["instruction_digest"]) if app else None
+            if task is None or task.state != "queued" or len(task.files) != expected:
+                return None
+            rows = self._use_native(
+                "result", secret=secret, device=device["device_id"], task_id=task_id,
+                expected=expected, instruction=task.instruction_digest, issued_at=now, expires_at=expires_at)
+            if (type(rows) is not tuple or not 1 <= len(rows) <= 8 or not self._alive()
+                    or not now <= self._sessions._read_clock() < expires_at):
+                return None
+            return rows
+
+    @staticmethod
+    def _matches_result(consent, grant, device, now):
+        return (type(consent) is _ResultConsent and consent.expires_at > now
+                and consent.device_id == device["device_id"]
+                and compare_digest(consent.session_digest, device["session_digest"])
+                and compare_digest(consent.attachment_generation, grant["grant_digest"]))
+
+    def grant_result(self, phone, *, thread_id, task_id, expected, confirmed=False):
+        """Separate trusted owner decision for this completed native batch only."""
+        if (confirmed is not True or type(phone) is not PairedPhone
+                or not _is_hex_id(phone.device_id) or not self._scope(thread_id, task_id, expected)):
+            return False
+        try:
+            # Do not register a decision unless the mobile snapshot commits.
+            # The same owner lock serializes native revocation and disclosure.
+            with self._workspace._lock:
+                with self._section() as section:
+                    if section is None:
+                        return False
+                    db, now = section
+                    phone_row = self._device(db, now, phone.device_id)
+                    if phone_row is None:
+                        return False
+                    resolved = self._grant_and_device(db, now, task_id, expected, phone_row["session_digest"])
+                    if resolved is None:
+                        return False
+                    grant, device, limit = resolved
+                    if device["device_id"] != phone.device_id:
+                        return False
+                    for key, saved in tuple(self._result_consents.items()):
+                        if saved.expires_at <= now:
+                            del self._result_consents[key]
+                    current = self._result_consents.get(task_id)
+                    if (self._matches_result(current, grant, device, now)
+                            or (task_id not in self._result_consents
+                                and len(self._result_consents) >= MAX_ACTIVE_GRANTS)):
+                        return False  # No implicit renewal.
+                    rows = self._read_completed_result(db, now, task_id, expected, grant, device, limit)
+                    if rows is None:
+                        return False
+                    consent = _ResultConsent(device["device_id"], device["session_digest"], grant["grant_digest"],
+                                             _result_digest(rows), token_bytes(32), grant["expires_at"])
+                if not self._alive() or not now <= self._sessions._read_clock() < limit:
+                    return False
+                self._result_consents[task_id] = consent
+                return True
+        except _ERRORS:
+            return False
+
+    def revoke_result(self, phone, *, thread_id, task_id, confirmed=False):
+        if (confirmed is not True or type(phone) is not PairedPhone or not _is_hex_id(phone.device_id)
+                or type(thread_id) is not str or thread_id != self._selected or not _is_hex_id(task_id)):
+            return False
+        with self._workspace._lock:
+            consent = self._result_consents.get(task_id)
+            if consent is None or consent.device_id != phone.device_id:
+                return False
+            del self._result_consents[task_id]
+            return True
+
+    def _resolve_result(self, db, now, port, session):
+        resolved = self._browser_resolve(db, now, port, session)
+        if resolved is None:
+            return None
+        grant, device, limit = resolved
+        consent = self._result_consents.get(port._task_id)
+        if not self._matches_result(consent, grant, device, now):
+            return None
+        return grant, device, consent, min(limit, consent.expires_at)
+
+    def _result_authority(self, db, now, port, session, proof):
+        resolved = self._resolve_result(db, now, port, session)
+        if resolved is None:
+            return None
+        grant, device, consent, limit = resolved
+        until = port._verify(self._sessions._scope, self._selected, grant, device, proof, now, limit,
+                             result_generation=consent.generation)
+        return (grant, device, consent, until) if until is not None else None
+
+    def _browser_result(self, port, session_secret, *, proof=None):
+        session = _digest("session", session_secret)
+        if session is None:
+            return None
+        try:
+            with self._section() as section:
+                if section is None:
+                    return None
+                db, now = section
+                resolved = (self._resolve_result(*section, port, session) if proof is None
+                            else self._result_authority(*section, port, session, proof))
+                if resolved is None:
+                    return None
+                grant, device, consent, limit = resolved
+                owner = self._sessions._scope
+                view = port._result_scope(owner, self._selected, grant, device, consent.generation)
+                if proof is None:
+                    until = min(limit, now + BROWSER_ATTACHMENT_PROOF_SECONDS)
+                    proof = port._issue(owner, self._selected, grant, device, now, until,
+                                        result_generation=consent.generation)
+                    out = dict(expires_at=until, result_proof=proof, result_scope=view,
+                               view_scope=port._panel_scope(owner, self._selected, grant, device))
+                else:
+                    rows = self._read_completed_result(db, now, port._task_id, port._expected, grant, device, limit)
+                    if rows is None or not compare_digest(_result_digest(rows), consent.result_digest):
+                        return None
+                    out = dict(result_scope=view, fields=rows)
+            # An interleaved owner action suppresses the response, not the
+            # durable task. Do not hold locks across actual TLS delivery.
+            with self._section() as section:
+                publish = None if section is None else self._result_authority(*section, port, session, proof)
+                if publish is None:
+                    return None
+                _, publish_now = section
+            return out if self._alive() and publish_now <= self._sessions._read_clock() < publish[3] else None
+        except _ERRORS:
+            return None
 
     def _live_authority(self, db, now, task_id, expected, grant, device, until):
         return _LiveAttachmentAuthority(self._authority_issuer, db, task_id, expected, device["device_id"],

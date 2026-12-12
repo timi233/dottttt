@@ -24,6 +24,10 @@ ATTACHMENT_BOOTSTRAP_ROUTE = "/api/mobile/attachments/bootstrap"
 ATTACHMENT_UPLOAD_ROUTE = "/api/mobile/attachments/upload"
 ATTACHMENT_BOOTSTRAP_HEADER = "x-dot-mobile-attachments-bootstrap"
 ATTACHMENT_UPLOAD_HEADER = "x-dot-mobile-attachments-proof"
+ATTACHMENT_RESULT_BOOTSTRAP_ROUTE = "/api/mobile/attachments/result/bootstrap"
+ATTACHMENT_RESULT_READ_ROUTE = "/api/mobile/attachments/result/read"
+ATTACHMENT_RESULT_BOOTSTRAP_HEADER = "x-dot-mobile-attachment-result-bootstrap"
+ATTACHMENT_RESULT_READ_HEADER = "x-dot-mobile-attachment-result-proof"
 _MAX_BASE64 = 4 * ((FILE_LIMIT + 2) // 3)
 MAX_ATTACHMENT_BODY_BYTES = _MAX_BASE64 + 4096
 _FIELDS_FOR_UPLOAD = frozenset({"event_id", "filename", "data"})
@@ -59,7 +63,8 @@ class _FirstPartyBrowserAttachmentProtocol:
     def reply(self, *, received_on, method, raw_target, headers, body=b""):
         if (received_on is not self.endpoint or self._pid != getpid()
                 or type(method) is not str or method != "POST" or type(raw_target) is not str
-                or raw_target not in (ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_UPLOAD_ROUTE)
+                or raw_target not in (ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_UPLOAD_ROUTE,
+                                      ATTACHMENT_RESULT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_READ_ROUTE)
                 or type(body) is not bytes or not 1 <= len(body) <= MAX_ATTACHMENT_BODY_BYTES):
             return _DENIED
         fields = _fields(headers)
@@ -81,6 +86,19 @@ class _FirstPartyBrowserAttachmentProtocol:
                 if kind not in ("v1", "panel-v1"):
                     return _DENIED
                 out = self._admission._browser_bootstrap(self._port, cookie[1], panel=kind == "panel-v1")
+                return _json(out) if type(out) is dict else _DENIED
+            if raw_target == ATTACHMENT_RESULT_BOOTSTRAP_ROUTE:
+                if (custom != {ATTACHMENT_RESULT_BOOTSTRAP_HEADER}
+                        or fields[ATTACHMENT_RESULT_BOOTSTRAP_HEADER] != "v1" or body != b"{}"):
+                    return _DENIED
+                out = self._admission._browser_result(self._port, cookie[1])
+                return _json(out) if type(out) is dict else _DENIED
+            if raw_target == ATTACHMENT_RESULT_READ_ROUTE:
+                if (custom != {ATTACHMENT_RESULT_READ_HEADER} or body != b"{}"
+                        or not _BROWSER_PROOF.fullmatch(fields[ATTACHMENT_RESULT_READ_HEADER])):
+                    return _DENIED
+                out = self._admission._browser_result(self._port, cookie[1],
+                                                       proof=fields[ATTACHMENT_RESULT_READ_HEADER])
                 return _json(out) if type(out) is dict else _DENIED
             if custom != {ATTACHMENT_UPLOAD_HEADER}:
                 return _DENIED

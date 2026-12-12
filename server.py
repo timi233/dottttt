@@ -28,7 +28,7 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from literal_fields import Lookup, requested as requested_fields
+from literal_fields import Lookup, requested as requested_fields, validate_mobile_rows
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -44,6 +44,7 @@ TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_TASK_LINK_LIMIT = 20
+_MOBILE_LITERAL_RESULT_BYTES = 4096
 _TERMINAL_WRITE_BUDGET_S = 2
 _TERMINAL_WRITE_POLL_S = 0.05
 _LOG = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def ask_model(port, model, instruction, docs):
 
 @dataclass(frozen=True, repr=False)
 class _NativeAttachmentIntent:
-    """Exactly one already authorized local reservation/check/append."""
+    """One local reservation check, append or bounded result read."""
     action: str
     task_id: str
     thread_id: str
@@ -184,6 +185,10 @@ class Workbench:
             assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id))""")
         self.db.execute("CREATE INDEX IF NOT EXISTS workbench_chat_task_thread "
                         "ON workbench_chat_task_links(assistant_thread_id)")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_mobile_literal_results(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id) ON DELETE CASCADE,
+            projection BLOB NOT NULL CHECK(typeof(projection)='blob' AND length(projection) BETWEEN 2 AND 4096)
+        )""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -414,7 +419,7 @@ class Workbench:
     @staticmethod
     def _native_attachment_reservation(db, intent):
         if (type(intent) is not _NativeAttachmentIntent or type(intent.action) is not str
-                or intent.action not in ("reserve", "receive", "check")
+                or intent.action not in ("reserve", "receive", "check", "result")
                 or type(intent.task_id) is not str or TASK_ID.fullmatch(intent.task_id) is None
                 or type(intent.thread_id) is not str or TASK_ID.fullmatch(intent.thread_id) is None
                 or type(intent.expected) is not int or not 1 <= intent.expected <= MAX_FILES
@@ -438,6 +443,24 @@ class Workbench:
             return None
         return _NativeAttachmentReservation(intent.task_id, row["scope"], intent.thread_id,
                                             intent.expected, intent.instruction_digest, intent.owner_binding)
+
+    @staticmethod
+    def _read_native_literal_result(db, intent):
+        # Only the private result projection is fetched. Never load the
+        # desktop result, error text, task path, or the original blobs.
+        row = db.execute("""SELECT m.projection,b.instruction
+            FROM workbench_mobile_literal_results m
+            JOIN workbench_tasks w ON w.id=m.task_id
+            JOIN batches b ON b.id=w.id
+            WHERE w.id=? AND w.outcome='complete' AND w.result IS NOT NULL AND w.error IS NULL
+              AND b.state='queued' AND typeof(m.projection)='blob'
+              AND length(m.projection) BETWEEN 2 AND ?""",
+                         (intent.task_id, _MOBILE_LITERAL_RESULT_BYTES)).fetchone()
+        if row is None:
+            return None
+        rows = json.loads(row["projection"])
+        keys = requested_fields(row["instruction"])
+        return tuple(rows) if validate_mobile_rows(rows, keys, intent.expected, max_line=FILE_LIMIT + 1) else None
 
     def _apply_native_attachment(self, port, proof):
         """Consume one opaque current native proof; the legacy writer cannot opt in."""
@@ -469,6 +492,8 @@ class Workbench:
                     return False
                 if intent.action == "check":
                     return True
+                if intent.action == "result":
+                    return self._read_native_literal_result(db, intent)
                 text_file(intent.filename, intent.data)
                 self.core._receive_locked(reservation.scope, intent.event_id, intent.filename,
                                           intent.data, task_id=intent.task_id, reservation=reservation)
@@ -597,13 +622,17 @@ class Workbench:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
         if lookup is not None:
-            return {"mode": "literal-fields", "text": lookup.report(), "files": manifest}
+            projection = None if reservation is None else json.dumps(
+                lookup.mobile_rows(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if projection is not None and len(projection) > _MOBILE_LITERAL_RESULT_BYTES:
+                raise Problem(409, "本次手机字段结果超过安全上限；未发布。")
+            return {"mode": "literal-fields", "text": lookup.report(), "files": manifest}, projection
         if self.model:
             out = ask_model(self.model_port, self.model, task["instruction"], docs)
         else:
             out = ("离线核对（非模型分析）：已读取并校验全部 " + str(len(manifest)) +
                    " 个附件。以下是逐份摘要信息与原文节选，不是对任务指令的推理回答。\n\n" + "\n\n".join(excerpts))
-        return {"mode": "local-model" if self.model else "offline", "text": out, "files": manifest}
+        return {"mode": "local-model" if self.model else "offline", "text": out, "files": manifest}, None
 
     def _short_terminal_write(self, run, deadline=None):
         # Poll the owner lock as well as the database writer, so stopping
@@ -635,22 +664,41 @@ class Workbench:
         finally:
             self.lock.release()
 
-    def _settle_terminal(self, key, state, result, error):
-        def store(db):
-            # This single autocommit statement includes the change-triggered
-            # notification. A late result cannot overwrite a terminal row.
+    def _settle_terminal(self, key, state, result, error, projection=None):
+        def settle(db):
+            # The existing transition and alert trigger also apply to
+            # mobile results. A late worker can never overwrite a terminal
+            # row, republish an alert or replace a committed projection.
             count = db.execute("""
                 UPDATE workbench_tasks SET outcome=?,result=?,error=?
                 WHERE id=? AND outcome='running'
             """, (state, result, error, key)).rowcount
             if count == 1:
+                if projection is not None:
+                    db.execute("INSERT INTO workbench_mobile_literal_results VALUES(?,?)", (key, projection))
                 return True
             if count != 0:
                 raise sqlite3.DatabaseError("unexpected terminal transition row count")
             current = db.execute("""SELECT outcome,result,error FROM workbench_tasks
                 WHERE id=?""", (key,)).fetchone()
-            # Recover an already persisted exact receipt, never re-publish it.
-            return current is not None and tuple(current) == (state, result, error)
+            saved = db.execute("""SELECT projection FROM workbench_mobile_literal_results
+                WHERE task_id=?""", (key,)).fetchone()
+            return (current is not None and tuple(current) == (state, result, error)
+                    and (saved[0] if saved else None) == projection)
+
+        def store(db):
+            if projection is None:
+                return settle(db)  # Ordinary tasks retain the autocommit transition.
+            # The terminal state, existing alert and safe projection become
+            # visible together, or none are published.
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                out = settle(db)
+                db.commit()
+                return out
+            except BaseException:
+                db.rollback()
+                raise
 
         deadline = monotonic() + _TERMINAL_WRITE_BUDGET_S
         while not self.stop.is_set() and monotonic() < deadline:
@@ -689,10 +737,20 @@ class Workbench:
                 continue
             key, scope = job
             try:
-                result, err, state = json.dumps(self._process(key, scope), ensure_ascii=False), None, "complete"
+                answer, projection = self._process(key, scope)
+                result, err, state = json.dumps(answer, ensure_ascii=False), None, "complete"
             except Exception as exc:
+                projection = None
                 result, err, state = None, exc.text if isinstance(exc, Problem) else "任务未完成；请检查本地存储。", "failed"
-            self._settle_terminal(key, state, result, err)
+            try:
+                self._settle_terminal(key, state, result, err, projection)
+            except sqlite3.IntegrityError:
+                if projection is None:
+                    raise
+                # Projection/write conflicts roll back the terminal success
+                # and alert together. The remaining terminal signal has no
+                # projection, and the worker may claim later unrelated tasks.
+                self._settle_terminal(key, "failed", None, "手机字段结果未成功保存。")
 
 
 class Handler(BaseHTTPRequestHandler):

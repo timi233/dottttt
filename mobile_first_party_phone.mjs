@@ -62,7 +62,7 @@ function reset(state, revoked = false) {
   render(state);
 }
 
-async function request(path, body, headers, outer, timeout) {
+async function request(path, body, headers, outer, timeout, maxBytes = 0) {
   if (!secure || outer?.aborted) return {kind: 'offline'};
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -76,6 +76,10 @@ async function request(path, body, headers, outer, timeout) {
     if (response.status !== 200 || response.type !== 'basic'
         || !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') || '')) {
       return {kind: 'offline'};
+    }
+    if (maxBytes) {
+      const length = response.headers.get('Content-Length');
+      if (!/^[1-9][0-9]{0,3}$/.test(length || '') || Number(length) > maxBytes) return {kind: 'offline'};
     }
     const payload = await response.json();
     return {kind: 'ok', payload, serverDate: response.headers.get('Date')};
@@ -125,6 +129,10 @@ function mountAttachmentPanel() {
   const ATTACH_UPLOAD = '/api/mobile/attachments/upload';
   const ATTACH_MARKER = 'x-dot-mobile-attachments-bootstrap';
   const ATTACH_PROOF = 'x-dot-mobile-attachments-proof';
+  const RESULT_BOOT = '/api/mobile/attachments/result/bootstrap';
+  const RESULT_READ = '/api/mobile/attachments/result/read';
+  const RESULT_MARKER = 'x-dot-mobile-attachment-result-bootstrap';
+  const RESULT_PROOF = 'x-dot-mobile-attachment-result-proof';
   const BOOT_FIELDS = ['expected', 'received', 'expires_at', 'upload_proof', 'view_scope'];
   const ACK_FIELDS = ['expected', 'received', 'state', 'duplicate'];
   const VIEW_SCOPE = /^[a-f0-9]{64}$/;
@@ -141,6 +149,154 @@ function mountAttachmentPanel() {
   let access = null, rememberedScope = null, files = [], started = false;
   let phase = 'hidden', message = '', paused = false, probe = null, transfer = null;
   let poll = 0, expiry = 0;
+  let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
+  let openingResult = false;
+  const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields']
+    .map(name => [name, document.getElementById('attachment-' + name)]));
+  const resultStatus = {'missing': '未找到精确匹配', 'ambiguous': '找到多处，无法唯一确定',
+    'not-shared': '此字段没有可在手机显示的值'};
+
+  function resultAllowed() {
+    return resultAccess && phase === 'done' && !document.hidden && liveAccess()
+      && resultAccess.viewScope === access.scope && performance.now() < resultAccess.deadline;
+  }
+
+  function paintResult() {
+    const box = resultUI.result;
+    const visible = !!resultAllowed();
+    const fields = resultUI['result-fields'];
+    const focused = box.contains(document.activeElement);
+    box.hidden = !visible;
+    if (phase === 'done' && liveAccess() && !ui.panel.hidden && !message) {
+      ui.status.textContent = '电脑已收齐 ' + access.expected + ' 个附件。' + (visible
+        ? '已授权查看本批次结果。' : '收齐不代表处理完成，电脑端可以查看任务状态。');
+    }
+    fields.replaceChildren();
+    fields.hidden = true;
+    if (!visible) {
+      resultUI['open-result'].hidden = true;
+      resultUI['result-status'].textContent = '';
+      if (focused && !ui.panel.hidden) ui.status.focus({preventScroll: true});
+      return;
+    }
+    const shown = disclosed && disclosed.generation === resultAccess.generation
+      && performance.now() < disclosed.deadline;
+    resultUI['open-result'].hidden = !!shown;
+    resultUI['open-result'].disabled = openingResult;
+    resultUI['result-status'].textContent = shown
+      ? '按原文字段核对，未调用模型。手机不展示原文件。'
+      : openingResult ? '正在核对授权…' : '只显示电脑授权的字段和来源位置。';
+    if (shown) {
+      fields.replaceChildren(...disclosed.fields.map(row => {
+        const item = document.createElement('li');
+        const label = item.appendChild(document.createElement('strong'));
+        const value = item.appendChild(document.createElement('p'));
+        label.textContent = row.label;
+        value.textContent = row.state === 'found' ? row.value : resultStatus[row.state];
+        if (row.state === 'found') {
+          const source = item.appendChild(document.createElement('small'));
+          source.textContent = '附件 ' + row.source.attachment + ' · 第 ' + row.source.line + ' 行';
+        }
+        return item;
+      }));
+      fields.hidden = false;
+    }
+  }
+
+  function clearResult() {
+    const pending = resultRequest;
+    resultRequest = resultAccess = disclosed = null;
+    pending?.abort();
+    openingResult = false;
+    clearTimeout(resultTimer);
+    resultTimer = 0;
+    paintResult();
+  }
+
+  function armResult() {
+    clearTimeout(resultTimer);
+    if (!resultAllowed()) return;
+    const end = Math.min(resultAccess.deadline, disclosed?.deadline ?? Infinity);
+    resultTimer = setTimeout(() => {
+      if (!resultAllowed()) clearResult();
+      else {
+        disclosed = null;
+        paintResult();
+        armResult();
+      }
+    }, Math.max(1, Math.ceil(end - performance.now())));
+  }
+
+  function safeLiteral(value) {
+    return typeof value === 'string' && value.length >= 1 && value.length <= 192
+      && value.trim() === value && /[\p{L}\p{N}]/u.test(value)
+      && /^[\p{L}\p{M}\p{N} .–—，,、%％-]+$/u.test(value)
+      && !/(?:^|[^\p{Nd}])\.|\.(?:[^\p{Nd}]|$)/u.test(value)
+      && new TextEncoder().encode(value).length <= 192;
+  }
+
+  function validResult(payload, grant) {
+    if (!exactFields(payload, ['result_scope', 'fields']) || payload.result_scope !== grant.generation
+        || !Array.isArray(payload.fields) || payload.fields.length < 1 || payload.fields.length > 8) return false;
+    return payload.fields.every(row => {
+      if (!exactFields(row, ['label', 'state', 'value', 'source']) || !safeLiteral(row.label)) return false;
+      if (row.state !== 'found') return typeof row.state === 'string' && Object.hasOwn(resultStatus, row.state)
+        && row.value === null && row.source === null;
+      return safeLiteral(row.value) && exactFields(row.source, ['attachment', 'line'])
+        && Number.isInteger(row.source.attachment) && row.source.attachment >= 1
+        && row.source.attachment <= grant.expected && Number.isInteger(row.source.line)
+        && row.source.line >= 1 && row.source.line <= MAX_FILE + 1;
+    });
+  }
+
+  async function syncResult(open = false) {
+    if (paused || phase !== 'done' || !liveAccess() || document.hidden) return;
+    if (resultRequest) {
+      if (!open || openingResult) return;
+      resultRequest.abort();
+    }
+    if (open && !resultAllowed()) { clearResult(); return; }
+    const current = new AbortController();
+    resultRequest = current;
+    openingResult = open;
+    const bound = access.scope;
+    const currentGeneration = resultAccess?.generation;
+    const active = () => resultRequest === current && !current.signal.aborted && !document.hidden
+      && phase === 'done' && liveAccess() && bound === access.scope;
+    paintResult();
+    try {
+      const boot = await request(RESULT_BOOT, {}, {[RESULT_MARKER]: 'v1'}, current.signal, 4500, 1024);
+      if (!active()) return;
+      const entry = boot.payload;
+      const left = entry?.expires_at * 1000 - Date.parse(boot.serverDate || '') - 1000;
+      if (boot.kind !== 'ok' || !exactFields(entry, ['expires_at', 'result_proof', 'result_scope', 'view_scope'])
+          || !Number.isSafeInteger(entry.expires_at) || !Number.isFinite(left) || left <= 0
+          || typeof entry.result_proof !== 'string' || !TOKEN.test(entry.result_proof)
+          || typeof entry.result_scope !== 'string' || !VIEW_SCOPE.test(entry.result_scope)
+          || entry.view_scope !== bound) { clearResult(); return; }
+      const grant = {deadline: performance.now() + Math.min(44000, left),
+        generation: entry.result_scope, viewScope: bound, expected: access.expected};
+      if (resultAccess?.generation !== grant.generation) disclosed = null;
+      resultAccess = grant;
+      armResult();
+      if (!open || currentGeneration !== grant.generation) return; // New generation requires a new click.
+      const answer = await request(RESULT_READ, {}, {[RESULT_PROOF]: entry.result_proof}, current.signal, 4500, 8192);
+      if (!active()) return;
+      if (!resultAllowed() || answer.kind !== 'ok' || !validResult(answer.payload, grant)) { clearResult(); return; }
+      disclosed = {generation: grant.generation, deadline: grant.deadline, fields: answer.payload.fields};
+      paintResult();
+      resultUI['result-title'].focus();
+    } finally {
+      if (resultRequest === current) {
+        resultRequest = null;
+        openingResult = false;
+        paintResult();
+        armResult();
+      }
+    }
+  }
+
+  resultUI['open-result'].addEventListener('click', () => { void syncResult(true); });
 
   function clearFiles() {
     files = [];
@@ -170,6 +326,7 @@ function mountAttachmentPanel() {
       ui.files.replaceChildren();
       ui.count.textContent = '';
       ui.status.textContent = '';
+      clearResult();
       return;
     }
     const {expected, received} = access;
@@ -202,9 +359,11 @@ function mountAttachmentPanel() {
       stalled: STOPPED,
       foreign: RECOVER,
       unsupported: DISABLED,
-      done: '电脑已收齐 ' + expected + ' 个附件，将合并成一项任务。结果请在电脑查看。',
+      done: '电脑已收齐 ' + expected + ' 个附件。收齐不代表处理完成，电脑端可以查看任务状态。',
     };
     ui.status.textContent = message || copy[phase] || '';
+    if (phase !== 'done') clearResult();
+    else paintResult();
   }
 
   function forget(pause = false) {
@@ -254,7 +413,7 @@ function mountAttachmentPanel() {
 
   function adopt(view) {
     const changed = rememberedScope !== null && rememberedScope !== view.scope;
-    if (changed) clearFiles();
+    if (changed) { clearFiles(); clearResult(); }
     rememberedScope = view.scope;
     access = view;
     message = '';
@@ -289,6 +448,7 @@ function mountAttachmentPanel() {
         forget();
       } else if (output.kind === 'ok') {
         adopt(output.view);
+        if (phase === 'done') void syncResult();
       } else {
         // Do not upload from an unknown or stale view. Keep an original
         // in-memory selection only for a later exact-scope retry.
@@ -484,6 +644,7 @@ function mountAttachmentPanel() {
       if (transfer === current) {
         transfer = null;
         arm();
+        if (phase === 'done') void syncResult();
       }
     }
   }
@@ -501,7 +662,7 @@ function mountAttachmentPanel() {
   ui.retry.addEventListener('click', () => { void (started ? sendFiles() : check(true)); });
   window.addEventListener('focus', () => { void check(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopTimers();
+    if (document.hidden) { stopTimers(); clearResult(); }
     else { render(); void check(); }
   });
   void check();

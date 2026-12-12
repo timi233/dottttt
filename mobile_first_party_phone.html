@@ -38,6 +38,17 @@
    <button id="attachment-upload" class="fp-attachment-primary" type="button" hidden>上传附件</button>
    <button id="attachment-retry" class="fp-attachment-primary" type="button" hidden>重试未确认的附件</button>
   </div>
+  <section id="attachment-result" class="fp-attachment-result" aria-labelledby="attachment-result-title" hidden>
+   <div class="fp-result-heading">
+    <div>
+     <p class="fp-attachment-eyebrow">仅此会话 · 电脑已授权</p>
+     <h3 id="attachment-result-title" tabindex="-1">这批附件的结果</h3>
+    </div>
+    <button id="attachment-open-result" type="button" hidden>查看结果</button>
+   </div>
+   <p id="attachment-result-status" class="fp-result-caption" role="status" aria-live="polite"></p>
+   <ol id="attachment-result-fields" class="fp-result-fields" aria-label="已授权的字段核对结果" hidden></ol>
+  </section>
  </section>
  <div id="mobile-composer"></div>
  <noscript><p class="fp-note">此页面需要 JavaScript 才能使用，没有发送任何消息。</p></noscript>

@@ -25,8 +25,8 @@ from types import MappingProxyType
 from literal_fields import requested as requested_fields
 from mobile_backend_local import bind_local_status_backend
 from mobile_first_party_attachment_protocol import (
-    ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_UPLOAD_ROUTE, MAX_ATTACHMENT_BODY_BYTES,
-    open_first_party_browser_attachments,
+    ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_READ_ROUTE,
+    ATTACHMENT_UPLOAD_ROUTE, MAX_ATTACHMENT_BODY_BYTES, open_first_party_browser_attachments,
 )
 from mobile_first_party_attachments import MAX_ATTACHMENT_COUNT, open_first_party_attachment_admission
 from mobile_first_party_chat import MAX_BODY_BYTES, REPLY_ROUTE, SEND_ROUTE, open_first_party_mobile_chat
@@ -57,6 +57,7 @@ _LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CLEAR_INVALID_R
            SEND_ROUTE: MAX_BODY_BYTES, REPLY_ROUTE: MAX_BODY_BYTES})
 _ATTACHMENT_LIMITS = MappingProxyType({
     ATTACHMENT_BOOTSTRAP_ROUTE: 2, ATTACHMENT_UPLOAD_ROUTE: MAX_ATTACHMENT_BODY_BYTES,
+    ATTACHMENT_RESULT_BOOTSTRAP_ROUTE: 2, ATTACHMENT_RESULT_READ_ROUTE: 2,
 })
 _CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
         "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
@@ -345,6 +346,15 @@ class _LoopbackAttachmentOwner:
     def revoke(self, phone, *, confirmed=False):
         return self._admission.revoke(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
                                       confirmed=confirmed)
+
+    def grant_result(self, phone, *, confirmed=False):
+        """Separately share the safe result for this exact already-complete batch."""
+        return self._admission.grant_result(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
+                                            expected=self._batch.expected, confirmed=confirmed)
+
+    def revoke_result(self, phone, *, confirmed=False):
+        return self._admission.revoke_result(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
+                                             confirmed=confirmed)
 
     def _close(self):
         self._admission.close()

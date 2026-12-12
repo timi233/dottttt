@@ -9,6 +9,7 @@
 header{background:#fbfcf8;border-bottom:1px solid var(--line)}.head{max-width:1460px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.95rem 1.45rem}.brand{display:flex;align-items:center;gap:.65rem}.mark{display:grid;place-items:center;border-radius:12px;background:#1d614c;color:white;width:36px;height:36px;font-weight:800}.brand h1{font-size:1.15rem;margin:0}.eyebrow{letter-spacing:.12em;color:var(--muted);font-size:.68rem;font-weight:700}.pill{background:var(--mint);color:#21523b;padding:.26rem .65rem;border-radius:20px;font-size:.77rem}.meta,small,time{color:var(--muted);font-size:.83rem}.headlinks{display:flex;gap:1rem;align-items:center}.headlinks a{font-size:.88rem}
 main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-columns:minmax(160px,.68fr) minmax(330px,2.2fr) minmax(230px,.95fr);gap:1rem;align-items:start}aside,.chat{border:1px solid var(--line);border-radius:15px;background:var(--paper);min-width:0}.rail,.desk{padding:1rem}.line{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:1.08rem}h3{font-size:.95rem}.sectionlabel{margin:.2rem 0 .7rem}.stack{display:grid;gap:.5rem}.threads{list-style:none;margin:.75rem 0 0;padding:0;max-height:54vh;overflow:auto}.threads li{margin:3px 0}.threads button{background:transparent;text-align:left;color:var(--ink);width:100%;font-weight:500;overflow-wrap:anywhere}.threads button[aria-current=true]{background:var(--mint);border-color:#9fc7aa}.chat{overflow:hidden}.chat-head,.composer{padding:1rem 1.15rem}.chat-head{border-bottom:1px solid var(--line)}.messages{min-height:35vh;max-height:55vh;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.85rem;scrollbar-gutter:stable}.bubble{max-width:94%;padding:.65rem .85rem;border:1px solid #dce6dd;border-radius:12px;align-self:flex-start;background:#f7f9f6}.bubble.human{align-self:flex-end;background:var(--mint);border-color:#c7dece}.bubble p,.record p,.wrap{white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:.75rem;font-weight:700;color:#496354;margin-bottom:.18rem}.empty{background:#f5f8f2;padding:1rem;border-radius:10px;color:var(--muted)}.composer{border-top:1px solid var(--line)}label,summary{font-weight:600}textarea,input{width:100%;border-radius:8px;border:1px solid #a4b9aa;padding:.48rem .62rem;background:white;color:var(--ink)}textarea{resize:vertical}form .line{margin-top:.4rem}.fieldlabel{font-size:.84rem}.field{margin-top:.35rem}.mutestatus{font-size:.8rem;color:var(--muted)}details{border-top:1px solid var(--line);padding:.65rem 0}details:first-of-type{margin-top:.55rem}summary{cursor:pointer;overflow-wrap:anywhere}details[open] summary{margin-bottom:.55rem}.recordlist{list-style:none;padding:0;margin:.55rem 0 0;display:grid;gap:.4rem;max-height:44vh;overflow:auto}.record{padding:.55rem .65rem;background:#f5f7f1;border-radius:7px;font-size:.9rem;overflow-wrap:anywhere}.record .line button{padding:.24rem .55rem;font-size:.78rem}.record .line{margin-top:.35rem}.count{color:var(--muted);font-size:.78rem;font-weight:500}.notice{max-width:1440px;margin:.25rem auto;padding:0 1.3rem;font-size:.87rem;color:#77401d;min-height:1.25rem}.desk .meta{margin:.3rem 0 .5rem}.desk form button,.rail form button{font-size:.83rem}.inline-nav{display:none}.foot{max-width:1460px;margin:0 auto 1rem;padding:0 1.3rem}
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
+.memory-lookup{background:#f5f8f3;border:1px solid var(--line);border-radius:10px;padding:.65rem;margin:.55rem 0 .8rem;min-width:0}.memory-lookup .meta{margin:.25rem 0 .1rem}.memory-lookup-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem}.memory-lookup-entry button{white-space:nowrap}.memory-lookup-response{font-size:.84rem;color:var(--ink);overflow-wrap:anywhere}.memory-lookup-response:empty{margin:0}.memory-lookup-value{padding:.45rem .55rem;background:var(--paper);border-left:3px solid var(--green);border-radius:4px;max-height:12rem;overflow:auto}.memory-lookup-value:focus-visible{outline:3px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
@@ -66,7 +67,19 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><ul id="followups" class="recordlist"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><ul id="reminders" class="recordlist"></ul></details>
-<details><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p><form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label><input id="memText" maxlength="1000" required placeholder="例如：周报用中文写"><button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
+<details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
+<form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
+<h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
+<label for="memLookupLabel" class="fieldlabel">完整标签</label><div class="memory-lookup-entry">
+<input id="memLookupLabel" maxlength="96" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="memLookupHint memTagHint" placeholder="例如：来信称呼">
+<button id="memLookupRun" type="submit">查记忆</button></div>
+<div class="stack" role="status" aria-live="polite" aria-atomic="true"><p id="memLookupStatus" class="memory-lookup-response"></p>
+<p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
+</form>
+<form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label>
+<input id="memText" maxlength="1000" required aria-describedby="memTagHint" placeholder="例如：周报用中文写">
+<p id="memTagHint" class="meta wrap">想以后按标签查？可以保存或编辑成 <code>记忆[来信称呼]：小张</code>，查询时只填「来信称呼」。普通记忆不用加标签。</p>
+<button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><ul id="actions" class="recordlist"></ul></details>
 <details><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
@@ -95,12 +108,70 @@ const say=text=>{$('notice').textContent=text};
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
-async function api(path='',data){
- let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store'})}
+async function api(path='',data,signal){
+ let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store',signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store',signal})}
  catch{throw Error('无法联系本机服务，请确认服务仍在运行。')}
- let v;try{v=await r.json()}catch{throw Error('本机服务未返回有效数据。')}
+ let v;try{v=await r.json()}catch{const error=Error('本机服务未返回有效数据。');error.status=r.status;throw error}
  if(!r.ok){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
-   error.code=v?.code||v?.reason;throw error}return v;
+   error.code=v?.code||v?.reason;error.status=r.status;throw error}return v;
+}
+let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0;
+function memoryLookupResult(message='',value=null){
+ $('memLookupStatus').textContent=message;
+ $('memLookupValue').textContent=value??'';
+ $('memLookupValue').hidden=value===null;
+}
+function clearMemoryLookup(message=''){
+ ++memoryLookupVersion;memoryLookupController?.abort();memoryLookupController=null;
+ $('memLookupRun').disabled=memoryWrites>0;memoryLookupResult(message);
+}
+function invalidateMemoryLookup(){
+ const hadLookup=Boolean($('memLookupStatus').textContent);
+ clearMemoryLookup(hadLookup?'记忆可能已变更，请重新查询。':'');
+}
+async function findMemory(){
+ if(memoryWrites||memoryLookupController||!$('memPanel').open)return;
+ const field=$('memLookupLabel'),label=field.value.trim();
+ field.focus({preventScroll:true});
+ if(!label||Array.from(label).length>48){
+  clearMemoryLookup('请输入完整标签，最多 48 字。');return;
+ }
+ const rev=++memoryLookupVersion,controller=new AbortController();
+ memoryLookupController=controller;$('memLookupRun').disabled=true;
+ memoryLookupResult('正在核对本机记忆…');
+ const deadline=setTimeout(()=>controller.abort(),8000);
+ const current=()=>rev===memoryLookupVersion&&$('memPanel').open&&field.value.trim()===label;
+ try{
+  const result=await api('/memory',{lookup:label},controller.signal);
+  if(!current())return;
+  if(result?.label!==label){memoryLookupResult('未收到这个标签的有效结果，请重试。');return}
+  switch(result.state){
+   case 'known':
+    if(typeof result.value==='string'&&result.value.length)
+     memoryLookupResult('找到一条本机记忆（查询时保存的内容）。',result.value);
+    else memoryLookupResult('未收到有效的记忆内容，请重试。');
+    break;
+   case 'absent':
+    memoryLookupResult('没找到这个完整标签。相似标签或没有标签的记忆不会出现在这里。');break;
+   case 'ambiguous':
+    memoryLookupResult('多条记忆使用了同一标签。请在下面编辑或删除重复项，再查询。');break;
+   case 'unchecked':
+    memoryLookupResult(result.reason==='invalid_tagged_note'
+     ?'这条记忆的标签格式不完整，请在下面编辑后再查。'
+     :'本次未能查完整，不能判断是否保存过。');break;
+   default:memoryLookupResult('未收到有效的查询结果，请重试。');
+  }
+ }catch(e){
+  if(!current())return;
+  memoryLookupResult(e.status===404||e.status===405?'当前本机服务不支持标签查询。你仍可查看下方的记忆列表。':
+    e.status===401||e.status===403?'当前页面无法访问这项本机记忆。请打开拥有此工作区的本地助理。':
+    e.status===400?'标签未通过检查。请输入完整标签（最多 48 字），不要包含括号和冒号。':
+    controller.signal.aborted?'查询超时，没有确认是否保存过。请稍后重试。':
+    '本次未能查询。请确认本机服务仍在运行后重试。');
+ }finally{
+  clearTimeout(deadline);
+  if(rev===memoryLookupVersion){memoryLookupController=null;$('memLookupRun').disabled=memoryWrites>0}
+ }
 }
 function msgList(messages,scroll=false){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
@@ -388,7 +459,11 @@ function draw(){
 }
 async function refresh(first=false){
  const rev=++version,d=await api();if(rev!==version)return;
- for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions'])state[k]=Array.isArray(d[k])?d[k]:[];
+ for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
+  const next=Array.isArray(d[k])?d[k]:[];
+  if(k==='memory'&&state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
+  state[k]=next;
+ }
  const proposalsWereEnabled=state.chat_proposals_enabled;
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
@@ -402,7 +477,9 @@ async function refresh(first=false){
 }
 async function act(path,payload,success,after){
  const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
- try{await api('/'+path,payload);if(after)after();await refresh();say(success)}catch(e){say(e.message)}finally{pending.delete(lock)}
+ if(path==='memory'){++memoryWrites;invalidateMemoryLookup()}
+ try{await api('/'+path,payload);if(after)after();await refresh();say(success)}catch(e){say(e.message)}
+ finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
 }
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
@@ -478,6 +555,10 @@ $('resetOffset').onclick=()=>{
 };
 setZoneLabel();
 $('prompt').onkeydown=e=>{if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('sendForm').requestSubmit()}};
+$('memLookupLabel').oninput=()=>clearMemoryLookup();
+$('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
+$('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};
+window.addEventListener('pagehide',()=>clearMemoryLookup());
 $('memForm').onsubmit=e=>{e.preventDefault();const text=$('memText').value.trim();if(text)act('memory',{text},'记忆已保存。',()=>{$('memText').value=''})};
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
  if(title.trim()&&text.trim())act('actions',{title,text},'仅生成了预览，未写入文件。',()=>{$('actionTitle').value='';$('actionText').value=''})};

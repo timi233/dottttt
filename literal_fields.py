@@ -26,6 +26,57 @@ def _unsafe(s):
     return any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} and c != "\t" for c in s)
 
 
+# An owner can release this deliberately narrow literal projection to the
+# exact paired session, not the richer desktop excerpt (or a file preview).
+# Keep values exact and short. Reject, rather than trim/redact, arbitrary
+# punctuation, paths, markup, URLs, escapes, line breaks and controls.
+MOBILE_LITERAL_BYTES = 192
+_MOBILE_LITERAL_PUNCTUATION = frozenset(" -–—，,、%％")
+_MOBILE_ROW_FIELDS = frozenset({"label", "state", "value", "source"})
+_MOBILE_STATES = frozenset({"found", "missing", "ambiguous", "not-shared"})
+
+
+def mobile_literal(value):
+    if (type(value) is not str or not value or len(value) > MOBILE_LITERAL_BYTES
+            or value != value.strip()):
+        return False
+    for index, char in enumerate(value):
+        if char == ".":
+            if not (0 < index < len(value) - 1 and value[index - 1].isdecimal()
+                    and value[index + 1].isdecimal()):
+                return False
+        elif char not in _MOBILE_LITERAL_PUNCTUATION and unicodedata.category(char)[0] not in "LMN":
+            return False
+    return len(value.encode("utf-8")) <= MOBILE_LITERAL_BYTES and any(
+        unicodedata.category(char)[0] in "LN" for char in value)
+
+
+def _mobile_label(key, index):
+    return key if mobile_literal(key) else f"字段 {index}"
+
+
+def validate_mobile_rows(rows, keys, expected, *, max_line):
+    if type(rows) is not list or not 1 <= len(rows) == len(keys) <= 8:
+        return False
+    for index, (row, key) in enumerate(zip(rows, keys), 1):
+        if (type(row) is not dict or row.keys() != _MOBILE_ROW_FIELDS
+                or row["label"] != _mobile_label(key, index)
+                or type(row["state"]) is not str or row["state"] not in _MOBILE_STATES):
+            return False
+        if row["state"] != "found":
+            if (row["value"] is not None or row["source"] is not None
+                    or (not mobile_literal(key) and row["state"] != "not-shared")):
+                return False
+        else:
+            source = row["source"]
+            if (not mobile_literal(key) or not mobile_literal(row["value"]) or type(source) is not dict
+                    or source.keys() != {"attachment", "line"}
+                    or type(source["attachment"]) is not int or not 1 <= source["attachment"] <= expected
+                    or type(source["line"]) is not int or not 1 <= source["line"] <= max_line):
+                return False
+    return True
+
+
 class Lookup:
     """Only accepts the selected task's already digest-checked original bytes."""
     def __init__(self, keys):
@@ -58,6 +109,24 @@ class Lookup:
                     # never substitute a different occurrence because it's easier to display.
                     self.hits[field].append((value, citation) if value and len(data) <= _LIMIT else None)
             start = end + 1
+
+    def mobile_rows(self):
+        """No filenames/paths/digests/raw lines or unsupported value snippets."""
+        rows = []
+        for index, key in enumerate(self.keys, 1):
+            row = dict(label=_mobile_label(key, index), state="not-shared", value=None, source=None)
+            found = self.hits[key]
+            if not self.unsupported and mobile_literal(key):
+                if not found:
+                    row["state"] = "missing"
+                elif len(found) > 1:
+                    row["state"] = "ambiguous"
+                elif found[0] is not None:
+                    value, (position, _, line_number, *_discard) = found[0]
+                    if mobile_literal(value):
+                        row.update(state="found", value=value, source={"attachment": position, "line": line_number})
+            rows.append(row)
+        return rows
 
     def report(self):
         if self.unsupported:
