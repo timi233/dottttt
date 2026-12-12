@@ -17,8 +17,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from assistant_desktop import AssistantAPI, AssistantWindow, BASE, thread_path  # noqa: E402
+from desktop import ClientError  # noqa: E402
 
-READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:(\d+)/  \[offline\]$", re.M)
+READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([1-9][0-9]{0,4})/[ \t]+\[offline\]\r?$", re.M)
+STARTUP_SECONDS = 30
 TEST_TEXT = "Unix 主机合成对话，重启后继续。"
 REPLY_TEXT = "Unix synthetic continuation after restart."
 
@@ -47,17 +49,32 @@ def running_server(workspace, index):
     # Port zero lets the OS allocate an unused loopback port atomically.
     with diagnostic.open("wb") as log:
         proc = subprocess.Popen([
-            sys.executable, "-B", str(ROOT / "server.py"), "--port", "0",
+            sys.executable, "-B", "-u", str(ROOT / "server.py"), "--port", "0",
             "--db", str(workspace / "state.sqlite3"),
         ], cwd=workspace, env=child_env, stdout=log, stderr=subprocess.STDOUT)
         try:
             def ready():
                 raw = diagnostic.read_bytes()
                 if proc.poll() is not None:
-                    raise RuntimeError(f"Server exited early: {raw.decode('utf-8', errors='replace')[:1200]}")
-                return READY.search(raw)
-            match = await_value(ready, detail="wait for offline loopback server")
-            yield AssistantAPI(int(match.group(1)))
+                    raise RuntimeError("Server exited before reporting readiness")
+                match = READY.search(raw)
+                if not match:
+                    return None
+                api = AssistantAPI(int(match.group(1)))
+                try:
+                    snapshot = api.request(BASE)
+                except (ClientError, OSError):
+                    return None
+                return api if isinstance(snapshot.get("threads"), list) else None
+
+            try:
+                api = await_value(ready, detail="wait for offline loopback HTTP server",
+                                  seconds=STARTUP_SECONDS)
+            except RuntimeError as exc:
+                output = diagnostic.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"CLI start {index} on {sys.platform}: {exc}; "
+                                   f"exit={proc.poll()!r}; log={output or '(empty)'}") from exc
+            yield api
         finally:
             if proc.poll() is None:
                 proc.terminate()

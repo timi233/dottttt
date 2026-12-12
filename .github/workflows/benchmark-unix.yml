@@ -50,7 +50,11 @@ jobs:
       - name: Prepare Arch Python and a disposable display
         run: |
           grep -Fx 'ID=arch' /etc/os-release
-          pacman -Syu --noconfirm --needed git python tk openssl xorg-server-xvfb xorg-xauth
+          # Xvfb supplies a display, not the Latin and Chinese UI fonts Tk needs.
+          pacman -Syu --noconfirm --needed git python tk openssl xorg-server-xvfb xorg-xauth \
+            fontconfig ttf-dejavu wqy-zenhei
+          test -n "$(fc-match sans-serif -f '%{family}')"
+          test -n "$(fc-list ':lang=zh-cn' -f '%{family}')"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
