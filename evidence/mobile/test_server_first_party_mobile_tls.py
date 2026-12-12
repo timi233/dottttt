@@ -1,0 +1,322 @@
+"""Ordinary server.serve() with live desktop HTTP and separately paired TLS.
+
+CHROME=/path/to/chromium PYTHONPATH=. python3 -B evidence/mobile/test_server_first_party_mobile_tls.py
+Only the disposable model reply and TLS material are synthetic. No connected
+computer, real account, device, remote network or existing workspace is used.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from http.client import HTTPConnection
+import base64
+import json
+import os
+from pathlib import Path
+from queue import Queue
+import socket
+import sqlite3
+import ssl
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic, sleep
+import unittest
+from unittest.mock import patch
+
+from playwright.sync_api import expect
+
+from assistant_api import OFFLINE
+from assistant_store import AssistantStore
+from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE
+from server import DesktopMobileLoopback, Workbench, serve
+import test_mobile_first_party_host_tls as phone_evidence
+from test_mobile_browser_origin_contract import _make_tls_assets, _openssl
+from test_mobile_local_provider_composed import _ANSWER, _synthetic_provider
+
+
+BASE = "/api/assistant/threads"
+PHONE = "手机发给普通桌面进程的合成问题。"
+LOCAL = "桌面自己的合成问题。"
+STOPPED = "关闭服务时正在处理的消息。"
+PRIVATE = "另一个会话的合成内容。"
+
+
+def desktop(port, route, body=None):
+    with closing(HTTPConnection("127.0.0.1", port, timeout=8)) as conn:
+        conn.request("GET" if body is None else "POST", route,
+                     body=None if body is None else json.dumps(body, ensure_ascii=True),
+                     headers={} if body is None else {"Content-Type": "application/json"})
+        reply = conn.getresponse()
+        return reply.status, json.loads(reply.read())
+
+
+def poll(get, accept, wait=5):
+    deadline = monotonic() + wait
+    while True:
+        value = get()
+        if accept(value):
+            return value
+        if monotonic() >= deadline:
+            raise AssertionError("expected local state was not observed before the deadline")
+        sleep(.01)
+
+
+class DesktopFirstPartyMobileTLS(unittest.TestCase):
+    browser = phone_evidence.FirstPartyListenerTLS.browser
+    pair = phone_evidence.FirstPartyListenerTLS.pair
+    post = phone_evidence.FirstPartyListenerTLS.post
+    send = phone_evidence.FirstPartyListenerTLS.send
+    raw = phone_evidence.FirstPartyListenerTLS.raw
+    port = staticmethod(phone_evidence.FirstPartyListenerTLS.port)
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory(prefix="dot-desktop-mobile-"))).resolve()
+        self.cert, self.key, self.pin = _make_tls_assets(self.folder)
+        self.trust = ssl.create_default_context(cafile=str(self.cert))
+        self.db = self.folder / "assistant.sqlite"
+        # Create the real workspace through ordinary desktop HTTP, without
+        # importing multiple Workbenches or working around the service lock.
+        with self.running() as httpd:
+            status, chosen = desktop(httpd.server_port, BASE, {"title": "选择继续的会话"})
+            self.assertEqual(status, 200)
+            self.shared = chosen["id"]
+            status, other = desktop(httpd.server_port, BASE, {"title": "仅电脑可见的会话"})
+            self.assertEqual(status, 200)
+            self.other = other["id"]
+            self.assertEqual(desktop(httpd.server_port, BASE + "/" + self.other, {"text": PRIVATE})[0], 200)
+            self.assertEqual(desktop(httpd.server_port, "/mobile/chat/")[0], 404)
+            self.assertEqual(desktop(httpd.server_port, BOOTSTRAP_ROUTE, {})[0], 404)
+        self.assertEqual(list(self.folder.glob(".dot-mobile-*")), [])
+
+    @contextmanager
+    def running(self, model_port=None, config=None):
+        started, errors = Queue(), []
+        model_url = f"http://127.0.0.1:{model_port or 11434}/v1/chat/completions"
+
+        def service():
+            try:
+                serve(self.db, 0, "synthetic" if model_port else None, model_url,
+                      on_ready=started.put, mobile_loopback=config)
+            except BaseException as exc:
+                errors.append(exc)
+                started.put(None)
+
+        desktop_thread = Thread(target=service, daemon=True)
+        desktop_thread.start()
+        httpd = started.get(timeout=8)
+        if httpd is None:
+            desktop_thread.join(timeout=1)
+            raise errors[0]
+        try:
+            yield httpd
+        finally:
+            if desktop_thread.is_alive():
+                httpd.shutdown()
+            desktop_thread.join(8)
+            self.assertFalse(desktop_thread.is_alive(), "ordinary desktop service did not exit")
+            if errors:
+                raise errors[0]
+
+    def config(self, owner_queue):
+        return DesktopMobileLoopback(self.shared, self.cert, self.key, owner_queue.put,
+                                     verify_private_directory=lambda _path: True)
+
+    def thread_history(self, httpd, thread_id):
+        code, v = desktop(httpd.server_port, BASE + "/" + thread_id)
+        self.assertEqual(code, 200)
+        return [(entry["role"], entry["text"]) for entry in v["messages"]]
+
+    def make_attachment_task(self, port):
+        code, result = desktop(port, "/api/tasks", {"expected": 1, "instruction": "查原文字段：编号"})
+        self.assertEqual(code, 201)
+        task = result["batch_id"]
+        upload = {"event_id": "synthetic-desktop-composition", "filename": "case.txt",
+                  "data": base64.b64encode("编号：J001\n".encode()).decode()}
+        self.assertEqual(desktop(port, f"/api/tasks/{task}/files", upload)[0], 200)
+        self.assertEqual(desktop(port, f"/api/tasks/{task}/start", {})[0], 200)
+        status, finished = poll(lambda: desktop(port, f"/api/tasks/{task}"),
+                                lambda pair: pair[1]["state"] in ("complete", "failed"))
+        self.assertEqual((status, finished["state"]), (200, "complete"))
+        return finished
+
+    def assert_down(self, port):
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_normal_workbench_and_phone_use_one_live_chat_and_restart_with_no_task_replay(self):
+        with self.running() as baseline:
+            task = self.make_attachment_task(baseline.server_port)
+        key = task["batch_id"]
+        with _synthetic_provider(lambda _request: 200) as (model_port, calls):
+            owner = Queue()
+            with self.running(model_port, self.config(owner)) as httpd:
+                host = owner.get_nowait()
+                self.assertEqual(host.origin.split("://")[0], "https")
+                self.assertNotEqual(self.port(host), httpd.server_port)
+                # Verify exact live owners by identity, not just DB filename.
+                self.assertIs(host._workspace._workbench(), httpd.workbench)
+                self.assertIs(host._server.chat._chat._assistant, httpd.assistant.store)
+                with self.assertRaisesRegex(ValueError, "数据库正被另一服务占用"):
+                    Workbench(self.db)
+                self.assertEqual(desktop(httpd.server_port, f"/api/tasks/{key}"), (200, task))
+                self.assertEqual(desktop(httpd.server_port, "/mobile/chat/")[0], 404)
+                self.assertEqual(desktop(httpd.server_port, BOOTSTRAP_ROUTE, {})[0], 404)
+                self.assertEqual(self.raw(host, "GET", BASE + "/" + self.shared)[0], 403)
+                self.assertEqual(self.raw(host, "GET", f"/api/tasks/{key}")[0], 403)
+
+                context, page = self.browser(host, 390)
+                phone = self.pair(host, page, context)
+                prior_cookie, = context.cookies([host.origin])
+                self.send(page, PHONE)
+                expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                self.assertEqual(self.thread_history(httpd, self.shared), [("user", PHONE), ("assistant", _ANSWER)])
+                self.assertEqual(desktop(httpd.server_port, BASE + "/" + self.shared, {"text": LOCAL})[0], 200)
+                self.assertEqual(self.thread_history(httpd, self.shared), [
+                    ("user", PHONE), ("assistant", _ANSWER), ("user", LOCAL), ("assistant", _ANSWER)])
+                self.assertEqual(self.thread_history(httpd, self.other), [("user", PRIVATE), ("assistant", OFFLINE)])
+                self.assertTrue(host.owner_controls.revoke(phone, self.shared, confirmed=True))
+                self.assertEqual(self.post(page, BOOTSTRAP_ROUTE, {}, {BOOTSTRAP_HEADER: "v1"}),
+                                 (403, phone_evidence.DENIED))
+            self.assert_down(httpd.server_port)
+            self.assert_down(self.port(host))
+            self.assertEqual(host.pairing.snapshot().phones, ())
+
+            with self.running(model_port, self.config(owner)) as restarted:
+                new_host = owner.get_nowait()
+                context.add_cookies([dict(name=prior_cookie["name"], value=prior_cookie["value"],
+                    url=new_host.origin + "/", httpOnly=True, secure=True, sameSite="Strict")])
+                page.goto(new_host.origin + "/mobile/chat/", wait_until="domcontentloaded")
+                self.assertEqual(self.post(page, BOOTSTRAP_ROUTE, {}, {BOOTSTRAP_HEADER: "v1"}),
+                                 (403, phone_evidence.DENIED))
+                self.assertEqual(new_host.pairing.snapshot().phones, ())
+                self.assertEqual(desktop(restarted.server_port, f"/api/tasks/{key}"), (200, task))
+                self.assertEqual(self.thread_history(restarted, self.shared), [
+                    ("user", PHONE), ("assistant", _ANSWER), ("user", LOCAL), ("assistant", _ANSWER)])
+            self.assertEqual(len(calls()), 2)  # one phone; one ordinary desktop; no task replay
+            self.assertEqual(calls()[0][1]["messages"][1:], [{"role": "user", "content": PHONE}])
+            self.assertEqual(calls()[1][1]["messages"][-1], {"role": "user", "content": LOCAL})
+        with closing(sqlite3.connect(self.db)) as stored:
+            self.assertEqual(stored.execute("SELECT count(*) FROM workbench_tasks").fetchone(), (1,))
+            self.assertEqual(stored.execute("SELECT count(*) FROM assistant_task_alerts").fetchone(), (1,))
+
+    def test_newer_phone_turn_fences_a_late_legacy_desktop_answer(self):
+        started, release = Event(), Event()
+
+        def model(request):
+            if request["messages"][-1]["content"] == LOCAL:
+                started.set()
+                return 200 if release.wait(7) else 503
+            return 200
+
+        with _synthetic_provider(model) as (model_port, calls), ThreadPoolExecutor(max_workers=1) as pool:
+            owner = Queue()
+            with self.running(model_port, self.config(owner)) as httpd:
+                host = owner.get_nowait()
+                context, page = self.browser(host, 430)
+                self.pair(host, page, context)
+                desktop_result = pool.submit(desktop, httpd.server_port, BASE + "/" + self.shared,
+                                             {"text": LOCAL})
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.send(page, PHONE)
+                    expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                finally:
+                    release.set()
+                code, value = desktop_result.result(timeout=5)
+                self.assertEqual((code, value.get("state")), (200, "superseded"))
+                self.assertNotIn(PHONE, json.dumps(value, ensure_ascii=False))
+                self.assertEqual(self.thread_history(httpd, self.shared), [
+                    ("user", LOCAL), ("user", PHONE), ("assistant", _ANSWER)])
+            self.assertEqual(len(calls()), 2)
+
+    def test_stop_fences_phone_while_store_is_still_open_and_does_not_persist_late_reply(self):
+        started, release = Event(), Event()
+
+        def model(request):
+            if request["messages"][-1]["content"] == STOPPED:
+                started.set()
+                return 200 if release.wait(7) else 503
+            return 200
+
+        with _synthetic_provider(model) as (model_port, calls), ThreadPoolExecutor(max_workers=1) as pool:
+            owner = Queue()
+            with self.running(model_port, self.config(owner)) as httpd:
+                host = owner.get_nowait()
+                context, page = self.browser(host, 320)
+                self.pair(host, page, context)
+                self.send(page, STOPPED)
+                self.assertTrue(started.wait(5))
+                stopped = pool.submit(httpd.shutdown)
+                try:
+                    poll(host._ready.is_set, lambda active: active is False, wait=2)
+                    # This uses the actual owner's still-open app DB after the
+                    # transport has latched shut but before its worker drains.
+                    active_store = httpd.assistant.store
+                    self.assertEqual([row["text"] for row in active_store.history(self.shared)], [STOPPED])
+                finally:
+                    release.set()
+                stopped.result(timeout=5)
+            self.assert_down(httpd.server_port)
+            self.assert_down(self.port(host))
+            self.assertEqual(host.pairing.snapshot().phones, ())
+            self.assertEqual(len(calls()), 1)
+        with closing(AssistantStore(self.db)) as reopened:
+            self.assertEqual([(row["role"], row["text"]) for row in reopened.history(self.shared)],
+                             [("user", STOPPED)])
+
+    def test_invalid_opt_in_fails_before_opening_workbench_or_mobile_owner(self):
+        owner = Queue()
+        valid = self.config(owner)
+        missing = self.folder / "missing.sqlite"
+        encrypted = self.folder / "password-protected.key"
+        encrypted.write_bytes(_openssl("pkcs8", "-topk8", "-in", str(self.key), "-v2", "aes-256-cbc",
+                                       "-passout", "pass:synthetic-disposable-fixture"))
+        if os.name != "nt":
+            encrypted.chmod(0o600)
+        with patch("server.Workbench", side_effect=AssertionError("invalid mobile config cannot open Workbench")):
+            for db, model, config in ((self.db, "synthetic", {"thread_id": self.shared}),
+                                      (self.db, None, valid),
+                                      (missing, "synthetic", valid),
+                                      (self.db, "synthetic", replace(valid, thread_id="a" * 32)),
+                                      (self.db, "synthetic", replace(valid, key_file=self.folder / "missing.key")),
+                                      (self.db, "synthetic", replace(valid, key_file="relative.key")),
+                                      (self.db, "synthetic", replace(valid, key_file=self.cert))):
+                with self.subTest(config=type(config).__name__, existing=db.exists(), model=bool(model)):
+                    with self.assertRaises(ValueError):
+                        serve(db, 0, model, mobile_loopback=config)
+            with self.assertRaisesRegex(ValueError, "不会询问 TLS 密钥口令"):
+                serve(self.db, 0, "synthetic", mobile_loopback=replace(valid, key_file=encrypted))
+            with self.assertRaises(ValueError):
+                serve(self.db, 0, "synthetic", "http://example.invalid:11434/v1/chat/completions",
+                      mobile_loopback=valid)
+        self.assertFalse(missing.exists())
+        self.assertTrue(owner.empty())
+        self.assertEqual(list(self.folder.glob(".dot-mobile-*")), [])
+
+
+    def test_local_callback_failure_revokes_phone_and_releases_desktop_owner(self):
+        reached = []
+
+        def reject(host):
+            reached.append(host)
+            # An invite issued by trusted startup still must vanish if the
+            # callback cannot complete its handoff.
+            self.assertIsNotNone(host.pairing.new_invitation(confirmed=True))
+            raise RuntimeError("synthetic local startup callback failed")
+
+        config = replace(self.config(Queue()), on_owner_ready=reject)
+        with _synthetic_provider(lambda _request: 200) as (port, calls):
+            with self.assertRaisesRegex(RuntimeError, "synthetic local startup callback failed"):
+                with self.running(port, config):
+                    self.fail("desktop readiness must not be emitted")
+            host, = reached
+            self.assert_down(self.port(host))
+            self.assertEqual(host.pairing.snapshot().phones, ())
+            self.assertIsNone(host.pairing.new_invitation(confirmed=True))
+            self.assertEqual(calls(), ())
+        with self.running() as restarted:
+            self.assertEqual(self.thread_history(restarted, self.shared), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,17 +2,23 @@
 import argparse
 import base64
 import binascii
+from collections.abc import Callable
+from contextlib import closing, nullcontext
+from dataclasses import dataclass
 import errno
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import socket
 from socketserver import TCPServer
 import sqlite3
+import ssl
+import stat
 import sys
 import threading
 from time import monotonic
@@ -716,13 +722,93 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = serve
 
 
+@dataclass(frozen=True, repr=False)
+class DesktopMobileLoopback:
+    """Trusted in-process opt-in for one owner-selected existing conversation.
+
+    The callback may hand the private owner controls to local native code.
+    It runs on the service startup thread and must return promptly. Never
+    serialize the handle or construct this config from HTTP, CLI, or env.
+    The callback alone does not grant a phone any permissions.
+    """
+    thread_id: str
+    cert_file: str | Path
+    key_file: str | Path
+    on_owner_ready: Callable
+    verify_private_directory: Callable | None = None
+
+
+def _mobile_existing_file(value):
+    path = Path(value)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("手机续聊需要绝对的本机文件路径。")
+    if os.name == "nt":
+        # Refuse UNC, device paths and network/mapped drives before lstat.
+        from ctypes import c_wchar_p, windll
+        if (re.fullmatch(r"[A-Za-z]:\\", path.anchor) is None
+                or windll.kernel32.GetDriveTypeW(c_wchar_p(path.anchor)) != 3):
+            raise ValueError("手机续聊只接受本地固定磁盘路径。")
+    elif path.anchor != "/":
+        raise ValueError("手机续聊只接受本机路径。")
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+            or path.resolve(strict=True) != path):
+        raise ValueError("手机续聊拒绝链接和非普通文件。")
+    return path
+
+
+def _desktop_mobile_options(config, db, model, model_port):
+    if (type(config) is not DesktopMobileLoopback or not callable(config.on_owner_ready)
+            or type(config.thread_id) is not str or TASK_ID.fullmatch(config.thread_id) is None
+            or any(not isinstance(x, (str, Path)) for x in (db, config.cert_file, config.key_file))
+            or config.verify_private_directory is not None and not callable(config.verify_private_directory)):
+        raise ValueError("手机续聊需要本机所有者明确选择会话和提供 TLS 配置。")
+    from mobile_first_party_host import _tls_file
+    from mobile_loopback_text_provider import LoopbackMobileTextProvider
+
+    # Reuse the desktop's exact configured model and literal loopback endpoint;
+    # never probe or send model traffic at startup.
+    provider = LoopbackMobileTextProvider(model, model_port, enabled=True)
+    try:
+        path = _mobile_existing_file(db)
+        parent = path.parent.stat()
+        if (os.name == "nt" and (config.verify_private_directory is None
+                                 or config.verify_private_directory(path.parent) is not True)
+                or os.name != "nt" and (parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) & 0o077
+                                       or path.stat().st_uid != os.geteuid())):
+            raise ValueError("手机续聊需要已验证的私有工作区目录。")
+        code = Path(__file__).resolve().parent
+        cert = _tls_file(_mobile_existing_file(config.cert_file), secret=False, code_root=code)
+        key = _tls_file(_mobile_existing_file(config.key_file), secret=True, code_root=code)
+
+        def no_password():
+            raise ValueError("本机服务不会询问 TLS 密钥口令。")
+
+        # Fail before ordinary startup/recovery and never prompt for a key
+        # passphrase. The actual listener independently loads these files.
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=no_password)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.5)) as read:
+            row = read.execute("SELECT 1 FROM assistant_threads WHERE id=?", (config.thread_id,)).fetchone()
+        if row is None:
+            raise ValueError("手机续聊选中的会话不存在。")
+    except (OSError, sqlite3.Error):
+        # Don't log filesystem paths, TLS details or selected record IDs.
+        raise ValueError("手机续聊的私有工作区或 TLS 文件不可用。") from None
+    return dict(enabled=True, thread_id=config.thread_id, local_model=provider, cert_file=cert, key_file=key,
+                verify_private_directory=config.verify_private_directory)
+
+
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-          on_ready=None, enable_file_watch=False):
+          on_ready=None, enable_file_watch=False, mobile_loopback=None):
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
     if enable_file_watch and not sys.platform.startswith("linux"):
         raise ValueError("文件跟进目前仅支持 Linux。")
+    mobile_options = None
+    if mobile_loopback is not None:
+        mobile_options = _desktop_mobile_options(mobile_loopback, db, model, model_port)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     file_watch = None
     try:
@@ -741,25 +827,37 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         try:
             store = AssistantStore(str(db))
             actions = MarkdownActions(db)
-            httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch)
+            httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch,
+                legacy_turn_fencing=mobile_options is not None)
 
-            def background():
-                while not stop.is_set():
-                    try:
-                        store.tick()
-                    except sqlite3.Error:
-                        # A transient unavailable DB should not kill scheduling.
-                        pass
-                    stop.wait(1)
+            transport = nullcontext()
+            if mobile_options is not None:
+                from mobile_first_party_host import open_first_party_mobile_host
+                transport = open_first_party_mobile_host(assistant=store, workbench=wb, **mobile_options)
 
-            scheduler = threading.Thread(target=background, name="local-reminders", daemon=True)
-            scheduler.start()
-            if file_watch is not None:
-                file_watch.start()
-            print(f"Local Assistant: http://127.0.0.1:{httpd.server_port}/  [" + ("local-model" if model else "offline") + "]", flush=True)
-            if on_ready is not None:
-                on_ready(httpd)
-            httpd.serve_forever()
+            # Keep the transport out of the desktop HTTP routing table and
+            # fence/revoke it before scheduler and app database owners stop.
+            with transport as owner:
+                if owner is not None:
+                    mobile_loopback.on_owner_ready(owner)
+
+                def background():
+                    while not stop.is_set():
+                        try:
+                            store.tick()
+                        except sqlite3.Error:
+                            # A transient unavailable DB should not kill scheduling.
+                            pass
+                        stop.wait(1)
+
+                scheduler = threading.Thread(target=background, name="local-reminders", daemon=True)
+                scheduler.start()
+                if file_watch is not None:
+                    file_watch.start()
+                print(f"Local Assistant: http://127.0.0.1:{httpd.server_port}/  [" + ("local-model" if model else "offline") + "]", flush=True)
+                if on_ready is not None:
+                    on_ready(httpd)
+                httpd.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:

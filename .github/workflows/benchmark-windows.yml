@@ -99,3 +99,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/mobile/test_mobile_first_party_host_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B evidence/mobile/test_server_first_party_mobile_tls.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
