@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI, BASE, thread_path
 import unix_launcher as launcher
@@ -300,11 +301,14 @@ class NativeLaunchTest(unittest.TestCase):
                             # not a teardown helper or an injected shutdown switch.
                             root.tk.call(root.protocol("WM_DELETE_WINDOW"))
                             return
-                        root.after(30, check)
+                        current = check_ref()
+                        if current is not None:
+                            root.after(30, current)
                     except Exception as exc:
                         errors.append(exc)
                         root.quit()
 
+                check_ref = ref(check)
                 root.after(0, check)
                 return app
 

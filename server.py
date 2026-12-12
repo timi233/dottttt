@@ -3,7 +3,7 @@ import argparse
 import base64
 import binascii
 from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -1021,13 +1021,145 @@ def _desktop_mobile_options(config, db, model, model_port):
     return options
 
 
+@dataclass(frozen=True, repr=False)
+class UnixChatModelLaunch:
+    """Trusted foreground-launch selection; does not itself authorize calls."""
+    db: Path
+    name: str
+    port: int
+
+
+def _unix_chat_slot(selection, db, port, model, model_url, enable_file_watch, mobile_loopback):
+    from desktop_local_model_settings import DEFAULT_MODEL_URL, preview_model_setting
+
+    if (sys.platform not in ("linux", "darwin") or type(selection) is not UnixChatModelLaunch
+            or not isinstance(selection.db, Path) or not selection.db.is_absolute()
+            or selection.db != Path(db) or ".." in selection.db.parts
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in str(selection.db))
+            or type(selection.port) is not int or model is not None
+            or model_url != DEFAULT_MODEL_URL or enable_file_watch is not False or mobile_loopback is not None):
+        raise ValueError("仅聊天的本机模型需要明确选择当前 Unix 工作区，不能与其他模型入口混用。")
+    checked = preview_model_setting(enabled=True, name=selection.name,
+                                    port=str(selection.port), assistant_port=port)
+    return checked
+
+
+class _UnixChatSession:
+    """Private in-process native scope; no cookie, HTTP selector or setting file."""
+    def __init__(self, selection, slot, workbench, store, port):
+        self.db, self._slot, self._store = selection.db, slot, store
+        self._fd = None
+        self._parent = None
+        self._state = "unavailable"
+        self._lock = threading.Lock()
+        if slot.port == port or workbench.db_path != self.db:
+            return
+        try:
+            with store._tx():
+                rows = store._db.execute("PRAGMA database_list").fetchall()
+                if not any(row["name"] == "main" and row["file"] == str(self.db) for row in rows):
+                    return
+            directory = self.db.parent.lstat()
+            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                    or directory.st_mode & 0o077 or self.db.resolve(strict=True) != self.db):
+                return
+            self._parent = (directory.st_dev, directory.st_ino)
+            parent_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                observed = os.fstat(parent_fd)
+                if (observed.st_dev, observed.st_ino) != self._parent:
+                    return
+                self._fd = os.open(self.db.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            finally:
+                os.close(parent_fd)
+            if self._same_profile():
+                self._state = "pending"
+            else:
+                self.close()
+                self._state = "unavailable"
+        except (OSError, sqlite3.Error, RuntimeError):
+            self.close()
+            self._state = "unavailable"
+
+    def _same_profile(self):
+        if self._fd is None:
+            return False
+        try:
+            directory = self.db.parent.lstat()
+            info, held = self.db.lstat(), os.fstat(self._fd)
+            return (self.db.resolve(strict=True) == self.db
+                    and stat.S_ISDIR(directory.st_mode) and directory.st_uid == os.geteuid()
+                    and not directory.st_mode & 0o077
+                    and self._parent == (directory.st_dev, directory.st_ino)
+                    and all(stat.S_ISREG(x.st_mode) and x.st_uid == os.geteuid()
+                            and x.st_nlink == 1 and not x.st_mode & 0o077 for x in (info, held))
+                    and held.st_ino != 0 and (info.st_dev, info.st_ino) == (held.st_dev, held.st_ino))
+        except (OSError, RuntimeError):
+            return False
+
+    def status(self):
+        with self._lock:
+            if self._state in ("pending", "active") and not self._same_profile():
+                self._state = "unavailable"
+            return self._state
+
+    def decide(self, *, confirmed):
+        if threading.current_thread() is not threading.main_thread():
+            return False  # The foreground Tk owner, not a desktop request worker.
+        with self._lock:
+            if self._state != "pending":
+                return False
+            if confirmed is not True:
+                self._state = "declined"
+            elif self._same_profile():
+                self._state = "active"
+            else:
+                self._state = "unavailable"
+            return self._state == "active"
+
+    def setting(self):
+        return self._slot if self.status() == "active" else None
+
+    @contextmanager
+    def completion(self, store):
+        # Shared store lock first, then short native scope lock. close() takes
+        # only the latter and never holds it while stopping/closing SQLite.
+        # No HTTP/provider work is allowed in this section.
+        if store is not self._store or not store._lock.acquire(timeout=0.05):
+            raise ValueError("本次回复未能安全写入；请检查会话记录。")
+        try:
+            with self._lock:
+                if self._state != "active" or not self._same_profile():
+                    if self._state == "active":
+                        self._state = "unavailable"
+                    raise ValueError("本次原生会话已关闭或失效，未保存模型回复。")
+                db = store._db
+                previous = db.execute("PRAGMA busy_timeout").fetchone()[0]
+                try:
+                    db.execute("PRAGMA busy_timeout=0")
+                    yield
+                finally:
+                    db.execute(f"PRAGMA busy_timeout={previous}")
+        finally:
+            store._lock.release()
+
+    def close(self):
+        with self._lock:
+            self._state = "closed"
+            if self._fd is not None:
+                os.close(self._fd)
+                self._fd = None
+
+
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-          on_ready=None, enable_file_watch=False, mobile_loopback=None):
+          on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None):
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
     if enable_file_watch and not sys.platform.startswith("linux"):
         raise ValueError("文件跟进目前仅支持 Linux。")
+    slot = (_unix_chat_slot(unix_chat_model, db, port, model, model_url, enable_file_watch, mobile_loopback)
+            if unix_chat_model is not None else None)
     mobile_options = None
     if mobile_loopback is not None:
         mobile_options = _desktop_mobile_options(mobile_loopback, db, model, model_port)
@@ -1045,12 +1177,17 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         store = None
         actions = None
         scheduler = None
+        unix_chat = None
         stop = threading.Event()
         try:
             store = AssistantStore(str(db))
             actions = MarkdownActions(db)
+            if slot is not None:
+                unix_chat = _UnixChatSession(unix_chat_model, slot, wb, store, httpd.server_port)
+                httpd.unix_chat_model = unix_chat
+            native_options = {"native_chat_only": unix_chat} if unix_chat is not None else {}
             httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch,
-                legacy_turn_fencing=mobile_options is not None)
+                legacy_turn_fencing=mobile_options is not None, **native_options)
 
             transport = nullcontext()
             if mobile_options is not None:
@@ -1083,6 +1220,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         except KeyboardInterrupt:
             pass
         finally:
+            if unix_chat is not None:
+                unix_chat.close()
             stop.set()
             if scheduler:
                 scheduler.join()

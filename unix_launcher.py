@@ -1,4 +1,4 @@
-"""One foreground native window and its own offline loopback service."""
+"""One foreground Unix window and its own default-offline loopback service."""
 import argparse
 import os
 from pathlib import Path
@@ -42,11 +42,12 @@ def _database(value):
 
 
 class _OwnedService:
-    def __init__(self, db, port, serve, port_unavailable):
+    def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None):
         self.available = threading.Event()
         self.finished = threading.Event()
         self.server = None
         self.error = None
+        self._chat_selection = chat_selection
         self.worker = threading.Thread(target=self._run, args=(db, port, serve, port_unavailable),
                                        name="unix-owned-loopback")
 
@@ -56,7 +57,10 @@ class _OwnedService:
 
     def _run(self, db, port, serve, port_unavailable):
         try:
-            serve(db, port, None, _MODEL_URL, on_ready=self._ready)
+            if self._chat_selection is None:
+                serve(db, port, None, _MODEL_URL, on_ready=self._ready)
+            else:
+                serve(db, port, None, _MODEL_URL, on_ready=self._ready, unix_chat_model=self._chat_selection)
         except port_unavailable:
             self.error = "本机端口已被占用或保留；本次不会连接或关闭占用它的程序。请回到原窗口或明确另选 --port。"
         except sqlite3.Error as exc:
@@ -76,6 +80,12 @@ class _OwnedService:
             self.finished.set()
             self.available.set()
 
+    def deactivate_chat(self):
+        if self._chat_selection is not None and self.server is not None:
+            scope = getattr(self.server, "unix_chat_model", None)
+            if scope is not None:
+                scope.close()
+
     def close(self):
         if self.worker.ident is None:
             return
@@ -83,30 +93,145 @@ class _OwnedService:
         # setup, just before serve_forever. Never probe/adopt a port or PID.
         self.available.wait()
         if self.server is not None and not self.finished.is_set():
+            self.deactivate_chat()
             self.server.shutdown()
         self.worker.join()
 
 
-def _window(root, port):
+def _offer_chat_model(root, app, selection, scope, approved):
+    import tkinter as tk
+    from tkinter import ttk
+
+    if scope.status() != "pending":
+        app.status.set("无法核对私有工作区或模型端口，本次保持离线。")
+        return None
+    offer = tk.Toplevel(root)
+    offer.title("仅本次启用本机聊天模型？")
+    offer.transient(root)
+    body = ttk.Frame(offer, padding=18)
+    body.pack(fill="both", expand=True)
+    labels = (
+        "仅本次、仅这个桌面窗口的聊天。",
+        f"工作区：{selection.db}",
+        f"本机模型：{selection.name} · 127.0.0.1:{selection.port}",
+        "模型只收到你接下来新发送的文字，不读取会话历史、记忆或附件。"
+        "网页和多文件工作台仍离线。不会检查连接、保存设置或自动重试旧消息。",
+        "只接入你信任并管理的模型服务。本机端口背后的服务仍可能转发请求；助手不检查它的外部流量。",
+    )
+    for line in labels:
+        ttk.Label(body, text=line, wraplength=450, justify="left").pack(fill="x", pady=(0, 6))
+
+    def finish(confirmed):
+        allowed = scope.decide(confirmed=confirmed)
+        offer.destroy()
+        if allowed:
+            approved()
+            app.status.set("本次桌面聊天已选用本机模型，尚未连接。")
+            app.refresh(True)
+        elif confirmed:
+            app.status.set("工作区已变化，未启用模型，本次保持离线。")
+        else:
+            app.status.set("本次保持离线。")
+
+    actions = ttk.Frame(body)
+    actions.pack(fill="x", pady=(12, 0))
+    leave = ttk.Button(actions, text="保持离线", command=lambda: finish(False))
+    leave.pack(side="left")
+    ttk.Button(actions, text="仅本次启用", command=lambda: finish(True)).pack(side="right")
+    offer.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    offer.bind("<Escape>", lambda _event: finish(False))
+    leave.focus_set()
+    return offer
+
+
+def _window(root, port, *, native_chat=None):
     import tkinter as tk
 
-    from assistant_desktop import AssistantAPI, AssistantWindow
-    from desktop import Desktop, LocalAPI
+    from assistant_desktop import AssistantAPI, AssistantWindow, BASE
+    from desktop import ClientError, Desktop, LocalAPI
+
+    class NativeAssistantAPI(AssistantAPI):
+        # No special header, token, Web route or credential. The normal Web
+        # client and normal HTTP listener cannot invoke this native path.
+        _confirmed = False
+
+        def request(self, path, data=None):
+            reply = super().request(path, data)
+            if path == BASE and data is None:
+                reply["model_enabled"] = self._confirmed and scope.setting() is not None
+            return reply
+
+        def chat_post(self, path, payload):
+            if not self._confirmed:
+                return super().chat_post(path, payload)
+            try:
+                return owner_api.native_chat_only_post(path, payload, owner=scope)
+            except ValueError as exc:
+                raise ClientError(str(exc)) from None
+            except (OSError, sqlite3.Error):
+                raise ClientError("本次会话已关闭或不可用；请检查是否已保存。") from None
+
+        def approved(self):
+            self._confirmed = True
+
+    def release_view(view, worker_fields):
+        # A pending I/O closure can retain its view and queue after the GUI is
+        # gone. Keep its plain Python fields but let Tk objects go on Tk's
+        # thread, rather than when a worker empties its closure or runs GC.
+        state = vars(view)
+        for name in tuple(state):
+            if name not in worker_fields:
+                state.pop(name, None)
 
     class UnixWindow(AssistantWindow):
         files_window = None
+        files_view = None
+
+        def run(self, key, work, on_done, *, on_error=None, notice=None):
+            # The base fallback otherwise captures StringVar.set in the
+            # worker's result queue. The view method does not bind a Tk var.
+            return super().run(key, work, on_done, on_error=on_error or self.show_worker_error,
+                               notice=notice)
+
+        def show_worker_error(self, message):
+            self.status.set(message)
+
+        def release_native_view(self):
+            if self.files_view is not None:
+                release_view(self.files_view, {"api", "events"})
+            dialog = self._mobile_dialog
+            if dialog is not None:
+                for key, value in tuple(vars(dialog).items()):
+                    if isinstance(value, tk.Variable):
+                        vars(dialog).pop(key, None)
+            release_view(self, {"api", "inbox"})
 
         def open_files(self):
             # Keep the ordinary workbench in the same Tk lifetime. Closing
             # the launcher cannot leave another standalone client behind.
             if self.files_window is None or not self.files_window.winfo_exists():
+                if self.files_view is not None:
+                    release_view(self.files_view, {"api", "events"})
                 self.files_window = tk.Toplevel(self.root)
-                Desktop(self.files_window, LocalAPI(self.api.port))
+                self.files_view = Desktop(self.files_window, LocalAPI(self.api.port))
                 self.files_window.protocol("WM_DELETE_WINDOW", self.files_window.withdraw)
             self.files_window.deiconify()
             self.files_window.lift()
 
-    return UnixWindow(root, AssistantAPI(port))
+    if native_chat is None:
+        return UnixWindow(root, AssistantAPI(port))
+    selection, scope, owner_api = native_chat
+    api = NativeAssistantAPI(port)
+    app = UnixWindow(root, api)
+
+    def approve_direct():
+        api.approved()
+        # This exact in-process server supports tracked turns. Closing the
+        # prompt before the first async refresh must not choose a legacy send.
+        app.snapshot["turn_resume_enabled"] = True
+
+    root.after_idle(lambda: _offer_chat_model(root, app, selection, scope, approve_direct))
+    return app
 
 
 def _tk():
@@ -137,9 +262,11 @@ def _initialize_tk(record_signal, handled):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Dottttt Unix 本机桌面：一条命令启动并拥有离线服务，关窗即停止。")
+    parser = argparse.ArgumentParser(description="Dottttt Unix 本机桌面：默认离线，关窗即停止本次服务。")
     parser.add_argument("--db", required=True, metavar="ABSOLUTE_PATH", help="原数据文件的绝对路径；不选择默认工作区")
     parser.add_argument("--port", default=8765, type=int, help="本机 127.0.0.1 端口，默认 8765（0 由系统选择）")
+    parser.add_argument("--chat-model", help="仅本次原生聊天的模型名称，仍需在桌面确认")
+    parser.add_argument("--chat-model-port", help="你已运行的本机模型数字端口（不接受网址）")
     args = parser.parse_args(argv)
     if sys.version_info < (3, 11):
         parser.exit(2, "请使用 Python 3.11 或以上版本。\n")
@@ -148,7 +275,19 @@ def main(argv=None):
     if not 0 <= args.port <= 65535:
         parser.error("--port 须为 0 至 65535")
 
-    root = backend = None
+    chat_choice = None
+    if args.chat_model is not None or args.chat_model_port is not None:
+        if args.chat_model is None or args.chat_model_port is None:
+            parser.error("--chat-model 与 --chat-model-port 必须一起指定")
+        from desktop_local_model_settings import preview_model_setting
+        try:
+            chat_choice = preview_model_setting(enabled=True, name=args.chat_model, port=args.chat_model_port,
+                                                assistant_port=args.port)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    root = app = backend = None
+    check_lifetime = None
     interrupted = 0
 
     def record_signal(number, _frame):
@@ -170,9 +309,10 @@ def main(argv=None):
         root.withdraw()
         if interrupted:
             return 128 + interrupted
-        from server import LoopbackPortUnavailable, serve
+        from server import LoopbackPortUnavailable, UnixChatModelLaunch, serve
 
-        backend = _OwnedService(db, args.port, serve, LoopbackPortUnavailable)
+        selection = UnixChatModelLaunch(db, chat_choice.name, chat_choice.port) if chat_choice is not None else None
+        backend = _OwnedService(db, args.port, serve, LoopbackPortUnavailable, chat_selection=selection)
         backend.worker.start()
         while not backend.available.wait(.08) and not interrupted:
             pass
@@ -181,7 +321,12 @@ def main(argv=None):
         if backend.server is None or backend.finished.is_set():
             raise ValueError(backend.error or "未能启动本机服务；请检查数据目录和磁盘空间。不会接管其他进程或重置数据。")
 
-        app = _window(root, backend.server.server_port)
+        port = backend.server.server_port
+        if selection is None:
+            app = _window(root, port)
+        else:
+            app = _window(root, port, native_chat=(selection, backend.server.unix_chat_model,
+                                                   backend.server.assistant))
         root.protocol("WM_DELETE_WINDOW", root.quit)
         if interrupted:
             return 128 + interrupted
@@ -225,13 +370,23 @@ def main(argv=None):
         return 1
     finally:
         try:
+            # The polling callback captures itself and root. Cancellation
+            # removes Tk's reference, not this Python cycle; break it on Tk.
+            check_lifetime = None
+            if backend is not None:
+                backend.deactivate_chat()
             if root is not None:
                 try:
-                    for timer in root.tk.splitlist(root.tk.call("after", "info")):
-                        root.after_cancel(timer)
-                    root.destroy()
-                except tk.TclError:
-                    pass
+                    if root._tclCommands is not None:
+                        # Cancel interpreter events without deleting a
+                        # child's callbacks via the root widget's registry.
+                        # Each owning widget frees its own commands on exit.
+                        for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                            root.tk.call("after", "cancel", timer)
+                        root.destroy()
+                finally:
+                    if app is not None:
+                        app.release_native_view()
         finally:
             try:
                 if backend is not None:

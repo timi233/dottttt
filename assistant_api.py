@@ -67,7 +67,7 @@ def proposal_wire(view):
 
 class AssistantAPI:
     def __init__(self, store, model=None, model_port=11434, *, actions=None, file_watch=None,
-                 legacy_turn_fencing=False):
+                 legacy_turn_fencing=False, native_chat_only=None):
         if type(model_port) is not int or not 1 <= model_port <= 65535:
             raise ValueError("需要本机模型端口")
         if model is not None and (not isinstance(model, str) or len(model) > 256):
@@ -75,6 +75,9 @@ class AssistantAPI:
         self.actions = actions
         self.file_watch = file_watch
         self.store, self.model, self.model_port = store, model, model_port
+        if native_chat_only is not None and (model is not None or legacy_turn_fencing or file_watch is not None):
+            raise ValueError("本机仅聊天模式不能与其他模型入口或文件跟进同时启用。")
+        self._native_chat_only = native_chat_only
         self._legacy_turn_fencing = legacy_turn_fencing is True
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
         self._locks = [threading.Lock() for _ in range(64)]
@@ -108,12 +111,15 @@ class AssistantAPI:
                 {"user_saved_reference_notes": notes, "user_message": ordered[0]["content"]},
                 ensure_ascii=False)
         prompt.extend(ordered)
-        data = json.dumps({"model": self.model, "messages": prompt,
+        return self._model_response(self.model, self.model_port, prompt)
+
+    def _model_response(self, model, port, prompt):
+        data = json.dumps({"model": model, "messages": prompt,
                            "stream": False, "max_tokens": 1536}, ensure_ascii=False).encode()
         if len(data) > BODY_LIMIT:
             raise ValueError("对话输入过大")
         # Deliberately not urllib: no proxies, redirects, URLs or credentials.
-        conn = http.client.HTTPConnection("127.0.0.1", self.model_port, timeout=40)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
         deadline = None
         try:
             conn.connect()
@@ -184,12 +190,28 @@ class AssistantAPI:
         finally:
             lock.release()
 
+    def native_chat_only_post(self, path, payload, *, owner):
+        # Not a route in handle(); only the trusted Unix window gets this
+        # in-process capability. The Web/Desktop HTTP surface remains offline.
+        if owner is None or self._native_chat_only is not owner or owner.setting() is None:
+            raise ValueError("本次原生会话未启用或已失效，未发送到本机模型。")
+        match = TRACKED_TURNS.fullmatch(path) if type(path) is str else None
+        if match is None or match[2] is not None or type(payload) is not dict or set(payload) != {"id", "text"}:
+            raise ValueError("本次模型只处理新发送的消息。旧消息原样保留，请另发一条新消息。")
+        key = match[1]
+        turn = self._tracked_turn(key, field(payload, "id", 36), text=field(payload, "text", 8000),
+                                  _native_chat=owner)
+        return {"turn": turn, "messages": self.store.history(key)}
+
     def _tracked_turn(self, key, op, *, text=None, retry=False, expected_attempts=None,
-                      _legacy_fence=False):
+                      _legacy_fence=False, _native_chat=None):
         lock = self._thread_lock(key)
         if not lock.acquire(timeout=5):
             raise ValueError("此对话正有请求在处理。先查看已有状态，不要重复发送。")
         try:
+            if _native_chat is not None and (_native_chat is not self._native_chat_only
+                    or retry or _legacy_fence or _native_chat.setting() is None):
+                raise ValueError("本次原生会话未启用或已失效，未发送到本机模型。")
             if not retry:
                 started = (self.store.begin_turn(key, op, text, _legacy_desktop=True)
                            if _legacy_fence else self.store.begin_turn(key, op, text))
@@ -204,6 +226,18 @@ class AssistantAPI:
             attempt = claim["attempt_id"]
             if attempt is None:
                 return claim["turn"]
+            if _native_chat is not None:
+                setting = _native_chat.setting()
+                if setting is None:
+                    raise ValueError("本次原生会话已失效；消息未发送到模型，请查看会话记录。")
+                reply = self._model_response(setting.name, setting.port, [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": text},
+                ])
+                with _native_chat.completion(self.store):
+                    if reply == MODEL_ERROR:
+                        return self.store.fail_turn(key, op, attempt, unknown=True)
+                    return self.store.complete_turn_fenced(key, op, attempt, reply)
             reply = self._answer(claim["history"], self.store.memory()) if self.model else OFFLINE
             if reply == MODEL_ERROR:
                 # The provider may have worked even though no usable answer

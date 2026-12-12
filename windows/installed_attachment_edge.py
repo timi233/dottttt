@@ -7,7 +7,7 @@ launcher path enables the host. Native extensions come from the runner Python.
 """
 import argparse
 from importlib.abc import Loader, MetaPathFinder
-from importlib.util import spec_from_file_location
+from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 import marshal
 import os
@@ -136,10 +136,19 @@ def exercise_installed_owner(executable):
                           "mobile_native_thread_access", "mobile_model_consent_dialog"}
     mount = FrozenProduct(executable, required=required, installed_launcher=True)
     sys.meta_path.insert(0, mount)
+    # The child starts from the disposable installer directory with no
+    # PYTHONPATH. Find checkout test helpers only after freezing product imports.
+    sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "evidence" / "mobile"))
-    from windows.installed_mobile_owner import InstalledOwnerBrowser
+    # Load this exact evidence file, not an ambient "windows" namespace.
+    spec = spec_from_file_location("_dot_installed_mobile_owner_evidence",
+                                   ROOT / "windows" / "installed_mobile_owner.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to locate the installed owner evidence")
+    evidence = module_from_spec(spec)
+    spec.loader.exec_module(evidence)
     result = unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(InstalledOwnerBrowser))
+        unittest.defaultTestLoader.loadTestsFromTestCase(evidence.InstalledOwnerBrowser))
     if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
         return 1
     if not required <= mount.loaded or any(
