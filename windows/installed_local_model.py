@@ -83,6 +83,10 @@ def exercise_frozen(executable, sandbox, port, model_port, phase):
                 assert any(label.winfo_viewable() and label.cget("text") == headline
                            for label in labels(dialog.window))
                 assert dialog.save_button.instate(["disabled"])
+                assert dialog.test_button.instate(["disabled"]), "an unchecked setting allowed a connection test"
+                assert any(label.winfo_viewable() and str(label.cget("textvariable")) == str(dialog.service_detail)
+                           for label in labels(dialog.window)), "connection status was not visible"
+                assert dialog.service_detail.get() == "未测试连接。", "opening the dialog changed connection status"
                 before = config.read_bytes() if config.exists() else None
                 dialog.toggle.invoke()
                 if not configured:
@@ -90,8 +94,13 @@ def exercise_frozen(executable, sandbox, port, model_port, phase):
                     dialog.port_field.delete(0, "end")
                     dialog.port_field.insert(0, str(model_port))
                 dialog.check_button.invoke()
-                preview = "格式正确：下次保持离线。" if configured else "格式正确，尚未连接或检查模型是否可用。"
-                assert dialog.detail.get() == preview + " 保存后仅在下次手动启动时生效。"
+                preview = ("格式正确：下次保持离线。" if configured else
+                           "格式正确。连接测试为选做，不影响保存。")
+                assert dialog.detail.get() == preview + " 保存后仅在下次手动启动时生效。", (
+                    f"{phase}: wrong next-launch format preview")
+                assert dialog.test_button.instate(["disabled"] if configured else ["!disabled"]), (
+                    f"{phase}: the optional connection action had the wrong state")
+                assert dialog.service_detail.get() == "未测试连接。", f"{phase}: format check implied a connection"
                 assert (config.read_bytes() if config.exists() else None) == before, "preview wrote a preference"
                 with patch.object(messagebox, "askyesno", return_value=False) as confirm:
                     dialog.save_button.invoke()

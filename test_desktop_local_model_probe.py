@@ -1,5 +1,6 @@
 """Exact wired metadata boundary and native controller races (synthetic loopback only)."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+import errno
 import json
 import os
 import socket
@@ -7,7 +8,7 @@ import socketserver
 from threading import Event, Thread
 from time import monotonic, sleep
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_local_model_dialog import ModelServiceCheck, _CONNECTION_TEXT
 from desktop_local_model_probe import ModelAvailability as Available, read_model_availability
@@ -150,10 +151,24 @@ class TestExplicitLocalModelProbe(TestCase):
         with provider(wire) as (port, _, _):
             self.assertIs(self.probe(port), Available.LISTED)
 
-    def test_refused_loopback_is_not_reported_as_a_missing_alias(self):
-        with closing(socket.socket()) as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            self.assertIs(self.probe(reserve.getsockname()[1]), Available.UNREACHABLE)
+    def test_connect_failures_are_not_reported_as_a_missing_alias(self):
+        # A reserved but non-listening TCP port does not guarantee an
+        # immediate refusal on every OS. Exercise the two distinct connect
+        # outcomes at the socket boundary; the live wire timeout is below.
+        outcomes = (
+            (ConnectionRefusedError(errno.ECONNREFUSED, "synthetic refusal"), Available.UNREACHABLE),
+            (socket.timeout("synthetic connect timeout"), Available.TIMEOUT),
+        )
+        for failure, expected in outcomes:
+            with self.subTest(outcome=expected.value):
+                conn = Mock(spec=socket.socket)
+                conn.connect.side_effect = failure
+                with patch("desktop_local_model_probe.socket.socket", return_value=conn) as open_socket:
+                    self.assertIs(self.probe(32174), expected)
+                open_socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+                conn.connect.assert_called_once_with(("127.0.0.1", 32174))
+                conn.sendall.assert_not_called()
+                conn.close.assert_called_once_with()
 
     def test_total_deadline_covers_dripping_http_headers(self):
         def drip(sock):
