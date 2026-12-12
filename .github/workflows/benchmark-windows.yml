@@ -109,7 +109,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # In addition to, not instead of, the real desktop EXE smoke above.
       # Exercise shipped Python modules + static payload with a test-only opt-in host.
-      - name: Verify installed attachment artifact with disposable Edge and loopback TLS
+      - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
         shell: pwsh
         run: |
           python -B windows/installed_attachment_edge.py --installer windows-output/Dottttt-Setup-x64.exe

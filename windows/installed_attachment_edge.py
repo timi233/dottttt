@@ -22,6 +22,7 @@ RUNTIME = "_internal"
 SUITES = (
     ("test_mobile_first_party_attachment_host_tls.BrowserAttachmentHostTLS", 2),
     ("test_mobile_attachment_panel_browser.PhoneAttachmentPanelBrowser", 5),
+    ("test_mobile_attachment_result_browser.SamePairedConversationResult", 4),
 )
 REQUIRED = frozenset({
     "assistant_store", "inbox", "literal_fields", "server",
@@ -106,22 +107,26 @@ def installed_test(setup):
         fixtures = temp / "TLS fixtures"
         profile.mkdir()
         fixtures.mkdir()
-        env = {**os.environ, "LOCALAPPDATA": str(profile), "TMP": str(fixtures), "TEMP": str(fixtures),
-               "PYTHONUTF8": "1"}
-        env.pop("DOT_ATTACHMENT_EVIDENCE_DIR", None)
-        env.pop("PYTHONPATH", None)
+        # Inno's uninstall helper briefly outlives the uninstaller process.
+        # Keep its normal runner-managed TEMP/TMP outside our TLS fixture tree.
+        installer_env = {**os.environ, "LOCALAPPDATA": str(profile)}
+        evidence_env = {**installer_env, "TMPDIR": str(fixtures), "TMP": str(fixtures),
+                        "TEMP": str(fixtures), "PYTHONUTF8": "1"}
+        evidence_env.pop("DOT_ATTACHMENT_EVIDENCE_DIR", None)
+        evidence_env.pop("DOT_ATTACHMENT_RESULT_IMAGES", None)
+        evidence_env.pop("PYTHONPATH", None)
         executable = appdir / "Dottttt.exe"
         subprocess.run([str(setup), *INSTALL_FLAGS, "/DIR=" + str(appdir)],
-                       cwd=temp, env=env, check=True, timeout=120)
+                       cwd=temp, env=installer_env, check=True, timeout=120)
         try:
             # Retain the original independent bytes/manifest/PYZ gate.
             verify_phone_package(executable)
             subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
                             "--frozen-executable", str(executable)],
-                           cwd=temp, env=env, check=True, timeout=240)
+                           cwd=temp, env=evidence_env, check=True, timeout=240)
         finally:
             uninstaller, = appdir.glob("unins*.exe")
-            subprocess.run([str(uninstaller), *INSTALL_FLAGS], cwd=temp, env=env, check=True, timeout=90)
+            subprocess.run([str(uninstaller), *INSTALL_FLAGS], cwd=temp, env=installer_env, check=True, timeout=90)
             if executable.exists():
                 raise RuntimeError("the disposable attachment install did not uninstall")
 
