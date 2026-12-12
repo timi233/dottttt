@@ -1,0 +1,505 @@
+"""Process-level Unix offline install; always use a private disposable HOME."""
+from contextlib import closing, contextmanager
+from hashlib import sha256
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import ast
+import json
+import os
+import re
+import runpy
+import select
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+from time import monotonic
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = ROOT / "unix" / "install.py"
+CONTRACT = runpy.run_path(str(INSTALL))
+PROGRAM, STATE, FILES = [CONTRACT[name] for name in ("PROGRAM", "STATE", "FILES")]
+CHANGE = b"\n<!-- isolated source distribution v2 fixture -->\n"
+HOST = "127.0.0.1"
+BASE = "/api/assistant"
+
+
+def command(args, home, *, display=True):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    if not display:
+        env.pop("DISPLAY", None)
+    return subprocess.run([str(item) for item in args], cwd=home, env=env,
+                          capture_output=True, timeout=10, text=True, encoding="utf-8")
+
+
+def query(port, path, data=None):
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    with closing(HTTPConnection(HOST, port, timeout=5)) as client:
+        client.request("GET" if data is None else "POST", path,
+                       None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8"), headers)
+        result = client.getresponse()
+        status, body = result.status, result.read()
+        if status != 200:
+            raise AssertionError(f"unexpected response {status}")
+        return body if not path.startswith(BASE) else json.loads(body)
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin"), "Unix distribution")
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory(prefix="dot-unix-dist-"))
+        self.work = Path(folder).resolve()
+        self.home = self.work / "owner-home"
+        self.home.mkdir(mode=0o700)
+        self.program = self.home / PROGRAM
+        self.entry = self.program / "dottttt"
+        self.data = self.home / "original profiles" / "personaldot"
+        self.data.mkdir(mode=0o700, parents=True)
+        self.db = self.data / "selected.sqlite"
+
+    def release_source(self, name, *, altered=False):
+        source = self.work / name
+        (source / "unix").mkdir(parents=True, mode=0o700)
+        for resource in FILES:
+            shutil.copyfile(ROOT / resource, source / resource)
+        shutil.copyfile(INSTALL, source / "unix" / "install.py")
+        if altered:
+            file = source / "assistant_web.html"
+            file.write_bytes(file.read_bytes() + CHANGE)
+        return source
+
+    def source(self, action, *, root=ROOT, home=None):
+        return command((sys.executable, "-IB", root / "unix" / "install.py", action), home or self.home)
+
+    def managed(self, *args, display=True):
+        return command((self.entry, *args), self.home, display=display)
+
+    def check(self, completed, code=0, detail=None):
+        self.assertEqual(completed.returncode, code, completed.stdout + completed.stderr)
+        if detail is not None:
+            self.assertIn(detail, completed.stdout + completed.stderr)
+
+    def doc(self):
+        return json.loads((self.program / STATE).read_bytes())
+
+    def installed_version(self):
+        return self.program / ("v-" + self.doc()["active"])
+
+    def dist_tree(self):
+        return {str(p.relative_to(self.program)): sha256(p.read_bytes()).hexdigest()
+                for p in self.program.rglob("*") if p.is_file() and not p.is_symlink()}
+
+    @contextmanager
+    def app(self, profile, *, port=0):
+        argv = [str(self.entry), "run", "--db", str(profile), "--port", str(port)]
+        env = {**os.environ, "HOME": str(self.home)}
+        proc = subprocess.Popen(argv, cwd=self.home, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = monotonic() + 12
+            captured = bytearray()
+            while (left := deadline - monotonic()) > 0:
+                if not select.select([proc.stdout], [], [], left)[0]:
+                    break
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                captured.extend(chunk)
+                if b"Local Desktop: ready (" in captured:
+                    break
+            match = re.search(rb"^Local Assistant: http://127\.0\.0\.1:(\d+)/  \[offline\]$", captured, re.M)
+            window = b"aqua" if sys.platform == "darwin" else b"x11"
+            if not match or b"Local Desktop: ready (" + window not in captured:
+                error = proc.stderr.read() if proc.poll() is not None else b""
+                self.fail(f"installed native launch failed: {bytes(captured)!r}; {error!r}")
+            try:
+                yield int(match[1])
+            finally:
+                proc.send_signal(signal.SIGINT)  # Only our own explicitly started foreground process.
+                out, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 130, f"{out!r} {err!r}")
+                self.assertEqual(err, b"")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+
+    def test_packaged_runtime_is_explicit_and_matches_product_dependencies(self):
+        local = {path.stem for path in ROOT.glob("*.py")}
+        actual = {Path(name).stem for name in FILES if name.endswith(".py")}
+        waiting, implied = ["unix_launcher"], set()
+        while waiting:
+            module = waiting.pop()
+            if module not in implied:
+                implied.add(module)
+                for node in ast.walk(ast.parse((ROOT / (module + ".py")).read_bytes())):
+                    if isinstance(node, ast.ImportFrom) and node.module in local:
+                        waiting.append(node.module)
+                    elif isinstance(node, ast.Import):
+                        waiting += [name.name for name in node.names if name.name in local]
+        self.assertEqual(actual, implied, "review the exact positive allowlist after adding a runtime dependency")
+        self.check(self.source("install"))
+        installed = self.installed_version()
+        self.assertEqual(sorted(item.name for item in installed.iterdir()), sorted((*FILES, "payload.json")))
+        self.assertFalse(self.db.exists())
+        self.assertFalse((self.home / ".local").exists())
+        self.assertEqual(self.entry.stat().st_mode & 0o777, 0o700)
+
+    def test_first_install_and_unchanged_install_writes_no_profile_or_unrelated_entry(self):
+        self.db.write_bytes(b"synthetic existing bytes, not opened by installer")
+        separate = self.home / ".bashrc"
+        separate.write_bytes(b"unchanged")
+        self.check(self.source("install"), detail="已安装")
+        exact = self.dist_tree()
+        self.check(self.source("install"), detail="相同程序版本")
+        self.assertEqual(self.dist_tree(), exact)
+        self.assertEqual(self.db.read_bytes(), b"synthetic existing bytes, not opened by installer")
+        self.assertEqual(separate.read_bytes(), b"unchanged")
+        self.assertEqual(sorted(item.name for item in self.home.iterdir()),
+                         [".bashrc", PROGRAM, "original profiles"])
+
+    def test_foreign_root_links_lock_and_extras_are_never_adopted_or_removed(self):
+        foreign = self.work / "foreign"
+        foreign.mkdir(mode=0o700)
+        marker = foreign / "unaltered"
+        marker.write_bytes(b"foreign")
+        self.program.symlink_to(foreign, target_is_directory=True)
+        for action in ("install", "update", "remove"):
+            self.check(self.source(action), code=1)
+        self.assertTrue(self.program.is_symlink())
+        self.assertEqual(marker.read_bytes(), b"foreign")
+        self.program.unlink()
+        self.program.mkdir(mode=0o700)
+        self.check(self.source("install"), code=1)
+        self.assertEqual(list(self.program.iterdir()), [])
+        self.program.rmdir()
+
+        self.check(self.source("install"))
+        lock = self.program / "use.lock"
+        lock.unlink()
+        lock.symlink_to(marker)
+        self.check(self.managed("remove"), code=1)
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(marker.read_bytes(), b"foreign")
+        # Make a fresh owned installation under a second synthetic HOME.
+        quarantined = self.home / "quarantined-test-root"
+        self.program.rename(quarantined)
+        self.check(self.source("install"))
+        for item in (self.program / "extra", self.installed_version() / "extra"):
+            item.write_bytes(b"not owned by installer")
+            before = self.dist_tree()
+            self.check(self.managed("remove"), code=1)
+            self.assertEqual(self.dist_tree(), before)
+            item.unlink()
+        self.check(self.managed("remove"))
+        self.assertEqual(marker.read_bytes(), b"foreign")
+
+    def test_payload_symlink_hardlink_and_untrusted_source_are_denied(self):
+        source = self.release_source("fresh source")
+        original = self.data / "external"
+        original.write_bytes(b"not packaging data")
+        unsafe = source / "web.html"
+        unsafe.unlink()
+        unsafe.symlink_to(original)
+        self.check(self.source("install", root=source), code=1)
+        self.assertFalse(self.program.exists())
+        unsafe.unlink()
+        os.link(original, unsafe)
+        self.check(self.source("install", root=source), code=1)
+        self.assertFalse(self.program.exists())
+        unsafe.unlink()
+        self.check(self.source("install"))
+        installed = self.installed_version() / "web.html"
+        installed.unlink()
+        os.link(original, installed)
+        self.check(self.managed("status"), code=1)
+        self.check(self.managed("remove"), code=1)
+        self.assertEqual(original.read_bytes(), b"not packaging data")
+        self.assertTrue(installed.exists())
+
+    def test_mutable_home_ancestor_refused_before_any_program_or_profile_write(self):
+        outer = self.work / "unsafe-ancestor"
+        inner = outer / "private-parent"
+        unsafe_home = inner / "private-home"
+        unsafe_home.mkdir(mode=0o700, parents=True)
+        before = unsafe_home / "keep.sqlite"
+        before.write_bytes(b"synthetic existing bytes")
+        for access in (0o777, 0o770, 0o1777):
+            with self.subTest(access=oct(access)):
+                outer.chmod(access)
+                self.check(self.source("install", home=unsafe_home), code=1, detail="HOME")
+                self.assertEqual(list(unsafe_home.iterdir()), [before])
+                self.assertEqual(before.read_bytes(), b"synthetic existing bytes")
+        outer.chmod(0o700)
+
+    def test_sticky_exception_is_for_root_owned_system_temp_ancestors_only(self):
+        check = CONTRACT["check_home_component"]
+        error = CONTRACT["InstallError"]
+        check(Path("/tmp"), SimpleNamespace(st_uid=0, st_mode=0o1777), 1000, final=False)
+        check(Path("/private/var/folders"), SimpleNamespace(st_uid=0, st_mode=0o1777), 1000, final=False)
+        check(Path("/private/var/folders/owned"), SimpleNamespace(st_uid=1000, st_mode=0o700),
+              1000, final=True)
+        for path, uid, mode, final in (("/tmp", 0, 0o777, False), ("/tmp", 1000, 0o1777, False),
+                                       ("/tmp", 0, 0o1777, True), ("/custom-sticky", 0, 0o1777, False),
+                                       ("/tmp/third-party", 998, 0o755, False)):
+            with self.subTest(path=path, uid=uid, mode=oct(mode), final=final):
+                with self.assertRaisesRegex(error, "HOME"):
+                    check(Path(path), SimpleNamespace(st_uid=uid, st_mode=mode), 1000, final=final)
+
+    def test_launch_refuses_unsafe_ancestor_even_if_initial_install_was_safe(self):
+        self.check(self.source("install"))
+        before = self.dist_tree()
+        old = self.work.stat().st_mode & 0o777
+        try:
+            self.work.chmod(0o770)
+            self.check(self.managed("run", "--db", self.db, "--port", "0"), code=1, detail="HOME")
+            self.check(self.source("status"), code=1, detail="HOME")
+        finally:
+            self.work.chmod(old)
+        self.assertEqual(self.dist_tree(), before)
+        self.assertFalse(self.db.exists())
+        self.check(self.managed("status"))
+
+    def test_interruption_after_first_publication_retains_verified_installed_code(self):
+        package = CONTRACT["payload"](ROOT)
+        new_file = CONTRACT["new_file"]
+        observed = []
+
+        def interrupt_after(root, name, content, *args, **kwargs):
+            new_file(root, name, content, *args, **kwargs)
+            if name == STATE:
+                # Even an already executable entry cannot acquire shared use
+                # before the writer leaves the initial publication lock.
+                observed.append(self.managed("status"))
+                raise KeyboardInterrupt
+
+        with CONTRACT["directory"](self.home, owner=True) as home_fd:
+            with patch.dict(CONTRACT["first_install"].__globals__, new_file=interrupt_after):
+                with self.assertRaises(KeyboardInterrupt):
+                    CONTRACT["first_install"](home_fd, package)
+        self.assertEqual(len(observed), 1)
+        self.check(observed[0], code=1, detail="正常关闭")
+        self.check(self.managed("status"), detail=package[0])
+        self.assertEqual(self.doc()["active"], package[0])
+        self.assertFalse(self.db.exists())
+
+    def test_unpublished_first_install_cleans_own_files_while_excludes_other_process(self):
+        package = CONTRACT["payload"](ROOT)
+        new_file, unmaterialize = CONTRACT["new_file"], CONTRACT["unmaterialize"]
+        observed = []
+        self.db.write_bytes(b"untouched synthetic preexisting profile")
+
+        def fail_before(root, name, content, *args, **kwargs):
+            if name == STATE:
+                raise OSError("simulated initial publication failure")
+            new_file(root, name, content, *args, **kwargs)
+
+        def observe_delete(root, version, files):
+            observed.append(self.managed("status"))
+            unmaterialize(root, version, files)
+
+        with CONTRACT["directory"](self.home, owner=True) as home_fd:
+            with patch.dict(CONTRACT["first_install"].__globals__, new_file=fail_before,
+                            unmaterialize=observe_delete):
+                with self.assertRaisesRegex(OSError, "initial publication failure"):
+                    CONTRACT["first_install"](home_fd, package)
+        self.assertEqual(len(observed), 1)
+        self.check(observed[0], code=1, detail="正常关闭")
+        self.assertFalse(self.program.exists(), "unpublished files must not leave an orphan")
+        self.assertEqual(self.db.read_bytes(), b"untouched synthetic preexisting profile")
+        self.check(self.source("install"))
+
+    def test_first_install_cleanup_does_not_take_over_replaced_directory_identity(self):
+        package = CONTRACT["payload"](ROOT)
+        new_file = CONTRACT["new_file"]
+        parked = self.home / "preserved moved reservation"
+        external = self.program / "untouched-other-file"
+
+        def substitute_before_publish(root, name, content, *args, **kwargs):
+            if name == STATE:
+                self.program.rename(parked)
+                self.program.mkdir(mode=0o700)
+                external.write_bytes(b"synthetic foreign program directory")
+                raise OSError("the reserved path changed")
+            new_file(root, name, content, *args, **kwargs)
+
+        with CONTRACT["directory"](self.home, owner=True) as home_fd:
+            with patch.dict(CONTRACT["first_install"].__globals__, new_file=substitute_before_publish):
+                with self.assertRaisesRegex(OSError, "reserved path changed"):
+                    CONTRACT["first_install"](home_fd, package)
+        self.assertEqual(list(self.program.iterdir()), [external])
+        self.assertEqual(external.read_bytes(), b"synthetic foreign program directory")
+        self.assertTrue((parked / ("v-" + package[0]) / "unix_launcher.py").is_file())
+        self.assertFalse((parked / STATE).exists())
+        self.assertFalse(self.db.exists())
+
+    def test_new_profile_cannot_be_created_inside_program_trees(self):
+        self.check(self.source("install"))
+        linked = self.home / "alias-install"
+        linked.symlink_to(self.program, target_is_directory=True)
+        for path in (self.program / "not.sqlite", linked / "not.sqlite", self.installed_version() / "not.sqlite"):
+            self.check(self.managed("run", "--db", path), code=1, detail="程序目录之外")
+        self.assertFalse((self.program / "not.sqlite").exists())
+        self.assertFalse(self.db.exists())
+
+    def test_upgrade_collision_preserves_old_version_no_partial_program_publish(self):
+        self.check(self.source("install"))
+        new = self.release_source("updated source", altered=True)
+        expected, _, _, _ = CONTRACT["payload"](new)
+        conflict = self.program / ("v-" + expected)
+        conflict.mkdir(mode=0o700)
+        (conflict / "foreign").write_bytes(b"leave me alone")
+        before = self.dist_tree()
+        self.check(self.source("update", root=new), code=1)
+        self.check(self.managed("remove"), code=1)
+        self.assertEqual(self.dist_tree(), before)
+        self.assertFalse(self.db.exists())
+
+    def test_failed_publication_discards_only_unpublished_code_and_preserves_profile(self):
+        self.check(self.source("install"))
+        planned = self.release_source("local release", altered=True)
+        package = CONTRACT["payload"](planned)
+        self.db.write_bytes(b"original profile bytes")
+        initial = self.dist_tree()
+        with CONTRACT["directory"](self.home, owner=True) as home_fd:
+            with CONTRACT["subdir"](home_fd, PROGRAM) as app, CONTRACT["locked"](app):
+                previous = CONTRACT["state_doc"](app)
+                with patch.object(os, "replace", side_effect=OSError("simulated local publication failure")):
+                    with self.assertRaises(OSError):
+                        CONTRACT["update"](app, previous, package)
+        self.assertEqual(self.dist_tree(), initial)
+        self.check(self.managed("status"), detail=previous["active"])
+        self.assertEqual(self.db.read_bytes(), b"original profile bytes")
+
+    def test_interruption_after_publication_does_not_delete_active_code(self):
+        self.check(self.source("install"))
+        planned = self.release_source("local release", altered=True)
+        package = CONTRACT["payload"](planned)
+        rename = os.replace
+
+        def interrupt_after(*args, **kwargs):
+            rename(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with CONTRACT["directory"](self.home, owner=True) as home_fd:
+            with CONTRACT["subdir"](home_fd, PROGRAM) as app, CONTRACT["locked"](app):
+                previous = CONTRACT["state_doc"](app)
+                with patch.object(os, "replace", side_effect=interrupt_after):
+                    with self.assertRaises(KeyboardInterrupt):
+                        CONTRACT["update"](app, previous, package)
+        self.check(self.managed("status"), detail=package[0])
+        self.assertEqual(self.doc()["previous"], previous["active"])
+        self.assertTrue(self.installed_version().is_dir())
+        self.assertFalse(self.db.exists())
+
+    def test_rollback_from_damaged_current_code_only_if_previous_bytes_are_verified(self):
+        new = self.release_source("updated source", altered=True)
+        self.check(self.source("install"))
+        old = self.doc()["active"]
+        self.check(self.source("install", root=new), code=1, detail="update")
+        self.check(self.source("update", root=new))
+        current = self.installed_version()
+        (current / "web.html").write_bytes(b"unexpected replacement")
+        self.check(self.managed("status"), code=1, detail="校验失败")
+        self.check(self.managed("rollback"), detail="未恢复或修改资料")
+        self.assertEqual(self.doc()["active"], old)
+        self.check(self.managed("status"))
+        self.check(self.managed("rollback"), code=1, detail="校验失败")
+        self.check(self.managed("remove"), code=1, detail="校验失败")
+        self.assertEqual((current / "web.html").read_bytes(), b"unexpected replacement")
+        self.assertFalse(self.db.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux can force a missing display")
+    def test_installed_launch_without_native_display_does_not_create_sqlite(self):
+        self.check(self.source("install"))
+        self.check(self.managed("run", "--db", self.db, "--port", "0", display=False), code=1, detail="Tk 窗口")
+        self.assertFalse(self.db.exists())
+        self.check(self.managed("remove"))
+
+    @unittest.skipUnless(sys.platform == "darwin" or (sys.platform == "linux" and os.getenv("DISPLAY")),
+                         "installed recovery needs a real display")
+    def test_installed_recovery_never_adopts_foreign_port_or_resets_corrupt_profile(self):
+        self.check(self.source("install"))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as foreign:
+            foreign.bind((HOST, 0))
+            foreign.listen(1)
+            foreign.setblocking(False)
+            port = foreign.getsockname()[1]
+            self.check(self.managed("run", "--db", self.db, "--port", str(port)), code=1, detail="不会连接或关闭")
+            self.assertFalse(self.db.exists())
+            with self.assertRaises(BlockingIOError):
+                foreign.accept()
+            with socket.create_connection((HOST, port), timeout=2):
+                peer, _ = foreign.accept()
+                peer.close()
+        self.db.write_bytes(b"not sqlite; keep these synthetic bytes")
+        self.check(self.managed("run", "--db", self.db, "--port", "0"), code=1, detail="未重置数据")
+        self.assertEqual(self.db.read_bytes(), b"not sqlite; keep these synthetic bytes")
+        self.check(self.managed("remove"))
+        self.assertEqual(self.db.read_bytes(), b"not sqlite; keep these synthetic bytes")
+
+    @unittest.skipUnless(sys.platform == "darwin" or (sys.platform == "linux" and os.getenv("DISPLAY")),
+                         "native launch needs a real display")
+    def test_real_installed_offline_desktop_update_same_db_restore_copy_and_remove(self):
+        old_source = self.release_source("original source")
+        new_source = self.release_source("new inspected source", altered=True)
+        self.check(self.source("install", root=old_source))
+        old = self.doc()["active"]
+        old_source.rename(self.work / "original source moved")
+        with self.app(self.db) as port:
+            self.assertNotIn(CHANGE, query(port, "/assistant"))
+            self.assertIn(b"<!doctype html>", query(port, "/").lower())
+            original = query(port, BASE + "/threads", {"title": "Synthetic old profile"})
+            memory = query(port, BASE + "/memory", {"text": "Synthetic retained ordinary preference"})
+            before = self.dist_tree()
+            self.check(self.source("update", root=new_source), code=1, detail="正常关闭")
+            self.check(self.managed("remove"), code=1, detail="正常关闭")
+            self.assertEqual(self.dist_tree(), before)
+            self.assertEqual(query(port, BASE)["threads"], [original])
+        # Close before copying all profile files. Keep this copy immutable.
+        snapshot = self.work / "offline-profile-backup"
+        shutil.copytree(self.data, snapshot)
+        before_upgrade = self.db.read_bytes()
+        self.check(self.source("update", root=new_source), detail="未修改资料")
+        self.assertEqual(self.db.read_bytes(), before_upgrade)
+        self.assertEqual(self.doc()["previous"], old)
+        self.assertNotEqual(self.doc()["active"], old)
+        new_source.rename(self.work / "new inspected source moved")
+        with self.app(self.db) as port:
+            self.assertIn(CHANGE, query(port, "/assistant"))
+            saved = query(port, BASE)
+            self.assertFalse(saved["model_enabled"])
+            self.assertEqual(saved["threads"], [original])
+            self.assertEqual(saved["memory"], [memory])
+            query(port, BASE + "/memory", {"text": "only after update"})
+            self.check(self.managed("rollback"), code=1, detail="正常关闭")
+        live = self.db.read_bytes()
+        self.check(self.managed("rollback"))
+        self.assertEqual(self.db.read_bytes(), live)
+        self.assertEqual(self.doc()["active"], old)
+        restored = self.work / "profile backup copy to verify"
+        shutil.copytree(snapshot, restored)
+        with self.app(restored / self.db.name) as port:
+            self.assertNotIn(CHANGE, query(port, "/assistant"))
+            saved = query(port, BASE)
+            self.assertEqual(saved["threads"], [original])
+            self.assertEqual(saved["memory"], [memory])
+        self.assertEqual(self.db.read_bytes(), live)
+        self.check(self.managed("remove"))
+        self.assertFalse(self.program.exists())
+        self.assertEqual(self.db.read_bytes(), live)
+        self.assertEqual((snapshot / self.db.name).read_bytes(), before_upgrade)
+        with sqlite3.connect(self.db) as database:
+            self.assertEqual(database.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+
+if __name__ == "__main__":
+    unittest.main()

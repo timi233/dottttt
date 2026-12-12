@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Offline, per-user Dottttt source installation for macOS and Linux."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+from secrets import token_hex
+import stat
+import sys
+
+
+PROGRAM = ".dottttt-program"
+ENTRY, LOCK, STATE, MANIFEST = "dottttt", "use.lock", "managed.json", "payload.json"
+MARKER = b"Dottttt user source distribution lock v1\n"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_PAYLOAD = 8 * 1024 * 1024
+MAX_RELEASES = 32
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+NAME = re.compile(r"[a-z][a-z0-9_]{0,79}\.(?:py|html|css|mjs)\Z")
+DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+UNIT = "当前安装的程序目录"
+SYSTEM_STICKY_TEMP = {Path(p) for p in (
+    "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/private/var/folders",
+)}
+# This is a source-distribution allowlist, not a scan of a user's checkout.
+# It includes the runtime dependency closure, not tests, models, configs, or data.
+MODULES = """
+    approved_action assistant_api assistant_desktop assistant_proposal assistant_store
+    desktop desktop_local_model_settings feishu_intake file_watch file_watch_workbench inbox
+    literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
+    mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments
+    mobile_first_party_chat mobile_first_party_context mobile_first_party_host
+    mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_loopback_text_provider
+    mobile_model_call mobile_model_consent_dialog mobile_model_context mobile_model_coordinator
+    mobile_model_live_consent mobile_model_owner_control mobile_native_thread_access
+    mobile_owner_workspace mobile_pairing_dialog mobile_pairing_owner mobile_policy
+    mobile_private_phone_network mobile_private_phone_preflight mobile_projection
+    mobile_readonly_protocol mobile_sessions mobile_windows_private_acl result_export server unix_launcher
+""".split()
+ASSETS = """
+    web.html assistant_web.html mobile_first_party_pair.html mobile_first_party_pair.css mobile_first_party_pair.mjs
+    mobile_first_party_phone.html mobile_first_party_phone.css mobile_first_party_phone.mjs
+    mobile_conversation_composer.css mobile_conversation_composer.mjs
+""".split()
+FILES = tuple(sorted([name + ".py" for name in MODULES] + ASSETS))
+REQUIRED = {"unix_launcher.py", "server.py", "desktop.py", "assistant_desktop.py", "web.html", "assistant_web.html"}
+
+
+class InstallError(Exception):
+    pass
+
+
+def bad(message):
+    raise InstallError(message)
+
+
+def encoded(doc):
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+def digest(value):
+    return sha256(value).hexdigest()
+
+
+def is_digest(value):
+    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def check_home_component(path, info, uid, *, final):
+    mode = stat.S_IMODE(info.st_mode)
+    if final:
+        if path == Path("/") or info.st_uid != uid or mode & 0o022:
+            bad("HOME 必须属于当前用户、不能让其他用户写入，也不能是根目录。")
+    elif info.st_uid not in (0, uid) or (mode & 0o022 and not (
+            info.st_uid == 0 and mode & stat.S_ISVTX and path in SYSTEM_STICKY_TEMP)):
+        # Under a root-owned sticky temp directory, the next component must
+        # still belong to the owner or root; an unrelated UID cannot swap it.
+        bad("HOME 的上级目录不安全；请使用其他用户无法改名或替换的物理路径。")
+
+
+@contextmanager
+def directory(path, *, owner=False):
+    if not path.is_absolute() or ".." in path.parts or path.anchor != "/":
+        bad("目录必须是无跳转的绝对路径。")
+    current = Path("/")
+    parent = os.open(current, DIR_FLAGS)
+    try:
+        for component in path.parts[1:]:
+            if owner:
+                check_home_component(current, os.fstat(parent), os.getuid(), final=False)
+            child = os.open(component, DIR_FLAGS, dir_fd=parent)
+            os.close(parent)
+            parent = child
+            current /= component
+        if owner:
+            check_home_component(current, os.fstat(parent), os.getuid(), final=True)
+        yield parent
+    finally:
+        os.close(parent)
+
+
+def same_inode(parent, name, opened):
+    try:
+        actual = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    reserved = os.fstat(opened)
+    return (actual.st_dev, actual.st_ino) == (reserved.st_dev, reserved.st_ino)
+
+
+@contextmanager
+def subdir(parent, name):
+    child = os.open(name, DIR_FLAGS, dir_fd=parent)
+    try:
+        info = os.fstat(child)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            bad(f"{UNIT}不是当前用户的私有目录；未接管。")
+        yield child
+    finally:
+        os.close(child)
+
+
+def file_bytes(directory_fd, name, *, mode=None):
+    fd = os.open(name, FILE_FLAGS, dir_fd=directory_fd)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or not 1 <= before.st_size <= MAX_BYTES
+                or (mode is not None and (before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) != mode))):
+            bad(f"文件 {name} 不是预期的独占普通文件；未读取或覆盖。")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            value = stream.read(MAX_BYTES + 1)
+        after = os.fstat(fd)
+        named = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (len(value) != before.st_size or before.st_mtime_ns != after.st_mtime_ns or after.st_nlink != 1
+                or (after.st_dev, after.st_ino) != (named.st_dev, named.st_ino)):
+            bad(f"文件 {name} 在读取时发生变化；已停止。")
+        return value
+    finally:
+        os.close(fd)
+
+
+def flush_file(fd, contents):
+    with os.fdopen(os.dup(fd), "wb") as output:
+        output.write(contents)
+        output.flush()
+    os.fsync(fd)
+
+
+def new_file(parent, name, contents, mode=0o600):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=parent)
+    try:
+        flush_file(fd, contents)
+    except BaseException:
+        if same_inode(parent, name, fd):
+            os.unlink(name, dir_fd=parent)
+        raise
+    finally:
+        os.close(fd)
+
+
+def state_doc(root):
+    raw = file_bytes(root, STATE, mode=0o600)
+    try:
+        state = json.loads(raw)
+        if type(state) is not dict or set(state) != {"schema", "manager", "active", "previous", "versions"}:
+            raise ValueError
+        versions = state["versions"]
+        if (type(state["schema"]) is not int or state["schema"] != 1 or not is_digest(state["manager"])
+                or not isinstance(versions, list) or not 1 <= len(versions) <= MAX_RELEASES
+                or not all(map(is_digest, versions)) or len(versions) != len(set(versions))
+                or state["active"] not in versions or (state["previous"] is not None and (
+                    state["previous"] not in versions or state["previous"] == state["active"]))
+                or raw != encoded(state)):
+            raise ValueError
+    except (ValueError, TypeError):
+        bad("安装记录不完整或无法核对；没有修改程序或用户资料。")
+    if digest(file_bytes(root, ENTRY, mode=0o700)) != state["manager"]:
+        bad("安装入口内容已变；没有覆盖外来文件。")
+    if set(os.listdir(root)) != {ENTRY, LOCK, STATE, *("v-" + key for key in versions)}:
+        bad("程序目录中有未登记的内容或缺少文件；没有删除或覆盖任何内容。")
+    return state
+
+
+def replace_state(root, state):
+    temporary = ".state-" + token_hex(12)
+    new_file(root, temporary, encoded(state))
+    try:
+        os.replace(temporary, STATE, src_dir_fd=root, dst_dir_fd=root)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=root)
+        except FileNotFoundError:
+            pass  # Replacement may already have committed when interrupted.
+        raise
+    # Resolved state is already visible. Files were flushed before publication.
+    # Some supported filesystems reject directory fsync; no power-fail claim.
+    try:
+        os.fsync(root)
+    except OSError:
+        pass
+
+
+@contextmanager
+def locked(root, *, shared=False):
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(LOCK, flags, dir_fd=root)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != len(MARKER)
+                or os.read(fd, len(MARKER) + 1) != MARKER):
+            bad("安装锁不是预期文件；未接管。")
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            bad("安装入口正在使用或维护。请正常关闭该助手后再试；不会关闭任何进程。")
+        if not same_inode(root, LOCK, fd):
+            bad("安装锁在操作期间发生变化；没有继续。")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def payload(source):
+    with directory(source) as root:
+        contents, total = {}, 0
+        for name in FILES:
+            contents[name] = file_bytes(root, name)
+            total += len(contents[name])
+            if total > MAX_PAYLOAD:
+                bad("源码候选超出程序容量限制；没有安装。")
+        with sub_source(root) as scriptdir:
+            manager = file_bytes(scriptdir, "install.py")
+    manifest = encoded({name: digest(value) for name, value in contents.items()})
+    return digest(manifest), manager, contents, manifest
+
+
+@contextmanager
+def sub_source(root):
+    child = os.open("unix", DIR_FLAGS, dir_fd=root)
+    try:
+        yield child
+    finally:
+        os.close(child)
+
+
+def valid_release(root, version):
+    with subdir(root, "v-" + version) as release:
+        manifest = file_bytes(release, MANIFEST, mode=0o600)
+        try:
+            names = json.loads(manifest)
+            if (digest(manifest) != version or not isinstance(names, dict) or not len(REQUIRED) <= len(names) <= 96
+                    or not REQUIRED <= names.keys() or raw_names_invalid(names) or manifest != encoded(names)):
+                raise ValueError
+        except (TypeError, ValueError):
+            bad("程序版本的清单无法核对；可以尝试回退到核对通过的上一版。")
+        if set(os.listdir(release)) != set(names) | {MANIFEST}:
+            bad("程序版本里有未登记的内容或缺少文件；没有删除或覆盖。")
+        for name, expected in names.items():
+            if digest(file_bytes(release, name, mode=0o600)) != expected:
+                bad(f"程序内容 {name} 校验失败；可以尝试回退到核对通过的上一版。")
+        return tuple(names)
+
+
+def raw_names_invalid(doc):
+    return any(not NAME.fullmatch(name) or not is_digest(value) for name, value in doc.items())
+
+
+def materialize(root, version, contents, manifest):
+    dirname = "v-" + version
+    os.mkdir(dirname, 0o700, dir_fd=root)
+    placed = []
+    try:
+        with subdir(root, dirname) as release:
+            try:
+                for name, value in (*contents.items(), (MANIFEST, manifest)):
+                    new_file(release, name, value)
+                    placed.append(name)
+            except BaseException:
+                for name in reversed(placed):
+                    os.unlink(name, dir_fd=release)
+                raise
+        return tuple(placed)
+    except BaseException:
+        os.rmdir(dirname, dir_fd=root)
+        raise
+
+
+def unmaterialize(root, version, files):
+    dirname = "v-" + version
+    with subdir(root, dirname) as release:
+        for name in files:
+            os.unlink(name, dir_fd=release)
+    os.rmdir(dirname, dir_fd=root)
+
+
+def discard_unpublished_install(home, root, lease, version, manager):
+    # Called only under the original exclusive lease. Never discard after
+    # publication (or after unexpected changes by a different process).
+    dirname = "v-" + version
+    names = set(os.listdir(root))
+    if (not same_inode(home, PROGRAM, root) or not same_inode(root, LOCK, lease)
+            or not names <= {LOCK, ENTRY, dirname}):
+        return
+    if ENTRY in names and file_bytes(root, ENTRY, mode=0o700) != manager:
+        return
+    if dirname in names:
+        files = valid_release(root, version)
+        unmaterialize(root, version, (*files, MANIFEST))
+    if ENTRY in names:
+        os.unlink(ENTRY, dir_fd=root)
+    if same_inode(root, LOCK, lease):
+        os.unlink(LOCK, dir_fd=root)
+    if same_inode(home, PROGRAM, root):
+        os.rmdir(PROGRAM, dir_fd=home)
+
+
+def first_install(home_fd, package):
+    version, manager, contents, manifest = package
+    try:
+        os.mkdir(PROGRAM, 0o700, dir_fd=home_fd)
+    except FileExistsError:
+        return False
+    state = {"schema": 1, "manager": digest(manager), "active": version,
+             "previous": None, "versions": [version]}
+    with subdir(home_fd, PROGRAM) as root:
+        lease = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root)
+        try:
+            # A partially initialized lock has no accepted marker, so other
+            # consumers cannot acquire a shared lease before we get EX.
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                flush_file(lease, MARKER)
+                materialize(root, version, contents, manifest)
+                new_file(root, ENTRY, manager, 0o700)
+                valid_release(root, version)
+                # The last write is the publication boundary. An interrupt
+                # after it must not delete this complete installation.
+                new_file(root, STATE, encoded(state))
+            except BaseException:
+                try:
+                    discard_unpublished_install(home_fd, root, lease, version, manager)
+                except (OSError, InstallError):
+                    # Ambiguous ownership/content: retain it for inspection.
+                    pass
+                raise
+        finally:
+            os.close(lease)
+    return True
+
+def update(root, state, package, *, only_if_same=False):
+    version, _, contents, manifest = package
+    valid_release(root, state["active"])
+    if version == state["active"]:
+        return False
+    if only_if_same:
+        bad("已有其他版本；请从核对过的新源码明确执行 update。")
+    previous = state["active"]
+    known = version in state["versions"]
+    if known:
+        valid_release(root, version)
+    elif len(state["versions"]) == MAX_RELEASES:
+        bad("已保留 32 个程序版本。请核对备份并正常卸载程序后重新安装；资料不受影响。")
+    created = materialize(root, version, contents, manifest) if not known else None
+    try:
+        valid_release(root, version)
+        next_state = {**state, "active": version, "previous": previous,
+                      "versions": state["versions"] + ([] if known else [version])}
+        replace_state(root, next_state)
+    except BaseException:
+        # A signal can reach Python just after rename has committed. Never
+        # delete a new payload unless the exact pre-update state is still live.
+        if created is not None:
+            try:
+                still_old = file_bytes(root, STATE, mode=0o600) == encoded(state)
+            except (OSError, InstallError):
+                still_old = False
+            if still_old:
+                unmaterialize(root, version, created)
+        raise
+    return True
+
+
+def uninstall(home_fd, root, state):
+    # Verify the complete tree before the first unlink. Do not recurse through
+    # arbitrary folders or remove a plausible-looking but unproven file.
+    copies = {key: valid_release(root, key) for key in state["versions"]}
+    for key, files in copies.items():
+        unmaterialize(root, key, (*files, MANIFEST))
+    for controlled in (ENTRY, STATE, LOCK):
+        os.unlink(controlled, dir_fd=root)
+    os.rmdir(PROGRAM, dir_fd=home_fd)
+
+
+def launch(home, root, state, lease, args):
+    db = Path(args.db)
+    installation = home / PROGRAM
+    if (not db.is_absolute() or db.is_relative_to(installation)
+            or db.resolve(strict=False).is_relative_to(installation)):
+        bad("请使用程序目录之外的现有或待建 SQLite 文件的绝对路径。")
+    valid_release(root, state["active"])
+    program = installation / ("v-" + state["active"]) / "unix_launcher.py"
+    with directory(home, owner=True) as reopened:
+        if not same_inode(reopened, PROGRAM, root):
+            bad("程序安装路径在准备启动期间发生变化；没有运行。")
+        os.set_inheritable(lease, True)  # Own exactly the foreground child until ordinary exit.
+        os.execv(sys.executable, [sys.executable, "-B", "-E", str(program),
+                                 "--db", str(db), "--port", str(args.port)])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    command = parser.add_subparsers(dest="command", required=True)
+    for name in ("install", "update", "status", "rollback", "remove"):
+        command.add_parser(name)
+    run = command.add_parser("run")
+    run.add_argument("--db", required=True)
+    run.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(argv)
+    if sys.platform not in ("darwin", "linux") or sys.version_info < (3, 11):
+        parser.exit(2, "需要 macOS 或 Linux，以及 Python 3.11+。\n")
+
+    try:
+        os.umask(0o077)
+        home_env = os.environ.get("HOME", "")
+        home = Path(home_env)
+        source = Path(__file__).absolute().parent.parent
+        package = payload(source) if args.command in ("install", "update") else None
+        with directory(home, owner=True) as home_fd:
+            if args.command == "install" and first_install(home_fd, package):
+                print('已安装离线程序。启动时使用 "$HOME/.dottttt-program/dottttt" run --db /资料的绝对路径。')
+                return 0
+            with subdir(home_fd, PROGRAM) as root:
+                with locked(root, shared=args.command in ("status", "run")) as lease:
+                    state = state_doc(root)
+                    if args.command in ("install", "update"):
+                        changed = update(root, state, package, only_if_same=args.command == "install")
+                        print("已切换程序版本；未修改资料。" if changed else "相同程序版本已安装；未修改资料。")
+                    elif args.command == "status":
+                        valid_release(root, state["active"])
+                        print(f"程序版号：{state['active']}\n可回退代码版号：{state['previous'] or '无'}")
+                    elif args.command == "rollback":
+                        previous = state["previous"]
+                        if previous is None:
+                            bad("尚无上一个程序版本。")
+                        valid_release(root, previous)
+                        replace_state(root, {**state, "active": previous, "previous": state["active"]})
+                        print("已回退代码，未恢复或修改资料。请用上一版资料备份的副本核对。")
+                    elif args.command == "remove":
+                        uninstall(home_fd, root, state)
+                        print("只移除了已核对的程序文件。SQLite 与资料未修改。")
+                    elif args.command == "run":
+                        launch(home, root, state, lease, args)
+    except KeyboardInterrupt:
+        print("已请求取消；请用 status 核对现用程序版号。安装器不会修改资料。", file=sys.stderr)
+        return 130
+    except InstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except FileNotFoundError:
+        print("找不到核对所需的源码或安装文件；请检查目录。不会接管其他目录。", file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError):
+        print("无法安全操作程序目录；请核对权限、符号链接、目录内容和磁盘状态。不会接管其他进程。", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

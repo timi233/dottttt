@@ -75,6 +75,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python3 -m unittest discover -v
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_ordinary_memory_native
+          xvfb-run -a /usr/bin/python3 -B -m unittest -v unix.test_install
           /usr/bin/python3 benchmark_smoke.py
       - name: Verify offline outbound handoff with durable fixture state
         run: /usr/bin/python3 -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
@@ -106,6 +107,7 @@ jobs:
         run: |
           xvfb-run -a /usr/bin/python evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python -m unittest discover -v
+          xvfb-run -a /usr/bin/python -B -m unittest -v unix.test_install
           /usr/bin/python benchmark_smoke.py
       - name: Verify offline outbound handoff with durable fixture state
         run: /usr/bin/python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
@@ -128,6 +130,7 @@ jobs:
           openssl version | grep -E "^OpenSSL 3\."
           python evidence/desktop/unix_runtime_smoke.py
           python -m unittest discover -v
+          python -B -m unittest -v unix.test_install
           python benchmark_smoke.py
       - name: Verify offline outbound handoff with durable fixture state
         run: python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture

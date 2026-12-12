@@ -2,6 +2,8 @@
 
 这是开发候选的普通用户运行方式，不是 macOS 安装包、Linux 软件包或系统服务。Arch 指 **Arch Linux x86_64**，不是 ARM64。
 
+如希望在移走源码后仍能使用固定入口，可选择[用户目录离线安装、更新和回退](unix/INSTALL_SOURCE.md)。不安装系统软件，也不需要搬迁已有资料。
+
 ## 启动与停止
 
 确认启动用的 Python 是 **3.11 或以上**。桌面需要 Tcl/Tk；`python3 -m tkinter` 应能在当前桌面打开测试窗。Ubuntu 24.04 对应 [`python3-tk`](https://packages.ubuntu.com/en/noble/python3-tk)，Arch x86_64 对应发行版 [`python` 与可选的 `tk`](https://archlinux.org/packages/core/x86_64/python/)。macOS 上请用要启动本应用的那个 Python 检查，不假定任意系统 Python 都带 Tk。不需要管理员权限。
