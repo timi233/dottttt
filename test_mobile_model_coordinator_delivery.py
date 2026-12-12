@@ -6,14 +6,17 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Lock
+from time import monotonic
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 from assistant_store import AssistantStore, TURN_LEASE, TURN_TTL
 from mobile_grants import MobileGrantStore
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_coordinator import (
     MobileModelCoordinator, TrustedMobileCompletedReplyRequest, TrustedMobileModelRequest,
+    _LiveMobileDispatches,
 )
 from mobile_model_live_consent import MobileModelLiveConsent
 from mobile_owner_workspace import open_mobile_owner_workspace
@@ -37,6 +40,7 @@ class CoordinatorDeliveryTests(unittest.TestCase):
         self.endpoint = TrustedMobileEndpoint("https://127.0.0.1:4443")
         self.guard = self.make_guard(self.grants)
         self.gate = Lock()
+        self.dispatches = _LiveMobileDispatches()
 
     def open_app(self):
         app = AssistantStore(str(self.folder / "app.sqlite"))
@@ -65,7 +69,7 @@ class CoordinatorDeliveryTests(unittest.TestCase):
             self.assertIsNotNone(current)
         return current
 
-    def service(self, authority, *, app=None, guard=None, enabled=True, reservation=None):
+    def service(self, authority, *, app=None, guard=None, enabled=True, reservation=None, tracking=False):
         app = self.app if app is None else app
         guard = self.guard if guard is None else guard
         reservation = Lock() if reservation is None else reservation
@@ -79,8 +83,10 @@ class CoordinatorDeliveryTests(unittest.TestCase):
             with reservation, guard.revalidate(authority) as current:
                 yield current.origin_binding if current is not None else None
 
+        provider = LoopbackMobileTextProvider("fixture", enabled=True) if tracking else self.no_provider
         return MobileModelCoordinator(app, authority_gate=self.gate, authorize=authorize,
-                                      local_provider=self.no_provider, enabled=enabled)
+                                      local_provider=provider, enabled=enabled,
+                                      _dispatches=self.dispatches if tracking else None)
 
     @staticmethod
     def no_provider(_):
@@ -111,6 +117,67 @@ class CoordinatorDeliveryTests(unittest.TestCase):
             ack = app.complete_mobile_model_turn(request.thread_id, request.operation_id,
                                                   claim["attempt_id"], REPLY, now=at, **flags)
         self.assertEqual(ack, {"state": "complete", "attempts": 2 if retry else 1, "retryable": False})
+
+    def test_running_receipt_is_exact_read_only_and_requires_a_live_grant(self):
+        device, a = self.pair()
+        _, b = self.pair()
+        request = self.request(a)
+        check = self.service(a, tracking=True).original_reply_in_progress
+        args = (request.thread_id, request.operation_id)
+        self.assertFalse(check(request))
+        self.app.begin_mobile_model_turn(*args, PROMPT, origin_binding=a.origin_binding)
+        self.assertFalse(check(request))  # Not claimed yet.
+        claim = self.app.claim_mobile_model_turn(*args, expected_attempts=0, origin_binding=a.origin_binding)
+        before = self.app.turn_status(*args)
+        self.assertFalse(check(request))  # A bare lease (e.g. review, restart) is not evidence of dispatch.
+        dispatch = (*args, claim["attempt_id"])
+        now = monotonic()
+        self.dispatches.add(dispatch, now - 2, now - 1)
+        self.assertFalse(check(request))  # Expired runtime budget, even with a live lease.
+        self.dispatches.add(dispatch, now, now + 5)
+        self.assertFalse(self.service(a).original_reply_in_progress(request))  # No shared process tracker.
+        self.assertTrue(check(request))
+        self.assertFalse(check(replace(request, original_prompt=PROMPT + " ")))
+        self.assertFalse(check(replace(request, operation_id=str(uuid4()))))
+        self.assertFalse(self.service(b, tracking=True).original_reply_in_progress(replace(request, origin_binding=b.origin_binding)))
+        self.assertFalse(self.service(a, enabled=False, tracking=True).original_reply_in_progress(request))
+        with self.gate:
+            self.assertFalse(check(request))
+        self.assertEqual(self.app.turn_status(*args), before)
+        self.dispatches.discard(dispatch)
+        self.assertFalse(check(request))
+        self.dispatches.add(dispatch, now, now + 5)
+        self.assertTrue(self.guard.revoke_send(device.device_id, self.thread))
+        self.assertFalse(check(request))
+        decision = self.guard.grant_send(device.device_id, self.thread, confirmed=True)
+        new = self.authority(device, self.thread, decision.reference, self.guard)
+        self.assertFalse(self.service(new, tracking=True).original_reply_in_progress(replace(request, origin_binding=new.origin_binding)))
+        self.assertEqual(self.app.turn_status(*args), before)
+
+    def test_waiting_is_not_exposed_for_expired_retried_future_or_replaced_attempts(self):
+        _, authority = self.pair()
+        service = self.service(authority, tracking=True)
+        now = datetime.now(timezone.utc)
+        start = monotonic()
+        for label, at in (("future", now + TURN_LEASE), ("expired", now - TURN_TTL - TURN_LEASE),
+                          ("elapsed", now - TURN_LEASE), ("superseded", now)):
+            with self.subTest(case=label):
+                request = self.request(authority)
+                args = (request.thread_id, request.operation_id)
+                flag = {"origin_binding": authority.origin_binding}
+                self.app.begin_mobile_model_turn(*args, PROMPT, now=at, **flag)
+                claim = self.app.claim_mobile_model_turn(*args, expected_attempts=0, now=at, **flag)
+                self.assertIsNotNone(claim["attempt_id"])
+                self.dispatches.add((*args, claim["attempt_id"]), start, start + 5)
+                if label == "superseded":
+                    self.assertTrue(service.original_reply_in_progress(request))
+                    self.app.append(self.thread, "user", "合成的新问题")
+                self.assertFalse(service.original_reply_in_progress(request))
+                if label == "elapsed":
+                    retry = self.app.claim_mobile_model_turn(*args, expected_attempts=1, now=now, **flag)
+                    self.assertEqual(retry["ack"]["state"], "running")
+                    self.dispatches.add((*args, retry["attempt_id"]), start, start + 5)
+                    self.assertFalse(service.original_reply_in_progress(request))
 
     def test_exact_completed_text_read_is_distinct_from_status_or_history(self):
         _, authority = self.pair()

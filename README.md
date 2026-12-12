@@ -8,9 +8,19 @@
 
 目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。本分支不发布为成品。
 
-## 开发运行
+## 先在本机用起来
 
-需要 Python 3.11 或以上；桌面端依赖 Python 自带的 Tkinter。在 Windows 可双击 `start-windows.cmd`。也可手动启动：
+**默认离线，不会生成模型回答。** 首次体验可以从核对三份文本开始，不必设置账号、模型或手机。只使用可信源码及独立的私有目录；已有工作区要沿用原数据库，避免误开空库。
+
+- Windows：用[安装指引](INSTALL_WINDOWS.md)核对过的开发构建，从开始菜单打开 Dottttt。此处没有可直接下载的正式安装包。关闭主窗口只收起到服务窗口；要停止，选择「退出本机服务」。
+- macOS、Ubuntu 或 Arch Linux x86_64：从已核对的源码目录，按[单命令桌面启动](INSTALL_UNIX.md)或[用户目录离线安装](unix/INSTALL_SOURCE.md)运行。关主窗口会停止这次服务。
+- 在同一台电脑打开本次启动显示的工作台地址（默认 `http://127.0.0.1:8765/`），「任务要求」填 `查原文字段：负责人、截止日期`，预计文件数填 3，点「创建任务」。依次添加三份 UTF-8 TXT 或 LOG（每份最多 256 KiB），内容用 `字段：值` 独立成行。到齐后自动核对，点「下载结果与来源（Markdown）」。同名字段有多处匹配时不代选，没有匹配时不猜。这是精确原文检索，不是通用文档理解。
+
+[安装后跨重启验收和发版检查](evidence/desktop/INSTALLED_LOCAL_ACCEPTANCE.md)列出测试范围和未通过的交付条件。手机访问不能用电脑上的回环地址替代。
+
+## 分离式开发入口
+
+源码需要 Python 3.11 或以上；桌面端还需要 Tcl/Tk。以下是单独启动服务和客户端的开发模式，并不是安装版入口。只在确认端口空闲且服务由自己启动成功后运行第二条；端口冲突时不要连接原端口：
 
 ```powershell
 python server.py --db assistant.sqlite --port 8765

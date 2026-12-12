@@ -24,6 +24,7 @@ from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_context import MAX_CONTEXT_BYTES, MAX_TEXT_CHARS
 from mobile_model_coordinator import (
     MobileModelCoordinator, TrustedMobileCompletedReplyRequest, TrustedMobileModelRequest,
+    _LiveMobileDispatches,
 )
 from mobile_model_owner_control import OwnerMobileModelControl
 from mobile_readonly_protocol import (
@@ -82,6 +83,7 @@ class FirstPartyMobileChat:
         self._assistant = assistant
         self._provider = local_model
         self._gate = Lock()
+        self._dispatches = _LiveMobileDispatches()
         self._history = None
         if native_history_review is not None:
             if not callable(native_history_review):
@@ -149,7 +151,7 @@ class FirstPartyMobileChat:
 
         coordinator = MobileModelCoordinator(
             self._assistant, authority_gate=self._gate, authorize=authorize,
-            local_provider=self._provider, enabled=True,
+            local_provider=self._provider, enabled=True, _dispatches=self._dispatches,
         )
         if target == SEND_ROUTE:
             request = TrustedMobileModelRequest(thread, operation, prompt, retained.origin_binding)
@@ -159,6 +161,10 @@ class FirstPartyMobileChat:
                 return _wire_json({"state": result["state"]})
         elif target == REPLY_ROUTE:
             request = TrustedMobileCompletedReplyRequest(thread, operation, prompt, retained.origin_binding)
+            # A guarded read while the first send is still processing must
+            # not look like a lost grant. Never use submit() to check this.
+            if coordinator.original_reply_in_progress(request):
+                return _wire_json({"state": "running"})
             # No client-visible attempt number or retry endpoint. Only the
             # result of this original interactive send may be returned.
             text = coordinator.read_completed_reply(request, expected_attempts=1)

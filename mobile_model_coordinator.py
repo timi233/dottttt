@@ -14,7 +14,7 @@ never receives the grant or any identifier, and is invoked outside all locks
 acquired here. Revocation cannot undo computation already underway, but the
 result is dropped and no reply is saved if its authority or lease is lost.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
@@ -25,6 +25,7 @@ from time import monotonic
 
 from assistant_store import AssistantStore, MAX_TURN_ATTEMPTS, TURN_ID, utc
 from mobile_first_party_context import _NativeHistoryDispatch
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_call import InternalMobileModelDraft, MobileModelCallBoundary
 from mobile_model_context import (
     MAX_CONTEXT_BYTES, MAX_PRIOR, MAX_TEXT_CHARS, SelectedPriorUserText,
@@ -101,18 +102,42 @@ def _prompt_digest(request):
                                 request.origin_binding)
 
 
+class _LiveMobileDispatches:
+    """Process-local evidence of an actually sent provider request, not a permit."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._dispatched = {}
+
+    def add(self, key, started, deadline):
+        with self._lock:
+            self._dispatched[key] = (started, deadline)
+
+    def discard(self, key):
+        with self._lock:
+            self._dispatched.pop(key, None)
+
+    def contains(self, key, now):
+        with self._lock:
+            window = self._dispatched.get(key)
+            return window is not None and _timestamp(now) and window[0] <= now < window[1]
+
+
 class MobileModelCoordinator:
     """Separate state-only acknowledgements from a guarded, local reply read."""
 
     def __init__(self, store, *, authority_gate, authorize, local_provider,
-                 enabled=False, clock=monotonic, budget_seconds=60):
+                 enabled=False, clock=monotonic, budget_seconds=60, _dispatches=None):
         if (type(store) is not AssistantStore or type(authority_gate) is not _LOCK
                 or not all(callable(fn) for fn in (authorize, local_provider, clock))
-                or not _timestamp(budget_seconds) or not 0 < budget_seconds <= _MAX_BUDGET_SECONDS):
+                or not _timestamp(budget_seconds) or not 0 < budget_seconds <= _MAX_BUDGET_SECONDS
+                or (_dispatches is not None and (type(_dispatches) is not _LiveMobileDispatches
+                    or type(local_provider) is not LoopbackMobileTextProvider))):
             raise TypeError("trusted store, callbacks, shared gate and bounded model budget required")
         self._store, self._gate = store, authority_gate
         self._authorize, self._provider = authorize, local_provider
         self._enabled, self._clock, self._budget = enabled is True, clock, budget_seconds
+        self._dispatches = _dispatches
 
     @contextmanager
     def _authorized(self, request):
@@ -144,6 +169,40 @@ class MobileModelCoordinator:
             return None
         except Exception:
             return None
+        finally:
+            self._gate.release()
+
+    def original_reply_in_progress(self, request):
+        """A lost SEND response is not a revoked grant or a completed answer.
+
+        Only expose a live first lease after the provider request was sent.
+        A pending review, a rejected attempt, and a lease from a previous
+        process do not establish dispatch. Reads cannot run a provider,
+        extend a lease, grant access or retry.
+        """
+        if (not self._enabled or self._dispatches is None or type(request) is not TrustedMobileCompletedReplyRequest
+                or _exact_prompt_digest(request.thread_id, request.operation_id, request.original_prompt,
+                                        request.origin_binding) is None
+                or not self._gate.acquire(False)):
+            return False
+        try:
+            with self._authorized(request) as authorized:
+                if not authorized:
+                    return False
+                with self._store._tx():
+                    row = self._store._bound_mobile_turn(request.thread_id, request.operation_id,
+                                                         request.origin_binding)
+                    now = utc()
+                    if (row["attempts"] != 1 or row["updated_at"] > now
+                            or self._store._mobile_turn_ack(row, now)["state"] != "running"
+                            or not self._dispatches.contains((request.thread_id, request.operation_id,
+                                                            row["attempt_id"]), self._clock())):
+                        return False
+                    anchor = self._store._one("messages", row["user_message_id"])
+                    return (anchor["thread_id"] == request.thread_id and anchor["role"] == "user"
+                            and anchor["text"] == request.original_prompt)
+        except Exception:
+            return False
         finally:
             self._gate.release()
 
@@ -242,7 +301,7 @@ class MobileModelCoordinator:
             moment = self._clock()
             return _timestamp(moment) and started <= moment < deadline
 
-        provider = self._provider
+        approval = None
         if first_party_history is not None:
             try:
                 moment = self._clock()
@@ -254,10 +313,6 @@ class MobileModelCoordinator:
                 approval = first_party_history.prepare(selection, remaining_seconds=deadline - moment)
             except Exception:
                 return None
-            if approval is not None:
-                def provider(current):
-                    return first_party_history.invoke(approval, current,
-                                                       still_within_budget=within_budget)
 
         def live_attempt():
             # Boundary calls this under our same gate and the short authority
@@ -265,28 +320,46 @@ class MobileModelCoordinator:
             with self._authorized(request) as authorized:
                 return request.origin_binding if authorized and same_attempt() else None
 
-        boundary = MobileModelCallBoundary(
-            authority_gate=self._gate, live_authority=live_attempt, local_provider=provider,
-            enabled=True, clock=self._clock)
-        draft = boundary.run(context, expected_authority=request.origin_binding, deadline=deadline)
-        if type(draft) is not InternalMobileModelDraft or not self._gate.acquire(False):
-            return None
-        try:
-            # Check again in the final writer's critical section, not just
-            # when inference returned. Completion itself atomically checks the
-            # exact attempt ID, lease, expiry and supersession in SQLite.
-            with self._authorized(request) as authorized:
-                now = self._clock()
-                if not authorized or not _timestamp(now) or not started <= now < deadline:
-                    return None
-                if not same_attempt():
-                    return None
-                checked = self._clock()
-                if not _timestamp(checked) or not now <= checked < deadline:
-                    return None
-                return self._store.complete_mobile_model_turn(
-                    thread, operation, attempt, draft.text, **aliases)
-        except Exception:
-            return None
-        finally:
-            self._gate.release()
+        with ExitStack() as lifecycle:
+            on_dispatched = None
+            if self._dispatches is not None:
+                key = (thread, operation, attempt)
+
+                def on_dispatched():
+                    lifecycle.callback(self._dispatches.discard, key)
+                    self._dispatches.add(key, started, deadline)
+
+            provider = self._provider
+            if approval is not None:
+                def provider(current):
+                    return first_party_history.invoke(approval, current,
+                            still_within_budget=within_budget, _on_dispatched=on_dispatched)
+            elif on_dispatched is not None:
+                def provider(current):
+                    return self._provider(current, _on_dispatched=on_dispatched)
+
+            boundary = MobileModelCallBoundary(
+                authority_gate=self._gate, live_authority=live_attempt, local_provider=provider,
+                enabled=True, clock=self._clock)
+            draft = boundary.run(context, expected_authority=request.origin_binding, deadline=deadline)
+            if type(draft) is not InternalMobileModelDraft or not self._gate.acquire(False):
+                return None
+            try:
+                # Check again in the final writer's critical section, not just
+                # when inference returned. Completion itself atomically checks the
+                # exact attempt ID, lease, expiry and supersession in SQLite.
+                with self._authorized(request) as authorized:
+                    now = self._clock()
+                    if not authorized or not _timestamp(now) or not started <= now < deadline:
+                        return None
+                    if not same_attempt():
+                        return None
+                    checked = self._clock()
+                    if not _timestamp(checked) or not now <= checked < deadline:
+                        return None
+                    return self._store.complete_mobile_model_turn(
+                        thread, operation, attempt, draft.text, **aliases)
+            except Exception:
+                return None
+            finally:
+                self._gate.release()

@@ -1,4 +1,5 @@
 """Local, explicit physical-line field lookup. No semantic inference."""
+from dataclasses import dataclass
 import re
 import unicodedata
 from pathlib import PurePath
@@ -77,15 +78,56 @@ def validate_mobile_rows(rows, keys, expected, *, max_line):
     return True
 
 
+@dataclass(frozen=True)
+class _Hit:
+    position: int
+    filename: str
+    line: int
+    left: int
+    right: int
+    digest: str
+    original: str | None
+    value: str | None
+
+    def reference(self):
+        return (f"附件 {self.position} · {self.filename} · 第 {self.line} 行"
+                f" · UTF-8 字节 [{self.left},{self.right})")
+
+
+@dataclass
+class _Matches:
+    """Keep bounded witnesses, but compare EVERY hit before declaring agreement."""
+    count: int = 0
+    first: _Hit | None = None
+    second: _Hit | None = None
+    incomplete: bool = False
+    conflict: bool = False
+
+    def record(self, hit):
+        self.count += 1
+        if self.first is None:
+            self.first = hit
+        elif (not self.conflict and self.first.value is not None and hit.value is not None
+              and hit.value != self.first.value):
+            self.conflict = True
+            self.second = hit
+        elif self.second is None or (not self.incomplete and not self.conflict and hit.value is None):
+            self.second = hit
+        if hit.value is None:
+            self.incomplete = True
+
+
 class Lookup:
     """Only accepts the selected task's already digest-checked original bytes."""
-    def __init__(self, keys):
+    def __init__(self, keys, *, desktop=False):
         self.keys = tuple(keys)
-        self.hits = {k: [] for k in self.keys}
+        self.hits = {k: _Matches() for k in self.keys}
         self.unsupported = False
+        self.desktop = desktop
 
     def admit(self, filename, raw, digest, position):
-        if (PurePath(filename).suffix.lower() not in {".txt", ".log"}
+        markdown = PurePath(filename).suffix.lower() == ".md" and self.desktop
+        if ((not markdown and PurePath(filename).suffix.lower() not in {".txt", ".log"})
                 or _unsafe(filename) or "\t" in filename):
             self.unsupported = True
             return
@@ -100,14 +142,21 @@ class Lookup:
                 self.unsupported = True
                 return
             parts = re.split(r"[:：]", line, maxsplit=1)
-            if len(parts) == 2:
-                field = parts[0].strip(" \t")
-                if field in self.hits and len(self.hits[field]) < 2:
-                    value = parts[1].strip(" \t")
-                    citation = (position, filename, n, start, start + len(data), digest, line)
-                    # An empty/overlong matching line still counts as a hit:
-                    # never substitute a different occurrence because it's easier to display.
-                    self.hits[field].append((value, citation) if value and len(data) <= _LIMIT else None)
+            field = parts[0].strip(" \t")
+            # This is not a Markdown parser. Reject markup that could hide or
+            # change the scope of a competing field, rather than silently using
+            # a value in a quoted block, example, table, comment or list.
+            if markdown and (
+                    re.match(r"^(?: {4}| {0,3}(?:\t|[-*+]\s|[0-9]+[.)]\s))", line)
+                    or any(x in line for x in ("<", ">", "|", "```", "~~~"))
+                    or (len(parts) == 2 and not _KEY.fullmatch(field))):
+                self.unsupported = True
+                return
+            if len(parts) == 2 and field in self.hits:
+                complete = len(data) <= _LIMIT
+                value = (parts[1].strip(" \t") or None) if complete else None
+                self.hits[field].record(_Hit(position, filename, n, start, start + len(data), digest,
+                                             line if complete else None, value))
             start = end + 1
 
     def mobile_rows(self):
@@ -116,33 +165,40 @@ class Lookup:
         for index, key in enumerate(self.keys, 1):
             row = dict(label=_mobile_label(key, index), state="not-shared", value=None, source=None)
             found = self.hits[key]
-            if not self.unsupported and mobile_literal(key):
-                if not found:
+            if not self.unsupported and not self.desktop and mobile_literal(key):
+                if not found.count:
                     row["state"] = "missing"
-                elif len(found) > 1:
+                elif found.count > 1:
                     row["state"] = "ambiguous"
-                elif found[0] is not None:
-                    value, (position, _, line_number, *_discard) = found[0]
-                    if mobile_literal(value):
-                        row.update(state="found", value=value, source={"attachment": position, "line": line_number})
+                elif mobile_literal(found.first.value):
+                    row.update(state="found", value=found.first.value,
+                               source={"attachment": found.first.position, "line": found.first.line})
             rows.append(row)
         return rows
 
     def report(self):
         if self.unsupported:
-            return ("这批附件未做字段核对：仅支持 UTF-8 的 .txt / .log 常规文本行。"
+            accepted = ("TXT、LOG 或仅含普通字段行的 MD（不含引用、代码块、表格或列表字段）"
+                        if self.desktop else "TXT 或 LOG")
+            return (f"这批附件未做字段核对：仅支持 UTF-8 的 {accepted}。"
                     "请只选这类文本；未改用模型或猜测其他文件的内容。")
         sections = ["按原文字面匹配；字段区分大小写，不判断语义或事实真伪。"]
         for field in self.keys:
             found = self.hits[field]
-            if not found:
+            first = found.first
+            if not found.count:
                 sections.append(f"{field}：未找到精确匹配的「字段：值」行。")
-            elif len(found) > 1:
+            elif found.count > 1 and not self.desktop:
                 sections.append(f"{field}：有多处匹配，无法唯一确定。请缩小附件范围或细化字段名。")
-            elif found[0] is None:
+            elif found.count > 1 and (found.conflict or found.incomplete):
+                why = "原文值不一致" if found.conflict else "含空值或过长行"
+                second = found.second
+                sections.append(f"{field}：有多处匹配（共 {found.count} 处），{why}，无法唯一确定。"
+                                f"\n请核对以下两处：\n{first.reference()}\n{second.reference()}")
+            elif found.incomplete:
                 sections.append(f"{field}：匹配行为空值或过长，不能给出完整引文。")
             else:
-                value, (position, filename, n, left, right, digest, line) = found[0]
-                sections.append(f"{field}：{value}\n来源：附件 {position} · {filename} · 第 {n} 行"
-                                f" · UTF-8 字节 [{left},{right})\n原文：{line}\nSHA-256：{digest}")
+                repeat = f"（共 {found.count} 处同值，列首处）" if found.count > 1 else ""
+                sections.append(f"{field}：{first.value}{repeat}\n来源：{first.reference()}"
+                                f"\n原文：{first.original}\nSHA-256：{first.digest}")
         return "\n\n".join(sections)

@@ -622,7 +622,7 @@ class Workbench:
                         != reservation.instruction_digest
                         or self._native_attachment_reservation(self.db, intent) != reservation):
                     raise Problem(409, "手机附件任务的原始范围无法核对，未读取附件。")
-        lookup = Lookup(keys) if keys is not None else None
+        lookup = Lookup(keys, desktop=reservation is None) if keys is not None else None
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
         configured = self.model if lookup is None else None

@@ -170,7 +170,7 @@ class Desktop:
         self.tree.bind("<<TreeviewSelect>>", self.choose)
         form = ttk.LabelFrame(right, text=" 新建任务 ", padding=8)
         form.pack(fill="x")
-        ttk.Label(form, text="任务要求 · 直接提问，或输入「查原文字段：负责人、截止日期」核对 TXT / LOG。").pack(anchor="w")
+        ttk.Label(form, text="任务要求 · 「查原文字段：负责人、截止日期」可核对 TXT / LOG / 纯文本 MD。").pack(anchor="w")
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)

@@ -279,6 +279,7 @@ class NativeHistoryHostTest(TestCase):
                 pending = client.submit(self.send, host, cookie, body, proof)
                 try:
                     self.assertTrue(dispatch.wait(2))
+                    self.assertEqual(self.reply(host, cookie, body, proof), (200, {"state": "running"}))
                     self.assertTrue(host.owner_controls.revoke(device, self.thread, confirmed=True))
                 finally:
                     release.set()
@@ -309,6 +310,7 @@ class NativeHistoryHostTest(TestCase):
                     with ThreadPoolExecutor(max_workers=1) as client:
                         pending = client.submit(self.send, host, cookie, first)
                         self.assertTrue(started.wait(2))
+                        self.assertEqual(self.reply(host, cookie, first), DENIED)
                         self.assertEqual(pending.result(2), DENIED)
                     self.assertFalse(finished.is_set())
                     self.assertEqual(self.send(host, cookie, first), (200, {"state": "running"}))

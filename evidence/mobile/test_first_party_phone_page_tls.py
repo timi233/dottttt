@@ -92,6 +92,7 @@ class RecordedBrowserWire:
         self._guard = Lock()
         self._wire = self.binding(thread)
         self._rows = []
+        self.send_done = Event()
 
     def binding(self, thread):
         wire = open_first_party_browser_send(enabled=True, chat=self._chat, thread_id=thread)
@@ -114,6 +115,8 @@ class RecordedBrowserWire:
             operation_id = json.loads(kwargs["body"])["operation_id"]
         with self._guard:
             self._rows.append((target, result.status, operation_id))
+        if target == SEND_ROUTE:
+            self.send_done.set()
         return result
 
     def record(self):
@@ -409,6 +412,55 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                              [(SEND_ROUTE, 200), (BOOTSTRAP_ROUTE, 200), (REPLY_ROUTE, 200)])
             self.assertEqual(rows[0][2], rows[-1][2])
             self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+    def test_interrupted_send_can_check_while_running_without_resend_or_disconnect(self):
+        entered, release = Event(), Event()
+
+        def model(_):
+            entered.set()
+            return 200 if release.wait(8) else 503
+
+        with self.service(model) as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.clock.install()
+            self.allow(context, page, wire, workspace, controls)
+            prompt = "信号中断后查看同一条回复，不再发送。"
+            check = page.get_by_role("button", name="查看回复", exact=True)
+            retry = page.get_by_role("button", name="重试原请求", exact=True)
+            # Only the browser clock advances. The real service and model
+            # are still on the first attempt, which has not published yet.
+            wire.drop_send_ack.set()
+            try:
+                self.send(page, prompt)
+                self.assertTrue(entered.wait(5))
+                page.clock.fast_forward(66000)
+                expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+                with page.expect_response(wire.chat.endpoint.origin + REPLY_ROUTE) as pending:
+                    check.tap()
+                self.assertEqual(pending.value.status, 200)
+                self.assertEqual(pending.value.json(), {"state": "running"})
+                expect(page.locator("#connection-title")).to_have_text("电脑已收到消息")
+                expect(page.locator("[data-el=state]")).to_have_text("等待回复")
+                expect(page.locator("[data-el=question]")).to_have_text(prompt)
+                expect(page.locator("[data-el=reply]")).to_have_text("")
+                expect(check).to_be_enabled()
+                expect(retry).to_be_hidden()
+                self.assertEqual(attempts.count(SEND_ROUTE), 1)
+                self.assertEqual(attempts.count(REPLY_ROUTE), 1)
+            finally:
+                release.set()
+                self.assertTrue(selected.send_done.wait(5))
+            with page.expect_response(wire.chat.endpoint.origin + REPLY_ROUTE) as completed:
+                check.tap()
+            self.assertEqual(completed.value.status, 200)
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            rows = [r for r in selected.record() if r[0] in (SEND_ROUTE, REPLY_ROUTE)]
+            self.assertEqual([r[0] for r in rows], [REPLY_ROUTE, SEND_ROUTE, REPLY_ROUTE])
+            self.assertEqual(len({r[2] for r in rows}), 1)
+            self.assertEqual(len(captured()), 1)
+            self.assertEqual([(r["role"], r["text"]) for r in self.app.history(self.shared)],
+                             [("user", prompt), ("assistant", _ANSWER)])
             self.no_leak(page, attempts)
 
     def test_revocation_while_processing_clears_actual_page_and_late_output(self):

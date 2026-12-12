@@ -25,6 +25,115 @@ SYSTEM = ("你是本机个人助理，以用户当前的语言简洁回应。你
 BODY_LIMIT = 256 * 1024
 
 
+# Keep this a narrow owner-chat contract. A saved-only question may follow a
+# reply that quoted a since-deleted preference; history is not current proof.
+_DIRECT_PREF = re.compile(
+    r"(?:我(?:已|明确)?保存的([\w -]{1,48}偏好)是什么[？?]?|"
+    r"what is my saved ([\w -]{1,48} preference)\??)", re.I)
+_SAVED_ROW = re.compile(
+    r"([^\W_][\w-]{0,47})[:：] *(?:我的([\w -]{1,48})是什么[？?]|"
+    r"what is my (?:saved )?([\w -]{1,48})\?)", re.I)
+
+
+# A request for a translation, explanation or another task is still plain chat.
+# Match a small positive grammar for form instructions, not a mention of a
+# keyword anywhere in prose. No field names, values, or row counts are special.
+_SAVED_HEAD = {
+    "zh": re.compile(r"请?[仅只](?:根据|使用|参考|用)(?:本次提供的、?)?我?(?:明确|已)?保存的"
+                     r"(?:偏好|记忆|参考资料|笔记)(?:填写|作答|回答)?"),
+    "en": re.compile(r"(?:please )?use only (?:my |the )?(?:explicitly )?saved (?:user )?"
+                     r"(?:reference )?(?:notes|preferences|memories)(?: in this request)?", re.I),
+}
+_SAVED_RULE = {
+    "zh": re.compile(r"(?:未|没有|没)保存(?:的(?:字段|项目|偏好))?(?:请)?(?:回答|填|写) *UNKNOWN(?:，不要猜测)?|"
+                     r"(?:请按(?:下面|以下)?标签，)?(?:每个标签|每项|各)(?:输出|写)?一行|"
+                     r"(?:对有资料的项目，)?逐字(?:抄写|复制)(?:原文|代号|值)|不要添加其他文字"),
+    "en": re.compile(r"(?:if (?:that |a |the )?field is (?:not saved|missing)|for (?:missing|unsaved) fields),? "
+                     r"(?:give|answer|return|use|write) UNKNOWN(?: and do not guess)?|"
+                     r"(?:return |use )?(?:one line per (?:label|field)|(?:only )?\w+ lines in the same order"
+                     r"(?:, using the labels shown)?)|copy (?:a |the )?(?:stored |saved )?(?:code|value)s? exactly", re.I),
+}
+
+
+def _one_preference(name):
+    return name == name.strip() and not re.search(
+        r"以及|还要|并且|然后|或者|和我|\b(?:and|or|then|also)\b", name, re.I)
+
+
+def _saved_form(question):
+    """Recognize a saved-notes-only form explicitly requesting UNKNOWN.
+
+    No defaults for arbitrary questions, translations, JSON or prose.
+    Require all rows to be named first-person questions, in a single language.
+    """
+    header, *questions = question.splitlines()
+    if not 1 <= len(questions) <= 16 or len(header) > 640 or "UNKNOWN" not in header:
+        return None
+    first, *rules = re.split(r"[。.;；] *", header.rstrip("。.;； "))
+    lang = "zh" if _SAVED_HEAD["zh"].fullmatch(first) else "en"
+    if not _SAVED_HEAD[lang].fullmatch(first) or not all(_SAVED_RULE[lang].fullmatch(r) for r in rules):
+        return None
+    zh = lang == "zh"
+    if not any(("一行" if zh else "line") in r.lower() for r in rules):
+        return None
+    fields = {}
+    for line in questions:
+        match = _SAVED_ROW.fullmatch(line)
+        if not match or match[1] in fields or not match[2 if zh else 3]:
+            return None
+        name = match[2 if zh else 3]
+        if not _one_preference(name):
+            return None
+        fields[match[1]] = name
+    return fields, zh
+
+
+# A caption is a record type, not arbitrary prose that mentions a preference.
+# If there are two languages, both must independently name the owner or be
+# neutral. A third person's saved preference isn't the owner's preference.
+_OWNER_CAPTION = re.compile(
+    r"(?:(?:我|本人)的)?(?:已保存的)?偏好(?: */ *(?:my )?(?:saved )?preference)?|"
+    r"(?:my )?(?:saved )?preference", re.I)
+
+
+def _preference_values(notes, name):
+    """Only whole, single-line field/value records; never substring matches.
+
+    Support a literal managed tag, Name: Value and bilingual name aliases
+    separated by a slash. An optional preference heading is not a field.
+    """
+    matches = []
+    for text in notes:
+        parts = re.split("[:：]", text, maxsplit=2)
+        if len(parts) == 3 and _OWNER_CAPTION.fullmatch(parts[0].strip()):
+            parts = parts[1:]
+        keys = parts[0].strip()
+        value = parts[1].strip() if len(parts) == 2 and text.isprintable() else None
+        if keys == f"记忆[{name}]" or name.casefold() in (x.strip().casefold() for x in keys.split("/")):
+            matches.append(value)
+    return matches
+
+
+def _checked_form(reply, fields, notes, zh):
+    """Preserve transport failure. Only accept exact supported field values.
+
+    Remove Markdown line-break padding here, never in free-form chat or raw
+    model scoring. Even a real value copied from *another* field is unknown.
+    """
+    lines = reply.replace("\r\n", "\n").split("\n")
+    if len(lines) != len(fields) or any(
+            not line.startswith(label + ": ") for label, line in zip(fields, lines)):
+        return ("没能按指定格式核对已保存的偏好。" if zh else
+                "I couldn't verify the saved preferences in the requested format.")
+    result = []
+    for (label, name), line in zip(fields.items(), lines):
+        value = line[len(label) + 2:].rstrip(" ")
+        if not value or _preference_values(notes, name) != [value]:
+            value = "UNKNOWN"
+        result.append(f"{label}: {value}")
+    return "\n".join(result)
+
+
 def field(obj, key, limit):
     value = obj.get(key)
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
@@ -91,6 +200,29 @@ class AssistantAPI:
                 break
             notes.append(note)
             remaining -= len(note)
+        question = history[-1]["text"] if history and history[-1]["role"] == "user" else ""
+        direct = _DIRECT_PREF.fullmatch(question)
+        if direct and not _one_preference(direct[1] or direct[2]):
+            direct = None
+        form = _saved_form(question) if question else None
+        if direct or form:
+            zh = bool(direct[1]) if direct else form[1]
+            # A clipped record could conceal a duplicate, or appear to be a
+            # different value. Do not report absence from a partial snapshot.
+            if len(notes) != len(memory) or any(a != b["text"] for a, b in zip(notes, memory)):
+                return ("已保存的记忆超出本次核对范围，请在记忆页查看。" if zh else
+                        "Too many notes to verify here. Please check the Memory tab.")
+            if direct:
+                name = direct[1] or direct[2]
+                values = _preference_values(notes, name)
+                if len(values) == 1 and values[0]:
+                    return (f"已保存的{name}：{values[0]}" if zh else f"Saved {name}: {values[0]}")
+                if len(values) > 1:
+                    return (f"有多条“{name}”记录，无法唯一确认。" if zh else
+                            f"I found more than one entry for {name}.")
+                return (f"没找到可核对的“{name}”记录。" if zh else
+                        f"I couldn't verify a saved entry for {name}.")
+            history = history[-1:]
         turns = []
         remaining = 20000
         for m in reversed(history[-24:]):
@@ -111,7 +243,13 @@ class AssistantAPI:
                 {"user_saved_reference_notes": notes, "user_message": ordered[0]["content"]},
                 ensure_ascii=False)
         prompt.extend(ordered)
-        return self._model_response(self.model, self.model_port, prompt)
+        reply = self._model_response(self.model, self.model_port, prompt)
+        if form and reply != MODEL_ERROR:
+            if self.store.memory() != memory:
+                return ("回答期间记忆已变更，请重新查询。" if zh else
+                        "Saved notes changed while I was answering. Please ask again.")
+            return _checked_form(reply, form[0], notes, zh)
+        return reply
 
     def _model_response(self, model, port, prompt):
         data = json.dumps({"model": model, "messages": prompt,

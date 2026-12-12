@@ -375,7 +375,7 @@ class _NativeHistoryDispatch:
             raise _NativeHistoryRejected
         return approved
 
-    def invoke(self, approval, current_context, *, still_within_budget):
+    def invoke(self, approval, current_context, *, still_within_budget, _on_dispatched=None):
         # Called only by the provider boundary. Final source snapshot happens
         # after its live probe, outside the coordinator lock/consent section.
         # The scope locks and app read are all released before the HTTP call.
@@ -383,4 +383,4 @@ class _NativeHistoryDispatch:
         if (context is None or context.history[-1] != current_context.history[-1]
                 or not still_within_budget()):
             raise _NativeHistoryRejected
-        return self.reviewer._provider._call_approved_history(context)
+        return self.reviewer._provider._call_approved_history(context, _on_dispatched=_on_dispatched)

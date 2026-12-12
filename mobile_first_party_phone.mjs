@@ -17,6 +17,7 @@ const NOTICE = {
   unavailable: ['未获得续聊权限', '若已配对，请在电脑上允许这台设备续聊此会话。未配对或原配对失效时，可以打开配对页。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
+  waiting: ['电脑已收到消息', '回复还没就绪。稍后点「查看回复」，不用重发。'],
   retry: ['连接暂时中断', '可查看回复或重试原请求，消息编号不会改变。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
@@ -718,6 +719,10 @@ async function dispatch(route, requestData) {
     return offline();
   }
   const data = result.payload;
+  if (route === REPLY && exactFields(data, ['state']) && data.state === 'running') {
+    render('waiting');
+    return data;
+  }
   if (route === SEND && exactFields(data, ['state']) && STATES.has(data.state)) {
     if (data.state === 'expired') {
       reset('refused', true);

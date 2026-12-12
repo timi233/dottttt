@@ -9,7 +9,7 @@ const {chromium}=require('playwright');
 const files=[
   {name:'交接.txt',mimeType:'text/plain',buffer:Buffer.from('合成记录\r\n值班人：蕾娜\r\n状态:第一份')},
   {name:'交付.log',mimeType:'text/plain',buffer:Buffer.from('单号: H-145\n状态:第二份')},
-  {name:'采购.txt',mimeType:'text/plain',buffer:Buffer.from('仓位：B区\n金额：12.50 元')},
+  {name:'采购.md',mimeType:'text/plain',buffer:Buffer.from('仓位：B区\n金额：12.50 元')},
 ];
 const fixture=[
  'from pathlib import Path','from tempfile import TemporaryDirectory','from unittest.mock import patch',
@@ -41,7 +41,18 @@ const fixture=[
   await page.setViewportSize({width:390,height:760});
   await page.getByText('只想从附件里找原文字段？',{exact:true}).click();
   await page.getByText(/多处匹配不猜，不调用模型/).waitFor();
-  await page.getByLabel('任务要求').fill('查原文字段：值班人、单号、仓位、状态、折扣');
+  const prompt=page.getByLabel('任务要求');
+  const insert=page.getByRole('button',{name:'插入字段查询格式'});
+  await page.getByLabel('纯文本任务',{exact:false}).check();
+  await insert.click();
+  assert.equal(await prompt.inputValue(),'查原文字段：');
+  await page.getByRole('button',{name:'创建任务'}).click();
+  await page.getByText('请在冒号后填写至少一个字段名。',{exact:true}).waitFor();
+  await prompt.fill('值班人、单号、仓位、状态、折扣');
+  await insert.click();await insert.click();
+  assert.equal(await prompt.inputValue(),'查原文字段：值班人、单号、仓位、状态、折扣');
+  assert(await prompt.evaluate(p=>document.activeElement===p));
+  assert(!await page.getByLabel('纯文本任务',{exact:false}).isChecked());
   await page.getByLabel('预计文件数（可选）').fill('3');
   await page.getByRole('button',{name:'创建任务'}).click();
   await page.locator('#detail').waitFor();
@@ -54,7 +65,7 @@ const fixture=[
   await page.getByRole('button',{name:'添加所选文件'}).click();
   await page.getByText('原文字段核对 · 未调用模型',{exact:true}).waitFor();
   const text=await page.locator('#result').textContent();
-  for(const expected of ['值班人：蕾娜','交接.txt · 第 2 行','交付.log · 第 1 行','采购.txt · 第 1 行','状态：有多处匹配','折扣：未找到精确匹配'])assert(text.includes(expected),expected);
+  for(const expected of ['值班人：蕾娜','交接.txt · 第 2 行','交付.log · 第 1 行','采购.md · 第 1 行','状态：有多处匹配','原文值不一致','交接.txt · 第 3 行','交付.log · 第 2 行','折扣：未找到精确匹配'])assert(text.includes(expected),expected);
   const download=page.waitForEvent('download');
   await page.getByRole('link',{name:'下载结果与来源（Markdown）'}).click();
   const item=await download;assert.equal(await item.failure(),null);

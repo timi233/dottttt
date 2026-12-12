@@ -23,7 +23,8 @@
 <main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
-<details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，只添加 TXT 或 LOG 文件。逐行查找确切的“字段：值”，附文件名和行号；多处匹配不猜，不调用模型。</p></details>
+<details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
+<button type="button" id="useLiteral" class="secondary">插入字段查询格式</button></details>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：对比三份项目周报，列出共同风险，并注明依据。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
@@ -65,6 +66,15 @@ async function config(){
  el('textMode').hidden=c.mode!=='local-model';
 }
 el('textOnly').onchange=()=>{el('countGroup').hidden=el('textOnly').checked};
+el('useLiteral').onclick=()=>{
+ if(busy)return;
+ const prompt=el('prompt'),raw=prompt.value.trimStart();
+ const next=/^查原文字段[:：]/.test(raw)?raw:'查原文字段：'+raw;
+ if(next.length>prompt.maxLength){notice('任务内容过长，请仅保留字段名。');return}
+ prompt.value=next;el('textOnly').checked=false;el('countGroup').hidden=false;
+ prompt.focus();prompt.setSelectionRange(next.length,next.length);
+ notice('请在冒号后填 1–8 个字段名，用顿号分隔。');
+};
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
@@ -182,6 +192,10 @@ el('create').onclick=()=>action(async()=>{
  const instruction=el('prompt').value.trim(),n=el('count').value;
  if(!instruction)throw Error('请先填写任务要求。');
  const noFiles=!el('textMode').hidden&&el('textOnly').checked;
+ if(/^查原文字段[:：]/.test(instruction)){
+  if(noFiles)throw Error('核对原文字段需要附件，请取消纯文本任务。');
+  if(!instruction.slice('查原文字段：'.length).trim())throw Error('请在冒号后填写至少一个字段名。');
+ }
  const expected=noFiles?0:n===''?null:Number(n);
  if(!noFiles&&expected!==null&&(!Number.isInteger(expected)||expected<1||expected>32))throw Error('预计文件数应为 1–32，或留空。');
  const t=await api('',{instruction,expected});selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';

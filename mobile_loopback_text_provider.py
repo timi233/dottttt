@@ -175,12 +175,12 @@ class LoopbackMobileTextProvider:
         self._model, self._port, self._timeout = model, port, timeout_seconds
         self._enabled, self._slot = enabled is True, Lock()
 
-    def __call__(self, context: MobileModelContext) -> str:
+    def __call__(self, context: MobileModelContext, *, _on_dispatched=None) -> str:
         if not self._enabled:
             raise LocalMobileTextUnavailable("disabled")
-        return self._call((_one_prompt(context),))
+        return self._call((_one_prompt(context),), _on_dispatched)
 
-    def _call_approved_history(self, context):
+    def _call_approved_history(self, context, *, _on_dispatched=None):
         """Internal only, after the native dispatch consumes its scoped permit."""
         if not self._enabled:
             raise LocalMobileTextUnavailable("disabled")
@@ -190,17 +190,17 @@ class LoopbackMobileTextProvider:
         prompts = tuple(row["text"] for row in sealed.history)
         if prompts[-1] in prompts[:-1]:
             raise LocalMobileTextUnavailable("invalid_context")
-        return self._call(prompts)
+        return self._call(prompts, _on_dispatched)
 
-    def _call(self, prompts):
+    def _call(self, prompts, on_dispatched):
         if not self._slot.acquire(blocking=False):
             raise LocalMobileTextUnavailable("busy")
         try:
-            return self._request(prompts)
+            return self._request(prompts, on_dispatched)
         finally:
             self._slot.release()
 
-    def _request(self, prompts):
+    def _request(self, prompts, on_dispatched):
         end = monotonic() + self._timeout
         messages = [{"role": "system", "content": _SYSTEM}]
         if len(prompts) == 1:
@@ -250,6 +250,8 @@ class LoopbackMobileTextProvider:
                         "Content-Type": "application/json", "Accept": "application/json",
                         "Connection": "close",
                     })
+                    if on_dispatched is not None:
+                        on_dispatched()  # Trusted in-process status only, after writing the request.
                     with closing(conn.getresponse()) as response:
                         raw = _read_body(response)
                     remaining()
