@@ -1,15 +1,19 @@
 """Headless owner state + actual Tk preview; entirely synthetic, no sockets."""
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
+import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread, current_thread, main_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 import os
 import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
+from weakref import ref
 
+import assistant_desktop as desktop_ui
 from assistant_store import AssistantStore
 import mobile_desktop_phone_setup_dialog as dialog
 from mobile_desktop_phone_setup import DesktopPhoneContext, DesktopPhoneSetupView, DesktopPhoneTLSFiles
@@ -234,34 +238,71 @@ class NativeSetupPreviewTk(unittest.TestCase):
             self.root = tk.Tk()
         except tk.TclError:
             self.skipTest("a local virtual Tk display is required")
+        # Keep disk and validator fixtures alive until every worker exits.
+        resources = self.enterContext(ExitStack())
+        self._native_refs = [("root", ref(self.root))]
+        self._workers = []
         self.addCleanup(self.cleanup_ui)
+        resources.enter_context(patch.object(desktop_ui, "threading", SimpleNamespace(Thread=self._thread)))
+        resources.enter_context(patch.object(dialog, "Thread", new=self._thread))
         self.root.geometry("960x660")
-        home = Path(self.enterContext(TemporaryDirectory(prefix="dot-native-preview-tk-"))).resolve()
+        home = Path(resources.enter_context(TemporaryDirectory(prefix="dot-native-preview-tk-"))).resolve()
         self.db = home / "workspace.sqlite"
-        self.app = self.enterContext(closing(AssistantStore(self.db)))
+        self.app = resources.enter_context(closing(AssistantStore(self.db)))
         self.thread, self.other = (self.app.new_thread(name) for name in ("预览会话甲", "预览会话乙"))
         type(self).tls = home
         self.cert, self.key = self.pair("disposable", "IP:127.0.0.1")
         self.backend = launcher.Backend(self.db, 8765, _MODEL, _MODEL_URL)
         self.backend._thread = SimpleNamespace(is_alive=lambda: True)
         self.backend._server = SimpleNamespace(assistant=SimpleNamespace(store=self.app))
-        api = SimpleNamespace(port=8765, request=self.local_ui_request)
+        threads = [self.thread, self.other]
+
+        def local_ui_request(path, _body=None):
+            # Do not retain the TestCase through api.request in the Tk window.
+            if path == "/api/assistant":
+                return {"threads": threads, "model_enabled": True}
+            return {"messages": []}
+
+        api = SimpleNamespace(port=8765, request=local_ui_request)
         self.window = launcher.InstalledWindow(self.root, api, phone_setup_context=self.backend.phone_setup_context)
+        self._native_refs.append(("installed window", ref(self.window)))
+        for name in ("connection", "chat_title", "proposal_text", "tracked_text", "proposal_timezone", "status"):
+            self._native_refs.append((name, ref(getattr(self.window, name))))
         self.pump(lambda: bool(self.window.chat_id))
 
-    def cleanup_ui(self):
-        try:
-            if getattr(self, "window", None) is not None:
-                self.window.close_phone_setup()
-            launcher._clear_owned_timers(self.root)
-            self.root.destroy()
-        except tk.TclError:
-            pass
+    def _thread(self, *args, **kwargs):
+        worker = Thread(*args, **kwargs)
+        self._workers.append(worker)
+        return worker
 
-    def local_ui_request(self, path, _body=None):
-        if path == "/api/assistant":
-            return {"threads":[self.thread, self.other], "model_enabled":True}
-        return {"messages":[]}
+    def _watch_panel(self, panel):
+        self._native_refs.extend((("setup panel", ref(panel)), ("setup toplevel", ref(panel.window)),
+                                  ("setup heading", ref(panel._heading)), ("setup detail", ref(panel._detail))))
+        self._native_refs.extend(("setup " + role, ref(var)) for role, var in panel._choices.items())
+
+    def cleanup_ui(self):
+        self.assertIs(current_thread(), main_thread())
+        root, window = self.root, getattr(self, "window", None)
+        try:
+            if window is not None:
+                window.close_phone_setup()
+            launcher._clear_owned_timers(root)
+            # Jobs use real threads; none may retain the owner when the test
+            # destroys Tk. This joins without delaying the UI to mask a race.
+            until = monotonic() + 5
+            for worker in self._workers:
+                worker.join(max(0, until - monotonic()))
+            self.assertFalse(any(worker.is_alive() for worker in self._workers), "Tk fixture worker still active")
+        finally:
+            try:
+                root.destroy()
+            finally:
+                self.root = self.window = root = window = None
+                # Tk widget cycles may survive destroy. Collect before the
+                # next test can trigger collection on a different thread.
+                gc.collect()
+        self.assertEqual([name for name, weak in self._native_refs if weak() is not None], [],
+                         "native setup references escaped the Tcl owner thread")
 
     def pump(self, condition, seconds=2):
         deadline = monotonic() + seconds
@@ -290,6 +331,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             side_effect=[str(self.cert), str(self.key), str(self.cert)]) as pick:
             self.window.mobile_button.invoke()
             panel = self.window._phone_setup_dialog
+            self._watch_panel(panel)
             self.assertIsNone(self.window._mobile_dialog)
             self.assertEqual(panel._heading.get(), "尚未检查")
             self.assertIn("disabled", panel._check.state())
@@ -327,6 +369,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             self.window.activate(self.other["id"])
             self.window.mobile_button.invoke()
             panel = self.window._phone_setup_dialog
+            self._watch_panel(panel)
             panel._buttons["private_key"].invoke()
             self.assertEqual(panel._heading.get(), "未选择文件")
             self.assertEqual(panel._choices["private_key"].get(), "未选择")

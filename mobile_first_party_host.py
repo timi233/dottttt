@@ -5,6 +5,8 @@ conversation, an enabled local model, and existing certificate/key files
 outside the code directory. One native Linux private interface may be
 separately confirmed by trusted caller code; no wildcard/public listening,
 relay, CLI, automatic startup, OS configuration, or handset trust is implied.
+An independently confirmed native attachment batch can extend only the literal
+loopback listener; this still adds no default route or browser page.
 """
 from dataclasses import dataclass, field
 from email.utils import formatdate
@@ -20,7 +22,13 @@ from threading import Event, Lock, Thread, current_thread
 from time import monotonic
 from types import MappingProxyType
 
+from literal_fields import requested as requested_fields
 from mobile_backend_local import bind_local_status_backend
+from mobile_first_party_attachment_protocol import (
+    ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_UPLOAD_ROUTE, MAX_ATTACHMENT_BODY_BYTES,
+    open_first_party_browser_attachments,
+)
+from mobile_first_party_attachments import MAX_ATTACHMENT_COUNT, open_first_party_attachment_admission
 from mobile_first_party_chat import MAX_BODY_BYTES, REPLY_ROUTE, SEND_ROUTE, open_first_party_mobile_chat
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE, open_first_party_browser_send
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
@@ -47,6 +55,9 @@ _ASSETS = MappingProxyType({
 })
 _LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CLEAR_INVALID_ROUTE: 2, BOOTSTRAP_ROUTE: 2,
            SEND_ROUTE: MAX_BODY_BYTES, REPLY_ROUTE: MAX_BODY_BYTES})
+_ATTACHMENT_LIMITS = MappingProxyType({
+    ATTACHMENT_BOOTSTRAP_ROUTE: 2, ATTACHMENT_UPLOAD_ROUTE: MAX_ATTACHMENT_BODY_BYTES,
+})
 _CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
         "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
 _MAX_HEAD = 8192
@@ -56,6 +67,7 @@ READ_BUDGET_SECONDS = 4.0  # Shared by TLS handshake, request line, headers and 
 _DRAIN_SECONDS = 3
 _REQUEST_LINE = re.compile(rb"(GET|POST) (/[A-Za-z0-9_./-]{1,95}) HTTP/1\.1")
 _LENGTH = re.compile(r"[1-9][0-9]{0,4}")
+_ATTACHMENT_LENGTH = re.compile(r"[1-9][0-9]{0,5}")
 _THREAD = re.compile(r"[a-f0-9]{32}")
 _HIDDEN = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
@@ -107,7 +119,7 @@ def _bounded_recv(conn, limit, deadline):
     return conn.recv(limit)
 
 
-def _read_request(conn, endpoint, deadline):
+def _read_request(conn, endpoint, deadline, limits=_LIMITS):
     data = bytearray()
     head_end = -1
     while head_end < 0:
@@ -146,9 +158,11 @@ def _read_request(conn, endpoint, deadline):
         if target not in _ASSETS or body or length not in (None, "0") or "content-type" in fields:
             return None
         return method, target, envelope, b""
-    allowed = _LIMITS.get(target)
+    allowed = limits.get(target)
+    length_pattern = _ATTACHMENT_LENGTH if allowed is not None and target == ATTACHMENT_UPLOAD_ROUTE else _LENGTH
     if (allowed is None or fields.get("origin") != endpoint.origin or fields.get("content-type") != "application/json"
-            or length is None or not _LENGTH.fullmatch(length) or len(body) > int(length) or int(length) > allowed):
+            or length is None or not length_pattern.fullmatch(length)
+            or len(body) > int(length) or int(length) > allowed):
         return None
     size = int(length)
     while len(body) < size:
@@ -217,8 +231,11 @@ class _Server(TCPServer):
             self._next_device_check = monotonic() + .5
             self._require_private_device()
 
-    def configure(self, assets, pairing, chat):
-        self.assets, self.pairing, self.chat = assets, pairing, chat
+    def configure(self, assets, pairing, chat, *, attachments=None):
+        if attachments is not None and (self._private_binding is not None or attachments.endpoint is not self.endpoint):
+            raise ValueError("attachment routes require the exact literal loopback listener")
+        self.assets, self.pairing, self.chat, self.attachments = assets, pairing, chat, attachments
+        self._limits = (_LIMITS if attachments is None else MappingProxyType({**_LIMITS, **_ATTACHMENT_LIMITS}))
 
     def process_request(self, conn, peer):
         binding = self._private_binding
@@ -256,7 +273,7 @@ class _Server(TCPServer):
                 self.workers[owner] = conn
             conn.settimeout(max(.001, deadline - monotonic()))
             conn.do_handshake()
-            parsed = _read_request(conn, self.endpoint, deadline)
+            parsed = _read_request(conn, self.endpoint, deadline, self._limits)
             if parsed is None or not self.ready.is_set():
                 _send(conn, _DENIED)
                 return
@@ -264,7 +281,12 @@ class _Server(TCPServer):
             if method == "GET":
                 reply = self.assets[target]
             else:
-                adapter = self.pairing if target in (CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE) else self.chat
+                if target in _ATTACHMENT_LIMITS:
+                    adapter = self.attachments
+                elif target in (CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE):
+                    adapter = self.pairing
+                else:
+                    adapter = self.chat
                 reply = adapter.reply(received_on=self.endpoint, method=method, raw_target=target,
                                       headers=headers, body=body)
             _send(conn, reply if self.ready.is_set() else _DENIED)
@@ -292,6 +314,57 @@ class _Server(TCPServer):
             return not self.workers
 
 
+@dataclass(frozen=True, repr=False)
+class LoopbackAttachmentBatch:
+    """Trusted process configuration, not an upload grant or wire field."""
+    task_id: str
+    expected: int
+
+    def __post_init__(self):
+        if (type(self.task_id) is not str or not _THREAD.fullmatch(self.task_id)
+                or type(self.expected) is not int or not 1 <= self.expected <= MAX_ATTACHMENT_COUNT):
+            raise ValueError("select one exact local attachment task and expected count")
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _LoopbackAttachmentOwner:
+    _admission: object
+    _thread_id: str
+    _batch: LoopbackAttachmentBatch
+
+    def grant(self, phone, *, confirmed=False):
+        """Separate native decision, never return the internal receipt."""
+        return self._admission.grant(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
+                                     expected=self._batch.expected, confirmed=confirmed) is not None
+
+    def revoke(self, phone, *, confirmed=False):
+        return self._admission.revoke(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
+                                      confirmed=confirmed)
+
+    def _close(self):
+        self._admission.close()
+
+
+def _attachment_batch_preflight(workbench, thread_id, selection):
+    # No body, file name, outcome text, or result is materialized. This is a
+    # startup check only: the native consent path repeats all actual authority
+    # checks and reserves the exact empty task atomically before first intake.
+    with workbench.lock:
+        row = workbench.db.execute("""SELECT b.instruction FROM batches b
+            JOIN workbench_tasks w ON w.id=b.id
+            JOIN workbench_chat_task_links l ON l.task_id=w.id
+            LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+            WHERE b.id=? AND l.assistant_thread_id=? AND b.expected=? AND b.state='collecting'
+                AND f.id IS NULL AND w.outcome IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+                AND NOT EXISTS (SELECT 1 FROM files WHERE batch_id=b.id)
+                AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations WHERE batch_id=b.id)
+        """, (selection.task_id, thread_id, selection.expected)).fetchone()
+    try:
+        return row is not None and requested_fields(row["instruction"]) is not None
+    except (ValueError, TypeError):
+        return False
+
+
 @dataclass(repr=False, eq=False)
 class FirstPartyMobileHost:
     """Trusted desktop-side handle; never serialize or expose it to a client."""
@@ -300,6 +373,7 @@ class FirstPartyMobileHost:
     _workspace: object
     owner_controls: object
     _runner: Thread
+    attachment_controls: _LoopbackAttachmentOwner | None = field(default=None, repr=False, kw_only=True)
     _closing: Lock = field(default_factory=Lock, repr=False)
 
     @property
@@ -340,11 +414,12 @@ class FirstPartyMobileHost:
 def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=None, thread_id=None,
                                   local_model=None, cert_file=None, key_file=None,
                                   verify_private_directory=None, native_history_review=None,
-                                  private_network=None, confirm_private_network=False):
+                                  private_network=None, confirm_private_network=False,
+                                  loopback_attachment_batch=None, confirm_loopback_attachments=False):
     """Start the loopback host or one separately approved Linux interface.
 
-    Private binding and per-attempt history review are separate trusted owner
-    options. No CLI, wire input, or product defaults enable either.
+    Private binding, history review and loopback attachment admission are
+    separate trusted owner options. No CLI, wire input or defaults enable them.
     """
     if enabled is not True:
         return None
@@ -352,6 +427,13 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
             or type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled
             or (native_history_review is not None and not callable(native_history_review))):
         raise ValueError("select one existing conversation and enable a verified local text adapter")
+    if loopback_attachment_batch is not None:
+        if (type(loopback_attachment_batch) is not LoopbackAttachmentBatch
+                or confirm_loopback_attachments is not True
+                or private_network is not None or confirm_private_network is not False):
+            raise ValueError("attachments require one explicitly approved literal loopback batch")
+    elif confirm_loopback_attachments is not False:
+        raise ValueError("attachment transport approval requires an exact batch")
     code_root = Path(__file__).resolve().parent
     assets = _asset_bundle(code_root)
     binding = None
@@ -379,9 +461,13 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
     if backend.dashboard("first-party-local-host", frozenset({thread_id}), frozenset()) != {
             "threads": [{"id": thread_id}], "alerts": []}:
         raise ValueError("selected conversation unavailable")
+    if loopback_attachment_batch is not None and not _attachment_batch_preflight(
+            workbench, thread_id, loopback_attachment_batch):
+        raise ValueError("attachment task must be an empty unreserved literal lookup linked to this conversation")
     ready = Event()
     server = _Server(tls, ready, binding)
     workspace = None
+    admission = None
     try:
         ready.set()
         workspace = open_mobile_owner_workspace(enabled=True, assistant=assistant, workbench=workbench,
@@ -397,7 +483,17 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
             raise RuntimeError("could not bind private browser session scope")
         pairing = ReadOnlyMobileProtocol(server.endpoint, workspace.transport,
                                          reset_invalid_browser_cookie=workspace.reset_invalid_browser_cookie)
-        server.configure(assets, pairing, browser_chat)
+        attachment_protocol, attachment_controls = None, None
+        if loopback_attachment_batch is not None:
+            admission = open_first_party_attachment_admission(
+                enabled=True, workspace=workspace, assistant=assistant, thread_id=thread_id)
+            attachment_protocol = open_first_party_browser_attachments(
+                enabled=True, admission=admission, endpoint=server.endpoint,
+                task_id=loopback_attachment_batch.task_id, expected=loopback_attachment_batch.expected)
+            if attachment_protocol is None:
+                raise RuntimeError("could not bind the exact loopback attachment admission")
+            attachment_controls = _LoopbackAttachmentOwner(admission, thread_id, loopback_attachment_batch)
+        server.configure(assets, pairing, browser_chat, attachments=attachment_protocol)
 
         def serve():
             try:
@@ -411,15 +507,20 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
                 ready.clear()
                 server.refuse_and_disconnect()
                 server.server_close()
+                if admission is not None:
+                    admission.close()
                 workspace.stop()
 
         runner = Thread(name="dot-private-phone", target=serve, daemon=True)
         runner.start()
-        return FirstPartyMobileHost(server, ready, workspace, controls, runner)
+        return FirstPartyMobileHost(server, ready, workspace, controls, runner,
+                                   attachment_controls=attachment_controls)
     except BaseException:
         ready.clear()
         server.refuse_and_disconnect()
         server.server_close()
+        if admission is not None:
+            admission.close()
         if workspace is not None:
             workspace.stop()
         raise
