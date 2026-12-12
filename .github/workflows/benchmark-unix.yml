@@ -1,0 +1,81 @@
+name: macOS, Ubuntu and Arch local assistant regression
+
+on:
+  push:
+    branches: [feat/dot-benchmark]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-unix-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare distro Python and a disposable display
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends python3-tk openssl xvfb xauth
+      - name: Run real local HTTP and Tk on Ubuntu
+        run: |
+          grep -Fx 'ID=ubuntu' /etc/os-release
+          xvfb-run -a /usr/bin/python3 evidence/desktop/unix_runtime_smoke.py
+          xvfb-run -a /usr/bin/python3 -m unittest discover -v
+          /usr/bin/python3 benchmark_smoke.py
+
+  arch:
+    name: Arch Linux userland (x86_64 container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    # Docker Official Image, linux/amd64; no privileges or ports published.
+    # https://github.com/docker-library/repo-info/blob/master/repos/archlinux/remote/base.md
+    container:
+      image: archlinux@sha256:0324bd70c1c4b19f8fbaf4e3e288445ca85fda2b511567e8696e6c395e6c6917
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare Arch Python and a disposable display
+        run: |
+          grep -Fx 'ID=arch' /etc/os-release
+          pacman -Syu --noconfirm --needed git python tk openssl xorg-server-xvfb xorg-xauth
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run real local HTTP and Tk inside Arch Linux userland
+        run: |
+          xvfb-run -a /usr/bin/python evidence/desktop/unix_runtime_smoke.py
+          xvfb-run -a /usr/bin/python -m unittest discover -v
+          /usr/bin/python benchmark_smoke.py
+
+  macos:
+    name: macOS native runner (Apple silicon)
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Run real local HTTP and native Aqua Tk on macOS
+        run: |
+          sw_vers
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version | grep -E "^OpenSSL 3\."
+          python evidence/desktop/unix_runtime_smoke.py
+          python -m unittest discover -v
+          python benchmark_smoke.py
