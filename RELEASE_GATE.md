@@ -47,3 +47,4 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 - 手机三附件在隔离的回环 HTTPS 服务可完成一次入库、一次处理和一次结果；隔离入口已用真实 Chromium 操作三附件界面、撤权和重试；还可在单独授权后于同一会话核对一份有明确来源的结构化结果，默认入口及私网不开启。真机操作、目标机和开放式模型问答仍未验收。
 - [三附件双语留出](evidence/local-model/THREE_FILE_BILINGUAL_HOLDOUT.md)：重复核对减少错误断言，但正确事实和出处仅 3/10，歧义 0/2；不改变默认模型或提示。
 - [跨设备出站方案](evidence/mobile/OUTBOUND_PHONE_TRANSPORT_DECISION.md)仅是候选。无网络夹具验证短租约、单次领取、断线重试和撤权，尚未验证真实身份、转发服务或设备。
+- [出站测试链路真模型回放](evidence/mobile/first_party_outbound_real_result.json)：仅隔离回环 HTTPS、单条合成消息；浏览器到同会话回信约 2.06 秒（不含启动），重复发送没有重复推理。不是手机网络、真实登录认证或通用问答验收。

@@ -19,10 +19,10 @@ class MobilePairingDialog(tk.Toplevel):
     """
 
     def __init__(self, parent, controller=None, *, clock=time.monotonic, select_thread=None,
-                 share_thread=None, on_revoked=None):
+                 share_thread=None, on_revoked=None, select_attachment=None):
         if controller is not None and type(controller) is not OwnerMobilePairing:
             raise TypeError("expected a local OwnerMobilePairing controller")
-        if any(fn is not None and not callable(fn) for fn in (share_thread, on_revoked)):
+        if any(fn is not None and not callable(fn) for fn in (share_thread, on_revoked, select_attachment)):
             raise TypeError("expected trusted native scope callbacks")
         super().__init__(parent)
         self.withdraw()
@@ -39,6 +39,8 @@ class MobilePairingDialog(tk.Toplevel):
         self._device_buttons = {}
         self._thread_buttons = {}
         self._share_buttons = {}
+        self._attachment_buttons = {}
+        self._select_attachment, self._attachment_dialog = select_attachment, None
         self._select_thread = select_thread
         self._share_thread, self._on_revoked = share_thread, on_revoked
         self._thread_dialog = None
@@ -120,6 +122,7 @@ class MobilePairingDialog(tk.Toplevel):
         self._device_buttons.clear()
         self._thread_buttons.clear()
         self._share_buttons.clear()
+        self._attachment_buttons.clear()
         for child in self._device_frame.winfo_children():
             child.destroy()
         if not phones:
@@ -141,6 +144,46 @@ class MobilePairingDialog(tk.Toplevel):
                 share = ttk.Button(row, text="共享当前对话状态…", command=lambda p=phone: self._share(p))
                 share.pack(side="right", padx=(2, 6))
                 self._share_buttons[phone.device_id] = share
+            if self._select_attachment is not None:
+                attachments = ttk.Button(row, text="本批附件权限…", command=lambda p=phone: self._open_attachment(p))
+                self._attachment_buttons[phone.device_id] = attachments
+
+    def refresh_attachment_scope(self, *, refresh_dialog=True):
+        if self._select_attachment is None:
+            return
+        if type(self._phones) is tuple:
+            for phone in self._phones:
+                button = self._attachment_buttons[phone.device_id]
+                if self._attachment_target(phone) is not None:
+                    if not button.winfo_manager():
+                        button.pack(side="right", padx=(2, 6))
+                else:
+                    button.pack_forget()
+        if refresh_dialog and self._attachment_dialog is not None and self._attachment_dialog.winfo_exists():
+            self._attachment_dialog.refresh_scope()
+
+    def _attachment_target(self, phone):
+        if self._select_attachment is None or type(self._phones) is not tuple or phone not in self._phones:
+            return None
+        try:
+            return self._select_attachment(phone)
+        except Exception:
+            return None
+
+    def _open_attachment(self, phone):
+        from mobile_attachment_owner_dialog import AttachmentDialogTarget, AttachmentOwnerDialog
+        old, self._attachment_dialog = self._attachment_dialog, None
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        target = self._attachment_target(phone)
+        if type(target) is not AttachmentDialogTarget:
+            return
+        view = self._action(lambda: target.controls.snapshot(target.phone))
+        if view is None:
+            self._notice.set("无法确认本批附件。请检查这台设备和当前对话的状态共享。")
+            return
+        self._notice.set("")
+        self._attachment_dialog = AttachmentOwnerDialog(self, target, lambda: self._attachment_target(phone), view=view)
 
     def _share(self, phone):
         result = self._action(lambda: self._share_thread(phone, self))
@@ -183,6 +226,7 @@ class MobilePairingDialog(tk.Toplevel):
             self._hide_invite()
             self._show_comparison(None)
             self._render_devices(None)
+            self.refresh_attachment_scope()
             self._invite_button.state(["disabled"])
             self._revoke_all_button.state(["disabled"])
             return False
@@ -195,7 +239,9 @@ class MobilePairingDialog(tk.Toplevel):
         has_controls = available or self._injected
         self._revoke_all_button.state(["!disabled"] if has_controls else ["disabled"])
         self._show_comparison(view.comparison)
+        phones_changed = self._phones != view.phones
         self._render_devices(view.phones)
+        self.refresh_attachment_scope(refresh_dialog=phones_changed)
         if self._deadline is not None:
             seconds = self._deadline - self._clock()
             if not available or view.comparison is not None or seconds <= 0:
@@ -311,7 +357,10 @@ class MobilePairingDialog(tk.Toplevel):
         self._desk_code.set("")
         self._comparison = None
         injected_scope = self._share_thread is not None or self._on_revoked is not None
-        self._share_thread = self._on_revoked = None
+        self._share_thread = self._on_revoked = self._select_attachment = None
+        attachment_dialog, self._attachment_dialog = self._attachment_dialog, None
+        if attachment_dialog is not None and attachment_dialog.winfo_exists():
+            attachment_dialog.destroy()
         super().destroy()
         if injected_scope:
             # Release Tk-owned variables on Tk, not on a service worker

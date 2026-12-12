@@ -8,9 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from windows.mobile_bundle import (
-    CONTENTS_DIRECTORY, PHONE_ASSETS, ROOT, TRUSTED_MODULES,
+    CONTENTS_DIRECTORY, LOCAL_MODEL_MODULES, PHONE_ASSETS, ROOT, TRUSTED_MODULES,
     verify_frozen_module_listing, verify_phone_package, verify_static_phone_assets,
 )
+
+
+NATIVE_MODULES = TRUSTED_MODULES + LOCAL_MODEL_MODULES
 
 
 class TestMobileBundle(unittest.TestCase):
@@ -54,7 +57,7 @@ class TestMobileBundle(unittest.TestCase):
     def test_install_payload_gate_opens_archive_but_does_not_launch_app(self):
         exe = self.application / "Dottttt.exe"
         exe.write_bytes(b"synthetic smoke fixture")
-        stdout = "Contents of 'PYZ.pyz' (PYZ):\n" + "\n".join(" " + name for name in TRUSTED_MODULES)
+        stdout = "Contents of 'PYZ.pyz' (PYZ):\n" + "\n".join(" " + name for name in NATIVE_MODULES)
         result = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout)
         with patch("windows.mobile_bundle.subprocess.run", return_value=result) as inspect:
             verify_phone_package(exe)
@@ -68,14 +71,24 @@ class TestMobileBundle(unittest.TestCase):
         def lines(names):
             return "\n".join(" " + name for name in names)
 
-        correct = "Contents of 'PYZ.pyz' (PYZ):\n" + lines(TRUSTED_MODULES)
+        correct = "Contents of 'PYZ.pyz' (PYZ):\n" + lines(NATIVE_MODULES)
         verify_frozen_module_listing(correct)
         missing = "mobile_windows_private_acl"
         wrong = ("Contents of 'Dottttt.exe' (PKG/CArchive):\n " + missing + "\n\n"
                  "Contents of 'PYZ.pyz' (PYZ):\n"
-                 + lines([name for name in TRUSTED_MODULES if name != missing] + [missing + "_old"]))
+                 + lines([name for name in NATIVE_MODULES if name != missing] + [missing + "_old"]))
         with self.assertRaisesRegex(RuntimeError, "Missing frozen native phone modules: " + missing):
             verify_frozen_module_listing(wrong)
+
+    def test_only_exact_desktop_model_modules_inside_pyz_count(self):
+        for missing in LOCAL_MODEL_MODULES:
+            with self.subTest(missing=missing):
+                wrong = (f"Contents of 'Dottttt.exe' (PKG/CArchive):\n {missing}\n"
+                         + "Contents of 'PYZ.pyz' (PYZ):\n"
+                         + "\n".join(" " + name for name in NATIVE_MODULES if name != missing)
+                         + f"\n {missing}_stub")
+                with self.assertRaisesRegex(RuntimeError, "Missing frozen native model setting modules: " + missing):
+                    verify_frozen_module_listing(wrong)
 
 
 if __name__ == "__main__":

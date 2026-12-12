@@ -908,6 +908,10 @@ class DesktopMobileLoopback:
     on_owner_ready: Callable
     verify_private_directory: Callable | None = None
     native_history_review: Callable | None = None
+    # Only a trusted in-process caller may supply a preselected batch;
+    # the native dialog does not assemble or enable a transport.
+    loopback_attachment_batch: object | None = None
+    confirm_loopback_attachments: bool = False
 
 
 def _mobile_existing_file(value):
@@ -937,8 +941,14 @@ def _desktop_mobile_options(config, db, model, model_port):
             or config.verify_private_directory is not None and not callable(config.verify_private_directory)
             or config.native_history_review is not None and not callable(config.native_history_review)):
         raise ValueError("手机续聊需要本机所有者明确选择会话和提供 TLS 配置。")
-    from mobile_first_party_host import _tls_file
+    from mobile_first_party_host import LoopbackAttachmentBatch, _attachment_batch_exists, _tls_file
     from mobile_loopback_text_provider import LoopbackMobileTextProvider
+
+    batch = config.loopback_attachment_batch
+    if (batch is None and config.confirm_loopback_attachments is not False
+            or batch is not None and (type(batch) is not LoopbackAttachmentBatch
+                                     or config.confirm_loopback_attachments is not True)):
+        raise ValueError("手机附件需要本机所有者明确选择本会话的一批附件。")
 
     # Reuse the desktop's exact configured model and literal loopback endpoint;
     # never probe or send model traffic at startup.
@@ -963,14 +973,19 @@ def _desktop_mobile_options(config, db, model, model_port):
         ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=no_password)
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.5)) as read:
             row = read.execute("SELECT 1 FROM assistant_threads WHERE id=?", (config.thread_id,)).fetchone()
-        if row is None:
-            raise ValueError("手机续聊选中的会话不存在。")
+            if row is None:
+                raise ValueError("手机续聊选中的会话不存在。")
+            if batch is not None and not _attachment_batch_exists(read, config.thread_id, batch):
+                raise ValueError("手机附件批次不属于当前会话，或已经开始。")
     except (OSError, sqlite3.Error):
         # Don't log filesystem paths, TLS details or selected record IDs.
         raise ValueError("手机续聊的私有工作区或 TLS 文件不可用。") from None
-    return dict(enabled=True, thread_id=config.thread_id, local_model=provider, cert_file=cert, key_file=key,
-                verify_private_directory=config.verify_private_directory,
-                native_history_review=config.native_history_review)
+    options = dict(enabled=True, thread_id=config.thread_id, local_model=provider, cert_file=cert, key_file=key,
+                   verify_private_directory=config.verify_private_directory,
+                   native_history_review=config.native_history_review)
+    if batch is not None:
+        options.update(loopback_attachment_batch=batch, confirm_loopback_attachments=True)
+    return options
 
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,

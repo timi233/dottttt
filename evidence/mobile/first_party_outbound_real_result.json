@@ -1,0 +1,26 @@
+{
+  "base_tree": "285a41d1fb76c05890cd9d26ac171cba3c56ec74",
+  "browser": "Chromium 138.0.7204.0",
+  "backend": "Granite 3.2 2B Instruct Q4_K_M, llama.cpp b8250 (0beb8db3a), isolated Linux CPU 4 threads",
+  "scope": "one synthetic current-message inline source; no history, tools, file forwarding or external model",
+  "expected": "WREN631 | CARD619",
+  "model_sha256": "9bc086149f093169fb8e3e7517cd31752bfd9d70e0e7bb3ab351c0a5386cf8c9",
+  "runner_sha256": "bfc24af6a708d46b0933fe28824ba8c5e194d4cc46b293f86167df22850274ea",
+  "pass": true,
+  "provider_ready_seconds": 2.236,
+  "worker": {
+    "worker": "settled",
+    "broker_status": 200,
+    "model_connections": 1,
+    "model_posts": 1,
+    "provider_calls": 1,
+    "provider_seconds": 1.846,
+    "provider_failure": null
+  },
+  "backend_http": [
+    200
+  ],
+  "actual": "WREN631 | CARD619",
+  "send_to_browser_reply_seconds": 2.056,
+  "replay": "no extra model request or database turn before read or after acknowledgement"
+}

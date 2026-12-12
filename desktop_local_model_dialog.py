@@ -1,5 +1,83 @@
 """Native owner settings, checked locally and applied only on a later launch."""
-from desktop_local_model_settings import LocalModelPreferences, ModelLaunch, preview_model_setting
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
+
+from desktop_local_model_probe import ModelAvailability, read_model_availability
+from desktop_local_model_settings import LocalModelPreferences, ModelLaunch, ModelSetting, preview_model_setting
+
+
+_CONNECTION_TEXT = {
+    ModelAvailability.NOT_CHECKED: "未测试连接。",
+    ModelAvailability.CHECKING: "正在读取本机模型列表…",
+    ModelAvailability.BUSY: "上一次检查还在结束，请稍后再测试。",
+    ModelAvailability.LISTED: "本机服务返回了模型列表，并列出这个名称。未运行推理。",
+    ModelAvailability.NOT_LISTED: "本机服务已回复，但未列出这个完整名称。请核对大小写，也可能需要先启动该模型。",
+    ModelAvailability.UNKNOWN: "未能确认：服务没有返回可识别的模型列表。不会尝试其他地址或请求。",
+    ModelAvailability.UNREACHABLE: "未接通这个本机端口。请确认你自己的模型服务已经启动，再检查端口。",
+    ModelAvailability.TIMEOUT: "读取本机模型列表超时。没有确认模型是否可用。",
+    ModelAvailability.CANCELED: "已取消检查。",
+}
+
+
+class ModelServiceCheck:
+    """Plain owner-thread controller; the worker receives no Tk, file or app state."""
+    def __init__(self, assistant_port):
+        self.port = assistant_port
+        self.state = ModelAvailability.NOT_CHECKED
+        self._active, self._closed, self._revision = None, False, 0
+        self._results = SimpleQueue()
+
+    @property
+    def busy(self):
+        return self._active is not None
+
+    def invalidate(self):
+        self._revision += 1
+        self.state = ModelAvailability.NOT_CHECKED
+        if self._active is not None:
+            self._active[2].set()
+
+    def start(self, setting):
+        if self._closed or self.busy or type(setting) is not ModelSetting:
+            return False
+        ticket = (self._revision, setting, Event())
+        out, port = self._results, self.port
+
+        def worker():
+            try:
+                outcome = read_model_availability(setting, assistant_port=port, canceled=ticket[2])
+            except Exception:
+                outcome = ModelAvailability.UNKNOWN  # Never present provider data or exception strings.
+            out.put((ticket, outcome))
+
+        self._active = ticket
+        self.state = ModelAvailability.CHECKING
+        try:
+            Thread(target=worker, name="local-model-list-check", daemon=True).start()
+        except RuntimeError:
+            self._active = None
+            self.state = ModelAvailability.UNKNOWN
+        return True
+
+    def poll(self, setting):
+        if self._closed:
+            return False
+        try:
+            ticket, outcome = self._results.get_nowait()
+        except Empty:
+            return False
+        if ticket is not self._active:
+            return False
+        self._active = None
+        if ticket[0] == self._revision and ticket[1] == setting:
+            self.state = outcome if type(outcome) is ModelAvailability else ModelAvailability.UNKNOWN
+        else:
+            self.state = ModelAvailability.NOT_CHECKED
+        return True
+
+    def close(self):
+        self.invalidate()
+        self._closed = True
 
 
 class ModelSetupPreview:
@@ -19,6 +97,10 @@ class ModelSetupPreview:
         self._proposal = (enabled, name, port, value)
         return value
 
+    def reviewed_model(self, enabled, name, port):
+        p = self._proposal
+        return p[3] if p is not None and p[:3] == (enabled, name, port) else None
+
     def apply(self, enabled, name, port, *, confirmed):
         proposal = self._proposal
         if confirmed is not True or proposal is None or proposal[:3] != (enabled, name, port):
@@ -32,6 +114,8 @@ class LocalModelDialog:
         import tkinter as tk
         from tkinter import messagebox, ttk
         self.preview = ModelSetupPreview(prefs, launch, assistant_port)
+        self.service_check = ModelServiceCheck(assistant_port)
+        self._probe_job, self._applied = None, False
         self._messagebox = messagebox
         self.window = tk.Toplevel(parent)
         self.window.transient(parent)
@@ -49,7 +133,7 @@ class LocalModelDialog:
 
         ttk.Label(body, text="本机模型", font=("TkDefaultFont", 14, "bold")).pack(anchor="w", pady=(0, 5))
         label("当前助手：本机模型已配置，未检查是否可用。" if launch.name else "当前助手：离线模式，未启用本机模型。")
-        label("只接入你已经安装并运行的本机模型。不下载，不需要密钥；仅检查格式，不会连接或发送聊天。")
+        label("只接入你已运行的本机模型。不下载，不需要密钥。格式检查不联网；只有点「测试连接」才读取本机模型列表。")
         notices = {
             "cli": "本次使用启动参数。下次若仍带启动参数，优先使用那些参数。",
             "port_conflict": "原设置与本机服务使用了同一端口，本次仍离线。",
@@ -64,7 +148,8 @@ class LocalModelDialog:
         self.enabled = tk.BooleanVar(self.window, value=model is not None)
         self.name = tk.StringVar(self.window, value=model.name if model else "")
         self.port = tk.StringVar(self.window, value=str(model.port) if model else "11434")
-        self.detail = tk.StringVar(self.window, value="尚未检查。不会改变当前运行状态。")
+        self.detail = tk.StringVar(self.window, value="尚未检查格式。不会改变当前运行状态。")
+        self.service_detail = tk.StringVar(self.window, value=_CONNECTION_TEXT[self.service_check.state])
         self.toggle = ttk.Checkbutton(body, text="下次启动时启用本机模型", variable=self.enabled)
         self.toggle.pack(anchor="w", pady=5)
         form = ttk.Frame(body)
@@ -78,10 +163,13 @@ class LocalModelDialog:
         self.port_field.grid(row=1, column=1, sticky="w", pady=5)
         label("地址固定为本机 127.0.0.1。请从你已运行的模型服务里复制名称和端口。")
         ttk.Label(body, textvariable=self.detail, wraplength=460, justify="left").pack(fill="x", pady=5)
+        ttk.Label(body, textvariable=self.service_detail, wraplength=460, justify="left").pack(fill="x", pady=(0, 5))
         actions = ttk.Frame(body)
         actions.pack(side="bottom", fill="x", pady=(8, 0))
         self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check)
         self.check_button.pack(side="left")
+        self.test_button = ttk.Button(actions, text="测试连接", command=self.test_connection, state="disabled")
+        self.test_button.pack(side="left", padx=(8, 0))
         self.save_button = ttk.Button(actions, text="保存到下次启动", command=self.apply, state="disabled")
         self.save_button.pack(side="left", padx=8)
         ttk.Button(actions, text="关闭", command=self.close).pack(side="right")
@@ -100,11 +188,33 @@ class LocalModelDialog:
 
     def changed(self, *_args):
         self.preview.invalidate()
+        self.service_check.invalidate()
         state = "normal" if self.enabled.get() else "disabled"
         self.name_field.configure(state=state)
         self.port_field.configure(state=state)
         self.save_button.configure(state="disabled")
-        self.detail.set("尚未检查。不会改变当前运行状态。")
+        self.detail.set("尚未检查格式。不会改变当前运行状态。")
+        self._render_service_check()
+
+    def _render_service_check(self):
+        ready = self.preview.reviewed_model(*self._fields()) is not None
+        self.test_button.configure(state="normal" if ready and not self._applied and not self.service_check.busy else "disabled")
+        self.service_detail.set(_CONNECTION_TEXT[self.service_check.state])
+
+    def test_connection(self):
+        reviewed = self.preview.reviewed_model(*self._fields())
+        if self._applied or reviewed is None or not self.service_check.start(reviewed):
+            return
+        self._render_service_check()
+        if self.service_check.busy:
+            self._probe_job = self.window.after(60, self._poll_service_check)
+
+    def _poll_service_check(self):
+        self._probe_job = None
+        self.service_check.poll(self.preview.reviewed_model(*self._fields()))
+        self._render_service_check()
+        if self.service_check.busy:
+            self._probe_job = self.window.after(60, self._poll_service_check)
 
     def check(self):
         try:
@@ -112,8 +222,10 @@ class LocalModelDialog:
         except ValueError as exc:
             self.detail.set(str(exc))
             self.save_button.configure(state="disabled")
+            self._render_service_check()
             return
-        suffix = ("格式正确，尚未连接或检查模型是否可用。" if value is not None
+        self._render_service_check()
+        suffix = ("格式正确。连接测试为选做，不影响保存。" if value is not None
                   else "格式正确：下次保持离线。")
         if self.preview.saved.status not in {"missing", "configured", "offline"}:
             self.detail.set(suffix + " 原设置无法安全核对，仅预览，不会覆盖。")
@@ -136,6 +248,9 @@ class LocalModelDialog:
             self.detail.set(str(exc))
             self.save_button.configure(state="disabled")
             return
+        self._applied = True
+        self.service_check.invalidate()
+        self._render_service_check()
         self.save_button.configure(state="disabled")
         self.check_button.configure(state="disabled")
         self.toggle.configure(state="disabled")
@@ -145,7 +260,11 @@ class LocalModelDialog:
 
     def close(self):
         self.preview.invalidate()
+        self.service_check.close()
         if self.window.winfo_exists():
+            if self._probe_job is not None:
+                self.window.after_cancel(self._probe_job)
+                self._probe_job = None
             if self._focus_job is not None:
                 self.window.after_cancel(self._focus_job)
                 self._focus_job = None

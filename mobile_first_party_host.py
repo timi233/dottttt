@@ -338,46 +338,59 @@ class _LoopbackAttachmentOwner:
     _thread_id: str
     _batch: LoopbackAttachmentBatch
 
-    def grant(self, phone, *, confirmed=False):
+    def snapshot(self, phone):
+        """Counts and native capability state only; never re-use the browser receipt."""
+        return self._admission.owner_status(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
+                                            expected=self._batch.expected)
+
+    def grant(self, phone, *, confirmed=False, _shown=None):
         """Separate native decision, never return the internal receipt."""
         return self._admission.grant(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
-                                     expected=self._batch.expected, confirmed=confirmed) is not None
+                                     expected=self._batch.expected, confirmed=confirmed, _shown=_shown) is not None
 
-    def revoke(self, phone, *, confirmed=False):
+    def revoke(self, phone, *, confirmed=False, _shown=None):
         return self._admission.revoke(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
-                                      confirmed=confirmed)
+                                      confirmed=confirmed, _shown=_shown)
 
-    def grant_result(self, phone, *, confirmed=False):
+    def grant_result(self, phone, *, confirmed=False, _shown=None):
         """Separately share the safe result for this exact already-complete batch."""
         return self._admission.grant_result(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
-                                            expected=self._batch.expected, confirmed=confirmed)
+                                            expected=self._batch.expected, confirmed=confirmed, _shown=_shown)
 
-    def revoke_result(self, phone, *, confirmed=False):
+    def revoke_result(self, phone, *, confirmed=False, _shown=None):
         return self._admission.revoke_result(phone, thread_id=self._thread_id, task_id=self._batch.task_id,
-                                             confirmed=confirmed)
+                                             confirmed=confirmed, _shown=_shown)
 
     def _close(self):
         self._admission.close()
 
 
-def _attachment_batch_preflight(workbench, thread_id, selection):
-    # No body, file name, outcome text, or result is materialized. This is a
-    # startup check only: the native consent path repeats all actual authority
-    # checks and reserves the exact empty task atomically before first intake.
-    with workbench.lock:
-        row = workbench.db.execute("""SELECT b.instruction FROM batches b
-            JOIN workbench_tasks w ON w.id=b.id
-            JOIN workbench_chat_task_links l ON l.task_id=w.id
-            LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
-            WHERE b.id=? AND l.assistant_thread_id=? AND b.expected=? AND b.state='collecting'
-                AND f.id IS NULL AND w.outcome IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
-                AND NOT EXISTS (SELECT 1 FROM files WHERE batch_id=b.id)
-                AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations WHERE batch_id=b.id)
-        """, (selection.task_id, thread_id, selection.expected)).fetchone()
+def _attachment_batch_exists(db, thread_id, selection):
+    # Read-only preflight on existing app DB. No body, file name, error, or
+    # result leaves the query. The admission writer independently fences it.
+    from inbox import _scope_key
+    from server import Workbench
+
+    row = db.execute("""SELECT b.instruction, w.thread, b.scope FROM batches b
+        JOIN workbench_tasks w ON w.id=b.id
+        JOIN workbench_chat_task_links l ON l.task_id=b.id
+        LEFT JOIN workbench_feishu_jobs f ON f.id=b.id
+        WHERE b.id=? AND l.assistant_thread_id=? AND b.expected=? AND b.state='collecting'
+            AND f.id IS NULL AND w.outcome IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+            AND NOT EXISTS (SELECT 1 FROM files WHERE batch_id=b.id)
+            AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations WHERE batch_id=b.id)
+    """, (selection.task_id, thread_id, selection.expected)).fetchone()
     try:
-        return row is not None and requested_fields(row["instruction"]) is not None
+        return (row is not None and type(row[1]) is str and _THREAD.fullmatch(row[1]) is not None
+                and row[2] == _scope_key(Workbench.scope(row[1]))
+                and requested_fields(row[0]) is not None)
     except (ValueError, TypeError):
         return False
+
+
+def _attachment_batch_preflight(workbench, thread_id, selection):
+    with workbench.lock:
+        return _attachment_batch_exists(workbench.db, thread_id, selection)
 
 
 @dataclass(repr=False, eq=False)

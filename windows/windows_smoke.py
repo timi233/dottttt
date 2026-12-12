@@ -20,6 +20,7 @@ UNRELATED_THREAD = "Synthetic-local-reminder"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from windows.installed_local_model import PHASES
 from windows.mobile_bundle import verify_phone_package
 
 
@@ -541,6 +542,75 @@ def startup_error_dialog(app, env, port, title, message):
             p.wait(timeout=15)
 
 
+def verify_local_model_settings(app, tmp):
+    """Use the exact installer EXE with a separate empty profile; never send chat."""
+    profile = tmp / "Model settings fixture"
+    profile.mkdir()
+    runtime_env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive")
+                   if key in os.environ}
+    runtime_env.update(LOCALAPPDATA=str(profile), TEMP=str(tmp), TMP=str(tmp),
+                       PATH=os.path.join(runtime_env["SystemRoot"], "System32"))
+    driver = ROOT / "windows" / "installed_local_model.py"
+    with socket.socket() as probe:
+        # Hold the explicitly configured model port throughout all three
+        # starts. Never answer it; any attempted connection is a failure.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        probe.bind(("127.0.0.1", 0))
+        model_port = probe.getsockname()[1]
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        probe.listen(1)
+        probe.setblocking(False)
+        for phase in PHASES:
+            p = subprocess.Popen([str(app), "--port", str(port)], cwd=tmp, env=runtime_env)
+            try:
+                until(lambda: window(p.pid, "Dottttt · 个人助手"), "installed settings fixture started")
+                assert api(port)["model_enabled"] is (phase == "save-offline"), "wrong installed startup mode"
+                subprocess.run([sys.executable, "-B", "-s", "-X", "utf8", str(driver), str(app),
+                                str(profile), str(port), str(model_port), phase],
+                               cwd=tmp, env=runtime_env, check=True, timeout=35)
+                close_owned_window(p.pid, "Dottttt · 个人助手")
+                close_owned_window(p.pid, "Dottttt · 本机服务")
+                assert p.wait(timeout=20) == 0
+            finally:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=15)
+            try:
+                connection, _ = probe.accept()
+            except BlockingIOError:
+                pass
+            else:
+                connection.close()
+                raise AssertionError("the installed settings fixture tried to reach the model")
+    print("Installed desktop model settings verified in an independent profile: offline, configured (not probed), "
+          "then offline again only after restart; frozen Tk labels, cancellation and confirmation checked.")
+
+
+def test_installed_model_settings(setup, tmp):
+    """A separate disposable Inno install; not the existing desktop or Edge fixture."""
+    from windows.installed_attachment_edge import INSTALL_FLAGS
+
+    profile = tmp / "Installer profile fixture"
+    profile.mkdir()
+    appdir = tmp / "Program Files fixture"
+    env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive", "TEMP", "TMP", "PATH")
+           if key in os.environ}
+    # Preserve runner TEMP/TMP for Inno's asynchronous uninstall helper.
+    env["LOCALAPPDATA"] = str(profile)
+    app = appdir / "Dottttt.exe"
+    subprocess.run([str(setup), *INSTALL_FLAGS, "/DIR=" + str(appdir)],
+                   cwd=tmp, env=env, check=True, timeout=120)
+    try:
+        assert app.is_file(), "the model evidence requires the installed executable"
+        verify_local_model_settings(app, tmp)
+    finally:
+        uninstaller, = appdir.glob("unins*.exe")
+        subprocess.run([str(uninstaller), *INSTALL_FLAGS], cwd=tmp, env=env, check=True, timeout=90)
+        until(lambda: not app.exists(), "model fixture uninstalled")
+
+
 def test_install(setup, tmp):
     appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
     profile.mkdir()
@@ -660,9 +730,18 @@ def test_install(setup, tmp):
 if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("installer",type=Path)
+    p.add_argument("--local-model-only", action="store_true",
+                   help="run only the independent installed local-model settings proof (Windows hosted CI)")
     args=p.parse_args()
     if os.name!="nt":
         p.error("Windows x64 runner required")
     setup=args.installer.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="dottttt-win-") as tmp:
-        test_install(setup, Path(tmp))
+    if args.local_model_only:
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            p.error("installed local-model evidence is reserved for disposable Windows CI")
+        runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="dottttt-win-", dir=runner_temp) as tmp:
+            test_installed_model_settings(setup, Path(tmp).resolve(strict=True))
+    else:
+        with tempfile.TemporaryDirectory(prefix="dottttt-win-") as tmp:
+            test_install(setup, Path(tmp))

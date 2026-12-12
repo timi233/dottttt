@@ -114,3 +114,5 @@ jobs:
         run: |
           python -B windows/installed_attachment_edge.py --installer windows-output/Dottttt-Setup-x64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installed local-model preference and truthful native offline mode
+        run: python -B windows/windows_smoke.py --local-model-only windows-output/Dottttt-Setup-x64.exe

@@ -142,7 +142,7 @@ class _InstalledMobileOwner:
         from assistant_store import AssistantStore
         from mobile_backend_local import _main_database
         from mobile_first_party_chat import FirstPartyMobileChat
-        from mobile_first_party_host import FirstPartyMobileHost
+        from mobile_first_party_host import FirstPartyMobileHost, _LoopbackAttachmentOwner
         from mobile_first_party_send_bootstrap import FirstPartyBrowserSend
         from mobile_model_owner_control import OwnerMobileModelControl
 
@@ -160,6 +160,15 @@ class _InstalledMobileOwner:
                 or workbench is None or type(assistant) is not AssistantStore
                 or host.pairing is not workspace.pairing):
             raise ValueError("mobile owner conversation or workspace does not match")
+        batch, attachments = self._approved.loopback_attachment_batch, host.attachment_controls
+        if (batch is None and attachments is not None
+                or batch is not None and (type(attachments) is not _LoopbackAttachmentOwner
+                    or self._approved.confirm_loopback_attachments is not True
+                    or host._server._private_binding is not None
+                    or host._server.server_address[0] != "127.0.0.1"
+                    or attachments._admission._workspace is not workspace
+                    or attachments._batch is not batch or attachments._thread_id != self._approved.thread_id)):
+            raise ValueError("mobile attachment owner does not belong to this configured conversation")
         with assistant._tx():
             database = os.path.normcase(str(Path(_main_database(assistant._db)).resolve(strict=True)))
         identity = os.stat(database)
@@ -218,6 +227,17 @@ class _InstalledMobileOwner:
 
     def select(self, phone, thread_id):
         return self._access.select(phone, thread_id) if self._selected(thread_id) else None
+
+    def attach_target(self, phone, thread_id):
+        if not self._selected(thread_id) or self._host.attachment_controls is None:
+            return None
+        from mobile_attachment_owner_dialog import AttachmentDialogTarget
+        from mobile_pairing_owner import PairedPhone
+        if type(phone) is not PairedPhone:
+            return None
+        window = self._window()
+        return AttachmentDialogTarget(self._host.attachment_controls, phone, window.chat_title.get(),
+                                      window._phone_setup_generation)
 
     def _share_target(self, phone, thread_id):
         if not self._selected(thread_id):
@@ -335,6 +355,9 @@ class InstalledWindow(AssistantWindow):
         super().activate(identifier)
         if self._phone_setup_dialog is not None:
             self._phone_setup_dialog.refresh_scope()
+        pairing = getattr(self, "_mobile_dialog", None)
+        if self._installed_mobile is not None and pairing is not None and pairing.winfo_exists():
+            pairing.refresh_attachment_scope()
 
     def _current_phone_setup_target(self):
         if self._phone_setup_context is None or not self.chat_id or not any(
@@ -382,7 +405,9 @@ class InstalledWindow(AssistantWindow):
         from mobile_pairing_dialog import MobilePairingDialog
         self._mobile_dialog = MobilePairingDialog(
             self.root, owner._host.pairing, select_thread=lambda phone: owner.select(phone, self.chat_id),
-            share_thread=owner.share, on_revoked=owner.revoke)
+            share_thread=owner.share, on_revoked=owner.revoke,
+            select_attachment=(lambda phone: owner.attach_target(phone, self.chat_id))
+            if owner._host.attachment_controls is not None else None)
 
     def open_files(self):
         import tkinter as tk

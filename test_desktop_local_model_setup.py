@@ -1,10 +1,10 @@
 """Real installed source entry/local service, no model access, and native-only gate."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
 import socket
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkstemp
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -12,7 +12,8 @@ from assistant_desktop import AssistantAPI, BASE, local_model_status
 from desktop_local_model_dialog import LocalModelDialog, ModelSetupPreview
 from desktop_local_model_settings import (
     DEFAULT_MODEL_URL, LocalModelPreferences, ModelLaunch, ModelSetting,
-    _FILENAME, _FOLDER, choose_model_launch, preview_model_setting,
+    _FILENAME, _FOLDER, _new_private_folder, _remove_original_stage,
+    _stage_identity, _windows_new_stage, choose_model_launch, preview_model_setting,
 )
 from mobile_desktop_phone_setup import _LocalPaths
 import windows_launcher as launcher
@@ -142,15 +143,102 @@ class TestLocalModelSetup(TestCase):
         self.assertEqual(self.prefs.load().status, "unavailable")
         self.assertEqual(claimed.read_bytes(), keep)
 
+    def test_stage_cleanup_does_not_remove_a_replaced_path(self):
+        stage = self.data / "test-original"
+        other = self.data / "test-other"
+        stage.write_bytes(b"original staging object")
+        other.write_bytes(b"other synthetic contents")
+        expected = _stage_identity(stage.lstat())
+        os.replace(other, stage)
+        _remove_original_stage(stage, expected)
+        self.assertEqual(stage.read_bytes(), b"other synthetic contents")
+        _remove_original_stage(stage, _stage_identity(stage.lstat()))
+        self.assertFalse(stage.exists())
+
+    @staticmethod
+    def _private_windows_shape(path, *, directory):
+        from mobile_windows_private_acl import _ACL, _Native, _private_sddl
+        native = _Native()
+        owner = native.user_sid()
+        handle = native.open(str(path), read_acl=True)
+        try:
+            descriptor = native.sddl(handle)
+            shape = _ACL.fullmatch(descriptor)
+            return {
+                "canonical_descriptor": shape is not None,
+                "owner_current": shape[1] == owner if shape else None,
+                "private_policy": _private_sddl(descriptor, owner, directory=directory),
+                "single_link": native.info(handle)[1] == 1,
+            }
+        finally:
+            native.close(handle)
+
     @skipUnless(os.name == "nt", "actual fixed-volume NTFS protection check")
     def test_created_windows_profile_and_file_both_have_verified_private_acl(self):
-        from contextlib import ExitStack
-        self.prefs.save(ModelSetting("fixture:10", 6789), checked=self.prefs.load(), confirmed=True)
-        with ExitStack() as pins:
-            guard = _LocalPaths(pins)
-            self.assertEqual(guard.check(self.folder, directory=True, private=True)[0], self.folder)
-            self.assertEqual(guard.check(self.file, private=True)[0], self.file)
-        self.assertEqual(self.prefs.load().selection, ModelSetting("fixture:10", 6789))
+        phase, report = "app_data_guard", {}
+        try:
+            with ExitStack() as pins:
+                guard = _LocalPaths(pins)
+                guard.check(self.data, directory=True)
+                phase = "directory_creation"
+                _new_private_folder(self.folder)
+                phase = "directory_security"
+                report["directory"] = self._private_windows_shape(self.folder, directory=True)
+                guard.check(self.folder, directory=True, private=True)
+                phase = "legacy_stage_shape"
+                fd, legacy_file = mkstemp(prefix=".legacy-evidence-", dir=self.folder)
+                os.close(fd)
+                report["legacy_stage"] = self._private_windows_shape(legacy_file, directory=False)
+                Path(legacy_file).unlink()
+                phase = "explicit_stage_creation"
+                fresh = self.folder / ".explicit-evidence-file"
+                fd = _windows_new_stage(fresh)
+                with os.fdopen(fd, "wb") as output:
+                    identity = _stage_identity(os.fstat(output.fileno()))
+                    output.write(b"synthetic marker")
+                    output.flush()
+                    os.fsync(output.fileno())
+                phase = "explicit_stage_security"
+                report["explicit_stage"] = self._private_windows_shape(fresh, directory=False)
+                with ExitStack() as leaf_pins:
+                    _, info = _LocalPaths(leaf_pins).check(fresh, private=True)
+                    self.assertTrue(_stage_identity(info) == identity, "descriptor versus path identity")
+                phase = "collision_without_reopen"
+                with self.assertRaises(FileExistsError):
+                    _windows_new_stage(fresh)
+                self.assertEqual(fresh.read_bytes(), b"synthetic marker")
+                _remove_original_stage(fresh, identity)
+                self.assertFalse(fresh.exists())
+
+            phase = "first_publish_and_readback"
+            checked = ModelSetting("fixture:10", 6789)
+            self.prefs.save(checked, checked=self.prefs.load(), confirmed=True)
+            self.assertEqual(self.prefs.load().selection, checked)
+            report["published_file"] = self._private_windows_shape(self.file, directory=False)
+            phase = "verified_replacement"
+            self.prefs.save(None, checked=self.prefs.load(), confirmed=True)
+            self.assertEqual(self.prefs.load().status, "offline")
+        except (OSError, TypeError, ValueError, AttributeError, AssertionError) as exc:
+            # Do not render a native exception, filesystem path, ACL, SID, or bytes.
+            win_code = getattr(exc, "winerror", None)
+            raise AssertionError(f"model preference native phase={phase} kind={type(exc).__name__} "
+                                 f"winerror={win_code} categories={report}") from None
+        print("model preference native checks:", report, flush=True)
+
+    @skipUnless(os.name == "nt", "first-save native rename semantics")
+    def test_windows_first_save_race_cannot_replace_an_unseen_target(self):
+        snapshot = self.prefs.load()
+        real_rename = os.rename
+
+        def another_owner_approved_write_precedes(_stage, target):
+            target.write_bytes(b"synthetic competing file; must remain byte-for-byte intact")
+            real_rename(_stage, target)
+
+        with patch("desktop_local_model_settings.os.rename", side_effect=another_owner_approved_write_precedes):
+            with self.assertRaisesRegex(ValueError, "未保存"):
+                self.prefs.save(ModelSetting("fixture:5", 6778), checked=snapshot, confirmed=True)
+        self.assertEqual(self.file.read_bytes(), b"synthetic competing file; must remain byte-for-byte intact")
+        self.assertEqual(list(self.folder.iterdir()), [self.file])
 
 
 class TestInstalledLocalModelSourceEntry(TestCase):
@@ -218,7 +306,9 @@ class TestLocalModelNativeWindow(TestCase):
         dialog.toggle.invoke()
         dialog.name_field.insert(0, "fixture-live")
         dialog.check_button.invoke()
-        self.assertIn("尚未连接", dialog.detail.get())
+        self.assertIn("连接测试为选做", dialog.detail.get())
+        self.assertEqual(dialog.service_detail.get(), "未测试连接。")
+        self.assertEqual(str(dialog.test_button["state"]), "normal")
         self.assertEqual(prefs.load().status, "missing")
         dialog.name_field.insert("end", "-changed")
         self.assertEqual(str(dialog.save_button["state"]), "disabled")

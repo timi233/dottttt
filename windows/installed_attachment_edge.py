@@ -34,7 +34,7 @@ INSTALL_FLAGS = ["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOI
 
 class FrozenProduct(MetaPathFinder, Loader):
     """Fail closed for root product imports; only evidence/tests use source."""
-    def __init__(self, executable):
+    def __init__(self, executable, *, required=REQUIRED):
         from PyInstaller import __version__
         from PyInstaller.archive.readers import CArchiveReader
 
@@ -44,8 +44,9 @@ class FrozenProduct(MetaPathFinder, Loader):
         self.runtime = executable.parent / RUNTIME
         self.product = {file.stem for file in ROOT.glob("*.py") if not file.stem.startswith("test_")}
         self.loaded = set()
-        if not self.runtime.is_dir() or not REQUIRED <= self.pyz.toc.keys():
-            raise RuntimeError("the installed executable is missing required phone/Workbench modules")
+        if not self.runtime.is_dir() or not required <= self.pyz.toc.keys():
+            raise RuntimeError("the installed executable is missing its runtime directory or required modules: "
+                               + ", ".join(sorted(required - self.pyz.toc.keys())))
         if self.product & sys.modules.keys():
             raise RuntimeError("checkout product modules already loaded before installed proof")
 

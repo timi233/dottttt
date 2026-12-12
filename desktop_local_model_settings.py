@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from secrets import token_hex
 import stat
 import tempfile
 
@@ -104,15 +105,13 @@ def _encode(selection):
     return raw
 
 
-def _new_private_folder(path):
-    if os.name != "nt":
-        os.mkdir(path, 0o700)
-        return
-    # Create, never retrofit, a protected DACL for our one new directory.
-    # Its child files inherit access for the current user and SYSTEM only.
+@contextmanager
+def _windows_creation_acl(*, directory):
+    """Descriptor used at creation only; never modify an existing object's ACL."""
     import ctypes as c
     from ctypes import wintypes as w
     from mobile_windows_private_acl import _Native, _SID, _bind
+
     sid = _Native().user_sid()
     if _SID.fullmatch(sid) is None:
         raise ValueError("unknown Windows owner identity")
@@ -124,17 +123,81 @@ def _new_private_folder(path):
     security = c.WinDLL("advapi32", use_last_error=True)
     convert = _bind(security, "ConvertStringSecurityDescriptorToSecurityDescriptorW", w.BOOL,
                     w.LPCWSTR, w.DWORD, c.POINTER(c.c_void_p), c.POINTER(w.DWORD))
-    create = _bind(kernel, "CreateDirectoryW", w.BOOL, w.LPCWSTR, c.POINTER(SecurityAttributes))
     free = _bind(kernel, "LocalFree", c.c_void_p, c.c_void_p)
+    inherit = "OICI" if directory else ""
     desc = c.c_void_p()
-    if not convert(f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)", 1, c.byref(desc), None):
+    # Directory inheritance supplies permissions, not the owner of a
+    # separately created file. A Windows creation token can default to an
+    # Administrators-group owner even when TokenUser is the actual owner.
+    text = f"O:{sid}D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)"
+    if not convert(text, 1, c.byref(desc), None):
         raise c.WinError(c.get_last_error())
     try:
         attrs = SecurityAttributes(c.sizeof(SecurityAttributes), desc, False)
-        if not create(os.fspath(path), c.byref(attrs)):
-            raise c.WinError(c.get_last_error())
+        yield c, w, kernel, _bind, attrs
     finally:
         free(desc)
+
+
+def _new_private_folder(path):
+    if os.name != "nt":
+        os.mkdir(path, 0o700)
+        return
+    with _windows_creation_acl(directory=True) as (c, w, kernel, bind, attrs):
+        create = bind(kernel, "CreateDirectoryW", w.BOOL, w.LPCWSTR, c.POINTER(type(attrs)))
+        if not create(os.fspath(path), c.byref(attrs)):
+            raise c.WinError(c.get_last_error())
+
+
+def _windows_new_stage(path):
+    """Only CREATE_NEW of our random, already-pinned private-directory child."""
+    import msvcrt
+
+    with _windows_creation_acl(directory=False) as (c, w, kernel, bind, attrs):
+        create = bind(kernel, "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD,
+                      c.POINTER(type(attrs)), w.DWORD, w.DWORD, w.HANDLE)
+        close = bind(kernel, "CloseHandle", w.BOOL, w.HANDLE)
+        # GENERIC_WRITE + FILE_READ_ATTRIBUTES, no share, CREATE_NEW, and
+        # do not follow a reparse point. An existing leaf is never reopened.
+        handle = create(os.fspath(path), 0x40000080, 0, c.byref(attrs), 1, 0x00200080, None)
+        if handle is None or handle == c.c_void_p(-1).value:
+            raise c.WinError(c.get_last_error())
+        try:
+            # Ownership transfers to the descriptor on success. It remains
+            # open through the write+flush+fsync in the usual save flow.
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT)
+        except BaseException:
+            close(handle)
+            # No bytes written. Leave an unadopted empty file rather than
+            # remove a path whose original descriptor identity is unproven.
+            raise
+
+
+def _new_stage(folder):
+    if os.name == "nt":
+        path = folder / (".startup-" + token_hex(12))
+        return _windows_new_stage(path), path
+    fd, path = tempfile.mkstemp(prefix=".startup-", dir=folder)
+    return fd, Path(path)
+
+
+def _stage_identity(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or not info.st_ino or getattr(info, "st_file_attributes", 0) & 0x400):
+        raise ValueError("unproven model preference staging file")
+    return info.st_dev, info.st_ino
+
+
+def _remove_original_stage(path, identity):
+    if identity is None:
+        return
+    try:
+        if _stage_identity(path.lstat()) == identity:
+            path.unlink()
+    except FileNotFoundError:
+        pass  # A successful publication moved the same file to the final name.
+    except ValueError:
+        pass  # Never remove a changed, aliased or reparse-point path.
 
 
 def _is_missing(error):
@@ -210,23 +273,33 @@ class LocalModelPreferences:
             with self._folder(create=True) as folder:
                 if self._read(folder) != checked:
                     raise _SettingsChanged("设置已变化。未覆盖，请关闭后重新打开设置。")
-                fd, stage = tempfile.mkstemp(prefix=".startup-", dir=folder)
+                fd, stage = _new_stage(folder)
+                identity = None
                 try:
+                    identity = _stage_identity(os.fstat(fd))
                     with os.fdopen(fd, "wb") as output:
+                        fd = None  # This file object now owns the open descriptor.
                         output.write(raw)
                         output.flush()
                         os.fsync(output.fileno())
                     with ExitStack() as pins:
-                        _LocalPaths(pins).check(stage, private=True)
-                    if self._read(folder) != checked:
-                        raise _SettingsChanged("设置已变化。未覆盖，请关闭后重新打开设置。")
-                    # Same-volume replace after staging complete bytes. Parent
-                    # remains pinned; the running app already owns its one
-                    # workspace lock. Foreign users cannot write this folder.
-                    os.replace(stage, folder / _FILENAME)
+                        _, staged = _LocalPaths(pins).check(stage, private=True)
+                        if _stage_identity(staged) != identity:
+                            raise ValueError("staging identity changed")
+                        if self._read(folder) != checked:
+                            raise _SettingsChanged("设置已变化。未覆盖，请关闭后重新打开设置。")
+                    # Same-volume publication; parent is still pinned and
+                    # private, and this process owns the app workspace lock.
+                    # First creation on Windows refuses an unexpected target.
+                    target = folder / _FILENAME
+                    if os.name == "nt" and checked.status == "missing":
+                        os.rename(stage, target)
+                    else:
+                        os.replace(stage, target)
                 finally:
-                    if os.path.exists(stage):
-                        os.unlink(stage)
+                    if fd is not None:
+                        os.close(fd)
+                    _remove_original_stage(stage, identity)
         except _SettingsChanged:
             raise
         except (OSError, ValueError, TypeError, AttributeError):

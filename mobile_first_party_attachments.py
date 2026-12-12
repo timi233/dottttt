@@ -9,7 +9,7 @@ field lookup. Doc bytes do not enter chat, an assistant prompt or a model.
 """
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest, digest as mac
 import json
@@ -24,14 +24,14 @@ from unicodedata import category
 from weakref import WeakSet
 
 from assistant_store import AssistantStore, TURN_ID
-from inbox import _filename, _scope_key
+from inbox import _NativeAttachmentReservation, _filename, _scope_key
 from literal_fields import requested
 from mobile_backend_local import bind_local_status_backend, _main_database
 from mobile_grants import _ID, _match
 from mobile_owner_workspace import _Workspace
 from mobile_pairing_owner import PairedPhone
 from mobile_readonly_protocol import TrustedMobileEndpoint
-from mobile_sessions import IDLE_SESSION_TTL_S, _digest
+from mobile_sessions import IDLE_SESSION_TTL_S, MAX_DEVICES, _digest
 from server import FILE_LIMIT, Problem, Workbench, _NativeAttachmentIntent, text_file
 
 
@@ -68,11 +68,31 @@ class MobileAttachmentReceipt:
     duplicate: bool
 
 
+@dataclass(frozen=True)
+class AttachmentOwnerStatus:
+    """Native-only view. The private stamp is not a wire selector or credential."""
+    expected: int
+    received: int
+    device_number: int
+    receive: str
+    result: str
+    expires_at: int | None
+    _stamp: tuple = field(repr=False)
+
+    def permits(self, action):
+        return ((action == "grant" and self.receive == "available")
+                or (action == "revoke" and self.receive in ("receiving", "received"))
+                or (action == "grant_result" and self.result == "ready")
+                or (action == "revoke_result" and self.result == "shared"))
+
+
 @dataclass(frozen=True, repr=False)
 class _Task:
     instruction_digest: bytes
     state: str
     files: tuple
+    scope: str
+    outcome: str | None
 
 
 @dataclass(frozen=True, repr=False)
@@ -245,14 +265,17 @@ class _AttachmentAdmission:
             return None
         return issued[2]
 
+    def _owner_binding(self, secret, device, task_id, expected, instruction):
+        return mac(secret, b"dot.mobile.attachment.owner.v1\0"
+                   + self._sessions._scope.encode("ascii") + b"\0" + bytes.fromhex(device)
+                   + bytes.fromhex(self._selected) + bytes.fromhex(task_id)
+                   + bytes([expected]) + instruction, "sha256")
+
     def _use_native(self, action, *, secret, device, task_id, expected, instruction,
                     issued_at, expires_at, event_id=None, filename=None, data=None):
         if self._issued is not None or not self._alive():
             return False
-        binding = mac(secret, b"dot.mobile.attachment.owner.v1\0"
-                      + self._sessions._scope.encode("ascii") + b"\0" + bytes.fromhex(device)
-                      + bytes.fromhex(self._selected) + bytes.fromhex(task_id)
-                      + bytes([expected]) + instruction, "sha256")
+        binding = self._owner_binding(secret, device, task_id, expected, instruction)
         attempt = object()
         self._issued = (get_ident(), attempt, _NativeAttachmentIntent(
             action, task_id, self._selected, expected, instruction, binding, event_id, filename, data),
@@ -371,7 +394,7 @@ class _AttachmentAdmission:
                         instruction=fingerprint, event_id=m[1], filename=item["filename"], digest=item["digest"]))):
                 return None
             used.add(m[1])
-        return _Task(fingerprint, row["state"], tuple(files))
+        return _Task(fingerprint, row["state"], tuple(files), row["scope"], row["outcome"])
 
     def _device(self, db, now, identifier):
         return db.execute("""SELECT d.* FROM mobile_device d
@@ -380,7 +403,87 @@ class _AttachmentAdmission:
                   AND d.absolute_expires_at>? AND d.idle_expires_at>?
         """, (identifier, self._selected, now, now)).fetchone()
 
-    def grant(self, phone, *, thread_id, task_id, expected, confirmed=False):
+    def _owner_status_locked(self, db, now, phone, task_id, expected):
+        device = self._device(db, now, phone.device_id)
+        if device is None:
+            return None
+        visible = tuple(row[0] for row in db.execute("""SELECT device_id FROM mobile_device
+            WHERE absolute_expires_at>? AND idle_expires_at>? ORDER BY device_id LIMIT ?""",
+            (now, now, MAX_DEVICES + 1)))
+        if not 1 <= len(visible) <= MAX_DEVICES or phone.device_id not in visible:
+            return None
+        active = db.execute("""SELECT * FROM mobile_attachment_grant WHERE task_id=? AND expires_at>?""",
+                            (task_id, now)).fetchone()
+        grant, until, consent = None, None, None
+        if active is not None:
+            resolved = self._grant_and_device(db, now, task_id, expected, device["session_digest"])
+            if resolved is None:
+                return None  # Do not show another phone's task or grant.
+            grant, _, until = resolved
+            result = self._result_consents.get(task_id)
+            if self._matches_result(result, grant, device, now):
+                consent = result
+        secret = self._secret(db)
+        with self._app() as app:
+            task = self._task(task_id, expected, phone.device_id, secret,
+                              pinned=grant["instruction_digest"] if grant is not None else None) if app else None
+            if task is None:
+                return None
+            wb = self._workbench
+            reservation = wb.core._reservation_row(wb.db, task_id)
+            candidate = _NativeAttachmentReservation(task_id, task.scope, self._selected, expected,
+                task.instruction_digest, self._owner_binding(secret, phone.device_id, task_id, expected,
+                                                             task.instruction_digest))
+            if ((reservation is None and (task.files or grant is not None))
+                    or (reservation is not None and reservation != candidate)):
+                return None
+            ready = task.outcome == "complete" and wb.db.execute("""SELECT 1 FROM workbench_mobile_literal_results m
+                JOIN workbench_tasks w ON w.id=m.task_id
+                WHERE m.task_id=? AND w.error IS NULL AND w.result IS NOT NULL
+                    AND typeof(m.projection)='blob' AND length(m.projection) BETWEEN 2 AND 4096""",
+                (task_id,)).fetchone() is not None
+        checked = self._sessions._read_clock()
+        device_limit = min(device["absolute_expires_at"], device["idle_expires_at"])
+        if not self._alive() or not now <= checked < min(until or device_limit, device_limit):
+            return None
+        receive = ("receiving" if task.state == "collecting" else "received") if grant is not None else (
+                   "available" if task.state == "collecting" else "ended")
+        if task.outcome == "failed":
+            result_state = "failed"
+        elif ready:
+            result_state = "shared" if consent is not None else "ready" if grant is not None else "ended"
+        elif task.state == "queued" and task.outcome != "complete":
+            result_state = "processing"
+        elif task.state == "queued":
+            result_state = "unavailable"
+        else:
+            result_state = "waiting"
+        # Session and generation equality fences live grants across modal
+        # dialogs; no prompt/file/reply/body metadata is rendered.
+        stamp = (self._authority_issuer, phone.device_id, self._selected, task_id,
+                 device["session_digest"], device["absolute_expires_at"],
+                 grant["grant_digest"] if grant is not None else None, consent.generation if consent else None,
+                 task.instruction_digest, reservation is not None, task.state, task.outcome)
+        return AttachmentOwnerStatus(expected, len(task.files), visible.index(phone.device_id) + 1,
+                                     receive, result_state, until, stamp)
+
+    def owner_status(self, phone, *, thread_id, task_id, expected):
+        if (type(phone) is not PairedPhone or not _is_hex_id(phone.device_id)
+                or not self._scope(thread_id, task_id, expected)):
+            return None
+        try:
+            with self._section() as section:
+                if section is not None:
+                    return self._owner_status_locked(*section, phone, task_id, expected)
+        except _ERRORS:
+            return None
+        return None
+
+    def _owner_current(self, db, now, phone, task_id, expected, shown, action):
+        return (type(shown) is AttachmentOwnerStatus and shown.permits(action)
+                and shown == self._owner_status_locked(db, now, phone, task_id, expected))
+
+    def grant(self, phone, *, thread_id, task_id, expected, confirmed=False, _shown=None):
         """Native owner only: grant one exact currently linked literal-lookup task."""
         if (confirmed is not True or type(phone) is not PairedPhone
                 or not _is_hex_id(phone.device_id) or not self._scope(thread_id, task_id, expected)):
@@ -390,6 +493,8 @@ class _AttachmentAdmission:
                 if section is None:
                     return None
                 db, now = section
+                if _shown is not None and not self._owner_current(db, now, phone, task_id, expected, _shown, "grant"):
+                    return None
                 device = self._device(db, now, phone.device_id)
                 if device is None:
                     return None
@@ -420,7 +525,7 @@ class _AttachmentAdmission:
         except _ERRORS:
             return None
 
-    def revoke(self, phone, *, thread_id, task_id, confirmed=False):
+    def revoke(self, phone, *, thread_id, task_id, confirmed=False, _shown=None):
         """Native owner only. Delete this attachment grant, not the device/bytes."""
         if (confirmed is not True or type(phone) is not PairedPhone or not _is_hex_id(phone.device_id)
                 or type(thread_id) is not str or thread_id != self._selected or not _is_hex_id(task_id)):
@@ -429,7 +534,10 @@ class _AttachmentAdmission:
             with self._section() as section:
                 if section is None:
                     return False
-                db, _ = section
+                db, now = section
+                if _shown is not None and (type(_shown) is not AttachmentOwnerStatus or not self._owner_current(
+                        db, now, phone, task_id, _shown.expected, _shown, "revoke")):
+                    return False
                 return db.execute("""DELETE FROM mobile_attachment_grant
                     WHERE task_id=? AND device_id=? AND thread_id=?
                 """, (task_id, phone.device_id, self._selected)).rowcount == 1
@@ -471,7 +579,7 @@ class _AttachmentAdmission:
                 and compare_digest(consent.session_digest, device["session_digest"])
                 and compare_digest(consent.attachment_generation, grant["grant_digest"]))
 
-    def grant_result(self, phone, *, thread_id, task_id, expected, confirmed=False):
+    def grant_result(self, phone, *, thread_id, task_id, expected, confirmed=False, _shown=None):
         """Separate trusted owner decision for this completed native batch only."""
         if (confirmed is not True or type(phone) is not PairedPhone
                 or not _is_hex_id(phone.device_id) or not self._scope(thread_id, task_id, expected)):
@@ -484,6 +592,9 @@ class _AttachmentAdmission:
                     if section is None:
                         return False
                     db, now = section
+                    if _shown is not None and not self._owner_current(
+                            db, now, phone, task_id, expected, _shown, "grant_result"):
+                        return False
                     phone_row = self._device(db, now, phone.device_id)
                     if phone_row is None:
                         return False
@@ -513,7 +624,7 @@ class _AttachmentAdmission:
         except _ERRORS:
             return False
 
-    def revoke_result(self, phone, *, thread_id, task_id, confirmed=False):
+    def revoke_result(self, phone, *, thread_id, task_id, confirmed=False, _shown=None):
         if (confirmed is not True or type(phone) is not PairedPhone or not _is_hex_id(phone.device_id)
                 or type(thread_id) is not str or thread_id != self._selected or not _is_hex_id(task_id)):
             return False
@@ -521,8 +632,18 @@ class _AttachmentAdmission:
             consent = self._result_consents.get(task_id)
             if consent is None or consent.device_id != phone.device_id:
                 return False
-            del self._result_consents[task_id]
-            return True
+            if _shown is None:
+                del self._result_consents[task_id]
+                return True
+            try:
+                with self._section() as section:
+                    if (section is None or type(_shown) is not AttachmentOwnerStatus or not self._owner_current(
+                            *section, phone, task_id, _shown.expected, _shown, "revoke_result")):
+                        return False
+                    del self._result_consents[task_id]
+                    return True
+            except _ERRORS:
+                return False
 
     def _resolve_result(self, db, now, port, session):
         resolved = self._browser_resolve(db, now, port, session)
