@@ -1,6 +1,7 @@
 """Native Tk widgets plus actual synthetic first-party TLS dispatch when a display exists."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import gc
 from hashlib import sha256
 import json
 from threading import Event, current_thread, main_thread
@@ -9,6 +10,7 @@ import tkinter as tk
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
+from weakref import ref
 
 from mobile_first_party_context import (
     NativeHistoryCandidate, NativeHistoryDecision, NativeHistoryReview, _NativeHistoryRejected,
@@ -41,29 +43,51 @@ class NativeHistoryDialogTest(TestCase):
             self.root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest("native Tk display unavailable: " + str(exc))
+        self.bridge = self.worker = self._wire = None
+        self._native_refs = [("root", ref(self.root))]
+        self.addCleanup(self.close_root)
         self.root.title("Personal Agent · 隔离测试")
         self.root.geometry("720x550")
         self.root.update()
-        self.addCleanup(self.close_root)
-        self.active = Event()
-        self.active.set()
-        self.scope_threads = []
+        self.active = active = Event()
+        active.set()
+        self.scope_threads = scope_threads = []
 
         def live(_review):
-            self.scope_threads.append(current_thread())
-            return self.active.is_set()
+            # Keep the Tk callback independent of unittest's case lifetime.
+            scope_threads.append(current_thread())
+            return active.is_set()
 
         self.bridge = open_native_history_review(enabled=True, parent=self.root, scope_current=live)
-        self.addCleanup(self.bridge.close)
-        self.worker = self.enterContext(ThreadPoolExecutor(max_workers=2))
+        self._native_refs.append(("review bridge", ref(self.bridge)))
+        self.worker = ThreadPoolExecutor(max_workers=2)
 
     def close_root(self):
+        self.assertIs(current_thread(), main_thread())
+        root, bridge, worker, wire_fixture = self.root, self.bridge, self.worker, self._wire
         try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
+            if bridge is not None:
+                bridge.close()  # Wake a real pending native review before any join.
+            if worker is not None:
+                worker.shutdown(wait=True)
+            if wire_fixture is not None:
+                # Stop host and provider only after their caller's worker has drained.
+                wire_fixture.doCleanups()
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                # One case deliberately destroys the owner during an open review.
+                pass
+            finally:
+                self.root = self.bridge = self.worker = self._wire = root = bridge = worker = wire_fixture = None
+                # Destroy only removes the Tcl windows. Python widget/handler
+                # cycles must be reclaimed here, not by a later HTTPS worker.
+                gc.collect()
+        self.assertEqual([name for name, weak in self._native_refs if weak() is not None], [],
+                         "history test left native references beyond Tcl owner teardown")
 
-    def pump(self, predicate, seconds=2):
+    def pump(self, predicate, seconds=2, *, stage="waiting for native window/result"):
         until = monotonic() + seconds
         while monotonic() < until:
             self.root.update()
@@ -71,12 +95,37 @@ class NativeHistoryDialogTest(TestCase):
             if result:
                 return result
             sleep(.003)
-        self.fail("native window/result was not observed before the test deadline")
+        self.fail(f"{stage}: no native window/result before the test deadline")
 
-    def wait_dialog(self, pending):
-        return self.pump(lambda: self.bridge._dialog or
-                        (self.fail("request reached an outcome before the expected dialog")
-                         if pending.done() else None))
+    def wait_dialog(self, pending, *, seconds=2, stage="opening native history review"):
+        def shown():
+            box = self.bridge._dialog
+            if box is not None:
+                return box
+            if pending.done():
+                try:
+                    result = pending.result()
+                except Exception as exc:
+                    outcome = type(exc).__name__
+                else:
+                    is_http = type(result) is tuple and bool(result) and type(result[0]) is int
+                    outcome = f"HTTP {result[0]}" if is_http else "local outcome"
+                self.fail(f"{stage}: {outcome} before the expected dialog")
+            return None
+
+        box = self.pump(shown, seconds=seconds, stage=stage)
+        self._native_refs.append(("history dialog", ref(box)))
+        return box
+
+    def wire_result(self, pending, expected, stage):
+        # Let the genuine 6 s HTTPS transport finish after the native button,
+        # rather than making a separate 1 s scheduler assumption.
+        self.pump(pending.done, seconds=6, stage=stage)
+        try:
+            result = pending.result()
+        except Exception as exc:
+            self.fail(f"{stage}: {type(exc).__name__}")
+        self.assertEqual(result, expected, stage)
 
     def run_review(self, review=None):
         value = preview() if review is None else review
@@ -225,37 +274,38 @@ class NativeHistoryDialogTest(TestCase):
     def test_headful_buttons_gate_real_private_tls_and_quoted_adapter_context(self):
         if not wire.OPENSSL:
             self.skipTest("OpenSSL required for synthetic TLS fixture")
-        fixture = wire.NativeHistoryHostTest("test_history_disabled_never_previews_even_when_eligible_rows_exist")
-        self.addCleanup(fixture.doCleanups)
+        fixture = self._wire = wire.NativeHistoryHostTest(
+            "test_history_disabled_never_previews_even_when_eligible_rows_exist")
         fixture.setUp()
+        port, captured = fixture.enterContext(wire._synthetic_provider(lambda _: 200))
+        host = fixture.open(port, self.bridge)
+        device, cookie = fixture.pair(host)
+        fixture.complete(host, cookie, wire.FIRST)
+        approved = fixture.body(wire.FOLLOWUP)
+        running = self.worker.submit(fixture.send, host, cookie, approved)
+        # The TLS request still has its existing 6 s timeout and the native
+        # review keeps its original hard cutoff; allow both to reach Tk.
+        box = self.wait_dialog(running, seconds=5, stage="opening the exact-history decision")
+        self.assertEqual(box._text_widgets[0].get("1.0", "end-1c"), wire.FIRST)
+        self.confirm(box, 0)
+        self.wire_result(running, (200, {"state": "complete"}), "approving the exact prior message")
+        self.assertEqual(fixture.reply(host, cookie, approved), (200, {"text": wire._ANSWER}))
 
-        with wire._synthetic_provider(lambda _: 200) as (port, captured):
-            host = fixture.open(port, self.bridge)
-            device, cookie = fixture.pair(host)
-            fixture.complete(host, cookie, wire.FIRST)
-            approved = fixture.body(wire.FOLLOWUP)
-            running = self.worker.submit(fixture.send, host, cookie, approved)
-            box = self.wait_dialog(running)
-            self.assertEqual(box._text_widgets[0].get("1.0", "end-1c"), wire.FIRST)
-            self.confirm(box, 0)
-            self.assertEqual(running.result(1), (200, {"state": "complete"}))
-            self.assertEqual(fixture.reply(host, cookie, approved), (200, {"text": wire._ANSWER}))
+        current = fixture.body("只发当前的独立问题")
+        running = self.worker.submit(fixture.send, host, cookie, current)
+        self.wait_dialog(running, seconds=5, stage="opening the current-only decision")._decline.invoke()
+        self.wire_result(running, (200, {"state": "complete"}), "declining prior messages")
+        self.assertEqual(self._message_content(captured()[-1][1]), current["prompt"])
 
-            current = fixture.body("只发当前的独立问题")
-            running = self.worker.submit(fixture.send, host, cookie, current)
-            self.wait_dialog(running)._decline.invoke()
-            self.assertEqual(running.result(1), (200, {"state": "complete"}))
-            self.assertEqual(self._message_content(captured()[-1][1]), current["prompt"])
-
-            denied = fixture.body("撤回时没有回复")
-            csrf = fixture.proof(host, cookie)
-            running = self.worker.submit(fixture.send, host, cookie, denied, csrf)
-            box = self.wait_dialog(running)
-            self.assertTrue(host.owner_controls.revoke(device, fixture.thread, confirmed=True))
-            self.bridge.cancel()
-            self.assertEqual(running.result(1), wire.DENIED)
-            self.pump(lambda: not box.winfo_exists())
-            self.assertEqual(fixture.reply(host, cookie, denied, csrf), wire.DENIED)
-            self.assertEqual(len(captured()), 3)
-            self.assertEqual(json.loads(self._message_content(captured()[1][1])),
-                             {"prior_user_messages": [wire.FIRST], "current_request": wire.FOLLOWUP})
+        denied = fixture.body("撤回时没有回复")
+        csrf = fixture.proof(host, cookie)
+        running = self.worker.submit(fixture.send, host, cookie, denied, csrf)
+        box = self.wait_dialog(running, seconds=5, stage="opening the decision before revoke")
+        self.assertTrue(host.owner_controls.revoke(device, fixture.thread, confirmed=True))
+        self.bridge.cancel()
+        self.wire_result(running, wire.DENIED, "revoking the pending native decision")
+        self.pump(lambda: not box.winfo_exists())
+        self.assertEqual(fixture.reply(host, cookie, denied, csrf), wire.DENIED)
+        self.assertEqual(len(captured()), 3)
+        self.assertEqual(json.loads(self._message_content(captured()[1][1])),
+                         {"prior_user_messages": [wire.FIRST], "current_request": wire.FOLLOWUP})
