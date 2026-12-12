@@ -89,6 +89,14 @@ class Backend:
             raise self._error from None
         return port
 
+    def phone_setup_context(self, thread_id):
+        """Native preview may borrow only this ordinary backend's live store."""
+        if self._mobile_loopback is not None or self._server is None or not self._thread.is_alive():
+            return None
+        from mobile_desktop_phone_setup import DesktopPhoneContext
+        db, _port, model, model_url = self._args
+        return DesktopPhoneContext(self._server.assistant.store, db, thread_id, model, model_url)
+
     def close(self):
         if self._server is not None and self._thread.is_alive():
             self._server.shutdown()
@@ -283,21 +291,69 @@ class _InstalledMobileOwner:
 
 
 class InstalledWindow(AssistantWindow):
-    def __init__(self, root, api, *, mobile_owner=None):
+    def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None):
         if mobile_owner is not None and type(mobile_owner) is not _InstalledMobileOwner:
             raise TypeError("expected exact native mobile owner bridge")
+        if phone_setup_context is not None and (not callable(phone_setup_context) or mobile_owner is not None):
+            raise TypeError("ordinary phone setup preview and live pairing must stay separate")
         self.files_window, self._installed_mobile = None, mobile_owner
+        self._phone_setup_context = phone_setup_context
+        self._phone_setup_dialog, self._phone_setup_generation = None, 0
         if mobile_owner is not None:
             # Do not start AssistantWindow's default refresh/timers on the
             # wrong main window, service or port.
             self.root, self.api = root, api
             mobile_owner.bind_window(self)
         super().__init__(root, api)
+        if phone_setup_context is not None:
+            self.mobile_button.configure(text="手机续聊设置检查")
+
+    def activate(self, identifier):
+        if identifier and identifier != self.chat_id:
+            self._phone_setup_generation += 1
+        super().activate(identifier)
+        if self._phone_setup_dialog is not None:
+            self._phone_setup_dialog.refresh_scope()
+
+    def _current_phone_setup_target(self):
+        if self._phone_setup_context is None or not self.chat_id or not any(
+                row.get("id") == self.chat_id for row in self.thread_rows):
+            return None
+        from mobile_desktop_phone_setup import DesktopPhoneContext
+        from mobile_desktop_phone_setup_dialog import DesktopPhoneSetupTarget
+        try:
+            context = self._phone_setup_context(self.chat_id)
+        except Exception:
+            return None  # A lost native backend must not surface private diagnostics in Tk.
+        if type(context) is not DesktopPhoneContext or context.selected_thread_id != self.chat_id:
+            return None
+        return DesktopPhoneSetupTarget(context, self._phone_setup_generation, self.chat_title.get())
+
+    def close_phone_setup(self):
+        dialog, self._phone_setup_dialog = self._phone_setup_dialog, None
+        if dialog is not None:
+            dialog.close()
 
     def open_mobile_devices(self):
         owner = self._installed_mobile
         if owner is None:
-            return super().open_mobile_devices()
+            if self._phone_setup_context is None:
+                return super().open_mobile_devices()
+            target = self._current_phone_setup_target()
+            if target is None:
+                self.status.set("请先选定一个已有会话，再检查手机续聊设置。")
+                return
+            dialog = self._phone_setup_dialog
+            if dialog is not None and not dialog.preview.closed and not dialog.preview.stale:
+                dialog.refresh_scope()
+                if not dialog.preview.stale:
+                    dialog.window.deiconify()
+                    dialog.window.lift()
+                    return
+            self.close_phone_setup()
+            from mobile_desktop_phone_setup_dialog import DesktopPhoneSetupDialog
+            self._phone_setup_dialog = DesktopPhoneSetupDialog(self.root, target, self._current_phone_setup_target)
+            return
         if self._mobile_dialog is not None and self._mobile_dialog.winfo_exists():
             self._mobile_dialog.deiconify()
             self._mobile_dialog.lift()
@@ -327,7 +383,7 @@ def _clear_owned_timers(root):
         root.after_cancel(timer)
 
 
-def run_gui(port, web=False, *, root=None, mobile_owner=None):
+def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None):
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk() if root is None else root
@@ -335,7 +391,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None):
     control.withdraw()
     control.title(CONTROL_TITLE)
     control.resizable(False, False)
-    app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner)
+    app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
+                          phone_setup_context=phone_setup_context)
     web_url = f"http://127.0.0.1:{port}/assistant"
     box = ttk.Frame(control, padding=20)
     box.pack(fill="both", expand=True)
@@ -350,6 +407,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None):
         root.after_idle(lambda: app.compose.focus_set())
 
     def show_control():
+        app.close_phone_setup()
         if app.files_window is not None and app.files_window.winfo_exists():
             app.files_window.withdraw()
         root.withdraw()
@@ -380,6 +438,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None):
     try:
         root.mainloop()
     finally:
+        app.close_phone_setup()
         if mobile_owner is not None:
             mobile_owner.close()
             if app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
@@ -438,7 +497,7 @@ def main(argv=None):
         data.mkdir(parents=True, exist_ok=True)
         backend = Backend(data / "assistant.sqlite", args.port, args.model, args.model_url)
         port = backend.start()
-        run_gui(port, args.web)
+        run_gui(port, args.web, phone_setup_context=backend.phone_setup_context)
     except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
         note = str(exc)
         try:

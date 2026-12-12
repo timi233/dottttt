@@ -1,0 +1,256 @@
+"""Native owner preview only; this dialog never hands settings to a listener."""
+from dataclasses import dataclass, field
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
+import unicodedata
+
+from mobile_desktop_phone_setup import (
+    DesktopPhoneContext, DesktopPhoneSetupView, DesktopPhoneTLSFiles, check_desktop_phone_setup,
+)
+
+
+_FIELDS = (("certificate", "服务证书"), ("private_key", "私钥文件"), ("trust_bundle", "信任文件"))
+_ROLES = frozenset(name for name, _ in _FIELDS)
+_START = ("尚未检查", "选择三个已有文件，再点击「仅检查此会话」。自签证书可同时作为信任文件。")
+_CHECKING = ("正在进行本机检查", "不会连接手机或模型。关闭窗口会丢弃本次结果。")
+_STALE = ("当前会话已变化", "本次选择及结果已丢弃。关闭后，在新会话中重新打开设置检查。")
+_FAILED = ("未能完成检查", "请重新选择本机文件后再试。没有启动服务，也没有配对。")
+_NO_MODEL = ("需要现有的本机模型", "当前桌面服务未配置模型。请按应用的启动说明配置已安装的本机模型，再回来检查。")
+
+
+@dataclass(frozen=True, repr=False)
+class DesktopPhoneSetupTarget:
+    context: DesktopPhoneContext
+    selection_generation: int
+    title: str = field(compare=False)
+
+
+def _short_title(value):
+    if type(value) is not str:
+        return "当前会话"
+    safe = "".join(ch for ch in value[:64] if ch.isprintable() and not unicodedata.category(ch).startswith("C"))
+    return safe.strip() or "当前会话"
+
+
+def _launch(fn):
+    Thread(target=fn, name="desktop-phone-setup-preview", daemon=True).start()
+
+
+class DesktopPhoneSetupPreview:
+    """Owner-thread state; only the validator runs in a background thread.
+
+    File paths are transient and never part of the visible view. The worker
+    gives back only its safe copy, never the prepared settings or fingerprint.
+    """
+    def __init__(self, target, current_target, choose_file):
+        if (type(target) is not DesktopPhoneSetupTarget or type(target.context) is not DesktopPhoneContext
+                or not callable(current_target) or not callable(choose_file)):
+            raise TypeError("trusted native setup target required")
+        self._target, self._current_target, self._choose_file = target, current_target, choose_file
+        self._paths = {}
+        self._pending = None
+        self._model_missing = not target.context.model
+        self.closed = self.stale = False
+        self.notice = _NO_MODEL if self._model_missing else _START
+
+    @property
+    def busy(self):
+        return self._pending is not None
+
+    @property
+    def can_choose(self):
+        return not (self.closed or self.stale or self.busy or self._model_missing)
+
+    @property
+    def can_check(self):
+        return self.can_choose and self._paths.keys() == _ROLES
+
+    def chosen(self, role):
+        return role in self._paths
+
+    def _discard(self):
+        self._paths.clear()
+        if self._pending is not None:
+            self._pending[1].set()
+        self._pending = None
+        self._target = self._choose_file = self._current_target = None
+
+    def close(self):
+        self.closed = True
+        self._discard()
+
+    def _scope_current(self):
+        if self.closed or self.stale:
+            return False
+        try:
+            current = self._current_target()
+        except Exception:
+            current = None
+        if type(current) is DesktopPhoneSetupTarget and current == self._target:
+            return True
+        self.stale = True
+        self._discard()
+        self.notice = _STALE
+        return False
+
+    def pick(self, role):
+        if role not in _ROLES or not self.can_choose or not self._scope_current():
+            return False
+        # Tk's native picker may run its own event loop; recheck the target
+        # before retaining a path that came back after a selection or close.
+        try:
+            selected = self._choose_file(role)
+        except Exception:
+            selected = None
+        if not self._scope_current():
+            return False
+        if type(selected) is not str or not selected:
+            self._paths.pop(role, None)
+            self.notice = ("未选择文件", "没有保留这一项。可继续选择，也可以直接关闭。")
+            return False
+        self._paths[role] = selected
+        self.notice = _START
+        return True
+
+    def begin(self):
+        if not self._scope_current() or not self.can_check:
+            return False
+        target = self._target.context
+        files = DesktopPhoneTLSFiles(**self._paths)
+        result_box, cancelled = SimpleQueue(), Event()
+        self._pending = (result_box, cancelled)
+        self.notice = _CHECKING
+
+        def check():
+            if cancelled.is_set():
+                return
+            try:
+                result = check_desktop_phone_setup(enabled=True, context=target,
+                    confirmed_thread_id=target.selected_thread_id, tls_files=files)
+                view = result.view
+            except Exception:
+                view = None  # No paths, exceptions, or diagnostic secrets in Tk/logs.
+            if not cancelled.is_set():
+                result_box.put(view if type(view) is DesktopPhoneSetupView else None)
+
+        try:
+            _launch(check)
+        except RuntimeError:
+            self._pending = None
+            self.notice = _FAILED
+            return False
+        return True
+
+    def poll(self):
+        if not self._scope_current() or not self.busy:
+            return
+        try:
+            view = self._pending[0].get_nowait()
+        except Empty:
+            return
+        self._pending = None
+        if view is None:
+            self.notice = _FAILED
+        elif view.state == "validated_local_only":
+            self.notice = ("只完成检查 · 尚未配对", view.detail)
+        else:
+            self.notice = (view.title, view.detail)
+
+
+class DesktopPhoneSetupDialog:
+    def __init__(self, parent, target, current_target):
+        import tkinter as tk
+        from tkinter import ttk, filedialog
+
+        self.window = win = tk.Toplevel(parent)
+        self._timer = None
+        win.title("手机续聊设置检查")
+        win.transient(parent)
+        win.minsize(420, 365)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Escape>", lambda _event: self.close())
+        win.bind("<Destroy>", self._destroyed, add="+")
+        names = dict(_FIELDS)
+
+        def choose_file(role):
+            return filedialog.askopenfilename(parent=win, title=f"选择{names[role]}",
+                initialdir=str(Path(target.context.workspace_db).parent),
+                filetypes=(("PEM / CRT / KEY", "*.pem *.crt *.key *.cer"), ("所有文件", "*")))
+
+        self.preview = DesktopPhoneSetupPreview(target, current_target, choose_file)
+        body = ttk.Frame(win, padding=(20, 17))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="预览 · 仅本机").pack(anchor="w")
+        ttk.Label(body, text="手机续聊设置检查", font=("TkDefaultFont", 15, "bold")).pack(anchor="w", pady=(3, 5))
+        ttk.Label(body, text="当前会话：" + _short_title(target.title), wraplength=410,
+                  justify="left").pack(anchor="w")
+        ttk.Label(body, text="只检查现有配置和证书。不会启动服务、导入信任或配对设备。",
+                  wraplength=410, justify="left").pack(anchor="w", pady=(4, 10))
+        files = ttk.LabelFrame(body, text="已有 TLS 文件", padding=(9, 6))
+        files.pack(fill="x")
+        files.columnconfigure(1, weight=1)
+        self._choices, self._buttons = {}, {}
+        for index, (role, title) in enumerate(_FIELDS):
+            variable = self._choices[role] = tk.StringVar(master=win)
+            ttk.Label(files, text=title).grid(row=index, column=0, sticky="w", padx=(3, 8), pady=3)
+            ttk.Label(files, textvariable=variable).grid(row=index, column=1, sticky="w", pady=3)
+            button = self._buttons[role] = ttk.Button(files, text="选取…", command=lambda r=role: self._pick(r))
+            button.grid(row=index, column=2, sticky="e", pady=3)
+        ttk.Label(body, text="连接目标：本机 127.0.0.1 · 端口尚未分配").pack(anchor="w", pady=(8, 1))
+        ttk.Label(body, text="设备状态：尚未配对").pack(anchor="w")
+        self._heading, self._detail = tk.StringVar(master=win), tk.StringVar(master=win)
+        ttk.Label(body, textvariable=self._heading, font=("TkDefaultFont", 10, "bold")).pack(anchor="w", pady=(8, 1))
+        ttk.Label(body, textvariable=self._detail, wraplength=410, justify="left").pack(anchor="w")
+        bar = ttk.Frame(body)
+        bar.pack(fill="x", pady=(10, 0))
+        ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
+        self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
+        self._check.pack(side="right", padx=(0, 8))
+        self._render()
+        self._timer = win.after(100, self._pump)
+
+    def _pick(self, role):
+        self.preview.pick(role)
+        if not self.preview.closed:
+            self._render()
+
+    def _begin(self):
+        self.preview.begin()
+        self._render()
+
+    def _render(self):
+        self._heading.set(self.preview.notice[0])
+        self._detail.set(self.preview.notice[1])
+        for role, button in self._buttons.items():
+            self._choices[role].set("已选择" if self.preview.chosen(role) else "未选择")
+            button.configure(state="normal" if self.preview.can_choose else "disabled")
+        self._check.configure(state="normal" if self.preview.can_check else "disabled")
+
+    def _pump(self):
+        self._timer = None
+        self.preview.poll()
+        if not self.preview.closed:
+            self._render()
+            if not self.preview.stale:
+                self._timer = self.window.after(100, self._pump)
+
+    def refresh_scope(self):
+        self.preview.poll()
+        if not self.preview.closed:
+            self._render()
+
+    def _teardown(self):
+        self.preview.close()
+        if self._timer is not None:
+            timer, self._timer = self._timer, None
+            self.window.after_cancel(timer)
+
+    def _destroyed(self, event):
+        if event.widget is self.window:
+            self._teardown()
+
+    def close(self):
+        if not self.preview.closed:
+            self._teardown()
+            self.window.destroy()

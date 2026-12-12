@@ -7,10 +7,12 @@ store attachments, enqueue the finished batch and publish a local result.
 The only eligible task is an explicit, already-linked, deterministic literal
 field lookup. Doc bytes do not enter chat, an assistant prompt or a model.
 """
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest, digest as mac
+from os import getpid
 from pathlib import Path
 import re
 from secrets import token_bytes, token_urlsafe
@@ -18,6 +20,7 @@ import sqlite3
 from threading import get_ident
 from time import monotonic
 from unicodedata import category
+from weakref import WeakSet
 
 from assistant_store import AssistantStore, TURN_ID
 from inbox import _filename, _scope_key
@@ -26,6 +29,7 @@ from mobile_backend_local import bind_local_status_backend, _main_database
 from mobile_grants import _ID, _match
 from mobile_owner_workspace import _Workspace
 from mobile_pairing_owner import PairedPhone
+from mobile_readonly_protocol import TrustedMobileEndpoint
 from mobile_sessions import IDLE_SESSION_TTL_S, _digest
 from server import FILE_LIMIT, Problem, Workbench, _NativeAttachmentIntent, text_file
 
@@ -35,6 +39,10 @@ MAX_ACTIVE_GRANTS = 8
 _WORKBENCH_LOCK_SECONDS = .25
 _NATIVE_PROOF_SECONDS = 1.0
 ATTACHMENT_GRANT_SECONDS = 15 * 60
+BROWSER_ATTACHMENT_PROOF_SECONDS = 45
+_BROWSER_PROOF = re.compile(r"[A-Za-z0-9_-]{66}\Z")
+_BROWSER_DOMAIN = b"dot.mobile.browser.attachments.upload.v1\0"
+_BROWSER_VERSION = b"\x01"
 _EVENT = re.compile(r"fp-attachment-v1:([0-9a-f-]{36}):([0-9a-f]{64})\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _EXTENSIONS = frozenset({".txt", ".log"})
@@ -93,6 +101,55 @@ def _safe_file(name, data):
         return False
 
 
+@dataclass(frozen=True, repr=False, eq=False)
+class _LiveAttachmentAuthority:
+    issuer: object
+    transaction: sqlite3.Connection
+    task_id: str
+    expected: int
+    device_id: str
+    instruction_digest: bytes
+    checked_at: int
+    expires_at: int
+    absolute_session_expiry: int
+
+
+class _BrowserAttachmentPort:
+    """An in-process binding, never built from a browser request."""
+    def __init__(self, endpoint, task_id, expected):
+        self.endpoint = endpoint
+        self._task_id, self._expected = task_id, expected
+        self._key = token_bytes(32)
+        self._pid = getpid()
+
+    def _mac(self, workspace, thread, grant, device, prefix):
+        fields = (workspace.encode("ascii"), self.endpoint.origin.encode("ascii"),
+                  bytes.fromhex(thread), bytes.fromhex(self._task_id), bytes([self._expected]),
+                  bytes.fromhex(device["device_id"]), device["session_digest"], device["csrf_digest"],
+                  grant["grant_digest"], grant["instruction_digest"], grant["expires_at"].to_bytes(8, "big"),
+                  prefix)
+        return mac(self._key, _BROWSER_DOMAIN + b"".join(
+            len(value).to_bytes(2, "big") + value for value in fields), "sha256")
+
+    def _issue(self, workspace, thread, grant, device, now, until):
+        prefix = _BROWSER_VERSION + now.to_bytes(8, "big") + until.to_bytes(8, "big")
+        sealed = prefix + self._mac(workspace, thread, grant, device, prefix)
+        return urlsafe_b64encode(sealed).decode("ascii").rstrip("=")
+
+    def _verify(self, workspace, thread, grant, device, proof, now, limit):
+        if type(proof) is not str or len(proof) != 66 or not _BROWSER_PROOF.fullmatch(proof):
+            return None
+        raw = urlsafe_b64decode(proof + "==")
+        if (len(raw) != 49 or raw[:1] != _BROWSER_VERSION
+                or urlsafe_b64encode(raw).decode("ascii").rstrip("=") != proof):
+            return None
+        start = int.from_bytes(raw[1:9], "big")
+        end = int.from_bytes(raw[9:17], "big")
+        if not start <= now < end <= min(limit, start + BROWSER_ATTACHMENT_PROOF_SECONDS):
+            return None
+        return end if compare_digest(raw[17:], self._mac(workspace, thread, grant, device, raw[:17])) else None
+
+
 class _AttachmentAdmission:
     def __init__(self, workspace, workbench, selected_thread):
         self._workspace = workspace
@@ -129,6 +186,8 @@ class _AttachmentAdmission:
                    AND d.session_digest=mobile_attachment_grant.session_digest
                    AND g.kind='thread' AND g.object_id=mobile_attachment_grant.thread_id)""")
         self._issued = None
+        self._authority_issuer = object()
+        self._browser_ports = WeakSet()
         self._port = workbench._bind_native_attachments(self._take_intent)
 
     def close(self):
@@ -136,6 +195,7 @@ class _AttachmentAdmission:
         with self._workspace._lock:
             self._closed = True
             self._issued = None
+            self._browser_ports.clear()
 
     def _take_intent(self, proof):
         # Workbench calls this with its lock held. It must not reacquire the
@@ -342,9 +402,67 @@ class _AttachmentAdmission:
         except _ERRORS:
             return False
 
+    def _grant_and_device(self, db, now, task_id, expected, session):
+        grant = db.execute("""SELECT * FROM mobile_attachment_grant
+              WHERE task_id=? AND thread_id=? AND expected=? AND expires_at>?
+        """, (task_id, self._selected, expected, now)).fetchone()
+        if grant is None or not compare_digest(grant["session_digest"], session):
+            return None
+        device = self._device(db, now, grant["device_id"])
+        if device is None or not compare_digest(device["session_digest"], session):
+            return None
+        return grant, device, min(grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])
+
+    def _live_authority(self, db, now, task_id, expected, grant, device, until):
+        return _LiveAttachmentAuthority(self._authority_issuer, db, task_id, expected, device["device_id"],
+                                        grant["instruction_digest"], now, until, device["absolute_expires_at"])
+
+    def _admit_live(self, authority, event_id, filename, data):
+        # A caller cannot carry these fields across transactions, grant
+        # generations, or the app writer wait. No wire code calls this directly.
+        if (type(authority) is not _LiveAttachmentAuthority or authority.issuer is not self._authority_issuer
+                or not authority.transaction.in_transaction or not self._alive()):
+            return None
+        db = authority.transaction
+        task_id, expected, device = authority.task_id, authority.expected, authority.device_id
+        payload_hash = sha256(data).hexdigest()
+        secret = self._secret(db)
+        with self._app() as app:
+            task = self._task(task_id, expected, device, secret, pinned=authority.instruction_digest) if app else None
+            checked = self._sessions._read_clock()
+            if task is None or not self._alive() or not authority.checked_at <= checked < authority.expires_at:
+                return None
+            bound_event = self._event_key(secret, device=device, task_id=task_id,
+                                          expected=expected, instruction=task.instruction_digest,
+                                          event_id=event_id, filename=filename, digest=payload_hash)
+            # The same original event with changed payload still matches
+            # here, so changing bytes cannot fill a second slot.
+            matching = next((row for row in task.files if _EVENT.fullmatch(row["event_id"])[1] == event_id), None)
+            scope = dict(secret=secret, device=device, task_id=task_id, expected=expected,
+                         instruction=task.instruction_digest, issued_at=checked, expires_at=authority.expires_at)
+            if matching is not None:
+                if (matching["filename"] != filename or not compare_digest(matching["digest"], payload_hash)
+                        or not self._use_native("check", **scope)):
+                    return None
+                out = MobileAttachmentReceipt(expected, len(task.files), task.state, True)
+            else:
+                if task.state != "collecting" or not self._use_native(
+                        "receive", event_id=bound_event, filename=filename, data=data, **scope):
+                    return None
+                admitted = self._task(task_id, expected, device, secret, pinned=task.instruction_digest)
+                if (admitted is None or len(admitted.files) != len(task.files) + 1
+                        or admitted.files[-1]["event_id"] != bound_event):
+                    return None
+                out = MobileAttachmentReceipt(expected, len(admitted.files), admitted.state, False)
+        # Only a scoped admission or identical replay refreshes idle; the
+        # exact grant generation and browser purpose-proof expiry never move.
+        db.execute("UPDATE mobile_device SET idle_expires_at=? WHERE device_id=?",
+                   (min(checked + IDLE_SESSION_TTL_S, authority.absolute_session_expiry), device))
+        return out
+
     def receive(self, *, thread_id, task_id, expected, event_id, filename, data, session_secret,
                 csrf_secret, grant_reference):
-        """Trusted caller entry. A future listener still needs its own TLS/ingress policy."""
+        """Existing native in-process admission with raw trusted write proof."""
         if not self._scope(thread_id, task_id, expected) or not _event_id(event_id):
             return None
         if any(type(value) is not str or len(value) != 43
@@ -355,64 +473,93 @@ class _AttachmentAdmission:
         proof = _digest("attachment-grant", grant_reference)
         if session is None or csrf is None or proof is None or not _safe_file(filename, data):
             return None
-        payload_hash = sha256(data).hexdigest()
         try:
             with self._section() as section:
                 if section is None:
                     return None
                 db, now = section
-                grant = db.execute("""SELECT * FROM mobile_attachment_grant
-                    WHERE task_id=? AND thread_id=? AND expected=? AND expires_at>?
-                """, (task_id, self._selected, expected, now)).fetchone()
-                if (grant is None or not compare_digest(grant["session_digest"], session)
-                        or not compare_digest(grant["grant_digest"], proof)):
+                resolved = self._grant_and_device(db, now, task_id, expected, session)
+                if resolved is None:
                     return None
-                device = self._device(db, now, grant["device_id"])
-                if (device is None or not compare_digest(device["session_digest"], session)
-                        or not compare_digest(device["csrf_digest"], csrf)):
+                grant, device, until = resolved
+                if not compare_digest(grant["grant_digest"], proof) or not compare_digest(device["csrf_digest"], csrf):
                     return None
-                secret = self._secret(db)
-                with self._app() as app:
-                    task = self._task(task_id, expected, device["device_id"], secret,
-                                      pinned=grant["instruction_digest"]) if app else None
-                    checked = self._sessions._read_clock()
-                    expires_at = min(grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])
-                    if task is None or not self._alive() or not now <= checked < expires_at:
-                        return None
-                    bound_event = self._event_key(secret, device=device["device_id"], task_id=task_id,
-                                                  expected=expected, instruction=task.instruction_digest,
-                                                  event_id=event_id, filename=filename, digest=payload_hash)
-                    # The same original event with different payload also
-                    # matches here, so changing bytes cannot fill a second slot.
-                    matching = next((row for row in task.files if _EVENT.fullmatch(row["event_id"])[1] == event_id),
-                                    None)
-                    if matching is not None:
-                        if (matching["filename"] != filename or not compare_digest(matching["digest"], payload_hash)
-                                or not self._use_native("check", secret=secret, device=device["device_id"],
-                                                        task_id=task_id, expected=expected,
-                                                        instruction=task.instruction_digest, issued_at=checked,
-                                                        expires_at=expires_at)):
-                            return None
-                        out = MobileAttachmentReceipt(expected, len(task.files), task.state, True)
-                    else:
-                        if task.state != "collecting":
-                            return None
-                        if not self._use_native("receive", secret=secret, device=device["device_id"],
-                                                task_id=task_id, expected=expected,
-                                                instruction=task.instruction_digest, event_id=bound_event,
-                                                issued_at=checked, expires_at=expires_at,
-                                                filename=filename, data=data):
-                            return None
-                        admitted = self._task(task_id, expected, device["device_id"], secret,
-                                              pinned=task.instruction_digest)
-                        if (admitted is None or len(admitted.files) != len(task.files) + 1
-                                or admitted.files[-1]["event_id"] != bound_event):
-                            return None
-                        out = MobileAttachmentReceipt(expected, len(admitted.files), admitted.state, False)
-                # Only a verified scoped admission/identical replay can renew
-                # idle time. The receipt/authority expiry itself never extends.
-                db.execute("UPDATE mobile_device SET idle_expires_at=? WHERE device_id=?",
-                           (min(checked + IDLE_SESSION_TTL_S, device["absolute_expires_at"]), device["device_id"]))
+                authority = self._live_authority(db, now, task_id, expected, grant, device, until)
+                out = self._admit_live(authority, event_id, filename, data)
+            return out if self._alive() else None
+        except _ERRORS:
+            return None
+
+    def _bind_browser(self, endpoint, task_id, expected):
+        if (type(endpoint) is not TrustedMobileEndpoint
+                or not self._scope(self._selected, task_id, expected)):
+            return None
+        with self._workspace._lock:
+            if self._closed or not self._workspace._ready() or len(self._browser_ports) >= MAX_ACTIVE_GRANTS:
+                return None
+            # A per-instance key also fences another protocol assembly at
+            # the exact same endpoint without moving any native grant.
+            port = _BrowserAttachmentPort(endpoint, task_id, expected)
+            self._browser_ports.add(port)
+            return port
+
+    def _browser_resolve(self, db, now, port, session):
+        if (type(port) is not _BrowserAttachmentPort or port not in self._browser_ports
+                or port._pid != getpid() or not self._alive()):
+            return None
+        return self._grant_and_device(db, now, port._task_id, port._expected, session)
+
+    def _browser_bootstrap(self, port, session_secret):
+        session = _digest("session", session_secret)
+        if session is None:
+            return None
+        try:
+            with self._section() as section:
+                if section is None:
+                    return None
+                db, now = section
+                resolved = self._browser_resolve(db, now, port, session)
+                if resolved is None:
+                    return None
+                grant, device, limit = resolved
+                until = min(limit, now + BROWSER_ATTACHMENT_PROOF_SECONDS)
+                proof = port._issue(self._sessions._scope, self._selected, grant, device, now, until)
+                out = {"expected": port._expected, "expires_at": until, "upload_proof": proof}
+            return out if self._alive() else None
+        except _ERRORS:
+            return None
+
+    def _browser_authority(self, db, now, port, session, proof):
+        resolved = self._browser_resolve(db, now, port, session)
+        if resolved is None:
+            return None
+        grant, device, limit = resolved
+        until = port._verify(self._sessions._scope, self._selected, grant, device, proof, now, limit)
+        if until is None:
+            return None
+        return self._live_authority(db, now, port._task_id, port._expected, grant, device, until)
+
+    def _browser_receive(self, port, session_secret, proof, event_id, filename, data):
+        session = _digest("session", session_secret)
+        if session is None or not _event_id(event_id) or not _safe_file(filename, data):
+            return None
+        try:
+            with self._section() as section:
+                if section is None:
+                    return None
+                db, now = section
+                authority = self._browser_authority(db, now, port, session, proof)
+                if authority is None:
+                    return None
+                out = self._admit_live(authority, event_id, filename, data)
+            if type(out) is not MobileAttachmentReceipt:
+                return None
+            # A commit is durable even if another owner action wins before
+            # response publication. Refuse the receipt in that case, without
+            # holding any lock across actual wire delivery.
+            with self._section() as section:
+                if section is None or self._browser_authority(*section, port, session, proof) is None:
+                    return None
             return out if self._alive() else None
         except _ERRORS:
             return None

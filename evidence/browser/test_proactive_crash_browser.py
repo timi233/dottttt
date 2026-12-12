@@ -1,0 +1,299 @@
+"""A real Workbench process crash, restored task alerts, and a lost read receipt.
+
+Run: CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_proactive_crash_browser.py
+Only disposable loopback hosts and fixed synthetic model replies. No files uploaded.
+"""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
+
+from playwright.sync_api import expect, sync_playwright
+
+from assistant_desktop import AssistantAPI as DesktopClient, BASE
+from desktop import ClientError
+from server import ThreadingHTTPServer
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL = "proactive-crash-synthetic"
+MODEL_PATH = "/v1/chat/completions"
+ALERTS = BASE + "/alerts"
+FIRST = "合成纯文本任务：运行中的进程被中断"
+SECOND = "合成纯文本任务：关窗后完成的排队任务"
+RESULT = "合成模型的固定结果：仅用于核对通知链接。"
+LATE = "合成的迟到回复：不能给中断任务生成成功通知。"
+READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+?)/  \[local-model\]\r?$", re.M)
+
+
+@contextmanager
+def model_capture():
+    started = {FIRST: Event(), SECOND: Event()}
+    release = {FIRST: Event(), SECOND: Event()}
+    late_attempt = Event()
+    received, lock = [], Lock()
+
+    def calls():
+        with lock:
+            return tuple(received)
+
+    class Capture(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.connection.settimeout(5)
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            content = json.loads(request["messages"][-1]["content"])
+            task = content.get("任务")
+            # Record an unknown shape categorically: no arbitrary body output.
+            known = (self.path == MODEL_PATH and request["model"] == MODEL and request["stream"] is False
+                     and set(content) == {"任务", "附件"} and content["附件"] == [] and task in started)
+            with lock:
+                received.append(task if known else "unexpected")
+            if known:
+                started[task].set()
+            success = known and release[task].wait(25)
+            text = LATE if task == FIRST else RESULT
+            body = ({"choices": [{"finish_reason": "stop", "message": {"content": text}}]} if success else {})
+            encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            try:
+                self.send_response(200 if success else 503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+            except OSError:
+                pass  # Expected when the killed process has already lost its socket.
+            finally:
+                if task == FIRST and success:
+                    late_attempt.set()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Capture) as server:
+        runner = Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
+        runner.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}{MODEL_PATH}", started, release, late_attempt, calls
+        finally:
+            for gate in release.values():
+                gate.set()
+            server.shutdown()
+            runner.join(5)
+            assert not runner.is_alive(), "synthetic provider did not stop"
+
+
+@contextmanager
+def application(folder, model_url, generation):
+    # Every launch is the unmodified production CLI in a real child OS process.
+    logfile = folder / f"instance-{generation}.log"
+    with logfile.open("wb") as stream:
+        child = subprocess.Popen([
+            sys.executable, "-B", "-u", str(ROOT / "server.py"), "--db", str(folder / "assistant.sqlite"),
+            "--port", "0", "--model", MODEL, "--model-url", model_url,
+        ], stdout=stream, stderr=subprocess.STDOUT, cwd=folder,
+            env={**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "PYTHONUTF8": "1"})
+        try:
+            end = monotonic() + 20
+            while monotonic() < end:
+                match = READY.search(logfile.read_bytes())
+                if child.poll() is not None:
+                    raise AssertionError(f"server lifetime {generation} exited before readiness")
+                if match:
+                    yield int(match[1]), child
+                    return
+                sleep(.025)
+            raise AssertionError(f"server lifetime {generation} did not reach readiness")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+
+
+@contextmanager
+def browser_tab(browser, port):
+    origin = f"http://127.0.0.1:{port}"
+    context = browser.new_context(viewport={"width": 1365, "height": 900})
+    violations, errors = [], []
+
+    def only_origin(route):
+        if not route.request.url.startswith(origin + "/"):
+            violations.append(True)
+            route.abort()
+        else:
+            route.continue_()
+
+    context.route("**/*", only_origin)
+    page = context.new_page()
+    page.on("pageerror", lambda _error: errors.append(True))
+    try:
+        yield page, origin
+        assert not violations and not errors, "unexpected browser page request or JavaScript error"
+    finally:
+        context.close()
+
+
+def create_pure_text(page, label):
+    expect(page.locator("#textMode")).to_be_visible()
+    page.locator("#textOnly").check()
+    page.locator("#prompt").fill(label)
+    page.locator("#create").click()
+    expect(page.locator("#instruction")).to_have_text(label)
+    expect(page.locator("#counts")).to_have_text("纯文本任务（无附件）")
+
+
+def alert_rows(client):
+    return client.request(BASE)["alerts"]
+
+
+def assert_cards(rows, outcomes):
+    assert len(rows) == len(outcomes)
+    assert {(row["id"], row["task_id"], row["outcome"], row["state"]) for row in rows} == {
+        ("task:" + key, key, outcome, "unread") for key, outcome in outcomes
+    }
+
+
+def wait_complete(client, key):
+    until = monotonic() + 8
+    while monotonic() < until:
+        row = client.task(key)
+        if row["state"] in ("complete", "failed"):
+            assert row["state"] == "complete"
+            return row
+        sleep(.025)
+    raise AssertionError("queued replacement-process task did not reach a terminal state")
+
+
+def alert_link(page, label, task, completed):
+    card = page.locator("#alerts li").filter(has_text=label)
+    expect(card).to_have_count(1)
+    prefix = "任务结果已就绪" if completed else "任务未完成"
+    expect(card.locator("p")).to_have_text(f"{prefix} · {label}")
+    link = card.get_by_role("link", name="查看结果" if completed else "查看任务", exact=True)
+    expect(link).to_have_attribute("href", "/#task=" + task)
+    return card, link
+
+
+def verify(browser, folder, model_url, started, release, late_attempt, calls):
+    with application(folder, model_url, 1) as (port, child):
+        native = DesktopClient(port)
+        with browser_tab(browser, port) as (page, origin):
+            page.goto(origin + "/")
+            create_pure_text(page, FIRST)
+            assert started[FIRST].wait(7) and calls() == (FIRST,)
+            page.locator("#new").click()
+            create_pure_text(page, SECOND)
+            keys = {row["instruction"]: row["batch_id"] for row in native.tasks()}
+            assert set(keys) == {FIRST, SECOND}
+            interrupted, queued = keys[FIRST], keys[SECOND]
+            assert native.task(interrupted)["state"] == "running"
+            assert native.task(queued)["state"] == "queued"
+            page.goto(origin + "/assistant")
+            expect(page.locator("#alertCount")).to_have_text("(0)")
+            expect(page.locator("#alerts")).to_contain_text("暂无未读通知。")
+            assert alert_rows(native) == []
+        # All browser clients are closed and the model hasn't replied.
+        assert child.poll() is None and calls() == (FIRST,)
+        child.kill()
+        assert child.wait(6) != 0
+
+    with application(folder, model_url, 2) as (port, _child):
+        native = DesktopClient(port)
+        assert started[SECOND].wait(7) and calls() == (FIRST, SECOND)
+        failed = native.task(interrupted)
+        assert failed["state"] == "failed" and failed["result"] is None
+        assert "上次服务中断" in failed["error"]
+        assert native.task(queued)["state"] == "running"
+        assert_cards(alert_rows(native), {(interrupted, "failed")})
+        # The old provider attempts to write after the original process died.
+        release[FIRST].set()
+        assert late_attempt.wait(4)
+        assert native.task(interrupted) == failed
+        assert_cards(alert_rows(native), {(interrupted, "failed")})
+
+        # No browser was open during either transition. Complete the queued
+        # control in this replacement process before opening a fresh browser.
+        release[SECOND].set()
+        complete = wait_complete(native, queued)
+        assert complete["result"] == {"mode": "local-model", "text": RESULT, "files": []}
+        assert calls() == (FIRST, SECOND)
+        assert_cards(alert_rows(native), {(interrupted, "failed"), (queued, "complete")})
+
+        with browser_tab(browser, port) as (page, origin):
+            page.goto(origin + "/assistant")
+            expect(page.locator("#alertCount")).to_have_text("(2)")
+            _, failure_link = alert_link(page, FIRST, interrupted, False)
+            failure_link.click()
+            expect(page.locator("#instruction")).to_have_text(FIRST)
+            expect(page.locator("#state")).to_have_text("失败")
+            expect(page.locator("#hint")).to_contain_text("上次服务中断")
+            expect(page.locator("#result")).to_be_hidden()
+            expect(page.locator("#downloadResult")).to_be_hidden()
+
+            page.goto(origin + "/assistant")
+            _, result_link = alert_link(page, SECOND, queued, True)
+            result_link.click()
+            expect(page.locator("#instruction")).to_have_text(SECOND)
+            expect(page.locator("#state")).to_have_text("已完成")
+            expect(page.locator("#result")).to_have_text(RESULT)
+
+            page.goto(origin + "/assistant")
+            failure, _ = alert_link(page, FIRST, interrupted, False)
+            read = {"id": "task:" + interrupted, "dismiss": True}
+            committed = []
+
+            def lose_response(route):
+                assert route.request.method == "POST" and route.request.post_data_json == read
+                # Execute the actual production mutation; drop only its
+                # browser-facing response after observing the real receipt.
+                receipt = route.fetch(timeout=6000, max_redirects=0)
+                committed.append(receipt.status == 200 and receipt.json() == {"ok": True})
+                route.abort("aborted")
+
+            page.route(origin + ALERTS, lose_response)
+            failure.get_by_role("button", name="标为已读", exact=True).click()
+            expect(page.locator("#notice")).to_have_text("无法联系本机服务，请确认服务仍在运行。")
+            assert committed == [True]
+            assert_cards(alert_rows(native), {(queued, "complete")})
+            try:
+                native.request(ALERTS, read)
+            except ClientError as error:
+                assert str(error) == "记录不存在或状态已改变"
+            else:
+                raise AssertionError("duplicate acknowledgement must not report a second mutation")
+            assert_cards(alert_rows(native), {(queued, "complete")})
+
+    with application(folder, model_url, 3) as (port, _child), browser_tab(browser, port) as (page, origin):
+        native = DesktopClient(port)
+        page.goto(origin + "/assistant")
+        expect(page.locator("#alertCount")).to_have_text("(1)")
+        expect(page.locator("#alerts")).not_to_contain_text(FIRST)
+        alert_link(page, SECOND, queued, True)
+        assert_cards(alert_rows(native), {(queued, "complete")})
+        assert native.task(interrupted) == failed and native.task(queued) == complete
+        assert calls() == (FIRST, SECOND), "reopening must not rerun either task or its notification"
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="dot-proactive-crash-") as tmp, model_capture() as model, sync_playwright() as pw:
+        expect.set_options(timeout=8000)
+        browser = pw.chromium.launch(executable_path=os.environ["CHROME"], args=[
+            "--no-sandbox", "--no-proxy-server", "--disable-background-networking", "--disable-component-update",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ])
+        try:
+            verify(browser, Path(tmp), *model)
+            print(f"PASS: Chromium {browser.version}; real crash, one failure + one completion, exact links, "
+                  "lost mark-read response, duplicate denied, no resurrection across restart.")
+        finally:
+            browser.close()

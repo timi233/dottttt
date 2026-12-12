@@ -1,0 +1,338 @@
+"""Headless owner state + actual Tk preview; entirely synthetic, no sockets."""
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from types import SimpleNamespace
+import os
+import tkinter as tk
+import unittest
+from unittest.mock import Mock, patch
+
+from assistant_store import AssistantStore
+import mobile_desktop_phone_setup_dialog as dialog
+from mobile_desktop_phone_setup import DesktopPhoneContext, DesktopPhoneSetupView, DesktopPhoneTLSFiles
+import test_mobile_desktop_phone_setup as certificate_test
+import windows_launcher as launcher
+
+
+_A = "1" * 32
+_B = "2" * 32
+_MODEL_URL = "http://127.0.0.1:11434/v1/chat/completions"
+_MODEL = "synthetic-local-model"
+_PRIVATE = "/private/fixture-do-not-render.key"
+_ROLES = ("certificate", "private_key", "trust_bundle")
+_VERIFIED = DesktopPhoneSetupView("validated_local_only", "fixture", "服务没有启动，也没有配对。", "offline_verified")
+
+
+class SafeOnlyResult:
+    view = _VERIFIED
+
+    @property
+    def prepared(self):
+        raise AssertionError("preview must not retrieve enablement fields")
+
+
+class PreviewHeadlessTests(unittest.TestCase):
+    def setUp(self):
+        context = DesktopPhoneContext(object(), "/local/workspace.sqlite", _A, _MODEL, _MODEL_URL)
+        self.current = self.target = dialog.DesktopPhoneSetupTarget(context, 12, "当前会话合成名")
+        self.picks = []
+        self.selection = _PRIVATE
+        self.state = dialog.DesktopPhoneSetupPreview(self.target, lambda: self.current, self.pick)
+
+    def pick(self, role):
+        self.picks.append(role)
+        return self.selection
+
+    def choose_all(self):
+        for role in _ROLES:
+            self.assertTrue(self.state.pick(role))
+
+    def test_no_automatic_check_and_only_safe_result_is_displayed(self):
+        queued = []
+        with patch.object(dialog, "_launch", side_effect=queued.append), \
+             patch.object(dialog, "check_desktop_phone_setup", return_value=SafeOnlyResult()) as validate:
+            self.assertFalse(self.state.can_check)
+            self.assertFalse(self.state.begin())
+            self.choose_all()
+            self.assertTrue(self.state.can_check)
+            self.assertNotIn(_PRIVATE, repr(self.state.notice))
+            self.assertEqual(self.picks, list(_ROLES))
+            validate.assert_not_called()
+            self.assertTrue(self.state.begin())
+            self.assertFalse(self.state.begin())
+            self.assertFalse(self.state.pick("certificate"))
+            self.assertTrue(self.state.busy)
+            self.state.poll()
+            self.assertEqual(self.state.notice, dialog._CHECKING)
+            (already_queued,) = queued
+            already_queued()
+            self.state.poll()
+            validate.assert_called_once_with(enabled=True, context=self.target.context, confirmed_thread_id=_A,
+                tls_files=DesktopPhoneTLSFiles(_PRIVATE, _PRIVATE, _PRIVATE))
+            self.assertEqual(self.state.notice[0], "只完成检查 · 尚未配对")
+            self.assertNotIn(_PRIVATE, repr(self.state.notice))
+
+    def test_cancelled_picker_discards_this_choice_only_and_no_automatic_retry(self):
+        with patch.object(dialog, "check_desktop_phone_setup", side_effect=AssertionError("no check")):
+            self.choose_all()
+            self.selection = ""
+            self.assertFalse(self.state.pick("private_key"))
+            self.assertFalse(self.state.chosen("private_key"))
+            self.assertTrue(self.state.chosen("certificate"))
+            self.assertFalse(self.state.can_check)
+            self.assertEqual(self.state.notice[0], "未选择文件")
+
+    def test_aba_selection_and_close_cancel_queued_worker_before_reads(self):
+        for close in (False, True):
+            with self.subTest(close=close):
+                self.setUp()
+                self.choose_all()
+                queued = []
+                with patch.object(dialog, "_launch", side_effect=queued.append), \
+                     patch.object(dialog, "check_desktop_phone_setup") as check:
+                    self.assertTrue(self.state.begin())
+                    if close:
+                        self.state.close()
+                    else:
+                        self.current = replace(self.target, selection_generation=14)
+                        self.state.poll()
+                        self.assertTrue(self.state.stale)
+                        self.assertEqual(self.state.notice, dialog._STALE)
+                    queued[0]()
+                    self.state.poll()
+                    check.assert_not_called()
+                    self.assertFalse(self.state.busy or self.state.can_choose)
+                    self.assertTrue(all(not self.state.chosen(role) for role in _ROLES))
+
+    def test_late_picker_and_late_result_are_both_discarded_on_selection_change(self):
+        def nested_picker(_role):
+            self.current = replace(self.target, context=replace(self.target.context, selected_thread_id=_B),
+                                   selection_generation=13)
+            return _PRIVATE
+
+        state = dialog.DesktopPhoneSetupPreview(self.target, lambda: self.current, nested_picker)
+        self.assertFalse(state.pick("private_key"))
+        self.assertFalse(state.chosen("private_key"))
+        self.assertTrue(state.stale)
+        self.current = self.target
+        self.choose_all()
+
+        def checking(**_args):
+            self.current = replace(self.target, selection_generation=99)
+            return SafeOnlyResult()
+
+        with patch.object(dialog, "_launch", side_effect=lambda fn: fn()), \
+             patch.object(dialog, "check_desktop_phone_setup", side_effect=checking):
+            self.state.begin()
+            self.state.poll()
+        self.assertEqual(self.state.notice, dialog._STALE)
+
+    def test_offline_model_error_and_unexpected_exception_are_actionable_and_sanitized(self):
+        missing = replace(self.target, context=replace(self.target.context, model=None))
+        model_required = dialog.DesktopPhoneSetupPreview(missing, lambda: missing, self.pick)
+        self.assertFalse(model_required.can_choose)
+        self.assertEqual(model_required.notice[0], "需要现有的本机模型")
+        self.choose_all()
+        with patch.object(dialog, "_launch", side_effect=lambda fn: fn()), \
+             patch.object(dialog, "check_desktop_phone_setup", side_effect=ValueError(_PRIVATE)):
+            self.state.begin()
+            self.state.poll()
+        self.assertEqual(self.state.notice, dialog._FAILED)
+        self.assertNotIn(_PRIVATE, repr(self.state.notice))
+
+    def test_exact_installed_window_action_reuses_dialog_and_invalidates_on_selection(self):
+        installed = object.__new__(launcher.InstalledWindow)
+        installed._installed_mobile = None
+        installed._phone_setup_context = lambda thread: replace(self.target.context, selected_thread_id=thread)
+        installed._phone_setup_dialog = None
+        installed._phone_setup_generation = 0
+        installed.root = object()
+        installed.chat_id = None
+        installed.chat_title = SimpleNamespace(get=lambda: "Visible fixture title")
+        installed.thread_rows = [{"id":_A}, {"id":_B}]
+        installed.status = Mock()
+
+        def render_native(_root, target, current):
+            self.assertEqual(target.context.selected_thread_id, installed.chat_id)
+            preview = dialog.DesktopPhoneSetupPreview(target, current, lambda _role: "")
+            return SimpleNamespace(window=Mock(), preview=preview, refresh_scope=preview.poll, close=preview.close)
+
+        def activate(window, identifier):
+            window.chat_id = identifier
+
+        with patch.object(dialog, "DesktopPhoneSetupDialog", side_effect=render_native) as opened,              patch.object(launcher.AssistantWindow, "activate", new=activate),              patch.object(launcher.AssistantWindow, "open_mobile_devices", side_effect=AssertionError("no pairing dialog")):
+            installed.open_mobile_devices()
+            installed.status.set.assert_called_once()
+            opened.assert_not_called()
+            installed.activate(_A)
+            installed.open_mobile_devices()
+            first = installed._phone_setup_dialog
+            installed.open_mobile_devices()
+            first.window.lift.assert_called_once()
+            self.assertEqual(opened.call_count, 1)
+            installed.activate(_B)
+            self.assertTrue(first.preview.stale)
+            installed.activate(_A)
+            self.assertTrue(first.preview.stale)
+            installed.open_mobile_devices()
+            self.assertTrue(first.preview.closed)
+            self.assertEqual(opened.call_count, 2)
+            self.assertFalse(installed._phone_setup_dialog.preview.stale)
+            installed.close_phone_setup()
+            self.assertIsNone(installed._phone_setup_dialog)
+
+    def test_exact_tk_projection_never_renders_credential_input_or_arms_setup(self):
+        def variable():
+            return SimpleNamespace(set=Mock())
+
+        panel = object.__new__(dialog.DesktopPhoneSetupDialog)
+        panel.preview = self.state
+        panel._detail, panel._heading = variable(), variable()
+        panel._buttons = {role: Mock() for role in _ROLES}
+        panel._choices = {role: variable() for role in _ROLES}
+        panel._check = Mock()
+        self.state.pick("private_key")
+        panel._render()
+        panel._choices["private_key"].set.assert_called_once_with("已选择")
+        panel._check.configure.assert_called_with(state="disabled")
+        with patch.object(dialog, "_launch", side_effect=lambda fn: fn()),              patch.object(dialog, "check_desktop_phone_setup", return_value=SafeOnlyResult()):
+            self.choose_all()
+            panel._begin()
+            panel._check.configure.assert_called_with(state="disabled")
+            panel.preview.poll()
+            panel._render()
+        panel._heading.set.assert_called_with("只完成检查 · 尚未配对")
+        panel._detail.set.assert_called_with(_VERIFIED.detail)
+        exposed = repr(panel._heading.set.mock_calls) + repr(panel._detail.set.mock_calls)
+        self.assertNotIn(_PRIVATE, exposed)
+
+    def test_default_main_hands_only_ordinary_live_store_selector_to_gui(self):
+        with TemporaryDirectory(prefix="dot-native-preview-main-") as folder, \
+             patch.dict(os.environ, {"LOCALAPPDATA":folder}), \
+             patch.object(launcher.Backend, "start", return_value=29874), \
+             patch.object(launcher.Backend, "close"), patch.object(launcher, "run_gui") as run, \
+             patch.object(launcher, "run_trusted_mobile_desktop", side_effect=AssertionError("never enable")):
+            self.assertEqual(launcher.main(["--port", "29874", "--model", _MODEL]), 0)
+            args, kwargs = run.call_args
+            self.assertEqual(args, (29874, False))
+            self.assertEqual(set(kwargs), {"phone_setup_context"})
+            choose = kwargs["phone_setup_context"]
+            self.assertIs(type(choose.__self__), launcher.Backend)
+            self.assertIsNone(choose.__self__._mobile_loopback)
+            self.assertIsNone(choose(_A))  # no running backend in this test
+
+
+@unittest.skipUnless(certificate_test._OPENSSL and os.name == "posix", "disposable TLS fixture with Tk display")
+class NativeSetupPreviewTk(unittest.TestCase):
+    pair = classmethod(certificate_test.DesktopPhoneSetupChecks.pair.__func__)
+
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("a local virtual Tk display is required")
+        self.addCleanup(self.cleanup_ui)
+        self.root.geometry("960x660")
+        home = Path(self.enterContext(TemporaryDirectory(prefix="dot-native-preview-tk-"))).resolve()
+        self.db = home / "workspace.sqlite"
+        self.app = self.enterContext(closing(AssistantStore(self.db)))
+        self.thread, self.other = (self.app.new_thread(name) for name in ("预览会话甲", "预览会话乙"))
+        type(self).tls = home
+        self.cert, self.key = self.pair("disposable", "IP:127.0.0.1")
+        self.backend = launcher.Backend(self.db, 8765, _MODEL, _MODEL_URL)
+        self.backend._thread = SimpleNamespace(is_alive=lambda: True)
+        self.backend._server = SimpleNamespace(assistant=SimpleNamespace(store=self.app))
+        api = SimpleNamespace(port=8765, request=self.local_ui_request)
+        self.window = launcher.InstalledWindow(self.root, api, phone_setup_context=self.backend.phone_setup_context)
+        self.pump(lambda: bool(self.window.chat_id))
+
+    def cleanup_ui(self):
+        try:
+            if getattr(self, "window", None) is not None:
+                self.window.close_phone_setup()
+            launcher._clear_owned_timers(self.root)
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def local_ui_request(self, path, _body=None):
+        if path == "/api/assistant":
+            return {"threads":[self.thread, self.other], "model_enabled":True}
+        return {"messages":[]}
+
+    def pump(self, condition, seconds=2):
+        deadline = monotonic() + seconds
+        while monotonic() < deadline:
+            self.root.update()
+            if condition():
+                return
+            sleep(.005)
+        self.fail("native preview did not reach the expected UI state")
+
+    @contextmanager
+    def offline(self):
+        with patch("socket.socket", side_effect=AssertionError("no sockets in preview")), \
+             patch("socket.getaddrinfo", side_effect=AssertionError("no remote discovery")), \
+             patch("sqlite3.connect", side_effect=AssertionError("no second DB")), \
+             patch("mobile_first_party_host.open_first_party_mobile_host", side_effect=AssertionError("no listener")), \
+             patch.object(launcher, "run_trusted_mobile_desktop", side_effect=AssertionError("no enablement")):
+            yield
+
+    def test_existing_button_opens_previews_checks_disposable_cert_and_does_not_pair(self):
+        self.window.activate(self.thread["id"])
+        expected = self.backend.phone_setup_context(self.thread["id"])
+        self.assertIs(expected.assistant, self.app)
+        self.assertEqual(self.window.mobile_button.cget("text"), "手机续聊设置检查")
+        with self.offline(), patch("tkinter.filedialog.askopenfilename",
+            side_effect=[str(self.cert), str(self.key), str(self.cert)]) as pick:
+            self.window.mobile_button.invoke()
+            panel = self.window._phone_setup_dialog
+            self.assertIsNone(self.window._mobile_dialog)
+            self.assertEqual(panel._heading.get(), "尚未检查")
+            self.assertIn("disabled", panel._check.state())
+            pick.assert_not_called()
+            for role in _ROLES:
+                panel._buttons[role].invoke()
+                self.assertEqual(panel._choices[role].get(), "已选择")
+            self.assertNotIn("disabled", panel._check.state())
+            panel._check.invoke()
+            self.pump(lambda: panel._heading.get() == "只完成检查 · 尚未配对")
+            self.assertIn("服务尚未启动", panel._detail.get())
+            self.assertNotIn(self.key.name, panel._detail.get())
+            self.assertNotIn(str(self.db), panel._detail.get())
+            self.assertFalse(panel._check.winfo_reqwidth() <= 30)
+            self.assertEqual(pick.call_count, 3)
+            self.window.activate(self.other["id"])
+            self.assertEqual(panel._heading.get(), "当前会话已变化")
+            self.assertIn("disabled", panel._check.state())
+            self.window.activate(self.thread["id"])
+            self.assertEqual(panel._heading.get(), "当前会话已变化")
+            self.window.close_phone_setup()
+            self.assertFalse(panel.window.winfo_exists())
+            self.assertTrue(panel.preview.closed)
+            self.assertTrue(all(not panel.preview.chosen(r) for r in _ROLES))
+        self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
+
+    def test_no_selected_thread_or_cancelled_picker_never_validates(self):
+        with self.offline(), patch("tkinter.filedialog.askopenfilename", side_effect=[""]) as pick, \
+             patch.object(dialog, "check_desktop_phone_setup", side_effect=AssertionError("not asked")):
+            self.window.chat_id = None
+            self.window.mobile_button.invoke()
+            self.assertIsNone(self.window._phone_setup_dialog)
+            self.assertIn("先选定一个已有会话", self.window.status.get())
+            pick.assert_not_called()
+            self.window.activate(self.other["id"])
+            self.window.mobile_button.invoke()
+            panel = self.window._phone_setup_dialog
+            panel._buttons["private_key"].invoke()
+            self.assertEqual(panel._heading.get(), "未选择文件")
+            self.assertEqual(panel._choices["private_key"].get(), "未选择")
+            self.assertIn("disabled", panel._check.state())
+            self.window.close_phone_setup()
+
+
+if __name__ == "__main__":
+    unittest.main()
