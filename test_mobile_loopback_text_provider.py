@@ -1,17 +1,18 @@
 """Real loopback HTTP tests using only an in-process synthetic provider."""
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
-import socket
 from threading import Event, Lock, Thread
 from time import monotonic
 from types import MappingProxyType
 import unittest
+from unittest.mock import patch
 
 from assistant_api import MODEL_ERROR, OFFLINE
 from mobile_loopback_text_provider import LocalMobileTextUnavailable, LoopbackMobileTextProvider
 from mobile_model_call import MobileModelCallBoundary
 from mobile_model_context import MobileModelContext
+from server import ThreadingHTTPServer
 
 
 _USER = "你好，不要改变这段文字。"
@@ -140,12 +141,18 @@ class MobileLoopbackTextProviderTests(unittest.TestCase):
                 LoopbackMobileTextProvider("fixture", timeout_seconds=bad)
 
     def test_offline_http_errors_and_redirects_are_never_text_or_retried(self):
-        # Hold a bound but non-listening port to make connection refusal local.
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as offline:
-            offline.bind(("127.0.0.1", 0))
-            unavailable = LoopbackMobileTextProvider("fixture", offline.getsockname()[1], enabled=True)
+        # A bound-but-not-listening port may stall rather than refuse on Darwin.
+        # Exercise the actual refusal mapping deterministically; below, real
+        # loopback sockets still cover HTTP errors/redirects, and a separate
+        # real-wire test exercises the exact deadline for a stalled model.
+        with patch("http.client.HTTPConnection.connect", autospec=True,
+                   side_effect=ConnectionRefusedError) as dial:
+            unavailable = LoopbackMobileTextProvider("fixture", 11434, enabled=True)
             with self.assertRaisesRegex(LocalMobileTextUnavailable, "^unavailable$"):
                 unavailable(_context(_USER))
+            self.assertEqual(1, dial.call_count)
+            self.assertEqual(("127.0.0.1", 11434),
+                             (dial.call_args.args[0].host, dial.call_args.args[0].port))
 
         for status in (302, 503):
             with self.subTest(status=status):

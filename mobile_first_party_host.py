@@ -1,0 +1,369 @@
+"""Explicit first-party HTTPS phone host, currently literal loopback only.
+
+Trusted app code supplies already-open local owners, the owner's one selected
+conversation, an enabled local model, and existing certificate/key files
+outside the code directory. No runtime discovery, raw request logs, external
+listener, CLI, background model retries, or automatic startup is provided.
+Network publication and device trust are separate work, not implied here.
+"""
+from dataclasses import dataclass, field
+from email.utils import formatdate
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+from socketserver import TCPServer
+import ssl
+import stat
+from threading import Event, Lock, Thread, current_thread
+from time import monotonic
+from types import MappingProxyType
+
+from mobile_backend_local import bind_local_status_backend
+from mobile_first_party_chat import MAX_BODY_BYTES, REPLY_ROUTE, SEND_ROUTE, open_first_party_mobile_chat
+from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE, open_first_party_browser_send
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+from mobile_model_live_consent import MobileModelLiveConsent
+from mobile_model_owner_control import open_mobile_model_owner_control
+from mobile_owner_workspace import open_mobile_owner_workspace
+from mobile_readonly_protocol import (
+    CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply, ReadOnlyMobileProtocol, TrustedMobileEndpoint, _DENIED, _fields,
+)
+
+
+_PHONE_ROOT = "/mobile/chat/"
+_ASSETS = MappingProxyType({
+    _PHONE_ROOT: ("mobile_first_party_phone.html", "text/html; charset=utf-8"),
+    _PHONE_ROOT + "mobile_first_party_phone.mjs": ("mobile_first_party_phone.mjs", "text/javascript; charset=utf-8"),
+    _PHONE_ROOT + "mobile_conversation_composer.mjs": ("mobile_conversation_composer.mjs", "text/javascript; charset=utf-8"),
+    _PHONE_ROOT + "mobile_first_party_phone.css": ("mobile_first_party_phone.css", "text/css; charset=utf-8"),
+    _PHONE_ROOT + "mobile_conversation_composer.css": ("mobile_conversation_composer.css", "text/css; charset=utf-8"),
+})
+_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, BOOTSTRAP_ROUTE: 2,
+           SEND_ROUTE: MAX_BODY_BYTES, REPLY_ROUTE: MAX_BODY_BYTES})
+_CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+        "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
+_MAX_HEAD = 8192
+_MAX_ASSET = 128 * 1024
+MAX_WORKERS = 8
+READ_BUDGET_SECONDS = 4.0  # Shared by TLS handshake, request line, headers and body.
+_DRAIN_SECONDS = 3
+_REQUEST_LINE = re.compile(rb"(GET|POST) (/[A-Za-z0-9_./-]{1,95}) HTTP/1\.1")
+_LENGTH = re.compile(r"[1-9][0-9]{0,4}")
+_THREAD = re.compile(r"[a-f0-9]{32}")
+_HIDDEN = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+
+
+def _tls_file(value, *, secret, code_root):
+    # Trusted process configuration, never an HTTP field. A key must not be
+    # included among shipped assets or resolved to a local link.
+    raw = Path(value)
+    if not raw.is_absolute():
+        raise ValueError("an absolute TLS asset path is required")
+    info = raw.lstat()
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & _HIDDEN
+            or info.st_nlink != 1 or not 1 <= info.st_size <= _MAX_ASSET):
+        raise ValueError("a bounded regular TLS asset is required")
+    path = raw.resolve(strict=True)
+    if code_root == path or code_root in path.parents:
+        raise ValueError("TLS material must be outside the code directory")
+    if secret and os.name != "nt" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+        raise ValueError("TLS key is not private to the local owner")
+    # On Windows the trusted loader is responsible for the TLS key's ACL,
+    # separate from the verified mobile SQLite directory policy.
+    return path
+
+
+def _asset_bundle(code_root):
+    entries = {}
+    for target, (name, media) in _ASSETS.items():
+        path = code_root / name
+        if not path.is_file() or path.is_symlink() or not 1 <= path.stat().st_size <= _MAX_ASSET:
+            raise ValueError("missing trusted first-party static asset")
+        with path.open("rb") as data:
+            body = data.read(_MAX_ASSET + 1)
+        if not 1 <= len(body) <= _MAX_ASSET:
+            raise ValueError("invalid trusted first-party static asset")
+        entries[target] = MobileWireReply(200, (
+            ("Content-Type", media), ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"), ("Content-Security-Policy", _CSP),
+            ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"),
+            ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+        ), body)
+    return MappingProxyType(entries)
+
+
+def _bounded_recv(conn, limit, deadline):
+    budget = deadline - monotonic()
+    if budget <= 0:
+        raise TimeoutError("private request deadline")
+    conn.settimeout(budget)
+    return conn.recv(limit)
+
+
+def _read_request(conn, endpoint, deadline):
+    data = bytearray()
+    head_end = -1
+    while head_end < 0:
+        if len(data) >= _MAX_HEAD:
+            return None
+        block = _bounded_recv(conn, min(2048, _MAX_HEAD - len(data)), deadline)
+        if not block:
+            return None
+        data += block
+        head_end = data.find(b"\r\n\r\n")
+    # Bound the raw HTTP envelope, not the parsed path. Reject relaxed
+    # newlines, folding, duplicates, request-target normalization and
+    # websocket overrides before handing anything to the product adapters.
+    lines = data[:head_end].split(b"\r\n")
+    match = _REQUEST_LINE.fullmatch(lines[0])
+    if match is None or not 2 <= len(lines) <= 33:
+        return None
+    method, target = (part.decode("ascii") for part in match.groups())
+    headers = []
+    try:
+        for raw in lines[1:]:
+            key, delim, value = raw.partition(b":")
+            if not delim:
+                return None
+            headers.append((key.decode("ascii"), value.decode("ascii").strip(" \t")))
+    except UnicodeError:
+        return None
+    envelope = tuple(headers)
+    fields = _fields(envelope)
+    if (fields is None or fields.get("host") != endpoint.authority
+            or fields.get("origin") not in (None, endpoint.origin)):
+        return None
+    body = data[head_end + 4:]
+    length = fields.get("content-length")
+    if method == "GET":
+        if target not in _ASSETS or body or length not in (None, "0") or "content-type" in fields:
+            return None
+        return method, target, envelope, b""
+    allowed = _LIMITS.get(target)
+    if (allowed is None or fields.get("origin") != endpoint.origin or fields.get("content-type") != "application/json"
+            or length is None or not _LENGTH.fullmatch(length) or len(body) > int(length) or int(length) > allowed):
+        return None
+    size = int(length)
+    while len(body) < size:
+        block = _bounded_recv(conn, min(4096, size - len(body)), deadline)
+        if not block:
+            return None
+        body += block
+    return method, target, envelope, bytes(body)
+
+
+def _send(conn, reply):
+    if type(reply) is not MobileWireReply or reply.status not in (200, 403):
+        reply = _DENIED
+    reason = "OK" if reply.status == 200 else "Forbidden"
+    # Only our fixed static responses or adapter-generated exact headers.
+    # No request material, Python server signature, or raw target appears.
+    pairs = (("Connection", "close"), ("Date", formatdate(usegmt=True))) + reply.headers
+    head = f"HTTP/1.1 {reply.status} {reason}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in pairs) + "\r\n"
+    conn.settimeout(2)
+    conn.sendall(head.encode("ascii") + reply.body)
+
+
+class _Server(TCPServer):
+    address_family = socket.AF_INET
+    allow_reuse_address = False
+    request_queue_size = MAX_WORKERS
+
+    def __init__(self, tls, ready):
+        self.tls = tls
+        self.ready = ready
+        self.lock = Lock()
+        self.workers = {}
+        self.stopped = False
+        # No address argument; this app lane cannot listen on LAN/public IPs.
+        super().__init__(("127.0.0.1", 0), None)
+        if self.server_address[0] != "127.0.0.1" or self.socket.family != socket.AF_INET:
+            self.server_close()
+            raise RuntimeError("expected literal IPv4 loopback")
+        self.endpoint = TrustedMobileEndpoint(f"https://127.0.0.1:{self.server_address[1]}")
+
+    def configure(self, assets, pairing, chat):
+        self.assets, self.pairing, self.chat = assets, pairing, chat
+
+    def process_request(self, conn, peer):
+        with self.lock:
+            if (self.stopped or not self.ready.is_set() or peer[0] != "127.0.0.1"
+                    or len(self.workers) >= MAX_WORKERS):
+                self.shutdown_request(conn)
+                return
+            worker = Thread(name="dot-private-phone-connection", target=self._worker, args=(conn,), daemon=True)
+            self.workers[worker] = conn
+            try:
+                worker.start()
+            except RuntimeError:
+                self.workers.pop(worker, None)
+                self.shutdown_request(conn)
+
+    def handle_error(self, *_):
+        # Neither socket errors nor parser/library details go to logs.
+        pass
+
+    def _worker(self, accepted):
+        owner = current_thread()
+        conn = accepted
+        try:
+            deadline = monotonic() + READ_BUDGET_SECONDS
+            # Install the wrapped socket under lock so stop() can close
+            # whichever object owns the descriptor; no handshake under lock.
+            with self.lock:
+                if self.stopped:
+                    return
+                conn = self.tls.wrap_socket(accepted, server_side=True, do_handshake_on_connect=False)
+                self.workers[owner] = conn
+            conn.settimeout(max(.001, deadline - monotonic()))
+            conn.do_handshake()
+            parsed = _read_request(conn, self.endpoint, deadline)
+            if parsed is None or not self.ready.is_set():
+                _send(conn, _DENIED)
+                return
+            method, target, headers, body = parsed
+            if method == "GET":
+                reply = self.assets[target]
+            else:
+                adapter = self.pairing if target in (CLAIM_ROUTE, REDEEM_ROUTE) else self.chat
+                reply = adapter.reply(received_on=self.endpoint, method=method, raw_target=target,
+                                      headers=headers, body=body)
+            _send(conn, reply if self.ready.is_set() else _DENIED)
+        except Exception:
+            # Fail closed; in particular don't echo TLS/body/parser errors.
+            pass
+        finally:
+            self.shutdown_request(conn)
+            with self.lock:
+                self.workers.pop(owner, None)
+
+    def refuse_and_disconnect(self):
+        with self.lock:
+            self.stopped = True
+            for conn in tuple(self.workers.values()):
+                self.shutdown_request(conn)
+
+    def join_workers(self, seconds):
+        end = monotonic() + seconds
+        with self.lock:
+            workers = tuple(self.workers)
+        for worker in workers:
+            worker.join(max(0, end - monotonic()))
+        with self.lock:
+            return not self.workers
+
+
+@dataclass(repr=False, eq=False)
+class FirstPartyMobileHost:
+    """Trusted desktop-side handle; never serialize or expose it to a client."""
+    _server: _Server
+    _ready: Event
+    _workspace: object
+    owner_controls: object
+    _runner: Thread
+    _closing: Lock = field(default_factory=Lock, repr=False)
+
+    @property
+    def origin(self):
+        return self._server.endpoint.origin
+
+    @property
+    def pairing(self):
+        return self._workspace.pairing
+
+    def allow_status_for_thread(self, phone, *, confirmed=False):
+        """Allow read-only scope for this exact phone and fixed host thread."""
+        from mobile_pairing_owner import PairedPhone
+        if type(phone) is not PairedPhone or confirmed is not True or not self._ready.is_set():
+            return False
+        return self._workspace.replace_status_scope(phone.device_id,
+                    thread_ids=frozenset({self._server.chat._thread_id}), confirmed=True)
+
+    def close(self):
+        """Latch ingress closed and revoke all pairings; report pending drain."""
+        with self._closing:
+            self._ready.clear()  # Fences persistent completion even if a model still runs.
+            self._server.refuse_and_disconnect()
+            self._server.shutdown()
+            self._runner.join(_DRAIN_SECONDS)
+            self._server.server_close()
+            revoked = self._workspace.stop()
+            return revoked and not self._runner.is_alive() and self._server.join_workers(_DRAIN_SECONDS)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if not self.close():
+            raise RuntimeError("private host closed to ingress; worker drain or revocation not yet confirmed")
+
+
+def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=None, thread_id=None,
+                                  local_model=None, cert_file=None, key_file=None,
+                                  verify_private_directory=None):
+    """Start a private, ephemeral loopback host only with trusted explicit opt-in."""
+    if enabled is not True:
+        return None
+    if (type(thread_id) is not str or not _THREAD.fullmatch(thread_id)
+            or type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled):
+        raise ValueError("select one existing conversation and enable a verified local text adapter")
+    code_root = Path(__file__).resolve().parent
+    assets = _asset_bundle(code_root)
+    cert = _tls_file(cert_file, secret=False, code_root=code_root)
+    key = _tls_file(key_file, secret=True, code_root=code_root)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.set_alpn_protocols(["http/1.1"])
+    try:
+        tls.load_cert_chain(cert, key)
+    except (OSError, ssl.SSLError):
+        raise ValueError("private TLS certificate or key unavailable") from None
+    # Verify the same actual app database before acquiring a listening socket.
+    backend = bind_local_status_backend(workspace_scope="first-party-local-host", assistant=assistant,
+                                        workbench=workbench)
+    if backend.dashboard("first-party-local-host", frozenset({thread_id}), frozenset()) != {
+            "threads": [{"id": thread_id}], "alerts": []}:
+        raise ValueError("selected conversation unavailable")
+    ready = Event()
+    server = _Server(tls, ready)
+    workspace = None
+    try:
+        ready.set()
+        workspace = open_mobile_owner_workspace(enabled=True, assistant=assistant, workbench=workbench,
+                private_transport_ready=ready.is_set, verify_private_directory=verify_private_directory)
+        consent = MobileModelLiveConsent(workspace._grants, endpoint=server.endpoint,
+                                          binding_key=secrets.token_bytes(32), enabled=True)
+        controls = open_mobile_model_owner_control(enabled=True, workspace=workspace, consent=consent)
+        backend_chat = open_first_party_mobile_chat(enabled=True, endpoint=server.endpoint, assistant=assistant,
+                                                   owner_control=controls, local_model=local_model)
+        browser_chat = open_first_party_browser_send(enabled=True, chat=backend_chat, thread_id=thread_id)
+        if browser_chat is None:
+            raise RuntimeError("could not bind private browser session scope")
+        server.configure(assets, ReadOnlyMobileProtocol(server.endpoint, workspace.transport), browser_chat)
+
+        def serve():
+            try:
+                server.serve_forever(poll_interval=.025)
+            except OSError:
+                # Listener loss is handled below, not through raw logging.
+                pass
+            finally:
+                # Unexpected listener exit also disables and revokes. Don't
+                # require another request to notice losing the transport.
+                ready.clear()
+                server.refuse_and_disconnect()
+                server.server_close()
+                workspace.stop()
+
+        runner = Thread(name="dot-private-phone", target=serve, daemon=True)
+        runner.start()
+        return FirstPartyMobileHost(server, ready, workspace, controls, runner)
+    except BaseException:
+        ready.clear()
+        server.refuse_and_disconnect()
+        server.server_close()
+        if workspace is not None:
+            workspace.stop()
+        raise

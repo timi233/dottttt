@@ -1,14 +1,16 @@
 """Public acceptance CLI and evidence assertions; all data/providers are synthetic."""
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import subprocess
 import sys
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 import acceptance_replay as replay
+from server import ThreadingHTTPServer
 
 
 SCRIPT = Path(replay.__file__)
@@ -56,6 +58,16 @@ class AcceptanceReplayTests(unittest.TestCase):
                 self.assertEqual(2, p.returncode)
                 self.assertEqual("", p.stdout)
                 self.assertNotIn("Local Assistant:", p.stderr)
+
+    def test_numeric_probe_serves_without_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS must not run")) as lookup:
+            with replay.model_probe() as (port, calls, manifests):
+                messages = [{"role": "user", "content": "synthetic numeric probe"}]
+                answer = replay.request(port, replay.MODEL_PATH, {"messages": messages})
+                self.assertEqual(replay.FIXTURE_REPLY, answer["choices"][0]["message"]["content"])
+                self.assertEqual([(["synthetic numeric probe"], [])], calls)
+                self.assertEqual([], manifests)
+            lookup.assert_not_called()
 
     def test_offline_loopback_model_override_uses_same_gate_without_printing_responses(self):
         # Exercise the opted-in relay with a second synthetic local listener,

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from server import ThreadingHTTPServer
 from pathlib import Path
 import http.client,json,socket,subprocess,sys,tempfile,threading,time
 root=Path(__file__).resolve().parent

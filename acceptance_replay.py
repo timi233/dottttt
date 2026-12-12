@@ -3,7 +3,7 @@ import argparse
 from contextlib import closing, contextmanager, redirect_stdout
 from hashlib import sha256
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import platform
@@ -18,7 +18,7 @@ import time
 from assistant_api import MODEL_ERROR, OFFLINE
 from assistant_desktop import AssistantAPI as DesktopAssistant
 from feishu_intake import FeishuIntake, OwnerRoute
-from server import endpoint, serve
+from server import ThreadingHTTPServer, endpoint, serve
 
 
 ROOT = "/api/assistant"
@@ -174,6 +174,7 @@ def model_probe(target_port=None):
             except (OSError, http.client.HTTPException):
                 pass
 
+    # Like the app, the numeric loopback probe needs no reverse DNS.
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as httpd:
         require(httpd.server_port != target_port, "model_internal_port_collision")
         t = Thread(target=httpd.serve_forever, name="acceptance-model-probe", daemon=True)

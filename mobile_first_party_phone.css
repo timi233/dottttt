@@ -1,0 +1,12 @@
+:root{color:#193529;background:#ecf2eb;font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+body{margin:0}
+.fp-phone{max-width:61rem;margin-inline:auto;padding:calc(10px + env(safe-area-inset-top,0px)) max(8px,env(safe-area-inset-right,0px)) calc(18px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px))}
+.fp-connection,.fp-connection *{box-sizing:border-box}
+.fp-connection{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;margin-bottom:8px;padding:8px 12px;border:1px solid #d8e6d9;border-radius:18px;background:#fffdfa}
+.fp-connection div{min-width:0;color:#4a5f52}
+.fp-connection strong{display:block;color:#203f30;font-size:.88rem}
+.fp-connection p,.fp-note{font-size:.79rem;margin:2px 0 0;overflow-wrap:anywhere}
+.fp-connection button{flex:none;min-height:44px;min-width:44px;padding:6px 10px;color:#244d3b;background:#eff5ee;border:1px solid #cfe1d4;border-radius:10px;font:700 .83rem/1.25 system-ui,sans-serif;touch-action:manipulation}
+.fp-connection button:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+.fp-connection button:disabled{color:#4f6457;background:#eef1ec}
+@media(min-width:720px){.fp-connection{padding-inline:20px}.fp-phone{padding-top:18px}}

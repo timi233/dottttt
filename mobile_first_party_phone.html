@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'">
+<title>小蛙 · 手机续聊</title>
+<link rel="stylesheet" href="/mobile/chat/mobile_conversation_composer.css">
+<link rel="stylesheet" href="/mobile/chat/mobile_first_party_phone.css">
+<script type="module" src="/mobile/chat/mobile_first_party_phone.mjs"></script>
+</head>
+<body>
+<main class="fp-phone">
+ <section class="fp-connection" aria-label="电脑连接">
+  <div id="connection-status" role="status" aria-live="polite" aria-atomic="true">
+   <strong id="connection-title">等待连接电脑</strong>
+   <p id="connection-detail">只使用这台设备已经获准的会话。</p>
+  </div>
+  <button id="connection-action" type="button" disabled>检查连接</button>
+ </section>
+ <div id="mobile-composer"></div>
+ <noscript><p class="fp-note">此页面需要 JavaScript 才能使用，没有发送任何消息。</p></noscript>
+</main>
+</body>
+</html>

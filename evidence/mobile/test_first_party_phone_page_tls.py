@@ -1,0 +1,344 @@
+"""Serve the actual phone page/transport and exercise it over disposable TLS.
+
+PYTHONPATH=. CHROME=/path/to/chromium python3 -B evidence/mobile/test_first_party_phone_page_tls.py
+
+This fixture supplies only static asset hosting, a verified disposable socket,
+and a synthetic loopback model responder. Browser scripts and wire handlers
+are the real files. No injected browser credentials/transport or user data.
+"""
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
+from threading import Event, Lock
+import unittest
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
+from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE, open_first_party_browser_send
+from server import Workbench
+import test_first_party_host_text_tls as host
+import test_first_party_send_bootstrap_tls as bootstrap_fixture
+from test_mobile_local_provider_composed import _ANSWER, _synthetic_provider
+
+
+PAGE = "/mobile/chat/"
+ASSETS = {
+    PAGE: ("mobile_first_party_phone.html", "text/html; charset=utf-8"),
+    PAGE + "mobile_first_party_phone.mjs": ("mobile_first_party_phone.mjs", "text/javascript"),
+    PAGE + "mobile_conversation_composer.mjs": ("mobile_conversation_composer.mjs", "text/javascript"),
+    PAGE + "mobile_first_party_phone.css": ("mobile_first_party_phone.css", "text/css"),
+    PAGE + "mobile_conversation_composer.css": ("mobile_conversation_composer.css", "text/css"),
+}
+CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+       "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
+
+
+class Fixture(host._Fixture):
+    # Chromium opens concurrent TLS sockets for scripts/styles. Do not block
+    # the accept loop on a browser connection that has not handshaken yet.
+    def get_request(self):
+        return ThreadingHTTPServer.get_request(self)
+
+    def process_request_thread(self, connection, address):
+        try:
+            connection.settimeout(3)
+            tls = self._tls.wrap_socket(connection, server_side=True)
+        except OSError:
+            connection.close()
+            return
+        return super().process_request_thread(tls, address)
+
+
+class Handler(host.Handler):
+    def _request(self):
+        words = self.requestline.split(" ")
+        if self.command == "GET" and len(words) == 3 and words[1] in ASSETS:
+            if (words[0] != "GET" or words[2] != "HTTP/1.1" or self.client_address[0] != "127.0.0.1"
+                    or self._one("Host") != self.server.chat.endpoint.authority
+                    or any(self._one(header) is not None for header in ("Transfer-Encoding", "Expect", "Content-Length"))):
+                return self._deny()
+            name, mime = ASSETS[words[1]]
+            data = (host.ROOT / name).read_bytes()
+            return self._respond(200, (
+                ("Content-Type", mime), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+                ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
+            ), data)
+        return super()._request()
+
+    def _respond(self, status, headers, body):
+        if (status == 200 and self.command == "POST" and self.path == SEND_ROUTE
+                and self.server.drop_send_ack.is_set()):
+            # Simulate a lost response only after (and independent of) the
+            # real host's exact bound durable acknowledgement.
+            self.server.drop_send_ack.clear()
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return None
+        return super()._respond(status, headers, body)
+
+    do_GET = do_POST = do_OPTIONS = _request
+
+
+class RecordedBrowserWire:
+    def __init__(self, chat, thread):
+        self.endpoint = chat.endpoint
+        self._chat = chat
+        self._guard = Lock()
+        self._wire = self.binding(thread)
+        self._rows = []
+
+    def binding(self, thread):
+        wire = open_first_party_browser_send(enabled=True, chat=self._chat, thread_id=thread)
+        if wire is None:
+            raise RuntimeError("synthetic scope not available")
+        return wire
+
+    def switch(self, thread):
+        selected = self.binding(thread)
+        with self._guard:
+            self._wire = selected
+
+    def reply(self, **kwargs):
+        with self._guard:
+            handle = self._wire
+        result = handle.reply(**kwargs)
+        target = kwargs["raw_target"]
+        operation_id = None
+        if target in (SEND_ROUTE, REPLY_ROUTE):
+            operation_id = json.loads(kwargs["body"])["operation_id"]
+        with self._guard:
+            self._rows.append((target, result.status, operation_id))
+        return result
+
+    def record(self):
+        with self._guard:
+            return tuple(self._rows)
+
+
+class FirstPartyPhonePageTLS(unittest.TestCase):
+    pair = bootstrap_fixture.BrowserSendBootstrapTLS.pair
+    post = bootstrap_fixture.BrowserSendBootstrapTLS.post
+    assert_denied = bootstrap_fixture.BrowserSendBootstrapTLS.assert_denied
+
+    def setUp(self):
+        self.assertTrue(host.OPENSSL, "OpenSSL is required for local TLS")
+        chrome = os.environ.get("CHROME")
+        self.assertTrue(chrome and Path(chrome).is_file(), "CHROME must name verified Chromium")
+        directory = Path(self.enterContext(TemporaryDirectory(prefix="phone-first-party-page-")))
+        self.cert, self.key, pin = host._make_tls_assets(directory)
+        self.db = directory / "fixture.sqlite"
+        self.app = self.enterContext(host._closing(self.db))
+        self.work = Workbench(self.db)
+        self.addCleanup(self.work.close)
+        self.shared = self.app.new_thread("合成会话 A")["id"]
+        self.other = self.app.new_thread("合成会话 B")["id"]
+        self.app.append(self.other, "user", host.PRIVATE)
+        playwright = self.enterContext(sync_playwright())
+        self.browser = playwright.chromium.launch(executable_path=chrome, args=[
+            "--disable-background-networking", "--disable-quic",
+            f"--ignore-certificate-errors-spki-list={pin}",
+        ])
+        self.addCleanup(self.browser.close)
+
+    @contextmanager
+    def service(self, model=lambda _: 200):
+        with patch.object(host, "_Fixture", Fixture), _synthetic_provider(model) as (port, captured), host.listen(
+                self.cert, self.key, self.app, self.work, port) as (wire, workspace, controls):
+            wire.chat = selected = RecordedBrowserWire(wire.chat, self.shared)
+            wire.drop_send_ack = Event()
+            wire.RequestHandlerClass = Handler
+            yield wire, workspace, controls, selected, captured
+
+    def page(self, wire, width):
+        origin = wire.chat.endpoint.origin
+        context = self.browser.new_context(viewport={"width": width, "height": 844},
+                                           is_mobile=True, has_touch=True, service_workers="block")
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        attempts = []
+        page.on("request", lambda req: attempts.append(req.url.partition(origin)[2] if req.url.startswith(origin + "/") else "unexpected origin"))
+        response = page.goto(origin + PAGE, wait_until="domcontentloaded")
+        self.assertTrue(response.ok)
+        self.assertTrue(page.evaluate("isSecureContext"))
+        expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+        expect(self.box(page)).to_be_disabled()
+        return context, page, attempts
+
+    @staticmethod
+    def box(page):
+        return page.get_by_role("textbox", name="想接着说点什么？")
+
+    def allow(self, context, page, wire, workspace, controls, thread=None):
+        thread = thread or self.shared
+        phone, _ = self.pair(context, page, wire, workspace)
+        self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                        thread_ids=frozenset({thread}), confirmed=True))
+        self.assertEqual(controls.allow(phone, thread, confirmed=True).state, "allowed")
+        page.get_by_role("button", name="检查连接", exact=True).tap()
+        expect(self.box(page)).to_be_enabled()
+        return phone
+
+    def send(self, page, prompt):
+        self.box(page).fill(prompt)
+        page.get_by_role("button", name="发送", exact=True).tap()
+
+    def no_leak(self, page, attempts):
+        self.assertNotIn("unexpected origin", attempts)
+        self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+        expected = set(ASSETS) | {BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE,
+                                "/api/mobile/pair/claim", "/api/mobile/pair/redeem"}
+        self.assertTrue(set(attempts) <= expected)
+
+    def test_phone_widths_real_bootstrap_send_replay_and_disconnect(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            for width in (320, 390, 430):
+                with self.subTest(width=width):
+                    context, page, attempts = self.page(wire, width)
+                    boot_before = sum(r[:2] == (BOOTSTRAP_ROUTE, 200) for r in selected.record())
+                    call_before = len(captured())
+                    self.allow(context, page, wire, workspace, controls)
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    self.assertGreaterEqual(page.get_by_role("button", name="断开此页").bounding_box()["height"], 44)
+                    self.assertGreaterEqual(page.get_by_role("button", name="发送", exact=True).bounding_box()["height"], 44)
+                    sent_before = len([r for r in selected.record() if r[0] == SEND_ROUTE])
+
+                    message = f"宽度 {width} 的合成续聊问题。"
+                    if width == 390:
+                        wire.drop_send_ack.set()
+                        self.send(page, message)
+                        expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+                        expect(page.locator("[data-el=question]")).to_have_text(message)
+                        page.get_by_role("button", name="重试原请求").tap()
+                    else:
+                        self.send(page, message)
+                    expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                    self.assertEqual(len(captured()), call_before + 1)
+                    # Cached SEND and REPLY tokens need no repeated bootstrap.
+                    self.assertEqual(sum(r[:2] == (BOOTSTRAP_ROUTE, 200) for r in selected.record()), boot_before + 1)
+                    sent = [r for r in selected.record() if r[0] == SEND_ROUTE][sent_before:]
+                    self.assertEqual(len(sent), 2 if width == 390 else 1)
+                    self.assertEqual(len({r[2] for r in sent}), 1)
+                    page.get_by_role("button", name="断开此页").tap()
+                    expect(self.box(page)).to_be_disabled()
+                    expect(page.locator("[data-el=question]")).to_have_text("")
+                    expect(page.locator("[data-el=reply]")).to_have_text("")
+                    self.no_leak(page, attempts)
+                    context.close()
+        self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 3)
+        self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
+
+    def test_new_scope_after_cache_expiry_clears_without_sending_old_draft(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            page.clock.install()
+            phone = self.allow(context, page, wire, workspace, controls)
+            self.send(page, "第一条合成消息")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            page.get_by_role("button", name="继续提问").tap()
+            self.box(page).fill("这条旧草稿不应发到新会话。")
+            self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                            thread_ids=frozenset({self.other}), confirmed=True))
+            self.assertEqual(controls.allow(phone, self.other, confirmed=True).state, "allowed")
+            selected.switch(self.other)
+            page.clock.fast_forward(51000)
+            page.get_by_role("button", name="发送", exact=True).tap()
+            expect(page.get_by_text("当前会话已变更", exact=True)).to_be_visible()
+            expect(self.box(page)).to_be_disabled()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual(len([r for r in selected.record() if r[0] == SEND_ROUTE]), 1)
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_enabled()
+            self.send(page, "新会话中由本人确认的下一条")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual(len(captured()), 2)
+            self.no_leak(page, attempts)
+        self.assertEqual([row["text"] for row in self.app.history(self.other)],
+                         [host.PRIVATE, "新会话中由本人确认的下一条", _ANSWER])
+
+    def test_expired_uncertain_send_cannot_retry_under_new_grant(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            page.clock.install()
+            phone = self.allow(context, page, wire, workspace, controls)
+            wire.drop_send_ack.set()
+            self.send(page, "已经入库但回执丢失的合成消息")
+            expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+            self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+            self.assertEqual(controls.allow(phone, self.shared, confirmed=True).state, "allowed")
+            page.clock.fast_forward(51000)
+            before = selected.record()
+            page.get_by_role("button", name="重试原请求").tap()
+            expect(page.get_by_text("续聊权限或回复未能确认", exact=True)).to_be_visible()
+            expect(self.box(page)).to_be_disabled()
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            self.assertEqual(selected.record(), before)
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+    def test_refreshes_only_reply_when_inference_outlives_browser_token_cache(self):
+        entered, release = Event(), Event()
+
+        def model(_):
+            entered.set()
+            return 200 if release.wait(8) else 503
+
+        with self.service(model) as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.clock.install()
+            self.allow(context, page, wire, workspace, controls)
+            start = len(selected.record())
+            with page.expect_response(wire.chat.endpoint.origin + REPLY_ROUTE):
+                try:
+                    self.send(page, "长推理返回后只刷新回复凭证。")
+                    self.assertTrue(entered.wait(5))
+                    page.clock.fast_forward(51000)
+                finally:
+                    release.set()
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            rows = selected.record()[start:]
+            self.assertEqual([(route, status) for route, status, _ in rows],
+                             [(SEND_ROUTE, 200), (BOOTSTRAP_ROUTE, 200), (REPLY_ROUTE, 200)])
+            self.assertEqual(rows[0][2], rows[-1][2])
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+    def test_revocation_while_processing_clears_actual_page_and_late_output(self):
+        entered, release = Event(), Event()
+
+        def model(payload):
+            if payload["messages"][-1]["content"] == host.LATE:
+                entered.set()
+                return 200 if release.wait(8) else 503
+            return 200
+
+        with self.service(model) as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 430)
+            phone = self.allow(context, page, wire, workspace, controls)
+            with page.expect_response(wire.chat.endpoint.origin + SEND_ROUTE) as refused:
+                try:
+                    self.send(page, host.LATE)
+                    self.assertTrue(entered.wait(5))
+                    self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+                finally:
+                    release.set()
+            self.assertEqual(refused.value.status, 403)
+            expect(page.get_by_text("续聊权限或回复未能确认", exact=True)).to_be_visible()
+            expect(self.box(page)).to_be_disabled()
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual([(row["role"], row["text"]) for row in self.app.history(self.shared)],
+                             [("user", host.LATE)])
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+
+if __name__ == "__main__":
+    unittest.main()
