@@ -75,10 +75,12 @@ class _FirstPartyBrowserAttachmentProtocol:
             return _DENIED
         try:
             if raw_target == ATTACHMENT_BOOTSTRAP_ROUTE:
-                if custom != {ATTACHMENT_BOOTSTRAP_HEADER} or body != b"{}" or fields[
-                        ATTACHMENT_BOOTSTRAP_HEADER] != "v1":
+                if custom != {ATTACHMENT_BOOTSTRAP_HEADER} or body != b"{}":
                     return _DENIED
-                out = self._admission._browser_bootstrap(self._port, cookie[1])
+                kind = fields[ATTACHMENT_BOOTSTRAP_HEADER]
+                if kind not in ("v1", "panel-v1"):
+                    return _DENIED
+                out = self._admission._browser_bootstrap(self._port, cookie[1], panel=kind == "panel-v1")
                 return _json(out) if type(out) is dict else _DENIED
             if custom != {ATTACHMENT_UPLOAD_HEADER}:
                 return _DENIED

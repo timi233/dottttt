@@ -135,6 +135,10 @@ class FirstPartyListenerTLS(unittest.TestCase):
                 self.assertEqual(asset.status, 200, path)
                 self.assertEqual(asset.headers.get("cache-control"), "no-store", path)
                 expected_file = (ROOT / filename).read_bytes()
+                if path == PAGE and getattr(host, "attachment_controls", None) is not None:
+                    marker = b'data-attachment-panel="off"'
+                    self.assertEqual(expected_file.count(marker), 1)
+                    expected_file = expected_file.replace(marker, b'data-attachment-panel="on"', 1)
                 self.assertEqual(asset.headers.get("content-length"), str(len(expected_file)), path)
                 # Corroborate exact bytes through the same immutable
                 # listener's bounded raw TLS GET. CDP body retrieval is not

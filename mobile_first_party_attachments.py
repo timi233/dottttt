@@ -136,6 +136,11 @@ class _BrowserAttachmentPort:
         sealed = prefix + self._mac(workspace, thread, grant, device, prefix)
         return urlsafe_b64encode(sealed).decode("ascii").rstrip("=")
 
+    def _panel_scope(self, workspace, thread, grant, device):
+        # Opaque equality marker only, distinct from the upload MAC input
+        # shape and not accepted as a session, upload or native credential.
+        return self._mac(workspace, thread, grant, device, b"panel-scope").hex()
+
     def _verify(self, workspace, thread, grant, device, proof, now, limit):
         if type(proof) is not str or len(proof) != 66 or not _BROWSER_PROOF.fullmatch(proof):
             return None
@@ -509,7 +514,7 @@ class _AttachmentAdmission:
             return None
         return self._grant_and_device(db, now, port._task_id, port._expected, session)
 
-    def _browser_bootstrap(self, port, session_secret):
+    def _browser_bootstrap(self, port, session_secret, *, panel=False):
         session = _digest("session", session_secret)
         if session is None:
             return None
@@ -525,6 +530,25 @@ class _AttachmentAdmission:
                 until = min(limit, now + BROWSER_ATTACHMENT_PROOF_SECONDS)
                 proof = port._issue(self._sessions._scope, self._selected, grant, device, now, until)
                 out = {"expected": port._expected, "expires_at": until, "upload_proof": proof}
+                if panel is True:
+                    # No extra read endpoint or document metadata. Bind this
+                    # count to the same live attachment grant and durable
+                    # reservation, even across the app-writer lock wait.
+                    with self._app() as app:
+                        secret = self._secret(db)
+                        task = self._task(port._task_id, port._expected, device["device_id"], secret,
+                                          pinned=grant["instruction_digest"]) if app else None
+                        if task is None or not self._use_native(
+                                "check", secret=secret, device=device["device_id"], task_id=port._task_id,
+                                expected=port._expected, instruction=task.instruction_digest,
+                                issued_at=now, expires_at=until):
+                            return None
+                        out["received"] = len(task.files)
+                        out["view_scope"] = port._panel_scope(self._sessions._scope, self._selected, grant, device)
+            if panel is True:
+                with self._section() as section:
+                    if section is None or self._browser_authority(*section, port, session, proof) is None:
+                        return None
             return out if self._alive() else None
         except _ERRORS:
             return None

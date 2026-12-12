@@ -12,13 +12,32 @@
 <script type="module" src="/mobile/chat/mobile_first_party_phone.mjs"></script>
 </head>
 <body>
-<main class="fp-phone">
+<main class="fp-phone" data-attachment-panel="off">
  <section class="fp-connection" aria-label="电脑连接">
   <div id="connection-status" role="status" aria-live="polite" aria-atomic="true">
    <strong id="connection-title">等待连接电脑</strong>
    <p id="connection-detail">只使用这台设备已经获准的会话。</p>
   </div>
   <button id="connection-action" type="button" disabled>检查连接</button>
+ </section>
+ <section id="attachment-panel" class="fp-attachments" aria-labelledby="attachment-title" hidden>
+  <div class="fp-attachment-head">
+   <div>
+    <p class="fp-attachment-eyebrow">仅此批次 · 电脑处理</p>
+    <h2 id="attachment-title">发送附件</h2>
+   </div>
+   <strong id="attachment-count" class="fp-attachment-count"></strong>
+  </div>
+  <progress id="attachment-progress" aria-label="电脑已收到的附件"></progress>
+  <p id="attachment-status" class="fp-attachment-status" role="status" aria-live="polite" tabindex="-1"></p>
+  <ol id="attachment-files" class="fp-attachment-files" aria-label="本页所选文件" hidden></ol>
+  <input id="attachment-picker" type="file" accept=".txt,.log,text/plain" multiple tabindex="-1" aria-label="为本批次选择附件" hidden>
+  <div class="fp-attachment-actions">
+   <button id="attachment-choose" type="button">选择附件</button>
+   <button id="attachment-cancel" type="button" hidden>取消选择</button>
+   <button id="attachment-upload" class="fp-attachment-primary" type="button" hidden>上传附件</button>
+   <button id="attachment-retry" class="fp-attachment-primary" type="button" hidden>重试未确认的附件</button>
+  </div>
  </section>
  <div id="mobile-composer"></div>
  <noscript><p class="fp-note">此页面需要 JavaScript 才能使用，没有发送任何消息。</p></noscript>

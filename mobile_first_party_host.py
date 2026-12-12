@@ -92,7 +92,7 @@ def _tls_file(value, *, secret, code_root):
     return path
 
 
-def _asset_bundle(code_root):
+def _asset_bundle(code_root, *, attachment_panel=False):
     entries = {}
     for target, (name, media) in _ASSETS.items():
         path = code_root / name
@@ -102,6 +102,11 @@ def _asset_bundle(code_root):
             body = data.read(_MAX_ASSET + 1)
         if not 1 <= len(body) <= _MAX_ASSET:
             raise ValueError("invalid trusted first-party static asset")
+        if attachment_panel and target == _PHONE_ROOT:
+            marker = b'data-attachment-panel="off"'
+            if body.count(marker) != 1:
+                raise ValueError("missing exact trusted attachment page marker")
+            body = body.replace(marker, b'data-attachment-panel="on"', 1)
         entries[target] = MobileWireReply(200, (
             ("Content-Type", media), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("Content-Security-Policy", _CSP),
@@ -435,7 +440,7 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
     elif confirm_loopback_attachments is not False:
         raise ValueError("attachment transport approval requires an exact batch")
     code_root = Path(__file__).resolve().parent
-    assets = _asset_bundle(code_root)
+    assets = _asset_bundle(code_root, attachment_panel=loopback_attachment_batch is not None)
     binding = None
     if private_network is not None:
         if confirm_private_network is not True:

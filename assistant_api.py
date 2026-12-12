@@ -295,6 +295,9 @@ class AssistantAPI:
         if match and set(p) == {"text"}:
             return self._turn(match[1], field(p, "text", 8000))
         if path == ROOT + "/memory":
+            if set(p) == {"lookup"}:
+                from managed_memory_lookup import lookup_managed_memory
+                return lookup_managed_memory(s, p["lookup"])
             if set(p) == {"text"}:
                 return result(s.save_memory(field(p, "text", 2048)))
             if set(p) == {"id", "text"}:

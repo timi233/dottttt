@@ -10,3 +10,25 @@ body{margin:0}
 .fp-connection button:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
 .fp-connection button:disabled{color:#4f6457;background:#eef1ec}
 @media(min-width:720px){.fp-connection{padding-inline:20px}.fp-phone{padding-top:18px}}
+
+/* The loopback attachment card uses the existing phone palette and assets. */
+.fp-attachments[hidden],.fp-attachments [hidden]{display:none!important}
+.fp-attachments,.fp-attachments *{box-sizing:border-box}
+.fp-attachments{margin:0 0 8px;padding:15px;min-width:0;border:1px solid #cadfd1;border-radius:18px;background:#fffdfa;box-shadow:0 4px 16px #2048330c}
+.fp-attachment-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;min-width:0}
+.fp-attachment-eyebrow{margin:0;color:#426451;font-size:.75rem;font-weight:700;letter-spacing:.06em}
+.fp-attachments h2{margin:2px 0 0;color:#193d2e;font-size:1.24rem;line-height:1.3}
+.fp-attachment-count{flex:none;margin-top:2px;padding:5px 8px;border:1px solid #cfe2d4;border-radius:999px;background:#eff6ed;color:#25583e;font-size:.77rem;white-space:nowrap}
+.fp-attachments progress{appearance:none;display:block;width:100%;height:8px;margin:11px 0 8px;overflow:hidden;border:0;border-radius:999px;accent-color:#28734f;background:#e2eee4}
+.fp-attachments progress::-webkit-progress-bar{border-radius:999px;background:#e2eee4}
+.fp-attachments progress::-webkit-progress-value{border-radius:999px;background:#28734f}
+.fp-attachments progress::-moz-progress-bar{border-radius:999px;background:#28734f}
+.fp-attachment-status{margin:0;color:#3f5d4e;font-size:.88rem;overflow-wrap:anywhere}
+.fp-attachment-files{margin:8px 0 0;padding:5px 10px 5px 28px;border-radius:10px;background:#f2f6f1;color:#315343;font-size:.85rem;overflow-wrap:anywhere}
+.fp-attachment-files li{padding:2px 0}
+.fp-attachment-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.fp-attachment-actions:has(button:not([hidden])){margin-top:11px}
+.fp-attachment-actions button{min-height:44px;min-width:44px;padding:7px 12px;border:1px solid #c7dfd0;border-radius:10px;color:#234d39;background:#eff5ee;font:700 .85rem/1.25 system-ui,sans-serif;touch-action:manipulation}
+.fp-attachment-actions .fp-attachment-primary{border-color:#235f43;background:#235f43;color:#fff}
+.fp-attachment-actions button:focus-visible,.fp-attachment-status:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+@media(max-width:360px){.fp-attachments{padding:12px}.fp-attachment-actions button{flex-grow:1}}
