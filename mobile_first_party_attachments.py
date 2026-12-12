@@ -1,0 +1,388 @@
+"""Default-off native attachment admission for one linked first-party task.
+
+This is not a listener, a route, a pairing/credential issuer, a file reader,
+or a generic uploader. A checked paired session with write proof AND a separate
+native owner's short-lived task receipt are needed. Workbench/Inbox alone
+store attachments, enqueue the finished batch and publish a local result.
+The only eligible task is an explicit, already-linked, deterministic literal
+field lookup. Doc bytes do not enter chat, an assistant prompt or a model.
+"""
+from base64 import b64encode
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest, digest as mac
+from pathlib import Path
+import re
+from secrets import token_bytes, token_urlsafe
+import sqlite3
+from unicodedata import category
+
+from assistant_store import AssistantStore, TURN_ID
+from inbox import _filename, _scope_key
+from literal_fields import requested
+from mobile_backend_local import bind_local_status_backend, _main_database
+from mobile_grants import _ID, _match
+from mobile_owner_workspace import _Workspace
+from mobile_pairing_owner import PairedPhone
+from mobile_sessions import IDLE_SESSION_TTL_S, _digest
+from server import FILE_LIMIT, Problem, Workbench, text_file
+
+
+MAX_ATTACHMENT_COUNT = 8
+MAX_ACTIVE_GRANTS = 8
+_WORKBENCH_LOCK_SECONDS = .25
+ATTACHMENT_GRANT_SECONDS = 15 * 60
+_EVENT = re.compile(r"fp-attachment-v1:([0-9a-f-]{36}):([0-9a-f]{64})\Z")
+_HASH = re.compile(r"[0-9a-f]{64}\Z")
+_EXTENSIONS = frozenset({".txt", ".log"})
+_ERRORS = (OSError, RuntimeError, sqlite3.Error, ValueError, TypeError, KeyError, Problem)
+
+
+@dataclass(frozen=True, repr=False)
+class MobileAttachmentGrantReceipt:
+    """Native handoff only. A reference alone is not a bearer credential."""
+    reference: str
+    expires_at: int
+
+
+@dataclass(frozen=True)
+class MobileAttachmentReceipt:
+    """Counts only; never return names, content, hashes, history or task results."""
+    expected: int
+    received: int
+    state: str
+    duplicate: bool
+
+
+@dataclass(frozen=True, repr=False)
+class _Task:
+    instruction_digest: bytes
+    state: str
+    files: tuple
+
+
+def _is_hex_id(value):
+    return _match(_ID, value)
+
+
+def _event_id(value):
+    return type(value) is str and len(value) == 36 and TURN_ID.fullmatch(value) is not None
+
+
+def _visible(value, *, simple=False):
+    allowed = "" if simple else "\r\n\t"
+    return all(c in allowed or category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in value)
+
+
+def _safe_file(name, data):
+    if (type(name) is not str or not 1 <= len(name) <= 255 or type(data) is not bytes
+            or not 1 <= len(data) <= FILE_LIMIT or name != name.strip() or ":" in name
+            or not _visible(name, simple=True)):
+        return False
+    try:
+        _filename(name)  # basename only; never read/open a supplied path
+        name.encode("utf-8")
+        if Path(name).suffix.lower() not in _EXTENSIONS:
+            return False
+        text = text_file(name, data)  # same UTF-8 and size gate as Workbench
+        return bool(text.strip()) and _visible(text) and "\r" not in text.replace("\r\n", "")
+    except (ValueError, Problem):
+        return False
+
+
+class _AttachmentAdmission:
+    def __init__(self, workspace, workbench, selected_thread):
+        self._workspace = workspace
+        self._workbench = workbench
+        self._selected = selected_thread
+        self._closed = False
+        self._sessions, self._grants = workspace._sessions, workspace._grants
+        self._database = workbench.db_path
+        info = self._database.stat()
+        self._identity = info.st_dev, info.st_ino
+        with self._sessions._tx() as db:
+            if not self._grants._bound(db):
+                raise ValueError("wrong private attachment workspace")
+            db.execute("""CREATE TABLE IF NOT EXISTS mobile_attachment_key (
+                one INTEGER PRIMARY KEY CHECK(one=1), secret BLOB NOT NULL
+                   CHECK(typeof(secret)='blob' AND length(secret)=32))""")
+            db.execute("INSERT OR IGNORE INTO mobile_attachment_key VALUES(1,?)", (token_bytes(32),))
+            db.execute("""CREATE TABLE IF NOT EXISTS mobile_attachment_grant (
+                task_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                session_digest BLOB NOT NULL, grant_digest BLOB NOT NULL, expected INTEGER NOT NULL,
+                instruction_digest BLOB NOT NULL, expires_at INTEGER NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS mobile_attachment_device_cleanup
+                AFTER DELETE ON mobile_device BEGIN
+                    DELETE FROM mobile_attachment_grant WHERE device_id=OLD.device_id;
+                END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS mobile_attachment_thread_cleanup
+                AFTER DELETE ON mobile_object_grant WHEN OLD.kind='thread' BEGIN
+                    DELETE FROM mobile_attachment_grant
+                       WHERE device_id=OLD.device_id AND thread_id=OLD.object_id;
+                END""")
+            db.execute("""DELETE FROM mobile_attachment_grant WHERE NOT EXISTS (
+                SELECT 1 FROM mobile_device d JOIN mobile_object_grant g USING (device_id)
+                 WHERE d.device_id=mobile_attachment_grant.device_id
+                   AND d.session_digest=mobile_attachment_grant.session_digest
+                   AND g.kind='thread' AND g.object_id=mobile_attachment_grant.thread_id)""")
+
+    def close(self):
+        """Latch this native adapter closed; normal workspace lifecycle owns unpairing."""
+        with self._workspace._lock:
+            self._closed = True
+
+    def _alive(self):
+        # _Workspace._ready() can revoke using its own mobile transaction.
+        # Never invoke it while already holding the mobile DB writer.
+        owner = self._workspace
+        try:
+            return not self._closed and not owner._closed and owner._readiness() is True
+        except Exception:
+            return False
+
+    @contextmanager
+    def _section(self):
+        # Lock order: local owner -> mobile writer -> workbench/inbox.
+        # Mobile writer serializes with independent device/thread revokers,
+        # not just actions using this instance's process-local owner lock.
+        with self._workspace._lock:
+            if self._closed or not self._workspace._ready():
+                yield None
+                return
+            with self._sessions._tx() as db:
+                if not self._grants._bound(db):
+                    yield None
+                    return
+                now = self._sessions._checked_time(db)
+                if now is None or not self._alive():
+                    yield None
+                    return
+                yield db, now
+
+    @contextmanager
+    def _app(self):
+        wb = self._workbench
+        if not wb.lock.acquire(timeout=_WORKBENCH_LOCK_SECONDS):
+            yield False
+            return
+        try:
+            same_workbench = self._workspace._workbench() is wb and not wb.stop.is_set()
+            identity = self._database.stat()
+            if (not self._alive() or not same_workbench
+                    or (identity.st_dev, identity.st_ino) != self._identity
+                    or Path(_main_database(wb.db)).resolve(strict=True) != self._database):
+                yield False
+                return
+            yield True
+        finally:
+            wb.lock.release()
+
+    def _scope(self, thread_id, task_id, expected):
+        return (type(thread_id) is str and thread_id == self._selected and _is_hex_id(task_id)
+                and type(expected) is int and 1 <= expected <= MAX_ATTACHMENT_COUNT)
+
+    @staticmethod
+    def _secret(db):
+        row = db.execute("SELECT secret FROM mobile_attachment_key WHERE one=1").fetchone()
+        key = row["secret"] if row is not None else None
+        if type(key) is not bytes or len(key) != 32:
+            raise ValueError("private attachment event key unavailable")
+        return key
+
+    def _event_key(self, key, *, device, task_id, expected, instruction, event_id, filename, digest):
+        # Every variable field has a fixed size or is an existing bounded
+        # canonical identifier. Changing grant generation intentionally
+        # does not change admission-event identity for this same device/task.
+        parts = (self._sessions._scope.encode("ascii"), device.encode("ascii"),
+                 self._selected.encode("ascii"), task_id.encode("ascii"),
+                 bytes([expected]), instruction, event_id.encode("ascii"),
+                 filename.encode("utf-8"), bytes.fromhex(digest))
+        proof = mac(key, b"dot.mobile.attachment.event.v1" +
+                    b"".join(len(part).to_bytes(2, "big") + part for part in parts), "sha256").hex()
+        return f"fp-attachment-v1:{event_id}:{proof}"
+
+    def _task(self, task_id, expected, device, key, *, pinned=None):
+        # Read only bounded metadata. No task queries may load the original
+        # file bytes, the result, an attachment path, or another task's data.
+        wb = self._workbench
+        row = wb.db.execute("""SELECT b.scope,b.state,b.expected,b.instruction,w.thread,w.outcome
+            FROM workbench_tasks w JOIN batches b ON b.id=w.id
+            JOIN workbench_chat_task_links l ON l.task_id=w.id
+            JOIN assistant_threads c ON c.id=l.assistant_thread_id
+            LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+            WHERE w.id=? AND c.id=? AND f.id IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+        """, (task_id, self._selected)).fetchone()
+        if (row is None or row["expected"] != expected or not _is_hex_id(row["thread"])
+                or row["scope"] != _scope_key(wb.scope(row["thread"]))
+                or row["state"] not in ("collecting", "queued")
+                or (row["state"] == "collecting" and row["outcome"] is not None)
+                or requested(row["instruction"]) is None):
+            return None
+        fingerprint = sha256(row["instruction"].encode("utf-8")).digest()
+        if pinned is not None and (type(pinned) is not bytes or not compare_digest(pinned, fingerprint)):
+            return None
+        files = wb.db.execute("""SELECT event_id,filename,digest,scope,length(content) AS size
+            FROM files
+            WHERE batch_id=? ORDER BY seq LIMIT ?
+        """, (task_id, expected + 1)).fetchall()
+        if len(files) > expected or (len(files) == expected) != (row["state"] == "queued"):
+            return None
+        used = set()
+        for item in files:
+            event = item["event_id"]
+            m = _EVENT.fullmatch(event) if type(event) is str and len(event) == 118 else None
+            if (item["scope"] != row["scope"] or m is None or not _event_id(m[1]) or m[1] in used
+                    or type(item["digest"]) is not str or _HASH.fullmatch(item["digest"]) is None
+                    or type(item["filename"]) is not str or not 1 <= len(item["filename"]) <= 255
+                    or type(item["size"]) is not int or not 1 <= item["size"] <= FILE_LIMIT
+                    or not compare_digest(event, self._event_key(
+                        key, device=device, task_id=task_id, expected=expected,
+                        instruction=fingerprint, event_id=m[1], filename=item["filename"], digest=item["digest"]))):
+                return None
+            used.add(m[1])
+        return _Task(fingerprint, row["state"], tuple(files))
+
+    def _device(self, db, now, identifier):
+        return db.execute("""SELECT d.* FROM mobile_device d
+            JOIN mobile_object_grant g ON g.device_id=d.device_id
+            WHERE d.device_id=? AND g.kind='thread' AND g.object_id=?
+                  AND d.absolute_expires_at>? AND d.idle_expires_at>?
+        """, (identifier, self._selected, now, now)).fetchone()
+
+    def grant(self, phone, *, thread_id, task_id, expected, confirmed=False):
+        """Native owner only: grant one exact currently linked literal-lookup task."""
+        if (confirmed is not True or type(phone) is not PairedPhone
+                or not _is_hex_id(phone.device_id) or not self._scope(thread_id, task_id, expected)):
+            return None
+        try:
+            with self._section() as section:
+                if section is None:
+                    return None
+                db, now = section
+                device = self._device(db, now, phone.device_id)
+                if device is None:
+                    return None
+                db.execute("DELETE FROM mobile_attachment_grant WHERE expires_at<=?", (now,))
+                if (db.execute("SELECT 1 FROM mobile_attachment_grant WHERE task_id=?", (task_id,)).fetchone()
+                        is not None or db.execute("SELECT count(*) FROM mobile_attachment_grant").fetchone()[0]
+                        >= MAX_ACTIVE_GRANTS):
+                    return None  # no implicit renew/reassignment of an active grant
+                key = self._secret(db)
+                with self._app() as app:
+                    task = self._task(task_id, expected, phone.device_id, key) if app else None
+                    if task is None or task.state != "collecting" or not self._alive():
+                        return None
+                    reference = token_urlsafe(32)
+                    until = min(now + ATTACHMENT_GRANT_SECONDS, device["absolute_expires_at"])
+                    db.execute("INSERT INTO mobile_attachment_grant VALUES(?,?,?,?,?,?,?,?)",
+                               (task_id, phone.device_id, self._selected, device["session_digest"],
+                                _digest("attachment-grant", reference), expected, task.instruction_digest, until))
+                    out = MobileAttachmentGrantReceipt(reference, until)
+            return out if self._alive() else None
+        except _ERRORS:
+            return None
+
+    def revoke(self, phone, *, thread_id, task_id, confirmed=False):
+        """Native owner only. Delete this attachment grant, not the device/bytes."""
+        if (confirmed is not True or type(phone) is not PairedPhone or not _is_hex_id(phone.device_id)
+                or type(thread_id) is not str or thread_id != self._selected or not _is_hex_id(task_id)):
+            return False
+        try:
+            with self._section() as section:
+                if section is None:
+                    return False
+                db, _ = section
+                return db.execute("""DELETE FROM mobile_attachment_grant
+                    WHERE task_id=? AND device_id=? AND thread_id=?
+                """, (task_id, phone.device_id, self._selected)).rowcount == 1
+        except _ERRORS:
+            return False
+
+    def receive(self, *, thread_id, task_id, expected, event_id, filename, data, session_secret,
+                csrf_secret, grant_reference):
+        """Trusted caller entry. A future listener still needs its own TLS/ingress policy."""
+        if not self._scope(thread_id, task_id, expected) or not _event_id(event_id):
+            return None
+        if any(type(value) is not str or len(value) != 43
+               for value in (session_secret, csrf_secret, grant_reference)):
+            return None
+        session = _digest("session", session_secret)
+        csrf = _digest("csrf", csrf_secret)
+        proof = _digest("attachment-grant", grant_reference)
+        if session is None or csrf is None or proof is None or not _safe_file(filename, data):
+            return None
+        payload_hash = sha256(data).hexdigest()
+        try:
+            with self._section() as section:
+                if section is None:
+                    return None
+                db, now = section
+                grant = db.execute("""SELECT * FROM mobile_attachment_grant
+                    WHERE task_id=? AND thread_id=? AND expected=? AND expires_at>?
+                """, (task_id, self._selected, expected, now)).fetchone()
+                if (grant is None or not compare_digest(grant["session_digest"], session)
+                        or not compare_digest(grant["grant_digest"], proof)):
+                    return None
+                device = self._device(db, now, grant["device_id"])
+                if (device is None or not compare_digest(device["session_digest"], session)
+                        or not compare_digest(device["csrf_digest"], csrf)):
+                    return None
+                secret = self._secret(db)
+                with self._app() as app:
+                    task = self._task(task_id, expected, device["device_id"], secret,
+                                      pinned=grant["instruction_digest"]) if app else None
+                    checked = self._sessions._read_clock()
+                    if (task is None or not self._alive() or not now <= checked < min(
+                            grant["expires_at"], device["absolute_expires_at"], device["idle_expires_at"])):
+                        return None
+                    bound_event = self._event_key(secret, device=device["device_id"], task_id=task_id,
+                                                  expected=expected, instruction=task.instruction_digest,
+                                                  event_id=event_id, filename=filename, digest=payload_hash)
+                    # The same original event with different payload also
+                    # matches here, so changing bytes cannot fill a second slot.
+                    matching = next((row for row in task.files if _EVENT.fullmatch(row["event_id"])[1] == event_id),
+                                    None)
+                    if matching is not None:
+                        if matching["filename"] != filename or not compare_digest(matching["digest"], payload_hash):
+                            return None
+                        out = MobileAttachmentReceipt(expected, len(task.files), task.state, True)
+                    else:
+                        if task.state != "collecting":
+                            return None
+                        self._workbench.upload(task_id, {"event_id": bound_event, "filename": filename,
+                                                         "data": b64encode(data).decode("ascii")})
+                        admitted = self._task(task_id, expected, device["device_id"], secret,
+                                              pinned=task.instruction_digest)
+                        if (admitted is None or len(admitted.files) != len(task.files) + 1
+                                or admitted.files[-1]["event_id"] != bound_event):
+                            return None
+                        out = MobileAttachmentReceipt(expected, len(admitted.files), admitted.state, False)
+                # Only a verified scoped admission/identical replay can renew
+                # idle time. The receipt/authority expiry itself never extends.
+                db.execute("UPDATE mobile_device SET idle_expires_at=? WHERE device_id=?",
+                           (min(checked + IDLE_SESSION_TTL_S, device["absolute_expires_at"]), device["device_id"]))
+            return out if self._alive() else None
+        except _ERRORS:
+            return None
+
+
+def open_first_party_attachment_admission(*, enabled=False, workspace=None, assistant=None, thread_id=None):
+    """Trusted native assembly only, no argument inspection when off."""
+    if enabled is not True:
+        return None
+    if type(workspace) is not _Workspace or type(assistant) is not AssistantStore or not _is_hex_id(thread_id):
+        return None
+    try:
+        with workspace._lock:
+            if not workspace._ready():
+                return None
+            wb = workspace._workbench()
+            backend = bind_local_status_backend(workspace_scope=workspace._grants._workspace,
+                                               assistant=assistant, workbench=wb)
+            if backend.dashboard(workspace._grants._workspace, frozenset({thread_id}), frozenset()) != {
+                    "threads": [{"id": thread_id}], "alerts": []}:
+                return None
+            return _AttachmentAdmission(workspace, wb, thread_id)
+    except _ERRORS:
+        return None

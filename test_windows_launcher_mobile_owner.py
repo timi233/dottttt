@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import gc
+import os
 from pathlib import Path
 from queue import Queue
 import json
@@ -14,7 +15,7 @@ from threading import current_thread, main_thread
 from time import monotonic, sleep
 import tkinter as tk
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import patch
 
 from assistant_desktop import AssistantAPI
@@ -25,6 +26,68 @@ from server import DesktopMobileLoopback
 from windows_launcher import Backend, InstalledWindow, _InstalledMobileOwner
 import test_mobile_first_party_history_host as wire
 import windows_launcher as launcher
+
+
+def _new_mobile_fixture_directory(test, *, dir=None):
+    # macOS can report TMPDIR through a symlinked system parent. Only resolve
+    # this newly created, test-owned directory before creating DB/TLS files.
+    # The real launcher must still reject owner-supplied paths through links.
+    return Path(test.enterContext(TemporaryDirectory(prefix="dot-installed-phone-", dir=dir))).resolve(strict=True)
+
+
+def _new_mobile_fixture(test, openssl):
+    root = _new_mobile_fixture_directory(test)
+    cert, key, db = root / "fixture.pem", root / "private.key", root / "chat.sqlite"
+    conf = root / "openssl.cnf"
+    conf.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
+    run((openssl, "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
+         "-sha256", "-config", str(conf), "-subj", "/CN=Disposable local test",
+         "-days", "1", "-addext", "subjectAltName=IP:127.0.0.1",
+         "-out", str(cert), "-keyout", str(key)), check=True, capture_output=True, timeout=15)
+    if os.name != "nt":
+        key.chmod(0o600)
+    return cert, key, db
+
+
+_STARTUP_VALUE_ERROR = {
+    "手机续聊拒绝链接和非普通文件。": "noncanonical-or-nonregular-file",
+    "手机续聊需要绝对的本机文件路径。": "not-an-absolute-local-path",
+    "手机续聊只接受本地固定磁盘路径。": "not-a-fixed-local-drive",
+    "手机续聊需要已验证的私有工作区目录。": "desktop-workspace-privacy-refused",
+    "手机续聊的私有工作区或 TLS 文件不可用。": "desktop-tls-or-workspace-unavailable",
+    "手机续聊选中的会话不存在。": "selected-thread-missing",
+    "a bounded regular TLS asset is required": "host-tls-private-file-shape",
+    "private TLS certificate or key unavailable": "host-cert-or-key-unavailable",
+    "private mobile directory ACL not verified": "host-workspace-acl-refused",
+    "unsafe mobile database entry": "host-workspace-state-refused",
+    "mobile owner conversation or workspace does not match": "native-owner-handoff-mismatch",
+}
+
+
+@contextmanager
+def _fixture_startup(test):
+    # Keep the production redaction. On a synthetic startup failure add only
+    # an allowlisted category, not the original exception, path or config.
+    original = launcher.startup_failure
+    category = None
+
+    def classify(error):
+        nonlocal category
+        if type(error) is ValueError:
+            category = _STARTUP_VALUE_ERROR.get(str(error), "other-value-error")
+        elif isinstance(error, ssl.SSLError):
+            category = "tls-error"
+        elif isinstance(error, OSError):
+            category = "os-error"
+        else:
+            category = "other-startup-error"
+        return original(error)
+
+    with patch.object(launcher, "startup_failure", side_effect=classify):
+        try:
+            yield
+        except launcher.StartupFailure:
+            test.fail("synthetic installed mobile startup: " + (category or "unclassified"))
 
 
 class InstalledMobileDefaultTest(TestCase):
@@ -46,6 +109,55 @@ class InstalledMobileDefaultTest(TestCase):
             with self.assertRaisesRegex(ValueError, "明确选择"):
                 _desktop_mobile_options(wrong, "/missing", "synthetic", 11434)
 
+    @skipIf(os.name == "nt", "Windows symlink creation can require elevated test privileges")
+    def test_temporary_workspace_through_symlink_uses_canonical_fixture_paths(self):
+        from server import _mobile_existing_file
+
+        parent = Path(self.enterContext(TemporaryDirectory())).resolve(strict=True)
+        physical = parent / "physical"
+        physical.mkdir()
+        alias = parent / "tmp-alias"
+        alias.symlink_to(physical, target_is_directory=True)
+
+        root = _new_mobile_fixture_directory(self, dir=alias)
+        self.assertEqual(root.parent, physical)
+        for name in ("chat.sqlite", "fixture.pem", "private.key"):
+            trusted_fixture = root / name
+            trusted_fixture.write_bytes(b"synthetic path fixture")
+            self.assertEqual(_mobile_existing_file(trusted_fixture), trusted_fixture)
+            with self.assertRaisesRegex(ValueError, "拒绝链接"):
+                _mobile_existing_file(alias / root.name / name)
+
+    def test_canonical_tls_fixture_reaches_real_backend_before_any_model_call(self):
+        tool = which("openssl")
+        if tool is None:
+            self.skipTest("OpenSSL needed for disposable loopback TLS fixture")
+        cert, key, db = _new_mobile_fixture(self, tool)
+        app = AssistantStore(db)
+        try:
+            thread = app.new_thread("合成会话")["id"]
+        finally:
+            app.close()
+        owners = Queue()
+        # This is an injected, synthetic fixture trust witness on Windows,
+        # not evidence of the production NTFS ACL verifier.
+        config = DesktopMobileLoopback(thread, cert, key, owners.put,
+                                      verify_private_directory=lambda _path: True)
+        with wire._synthetic_provider(lambda _: 200) as (port, captured):
+            backend = Backend(db, 0, "synthetic", f"http://127.0.0.1:{port}/v1/chat/completions",
+                              mobile_loopback=config)
+            try:
+                with _fixture_startup(self):
+                    self.assertGreater(backend.start(), 0)
+                host = owners.get_nowait()
+                self.assertTrue(host._ready.is_set())
+                self.assertTrue(host.origin.startswith("https://127.0.0.1:"))
+                self.assertEqual(captured(), ())
+            finally:
+                backend.close()
+            self.assertFalse(host._ready.is_set())
+            self.assertEqual(captured(), ())
+
 
 class InstalledMobileOwnerTest(TestCase):
     post = wire.NativeHistoryHostTest.post
@@ -66,16 +178,7 @@ class InstalledMobileOwnerTest(TestCase):
         self.addCleanup(self._close_root)
         self.root.geometry("960x600")
         self.root.update()
-        root = Path(self.enterContext(TemporaryDirectory(prefix="dot-installed-phone-")))
-        self.cert, self.key = root / "fixture.pem", root / "private.key"
-        conf = root / "openssl.cnf"
-        conf.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
-        run((tool, "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
-             "-sha256", "-config", str(conf), "-subj", "/CN=Disposable local test",
-             "-days", "1", "-addext", "subjectAltName=IP:127.0.0.1",
-             "-out", str(self.cert), "-keyout", str(self.key)), check=True, capture_output=True, timeout=15)
-        self.key.chmod(0o600)
-        self.db = root / "chat.sqlite"
+        self.cert, self.key, self.db = _new_mobile_fixture(self, tool)
         app = AssistantStore(self.db)
         try:
             self.thread = app.new_thread("已经选定的会话")["id"]
@@ -127,7 +230,8 @@ class InstalledMobileOwnerTest(TestCase):
         service = Backend(self.db, 0, "synthetic", f"http://127.0.0.1:{port}/v1/chat/completions",
                           mobile_loopback=self.owner.configuration())
         try:
-            service.start()
+            with _fixture_startup(self):
+                service.start()
             self.host, startup_thread = self.notifications.get_nowait()
             self.assertIsNot(startup_thread, main_thread())
             if before_attach is not None:
@@ -312,7 +416,7 @@ class InstalledMobileOwnerTest(TestCase):
                 root.after(80, root.quit)
                 return original(actual_port, web, root=root, mobile_owner=mobile_owner)
 
-            with patch.object(launcher, "run_gui", side_effect=observe):
+            with _fixture_startup(self), patch.object(launcher, "run_gui", side_effect=observe):
                 launcher.run_trusted_mobile_desktop(self.db, approved=self.approved(),
                     model="synthetic", model_url=f"http://127.0.0.1:{port}/v1/chat/completions",
                     port=0, review_history=True)
