@@ -14,3 +14,14 @@ CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_approval_l
 ```
 
 补充 [审批与回执](../../RELEASE_GATE.md) 的真实 Web、文件系统和进程重启证据，不替代原生 Tk 审批、目标机器文件系统、其他动作类型或完整发布验收。测试报告只记录结果，不保存用户数据、审批正文、回执编号或临时路径。
+
+
+## 原生桌面确认期间发生切换
+
+在 `d82b7ee`（树 `e64266d1b0978ba743cece504304bb3be2c70f11`）上另测真实 Tk 与本机回环 HTTP：先打开 A 的确认框，随后较早发出的 B 预览响应更新了界面。修复前，确认框始终显示 A 的标题和路径，但身后的完整预览已经是 B；点击「是」会按服务器原有精确绑定写 A，不是服务器将 A 的授权换成 B。修复后，确认前后都核对同一份已显示预览；变化时不提交决定、不写文件。仅新增或重排其他预览、而当前正文及目标不变时，仍能正常确认当前文件。独立的 X11 核对点按真实「是／否」按钮；另复跑了上述 Chromium 回执丢失、拒绝和重启流程。
+
+```console
+python -B -m unittest -v test_approved_action_native test_approved_action
+```
+
+以上是隔离中实际原生窗口与合成文件的证据，不代表目标 Windows/macOS 安装机已复验。

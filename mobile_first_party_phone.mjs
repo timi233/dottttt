@@ -14,13 +14,13 @@ const BOOT_KEYS = ['thread_id', 'expires_at', 'send_csrf', 'reply_csrf'];
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
 const NOTICE = {
   checking: ['正在检查连接', '核对这台设备和电脑选定的会话。'],
-  unavailable: ['未获得续聊权限', '请先在电脑配对，并在对应会话里允许这台设备续聊。'],
+  unavailable: ['未获得续聊权限', '若已配对，请在电脑上允许这台设备续聊此会话。未配对或原配对失效时，可以打开配对页。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
-  offline: ['暂时联系不上电脑', '确认电脑上的私有服务已启动，再检查连接。'],
+  offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
   retry: ['连接暂时中断', '可查看回复或重试原请求，消息编号不会改变。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
-  refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请核对电脑上的会话授权后再连接。'],
+  refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
   insecure: ['需要电脑提供的私有链接', '此页面未通过受信任的 HTTPS 打开，不会连接电脑。'],
 };
 
@@ -28,6 +28,7 @@ const root = document.getElementById('mobile-composer');
 const title = document.getElementById('connection-title');
 const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
+const pairLink = document.getElementById('connection-pair');
 const composer = mountMobileConversationComposer(root);
 const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
 
@@ -41,6 +42,9 @@ function render(state) {
   detail.textContent = message;
   button.textContent = link ? '断开此页' : '检查连接';
   button.disabled = !secure || state === 'checking';
+  // A denial does not tell this page whether a pairing or a SEND grant lapsed.
+  // Offer a local navigation, not an inferred stale-cookie action.
+  pairLink.hidden = !secure || (state !== 'unavailable' && state !== 'refused');
 }
 
 function reset(state, revoked = false) {

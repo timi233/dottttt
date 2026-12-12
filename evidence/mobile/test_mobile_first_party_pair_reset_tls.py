@@ -16,7 +16,7 @@ from playwright.sync_api import expect
 
 from assistant_store import AssistantStore
 from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE
-from mobile_readonly_protocol import COOKIE_NAME, CLEAR_INVALID_HEADER, CLEAR_INVALID_ROUTE
+from mobile_readonly_protocol import CLAIM_ROUTE, COOKIE_NAME, CLEAR_INVALID_HEADER, CLEAR_INVALID_ROUTE
 from mobile_sessions import IDLE_SESSION_TTL_S, MAX_COOKIE_RESET_PROOFS, MobileSessionStore
 from server import Workbench
 import test_mobile_first_party_pair_page_tls as pair_test
@@ -165,26 +165,65 @@ class ActualInvalidCookieReset(unittest.TestCase):
             self.assertEqual(self.post(page, BOOTSTRAP_ROUTE, {}, {BOOTSTRAP_HEADER:"v1"})[0], 200)
             self.assertEqual(calls(), ())
 
-    def test_restart_same_workspace_can_clear_previous_browser_session(self):
+    def test_restart_same_workspace_can_repair_from_chat_link(self):
         with _synthetic_provider(lambda _: 200) as (port, calls):
             browser = self.chromium()
             with self.open(port) as original:
-                context, page, _, _, _, _ = self.mobile(browser, original, 430, 932)
+                context, page, _, errors, requests, _ = self.mobile(browser, original, 320, 568)
                 invite = original.pairing.new_invitation(confirmed=True)
                 self.assertEqual(self.press_claim(page, original, invite.secret)[0], 200)
-                _, stale = self.finish_pair(page, context, original)
+                old, stale = self.finish_pair(page, context, original)
+                expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+                self.assertTrue(original.allow_status_for_thread(old, confirmed=True))
+                self.assertEqual(original.owner_controls.allow(old, self.shared, confirmed=True).state, "allowed")
+                page.get_by_role("button", name="检查连接", exact=True).tap()
+                expect(page.get_by_text("已核对当前会话", exact=True)).to_be_visible()
+                expect(page.get_by_role("link", name="打开配对页")).to_be_hidden()
+
+            # The original listener really stopped. Before the desktop can
+            # give us its current link, explain offline instead of pairing.
+            page.get_by_role("button", name="断开此页", exact=True).tap()
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(page.get_by_text("暂时联系不上电脑", exact=True)).to_be_visible()
+            expect(page.locator("#connection-detail")).to_contain_text("使用电脑给你的最新地址")
+            expect(page.get_by_role("link", name="打开配对页")).to_be_hidden()
+
             with self.open(port) as restarted:
                 self.assertEqual(restarted.pairing.snapshot().phones, ())
-                self.assertEqual(context.cookies([restarted.origin]), [stale])
-                page.goto(restarted.origin + pair_test.PAIR, wait_until="domcontentloaded")
-                invitation = restarted.pairing.new_invitation(confirmed=True)
-                self.assertEqual(self.press_claim(page, restarted, invitation.secret), (403, None))
+                self.assertTrue(context.cookies([restarted.origin]) == [stale], "old cookie not carried to new origin")
+                before = len(requests)
+                with page.expect_response(lambda r: r.url == restarted.origin + BOOTSTRAP_ROUTE) as check:
+                    page.goto(restarted.origin + pair_test.CHAT, wait_until="domcontentloaded")
+                self.assertEqual(check.value.status, 403)
+                expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+                expect(page.locator("#connection-detail")).to_contain_text("若已配对")
+                expect(page.get_by_role("textbox", name="想接着说点什么？")).to_be_disabled()
+                pairing = page.get_by_role("link", name="打开配对页", exact=True)
+                expect(pairing).to_have_attribute("href", pair_test.PAIR)
+                self.layout(page, "#connection-pair")
+                self.assertEqual(page.url, restarted.origin + pair_test.CHAT)
+                pairing.tap()
+                page.wait_for_url(restarted.origin + pair_test.PAIR)
+                expect(page.get_by_role("heading", name="连接你的电脑")).to_be_visible()
+                expect(page.get_by_role("button", name="清除失效配对")).to_be_hidden()
+                destructive = {restarted.origin + route for route in (CLAIM_ROUTE, CLEAR_INVALID_ROUTE)}
+                self.assertFalse(any(req.url in destructive for req in requests[before:]))
+                self.assertTrue(context.cookies([restarted.origin]) == [stale], "navigation changed old cookie")
+                new = restarted.pairing.new_invitation(confirmed=True)
+                self.assertEqual(self.press_claim(page, restarted, new.secret), (403, None))
+                self.assertTrue(context.cookies([restarted.origin]) == [stale], "denied claim changed old cookie")
                 self.click_clear(page, restarted, 200)
                 expect(page.get_by_role("status")).to_contain_text("已清除失效配对")
                 self.assertEqual(context.cookies([restarted.origin]), [])
-                self.assertEqual(self.press_claim(page, restarted, invitation.secret)[0], 200)
-                self.finish_pair(page, context, restarted)
+                self.assertEqual(self.press_claim(page, restarted, new.secret)[0], 200)
+                self.assertEqual(self.press_redeem(page, restarted), 403)
+                phone, replacement = self.finish_pair(page, context, restarted)
+                self.assertNotEqual(phone.device_id, old.device_id)
+                self.assertTrue(replacement["value"] != stale["value"], "pair reused the previous session")
+                expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+                expect(page.get_by_role("textbox", name="想接着说点什么？")).to_be_disabled()
                 self.assertEqual(calls(), ())
+                self.assertEqual(errors, [])
 
 
 class StaleCookieProofBounds(unittest.TestCase):

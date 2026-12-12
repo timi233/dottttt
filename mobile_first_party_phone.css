@@ -6,8 +6,11 @@ body{margin:0}
 .fp-connection div{min-width:0;color:#4a5f52}
 .fp-connection strong{display:block;color:#203f30;font-size:.88rem}
 .fp-connection p,.fp-note{font-size:.79rem;margin:2px 0 0;overflow-wrap:anywhere}
-.fp-connection button{flex:none;min-height:44px;min-width:44px;padding:6px 10px;color:#244d3b;background:#eff5ee;border:1px solid #cfe1d4;border-radius:10px;font:700 .83rem/1.25 system-ui,sans-serif;touch-action:manipulation}
-.fp-connection button:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+.fp-connection-actions{display:flex;flex:none;flex-direction:column;gap:5px}
+.fp-connection button,.fp-connection a{flex:none;min-height:44px;min-width:44px;padding:6px 10px;color:#244d3b;background:#eff5ee;border:1px solid #cfe1d4;border-radius:10px;font:700 .83rem/1.25 system-ui,sans-serif;touch-action:manipulation}
+.fp-connection a{display:inline-flex;align-items:center;justify-content:center;text-underline-offset:.18em;background:#fffdfa}
+.fp-connection a[hidden]{display:none}
+.fp-connection button:focus-visible,.fp-connection a:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
 .fp-connection button:disabled{color:#4f6457;background:#eef1ec}
 @media(min-width:720px){.fp-connection{padding-inline:20px}.fp-phone{padding-top:18px}}
 

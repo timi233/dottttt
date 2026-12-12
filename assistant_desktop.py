@@ -395,6 +395,17 @@ class AssistantWindow:
         detail.delete("1.0", "end")
         detail.insert("end", value)
         detail.configure(state="disabled")
+        if key == "actions":
+            rendered = self._action_preview_key(row)
+            if rendered != getattr(box, "_action_preview", None):
+                box._action_preview_revision = getattr(box, "_action_preview_revision", 0) + 1
+                box._action_preview = rendered
+
+    @staticmethod
+    def _action_preview_key(row):
+        if row is None:
+            return None
+        return tuple(row.get(key) for key in ("id", "binding", "state", "title", "destination", "text"))
 
     def mark_thread(self):
         self.threads.selection_clear(0, "end")
@@ -865,10 +876,30 @@ class AssistantWindow:
         r = self.require_selection("actions")
         if not r or r["state"] not in (("pending", "approved") if approve else ("pending",)):
             return
+        frame, _, box, _ = self.panels["actions"]
+        shown = self._action_preview_key(r)
+        revision = getattr(box, "_action_preview_revision", 0)
+
+        def still_current():
+            return (self.tabs.select() == str(frame)
+                    and getattr(box, "_action_preview_revision", 0) == revision
+                    and getattr(box, "_action_preview", None) == shown
+                    and self._action_preview_key(self.selected_record("actions")) == shown)
+
+        changed = "文件预览已变更，未提交决定。请重新核对正文和路径。"
+        if not still_current():
+            self.status.set(changed)
+            return
         prompt = ("批准将预览的完整正文写入下列位置？" if approve else "拒绝这项写入？")
-        if messagebox.askyesno("本机文件操作", f"{prompt}\n\n{r['title']}\n{r['destination']}",
-                               parent=self.root):
-            self.mutate("actions", {"id":r["id"], "binding":r["binding"], "approve":approve})
+        if not messagebox.askyesno("本机文件操作", f"{prompt}\n\n{r['title']}\n{r['destination']}",
+                                   parent=self.root):
+            return
+        # The native message box dispatches Tk events while open. A late
+        # preview response can replace the full body displayed behind it.
+        if not still_current():
+            self.status.set(changed)
+            return
+        self.mutate("actions", {"id": shown[0], "binding": shown[1], "approve": approve})
 
     def approve(self, approved):
         from tkinter import messagebox
