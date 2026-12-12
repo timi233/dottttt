@@ -117,14 +117,35 @@ function drawSources(task){
   li.append(label,btn);el('sources').append(li);
  });
 }
-function draw(){
- const list=el('list');list.replaceChildren();
- for(const t of items){const li=document.createElement('li'),btn=document.createElement('button');
-  btn.type='button';btn.setAttribute('aria-current',String(selected===t.batch_id));btn.textContent=(names[t.state]||t.state)+' · '+t.instruction.slice(0,36);
-  btn.disabled=busy;btn.onclick=()=>{selected=t.batch_id;el('picker').value='';notice('');draw()};li.append(btn);list.append(li)}
+function drawTaskList(){
+ const list=el('list'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const existing=new Map(Array.from(list.children,row=>[row.dataset.taskId,row]));
+ let cursor=list.firstElementChild;
+ for(const t of items){
+  const id=t.batch_id;let row=existing.get(id);
+  if(!row){
+   row=document.createElement('li');row.dataset.taskId=id;
+   const button=document.createElement('button');button.type='button';
+   button.onclick=()=>{selected=id;el('picker').value='';notice('');draw()};row.append(button);
+  }
+  const button=row.firstElementChild,label=(names[t.state]||t.state)+' · '+t.instruction.slice(0,36);
+  button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
+  if(button.textContent!==label)button.textContent=label;
+  if(row!==cursor)list.insertBefore(row,cursor);
+  cursor=row.nextElementSibling;
+ }
+ while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
  if(!items.length)line(list,'还没有任务。');
+ if(focused&&!busy){
+  if(!list.contains(focused)){
+   el('new').focus();notice('这条任务已不在最近的记录中。');
+  }else if(document.activeElement!==focused)focused.focus({preventScroll:true});
+ }
+}
+function draw(){
+ el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
- el('compose').hidden=!!task;el('detail').hidden=!task;el('new').disabled=busy;el('create').disabled=busy;
+ el('compose').hidden=!!task;el('detail').hidden=!task;el('create').disabled=busy;
  const attach=el('attachToChat'),canAttach=!busy&&task&&task.source!=='feishu'&&task.expected!==0&&/^[a-f0-9]{32}$/.test(task.batch_id);
  attach.hidden=!canAttach;
  if(canAttach)attach.href='/assistant#attach='+task.batch_id;else attach.removeAttribute('href');

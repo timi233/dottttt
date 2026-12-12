@@ -108,13 +108,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/mobile/test_mobile_first_party_pair_reset_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify Web memory receipts and durable task notices with Edge
+      - name: Verify Web memory, durable task notices and keyboard focus with Edge
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
           python -B evidence/browser/test_ordinary_memory_receipt_browser.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/browser/test_proactive_crash_browser.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B evidence/browser/test_keyboard_entry_browser.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # In addition to, not instead of, the real desktop EXE smoke above.
       # Exercise shipped Python modules + static payload with a test-only opt-in host.

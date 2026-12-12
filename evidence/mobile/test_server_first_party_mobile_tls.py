@@ -12,12 +12,13 @@ import base64
 import json
 import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
+from shutil import rmtree
 import socket
 import sqlite3
 import ssl
-from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from tempfile import mkdtemp
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,14 @@ PHONE = "手机发给普通桌面进程的合成问题。"
 LOCAL = "桌面自己的合成问题。"
 STOPPED = "关闭服务时正在处理的消息。"
 PRIVATE = "另一个会话的合成内容。"
+# The real SQLite constructors can wait up to 20 seconds on contention.
+# Keep a bounded readiness budget, but treat expiry as an owned shutdown.
+STARTUP_SECONDS = 25
+EXIT_SECONDS = 30
+
+
+class _AbandonedStartup(Exception):
+    pass
 
 
 def desktop(port, route, body=None):
@@ -69,7 +78,9 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
     port = staticmethod(phone_evidence.FirstPartyListenerTLS.port)
 
     def setUp(self):
-        self.folder = Path(self.enterContext(TemporaryDirectory(prefix="dot-desktop-mobile-"))).resolve()
+        self._desktop_workers = []
+        self.folder = Path(mkdtemp(prefix="dot-desktop-mobile-")).resolve(strict=True)
+        self.addCleanup(self._cleanup_workspace)
         self.cert, self.key, self.pin = _make_tls_assets(self.folder)
         self.trust = ssl.create_default_context(cafile=str(self.cert))
         self.db = self.folder / "assistant.sqlite"
@@ -87,32 +98,68 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
             self.assertEqual(desktop(httpd.server_port, BOOTSTRAP_ROUTE, {})[0], 404)
         self.assertEqual(list(self.folder.glob(".dot-mobile-*")), [])
 
+    def _cleanup_workspace(self):
+        # If OS I/O never unwinds, keep this synthetic directory for the
+        # runner rather than unlinking SQLite under a still-owned service.
+        if not any(thread.is_alive() for thread, _ in self._desktop_workers) and self.folder.exists():
+            rmtree(self.folder)
+
     @contextmanager
-    def running(self, model_port=None, config=None):
-        started, errors = Queue(), []
+    def running(self, model_port=None, config=None, *, startup_seconds=STARTUP_SECONDS):
+        started, errors, cancelled, handoff = Queue(), [], Event(), Lock()
         model_url = f"http://127.0.0.1:{model_port or 11434}/v1/chat/completions"
+        published = None
+
+        def on_ready(httpd):
+            nonlocal published
+            with handoff:
+                if cancelled.is_set():
+                    # serve() calls us before serve_forever. Decline the late
+                    # handoff here so its own finally can close each DB owner.
+                    raise _AbandonedStartup
+                published = httpd
+                started.put(httpd)
 
         def service():
             try:
                 serve(self.db, 0, "synthetic" if model_port else None, model_url,
-                      on_ready=started.put, mobile_loopback=config)
+                      on_ready=on_ready, mobile_loopback=config)
+            except _AbandonedStartup:
+                pass
             except BaseException as exc:
-                errors.append(exc)
-                started.put(None)
+                errors.append(exc.with_traceback(None))
+            finally:
+                if published is None:
+                    started.put(None)
 
-        desktop_thread = Thread(target=service, daemon=True)
+        desktop_thread = Thread(target=service, name="fixture-desktop-service", daemon=True)
+        self._desktop_workers.append((desktop_thread, cancelled))
         desktop_thread.start()
-        httpd = started.get(timeout=8)
-        if httpd is None:
-            desktop_thread.join(timeout=1)
-            raise errors[0]
         try:
+            try:
+                httpd = started.get(timeout=startup_seconds)
+            except Empty:
+                raise AssertionError("ordinary desktop fixture did not announce readiness before deadline") from None
+            if httpd is None:
+                if errors:
+                    raise errors[0]
+                self.fail("ordinary desktop fixture exited before readiness")
             yield httpd
         finally:
-            if desktop_thread.is_alive():
-                httpd.shutdown()
-            desktop_thread.join(8)
-            self.assertFalse(desktop_thread.is_alive(), "ordinary desktop service did not exit")
+            # Mutually exclusive outcomes: late callbacks decline before the
+            # serve loop, or this teardown stops the exact published owner.
+            with handoff:
+                cancelled.set()
+                owned = published
+            stopper = None
+            if owned is not None and desktop_thread.is_alive():
+                stopper = Thread(target=owned.shutdown, name="fixture-desktop-shutdown", daemon=True)
+                stopper.start()
+            desktop_thread.join(EXIT_SECONDS)
+            self.assertFalse(desktop_thread.is_alive(), "ordinary desktop service did not exit; SQLite fixture retained")
+            if stopper is not None:
+                stopper.join(1)
+                self.assertFalse(stopper.is_alive(), "ordinary desktop fixture shutdown was not acknowledged")
             if errors:
                 raise errors[0]
 
@@ -263,6 +310,73 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
         with closing(AssistantStore(self.db)) as reopened:
             self.assertEqual([(row["role"], row["text"]) for row in reopened.history(self.shared)],
                              [("user", STOPPED)])
+
+    def test_timed_out_startup_exits_before_sqlite_cleanup_and_allows_real_restart(self):
+        opened, release = Event(), Event()
+        start_workbench = Workbench.__init__
+        prior_runs = len(self._desktop_workers)
+
+        def hold_after_open(workbench, *args, **kwargs):
+            start_workbench(workbench, *args, **kwargs)
+            opened.set()
+            if not release.wait(10):
+                workbench.close()
+                self.fail("test did not release synthetic startup gate")
+
+        def timed_out_start():
+            with self.running(startup_seconds=.05):
+                self.fail("a timed-out startup cannot hand ownership to the caller")
+
+        # Pause the actual service after its real SQLite handles are open;
+        # never approximate this with a fake ready callback or fake database.
+        with patch.object(Workbench, "__init__", new=hold_after_open), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(timed_out_start)
+            try:
+                self.assertTrue(opened.wait(STARTUP_SECONDS))
+                self.assertEqual(len(self._desktop_workers), prior_runs + 1)
+                worker, cancelled = self._desktop_workers[-1]
+                self.assertTrue(cancelled.wait(5))
+                self.assertTrue(worker.is_alive())
+                self._cleanup_workspace()
+                self.assertTrue(self.db.is_file(), "cleanup attempted while the SQLite owner was live")
+            finally:
+                release.set()
+            with self.assertRaisesRegex(AssertionError, "readiness before deadline"):
+                future.result(timeout=EXIT_SECONDS + 2)
+            self.assertFalse(worker.is_alive())
+
+        with self.running() as restarted:
+            self.assertEqual(self.thread_history(restarted, self.other), [("user", PRIVATE), ("assistant", OFFLINE)])
+            self.assertEqual(desktop(restarted.server_port, "/mobile/chat/")[0], 404)
+        self.assert_down(restarted.server_port)
+        self._cleanup_workspace()
+        self.assertFalse(self.folder.exists(), "joined workers still held the temporary SQLite directory")
+
+    def test_readiness_deadline_stops_a_just_published_real_owner(self):
+        actual_queue = Queue
+        seen = []
+
+        class DeadlineAtHandoff(actual_queue):
+            def get(self, *args, **kwargs):
+                # Race the *observer*, not the service. The exact real server
+                # has reached on_ready, but the caller has lost the deadline.
+                ready = super().get(*args, **kwargs)
+                self_test.assertIsNotNone(ready)
+                seen.append(ready)
+                raise Empty
+
+        self_test = self
+        with patch(f"{__name__}.Queue", new=DeadlineAtHandoff):
+            with self.assertRaisesRegex(AssertionError, "readiness before deadline"):
+                with self.running():
+                    self.fail("published service must not escape a timed-out context")
+        (owner,) = seen
+        worker, cancelled = self._desktop_workers[-1]
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(worker.is_alive())
+        self.assert_down(owner.server_port)
+        with self.running() as restarted:
+            self.assertEqual(desktop(restarted.server_port, BOOTSTRAP_ROUTE, {})[0], 404)
 
     def test_invalid_opt_in_fails_before_opening_workbench_or_mobile_owner(self):
         owner = Queue()

@@ -185,6 +185,11 @@ class AssistantWindow:
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.compose.pack(fill="x")
+        # Chat text is multiline on Enter, but Tab must reach the other controls.
+        self.compose.bind("<Tab>", self.traverse_composer)
+        self.compose.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            self.compose.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
         if sys.platform == "darwin":
             self.compose.bind("<Command-Return>", lambda e: self.send_key())
@@ -214,6 +219,10 @@ class AssistantWindow:
         self.status = tk.StringVar(value="正在读取工作台…")
         ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
         self.write_history([])
+        # Set the initial target inside this window; never force the OS to focus it
+        # or change focus on refresh, when a dialog or another tab may be active.
+        if root.focus_get() in (None, root):
+            self.compose.focus_set()
         self.root.after(50, self.pump)
         self.root.after(0, lambda: self.refresh(True))
         self.root.after(7000, self.tick)
@@ -581,6 +590,14 @@ class AssistantWindow:
                 self.refresh()
             self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title.strip()}),
                      created, notice="正在新建会话…")
+
+    @staticmethod
+    def traverse_composer(event, *, reverse=False):
+        widget = event.widget
+        target = widget.tk_focusPrev() if reverse else widget.tk_focusNext()
+        if target is not None:
+            target.focus_set()
+        return "break"
 
     def send_key(self):
         self.send()

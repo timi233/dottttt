@@ -417,6 +417,34 @@ function stopWatch(rule){
  act('file-watch',{action:'stop',rule_id:rule.rule_id},'已停止监视，不再读取此文件。');
 }
 const stateNames={open:'待跟进',pending:'待处理',pending_approval:'待审批',draft:'待审批',scheduled:'已计划',fired:'已触发',triggered:'已触发',sent:'已触发',done:'已完成',dismissed:'已读',approved:'已批准',rejected:'已拒绝',denied:'已拒绝',cancelled:'已取消'};
+function makeActionCard(r){
+ const li=tag('li',null,'record'),names={pending:'待核对',approved:'已批准，等待写入回执',written:'已写入',rejected:'已拒绝'};
+ li.append(tag('strong',r.title),tag('small',names[r.state]||r.state),tag('p','操作：新建本机 Markdown 文件（不覆盖）'),
+   tag('code',r.destination,'action-path'),tag('pre',r.text,'action-preview'));
+ if(r.written_at)li.append(tag('small','写入时间：'+dt(r.written_at)));
+ const send=(approve)=>{if(confirm((approve?'批准按以上完整预览写入？':'拒绝这次写入？')+'\n'+r.title+'\n'+r.destination))
+   act('actions',{id:r.id,binding:r.binding,approve},approve?'已收到文件写入回执。':'已拒绝，未写入。')};
+ if(r.state==='pending')li.append(btn('批准并写入',()=>send(true)),btn('拒绝写入',()=>send(false),'danger'));
+ else if(r.state==='approved')li.append(btn('重试同一写入',()=>send(true)));
+ return li;
+}
+let actionCards=new Map();
+function drawActions(rows){
+ const list=$('actions'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const cards=new Map(rows.map(r=>{
+  // A focused decision stays valid only for the exact immutable preview and state.
+  const key=JSON.stringify([r.id,r.binding,r.state,r.title,r.destination,r.text,r.written_at]);
+  return [key,actionCards.get(key)||makeActionCard(r)];
+ }));
+ if(!rows.length)cards.set('',actionCards.get('')||tag('li','还没有文件操作。','meta'));
+ const next=[...cards.values()];actionCards=cards;
+ if(next.length===list.childElementCount&&next.every((node,i)=>node===list.children[i]))return;
+ list.replaceChildren(...next);
+ if(focused){
+  if(list.contains(focused))focused.focus({preventScroll:true});
+  else $('actionPanel').querySelector('summary').focus();
+ }
+}
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
@@ -440,16 +468,7 @@ function draw(){
  records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>{if(confirm('撤回这条提醒？'))act('reminders',{id:r.id,cancel:true},'提醒已撤回。')},'danger'));li.append(row)});
  records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(btn('编辑记忆',()=>{const text=prompt('修改这条本机记忆',textOf(r))?.trim();if(text&&text!==textOf(r))act('memory',{id:r.id,text},'记忆已更新。')}),btn('删除记忆',()=>{if(confirm('删除这条本机记忆？'))act('memory',{id:r.id,delete:true},'记忆已删除。')},'danger'));li.append(row)});
  $('actionCount').textContent='('+state.actions.filter(r=>r.state==='pending').length+' 待核对)';
- records('actions',state.actions,'还没有文件操作。',(li,r)=>{
-  const names={pending:'待核对',approved:'已批准，等待写入回执',written:'已写入',rejected:'已拒绝'};
-  li.append(tag('strong',r.title),tag('small',names[r.state]||r.state),tag('p','操作：新建本机 Markdown 文件（不覆盖）'),
-    tag('code',r.destination,'action-path'),tag('pre',r.text,'action-preview'));
-  if(r.written_at)li.append(tag('small','写入时间：'+dt(r.written_at)));
-  const send=(approve)=>{if(confirm((approve?'批准按以上完整预览写入？':'拒绝这次写入？')+'\n'+r.title+'\n'+r.destination))
-    act('actions',{id:r.id,binding:r.binding,approve},approve?'已收到文件写入回执。':'已拒绝，未写入。')};
-  if(r.state==='pending')li.append(btn('批准并写入',()=>send(true)),btn('拒绝写入',()=>send(false),'danger'));
-  else if(r.state==='approved')li.append(btn('重试同一写入',()=>send(true)));
- });
+ drawActions(state.actions);
  records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{const status=decision(r),row=tag('div',null,'line');li.append(tag('p',textOf(r)));row.append(tag('small',stateNames[status]||status));
  if(['pending','pending_approval','draft','waiting'].includes(status)){row.append(btn('批准',()=>act('drafts',{id:r.id,approve:true},'已批准草稿。')),btn('拒绝',()=>act('drafts',{id:r.id,approve:false},'已拒绝草稿。'),'danger'))}
  if(status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(idOf(r));link.download='approved-draft.md';row.append(link)}

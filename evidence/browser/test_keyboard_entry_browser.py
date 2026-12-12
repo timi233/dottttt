@@ -1,0 +1,168 @@
+"""Exercise real keyboard focus across the ordinary local Web entry points.
+
+Run with CHROME set to an existing Chromium executable in an isolated network.
+Only a disposable offline loopback service and synthetic records are used.
+"""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, main
+
+from playwright.sync_api import expect, sync_playwright
+
+from assistant_desktop import AssistantAPI, BASE
+import test_task_alerts as fixtures
+
+
+def tab_to(page, locator, limit=30):
+    for _ in range(limit):
+        if locator.evaluate('(e) => e === document.activeElement'):
+            return
+        page.keyboard.press('Tab')
+    expect(locator).to_be_focused()
+
+
+def after_paint(page):
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+
+
+class OrdinaryKeyboardBrowser(TestCase):
+    def setUp(self):
+        chrome = os.environ.get("CHROME")
+        if not chrome:
+            self.skipTest("set CHROME to an installed Chromium for the real keyboard gate")
+        self.path = Path(self.enterContext(TemporaryDirectory(prefix="dot-web-keys-"))).resolve()
+        self.port = self.enterContext(fixtures.running_service(self.path / "synthetic.sqlite"))
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.api = AssistantAPI(self.port)
+        browser = self.enterContext(sync_playwright()).chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1280, "height": 800})
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.fixture = fixtures.TaskAlertsTests()
+
+    def poll(self, path, mutate=None):
+        with self.page.expect_request_finished(lambda r: r.url == self.url + path and r.method == "GET", timeout=16000) as result:
+            if mutate:
+                mutate()
+        self.assertEqual(result.value.response().status, 200)
+        after_paint(self.page)
+
+    def test_empty_chat_first_tab_and_keyboard_send(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
+        self.assertEqual(self.api.request(BASE)["threads"], [])
+        page.keyboard.press("Tab")
+        expect(page.get_by_role("link", name="跳到消息输入框")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator("#prompt")).to_be_focused()
+        page.keyboard.type("Synthetic first turn")
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#messages")).to_contain_text("Synthetic first turn")
+        thread, = self.api.request(BASE)["threads"]
+        messages = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
+        self.assertEqual([m["text"] for m in messages if m["role"] == "user"], ["Synthetic first turn"])
+        self.assertFalse(self.errors)
+
+    def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
+        page = self.page
+        thread = self.api.request(BASE + "/threads", {"title": "Synthetic chosen conversation"})["id"]
+        task = self.fixture.new_task(self.port, "Exact synthetic attachment", expected=None)
+        self.fixture.new_task(self.port, "Unrelated synthetic attachment", expected=None)
+        page.goto(self.url + "/")
+        target = page.get_by_role("button", name="收集中 · Exact synthetic attachment")
+        expect(target).to_be_visible()
+        tab_to(page, target)
+        original = target.element_handle()
+        y = page.evaluate("window.scrollY")
+        self.poll("/api/tasks")
+        expect(target).to_be_focused()
+        self.assertTrue(original.evaluate('(e) => e === document.activeElement'))
+        self.assertEqual(page.evaluate("window.scrollY"), y)
+        self.poll("/api/tasks", lambda: self.fixture.new_task(self.port, "New unrelated task", expected=None))
+        expect(page.get_by_role("button", name="收集中 · New unrelated task")).to_be_visible()
+        expect(target).to_be_focused()
+        self.assertTrue(original.evaluate('(e) => e === document.activeElement'))
+        page.keyboard.press("Enter")
+        expect(page.locator("#instruction")).to_have_text("Exact synthetic attachment")
+        link = page.get_by_role("link", name="关联到会话")
+        expect(link).to_have_attribute("href", "/assistant#attach=" + task)
+        tab_to(page, link)
+        page.keyboard.press("Enter")
+        expect(page.locator("#taskAttachPreview")).to_have_text("待关联：Exact synthetic attachment")
+        expect(page.locator("#taskAttachThread")).to_contain_text("Synthetic chosen conversation")
+        confirm = page.get_by_role("button", name="确认关联当前会话")
+        expect(confirm).to_be_enabled()
+        tab_to(page, confirm)
+        page.keyboard.press("Enter")
+        linked = page.locator("#linkedTaskList a")
+        expect(linked).to_have_attribute("href", "/#task=" + task)
+        tab_to(page, linked)
+        page.keyboard.press("Enter")
+        expect(page.locator("#instruction")).to_have_text("Exact synthetic attachment")
+        self.assertEqual([r["task_id"] for r in self.api.request(BASE + "/threads/" + thread + "/task-links")["tasks"]], [task])
+        self.assertFalse(self.errors)
+
+    def test_outside_focus_is_untouched_and_evicted_task_has_safe_fallback(self):
+        page = self.page
+        task = self.fixture.new_task(self.port, "Old focus target", expected=None)
+        page.goto(self.url + "/")
+        target = page.get_by_role("button", name="收集中 · Old focus target")
+        expect(target).to_be_visible()
+        prompt = page.get_by_label("任务要求")
+        tab_to(page, prompt)
+        self.poll("/api/tasks", lambda: self.fixture.new_task(self.port, "Unrelated new row", expected=None))
+        expect(prompt).to_be_focused()
+        tab_to(page, target)
+        for i in range(100):
+            self.fixture.new_task(self.port, f"New collecting task {i}", expected=None)
+        expect(target).to_have_count(0, timeout=15000)
+        expect(page.get_by_role("button", name="＋ 新任务")).to_be_focused()
+        expect(page.locator("#notice")).to_have_text("这条任务已不在最近的记录中。")
+        self.assertEqual(self.fixture.request(self.port, "/api/tasks/" + task)["instruction"], "Old focus target")
+        self.assertFalse(self.errors)
+
+    def test_file_approval_preserves_only_exact_live_binding_and_safe_fallback(self):
+        page = self.page
+        actions = BASE + "/actions"
+        original = self.api.request(actions, {"title": "Exact synthetic preview", "text": "# Original body"})
+        page.goto(self.url + "/assistant")
+        expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
+        summary = page.locator("#actionPanel summary")
+        tab_to(page, summary)
+        page.keyboard.press("Enter")
+        card = page.locator("#actions li").filter(has_text=original["title"])
+        approve = card.get_by_role("button", name="批准并写入", exact=True)
+        tab_to(page, approve)
+        button = approve.element_handle()
+        self.poll(BASE, lambda: self.api.request(BASE + "/memory", {"text": "synthetic unrelated snapshot update"}))
+        expect(page.locator("#memCount")).to_have_text("(1)")
+        expect(approve).to_be_focused()
+        self.assertTrue(button.evaluate('(e) => e === document.activeElement'))
+        other = self.api.request(actions, {"title": "Different preview", "text": "# Different body"})
+        expect(page.locator("#actions li").filter(has_text=other["title"])).to_be_visible(timeout=15000)
+        expect(approve).to_be_focused()
+        self.assertTrue(button.evaluate('(e) => e === document.activeElement'))
+        with page.expect_event("dialog") as event:
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.keyboard.press("Enter")
+        self.assertEqual(event.value.type, "confirm")
+        self.assertIn(original["title"], event.value.message)
+        self.assertIn(original["destination"], event.value.message)
+        expect(approve).to_be_focused()
+        self.api.request(actions, {"id": original["id"], "binding": original["binding"], "approve": False})
+        expect(card).to_contain_text("已拒绝", timeout=15000)
+        expect(approve).to_have_count(0)
+        expect(summary).to_be_focused()
+        page.keyboard.press("Enter")  # Summary only; never activates a different action.
+        status = {row["id"]:row["state"] for row in self.api.request(BASE)["actions"]}
+        self.assertEqual(status, {original["id"]:"rejected", other["id"]:"pending"})
+        self.assertFalse(Path(original["destination"]).exists())
+        self.assertFalse(Path(other["destination"]).exists())
+        self.assertFalse(self.errors)
+
+
+if __name__ == "__main__":
+    main()
