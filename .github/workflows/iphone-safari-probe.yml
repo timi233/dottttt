@@ -1,0 +1,24 @@
+name: iPhone Simulator Safari development probe
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - .github/workflows/iphone-safari-probe.yml
+      - evidence/mobile/ios_safari_boot_probe.py
+permissions:
+  contents: read
+jobs:
+  safari_simulator:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Open the actual phone page in a disposable iPhone Simulator
+        shell: bash
+        run: |
+          xcodebuild -version
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python3 -B evidence/mobile/ios_safari_boot_probe.py
