@@ -10,6 +10,17 @@
 python3 -B unix/install.py install
 ```
 
+**按构建记录锁定版本（可选）：**验收人员先从可信的同一提交构建记录取得 `source-id`，再在已信任的源码目录执行。下面的 `expected` 必须是那份独立记录中的 64 位小写 SHA-256，不能用待验文件自己生成的值代替。安装器对读取进内存的同一批文件进行核对，摘要不符时，不写入程序或资料。无摘要的旧命令仍可使用。
+
+```sh
+python3 -IB unix/install.py source-id
+python3 -IB unix/install.py install --expect-source-sha256 "$expected"
+# 更新时改用：
+python3 -IB unix/install.py update --expect-source-sha256 "$expected"
+```
+
+`source-id` 不安装程序，仅标识本次源码中的安装器和精确运行文件清单，不包含个人资料、无关文件或 Git 元数据。换行转换也会改变摘要。它不是签名，不能用来判断未受信任的脚本是否可以执行。`status` 显示的是运行文件版号，不是该源码摘要；升级不会替换原先的固定入口。
+
 从任何目录都可用这个固定入口打开助理。**已使用过的助理请指定原 SQLite 的绝对路径**，不要换库。仅在新使用时才另建一个归自己所有的私有资料目录，然后指定准备创建的数据库名：
 
 ```sh

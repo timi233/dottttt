@@ -1,7 +1,7 @@
 /* First-party phone page. Only mount on the verified private HTTPS origin,
  * with the loopback-independent static assets and browser SEND adapter behind
  * it. The page accepts no credentials or selected thread from URLs or storage. */
-import {mountMobileConversationComposer} from './mobile_conversation_composer.mjs';
+import {mountMobileConversationComposer, SEND_NOT_STARTED} from './mobile_conversation_composer.mjs';
 
 const BOOT = '/api/mobile/chat/bootstrap';
 const SEND = '/api/mobile/chat/send';
@@ -17,6 +17,9 @@ const NOTICE = {
   unavailable: ['未获得续聊权限', '若已配对，请在电脑上允许这台设备续聊此会话。未配对或原配对失效时，可以打开配对页。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
+  unsent: ['消息没有发出', '暂时联系不上电脑。恢复连接后，请再点一次「发送」。'],
+  rechecking: ['正在重新核对会话', '核对通过后才会发送这条消息。'],
+  submitting: ['正在提交消息', '请等电脑确认，不用重复发送。'],
   waiting: ['电脑已收到消息', '回复还没就绪。稍后点「查看回复」，不用重发。'],
   retry: ['连接暂时中断', '可查看回复或重试原请求，消息编号不会改变。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
@@ -690,9 +693,16 @@ async function dispatch(route, requestData) {
     }
     // Refresh only for a new explicit send or an exact guarded reply read.
     // An old operation never enters the send route with a new credential.
+    if (sending) render('rechecking');
     const renewed = await bootstrap(requestData.signal);
     if (link !== current || requestData.signal.aborted) return notPaired();
     if (renewed.kind === 'offline') {
+      // The expired-proof path above already refused every SEND replay.
+      // Only the empty bootstrap was attempted, not a POST with this draft.
+      if (sending) {
+        render('unsent');
+        return SEND_NOT_STARTED;
+      }
       render('retry');
       return offline();
     }
@@ -705,7 +715,10 @@ async function dispatch(route, requestData) {
     current.reply = renewed.reply;
     if (!sending) token = current.reply;
   }
-  if (sending && !replay) current.operation = {id: requestData.operationId, token};
+  if (sending && !replay) {
+    current.operation = {id: requestData.operationId, token};
+    render('submitting');
+  }
   const result = await request(route, {
     thread_id: current.thread, operation_id: requestData.operationId, prompt: requestData.text,
   }, {[CSRF]: token.value}, requestData.signal, route === SEND ? 65000 : 8500);

@@ -192,6 +192,8 @@ class NativeAttachmentAdmissionTest(TestCase):
         self.assertIsNone(self.grant(phone, self.task(linked=False)))
         self.assertIsNone(self.grant(phone, self.task(thread=self.other_thread)))
         self.assertIsNone(self.grant(phone, self.task(instruction="请调用模型来分析附件")))
+        self.assertIsNone(self.grant(phone, self.task(instruction="附件里的「负责人」是谁？")))
+        self.assertIsNone(self.grant(phone, self.task(instruction="附件中字段编号是多少？")))
         self.assertIsNone(self.grant(phone, self.task(instruction="查原文字段：编号、编号")))
         self.assertIsNone(self.grant(phone, self.task(count=None), expected=None))
         self.assertIsNone(self.grant(phone, self.task(count=MAX_ATTACHMENT_COUNT+1),

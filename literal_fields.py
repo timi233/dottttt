@@ -23,6 +23,88 @@ def requested(instruction):
     return keys
 
 
+# Only the desktop Workbench, not the mobile authorization parser above.
+# Question words may vary; labels keep their original spelling and case.
+_QUESTION_HELP = ("暂不支持这种字段问法。请把 1–8 个不同的原文字段名分别加上引号，例如："
+                  "附件里的「负责人」和「截止日期」分别是什么？不筛选版本，不调用模型。")
+_ZH_START = re.compile(r"(?:请问[，, ]*)?(?:这批|这些)?附件(?:里|中)的? *")
+_ZH_END = re.compile(r"(?:分别)?(?:是什么|是多少|是谁|在哪一行)[？?]?"
+                     r"(?P<proof>[，, ]*(?:请)?(?:注明|标明|给出)(?:出处|来源|文件名和行号)[。.]?)?\Z")
+_EN_START = re.compile(r"what (?:is|are) (?:the (?:values? of )?)?", re.I | re.ASCII)
+_EN_END = re.compile(r"in (?:the )?(?:attachments|attached files)\?"
+                     r"(?: (?:please )?cite (?:the )?sources?\.?)?", re.I | re.ASCII)
+_JOIN = re.compile(r"(?:[、，,] *(?:and )?|和|及|与|and ) *", re.I | re.ASCII)
+_QUOTES = {"「": "」", "“": "”", '"': '"', "'": "'"}
+_ZH_TIME = re.compile(r"当前|目前|现在|现任|现时|最新|最近|当下|此前|上(?:一|个)版本|旧版本|新版本")
+_ZH_FILTER = re.compile(r"(?:只(?:查|看|读|考虑|参考|用)|仅(?:查|看|参考|用|限)|"
+                        r"优先(?:查|看|参考|用)|以.{1,24}为准).{0,24}"
+                        r"(?:版本|记录|附件|文件|第[一二三四五六七八九十0-9]{1,4}份|最后|最新|最早)")
+_ZH_QUOTED_SCOPE = re.compile(
+    r"(?:(?:当前|目前|最新|最近|最早|旧|新)(?:的)?(?:版本|记录|文件|附件)"
+    r"|第[一二三四五六七八九十0-9]{1,4}份(?:附件|文件)?)"
+    r"(?:里|中)?的? *(?=[「“\"'])")
+_EN_QUALIFIED_LABEL = re.compile(
+    r"(?:the )?(?:current|latest|most recent|newest|previous|earliest|oldest|prior) "
+    r"(?:values? of )?(?=[「“\"'])", re.I | re.ASCII)
+_EN_ATTACHMENT = re.compile(r"\b(?:attachments?|files?)\b", re.I | re.ASCII)
+
+
+def desktop_question(instruction):
+    """Recognize a bounded local lookup, never a new grant or a semantic answer."""
+    text = instruction.strip()
+    start = _ZH_START.match(text)
+    if start:
+        rest, end = text[start.end():], _ZH_END
+        # A spoken question may omit the quotes if it explicitly names
+        # fields or asks for provenance. Don't split conjunctions: they
+        # might be part of a name. Ordinary summaries are not field queries.
+        explicit = rest.startswith("字段")
+        if explicit:
+            rest = rest[2:].lstrip(" ")
+        if rest[:1] not in _QUOTES:
+            tail = end.search(rest)
+            # Don't treat a version filter as part of an inferred label or
+            # silently send a scoped field question down the generic path.
+            if (_ZH_QUOTED_SCOPE.match(rest)
+                    or ((tail or "？" in rest or "?" in rest) and _ZH_FILTER.search(rest))):
+                raise ValueError(_QUESTION_HELP)
+            if not (tail and tail["proof"]) and not (explicit and ("？" in rest or "?" in rest or tail)):
+                return None
+            if tail and len(rest) <= 1024:
+                keys = [k.strip(" ") for k in re.split(r"[，,、]", rest[:tail.start()])]
+                if (1 <= len(keys) <= 8 and len(keys) == len(set(keys))
+                        and all(_KEY.fullmatch(k) and not re.search(r"[和及与或的 ]", k)
+                                and not _ZH_TIME.search(k) for k in keys)):
+                    return keys
+            raise ValueError(_QUESTION_HELP)
+    else:
+        start = _EN_START.match(text)
+        if not start or not _EN_ATTACHMENT.search(text):
+            return None
+        rest, end = text[start.end():], _EN_END
+        if _EN_QUALIFIED_LABEL.match(rest):
+            raise ValueError(_QUESTION_HELP)
+    if rest[:1] not in _QUOTES:
+        return None
+    # Consume the whole question, including paired delimiters and an optional
+    # request for provenance. Never drop an extra filter or a second request.
+    keys = []
+    while rest and rest[0] in _QUOTES and len(rest) <= 1024 and len(keys) < 8:
+        last = rest.find(_QUOTES[rest[0]], 1)
+        key = rest[1:last]
+        if last < 0 or not _KEY.fullmatch(key) or key != key.strip() or key in keys:
+            break
+        keys.append(key)
+        rest = rest[last + 1:].lstrip(" ")
+        if end.fullmatch(rest):
+            return keys
+        separator = _JOIN.match(rest)
+        if not separator:
+            break
+        rest = rest[separator.end():]
+    raise ValueError(_QUESTION_HELP)
+
+
 def _unsafe(s):
     return any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} and c != "\t" for c in s)
 
@@ -119,7 +201,10 @@ class _Matches:
 
 class Lookup:
     """Only accepts the selected task's already digest-checked original bytes."""
-    def __init__(self, keys, *, desktop=False):
+    def __init__(self, keys, *, desktop=False, question=False):
+        if question and not desktop:
+            raise ValueError("此问法仅用于本机附件任务。")
+        self.question = question
         self.keys = tuple(keys)
         self.hits = {k: _Matches() for k in self.keys}
         self.unsupported = False
@@ -146,7 +231,13 @@ class Lookup:
             # This is not a Markdown parser. Reject markup that could hide or
             # change the scope of a competing field, rather than silently using
             # a value in a quoted block, example, table, comment or list.
-            if markdown and (
+            # For a question, require flat records in *every* file, even TXT.
+            # Don't ignore headings, examples, table rows or prose that could
+            # change the scope of a hit, or mistake them for absent fields.
+            if self.question and line.strip(" \t") and len(parts) != 2:
+                self.unsupported = True
+                return
+            if (markdown or self.question) and (
                     re.match(r"^(?: {4}| {0,3}(?:\t|[-*+]\s|[0-9]+[.)]\s))", line)
                     or any(x in line for x in ("<", ">", "|", "```", "~~~"))
                     or (len(parts) == 2 and not _KEY.fullmatch(field))):
@@ -177,6 +268,9 @@ class Lookup:
         return rows
 
     def report(self):
+        if self.unsupported and self.question:
+            return ("这批附件未做字段核对：这种问法仅支持每行一个“字段：值”的 UTF-8 TXT、LOG 或 MD。"
+                    "存在不支持的文件或行格式，不能判定字段是否缺失；未调用模型。")
         if self.unsupported:
             accepted = ("TXT、LOG 或仅含普通字段行的 MD（不含引用、代码块、表格或列表字段）"
                         if self.desktop else "TXT 或 LOG")

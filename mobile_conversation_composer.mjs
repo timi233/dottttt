@@ -6,6 +6,10 @@ const MAX_UTF8 = 32768;
 const OP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CONTROLS = ['isPaired', 'subscribeRevocation', 'submit', 'readReply'];
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
+// A local transport-only sentinel: JSON returned by the server must never
+// convert a potentially delivered message into an editable, fresh operation.
+export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
+const WRITABLE = new Set(['ready', 'unsent']);
 const CAN_CHECK = new Set(['waiting','uncertain','offline']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
 const encoder = new TextEncoder();
@@ -45,6 +49,7 @@ const COPY = Object.freeze({
   locked: ['尚未连接', '请在桌面为这台设备配对，并允许它在当前对话续聊。'],
   revoked: ['连接已断开', '本页的输入和回复已清除。请在桌面重新确认后再继续。'],
   ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
+  unsent: ['草稿未发送', '连接恢复后，检查内容再点「发送」。本页不会自动发送。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
   waiting: ['等待回复', '消息已接收，回复还没就绪。可以稍后点「查看回复」。'],
   checking: ['正在查看回复', '只查看这一条消息的回复。'],
@@ -76,7 +81,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     return Object.freeze({
       phase, draft, question: operation?.text ?? '', reply: operation?.reply ?? '',
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
-      canSend: phase === 'ready' && exactText(draft, MAX_INPUT),
+      canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
     });
   }
 
@@ -138,7 +143,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function writeDraft(value) {
-    if (phase !== 'ready' || typeof value !== 'string' || value.length > MAX_INPUT * 2
+    if (!WRITABLE.has(phase) || typeof value !== 'string' || value.length > MAX_INPUT * 2
         || countScalars(value, MAX_INPUT) === null) return false;
     draft = value;
     emit();
@@ -157,6 +162,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   async function launch(mode) {
     const match = link, item = operation;
     if (!match || !item || inFlight || destroyed) return false;
+    const firstSubmit = mode === 'submit' && WRITABLE.has(phase);
     const active = new AbortController();
     inFlight = active;
     phase = mode === 'submit' ? 'sending' : 'checking';
@@ -165,9 +171,18 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       if (!stillAttached(match, item, active)) return false;
       const request = Object.freeze({ capability: match.capability, operationId: item.id,
         text: item.text, signal: active.signal });
-      let [state, result] = unpack(mode === 'submit' ? await match.transport.submit(request)
-        : await match.transport.readReply(request), mode);
+      const outcome = mode === 'submit' ? await match.transport.submit(request)
+        : await match.transport.readReply(request);
+      let [state, result] = unpack(outcome, mode);
       if (!stillAttached(match, item, active)) return false;
+      // Neither a retry nor a failed reply read can prove non-delivery.
+      if (firstSubmit && outcome === SEND_NOT_STARTED) {
+        draft = item.text;
+        operation = null;
+        phase = 'unsent';
+        emit();
+        return false;
+      }
       if (mode === 'submit' && state === 'complete') {
         // One guarded read belongs to the explicit send; never poll or start inference again.
         phase = 'checking';
@@ -201,7 +216,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function send() {
-    if (phase !== 'ready' || !link || !exactText(draft, MAX_INPUT) || inFlight) return Promise.resolve(false);
+    if (!WRITABLE.has(phase) || !link || !exactText(draft, MAX_INPUT) || inFlight) return Promise.resolve(false);
     if (!paired(link)) {
       disconnect({ revoked: true });
       return Promise.resolve(false);
@@ -265,7 +280,7 @@ const MARKUP = `
         </div>
         <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">蛙</span>
-          <div><h2>小蛙的回复</h2><p data-el="reply"></p></div>
+          <div><h2 data-el="replyTitle" tabindex="-1">小蛙的回复</h2><p data-el="reply"></p></div>
         </div>
         <div class="mc-task-actions" data-el="actions" hidden>
           <button type="button" data-el="check" class="mc-button mc-secondary">查看回复</button>
@@ -314,13 +329,49 @@ export function mountMobileConversationComposer(root) {
   elements.label.htmlFor = elements.draft.id;
   elements.help.id = prefix + '-help';
   elements.detail.id = prefix + '-status';
+  elements.status.tabIndex = -1;
   elements.draft.setAttribute('aria-describedby', elements.help.id + ' ' + elements.detail.id);
   // Use a new native editor from the active document when it becomes writable.
   // Locking scrubs and drops that editor, including any unfinished IME candidate.
   const draftAttributes = [...elements.draft.attributes].filter(({name}) => name !== 'disabled')
     .map(({name, value}) => [name, value]);
+  const defaultHelp = elements.help.textContent;
   let draftWritable = false;
   let composing = false;
+  let keyboardFocus = null;
+  function clearKeyboardFocus() {
+    if (keyboardFocus === null) return;
+    keyboardFocus = null;
+    doc.removeEventListener('focusin', movedFocus);
+    doc.removeEventListener('pointerdown', clearKeyboardFocus, true);
+  }
+  function movedFocus(event) {
+    if (keyboardFocus && event.target !== keyboardFocus.from) clearKeyboardFocus();
+  }
+  async function actWithKeyboardFocus(from, action) {
+    if (doc.activeElement !== from || !doc.hasFocus()) return action();
+    clearKeyboardFocus();
+    const ticket = {from};
+    keyboardFocus = ticket;
+    doc.addEventListener('focusin', movedFocus);
+    doc.addEventListener('pointerdown', clearKeyboardFocus, true);
+    try {
+      await action();
+      if (keyboardFocus !== ticket || doc.hidden || !doc.hasFocus()
+          || (doc.activeElement !== from && doc.activeElement !== doc.body)) return;
+      clearKeyboardFocus();
+      // A focused editor/button is removed while the request runs. For a
+      // keyboard action, resume at a still-available, non-resend control.
+      // Leave focus alone when authorization or the page has changed.
+      const {phase} = machine.getView();
+      if (phase === 'unsent') elements.draft.focus();
+      else if (CAN_CHECK.has(phase)) elements.check.focus();
+      else if (phase === 'done') elements.replyTitle.focus();
+      else if (phase === 'model_unavailable') elements.status.focus();
+    } finally {
+      if (keyboardFocus === ticket) clearKeyboardFocus();
+    }
+  }
   function replaceDraft(writable) {
     const old = elements.draft;
     const next = doc.createElement('textarea');
@@ -336,7 +387,8 @@ export function mountMobileConversationComposer(root) {
   replaceDraft(false);
   root.replaceChildren(content);
   function paint(view) {
-    const writable = view.phase === 'ready';
+    if (view.phase === 'locked' || view.phase === 'revoked') clearKeyboardFocus();
+    const writable = WRITABLE.has(view.phase);
     if (draftWritable !== writable) replaceDraft(writable);
     const [title, help] = COPY[view.phase];
     content.dataset.phase = view.phase;
@@ -351,7 +403,9 @@ export function mountMobileConversationComposer(root) {
     elements.replyBlock.hidden = !view.reply;
     elements.timeline.hidden = !view.question;
     elements.count.textContent = view.remaining + ' 字可用';
-    elements.count.hidden = view.phase !== 'ready' || !view.draft;
+    elements.count.hidden = !writable || !view.draft;
+    const hint = view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
+    if (elements.help.textContent !== hint) elements.help.textContent = hint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
     elements.retry.hidden = !CAN_RETRY.has(view.phase);
     elements.again.hidden = view.phase !== 'done';
@@ -379,18 +433,27 @@ export function mountMobileConversationComposer(root) {
     if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey
         || composing || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (machine.writeDraft(elements.draft.value)) void machine.send();
+    if (machine.writeDraft(elements.draft.value)) {
+      void actWithKeyboardFocus(event.target, machine.send);
+    }
   });
   elements.form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!composing && machine.writeDraft(elements.draft.value)) void machine.send();
+    if (composing || !machine.writeDraft(elements.draft.value)) return;
+    const submit = event.submitter;
+    if (submit === elements.send && submit.matches(':focus-visible')) {
+      void actWithKeyboardFocus(submit, machine.send);
+    } else void machine.send();
   });
-  elements.check.addEventListener('click', () => { void machine.checkReply(); });
+  elements.check.addEventListener('click', event => {
+    if (event.detail === 0) void actWithKeyboardFocus(elements.check, machine.checkReply);
+    else void machine.checkReply();
+  });
   elements.retry.addEventListener('click', () => { void machine.retry(); });
   elements.again.addEventListener('click', () => {
     if (machine.newMessage()) elements.draft.focus();
   });
-  const leave = () => { machine.disconnect(); };
+  const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
   host.addEventListener('pagehide', leave);
   return Object.freeze({
     connect: machine.connect,

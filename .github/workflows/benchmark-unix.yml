@@ -77,6 +77,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_ordinary_memory_native
           xvfb-run -a /usr/bin/python3 -B -m unittest -v unix.test_install
           /usr/bin/python3 benchmark_smoke.py
+          /usr/bin/python3 -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
         run: /usr/bin/python3 -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
 
@@ -109,6 +110,7 @@ jobs:
           xvfb-run -a /usr/bin/python -m unittest discover -v
           xvfb-run -a /usr/bin/python -B -m unittest -v unix.test_install
           /usr/bin/python benchmark_smoke.py
+          /usr/bin/python -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
         run: /usr/bin/python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
 
@@ -132,5 +134,6 @@ jobs:
           python -m unittest discover -v
           python -B -m unittest -v unix.test_install
           python benchmark_smoke.py
+          python -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
         run: python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture

@@ -46,7 +46,7 @@ function fixture(create, options = {}) {
   return {calls, transport, consent, controller, link, revoke, lose() { live = false; }};
 }
 
-async function stateCases({ createMobileComposerState: create }) {
+async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED}) {
   {
     const f = fixture(create);
     assert.equal(f.controller.connect(null), false);
@@ -184,7 +184,48 @@ async function stateCases({ createMobileComposerState: create }) {
       assert.equal(f.calls.length,1);
     }
   }
-  console.log('Mobile composer: 10 state/lifecycle cases passed.');
+  {
+    assert.equal(typeof SEND_NOT_STARTED, 'symbol');
+    const f = fixture(create, {submit: () => SEND_NOT_STARTED});
+    f.controller.connect(f.link);
+    f.controller.writeDraft(INPUT);
+    assert.equal(await f.controller.send(), false);
+    assert.equal(f.controller.getView().phase, 'unsent');
+    assert.equal(f.controller.getView().draft, INPUT);
+    assert.equal(f.controller.getView().question, '');
+    assert.equal(await f.controller.retry(), false);
+    assert.equal(await f.controller.checkReply(), false);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.controller.writeDraft('仅本页可见的修改'), true);
+    assert.equal(f.controller.getView().canSend, true);
+    f.revoke();
+    assert.equal(f.controller.getView().draft, '');
+    assert.equal(f.controller.getView().phase, 'revoked');
+  }
+  {
+    // An untrusted payload, a read, or any retry may not turn an existing
+    // operation back into an editable draft with a new operation ID.
+    for (const options of [
+      {submit: () => ({status:'not_started'})},
+      {read: () => SEND_NOT_STARTED},
+    ]) {
+      const f = fixture(create, options);
+      f.controller.connect(f.link);
+      f.controller.writeDraft(INPUT);
+      assert.equal(await f.controller.send(), false);
+      const id = f.calls[0][1].operationId;
+      f.transport.submit = async request => {
+        assert.equal(request.operationId, id);
+        return SEND_NOT_STARTED;
+      };
+      assert.equal(await f.controller.retry(), false);
+      assert.equal(f.controller.getView().draft, '');
+      assert.equal(f.controller.getView().question, INPUT);
+      assert.equal(f.controller.getView().phase, 'uncertain');
+      assert.equal(f.controller.writeDraft('不应打开编辑器'), false);
+    }
+  }
+  console.log('Mobile composer: 12 state/lifecycle cases passed.');
 }
 
 async function browserCases(source, css) {

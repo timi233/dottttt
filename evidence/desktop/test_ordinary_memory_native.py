@@ -36,8 +36,11 @@ class OrdinaryMemoryNative(unittest.TestCase):
         def attach(root, port, **kwargs):
             app = real(root, port, **kwargs)
             deadline = monotonic() + 12
+            # The error hook lives on root. Never keep that interpreter alive
+            # in a cycle until a later service worker happens to run GC.
+            owner = ref(root)
             root.report_callback_exception = lambda *problem: (
-                failures.append("".join(traceback.format_exception(*problem))), root.quit())
+                failures.append("".join(traceback.format_exception(*problem))), owner().quit())
 
             def stop():
                 root.tk.call(root.protocol("WM_DELETE_WINDOW"))

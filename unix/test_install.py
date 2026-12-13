@@ -77,8 +77,8 @@ class InstallerTests(unittest.TestCase):
             file.write_bytes(file.read_bytes() + CHANGE)
         return source
 
-    def source(self, action, *, root=ROOT, home=None):
-        return command((sys.executable, "-IB", root / "unix" / "install.py", action), home or self.home)
+    def source(self, action, *options, root=ROOT, home=None):
+        return command((sys.executable, "-IB", root / "unix" / "install.py", action, *options), home or self.home)
 
     def managed(self, *args, display=True):
         return command((self.entry, *args), self.home, display=display)
@@ -131,6 +131,45 @@ class InstallerTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.communicate(timeout=5)
+
+    def test_source_id_covers_installer_and_only_required_payload_without_installing(self):
+        copy = self.release_source("reviewed copy")
+        reference = self.source("source-id")
+        self.check(reference)
+        self.assertRegex(reference.stdout, r"^[a-f0-9]{64}\n\Z")
+        (copy / "unrelated.sqlite").write_bytes(b"not part of program")
+        self.assertEqual(self.source("source-id", root=copy).stdout, reference.stdout)
+        installer = copy / "unix" / "install.py"
+        installer.write_bytes(installer.read_bytes() + b"\n# synthetic change\n")
+        changed = self.source("source-id", root=copy)
+        self.check(changed)
+        self.assertNotEqual(changed.stdout, reference.stdout)
+        for expected in ("", "f" * 63, reference.stdout.strip().upper(), reference.stdout.strip()):
+            with self.subTest(expected=expected):
+                self.check(self.source("install", "--expect-source-sha256", expected, root=copy),
+                           code=1, detail="源码摘要")
+                self.assertFalse(self.program.exists())
+        self.assertFalse(self.db.exists())
+
+    def test_pinned_update_rejects_changed_asset_without_writes_and_permits_rollback(self):
+        self.db.write_bytes(b"existing synthetic profile")
+        option = "--expect-source-sha256"
+        original = self.source("source-id").stdout.strip()
+        self.check(self.source("install", option, original))
+        old = self.doc()["active"]
+        updated = self.release_source("edited source", altered=True)
+        new = self.source("source-id", root=updated).stdout.strip()
+        self.assertNotEqual(original, new)
+        before = self.dist_tree()
+        self.check(self.source("update", option, original, root=updated), code=1, detail="源码摘要")
+        self.assertEqual(self.dist_tree(), before)
+        self.check(self.source("update", option, new, root=updated))
+        self.assertNotEqual(old, self.doc()["active"])
+        self.assertEqual(self.doc()["previous"], old)
+        self.check(self.managed("rollback"))
+        self.assertEqual(old, self.doc()["active"])
+        self.check(self.managed("status"), detail=old)
+        self.assertEqual(self.db.read_bytes(), b"existing synthetic profile")
 
     def test_packaged_runtime_is_explicit_and_matches_product_dependencies(self):
         local = {path.stem for path in ROOT.glob("*.py")}

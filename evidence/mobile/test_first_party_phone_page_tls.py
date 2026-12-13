@@ -338,6 +338,180 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             finally:
                 page.evaluate("window.releaseOldBootstrap()")
 
+    def unsent_draft(self, wire, workspace, controls, selected, captured, width):
+        context, page, attempts = self.page(wire, width)
+        page.clock.install()
+        phone = self.allow(context, page, wire, workspace, controls)
+        # Let the browser's proof expire before the first submit. Block the
+        # refresh only: no SEND was even attempted, so there's nothing to read.
+        page.clock.fast_forward(51000)
+        original = "断网前的草稿，尚未发给电脑。"
+        records = selected.record()
+        boot_requests = attempts.count(BOOTSTRAP_ROUTE)
+        context.set_offline(True)
+        try:
+            self.send(page, original)
+            expect(page.locator("#connection-title")).to_have_text("消息没有发出")
+            expect(self.box(page)).to_be_enabled()
+            expect(self.box(page)).to_have_value(original)
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            expect(page.locator("[data-el=retry]")).to_be_hidden()
+            expect(page.locator("[data-el=check]")).to_be_hidden()
+            self.assertEqual(attempts.count(BOOTSTRAP_ROUTE), boot_requests + 1)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            self.no_leak(page, attempts)
+        finally:
+            context.set_offline(False)
+        page.clock.fast_forward(1000)
+        self.assertEqual(selected.record(), records, "reconnection must not submit a draft")
+        self.assertNotIn(SEND_ROUTE, attempts)
+        self.assertNotIn(REPLY_ROUTE, attempts)
+        self.assertEqual(captured(), ())
+        self.assertEqual(self.app.history(self.shared), [])
+        return page, phone, attempts
+
+    def test_unsent_draft_can_be_edited_after_offline_bootstrap_and_explicitly_sent_once(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            page, _, attempts = self.unsent_draft(wire, workspace, controls, selected, captured, 320)
+            edited = "改好后手动发送，只发这一条。"
+            before = len(selected.record())
+            self.send(page, edited)
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual([row[0] for row in selected.record()[before:]],
+                             [BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE])
+            self.assertEqual(len(captured()), 1)
+            self.assertEqual([row["text"] for row in self.app.history(self.shared)], [edited, _ANSWER])
+            self.no_leak(page, attempts)
+
+    def test_unsent_draft_is_scrubbed_by_disconnect_and_does_not_reappear_on_reconnect(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            page, _, attempts = self.unsent_draft(wire, workspace, controls, selected, captured, 390)
+            page.get_by_role("button", name="断开此页", exact=True).tap()
+            expect(self.box(page)).to_be_disabled()
+            expect(self.box(page)).to_have_value("")
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_enabled()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            self.assertNotIn(SEND_ROUTE, attempts)
+            self.assertNotIn(REPLY_ROUTE, attempts)
+            self.assertEqual(captured(), ())
+            self.no_leak(page, attempts)
+
+    def test_unsent_draft_never_moves_to_a_different_conversation_or_revoked_grant(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            for changed, width in ((False, 390), (True, 430)):
+                with self.subTest(changed=changed):
+                    page, phone, attempts = self.unsent_draft(wire, workspace, controls, selected, captured, width)
+                    if changed:
+                        self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                                        thread_ids=frozenset({self.other}), confirmed=True))
+                        self.assertEqual(controls.allow(phone, self.other, confirmed=True).state, "allowed")
+                        selected.switch(self.other)
+                    else:
+                        self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+                    page.get_by_role("button", name="发送", exact=True).tap()
+                    expect(page.locator("#connection-title")).to_have_text(
+                        "当前会话已变更" if changed else "续聊权限或回复未能确认")
+                    expect(self.box(page)).to_be_disabled()
+                    expect(self.box(page)).to_have_value("")
+                    expect(page.locator("[data-el=question]")).to_have_text("")
+                    self.assertNotIn(SEND_ROUTE, attempts)
+                    self.assertNotIn(REPLY_ROUTE, attempts)
+                    self.assertEqual(captured(), ())
+                    self.assertEqual(self.app.history(self.shared), [])
+                    self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
+                    self.no_leak(page, attempts)
+                    page.context.close()
+
+    def test_keyboard_same_focus_after_unsent_and_failed_reply_read(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.clock.install()
+            self.allow(context, page, wire, workspace, controls)
+            page.clock.fast_forward(51000)
+            editor = self.box(page)
+            editor.fill("这条草稿不会自动重发。")
+            context.set_offline(True)
+            try:
+                editor.press("Control+Enter")
+                expect(page.locator("[data-el=state]")).to_have_text("草稿未发送")
+                expect(editor).to_be_focused()
+                expect(editor).to_have_value("这条草稿不会自动重发。")
+                self.assertNotIn(SEND_ROUTE, attempts)
+            finally:
+                context.set_offline(False)
+            wire.drop_send_ack.set()
+            page.keyboard.press("Control+Enter")
+            check = page.locator("[data-el=check]")
+            expect(check).to_be_focused()
+            expect(page.locator("[data-el=question]")).to_have_text("这条草稿不会自动重发。")
+            page.clock.fast_forward(51000)
+            context.set_offline(True)
+            try:
+                with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(BOOTSTRAP_ROUTE)):
+                    page.keyboard.press("Enter")
+                expect(check).to_be_focused()
+                self.assertNotIn(REPLY_ROUTE, attempts)
+            finally:
+                context.set_offline(False)
+            page.keyboard.press("Enter")
+            expect(page.locator("[data-el=replyTitle]")).to_be_focused()
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            page.keyboard.press("Tab")
+            expect(page.locator("[data-el=again]")).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(editor).to_be_focused()
+            self.assertEqual(attempts.count(SEND_ROUTE), 1)
+            self.assertEqual(attempts.count(REPLY_ROUTE), 1)
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+    def test_touch_outage_never_auto_focuses_editor(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            page, _, attempts = self.unsent_draft(wire, workspace, controls, selected, captured, 375)
+            expect(self.box(page)).not_to_be_focused()
+            self.assertNotIn(SEND_ROUTE, attempts)
+
+    def test_keyboard_does_not_take_focus_back_after_user_moves_or_revoke(self):
+        for revoke in (False, True):
+            with self.subTest(revoke=revoke):
+                entered, release = Event(), Event()
+
+                def model(_):
+                    entered.set()
+                    return 200 if release.wait(5) else 503
+
+                with self.service(model) as (wire, workspace, controls, selected, captured):
+                    context, page, attempts = self.page(wire, 375)
+                    try:
+                        phone = self.allow(context, page, wire, workspace, controls)
+                        with page.expect_response(wire.chat.endpoint.origin + SEND_ROUTE) as sent:
+                            try:
+                                editor = self.box(page)
+                                editor.fill("焦点已经由本人移开。")
+                                editor.press("Control+Enter")
+                                self.assertTrue(entered.wait(4))
+                                summary = page.locator(".mc-help-panel summary")
+                                for _ in range(5):
+                                    if summary.evaluate("n => n === document.activeElement"):
+                                        break
+                                    page.keyboard.press("Tab")
+                                expect(summary).to_be_focused()
+                                if revoke:
+                                    self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+                            finally:
+                                release.set()
+                        self.assertEqual(sent.value.status, 403 if revoke else 200)
+                        expect(page.locator("[data-el=state]")).to_have_text(
+                            "连接已断开" if revoke else "已收到回复")
+                        expect(summary).to_be_focused()
+                        self.assertEqual(attempts.count(SEND_ROUTE), 1)
+                        self.assertEqual(len(captured()), 1)
+                        self.no_leak(page, attempts)
+                    finally:
+                        context.close()
+
     def test_new_scope_after_cache_expiry_clears_without_sending_old_draft(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 390)
@@ -366,6 +540,37 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.no_leak(page, attempts)
         self.assertEqual([row["text"] for row in self.app.history(self.other)],
                          [host.PRIVATE, "新会话中由本人确认的下一条", _ANSWER])
+
+    def test_offline_during_reply_refresh_never_restores_a_sent_message_as_a_draft(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            page.clock.install()
+            self.allow(context, page, wire, workspace, controls)
+            message = "电脑已收到，不要再发送。"
+            wire.drop_send_ack.set()
+            self.send(page, message)
+            expect(page.locator("#connection-title")).to_have_text("连接暂时中断")
+            page.clock.fast_forward(51000)
+            check = page.get_by_role("button", name="查看回复", exact=True)
+            context.set_offline(True)
+            try:
+                with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(BOOTSTRAP_ROUTE)):
+                    check.tap()
+                expect(check).to_be_visible()
+                expect(self.box(page)).to_be_disabled()
+                expect(self.box(page)).to_have_value("")
+                expect(page.locator("[data-el=question]")).to_have_text(message)
+                self.assertEqual(attempts.count(SEND_ROUTE), 1)
+                self.assertNotIn(REPLY_ROUTE, attempts)
+            finally:
+                context.set_offline(False)
+            check.tap()
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            rows = [r for r in selected.record() if r[0] in (SEND_ROUTE, REPLY_ROUTE)]
+            self.assertEqual([r[0] for r in rows], [SEND_ROUTE, REPLY_ROUTE])
+            self.assertEqual(rows[0][2], rows[1][2])
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
 
     def test_expired_uncertain_send_cannot_retry_under_new_grant(self):
         with self.service() as (wire, workspace, controls, selected, captured):

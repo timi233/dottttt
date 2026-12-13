@@ -27,9 +27,20 @@ BODY_LIMIT = 256 * 1024
 
 # Keep this a narrow owner-chat contract. A saved-only question may follow a
 # reply that quoted a since-deleted preference; history is not current proof.
-_DIRECT_PREF = re.compile(
+_EXPLICIT_PREF = re.compile(
     r"(?:我(?:已|明确)?保存的([\w -]{1,48}偏好)是什么[？?]?|"
     r"what is my saved ([\w -]{1,48} preference)\??)", re.I)
+_ZH_OWNER = r"(?:我(?:已|明确)?保存的|我的(?:已保存的)?)"
+_ZH_PREF = _ZH_OWNER + r"([\w -]{1,48}偏好)"
+_EN_PREF = r"my (?:saved )?([\w -]{1,48} preference)"
+_RECALL_PREF = (
+    (True, re.compile(r"(?:请问[，,]? *)?" + _ZH_PREF + r"是(?:什么|啥)(?:来着)?[？?。]?")),
+    (True, re.compile(r"你?还?记得" + _ZH_PREF + r"(?:是什么)?[吗么嘛][？?。]?")),
+    (False, re.compile(r"(?:what(?: is|['’]s)|do you (?:still )?remember|"
+                       r"(?:(?:can|could) you |please )?remind me of) "
+                       + _EN_PREF + r"(?: again)?[?.]?", re.I)),
+    (False, re.compile(r"(?:can|could) you remind me what " + _EN_PREF + r" is[?.]?", re.I)),
+)
 _SAVED_ROW = re.compile(
     r"([^\W_][\w-]{0,47})[:：] *(?:我的([\w -]{1,48})是什么[？?]|"
     r"what is my (?:saved )?([\w -]{1,48})\?)", re.I)
@@ -58,6 +69,24 @@ _SAVED_RULE = {
 def _one_preference(name):
     return name == name.strip() and not re.search(
         r"以及|还要|并且|然后|或者|和我|\b(?:and|or|then|also)\b", name, re.I)
+
+
+def _direct_preference(question):
+    """One present, first-person field. Never infer a key from a topic."""
+    # Retain the original literal-key contract even when the key contains
+    # words that would be ambiguous in a more conversational question.
+    explicit = _EXPLICIT_PREF.fullmatch(question)
+    if explicit and _one_preference(explicit[1] or explicit[2]):
+        return explicit[1] or explicit[2], bool(explicit[1])
+    for zh, pattern in _RECALL_PREF:
+        match = pattern.fullmatch(question)
+        if match:
+            name = match[1]
+            if (_plain_alias(name)
+                    and not re.search(r"和|或|偏好.+偏好|\b(?:my|your|their|his|her|saved)\b",
+                                      name, re.I)):
+                return name, zh
+    return None
 
 
 def _saved_form(question):
@@ -96,6 +125,34 @@ _OWNER_CAPTION = re.compile(
     r"(?:my )?(?:saved )?preference", re.I)
 
 
+def _plain_alias(key):
+    # A neutral-looking alias is not proof of ownership if its other half
+    # is a possessive phrase, an example or a historical label.
+    return (re.fullmatch(r"[^\W_](?:[\w -]{0,57}[^\W_])?", key)
+            and _one_preference(key)
+            and not re.search(
+                r"的|同事|他人|别人|访客|示例|样例|过期|曾经|以前|过去|历史|旧版|"
+                r"\b(?:coworker|colleague|visitor|guest|your|their|his|her|someone|"
+                r"sample|example|previous|previously|old|past|historical|former)\b", key, re.I))
+
+
+# Only a slash alias can transfer a scoped label into an unqualified one.
+# Keep literal single labels, captions and especially the value out of this
+# heuristic. It rejects common scope markers; it is not a translation oracle.
+_SCOPED_ALIAS = re.compile(
+    r"家庭|家人|家属|全家|家里|父母|父亲|母亲|爸爸|妈妈|兄弟|姐妹|哥哥|姐姐|弟弟|妹妹|"
+    r"孩子|儿子|女儿|配偶|伴侣|丈夫|妻子|老公|老婆|亲友|朋友|阿姨|邻居|室友|同学|"
+    r"团队|小组|全组|群组|组内|部门|公司|全员|客户|共用|共享|集体|"
+    r"(?<![a-z0-9])(?:our|shared|family|household|parents?|mother|father|mom|mum|dad|"
+    r"siblings?|sisters?|brothers?|children|child|kids?|spouse|wife|husband|partners?|"
+    r"friends?|neighbou?rs?|roommates?|teams?|groups?|office|staff|co[-_ ]workers?|"
+    r"clients?|customers?)(?![a-z0-9])", re.I)
+
+
+def _alias_pair(keys):
+    return len(keys) == 2 and all(_plain_alias(k) and not _SCOPED_ALIAS.search(k) for k in keys)
+
+
 def _preference_values(notes, name):
     """Only whole, single-line field/value records; never substring matches.
 
@@ -104,12 +161,16 @@ def _preference_values(notes, name):
     """
     matches = []
     for text in notes:
-        parts = re.split("[:：]", text, maxsplit=2)
-        if len(parts) == 3 and _OWNER_CAPTION.fullmatch(parts[0].strip()):
+        # Leave a possible second key visible even after removing a caption.
+        parts = re.split("[:：]", text, maxsplit=3)
+        if len(parts) >= 3 and _OWNER_CAPTION.fullmatch(parts[0].strip()):
             parts = parts[1:]
         keys = parts[0].strip()
         value = parts[1].strip() if len(parts) == 2 and text.isprintable() else None
-        if keys == f"记忆[{name}]" or name.casefold() in (x.strip().casefold() for x in keys.split("/")):
+        aliases = [x.strip() for x in keys.split("/")]
+        if keys == f"记忆[{name}]" or name.casefold() in (x.casefold() for x in aliases):
+            if len(aliases) > 1 and not _alias_pair(aliases):
+                value = None  # Do not resolve a second record from an ambiguous snapshot.
             matches.append(value)
     return matches
 
@@ -201,20 +262,22 @@ class AssistantAPI:
             notes.append(note)
             remaining -= len(note)
         question = history[-1]["text"] if history and history[-1]["role"] == "user" else ""
-        direct = _DIRECT_PREF.fullmatch(question)
-        if direct and not _one_preference(direct[1] or direct[2]):
-            direct = None
+        direct = _direct_preference(question)
         form = _saved_form(question) if question else None
         if direct or form:
-            zh = bool(direct[1]) if direct else form[1]
+            zh = direct[1] if direct else form[1]
+            changed = ("回答期间记忆已变更，请重新查询。" if zh else
+                       "Saved notes changed while I was answering. Please ask again.")
             # A clipped record could conceal a duplicate, or appear to be a
             # different value. Do not report absence from a partial snapshot.
             if len(notes) != len(memory) or any(a != b["text"] for a, b in zip(notes, memory)):
                 return ("已保存的记忆超出本次核对范围，请在记忆页查看。" if zh else
                         "Too many notes to verify here. Please check the Memory tab.")
             if direct:
-                name = direct[1] or direct[2]
+                name = direct[0]
                 values = _preference_values(notes, name)
+                if self.store.memory() != memory:
+                    return changed
                 if len(values) == 1 and values[0]:
                     return (f"已保存的{name}：{values[0]}" if zh else f"Saved {name}: {values[0]}")
                 if len(values) > 1:
@@ -246,8 +309,7 @@ class AssistantAPI:
         reply = self._model_response(self.model, self.model_port, prompt)
         if form and reply != MODEL_ERROR:
             if self.store.memory() != memory:
-                return ("回答期间记忆已变更，请重新查询。" if zh else
-                        "Saved notes changed while I was answering. Please ask again.")
+                return changed
             return _checked_form(reply, form[0], notes, zh)
         return reply
 

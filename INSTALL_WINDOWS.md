@@ -13,6 +13,23 @@ python -m pip install pyinstaller==6.16.0
 
 构建包位于 `windows-output\Dottttt-Setup-x64.exe`，脚本打印本次构建的 SHA-256。CI 包装步骤在一次性 runner 中执行，不会在用户的电脑安装任何东西。构建使用 [PyInstaller 的 onedir 模式](https://pyinstaller.org/en/stable/usage.html) 和 [Inno Setup](https://jrsoftware.org/isinfo.php)。请只运行来源可信、校验结果正确的构建产物；不要关闭系统保护来运行未知程序。
 
+## 核对同一份开发候选（验收人员）
+
+只在干净的、可信的同一 Git 检出中构建和核对。以下命令放在本次构建完成后、验收之前和之后分别执行；不要将其他目录中残留的安装包视为本次构建。每轮使用全新的构建目录。
+
+```powershell
+$commit = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw "找不到构建提交" }
+$before = python -IB windows/installer_identity.py stage --commit $commit
+if ($LASTEXITCODE -ne 0) { throw "安装包暂存失败" }
+# 验收对象：windows-output\qa-<完整提交号>\Dottttt-Setup-x64.exe
+# 全部安装验收通过后再核对，不重新生成 $before：
+python -IB windows/installer_identity.py verify --commit $commit --expected-sha256 $before
+if ($LASTEXITCODE -ne 0) { throw "安装包与本次验收不一致" }
+```
+
+暂存目录只允许原名安装包和 `installer.json`，已存在的目录不会被覆盖。记录绑定完整提交号、Inno 配置版本、字节数和本次 SHA-256。后验核对用测试前单独保存的摘要比对原件和副本，不信任单独附带的清单。哈希相同仅说明此次核对的字节一致，不证明二进制可重复构建、已签名或通过实机验收；此过程不会发布产物。
+
 ## 使用
 
 1. 安装在当前用户的 `%LOCALAPPDATA%\Programs\Dottttt`。从开始菜单启动「Dottttt」。

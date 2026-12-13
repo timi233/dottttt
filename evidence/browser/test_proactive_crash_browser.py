@@ -315,7 +315,10 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
 
             page.route(origin + ALERTS, lose_response)
             failure.get_by_role("button", name="标为已读", exact=True).click()
-            expect(page.locator("#notice")).to_have_text("无法联系本机服务，请确认服务仍在运行。")
+            expect(page.locator("#notice")).to_have_text("已读操作未确认。这条通知已不在未读列表中。")
+            # Reconcile via GET only. Never show a false mutation receipt.
+            expect(page.locator("#alertCount")).to_have_text("(2)", timeout=4000)
+            expect(failure).to_have_count(0)
             assert committed == [True]
             assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
             try:

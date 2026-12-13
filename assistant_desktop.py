@@ -121,6 +121,7 @@ class AssistantWindow:
         self.typed = {}
         self.panels = {}
         self.last_alerts = None
+        self._alert_revision = 0
         self.labels = {"written": "已写入", "pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
                        "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消",
                        "open": "待跟进", "done": "已完成"}
@@ -305,9 +306,14 @@ class AssistantWindow:
 
     def refresh(self, explicit=False):
         memory_revision = self._memory_revision
+        alert_revision = self._alert_revision
 
         def applied(snapshot):
             stale_memory = memory_revision != self._memory_revision
+            stale_alerts = alert_revision != self._alert_revision
+            if stale_alerts:
+                # A poll captured before the read receipt must not bring it back.
+                snapshot = {**snapshot, "alerts": self.snapshot.get("alerts", [])}
             if stale_memory:
                 # A captured GET can arrive after a successful local memory
                 # write. Keep its other panels, but never restore that old list.
@@ -331,7 +337,7 @@ class AssistantWindow:
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
                 self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
-            if explicit and not stale_memory and not self.thread_rows and not active_chat:
+            if explicit and not stale_memory and not stale_alerts and not self.thread_rows and not active_chat:
                 self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
             if self.chat_id is None and self.thread_rows and not active_chat:
                 self.activate(row_id(self.thread_rows[0]))
@@ -339,11 +345,11 @@ class AssistantWindow:
                 self.load_history(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
-            if stale_memory:
+            if stale_memory or stale_alerts:
                 self.refresh()
         def disconnected(msg):
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
-            if memory_revision != self._memory_revision:
+            if memory_revision != self._memory_revision or alert_revision != self._alert_revision:
                 self.refresh()
             elif explicit:
                 self.status.set(msg)
@@ -360,7 +366,8 @@ class AssistantWindow:
         rows = self.snapshot.get(key) or []
         previous = getattr(box, "_focus_id", None)
         box.delete(0, "end")
-        choice = 0
+        # A disappeared alert must not transfer a second click to its neighbor.
+        choice = None if key == "alerts" and previous is not None else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -368,7 +375,7 @@ class AssistantWindow:
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
-        if rows:
+        if rows and choice is not None:
             box.selection_set(choice)
         self.panel_detail(key)
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
@@ -384,6 +391,9 @@ class AssistantWindow:
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
+            if row is None and self.snapshot.get("alerts"):
+                box._focus_id = ""  # Remain unselected across subsequent polls.
+                value = "请选择一条通知。"
             watch = self.snapshot.get("file_watch") or {}
             active = watch.get("active")
             if watch.get("enabled"):
@@ -865,9 +875,23 @@ class AssistantWindow:
         self.status.set("已在本地浏览器打开任务。" if opened else "无法自动打开。请在浏览器打开 " + url)
 
     def dismiss_alert(self):
-        r = self.require_selection("alerts")
-        if r:
-            self.mutate("alerts", {"id": row_id(r), "dismiss": True})
+        row = self.require_selection("alerts")
+        if not row:
+            return
+        target = row_id(row)
+
+        def resolved(receipt):
+            self._alert_revision += 1
+            if isinstance(receipt, dict) and receipt.get("ok") is True:
+                self.snapshot["alerts"] = [r for r in self.snapshot.get("alerts", []) if row_id(r) != target]
+                self.fill_panel("alerts")
+                self.status.set("通知已标记为已读。")
+            else:
+                self.status.set("已读操作未确认，请核对未读列表。")
+            self.refresh()
+
+        self.run("change-alerts", lambda: self.api.request(BASE + "/alerts", {"id": target, "dismiss": True}),
+                 resolved, on_error=lambda _: resolved(None), notice="正在标记已读…")
 
     def add_draft(self):
         value = self.prompt_text("新建待确认草稿", "草稿内容：")

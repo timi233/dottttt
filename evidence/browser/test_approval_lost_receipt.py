@@ -94,6 +94,7 @@ def make_preview(page, title):
     page.locator("#actionTitle").fill(title)
     page.locator("#actionText").fill(BODY)
     page.get_by_role("button", name="生成写入预览", exact=True).click()
+    expect(page.locator("#actions strong").filter(has_text=title)).to_be_visible()
     expect(page.locator("#notice")).to_have_text("仅生成了预览，未写入文件。")
 
 
@@ -195,7 +196,8 @@ def verify(browser, folder):
 
         page.route(origin + ACTIONS, lose_completion_ack)
         click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=True)
-        expect(page.locator("#notice")).to_have_text("无法联系本机服务，请确认服务仍在运行。")
+        expect(page.locator("#notice")).to_have_text("已核对：这份文件已写入。")
+        expect(focused_card(page, approve, "已写入").get_by_role("button")).to_have_count(0)
         assert len(returned) == 1 and writes[-1] == approval and len(writes) == 4
         [receipt] = returned
         assert receipt["state"] == "written" and receipt["decided_at"] and receipt["written_at"]
@@ -240,6 +242,108 @@ def verify(browser, folder):
         assert set(exports.iterdir()) == {a, sibling}
 
 
+def verify_interrupted_decisions(browser, folder):
+    """Check exact read-only fallback at phone width, with no session restart."""
+    with application(folder, 1) as (port, _app), action_page(browser, port) as (page, origin, writes):
+        page.set_viewport_size({"width": 320, "height": 640})
+        native = DesktopClient(port)
+        make_preview(page, REJECT)
+        make_preview(page, ACCEPT)
+        previews = action_records(native)
+        refuse, approve = previews[REJECT], previews[ACCEPT]
+        exports = Path(refuse["destination"]).parent
+        assert not exports.exists()
+        returned = []
+
+        def drop_decision(route):
+            reply = route.fetch(timeout=6000, max_redirects=0)
+            assert reply.status == 200
+            returned.append(reply.json())
+            route.abort("aborted")
+
+        def unavailable(route):
+            assert route.request.method == "GET"
+            route.abort("aborted")
+
+        page.route(origin + BASE, unavailable)
+        page.route(origin + ACTIONS, drop_decision)
+        click_decision(page, focused_card(page, refuse, "待核对"), refuse, approve=False, confirm=True)
+        unknown = focused_card(page, refuse, "回执待核对")
+        expect(unknown.get_by_role("button")).to_have_count(1)
+        expect(unknown.locator("small").first).to_be_focused()
+        check = unknown.get_by_role("button", name="核对本机记录", exact=True)
+        expect(check).to_be_visible()
+        expect(page.locator("#actionCount")).to_have_text("(1 待核对 · 1 待确认结果)")
+        assert check.bounding_box()["height"] >= 44
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(writes) == 3 and len(returned) == 1 and returned[0]["state"] == "rejected"
+        assert not exports.exists()
+        page.unroute(origin + ACTIONS, drop_decision)
+        page.unroute(origin + BASE, unavailable)
+        # A different binding cannot confirm a decision, even with a matching ID.
+        wrong = native.request(BASE)
+        next(x for x in wrong["actions"] if x["id"] == refuse["id"])["binding"] = approve["binding"]
+        page.route(origin + BASE, lambda route: route.fulfill(json=wrong), times=1)
+        with page.expect_response(origin + BASE):
+            check.click()
+        expect(check).to_be_visible()
+        assert len(writes) == 3 and not exports.exists()
+        check.click()
+        expect(focused_card(page, refuse, "已拒绝").get_by_role("button")).to_have_count(0)
+        expect(page.locator("#notice")).to_have_text("已核对：已拒绝，未写入。")
+        expect(unknown.locator("small").first).to_be_focused()
+        assert len(writes) == 3 and not exports.exists()
+
+        # A lost request before dispatch must leave an undecided preview, never
+        # an inferred success. A separate fresh confirmation is required.
+        page.route(origin + ACTIONS, lambda route: route.abort("aborted"), times=1)
+        click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=True)
+        expect(page.locator("#notice")).to_have_text("本机仍显示待核对，请确认预览后再决定。")
+        assert len(writes) == 4 and not exports.exists() and action_records(native)[ACCEPT] == approve
+
+        # Hold the response of a snapshot begun *before* the successful POST.
+        # Let the response arrive late. It must not restore stale buttons.
+        held = []
+
+        def hold_snapshot(route):
+            held.append((route, route.fetch(timeout=6000, max_redirects=0)))
+
+        page.route(origin + BASE, hold_snapshot, times=1)
+        with page.expect_request(origin + BASE):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        deadline = monotonic() + 5
+        while not held and monotonic() < deadline:
+            page.wait_for_timeout(10)
+        (delayed, old), = held
+        assert next(x for x in old.json()["actions"] if x["id"] == approve["id"])["state"] == "pending"
+        page.route(origin + BASE, unavailable)
+        click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=True)
+        expect(page.locator("#notice")).to_have_text("已收到文件写入回执。")
+        expect(focused_card(page, approve, "已写入").get_by_role("button")).to_have_count(0)
+        with page.expect_request_finished(lambda r: r.url == origin + BASE):
+            delayed.fulfill(response=old)
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(focused_card(page, approve, "已写入").get_by_role("button")).to_have_count(0)
+        assert len(writes) == 5 and not Path(refuse["destination"]).exists()
+        assert set(exports.iterdir()) == {Path(approve["destination"])}
+        assert snapshot(Path(approve["destination"]))[0] == EXPECTED
+        page.unroute(origin + BASE, unavailable)
+
+        # The service can persist explicit approval but refuse to overwrite a
+        # pre-existing owner file. Do not mistake that for a write receipt.
+        make_preview(page, "已有文件")
+        blocked = action_records(native)["已有文件"]
+        target = Path(blocked["destination"])
+        target.write_bytes(OWNER_FILE)
+        initial = snapshot(target)
+        click_decision(page, focused_card(page, blocked, "待核对"), blocked, approve=True, confirm=True)
+        expect(page.locator("#notice")).to_contain_text("尚无写入回执")
+        approved = focused_card(page, blocked, "已批准，等待写入回执")
+        expect(approved.get_by_role("button")).to_have_text("重试同一写入")
+        assert len(writes) == 7 and snapshot(target) == initial
+        assert action_records(native)["已有文件"]["written_at"] is None
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="dot-approval-receipt-") as tmp, sync_playwright() as pw:
         expect.set_options(timeout=8000)
@@ -249,7 +353,9 @@ if __name__ == "__main__":
         ])
         try:
             verify(browser, Path(tmp))
+            with TemporaryDirectory(prefix="dot-approval-check-") as other:
+                verify_interrupted_decisions(browser, Path(other))
             print(f"PASS: Chromium {browser.version}; cancel, bound refusal, one approved file, "
-                  "lost acknowledgement, same receipt across restart, no recreation or overwrite.")
+                  "read-only recovery, late snapshot, same receipt across restart, no recreation or overwrite.")
         finally:
             browser.close()

@@ -241,6 +241,13 @@ def payload(source):
     return digest(manifest), manager, contents, manifest
 
 
+def source_id(package):
+    # Bind the installer as well as the exact payload that will be written.
+    # Updates deliberately retain the original fixed entry already on disk.
+    version, manager, _, _ = package
+    return digest(encoded({"schema": 1, "manager": digest(manager), "payload": version}))
+
+
 @contextmanager
 def sub_source(root):
     child = os.open("unix", DIR_FLAGS, dir_fd=root)
@@ -417,7 +424,10 @@ def launch(home, root, state, lease, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     command = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "update", "status", "rollback", "remove"):
+    for name in ("install", "update"):
+        action = command.add_parser(name, allow_abbrev=False)
+        action.add_argument("--expect-source-sha256", help="可信构建记录中的源码摘要（64 位小写十六进制）")
+    for name in ("source-id", "status", "rollback", "remove"):
         command.add_parser(name)
     run = command.add_parser("run")
     run.add_argument("--db", required=True)
@@ -431,7 +441,14 @@ def main(argv=None):
         home_env = os.environ.get("HOME", "")
         home = Path(home_env)
         source = Path(__file__).absolute().parent.parent
-        package = payload(source) if args.command in ("install", "update") else None
+        if args.command == "source-id":
+            print(source_id(payload(source)))
+            return 0
+        if args.command in ("install", "update"):
+            package = payload(source)
+            expected = args.expect_source_sha256
+            if expected is not None and (not is_digest(expected) or expected != source_id(package)):
+                bad("源码摘要与指定值不符；没有安装或切换程序。")
         with directory(home, owner=True) as home_fd:
             if args.command == "install" and first_install(home_fd, package):
                 print('已安装离线程序。启动时使用 "$HOME/.dottttt-program/dottttt" run --db /资料的绝对路径。')

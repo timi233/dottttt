@@ -69,8 +69,19 @@ jobs:
       - name: Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)
         shell: pwsh
         run: ./windows/build.ps1
+      - name: Stage only the versioned Windows test installer (no upload)
+        id: staged
+        shell: pwsh
+        run: |
+          python -B -m unittest -v windows.test_installer_identity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $before = python -IB windows/installer_identity.py stage --commit "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($before -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid staging digest" }
+          "sha256=$before" >> $env:GITHUB_OUTPUT
+          "DOT_QA_INSTALLER=windows-output/qa-$env:GITHUB_SHA/Dottttt-Setup-x64.exe" >> $env:GITHUB_ENV
       - name: Verify install, native window, Web handoff, restart and uninstall
-        run: python windows/windows_smoke.py windows-output/Dottttt-Setup-x64.exe
+        run: python windows/windows_smoke.py "$env:DOT_QA_INSTALLER"
       - name: Verify native owner phone authorization, browser status and composer on disposable TLS
         shell: pwsh
         run: |
@@ -123,7 +134,12 @@ jobs:
       - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
         shell: pwsh
         run: |
-          python -B windows/installed_attachment_edge.py --installer windows-output/Dottttt-Setup-x64.exe
+          python -B windows/installed_attachment_edge.py --installer "$env:DOT_QA_INSTALLER"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify installed local-model preference and truthful native offline mode
-        run: python -B windows/windows_smoke.py --local-model-only windows-output/Dottttt-Setup-x64.exe
+        run: python -B windows/windows_smoke.py --local-model-only "$env:DOT_QA_INSTALLER"
+      - name: Recheck the exact staged installer and manifest after all installation tests
+        shell: pwsh
+        env:
+          DOT_STAGED_SHA256: ${{ steps.staged.outputs.sha256 }}
+        run: python -IB windows/installer_identity.py verify --commit "$env:GITHUB_SHA" --expected-sha256 "$env:DOT_STAGED_SHA256"

@@ -74,8 +74,20 @@ const fixture=[
     await page.setViewportSize({width,height:760});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'horizontal overflow at '+width);
   }
+  // Direct question through the same composer. No template button or model.
+  await page.getByRole('button',{name:'＋ 新任务'}).click();
+  await prompt.fill('附件里的「值班人」、「状态」和「折扣」分别是什么？请注明出处。');
+  await page.getByLabel('预计文件数（可选）').fill('3');
+  await page.getByRole('button',{name:'创建任务'}).click();
+  await page.locator('#picker:enabled').waitFor();
+  await picker.setInputFiles([{...files[0],buffer:Buffer.from('值班人：伊凡\n状态：初稿')},...files.slice(1)]);
+  await page.getByRole('button',{name:'添加所选文件'}).click();
+  await page.locator('#result').filter({hasText:'值班人：伊凡'}).waitFor();
+  const quoted=await page.locator('#result').textContent();
+  for(const expected of ['状态：有多处匹配','原文值不一致','交接.txt · 第 2 行','交付.log · 第 2 行','折扣：未找到精确匹配'])assert(quoted.includes(expected),expected);
+  assert(!quoted.includes('初稿')&&!quoted.includes('第二份'));
   assert(req.every(url=>url.startsWith(origin+'/')));assert.deepEqual(errors,[]);
-  console.log('Chromium: explicit literal mode → split upload of 3 synthetic files → found/ambiguous/absent → exact downloadable citations; no external requests.');
+  console.log('Chromium: literal command and direct question → split upload of 3 synthetic files → found/ambiguous/absent → exact downloadable citations; no external requests.');
  }finally{
   python.stdin.end('STOP\n');if(browser)await browser.close();
   assert.equal(await exit,0,'Python fixture failure');
