@@ -134,7 +134,7 @@ def main():
             or os.environ.get("GITHUB_REF") != "refs/heads/feat/dot-benchmark"
             or os.environ.get("GITHUB_SHA") != commit):
         raise RuntimeError("Only the exact standard hosted feature-branch checkout can run this probe")
-    kind, runtime, name, version = select(json.loads(sim("list", "-j")))
+    kind, runtime, name, version = select(json.loads(sim("list", "-j", timeout=120)))
     udid = sim("create", "Disposable Personal Agent Probe", kind, runtime, timeout=90)
     if not re.fullmatch(r"[0-9A-Fa-f-]{36}", udid):
         raise RuntimeError("Simulator did not return a device identifier")

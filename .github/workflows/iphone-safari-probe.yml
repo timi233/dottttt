@@ -11,14 +11,19 @@ jobs:
   safari_simulator:
     if: github.event.repository.private == false
     runs-on: macos-15
-    timeout-minutes: 9
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: Open the actual phone page in a disposable iPhone Simulator
         shell: bash
         run: |
+          export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
           xcodebuild -version
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           python3 -B evidence/mobile/ios_safari_boot_probe.py
