@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from hmac import compare_digest
 from threading import RLock
 from secrets import token_urlsafe
@@ -44,6 +45,15 @@ def field(text, limit):
     if not isinstance(text, str) or not text.strip() or len(text) > limit or "\0" in text:
         raise ValueError(f"expected a nonempty text field of at most {limit} characters")
     return text
+
+
+MEMORY_CHANGED = "这条记忆已变更或删除，未执行本次操作。请刷新核对后再操作。"
+_UNCONDITIONAL = object()  # Only for local callers predating guarded writes.
+
+
+def memory_match(item_id, text):
+    """Content precondition, not a credential or a revision counter."""
+    return sha256((item_id + "\0" + text).encode("utf-8")).hexdigest()
 
 
 def new_id():
@@ -816,15 +826,30 @@ class AssistantStore:
         with self._tx():
             return self._rows("SELECT * FROM assistant_memory ORDER BY rowid DESC")
 
-    def edit_memory(self, id, text):
+    def _memory_for_write(self, id, if_match):
+        # Always called under the same BEGIN IMMEDIATE as the write, even
+        # when two desktop service processes share the same database.
+        if if_match is _UNCONDITIONAL:
+            return self._one("memory", id)
+        if type(if_match) is not str or not re.fullmatch(r"[0-9a-f]{64}", if_match):
+            raise ValueError("记忆内容校验无效，请刷新后重试。")
+        row = self._db.execute("SELECT * FROM assistant_memory WHERE id=?",
+                               (field(id, 128),)).fetchone()
+        if row is None or not compare_digest(memory_match(id, row["text"]), if_match):
+            raise ValueError(MEMORY_CHANGED)
+        return dict(row)
+
+    def edit_memory(self, id, text, *, if_match=_UNCONDITIONAL):
         text = field(text, 8192)
         with self._tx(True):
-            current = self._one("memory", id)
+            current = self._memory_for_write(id, if_match)
             self._db.execute("UPDATE assistant_memory SET text=? WHERE id=?", (text, id))
             return {**current, "text": text}
 
-    def delete_memory(self, id):
+    def delete_memory(self, id, *, if_match=_UNCONDITIONAL):
         with self._tx(True):
+            if if_match is not _UNCONDITIONAL:
+                self._memory_for_write(id, if_match)
             return self._db.execute("DELETE FROM assistant_memory WHERE id=?",
                                     (field(id, 128),)).rowcount == 1
 
@@ -869,10 +894,37 @@ class AssistantStore:
                                  (record["id"],))
             return alerts
 
+    def _unread_reminders(self, thread_id=None):
+        # target_reminder_id and message_id are UNIQUE; use the confirmed
+        # binding, not the last 50 proposals, title, text or due time alone.
+        # A missing or moved source leaves only the original workspace alert.
+        rows = self._rows("""
+            SELECT a.*,m.thread_id,m.id AS message_id
+            FROM assistant_alerts a
+            LEFT JOIN assistant_local_proposals p
+              ON p.target_reminder_id=a.reminder_id AND p.state='confirmed'
+              AND p.receipt_id IS NOT NULL AND p.due_at=a.due_at
+            LEFT JOIN assistant_messages m
+              ON m.id=p.message_id AND m.role='user' AND m.thread_id=p.thread_id
+              AND EXISTS (SELECT 1 FROM assistant_threads t WHERE t.id=m.thread_id)
+            WHERE a.state='unread' AND (? IS NULL OR m.thread_id=?)
+            ORDER BY a.rowid DESC
+        """, (thread_id, thread_id))
+        for row in rows:
+            if row["thread_id"] is None:
+                del row["thread_id"], row["message_id"]
+        return rows
+
+    def thread_alerts(self, thread_id):
+        """Local owner only. Read existing reminder notices without triggering work."""
+        with self._tx():
+            self._one("threads", thread_id)
+            return self._unread_reminders(thread_id)
+
     def alerts(self):
         """Return visible alerts; dismissed alerts remain durable but are excluded."""
         with self._tx():
-            reminders = self._rows("SELECT * FROM assistant_alerts WHERE state='unread' ORDER BY rowid DESC")
+            reminders = self._unread_reminders()
             tasks = self._rows("SELECT * FROM assistant_task_alerts WHERE state='unread' ORDER BY rowid DESC")
             return sorted(reminders + tasks, key=lambda row: row["created_at"], reverse=True)
 

@@ -23,7 +23,20 @@ BASE = "/api/assistant"
 
 class InstalledLocalAcceptance(InstallerTests):
     def test_installed_product_workbench(self):
-        self.check(self.source("install"))
+        # Identify the exact installer + allowlisted payload in this checkout.
+        # This compares test inputs across stages, not publisher authenticity.
+        identity = self.source("source-id")
+        self.check(identity)
+        source_id = identity.stdout.strip()
+        self.assertRegex(source_id, r"^[a-f0-9]{64}$")
+        self.check(self.source("install", "--expect-source-sha256", source_id))
+        installed = self.doc()
+        self.assertEqual(sha256(self.entry.read_bytes()).hexdigest(), installed["manager"])
+        self.assertEqual(sha256((self.installed_version() / "payload.json").read_bytes()).hexdigest(),
+                         installed["active"])
+        receipt = json.dumps({"manager": installed["manager"], "payload": installed["active"], "schema": 1},
+                             sort_keys=True, separators=(",", ":")) + "\n"
+        self.assertEqual(sha256(receipt.encode("ascii")).hexdigest(), source_id)
         docs = [
             ("handover.txt", "项目：一号\n编号：MINT-883\n归档：已归档\n"),
             ("registry.log", "项目：二号\n负责人：汪晓\n归档：待归档\n"),
@@ -82,6 +95,8 @@ class InstalledLocalAcceptance(InstallerTests):
             self.assertEqual(api.request(BASE)["alerts"], [])
             self.assertEqual(query(port, url), exported)
             self.assertEqual(api.task(task)["result"], result)
+        self.check(self.managed("status"), detail=installed["active"])
+        self.assertEqual(self.doc(), installed)
         before = self.db.read_bytes()
         self.check(self.managed("remove"))
         self.assertFalse(self.program.exists())
@@ -89,6 +104,7 @@ class InstalledLocalAcceptance(InstallerTests):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         print(json.dumps({
+            "source_sha256": source_id, "payload_sha256": installed["active"],
             "app_lifetimes": 4, "uploads": 5, "distinct_sources": 3, "tasks": 1,
             "absent": 1, "ambiguous": 1, "notices": 1, "dismissed_after_restart": True,
             "export_identical_after_restarts": True, "export_sha256": sha256(exported).hexdigest(),

@@ -18,3 +18,16 @@ CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_memory_sna
 ```
 
 仅输出验收计数和结果，不保存或输出请求正文、临时数据库路径、会话编号或凭据。服务用独立进程重新打开同一库；这里不替代安装包、原生 Tk 控件、实际模型效果、目标设备或[整体验收](../../RELEASE_GATE.md)。
+
+## 两个窗口同时改动同一条记忆
+
+新版桌面和本机 Web 在编辑或删除时，向原有的本机记忆接口附带
+`if_match`：原记录 ID、一个 NUL 和原文字段拼接后按 UTF-8 计算的 SHA-256 小写十六进制串。
+服务在同一个 SQLite 写事务中比对内容并更新或删除；记录已删除、内容不符或校验格式无效一律不执行。
+这不是身份凭据或单调版本号：同一 ID 的内容改动后恢复到逐字相同的值会匹配。
+为了兼容，未传该字段的旧本机调用仍按 ID 修改，不具备冲突保护；新版客户端不会据此自动降级或重试。
+本机 Web 需要支持 Web Crypto 的浏览器，校验不可用时不发送操作。冲突时先看刷新后的内容，再重新确认。
+
+验证入口：`python -B -m unittest test_memory_guard`（含双连接并发及重启）、
+X11 下的 `python -B -m unittest evidence.desktop.test_ordinary_memory_native`，
+以及 `CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_ordinary_memory_receipt_browser.py`。

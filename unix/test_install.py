@@ -31,12 +31,12 @@ HOST = "127.0.0.1"
 BASE = "/api/assistant"
 
 
-def command(args, home, *, display=True):
+def command(args, home, *, display=True, timeout=10):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
     if not display:
         env.pop("DISPLAY", None)
     return subprocess.run([str(item) for item in args], cwd=home, env=env,
-                          capture_output=True, timeout=10, text=True, encoding="utf-8")
+                          capture_output=True, timeout=timeout, text=True, encoding="utf-8")
 
 
 def query(port, path, data=None):
@@ -99,8 +99,8 @@ class InstallerTests(unittest.TestCase):
                 for p in self.program.rglob("*") if p.is_file() and not p.is_symlink()}
 
     @contextmanager
-    def app(self, profile, *, port=0):
-        argv = [str(self.entry), "run", "--db", str(profile), "--port", str(port)]
+    def app(self, profile, *, port=0, options=()):
+        argv = [str(self.entry), "run", "--db", str(profile), "--port", str(port), *options]
         env = {**os.environ, "HOME": str(self.home)}
         proc = subprocess.Popen(argv, cwd=self.home, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -131,6 +131,63 @@ class InstallerTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.communicate(timeout=5)
+
+    def test_installed_chat_flags_reject_partial_duplicate_and_invalid_choices_before_launch(self):
+        self.check(self.source("install"))
+        name, port = ("--chat-model", "synthetic:2"), ("--chat-model-port", "11434")
+        before = self.dist_tree()
+        for options, message in (
+            (name, "必须一起指定"), (port, "必须一起指定"),
+            ((*name, *name, *port), "只能指定一次"), ((*name, *port, *port), "只能指定一次"),
+            (("--chat-model", "https://example.invalid", *port), "模型服务显示的名称"),
+            ((*name, "--chat-model-port", "http://127.0.0.1"), "端口应为"),
+            ((*name, "--chat-model-port", "8765"), "不能与当前助理端口相同"),
+        ):
+            with self.subTest(options=options):
+                self.check(self.managed("run", "--db", self.db, *options), code=2, detail=message)
+                self.assertFalse(self.db.exists())
+        self.check(self.managed("run", "--db", self.db, *name, "--chat-model-p", "1234"), code=2)
+        self.assertEqual(self.dist_tree(), before)
+
+    @unittest.skipUnless(sys.platform == "darwin" or (sys.platform == "linux" and os.getenv("DISPLAY")),
+                         "installed owner chat needs a real display")
+    def test_installed_chat_flags_alone_never_probe_or_authorize_model(self):
+        self.check(self.source("install"))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as trap:
+            trap.bind((HOST, 0))
+            trap.listen(4)
+            trap.setblocking(False)
+            flags = ("--chat-model", "synthetic:2", "--chat-model-port", str(trap.getsockname()[1]))
+            for options in (flags, ()):  # Pending prompt, then ordinary restart.
+                with self.app(self.db, options=options) as port:
+                    self.assertFalse(query(port, BASE)["model_enabled"])
+                    self.assertEqual(json.loads(query(port, "/api/config"))["mode"], "offline")
+                    self.check(self.managed("remove"), code=1, detail="正常关闭")
+                self.assertFalse(select.select([trap], [], [], 0)[0], "model port was contacted")
+        self.assertFalse((self.data / "model-preferences").exists())
+        before = self.db.read_bytes()
+        self.check(self.managed("remove"))
+        self.assertEqual(self.db.read_bytes(), before)
+
+    @unittest.skipUnless(sys.platform == "darwin" or (sys.platform == "linux" and os.getenv("DISPLAY")),
+                         "installed owner chat needs a real display")
+    def test_installed_runtime_native_confirmation_new_turn_and_restart(self):
+        self.check(self.source("install"))
+        # Run the real Tk controls and synthetic provider fixture separately
+        # against the installed payload only. -I excludes checkout, user site
+        # and PYTHONPATH. No test driver is part of the installed application.
+        driver = (
+            "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+            "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        result = command((sys.executable, "-IB", "-c", driver, self.installed_version(),
+                          ROOT / "test_unix_chat_model.py", "-v",
+                          "UnixChatModelNativeTest.test_real_owner_approval_native_send_only_and_offline_queue_and_web",
+                          "UnixChatModelNativeTest.test_fresh_owned_profile_decline_close_and_no_decision_stay_offline"),
+                         self.home, timeout=60)
+        self.check(result, detail="Ran 2 tests")
+        self.assertNotIn("skipped", result.stderr)
+        self.check(self.managed("remove"))
 
     def test_source_id_covers_installer_and_only_required_payload_without_installing(self):
         copy = self.release_source("reviewed copy")

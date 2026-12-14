@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
+from assistant_store import memory_match
 from assistant_api import SYSTEM
 from assistant_desktop import AssistantAPI as DesktopClient, BASE, thread_path
 from server import ThreadingHTTPServer
@@ -232,7 +233,8 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
                 release.set()
             ready = inflight.result(timeout=8)
             assert ready["turn"]["state"] == "complete" and ready["messages"][-1]["text"] == REPLIES[A1]
-        assert writes == [{"text": OLD}, {"id": old["id"], "text": EDITED}]
+        assert writes == [{"text": OLD}, {"id": old["id"], "text": EDITED,
+                                          "if_match": memory_match(old["id"], OLD)}]
 
         select_and_send(page, TITLE_B, B1)
         first, second = capture()
@@ -251,7 +253,7 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
         change_memory(page, EDITED)
         memory_rows(page, [KEEP])
         expect(page.locator("#notice")).to_have_text("记忆已删除。")
-        assert writes == [{"id": old["id"], "delete": True}]
+        assert writes == [{"id": old["id"], "delete": True, "if_match": memory_match(old["id"], EDITED)}]
         assert native.request(BASE)["memory"] == [keep]
         select_and_send(page, TITLE_B, B2)
         assert len(capture()) == 3

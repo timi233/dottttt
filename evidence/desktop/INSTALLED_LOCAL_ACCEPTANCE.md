@@ -19,6 +19,8 @@ python3 -B evidence/desktop/installed_local_acceptance.py
 | 3 | 保留同一通知，标为已读；下载 Markdown 与第二次逐字节相同。 |
 | 4 | 同一结果仍可取回，通知没有复活。退出、卸载后保留原数据库，字节未变，SQLite 完整性检查正常。 |
 
+当前 [Unix 托管流程](../../.github/workflows/benchmark-unix.yml) 在 Ubuntu、Arch x86_64 容器和 macOS 各自调用此脚本，跳过也算失败。脚本先锁定本次源码摘要，核对固定入口及程序清单，四次运行后再核对版本与内容。成功输出的 `source_sha256` 和 `payload_sha256` 分别对应源码与已装程序版号。此处同源校验不代表发布者签名。另有安装套件验证一次性桌面模型选项与原生确认，使用合成回环响应，不测模型质量。
+
 ## 已核实的范围
 
 运行代码基线是 [3a9e212](https://github.com/timi233/dottttt/commit/3a9e212ba6eab759de3e03af7295d56063fe0c5e)，测试脚本为该基线另加的独立复核。Debian 13 x86_64、Python 3.13.5、Tk 8.6、仅回环且无外部路由的独立网络与私有 X11 下，上表通过，三次下载摘要均为 `44cc489de6e5969a71e5857e9a2041c435ad1b4dadc8ae48ad6b81a83fa442e9`。脚本 SHA-256 为 `b45d130996cb367cc75efbec9423792821dca195d10c41760f1f80df3519d783`。该摘要只标记这组输入和渲染版本，不能用作通用正确性判据。

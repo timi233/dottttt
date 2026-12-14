@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 from weakref import ref
 
+from assistant_store import memory_match
 from assistant_desktop import AssistantAPI, BASE
 from desktop import ClientError
 import unix_launcher
@@ -276,7 +277,8 @@ class OrdinaryMemoryNative(unittest.TestCase):
                 self.delete_dialog(app, "yes")
                 progress[0] = "unknown"
             elif progress[0] == "unknown" and "change-memory" not in app.active:
-                self.assertEqual(seen, [({"id": saved[0]["id"], "delete": True}, {"ok": True})])
+                self.assertEqual(seen, [({"id": saved[0]["id"], "delete": True,
+                                          "if_match": memory_match(saved[0]["id"], EDITED)}, {"ok": True})])
                 self.assertEqual(real_request(app.api, BASE)["memory"], [])
                 self.pane(app, [EDITED], detail=EDITED)
                 self.assertIn("未确认", app.status.get())
@@ -291,3 +293,54 @@ class OrdinaryMemoryNative(unittest.TestCase):
 
         with patch.object(AssistantAPI, "request", lose_receipt):
             self.run_app(db, check)
+
+    @unittest.skipUnless(sys.platform == "linux", "native X11 confirmation driver")
+    def test_other_window_edit_blocks_stale_native_edit_and_delete(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "owned.sqlite"
+        saved = []
+
+        def seed(app):
+            if not app.snapshot:
+                return False
+            saved.append(app.api.request(NOTES, {"text": OLD}))
+            return True
+
+        self.run_app(db, seed)
+        key = saved[0]["id"]
+        stage = ["edit"]
+
+        def race(app):
+            if not app.snapshot or {"snapshot", "change-memory"} & app.active:
+                return False
+            remote = AssistantAPI(app.api.port)
+            if stage[0] == "edit":
+                self.pane(app, [OLD], detail=OLD)
+                remote.request(NOTES, {"id": key, "text": EDITED, "if_match": memory_match(key, OLD)})
+                self.edit_dialog(app, "编辑所选", title="编辑记忆", default=OLD, value="stale edit")
+                stage[0] = "delete"
+            elif stage[0] == "delete":
+                self.assertIn("未执行本次操作", app.status.get())
+                self.pane(app, [EDITED], detail=EDITED)
+                remote.request(NOTES, {"id": key, "text": KEEP, "if_match": memory_match(key, EDITED)})
+                self.delete_dialog(app, "yes")
+                stage[0] = "retry"
+            elif stage[0] == "retry":
+                self.assertIn("未执行本次操作", app.status.get())
+                self.pane(app, [KEEP], detail=KEEP)
+                self.assertEqual(remote.request(BASE)["memory"], [{**saved[0], "text": KEEP}])
+                self.edit_dialog(app, "编辑所选", title="编辑记忆", default=KEEP, value="fresh edit")
+                stage[0] = "done"
+            else:
+                self.pane(app, ["fresh edit"], detail="fresh edit")
+                return True
+            return False
+
+        self.run_app(db, race)
+
+        def reopen(app):
+            if not app.snapshot:
+                return False
+            self.pane(app, ["fresh edit"], detail="fresh edit")
+            return True
+
+        self.run_app(db, reopen)

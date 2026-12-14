@@ -28,7 +28,7 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from literal_fields import Lookup, desktop_question, requested as requested_fields, validate_mobile_rows
+from literal_fields import Lookup, desktop_lookup, requested as requested_fields, validate_mobile_rows
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -389,7 +389,7 @@ class Workbench:
                 # Reject malformed field questions before asking for any files.
                 if isinstance(payload.get("instruction"), str):
                     try:
-                        desktop_question(payload["instruction"])
+                        desktop_lookup(payload["instruction"], expected=expected)
                     except ValueError as exc:
                         raise Problem(400, str(exc)) from None
                 key = self.core.begin(self.scope(thread), payload.get("instruction"), expected)
@@ -631,15 +631,12 @@ class Workbench:
         # Never broaden requested_fields(): it also defines which operations
         # can acquire a phone attachment grant. Recheck local-only questions
         # here because the batch may be completing after a restart.
-        question = None
+        lookup = Lookup(keys, desktop=reservation is None) if keys is not None else None
         if keys is None and reservation is None and task["files"] and scope == self.scope(scope[3]):
             try:
-                question = desktop_question(task["instruction"])
+                lookup = desktop_lookup(task["instruction"])
             except ValueError as exc:
                 raise Problem(400, str(exc)) from None
-        lookup = Lookup(keys, desktop=reservation is None) if keys is not None else None
-        if question is not None:
-            lookup = Lookup(question, desktop=True, question=True)
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
         configured = self.model if lookup is None else None

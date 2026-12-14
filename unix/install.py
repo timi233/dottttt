@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline, per-user Dottttt source installation for macOS and Linux."""
+"""Per-user Dottttt source installation for macOS and Linux, offline by default."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -416,9 +416,13 @@ def launch(home, root, state, lease, args):
     with directory(home, owner=True) as reopened:
         if not same_inode(reopened, PROGRAM, root):
             bad("程序安装路径在准备启动期间发生变化；没有运行。")
+        argv = [sys.executable, "-B", "-E", str(program), "--db", str(db), "--port", str(args.port)]
+        if args.chat_model:
+            # Selection only. The installed launcher validates before startup;
+            # only the live native owner's decision can enable the new turn.
+            argv.extend(("--chat-model=" + args.chat_model[0], "--chat-model-port=" + args.chat_model_port[0]))
         os.set_inheritable(lease, True)  # Own exactly the foreground child until ordinary exit.
-        os.execv(sys.executable, [sys.executable, "-B", "-E", str(program),
-                                 "--db", str(db), "--port", str(args.port)])
+        os.execv(sys.executable, argv)
 
 
 def main(argv=None):
@@ -429,10 +433,17 @@ def main(argv=None):
         action.add_argument("--expect-source-sha256", help="可信构建记录中的源码摘要（64 位小写十六进制）")
     for name in ("source-id", "status", "rollback", "remove"):
         command.add_parser(name)
-    run = command.add_parser("run")
+    run = command.add_parser("run", allow_abbrev=False)
     run.add_argument("--db", required=True)
     run.add_argument("--port", type=int, default=8765)
+    run.add_argument("--chat-model", action="append", help="仅本次桌面新消息的本机模型名，仍需窗口确认")
+    run.add_argument("--chat-model-port", action="append", help="本机模型数字端口，不接受网址")
     args = parser.parse_args(argv)
+    if args.command == "run" and (args.chat_model or args.chat_model_port):
+        if not args.chat_model or not args.chat_model_port:
+            run.error("--chat-model 与 --chat-model-port 必须一起指定")
+        if len(args.chat_model) != 1 or len(args.chat_model_port) != 1:
+            run.error("--chat-model 与 --chat-model-port 各自只能指定一次")
     if sys.platform not in ("darwin", "linux") or sys.version_info < (3, 11):
         parser.exit(2, "需要 macOS 或 Linux，以及 Python 3.11+。\n")
 

@@ -27,7 +27,20 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 "$HOME/.dottttt-program/dottttt" run --db "/原资料目录/assistant.sqlite"
 ```
 
-默认离线，服务只开在 `127.0.0.1:8765`。冲突时可明确另选 `--port 8766`；不接管占用端口的应用。关闭助理主窗口或按 Ctrl+C，退出这次启动的服务。这个安装入口不开模型或手机服务；需使用其他可选模式，仍请按 [普通源码启动方式](../INSTALL_UNIX.md) 操作。
+默认离线，服务只开在 `127.0.0.1:8765`。冲突时可明确另选 `--port 8766`；不接管占用端口的应用。关闭助理主窗口或按 Ctrl+C，退出这次启动的服务。不启动手机服务。
+
+### 可选：仅本次桌面聊天使用已有的本机模型
+
+若已运行自己信任的本机模型服务，只给出服务显示的模型名和数字端口。**不要填网址或密钥。** 先设定 `model_name`，把下例中的资料路径与模型端口换成你自己的。
+
+```sh
+"$HOME/.dottttt-program/dottttt" run --db "/原资料目录/assistant.sqlite" \
+  --chat-model "$model_name" --chat-model-port 11434
+```
+
+启动参数不表示同意。核对原生窗口里的工作区、名称和端口后，选择“仅本次启用”，才会把之后从这个窗口发送的新聊天文字交给 `127.0.0.1` 上的服务。不带历史、记忆或附件，网页与多文件工作台仍离线。关闭确认窗、工作区不满足私有权限或重启后均不沿用授权。不会探测、安装模型或保存设置；模型服务自身是否转发数据，请自行确认。
+
+**旧版升级：** `update` 不替换固定入口。若 `"$HOME/.dottttt-program/dottttt" run --help` 没有这两个选项，先按下文备份、更新，再从同一份已核对的新源码目录把上例中的 `"$HOME/.dottttt-program/dottttt" run` 换成 `python3 -IB unix/install.py run`，仍启动已安装的程序。不必删除旧入口或移动资料。
 
 ## 升级、回退、卸载
 
@@ -39,4 +52,4 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 
 目录核对使用 POSIX 所有权与权限；不要使用另有 ACL 允许其他用户更换目录的 HOME。内容校验用于区分本次安装的代码与其他文件，不是发布者签名。只安装来自可信来源、已核对的源码；不要把资料存进程序目录。
 
-开发验收：在可打开 Tk 窗口的环境运行 `python3 -B -m unittest -v unix.test_install`。测试会创建独立临时 HOME、两份本地代码快照及合成 SQLite，不会使用真实资料。已有实际 Debian X11 验证；macOS、Ubuntu 和 Arch 的安装/卸载仍须分别复验。
+开发验收：在可打开 Tk 窗口的环境运行 `python3 -B -m unittest -v unix.test_install`。测试会创建独立临时 HOME、两份本地代码快照及合成 SQLite，不会使用真实资料。另运行 `python3 -B evidence/desktop/installed_local_acceptance.py` 检查三附件、跨重启导出及卸载后的数据。托管检查不代替目标电脑或真实模型验收。

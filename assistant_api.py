@@ -14,6 +14,7 @@ from assistant_proposal import propose
 ROOT = "/api/assistant"
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
+THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
 PROPOSALS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/proposals\Z")
 ZONE_OFFSET = re.compile(r"([+-])(0[0-9]|1[0-4]):([0-5][0-9])\Z")
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\Z")
@@ -481,6 +482,9 @@ class AssistantAPI:
         proposal_match = PROPOSALS.fullmatch(path)
         turn_match = TRACKED_TURNS.fullmatch(path)
         if method == "GET":
+            notices = THREAD_ALERTS.fullmatch(path)
+            if notices:
+                return {"alerts": s.thread_alerts(notices[1])}
             if turn_match:
                 thread_id, op = turn_match.groups()
                 return {"turn": s.turn_status(thread_id, op)} if op else {"turns": s.tracked_turns(thread_id)}
@@ -534,10 +538,13 @@ class AssistantAPI:
                 return lookup_managed_memory(s, p["lookup"])
             if set(p) == {"text"}:
                 return result(s.save_memory(field(p, "text", 2048)))
-            if set(p) == {"id", "text"}:
-                return result(s.edit_memory(field(p, "id", 128), field(p, "text", 2048)))
-            if set(p) == {"id", "delete"} and p["delete"] is True:
-                return result(s.delete_memory(field(p, "id", 128)))
+            # Legacy local integrations can omit the precondition. Never
+            # downgrade a supplied (even null) precondition to a blind write.
+            guard = {"if_match": p["if_match"]} if "if_match" in p else {}
+            if set(p) == {"id", "text", *guard}:
+                return result(s.edit_memory(field(p, "id", 128), field(p, "text", 2048), **guard))
+            if set(p) == {"id", "delete", *guard} and p["delete"] is True:
+                return result(s.delete_memory(field(p, "id", 128), **guard))
         if path == ROOT + "/reminders":
             if set(p) == {"text", "due_at"}:
                 return result(s.schedule(field(p, "text", 2048), field(p, "due_at", 64)))

@@ -14,6 +14,7 @@ from time import monotonic, sleep
 
 from playwright.sync_api import expect, sync_playwright
 
+from assistant_store import memory_match
 from test_memory_snapshot_browser import BASE, NOTES, ROOT, DesktopClient, change_memory, memory_rows
 
 
@@ -101,7 +102,10 @@ def committed_delete_when_list_response_lost(browser, work, width):
             change_memory(page, EDIT)
             expect(page.locator("#notice")).to_have_text("记忆已删除。 其他变化暂未核对，请稍后刷新。")
             assert discarded == [200, 200], "both real committed reconciliation GETs must be lost"
-            assert writes == [{"id": deleted["id"], "text": EDIT}, {"id": deleted["id"], "delete": True}]
+            assert writes == [
+                {"id": deleted["id"], "text": EDIT, "if_match": memory_match(deleted["id"], OLD)},
+                {"id": deleted["id"], "delete": True, "if_match": memory_match(deleted["id"], EDIT)},
+            ]
             assert local.request(BASE)["memory"] == [retained], "DELETE actually committed"
             memory_rows(page, [KEEP])
             expect(page.locator("#notice")).to_contain_text("记忆已删除。")
@@ -133,12 +137,49 @@ def unknown_delete_response_never_claims_success_or_repeats(browser, work):
             expect(page.locator("#notice")).not_to_contain_text("失败")
             expect(page.get_by_role("button", name="查记忆")).to_be_enabled()
             assert discarded == [(200, {"ok": True})] and local.request(BASE)["memory"] == []
-            assert writes == [{"id": unsure["id"], "delete": True}]
+            assert writes == [{"id": unsure["id"], "delete": True, "if_match": memory_match(unsure["id"], UNSURE)}]
             memory_rows(page, [UNSURE])  # No receipt: do not speculate locally.
             assert page.reload().status == 200
             expect(page.locator("#mode")).to_have_text("离线模式")
             memory_rows(page, [])
             assert len(writes) == 1
+
+
+def concurrent_owner_update(browser, work):
+    with ordinary_app(work, 1) as port:
+        local = DesktopClient(port)
+        item = local.request(NOTES, {"text": OLD})
+        key = item["id"]
+        with ordinary_web(browser, port, 390) as (page, origin, writes):
+            memory_rows(page, [OLD])
+            for previous, current, edit in ((OLD, EDIT, UNSURE), (EDIT, KEEP, None)):
+                # Change the actual note on another client after this browser
+                # sends its request, before the service receives it.
+                def race(route):
+                    local.request(NOTES, {"id": key, "text": current,
+                                          "if_match": memory_match(key, previous)})
+                    route.continue_()
+
+                page.route(origin + NOTES, race, times=1)
+                change_memory(page, previous, edit=edit)
+                expect(page.locator("#notice")).to_contain_text("未执行本次操作")
+                memory_rows(page, [current])
+                assert local.request(BASE)["memory"] == [{**item, "text": current}]
+            assert writes == [
+                {"id": key, "text": UNSURE, "if_match": memory_match(key, OLD)},
+                {"id": key, "delete": True, "if_match": memory_match(key, EDIT)},
+            ]
+            # No automatic overwrite/retry. A fresh explicit edit can proceed.
+            change_memory(page, KEEP, edit=UNSURE)
+            expect(page.locator("#notice")).to_have_text("记忆已更新。")
+            memory_rows(page, [UNSURE])
+            assert len(writes) == 3 and writes[-1]["if_match"] == memory_match(key, KEEP)
+    with ordinary_app(work, 2) as port, ordinary_web(browser, port, 390) as (page, _, writes):
+        memory_rows(page, [UNSURE])
+        assert not writes and DesktopClient(port).request(BASE)["memory"] == [{**item, "text": UNSURE}]
+        change_memory(page, UNSURE)
+        memory_rows(page, [])
+        assert writes == [{"id": key, "delete": True, "if_match": memory_match(key, UNSURE)}]
 
 
 if __name__ == "__main__":
@@ -150,13 +191,14 @@ if __name__ == "__main__":
         ])
         try:
             work = Path(path)
-            destinations = [work / name for name in ("narrow", "wide", "unknown")]
+            destinations = [work / name for name in ("narrow", "wide", "unknown", "conflict")]
             for candidate in destinations:
                 candidate.mkdir()
             committed_delete_when_list_response_lost(browser, destinations[0], 320)
             committed_delete_when_list_response_lost(browser, destinations[1], 1440)
             unknown_delete_response_never_claims_success_or_repeats(browser, destinations[2])
+            concurrent_owner_update(browser, destinations[3])
             print(f"PASS: Chromium {browser.version}; committed edit/delete and failed reconciliation at 320/1440, "
-                  "fresh application reopen, lost mutation receipt stays unknown and is never retried; offline.")
+                  "stale edit/delete rejected, fresh retry persisted, lost receipt stays unknown; offline.")
         finally:
             browser.close()

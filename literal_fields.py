@@ -71,11 +71,7 @@ def desktop_question(instruction):
             if not (tail and tail["proof"]) and not (explicit and ("？" in rest or "?" in rest or tail)):
                 return None
             if tail and len(rest) <= 1024:
-                keys = [k.strip(" ") for k in re.split(r"[，,、]", rest[:tail.start()])]
-                if (1 <= len(keys) <= 8 and len(keys) == len(set(keys))
-                        and all(_KEY.fullmatch(k) and not re.search(r"[和及与或的 ]", k)
-                                and not _ZH_TIME.search(k) for k in keys)):
-                    return keys
+                return _plain_fields(rest[:tail.start()])
             raise ValueError(_QUESTION_HELP)
     else:
         start = _EN_START.match(text)
@@ -86,6 +82,19 @@ def desktop_question(instruction):
             raise ValueError(_QUESTION_HELP)
     if rest[:1] not in _QUOTES:
         return None
+    return _quoted_fields(rest, end)
+
+
+def _plain_fields(text):
+    keys = [k.strip(" ") for k in re.split(r"[，,、]", text)]
+    if (1 <= len(keys) <= 8 and len(keys) == len(set(keys))
+            and all(_KEY.fullmatch(k) and not re.search(r"[和及与或的 ]", k)
+                    and not _ZH_TIME.search(k) for k in keys)):
+        return keys
+    raise ValueError(_QUESTION_HELP)
+
+
+def _quoted_fields(rest, end):
     # Consume the whole question, including paired delimiters and an optional
     # request for provenance. Never drop an extra filter or a second request.
     keys = []
@@ -103,6 +112,78 @@ def desktop_question(instruction):
             break
         rest = rest[separator.end():]
     raise ValueError(_QUESTION_HELP)
+
+
+_COMPARE_HELP = ("请按原文字段提问，例如：这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？"
+                 "一次核对 1–8 个不同字段的全部附件，不筛选文件或版本。")
+_COMPARE_ZH = re.compile(r"(?:请问[，, ]*)?(?:这几份|这批|这些|各份|所有)?附件(?:里|中)?的? *")
+_COMPARE_ZH_SIGNAL = re.compile(r"一致|相同|一样|有冲突|有差异|有缺失|哪份缺了")
+_SPOKEN_FIELD = re.compile(r"(?:负责人|联系人|姓名|名称|地址|电话|日期|时间|编号|单号|金额|数量|状态)\Z")
+_COMPARE_ZH_END = re.compile(
+    r"(?:(?:分别|都)?(?:是否|是不是)?(?:一致|相同|一样|有冲突|有差异|有缺失)(?:吗|么)?"
+    r"(?:[？?，, ]+哪份缺了)?|哪份缺了)[？?]?"
+    r"(?:[，, ]*(?:请)?(?:注明|标明|给出)(?:出处|来源|文件名和行号)[。.]?)?\Z")
+_COMPARE_EN = re.compile(r"(?:is|are) (?:the (?:values? of )?)?", re.I | re.ASCII)
+_COMPARE_EN_END = re.compile(
+    r"(?:consistent|the same|identical) (?:across|in) (?:all |the )?(?:attachments|attached files)\?"
+    r"(?: (?:please )?cite (?:the )?sources?\.?)?", re.I | re.ASCII)
+
+
+def _comparison_fields(text):
+    start = _COMPARE_ZH.match(text)
+    if start:
+        rest = text[start.end():]
+        explicit = rest.startswith("字段")
+        if explicit:
+            rest = rest[2:].lstrip(" ")
+        tail = _COMPARE_ZH_END.search(rest)
+        if not tail:
+            if ((explicit or rest[:1] in _QUOTES or _ZH_FILTER.search(rest))
+                    and _COMPARE_ZH_SIGNAL.search(rest) and not _ZH_END.search(rest)):
+                raise ValueError(_COMPARE_HELP)
+            return None
+        if len(rest) > 1024:
+            raise ValueError(_COMPARE_HELP)
+        if rest[:1] in _QUOTES:
+            return _quoted_fields(rest, _COMPARE_ZH_END)
+        labels = rest[:tail.start()].rstrip(" ")
+        if (_ZH_FILTER.search(rest) or _ZH_QUOTED_SCOPE.match(rest)
+                or re.search(r"不|只|仅|每份|第[一二三四五六七八九十0-9]|版本", labels)):
+            raise ValueError(_COMPARE_HELP)
+        if not explicit and not _SPOKEN_FIELD.search(labels) and not any(c in labels for c in _QUOTES):
+            return None
+        fields = _plain_fields(labels)
+        # Do not turn e.g. "附件里的观点一致吗？" into a literal lookup, or
+        # split a label such as 首都 at the optional adverb 都.
+        if not all(_SPOKEN_FIELD.search(k) for k in fields):
+            if not explicit:
+                return None
+            if rest[tail.start():].startswith(("都", "分别", "是否", "是不是")):
+                raise ValueError(_COMPARE_HELP)
+        return fields
+    start = _COMPARE_EN.match(text)
+    if (start and _EN_ATTACHMENT.search(text)
+            and re.search(r"\b(?:consistent|the same|identical)\b", text, re.I | re.ASCII)):
+        rest = text[start.end():]
+        if _EN_QUALIFIED_LABEL.match(rest):
+            raise ValueError(_COMPARE_HELP)
+        if rest[:1] in _QUOTES:
+            return _quoted_fields(rest, _COMPARE_EN_END)
+    return None
+
+
+def desktop_lookup(instruction, *, expected=None):
+    """Choose a local desktop operation without extending the native grant grammar."""
+    try:
+        fields = _comparison_fields(instruction.strip())
+    except ValueError:
+        raise ValueError(_COMPARE_HELP) from None
+    if fields is not None:
+        if expected == 1:
+            raise ValueError("跨文件比对需要至少两份附件。")
+        return _Comparison(fields)
+    fields = desktop_question(instruction)
+    return Lookup(fields, desktop=True, question=True) if fields is not None else None
 
 
 def _unsafe(s):
@@ -182,21 +263,25 @@ class _Matches:
     count: int = 0
     first: _Hit | None = None
     second: _Hit | None = None
-    incomplete: bool = False
+    incomplete: _Hit | None = None
     conflict: bool = False
 
     def record(self, hit):
         self.count += 1
         if self.first is None:
             self.first = hit
+        elif self.first.value is None and hit.value is not None:
+            # After an initial empty row, compare every *complete* row with
+            # the first complete value. Keep the empty witness separately.
+            self.second, self.first = self.first, hit
         elif (not self.conflict and self.first.value is not None and hit.value is not None
               and hit.value != self.first.value):
             self.conflict = True
             self.second = hit
         elif self.second is None or (not self.incomplete and not self.conflict and hit.value is None):
             self.second = hit
-        if hit.value is None:
-            self.incomplete = True
+        if hit.value is None and self.incomplete is None:
+            self.incomplete = hit
 
 
 class Lookup:
@@ -210,7 +295,7 @@ class Lookup:
         self.unsupported = False
         self.desktop = desktop
 
-    def admit(self, filename, raw, digest, position):
+    def admit(self, filename, raw, digest, position, *, comparison=False):
         markdown = PurePath(filename).suffix.lower() == ".md" and self.desktop
         if ((not markdown and PurePath(filename).suffix.lower() not in {".txt", ".log"})
                 or _unsafe(filename) or "\t" in filename):
@@ -246,6 +331,8 @@ class Lookup:
             if len(parts) == 2 and field in self.hits:
                 complete = len(data) <= _LIMIT
                 value = (parts[1].strip(" \t") or None) if complete else None
+                if comparison and value and value.strip().casefold() in _PLACEHOLDERS:
+                    value = None
                 self.hits[field].record(_Hit(position, filename, n, start, start + len(data), digest,
                                              line if complete else None, value))
             start = end + 1
@@ -295,4 +382,64 @@ class Lookup:
                 repeat = f"（共 {found.count} 处同值，列首处）" if found.count > 1 else ""
                 sections.append(f"{field}：{first.value}{repeat}\n来源：{first.reference()}"
                                 f"\n原文：{first.original}\nSHA-256：{first.digest}")
+        return "\n\n".join(sections)
+
+
+# Never call a set of empty/placeholder records a confirmed common value.
+_PLACEHOLDERS = {"", "-", "--", "—", "/", "?", "？", "n/a", "na", "none", "null", "unknown",
+                 "tbd", "未填写", "未填", "未知", "未提供", "暂无", "待定", "缺失", "待补"}
+
+
+class _Comparison:
+    """Keep each file separate; one bad file must neither vote nor disappear."""
+    def __init__(self, fields):
+        self.keys = tuple(fields)
+        self.sources = []
+
+    def admit(self, filename, raw, digest, position):
+        part = Lookup(self.keys, desktop=True, question=True)
+        part.admit(filename, raw, digest, position, comparison=True)
+        name = f"附件 {position}" if _unsafe(filename) else f"附件 {position} · {filename}"
+        # The parser can reject a late line; discard any earlier partial hits.
+        self.sources.append((name, digest, None if part.unsupported else part.hits))
+
+    def _field(self, key):
+        groups, rows = {}, []
+        incomplete = conflict = False
+        for name, _, fields in self.sources:
+            if fields is None:
+                incomplete = True
+                rows.append(f"{name}：格式不支持，无法核对")
+                continue
+            hits = fields[key]
+            if not hits.count:
+                incomplete = True
+                rows.append(f"{name}：缺少精确字段")
+                continue
+            if hits.incomplete:
+                incomplete = True
+                rows.append(f"{hits.incomplete.reference()}：空值、占位符或过长行，无法核对")
+            if hits.conflict:
+                conflict = True
+                rows.append(f"{name}：文件内有冲突，举两处：\n{hits.first.reference()}\n{hits.second.reference()}")
+            elif hits.first.value is not None:
+                group = groups.setdefault(hits.first.value, len(groups) + 1)
+                note = f"（共 {hits.count} 处同值，列首处）" if hits.count > 1 and not hits.incomplete else ""
+                rows.append(f"{hits.first.reference()}：值组 {group}{note}")
+        if conflict or len(groups) > 1:
+            answer = "原文值有冲突，不代选。" + ("另有缺项或无法核对的记录。" if incomplete else "")
+        elif incomplete:
+            answer = "证据不全，不能判定一致。"
+        else:
+            answer = f"{len(self.sources)} 份附件均有值且一致：{next(iter(groups))}"
+        return f"{key}：{answer}", f"「{key}」\n" + "\n".join(rows)
+
+    def report(self):
+        if len(self.sources) < 2:
+            return "只有一份附件，不能跨文件比对。请至少添加两份附件；未调用模型。"
+        answers, evidence = zip(*(self._field(key) for key in self.keys))
+        sections = ["按原文字段逐份比对 · 未调用模型\n" + "\n".join(answers),
+                    "仅核对普通字段行的 UTF-8 TXT、LOG 或 MD，区分大小写，忽略两端空格和制表符。"
+                    "同一字段的组号相同表示原文值相同；不判断语义或版本。", *evidence]
+        sections.append("\n".join(f"{name} · SHA-256：{digest}" for name, digest, _ in self.sources))
         return "\n\n".join(sections)

@@ -5,6 +5,7 @@
 [hidden]{display:none!important}:root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#183536;background:#f3f6f3;line-height:1.55}*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #cbd9d3;background:#fff}header>div,main,footer{max-width:1060px;margin:auto;padding:20px 24px}header>div{display:flex;align-items:center;justify-content:space-between;gap:12px}header h1{font-size:1.23rem;margin:0}.badge,.pill{font-size:.78rem;background:#e1f4e9;color:#1d5b40;padding:4px 11px;border-radius:20px}main{display:grid;grid-template-columns:minmax(240px,31%) minmax(0,1fr);gap:20px}aside,article{background:#fff;padding:22px;border:1px solid #d3dfd7;border-radius:14px;align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:1.25rem}h3{font-size:1rem}small,.muted{color:#516963;font-size:.87rem}label{display:block;margin:16px 0 5px;font-weight:600}textarea,input,button{font:inherit}textarea,input[type=number]{width:100%;border:1px solid #98b1a5;border-radius:7px;padding:9px;color:inherit}textarea{resize:vertical}input[type=file]{width:100%;margin:10px 0}button{border-radius:7px;background:#215e48;color:white;border:0;padding:8px 14px;cursor:pointer;line-height:1.4}button:hover{background:#174635}button:disabled{opacity:.5;cursor:default}button.secondary{color:#215e48;background:#e6f1ea}ul{padding-left:22px}li{margin:4px 0}.tasks{padding:0;list-style:none}.tasks button{text-align:left;background:#f3f6f3;border:1px solid transparent;color:inherit;width:100%;overflow-wrap:anywhere;font-size:.9rem}.tasks button[aria-current=true]{border-color:#347a5a;background:#e5f1e9}.group li{overflow-wrap:anywhere}.group{margin:16px 0;padding-top:16px;border-top:1px solid #dce4df}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.msg{min-height:1.4em;color:#8c3c19}.wrap,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:inherit;padding:12px;background:#f3f6f3;border-radius:7px;max-height:28rem;overflow:auto}article:focus{outline:2px solid #377459}details{margin-top:8px}footer{padding-top:0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #559cdb;outline-offset:2px}@media(max-width:700px){main{display:flex;flex-direction:column-reverse;gap:12px;padding:12px}aside,article{width:100%}header>div,footer{padding:14px}.badge{white-space:nowrap}}
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
+.compare-examples{padding:0;list-style:none}.compare-examples li{margin:8px 0}.compare-examples code{display:block;font:inherit;overflow-wrap:anywhere;margin-bottom:4px}
 #mobileAssistantLink{display:none}
 @media(max-width:700px){
  header>div{flex-wrap:wrap;gap:4px 10px}
@@ -25,7 +26,10 @@
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
 <p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。只核对原文，不筛选时间或版本。总结或其他普通任务仍按工作台当前模式处理。</p>
-<button type="button" id="useLiteral" class="secondary">插入字段查询格式</button></details>
+<button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
+<h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
+<ul class="compare-examples"><li><code id="compareZh">这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？</code><button type="button" class="secondary" data-compare-example="compareZh">使用中文例句</button></li>
+<li><code id="compareEn" lang="en">Are "Owner" and "Due date" consistent across the attachments?</code><button type="button" class="secondary" data-compare-example="compareEn">使用英文例句</button></li></ul></details>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：附件里的「负责人」和「截止日期」分别是什么？请注明出处。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
@@ -75,6 +79,17 @@ el('useLiteral').onclick=()=>{
  prompt.value=next;el('textOnly').checked=false;el('countGroup').hidden=false;
  prompt.focus();prompt.setSelectionRange(next.length,next.length);
  notice('请在冒号后填 1–8 个字段名，用顿号分隔。');
+};
+for(const button of document.querySelectorAll('[data-compare-example]'))button.onclick=()=>{
+ if(busy)return;
+ const prompt=el('prompt'),example=el(button.dataset.compareExample).textContent;
+ if(prompt.value.trim()&&prompt.value.trim()!==example){
+  notice('任务要求已有内容，未替换。可以复制例句自行修改。');
+  prompt.focus();return;
+ }
+ prompt.value=example;el('textOnly').checked=false;el('countGroup').hidden=false;
+ prompt.focus();prompt.setSelectionRange(example.length,example.length);
+ notice('已填入例句。换成你要核对的字段名，添加至少两份附件。');
 };
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
 function clearSourcePreview(){

@@ -10,6 +10,7 @@ header{background:#fbfcf8;border-bottom:1px solid var(--line)}.head{max-width:14
 main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-columns:minmax(160px,.68fr) minmax(330px,2.2fr) minmax(230px,.95fr);gap:1rem;align-items:start}aside,.chat{border:1px solid var(--line);border-radius:15px;background:var(--paper);min-width:0}.rail,.desk{padding:1rem}.line{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:1.08rem}h3{font-size:.95rem}.sectionlabel{margin:.2rem 0 .7rem}.stack{display:grid;gap:.5rem}.threads{list-style:none;margin:.75rem 0 0;padding:0;max-height:54vh;overflow:auto}.threads li{margin:3px 0}.threads button{background:transparent;text-align:left;color:var(--ink);width:100%;font-weight:500;overflow-wrap:anywhere}.threads button[aria-current=true]{background:var(--mint);border-color:#9fc7aa}.chat{overflow:hidden}.chat-head,.composer{padding:1rem 1.15rem}.chat-head{border-bottom:1px solid var(--line)}.messages{min-height:35vh;max-height:55vh;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.85rem;scrollbar-gutter:stable}.bubble{max-width:94%;padding:.65rem .85rem;border:1px solid #dce6dd;border-radius:12px;align-self:flex-start;background:#f7f9f6}.bubble.human{align-self:flex-end;background:var(--mint);border-color:#c7dece}.bubble p,.record p,.wrap{white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:.75rem;font-weight:700;color:#496354;margin-bottom:.18rem}.empty{background:#f5f8f2;padding:1rem;border-radius:10px;color:var(--muted)}.composer{border-top:1px solid var(--line)}label,summary{font-weight:600}textarea,input{width:100%;border-radius:8px;border:1px solid #a4b9aa;padding:.48rem .62rem;background:white;color:var(--ink)}textarea{resize:vertical}form .line{margin-top:.4rem}.fieldlabel{font-size:.84rem}.field{margin-top:.35rem}.mutestatus{font-size:.8rem;color:var(--muted)}details{border-top:1px solid var(--line);padding:.65rem 0}details:first-of-type{margin-top:.55rem}summary{cursor:pointer;overflow-wrap:anywhere}details[open] summary{margin-bottom:.55rem}.recordlist{list-style:none;padding:0;margin:.55rem 0 0;display:grid;gap:.4rem;max-height:44vh;overflow:auto}.record{padding:.55rem .65rem;background:#f5f7f1;border-radius:7px;font-size:.9rem;overflow-wrap:anywhere}.record .line button{padding:.24rem .55rem;font-size:.78rem}.record .line{margin-top:.35rem}.count{color:var(--muted);font-size:.78rem;font-weight:500}.notice{max-width:1440px;margin:.25rem auto;padding:0 1.3rem;font-size:.87rem;color:#77401d;min-height:1.25rem}.desk .meta{margin:.3rem 0 .5rem}.desk form button,.rail form button{font-size:.83rem}.inline-nav{display:none}.foot{max-width:1460px;margin:0 auto 1rem;padding:0 1.3rem}
 @media(max-width:1050px){main{grid-template-columns:minmax(150px,1fr) minmax(0,3fr)}.desk{grid-column:1/-1}.recordlist{max-height:48vh}}@media(max-width:650px){.head{padding:.7rem .85rem}.headlinks{gap:.5rem}.headlinks a{font-size:.77rem}.brand h1{font-size:1rem}.brand .eyebrow{display:none}.mark{width:28px;height:28px}.pill{font-size:.7rem}.inline-nav{display:flex;gap:.55rem;padding:.5rem .85rem 0;flex-wrap:wrap}.inline-nav a{font-size:.85rem}main{display:flex;flex-direction:column;padding:.7rem;gap:.7rem}.chat,.rail,.desk{width:100%}.chat{order:0}.rail{order:1}.desk{order:2}.messages{min-height:31vh;max-height:50vh}.threads{max-height:30vh}.rail,.desk,.chat-head,.composer{padding:.8rem}.notice{padding:0 .85rem}}
 .memory-lookup{background:#f5f8f3;border:1px solid var(--line);border-radius:10px;padding:.65rem;margin:.55rem 0 .8rem;min-width:0}.memory-lookup .meta{margin:.25rem 0 .1rem}.memory-lookup-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem}.memory-lookup-entry button{white-space:nowrap}.memory-lookup-response{font-size:.84rem;color:var(--ink);overflow-wrap:anywhere}.memory-lookup-response:empty{margin:0}.memory-lookup-value{padding:.45rem .55rem;background:var(--paper);border-left:3px solid var(--green);border-radius:4px;max-height:12rem;overflow:auto}.memory-lookup-value:focus-visible{outline:3px solid #336fb0;outline-offset:2px}
+.bubble.human[data-message-id]:focus{outline:2px solid #336fb0;outline-offset:2px}
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
@@ -180,6 +181,7 @@ function msgList(messages,scroll=false){
  box.replaceChildren();if(!messages.length){box.append(tag('p',active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。','empty'));return}
  for(const m of messages){
   const mine=m.role==='user'||m.role==='human',bubble=tag('div',null,'bubble'+(mine?' human':''));
+  if(m.role==='user'&&isTaskId(m.id))bubble.dataset.messageId=m.id;
   bubble.append(tag('div',(mine?'你':m.role==='system'?'系统':'小蛙')+(m.created_at?' · '+dt(m.created_at):''),'who'),tag('p',textOf(m)));box.append(bubble);
  }
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
@@ -252,16 +254,22 @@ $('taskAttachConfirm').onclick=async()=>{
 };
 function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.active',id);else localStorage.removeItem('dottttt.assistant.active')}catch{}}
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
-async function select(id,focus=false){
+async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
  active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion;
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
- try{const d=await api('/threads/'+encodeURIComponent(id));
+ try{const d=source??await api('/threads/'+encodeURIComponent(id));
  if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true);
- if(focus)$('prompt').focus();
+ if(source){
+  const anchor=$('messages').querySelector('[data-message-id="'+source.messageId+'"]');
+  if(anchor){
+   anchor.tabIndex=-1;anchor.focus({preventScroll:true});anchor.scrollIntoView({block:'center',inline:'nearest'});
+  }
+  say('已回到原对话。通知仍未读。');
+ }else if(focus)$('prompt').focus();
  }catch(e){if(rev===historyVersion){$('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));say(e.message)}}
 }
 function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
@@ -303,7 +311,47 @@ async function dismissAlert(id){
   }
  }finally{pending.delete(lock)}
 }
-let alertCards=new Map();
+let alertCards=new Map(),alertJumpVersion=0;
+function hasAlertSource(row){
+ return row?.state==='unread'&&isTaskId(row.id)&&isTaskId(row.reminder_id)&&
+        isTaskId(row.thread_id)&&isTaskId(row.message_id);
+}
+function sameAlertSource(row,target){
+ return hasAlertSource(row)&&row.id===target.id&&row.reminder_id===target.reminder_id&&
+        row.thread_id===target.thread_id&&row.message_id===target.message_id;
+}
+async function openAlertConversation(target){
+ const {id,thread_id:thread,message_id:messageId}=target;
+ if(sending||threadBusy){say('当前消息处理完成后，再回到原对话。');return}
+ const start=active,historyAt=historyVersion,jump=++alertJumpVersion,shown=messageKey,draft=$('prompt').value;
+ const unchanged=()=>jump===alertJumpVersion&&historyAt===historyVersion&&active===start&&
+   !sending&&!threadBusy&&shown===messageKey&&$('prompt').value===draft;
+ const available=()=>state.threads.some(t=>idOf(t)===thread)&&
+   state.alerts.some(row=>sameAlertSource(row,target))&&!pending.has('alerts:'+id);
+ const unavailable=()=>say('无法确认原对话或原消息，未切换会话。请刷新通知后再试。');
+ if(!hasAlertSource(target)||!available()){unavailable();return}
+ const path='/threads/'+thread,controller=new AbortController();
+ const deadline=setTimeout(()=>controller.abort(),8000);
+ try{
+  // Read history without changing selection, then recheck the exact unread
+  // binding against current local state. No send, approval or dismissal.
+  const doc=await api(path,undefined,controller.signal);
+  if(!unchanged())return;
+  const messages=doc?.messages;
+  if(!Array.isArray(messages)||!messages.every(row=>row?.thread_id===thread)||
+     messages.filter(row=>row.id===messageId&&row.role==='user').length!==1){
+   unavailable();return;
+  }
+  const current=await api(path+'/alerts',undefined,controller.signal);
+  if(!unchanged())return;
+  if(!available()||!Array.isArray(current?.alerts)||
+     current.alerts.filter(row=>sameAlertSource(row,target)).length!==1){
+   unavailable();return;
+  }
+  await select(thread,false,{messages,messageId});
+ }catch{if(unchanged())unavailable()}
+ finally{clearTimeout(deadline)}
+}
 function drawAlerts(rows,rule){
  const list=$('alerts'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const cards=new Map();
@@ -315,6 +363,7 @@ function drawAlerts(rows,rule){
    li=tag('li',null,'record');
    li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)));
    if(isTaskId(r.task_id)){const link=tag('a',r.outcome==='complete'?'查看结果':'查看任务');link.href='/#task='+r.task_id;row.append(link)}
+   if(hasAlertSource(r))row.append(btn('回到原对话',()=>openAlertConversation(r)));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>dismissAlert(r.id)));li.append(row);
   }
@@ -605,7 +654,16 @@ function draw(){
  drawAlerts(alerts,rule);
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open')row.append(btn('标为完成',()=>{if(confirm('标为完成？该事项未响的提醒会撤回。'))act('followups',{id:r.id,complete:true},'跟进已完成。')}));li.append(row)});
  records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>{if(confirm('撤回这条提醒？'))act('reminders',{id:r.id,cancel:true},'提醒已撤回。')},'danger'));li.append(row)});
- records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(btn('编辑记忆',()=>{const text=prompt('修改这条本机记忆',textOf(r))?.trim();if(text&&text!==textOf(r))act('memory',{id:r.id,text},'记忆已更新。')}),btn('删除记忆',()=>{if(confirm('删除这条本机记忆？'))act('memory',{id:r.id,delete:true},'记忆已删除。')},'danger'));li.append(row)});
+ records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{
+  const old=textOf(r),id=r.id;
+  li.append(tag('p',old));const row=tag('div',null,'line');
+  row.append(btn('编辑记忆',()=>{
+   const text=prompt('修改这条本机记忆',old)?.trim();
+   if(text&&text!==old)void changeMemory(id,old,{text},'记忆已更新。');
+  }),btn('删除记忆',()=>{
+   if(confirm('删除这条本机记忆？\n\n'+old))void changeMemory(id,old,{delete:true},'记忆已删除。');
+  },'danger'));li.append(row);
+ });
  drawActions(state.actions);
  records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{const status=decision(r),row=tag('div',null,'line');li.append(tag('p',textOf(r)));row.append(tag('small',stateNames[status]||status));
  if(['pending','pending_approval','draft','waiting'].includes(status)){row.append(btn('批准',()=>act('drafts',{id:r.id,approve:true},'已批准草稿。')),btn('拒绝',()=>act('drafts',{id:r.id,approve:false},'已拒绝草稿。'),'danger'))}
@@ -633,6 +691,19 @@ async function refresh(first=false){
  draw();
  if(first){const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];await select(t?idOf(t):null)}
 }
+async function changeMemory(id,old,change,success){
+ // Bind to the text the person reviewed, not a later background refresh.
+ // Send a content digest rather than echoing the previous note on deletion.
+ let digest;
+ try{
+  const bytes=new TextEncoder().encode(id+'\0'+old);
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+ }catch{
+  say('浏览器无法核对原记忆，本次操作未发送。请使用新版浏览器或桌面端。');return;
+ }
+ return act('memory',{id,...change,if_match:digest},success);
+}
 function applyMemoryReceipt(payload,receipt){
  const removing=payload.delete===true,id=removing?payload.id:receipt?.id;
  if(typeof id!=='string'||!id||(removing?receipt?.ok!==true:receipt?.text!==payload.text||(payload.id!=null&&id!==payload.id)))
@@ -657,6 +728,7 @@ async function act(path,payload,success,after){
   }else{if(after)after();await refresh();say(success)}
  }catch(e){
   say(path==='memory'&&(!e.status||e.status>=500)?'记忆操作未确认。请先刷新核对，不要直接重试。':e.message);
+  if(path==='memory'&&payload.if_match&&e.status===400)void refresh().catch(()=>{});
  }finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
 }
 async function makeThread(title){

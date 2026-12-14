@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
+from assistant_store import MEMORY_CHANGED, memory_match
 from desktop import ClientError, LocalAPI
 
 BASE = "/api/assistant"
@@ -122,6 +123,9 @@ class AssistantWindow:
         self.panels = {}
         self.last_alerts = None
         self._alert_revision = 0
+        self._write_revision = 0
+        self._sending_write = None
+        self._unverified_writes = {}
         self.labels = {"written": "已写入", "pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
                        "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消",
                        "open": "待跟进", "done": "已完成"}
@@ -215,7 +219,8 @@ class AssistantWindow:
                          ("停止监视", self.stop_file_watch)])
         self.make_panel("actions", "文件写入", "先核对完整正文与绝对路径。仅在本机交付目录新建文件，不覆盖、不发送。",
                         [("批准并写入 / 重试", lambda: self.decide_write(True)),
-                         ("拒绝写入", lambda: self.decide_write(False))])
+                         ("拒绝写入", lambda: self.decide_write(False)),
+                         ("核对本机记录", self.refresh)])
         self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("生成写入预览", self.preview_write), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
         self.status = tk.StringVar(value="正在读取工作台…")
         ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
@@ -248,8 +253,15 @@ class AssistantWindow:
         self.ttk.Label(frame, text=hint).pack(anchor="w")
         bar = self.ttk.Frame(frame)
         bar.pack(fill="x", pady=8)
+        buttons = []
         for text, fn in actions:
-            self.ttk.Button(bar, text=text, command=fn).pack(side="left", padx=(0, 6))
+            button = self.ttk.Button(bar, text=text, command=fn)
+            button.pack(side="left", padx=(0, 6))
+            buttons.append(button)
+        if key == "actions":
+            self._write_buttons = buttons
+            for button in buttons:
+                button.configure(state="disabled")
         box = self.tk.Listbox(frame, height=7, exportselection=False)
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
@@ -307,8 +319,16 @@ class AssistantWindow:
     def refresh(self, explicit=False):
         memory_revision = self._memory_revision
         alert_revision = self._alert_revision
+        write_revision = self._write_revision
 
         def applied(snapshot):
+            # A poll started before the POST settled cannot resolve a lost
+            # reply or revert a confirmed receipt. Keep the other panels live.
+            stale_writes = write_revision != self._write_revision
+            if stale_writes or self._sending_write:
+                snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
+            elif self._unverified_writes:
+                snapshot = {**snapshot, "actions": self._check_writes(snapshot.get("actions") or [])}
             stale_memory = memory_revision != self._memory_revision
             stale_alerts = alert_revision != self._alert_revision
             if stale_alerts:
@@ -337,7 +357,8 @@ class AssistantWindow:
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
                 self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
-            if explicit and not stale_memory and not stale_alerts and not self.thread_rows and not active_chat:
+            if (explicit and not stale_memory and not stale_alerts and not stale_writes
+                    and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
             if self.chat_id is None and self.thread_rows and not active_chat:
                 self.activate(row_id(self.thread_rows[0]))
@@ -345,11 +366,12 @@ class AssistantWindow:
                 self.load_history(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
-            if stale_memory or stale_alerts:
+            if stale_memory or stale_alerts or stale_writes:
                 self.refresh()
         def disconnected(msg):
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
-            if memory_revision != self._memory_revision or alert_revision != self._alert_revision:
+            if (memory_revision != self._memory_revision or alert_revision != self._alert_revision
+                    or write_revision != self._write_revision):
                 self.refresh()
             elif explicit:
                 self.status.set(msg)
@@ -371,7 +393,7 @@ class AssistantWindow:
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
-            state = self.labels.get(r.get("state"), "")
+            state = self._write_label(r) if key == "actions" else self.labels.get(r.get("state"), "")
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
@@ -403,17 +425,32 @@ class AssistantWindow:
             value += "\n\n下一步：" + row["next_step"]
             if row.get("due_at"):
                 value += "\n原提醒时间：" + local_stamp(row["due_at"])
-        if row and key == "actions":
-            label = {"pending": "待核对", "approved": "已批准，等待写入回执",
-                     "written": "已写入", "rejected": "已拒绝"}.get(row["state"], row["state"])
-            value = (f"操作：新建本机 Markdown 文件（不覆盖）\n标题：{row['title']}\n"
-                     f"路径：{row['destination']}\n状态：{label}\n\n正文：\n{row['text']}")
+        if key == "actions":
+            allow, reject, check = self._write_buttons
+            unknown = bool(row and row["id"] in self._unverified_writes)
+            state = row["state"] if row and not unknown and not self._sending_write else None
+            allow.configure(state="normal" if state in ("pending", "approved") else "disabled")
+            reject.configure(state="normal" if state == "pending" else "disabled")
+            check.configure(state="normal" if unknown and not self._sending_write else "disabled")
+            if row:
+                label = self._write_label(row)
+                if unknown:
+                    label += "。核对只读取记录，不会重新提交决定。"
+                elif row["state"] == "written":
+                    label += f"\n写入时间：{local_stamp(row['written_at'])}（本机时间）。历史回执不代表文件仍在原处。"
+                elif state == "approved":
+                    label += "。不会自动重试。请先核对目标文件和目录权限。"
+                value = (f"操作：新建本机 Markdown 文件（不覆盖）\n标题：{row['title']}\n"
+                         f"路径：{row['destination']}\n状态：{label}\n\n正文：\n{row['text']}")
         if row and key == "drafts":
             value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
-        detail.configure(state="normal")
-        detail.delete("1.0", "end")
-        detail.insert("end", value)
-        detail.configure(state="disabled")
+        # An unchanged seven-second poll should not jump back to the top
+        # while the owner is reading a long preview.
+        if key != "actions" or detail.get("1.0", "end-1c") != value:
+            detail.configure(state="normal")
+            detail.delete("1.0", "end")
+            detail.insert("end", value)
+            detail.configure(state="disabled")
         if key == "actions":
             rendered = self._action_preview_key(row)
             if rendered != getattr(box, "_action_preview", None):
@@ -424,7 +461,8 @@ class AssistantWindow:
     def _action_preview_key(row):
         if row is None:
             return None
-        return tuple(row.get(key) for key in ("id", "binding", "state", "title", "destination", "text"))
+        return tuple(row.get(key) for key in ("id", "binding", "state", "title", "destination", "text",
+                                              "kind", "created_at", "content_sha256"))
 
     def mark_thread(self):
         self.threads.selection_clear(0, "end")
@@ -700,6 +738,13 @@ class AssistantWindow:
 
     def mutate(self, area, data):
         def unconfirmed(message=None):
+            if message == MEMORY_CHANGED:
+                # A GET already in flight can predate the other window's
+                # write. Discard its memory panel and request a fresh one.
+                self._memory_revision += 1
+                self.status.set(message)
+                self.refresh()
+                return
             note = "记忆操作未确认。请先刷新核对，不要直接重试。"
             self.status.set(note + (" " + message if message else ""))
 
@@ -755,15 +800,18 @@ class AssistantWindow:
     def edit_memory(self):
         r = self.require_selection("memory")
         if r:
-            value = self.prompt_text("编辑记忆", "修改后会用于接下来的回答：", row_text(r))
-            if value:
-                self.mutate("memory", {"id": row_id(r), "text": value})
+            key, old = row_id(r), row_text(r)
+            value = self.prompt_text("编辑记忆", "修改后会用于接下来的回答：", old)
+            if value and value != old:
+                self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)})
 
     def del_memory(self):
         from tkinter import messagebox
         r = self.require_selection("memory")
-        if r and messagebox.askyesno("删除记忆", f"删除这条记忆？\n\n{brief(row_text(r), 100)}", parent=self.root):
-            self.mutate("memory", {"id": row_id(r), "delete": True})
+        if r:
+            key, old = row_id(r), row_text(r)
+            if messagebox.askyesno("删除记忆", f"删除这条记忆？\n\n{brief(old, 100)}", parent=self.root):
+                self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)})
 
     def add_reminder(self):
         from tkinter import simpledialog
@@ -912,10 +960,54 @@ class AssistantWindow:
             self.refresh()
         self.run("preview-write", lambda: self.api.request(BASE+"/actions", {"title": title, "text":r["text"]}), show)
 
+    def _write_label(self, row):
+        if row["id"] == self._sending_write:
+            return "正在提交决定…"
+        if row["id"] in self._unverified_writes:
+            return "回执待核对"
+        return {"pending": "待核对", "approved": "已批准，等待写入回执",
+                "written": "已写入", "rejected": "已拒绝"}.get(row["state"], "未知")
+
+    @classmethod
+    def _matches_write(cls, preview, record):
+        if not isinstance(record, dict):
+            return False
+        state = record.get("state")
+        if cls._action_preview_key({**record, "state": preview["state"]}) != cls._action_preview_key(preview):
+            return False
+        if preview["state"] == "approved":
+            if state not in ("approved", "written") or record.get("decided_at") != preview.get("decided_at"):
+                return False
+        decided, written = record.get("decided_at"), record.get("written_at")
+        if state == "pending":
+            return decided is None and written is None
+        try:
+            if datetime.fromisoformat(decided).tzinfo is None:
+                return False
+            if state == "written":
+                return datetime.fromisoformat(written).tzinfo is not None
+            return state in ("approved", "rejected") and written is None
+        except (TypeError, ValueError):
+            return False
+
+    def _check_writes(self, rows):
+        # Reconcile only against the original immutable preview. A missing
+        # record or another binding is not permission to decide again.
+        rows = list(rows)
+        for key, preview in list(self._unverified_writes.items()):
+            matching = [r for r in rows if r.get("id") == key]
+            if len(matching) == 1 and self._matches_write(preview, matching[0]):
+                del self._unverified_writes[key]
+                self.status.set("已核对本机记录：" + self._write_label(matching[0]) + "。")
+            else:
+                rows = [preview] + [r for r in rows if r.get("id") != key]
+        return rows
+
     def decide_write(self, approve):
         from tkinter import messagebox
         r = self.require_selection("actions")
-        if not r or r["state"] not in (("pending", "approved") if approve else ("pending",)):
+        if (not r or self._sending_write or r["id"] in self._unverified_writes
+                or r["state"] not in (("pending", "approved") if approve else ("pending",))):
             return
         frame, _, box, _ = self.panels["actions"]
         shown = self._action_preview_key(r)
@@ -923,6 +1015,7 @@ class AssistantWindow:
 
         def still_current():
             return (self.tabs.select() == str(frame)
+                    and not self._sending_write and r["id"] not in self._unverified_writes
                     and getattr(box, "_action_preview_revision", 0) == revision
                     and getattr(box, "_action_preview", None) == shown
                     and self._action_preview_key(self.selected_record("actions")) == shown)
@@ -940,7 +1033,25 @@ class AssistantWindow:
         if not still_current():
             self.status.set(changed)
             return
-        self.mutate("actions", {"id": shown[0], "binding": shown[1], "approve": approve})
+
+        def resolved(receipt):
+            self._sending_write = None
+            self._write_revision += 1
+            if self._matches_write(r, receipt) and receipt["state"] == ("written" if approve else "rejected"):
+                self.snapshot["actions"] = [receipt if row["id"] == r["id"] else row
+                                            for row in self.snapshot["actions"]]
+                self.status.set("已收到文件写入回执。" if approve else "已拒绝，未写入。")
+            else:
+                self._unverified_writes[r["id"]] = r
+                self.status.set("还不能确认结果，请核对本机记录，不要重复提交。")
+            self.fill_panel("actions")
+            self.refresh()
+
+        payload = {"id": shown[0], "binding": shown[1], "approve": approve}
+        if self.run("change-actions", lambda: self.api.request(BASE + "/actions", payload),
+                    resolved, on_error=lambda _: resolved(None), notice="正在提交文件操作决定…"):
+            self._sending_write = r["id"]
+            self.fill_panel("actions")
 
     def approve(self, approved):
         from tkinter import messagebox

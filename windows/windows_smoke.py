@@ -1,8 +1,11 @@
 """Windows acceptance for an actually built installer. Dedicated temporary profile only."""
 import argparse
+from base64 import b64encode
 from contextlib import closing
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
+from hashlib import sha256
 import http.client
 import json
 import os
@@ -163,15 +166,42 @@ WORKBENCH_FILES = (
 )
 
 
+@dataclass(frozen=True)
+class AttachmentReceipt:
+    task_id: str
+    result: dict
+    alert: dict
+    export: bytes
+
+
+def task_alerts(port, task_id):
+    return [row for row in api(port)["alerts"] if row.get("task_id") == task_id]
+
+
+def download_attachment_result(page):
+    with page.expect_download() as downloaded:
+        page.locator("#downloadResult").click()
+    artifact = downloaded.value
+    assert artifact.suggested_filename == "workbench-result.md"
+    return artifact.path().read_bytes()
+
+
+def replay_attachment(page, task_id, file, fixture):
+    # Retry the browser's exact stored event ID with the original bytes. Using
+    # the picker again would allocate a NEW ID and is not a valid replay.
+    name, body = fixture
+    assert file["filename"] == name and file["sha256"] == sha256(body.encode("utf-8")).hexdigest()
+    payload = {"event_id": file["event_id"], "filename": name,
+               "data": b64encode(body.encode("utf-8")).decode("ascii")}
+    status = page.evaluate("""async ({task, payload}) => (await fetch('/api/tasks/'+task+'/files', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+    })).status""", {"task": task_id, "payload": payload})
+    assert status == 200, f"same-event attachment replay status {status}"
+
+
 def attachment_browser_flow(page, port, first, task_id=None):
     """Use the packaged Edge workflow across two actual installations."""
-    from hashlib import sha256
     from playwright.sync_api import expect
-
-    def check_single_alert(expected):
-        alerts = api(port)["alerts"]
-        actual = [row for row in alerts if row.get("task_id") == task_id]
-        assert len(actual) == expected, "wrong number of attachment task notifications"
 
     def add_files(fixtures):
         page.locator("#picker").set_input_files([
@@ -191,23 +221,31 @@ def attachment_browser_flow(page, port, first, task_id=None):
         expect(page.locator("#counts")).to_have_text("已就绪 2 / 3")
         expect(page.locator("#state")).to_have_text("收集中")
         tasks = [row for row in api(port, "/api/tasks")["tasks"] if row["instruction"] == WORKBENCH_TASK]
-        assert len(tasks) == 1
+        assert len(tasks) == 1 and tasks[0]["result"] is None
         task_id = tasks[0]["batch_id"]
-        check_single_alert(0)
+        assert not task_alerts(port, task_id)
         return task_id
 
     expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
     expect(page.locator("#counts")).to_have_text("已就绪 2 / 3")
     expect(page.locator("#state")).to_have_text("收集中")
-    check_single_alert(0)
+    endpoint = "/api/tasks/" + task_id
+    collecting = api(port, endpoint)
+    assert collecting["state"] == "collecting" and collecting["result"] is None and not task_alerts(port, task_id)
+    replay_attachment(page, task_id, collecting["files"][0], WORKBENCH_FILES[0])
+    assert api(port, endpoint) == collecting and not task_alerts(port, task_id), "replay consumed a third file slot"
     add_files(WORKBENCH_FILES[2:])
     expect(page.locator("#state")).to_have_text("已完成")
     expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
-    check_single_alert(1)
-    task = api(port, "/api/tasks/" + task_id)
+    alerts = task_alerts(port, task_id)
+    assert len(alerts) == 1 and alerts[0]["state"] == "unread" and alerts[0]["outcome"] == "complete"
+    task = api(port, endpoint)
     manifest = [{"filename": name, "sha256": sha256(body.encode("utf-8")).hexdigest()}
                 for name, body in WORKBENCH_FILES]
     assert task["result"]["files"] == manifest and task["result"]["mode"] == "offline"
+    replay_attachment(page, task_id, task["files"][2], WORKBENCH_FILES[2])
+    assert api(port, endpoint) == task and task_alerts(port, task_id) == alerts
+    assert len([row for row in api(port, "/api/tasks")["tasks"] if row["instruction"] == WORKBENCH_TASK]) == 1
     expect(page.locator("#sourcePreview")).to_be_hidden()
     page.locator("#hashes summary").click()
     for name, body in WORKBENCH_FILES:
@@ -216,17 +254,42 @@ def attachment_browser_flow(page, port, first, task_id=None):
         expect(page.locator("#sourceBody")).to_be_visible()
         assert page.locator("#sourceBody").text_content() == body
         page.locator("#sourceClose").click()
-    with page.expect_download() as downloaded:
-        page.locator("#downloadResult").click()
-    artifact = downloaded.value
-    assert artifact.suggested_filename == "workbench-result.md"
-    content = artifact.path().read_text(encoding="utf-8")
+    exported = download_attachment_result(page)
+    content = exported.decode("utf-8")
     for entry in manifest:
         assert entry["filename"] in content and entry["sha256"] in content
     page.reload()
     expect(page.locator("#state")).to_have_text("已完成")
-    check_single_alert(1)
-    return task_id
+    assert task_alerts(port, task_id) == alerts
+    return AttachmentReceipt(task_id, task["result"], alerts[0], exported)
+
+
+def continued_attachment_flow(page, port, evidence, *, dismiss):
+    """Retain the one unread identity across restart, then its durable dismissal."""
+    from playwright.sync_api import expect
+
+    task_id = evidence.task_id
+    home = f"http://127.0.0.1:{port}"
+    target = "/#task=" + task_id
+    card = page.locator("#alerts li").filter(has=page.locator(f'a[href="{target}"]'))
+    page.goto(home + "/assistant")
+    expect(page.locator("#mode")).to_have_text("离线模式")
+    if dismiss:
+        expect(card).to_have_count(1)
+        assert task_alerts(port, task_id) == [evidence.alert], "first restart changed the unread receipt"
+        with page.expect_response(lambda r: r.url == home + "/api/assistant/alerts"
+                                  and r.request.method == "POST") as marked:
+            card.get_by_role("button", name="标为已读", exact=True).click()
+        response = marked.value
+        assert response.request.post_data_json == {"id": evidence.alert["id"], "dismiss": True}
+        assert response.ok and response.json().get("ok") is True
+    expect(card).to_have_count(0)
+    assert not task_alerts(port, task_id), "a read notice was resurrected"
+    page.goto(home + target)
+    expect(page.locator("#state")).to_have_text("已完成")
+    expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
+    assert api(port, "/api/tasks/" + task_id)["result"] == evidence.result
+    assert download_attachment_result(page) == evidence.export, "export bytes changed on restart"
 
 
 def mobile_attachment_browser_flow(browser, port, task_id):
@@ -409,31 +472,35 @@ def browser_task_link(page, port, marker, task_id, *, verify_after_restart=False
     assert posts == ([] if verify_after_restart else [home + link_path])
 
 
-def browser_flow(port, marker, first, task_id, *, verify_after_restart=False):
+def browser_flow(port, marker, phase, evidence=None):
     from playwright.sync_api import sync_playwright
+
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="msedge",headless=True)
+        browser = pw.chromium.launch(channel="msedge", headless=True)
         try:
             page = browser.new_page()
-            errors=[]
+            errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            if verify_after_restart:
-                browser_task_link(page, port, marker, task_id, verify_after_restart=True)
-                assert not errors, errors
-                return task_id
-            if first:
+            if phase == "collect":
                 page.goto(f"http://127.0.0.1:{port}/assistant")
                 page.locator("#threads button").filter(has_text=marker).click()
-                page.locator("#messages").get_by_text(marker,exact=True).wait_for()
+                page.locator("#messages").get_by_text(marker, exact=True).wait_for()
                 page.locator("#prompt").fill("synthetic-web-follow-up")
                 page.locator("#send").click()
-                page.locator("#messages").get_by_text("synthetic-web-follow-up",exact=True).wait_for()
-            task_id = attachment_browser_flow(page, port, first, task_id)
-            if not first:
-                browser_task_link(page, port, marker, task_id)
-                mobile_attachment_browser_flow(browser, port, task_id)
+                page.locator("#messages").get_by_text("synthetic-web-follow-up", exact=True).wait_for()
+                result = attachment_browser_flow(page, port, True)
+            elif phase == "complete":
+                result = attachment_browser_flow(page, port, False, evidence)
+                browser_task_link(page, port, marker, result.task_id)
+                mobile_attachment_browser_flow(browser, port, result.task_id)
+            elif phase in ("dismiss", "verify-dismissed"):
+                browser_task_link(page, port, marker, evidence.task_id, verify_after_restart=True)
+                continued_attachment_flow(page, port, evidence, dismiss=phase == "dismiss")
+                result = evidence
+            else:
+                raise AssertionError("unknown Windows fixture lifetime")
             assert not errors, errors
-            return task_id
+            return result
         finally:
             browser.close()
 
@@ -683,7 +750,8 @@ def test_install(setup, tmp):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
-    def cycle(first, task_id=None, *, verify_after_restart=False):
+    def cycle(phase, evidence=None):
+        first = phase == "collect"
         p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
         try:
             until(lambda: window(p.pid,"Dottttt · 个人助手"), "installed GUI started")
@@ -694,7 +762,7 @@ def test_install(setup, tmp):
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
                 submit_from_tk(port, marker, db)
-            task_id = browser_flow(port, marker, first, task_id, verify_after_restart=verify_after_restart)
+            evidence = browser_flow(port, marker, phase, evidence)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]
@@ -706,17 +774,19 @@ def test_install(setup, tmp):
             assert db.is_file()
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1",port)) != 0, "service remained after explicit exit"
-            return task_id
+            return evidence
         finally:
             if p.poll() is None:
                 p.terminate()
                 p.wait(timeout=15)
 
     def uninstall():
+        before = db.read_bytes()
         tool = next(appdir.glob("unins*.exe"))
         subprocess.run([str(tool),*flags],check=True,timeout=90)
         until(lambda:not app.exists(), "uninstaller removed software")
         assert db.is_file(), "uninstaller removed personal data"
+        assert db.read_bytes() == before, "uninstaller modified personal data"
 
     # Do not mix a deliberately unreadable fixture with a real profile or the
     # clean acceptance DB. Both failures use the actual installed executable.
@@ -770,18 +840,30 @@ def test_install(setup, tmp):
           "dialogs; no foreign listener contacted, original bytes and holder preserved.")
 
     # Explicit relaunch on the same port (no hidden retry) must now succeed.
-    task_id = cycle(True)
+    task_id = cycle("collect")
     uninstall()
     subprocess.run(args,check=True,timeout=120)
     verify_phone_package(app)
-    assert cycle(False, task_id) == task_id
-    assert cycle(False, task_id, verify_after_restart=True) == task_id
+    evidence = cycle("complete", task_id)
+    assert evidence.task_id == task_id
+    cycle("dismiss", evidence)
+    cycle("verify-dismissed", evidence)
     uninstall()
+    # No app or worker is running. Confirm one durable (not deleted) receipt
+    # and that uninstall left a readable, unchanged SQLite database.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as read:
+        assert read.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert read.execute("SELECT id,outcome,state FROM assistant_task_alerts WHERE task_id=?",
+                            (task_id,)).fetchall() == [(evidence.alert["id"], "complete", "dismissed")]
     print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
           "real Edge follow-up, close/separate exit, reinstall resumes synthetic thread and attachment "
-          "collection; exact source preview, Markdown export, one notification, 320/390/430 px mobile "
-          "touch handoff, explicit per-thread task link across restart, and uninstall preserves DB.")
-
+          "collection; exact source preview, 320/390/430 px mobile touch handoff and explicit per-thread link.")
+    print("Installed Windows attachment receipt: " + json.dumps({
+        "app_lifetimes": 4, "distinct_sources": 3, "same_event_replays": 2, "notices": 1,
+        "dismissed_after_restart": True, "identical_exports": 3,
+        "export_sha256": sha256(evidence.export).hexdigest(), "uninstall_preserved_db": True,
+        "db_integrity": "ok", "model": False,
+    }, sort_keys=True))
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)

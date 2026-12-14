@@ -167,3 +167,108 @@ class NativeApprovalSelection(TestCase):
         artifact = Path(new["destination"])
         self.assertEqual(set(exports.iterdir()), {artifact})
         self.assertEqual(artifact.read_bytes(), NEW.encode("utf-8"))
+
+    def test_confirmed_receipt_survives_stale_snapshot_without_another_read(self):
+        self.panel("actions")
+        captured = Event()
+        original = self.api.request
+
+        def delayed(path, data=None):
+            if path != desktop.BASE:
+                return original(path, data)
+            if captured.is_set():
+                raise desktop.ClientError("合成断线")
+            before = original(path)
+            captured.set()
+            self.assertTrue(self.api.deliver_new.wait(5))
+            return before
+
+        with patch.object(self.api, "request", side_effect=delayed), \
+                patch("tkinter.messagebox.askyesno", return_value=True):
+            self.app.refresh()
+            self.assertTrue(captured.wait(4))
+            approve = self.button("actions", "批准并写入 / 重试")
+            refuse = self.button("actions", "拒绝写入")
+            approve.invoke()
+            self.pump(lambda: "change-actions" not in self.app.active)
+            self.assertIn("状态：已写入", self.displayed())
+            self.assertIn("写入时间：", self.displayed())
+            self.api.deliver_new.set()
+            self.pump(lambda: not self.app.active)
+            self.assertEqual(self.app.selected_record("actions"), self.records()[OLD])
+            self.assertTrue(approve.instate(["disabled"]) and refuse.instate(["disabled"]))
+            refuse.invoke()
+            self.assertEqual(len(self.api.decisions), 1)
+            self.assertEqual(Path(self.old["destination"]).read_bytes(), OLD.encode())
+
+    def test_lost_refusal_only_allows_matching_read_until_reconciled(self):
+        self.panel("actions")
+        original = self.api.request
+
+        def disconnected(path, data=None):
+            if path == ACTIONS:
+                original(path, data)
+            raise desktop.ClientError("合成断线")
+
+        approve = self.button("actions", "批准并写入 / 重试")
+        refuse = self.button("actions", "拒绝写入")
+        with patch.object(self.api, "request", side_effect=disconnected), \
+                patch("tkinter.messagebox.askyesno", return_value=True) as confirm:
+            refuse.invoke()
+            self.pump(lambda: not self.app.active)
+            self.assertIn("状态：回执待核对", self.displayed())
+            self.assertNotIn("状态：已拒绝", self.displayed())
+            self.assertTrue(approve.instate(["disabled"]) and refuse.instate(["disabled"]))
+            self.app.decide_write(True)
+            self.assertEqual(confirm.call_count, 1)
+        refused = self.records()[OLD]
+        self.assertEqual(refused["state"], "rejected")
+        check = self.button("actions", "核对本机记录")
+        for incorrect in ({"binding": "0" * 64}, {"text": OTHER}, {"decided_at": None},
+                          {"state": "written", "written_at": "invalid"}):
+            with patch.object(self.api, "request", return_value={"actions": [{**refused, **incorrect}]}):
+                check.invoke()
+                self.pump(lambda: not self.app.active)
+                self.assertIn("状态：回执待核对", self.displayed())
+                self.assertIn(OLD, self.displayed())
+                self.assertTrue(approve.instate(["disabled"]) and refuse.instate(["disabled"]))
+        check.invoke()
+        self.pump(lambda: not self.app.active)
+        self.assertIn("状态：已拒绝", self.displayed())
+        self.assertEqual(self.app.selected_record("actions"), refused)
+        self.assertTrue(approve.instate(["disabled"]) and refuse.instate(["disabled"]))
+        self.assertEqual(len(self.api.decisions), 1)
+        self.assertFalse(Path(self.old["destination"]).exists())
+
+    def test_pre_dispatch_loss_and_no_overwrite_are_not_write_receipts(self):
+        self.panel("actions")
+        original = self.api.request
+        attempted = []
+
+        def interrupted(path, data=None):
+            if path == ACTIONS:
+                attempted.append(data)
+                raise desktop.ClientError("合成发送失败")
+            return original(path, data)
+
+        approve = self.button("actions", "批准并写入 / 重试")
+        refuse = self.button("actions", "拒绝写入")
+        with patch("tkinter.messagebox.askyesno", return_value=True) as confirm:
+            with patch.object(self.api, "request", side_effect=interrupted):
+                approve.invoke()
+                self.pump(lambda: not self.app.active)
+            self.assertEqual(len(attempted), 1)
+            self.assertIn("状态：待核对", self.displayed())
+            self.assertNotIn("写入时间：", self.displayed())
+            self.assertTrue(approve.instate(["!disabled"]) and refuse.instate(["!disabled"]))
+            target = Path(self.old["destination"])
+            target.parent.mkdir()
+            target.write_bytes(b"synthetic owner file")
+            approve.invoke()
+            self.pump(lambda: not self.app.active)
+            self.assertEqual(confirm.call_count, 2)
+            self.assertIn("已批准，等待写入回执", self.displayed())
+            self.assertNotIn("写入时间：", self.displayed())
+            self.assertTrue(approve.instate(["!disabled"]) and refuse.instate(["disabled"]))
+            self.assertEqual(len(self.api.decisions), 1)
+            self.assertEqual(target.read_bytes(), b"synthetic owner file")
