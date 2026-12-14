@@ -3,15 +3,18 @@
 No product grants, user data, inference, public endpoint, host keychain changes, or
 device credentials. This does not test an iPhone handset, login, or send/reply.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
+import signal
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Lock, Thread
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -30,12 +33,66 @@ ASSETS = {
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'"
 
 
+UI_PHASES = ["launch", "foreground", "address", "entered", "submitted", "http", "https", "denied"]
+HOST_PHASES = ["http_marker", "https_marker", "product", "denied_bootstrap"]
+START = time.monotonic()
+
+
+def log(stage, **fields):
+    print(json.dumps({"phase": stage, "elapsed_s": round(time.monotonic() - START, 3),
+                      **fields}, sort_keys=True), flush=True)
+
+
+@contextmanager
+def step(name):
+    start = time.monotonic()
+    log(name, status="start")
+    try:
+        yield
+    except BaseException:
+        log(name, status="failed", duration_s=round(time.monotonic() - start, 3))
+        raise
+    log(name, status="ok", duration_s=round(time.monotonic() - start, 3))
+
+
 def run(*args, timeout=30):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
 
 
 def sim(*args, **kw):
     return run("xcrun", "simctl", *args, **kw)
+
+
+class Observations:
+    def __init__(self):
+        self.lock = Lock()
+        self.host = []
+        self.assets = set()
+        self.bad = False
+        self.tls = False
+        self.previous = time.monotonic()
+
+    def observe(self, phase):
+        with self.lock:
+            if phase == "tls" and not self.tls:
+                self.tls = True
+                log("fixture.tls_handshake")
+            elif phase == "unexpected":
+                self.bad = True
+                log("fixture.unexpected_request")
+            elif phase in ASSETS:
+                self.assets.add(phase)
+            elif phase in HOST_PHASES:
+                self.host.append(phase)
+                now = time.monotonic()
+                log("fixture." + phase, since_previous_s=round(now - self.previous, 3))
+                self.previous = now
+
+    def verify(self, ui):
+        with self.lock:
+            if (ui != UI_PHASES or not self.tls or self.bad or self.host != HOST_PHASES
+                    or self.assets != set(ASSETS)):
+                raise RuntimeError("Missing, out-of-order or unexpected Safari evidence")
 
 
 class TLSProbeServer(ThreadingHTTPServer):
@@ -47,11 +104,14 @@ class TLSProbeServer(ThreadingHTTPServer):
         except OSError:
             connection.close()
             return
+        self.observations.observe("tls")
         return super().process_request_thread(secured, address)
 
 
 class Probe(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    timeout = 5
 
     def log_message(self, *_):
         pass
@@ -68,31 +128,73 @@ class Probe(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
-    def trusted_origin(self):
+    def expected_client(self):
+        agent = self.headers.get("User-Agent", "")
         return (self.client_address[0] == "127.0.0.1"
-                and self.headers.get_all("Host") == [self.server.authority])
+                and self.headers.get_all("Host") == [self.server.authority]
+                and "Authorization" not in self.headers and "Cookie" not in self.headers
+                and all(part in agent for part in ("iPhone", "AppleWebKit/", "Safari/")))
 
     def do_GET(self):
-        if not self.trusted_origin() or self.path not in ASSETS:
+        evidence = self.server.observations
+        if not self.expected_client():
+            evidence.observe("unexpected")
+            return self.response(404)
+        if self.path == self.server.marker_path:
+            secure = isinstance(self.connection, ssl.SSLSocket)
+            label = "Probe HTTPS ready" if secure else "Probe HTTP ready"
+            body = ('<!doctype html><meta name="viewport" content="width=device-width">'
+                    f'<p><a href="{self.server.next_url}">{label}</a></p>').encode()
+            evidence.observe("https_marker" if secure else "http_marker")
+            return self.response(200, body, "text/html; charset=utf-8")
+        if not isinstance(self.connection, ssl.SSLSocket) or self.path not in ASSETS:
+            if self.path.startswith(("/api/", "/mobile/")):
+                evidence.observe("unexpected")
             return self.response(404)
         name, mime = ASSETS[self.path]
-        self.server.served.add(self.path)
+        if self.path == PAGE:
+            evidence.observe("product")
+        evidence.observe(self.path)
         return self.response(200, (ROOT / name).read_bytes(), mime)
 
     def do_POST(self):
-        agent = self.headers.get("User-Agent", "")
-        if (self.path != BOOT or not self.trusted_origin()
+        evidence = self.server.observations
+        if (not isinstance(self.connection, ssl.SSLSocket) or self.path != BOOT
+                or not self.expected_client()
                 or self.headers.get_all("X-Dot-Mobile-Chat-Bootstrap") != ["v1"]
                 or self.headers.get_all("Origin") != ["https://" + self.server.authority]
+                or self.headers.get_all("Content-Type") != ["application/json"]
                 or self.headers.get_all("Content-Length") != ["2"]
                 or self.headers.get("Transfer-Encoding") is not None
-                or self.rfile.read(2) != b"{}"
-                or not all(part in agent for part in ("iPhone", "AppleWebKit/", "Safari/"))):
-            self.server.unexpected_post.set()
+                or self.rfile.read(2) != b"{}"):
+            evidence.observe("unexpected")
             return self.response(403, b"{}")
-        self.server.boot_count += 1
         self.response(403, b"{}")
-        self.server.bootstrap.set()
+        evidence.observe("denied_bootstrap")
+
+
+@contextmanager
+def fixture(tls):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as http, \
+            TLSProbeServer(("127.0.0.1", 0), Probe) as https:
+        evidence = Observations()
+        for server in (http, https):
+            server.authority = "127.0.0.1:" + str(server.server_port)
+            server.observations = evidence
+        https.tls_context = tls
+        http.marker_path, https.marker_path = "/", "/fixture"
+        http.next_url = "https://" + https.authority + https.marker_path
+        https.next_url = "https://" + https.authority + PAGE
+        workers = [Thread(target=s.serve_forever, daemon=True) for s in (http, https)]
+        for worker in workers:
+            worker.start()
+        try:
+            yield http, https, evidence
+        finally:
+            for server in (http, https):
+                server.shutdown()
+            for worker in workers:
+                worker.join(5)
 
 
 def certificates(folder):
@@ -126,54 +228,115 @@ def select(inventory):
     raise RuntimeError("Neither pinned iOS simulator/runtimes pair is available")
 
 
+def project(folder, port):
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("Only an ephemeral loopback port can be substituted")
+    path = shutil.copytree(Path(__file__).with_name("ios_safari"), folder / "probe")
+    source = path / "SafariUITests.swift"
+    template = source.read_text()
+    if template.count("__HTTP_PORT__") != 1:
+        raise RuntimeError("Expected one Safari address placeholder")
+    source.write_text(template.replace("__HTTP_PORT__", str(port)))
+    return path / "SafariProbe.xcodeproj"
+
+
+def ui_evidence(output):
+    phases = []
+    first = previous = None
+    for name, instant in re.findall(r"PA_SAFARI_UI:([a-z]+):(\d+\.\d+)", output):
+        current = float(instant)
+        if previous is not None and current < previous:
+            raise RuntimeError("Non-monotonic UI phase evidence")
+        if first is None:
+            first = current
+            previous = first
+        log("xcui." + name, ui_elapsed_s=round(current - first, 3),
+            since_previous_s=round(current - previous, 3))
+        previous = current
+        phases.append(name)
+    return phases
+
+
+def xcode(folder, target, udid, action, timeout):
+    args = ["xcodebuild", "-project", str(target), "-scheme", "SafariProbe",
+            "-destination", "platform=iOS Simulator,id=" + udid,
+            "-derivedDataPath", str(folder / "DerivedData"),
+            "-disableAutomaticPackageResolution", "-skipPackageUpdates",
+            "-parallel-testing-enabled", "NO", action]
+    # No raw device logs, attachments, test bundles, keys or screenshots are exported.
+    with step(action), (folder / "xcode.log").open("w+", encoding="utf-8", errors="replace") as output:
+        proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
+                                start_new_session=True, cwd=target.parent)
+        try:
+            proc.wait(timeout=timeout)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+            output.seek(0)
+            contents = output.read()
+            phases = ui_evidence(contents)
+            if proc.returncode != 0:
+                # Show only reviewed build/test diagnostics, never the runner's environment.
+                for message in ("No visible Safari address control", "No editable Safari address field",
+                                "Safari did not retain the literal URL", "Unable to find a destination",
+                                "Failed to launch", "Testing failed", "SwiftCompile", "BUILD FAILED"):
+                    if message in contents:
+                        log("xcode.diagnostic", found=message)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{action} exited {proc.returncode}")
+        return phases
+
+
 def main():
     commit = run("git", "rev-parse", "--verify", "HEAD")
     if (platform.system() != "Darwin" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("GITHUB_REPOSITORY") != "timi233/dottttt"
             or os.environ.get("GITHUB_EVENT_NAME") != "push"
             or os.environ.get("GITHUB_REF") != "refs/heads/feat/dot-benchmark"
             or os.environ.get("GITHUB_SHA") != commit):
         raise RuntimeError("Only the exact standard hosted feature-branch checkout can run this probe")
-    kind, runtime, name, version = select(json.loads(sim("list", "-j", timeout=120)))
-    udid = sim("create", "Disposable Personal Agent Probe", kind, runtime, timeout=90)
-    if not re.fullmatch(r"[0-9A-Fa-f-]{36}", udid):
-        raise RuntimeError("Simulator did not return a device identifier")
+    with step("inventory"):
+        kind, runtime, name, version = select(json.loads(sim("list", "-j", timeout=120)))
+        log("selected", commit=commit, simulator=name, ios=version,
+            runner_image=os.environ.get("ImageVersion"))
     with TemporaryDirectory(prefix="pa-ios-probe-") as tmp:
         folder = Path(tmp)
-        try:
+        with step("certificates"):
             tls = certificates(folder)
-            with TLSProbeServer(("127.0.0.1", 0), Probe) as server:
-                server.authority = "127.0.0.1:" + str(server.server_port)
-                server.bootstrap, server.unexpected_post = Event(), Event()
-                server.served, server.boot_count = set(), 0
-                server.tls_context = tls
-                worker = Thread(target=server.serve_forever, daemon=True)
-                worker.start()
+        with step("create"):
+            udid = sim("create", "Disposable Personal Agent Probe", kind, runtime, timeout=60)
+            if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", udid, re.I):
+                raise RuntimeError("Simulator did not return a device identifier")
+        try:
+            with step("boot"):
+                sim("boot", udid, timeout=60)
+            with step("bootstatus"):
+                sim("bootstatus", udid, "-b", timeout=150)
+            with step("simulator_trust"):
+                sim("keychain", udid, "add-root-cert", str(folder / "ca.pem"), timeout=40)
+            with fixture(tls) as (http, _, evidence):
+                target = project(folder, http.server_port)
                 try:
-                    sim("boot", udid, timeout=90)
-                    sim("bootstatus", udid, "-b", timeout=180)
-                    sim("keychain", udid, "add-root-cert", str(folder / "ca.pem"), timeout=40)
-                    sim("openurl", udid, "https://" + server.authority + PAGE, timeout=45)
-                    if not server.bootstrap.wait(65):
-                        raise RuntimeError("Safari bootstrap not observed; assets served: " + ",".join(sorted(server.served)))
-                    time.sleep(2)
-                    if server.unexpected_post.is_set() or not set(ASSETS) <= server.served:
-                        raise RuntimeError("Probe saw an unexpected POST or missed product assets")
-                    print(json.dumps({"scope": "deny-only Safari bootstrap, not handset or chat",
-                                      "commit": commit, "simulator": name, "ios": version,
-                                      "runner_image": os.environ.get("ImageVersion"),
-                                      "assets": len(ASSETS), "denied_bootstraps": server.boot_count,
-                                      "send_or_reply_attempts": 0}, sort_keys=True), flush=True)
+                    xcode(folder, target, udid, "build-for-testing", 180)
+                    ui = xcode(folder, target, udid, "test-without-building", 240)
                 finally:
-                    server.shutdown()
-                    worker.join(5)
+                    log("fixture.summary", host=evidence.host, tls=evidence.tls,
+                        unexpected=evidence.bad, assets=len(evidence.assets))
+            evidence.verify(ui)
         finally:
             # Only the fresh UUID this process created, never a preexisting simulator.
             try:
-                sim("shutdown", udid, timeout=40)
+                with step("shutdown"):
+                    sim("shutdown", udid, timeout=40)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 pass
-            sim("delete", udid, timeout=40)
+            with step("delete"):
+                sim("delete", udid, timeout=40)
+    log("verified", scope="deny-only Simulator Safari bootstrap, not handset or chat",
+        commit=commit, simulator=name, ios=version, assets=len(ASSETS),
+        denied_bootstraps=evidence.host.count("denied_bootstrap"))
 
 
 if __name__ == "__main__":

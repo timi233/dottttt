@@ -1,0 +1,76 @@
+#if !targetEnvironment(simulator)
+#error("Disposable iPhone Simulator only")
+#endif
+import Darwin
+import Foundation
+import XCTest
+
+final class SafariUITests: XCTestCase {
+    // Only these fixed names and elapsed times leave the temporary test bundle.
+    private func mark(_ name: String) {
+        print("PA_SAFARI_UI:\(name):\(ProcessInfo.processInfo.systemUptime)")
+        fflush(stdout)
+    }
+
+    @MainActor
+    private func address(_ safari: XCUIApplication, editing: Bool) throws -> XCUIElement {
+        let names: NSArray = [
+            "Address", "URL", "Address and Search", "Search or enter website name",
+            "Search or enter web address", "TabBarItemTitle"
+        ]
+        let match = NSPredicate(format: "identifier IN %@ OR label IN %@ OR placeholderValue IN %@",
+                                names, names, names)
+        var queries = [safari.textFields, safari.searchFields]
+        if !editing { queries += [safari.buttons, safari.staticTexts, safari.otherElements] }
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        repeat {
+            for query in queries {
+                let candidate = query.matching(match).firstMatch
+                if candidate.exists && candidate.isHittable { return candidate }
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        // Don't accept consents, bypass interstitials, tap coordinates or dump page data.
+        XCTFail(editing ? "No editable Safari address field" : "No visible Safari address control")
+        throw NSError(domain: "Probe", code: 1)
+    }
+
+    @MainActor
+    func testDeniedBootstrap() throws {
+        continueAfterFailure = false
+        let url = "http://127.0.0.1:__HTTP_PORT__/"
+        guard let parsed = URLComponents(string: url), let port = parsed.port,
+              (1024...65535).contains(port), url == "http://127.0.0.1:\(port)/" else {
+            return XCTFail("Expected an ephemeral loopback port from the hosted fixture")
+        }
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        mark("launch")
+        safari.launch()
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 25))
+        mark("foreground")
+        let control = try address(safari, editing: false)
+        mark("address")
+        control.tap()
+        let input = try address(safari, editing: true)
+        input.typeText(url)
+        // Never submit an autocomplete/search result or a partial address.
+        guard input.value as? String == url else { return XCTFail("Safari did not retain the literal URL") }
+        mark("entered")
+        input.typeText("\n")
+        mark("submitted")
+
+        for (label, phase) in [("Probe HTTP ready", "http"), ("Probe HTTPS ready", "https")] {
+            let link = safari.webViews.links[label]
+            XCTAssertTrue(link.waitForExistence(timeout: 25))
+            XCTAssertTrue(link.isHittable)
+            mark(phase)
+            link.tap()
+        }
+        let notice = safari.webViews.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "未获得续聊权限")).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 25))
+        XCTAssertTrue(notice.isHittable)
+        XCTAssertTrue(safari.webViews.links["打开配对页"].isHittable)
+        mark("denied")
+    }
+}

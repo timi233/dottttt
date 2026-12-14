@@ -1,29 +1,33 @@
-name: iPhone Simulator Safari development probe
+name: iPhone Simulator Safari XCUITest (deny only)
 on:
   push:
     branches: [feat/dot-benchmark]
     paths:
       - .github/workflows/iphone-safari-probe.yml
       - evidence/mobile/ios_safari_boot_probe.py
+      - evidence/mobile/ios_safari/**
 permissions:
   contents: read
 jobs:
   safari_simulator:
-    if: github.event.repository.private == false
+    if: github.repository == 'timi233/dottttt' && github.event.repository.private == false
     runs-on: macos-15
-    timeout-minutes: 11
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Open the actual phone page in a disposable iPhone Simulator
+      - name: Check preinstalled tools and exercise the real Safari address bar
         shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
         run: |
-          export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          set -euo pipefail
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
-          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          xcrun --sdk iphonesimulator --show-sdk-version
+          export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          openssl version | grep '^OpenSSL 3'
+          python3 --version
+          python3 -B -m unittest -v evidence.mobile.ios_safari.test_probe
           python3 -B evidence/mobile/ios_safari_boot_probe.py

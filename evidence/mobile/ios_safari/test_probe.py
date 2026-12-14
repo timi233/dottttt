@@ -1,0 +1,149 @@
+"""Harness tests only. No Xcode, simulator, browser, model, or OS trust-store changes."""
+import http.client
+import json
+import os
+import subprocess
+import ssl
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+from evidence.mobile import ios_safari_boot_probe as probe
+
+
+class ProbeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        cls.tls = probe.certificates(root)
+        cls.client = ssl.create_default_context(cafile=str(root / "ca.pem"))
+
+    def setUp(self):
+        logger = patch.object(probe, "log")
+        logger.start()
+        self.addCleanup(logger.stop)
+
+    def test_no_local_or_wrong_branch_execution(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(probe, "sim") as sim, \
+                patch.object(probe, "run", return_value="a" * 40):
+            with self.assertRaises(RuntimeError):
+                probe.main()
+            sim.assert_not_called()
+
+    def test_native_timeout_deletes_only_created_simulator(self):
+        fake = "deadbeef-0000-4000-8000-000000000001"
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "timi233/dottttt",
+               "GITHUB_REF": "refs/heads/feat/dot-benchmark", "GITHUB_SHA": "a" * 40}
+        machine = {"devicetypes": [{"name": "iPhone 17", "identifier": "fixture_type"}],
+                   "runtimes": [{"isAvailable": True, "name": "iOS 26.2", "identifier": "fixture"}]}
+        timeout = subprocess.TimeoutExpired("xcodebuild", 240)
+        with patch.dict(os.environ, env), patch.object(probe.platform, "system", return_value="Darwin"), \
+                patch.object(probe, "sim") as sim, patch.object(probe, "xcode") as xcode, \
+                patch.object(probe, "run", return_value=env["GITHUB_SHA"]), \
+                patch.object(probe, "certificates", return_value=self.tls):
+            sim.side_effect = lambda op, *_a, **_kw: {"list": json.dumps(machine), "create": fake}.get(op)
+            xcode.side_effect = [[], timeout]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                probe.main()
+        calls = [c.args for c in sim.call_args_list]
+        self.assertEqual([args[0] for args in calls],
+                         ["list", "create", "boot", "bootstatus", "keychain", "shutdown", "delete"])
+        self.assertTrue(all(args[1] == fake for args in calls[2:]))
+        self.assertEqual(calls[4][2], "add-root-cert")
+        self.assertEqual([c.args[3] for c in xcode.call_args_list],
+                         ["build-for-testing", "test-without-building"])
+        self.assertFalse(xcode.call_args.args[0].exists())
+
+    def test_template_and_scheme(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for bad in ("8080", 80, 65536, -1, None):
+                with self.assertRaises(ValueError):
+                    probe.project(folder, bad)
+            project = probe.project(folder, 56011)
+            source = (project.parent / "SafariUITests.swift").read_text()
+            self.assertIn('let url = "http://127.0.0.1:56011/"', source)
+            self.assertIn('XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")', source)
+            scheme = ET.parse(project / "xcshareddata/xcschemes/SafariProbe.xcscheme")
+            bundle = scheme.find("./TestAction/Testables/TestableReference/BuildableReference")
+            self.assertEqual(bundle.attrib["BuildableName"], "SafariUITests.xctest")
+            self.assertIn(bundle.attrib["BlueprintIdentifier"] + " = {",
+                          (project / "project.pbxproj").read_text())
+
+    def test_order_and_completeness(self):
+        obs = probe.Observations()
+        events = ["launch", "foreground", "address", "entered", "submitted", "http", "https", "denied"]
+        log = "\n".join(f"PA_SAFARI_UI:{event}:{index}.125" for index, event in enumerate(events))
+        ui = probe.ui_evidence(log)
+        self.assertEqual(ui, events)
+        with self.assertRaises(RuntimeError):
+            probe.ui_evidence(log + "\nPA_SAFARI_UI:launch:0.1")
+        with self.assertRaises(RuntimeError):
+            obs.verify(ui)  # Native test output alone is insufficient.
+        for phase in ("http_marker", "tls", "https_marker", "product", "denied_bootstrap"):
+            obs.observe(phase)
+        with self.assertRaises(RuntimeError):
+            obs.verify(ui)  # Missing assets.
+        for path in probe.ASSETS:
+            obs.observe(path)
+        obs.verify(ui)
+        for wrong in ([], ui[:-1], ui[::-1], ui + ["denied"]):
+            with self.assertRaises(RuntimeError):
+                obs.verify(wrong)
+        obs.observe("denied_bootstrap")
+        with self.assertRaises(RuntimeError):
+            obs.verify(ui)
+
+    def request(self, server, path, body=None, **headers):
+        if isinstance(server, probe.TLSProbeServer):
+            conn = http.client.HTTPSConnection(server.authority, timeout=5, context=self.client)
+        else:
+            conn = http.client.HTTPConnection(server.authority, timeout=5)
+        try:
+            headers.setdefault("User-Agent", "iPhone AppleWebKit/Fixture Safari/Fixture")
+            if body is not None:
+                headers.setdefault("Origin", "https://" + server.authority)
+                headers["Content-Type"] = "application/json"
+                headers["X-Dot-Mobile-Chat-Bootstrap"] = "v1"
+            conn.request("GET" if body is None else "POST", path, body, headers)
+            reply = conn.getresponse()
+            self.assertEqual(reply.getheader("Content-Security-Policy"), probe.CSP)
+            self.assertIsNone(reply.getheader("Set-Cookie"))
+            return reply.status, reply.read()
+        finally:
+            conn.close()
+
+    def test_literal_markers_real_assets_and_denied_bootstrap(self):
+        with probe.fixture(self.tls) as (http, https, obs):
+            self.assertEqual(http.server_address[0], "127.0.0.1")
+            self.assertEqual(https.server_address[0], "127.0.0.1")
+            self.assertIn(f'href="https://{https.authority}/fixture">Probe HTTP ready'.encode(),
+                          self.request(http, "/")[1])
+            self.assertIn(f'href="https://{https.authority}/mobile/chat/">Probe HTTPS ready'.encode(),
+                          self.request(https, "/fixture")[1])
+            for path, (name, _) in probe.ASSETS.items():
+                self.assertEqual(self.request(https, path), (200, (probe.ROOT / name).read_bytes()))
+            self.assertEqual(self.request(https, probe.BOOT, b"{}"), (403, b"{}"))
+        self.assertEqual(obs.host, ["http_marker", "https_marker", "product", "denied_bootstrap"])
+        self.assertFalse(obs.bad)
+        self.assertTrue(obs.tls)
+        with self.assertRaises(RuntimeError):
+            obs.verify([])  # No Safari UI in this test.
+
+    def test_fail_closed(self):
+        with probe.fixture(self.tls) as (http, https, obs):
+            self.assertEqual(self.request(http, probe.PAGE)[0], 404)
+            self.assertEqual(self.request(http, probe.BOOT, b"{}")[0], 403)
+            self.assertEqual(self.request(https, "/api/mobile/chat/send", b"{}")[0], 403)
+            self.assertEqual(self.request(https, probe.BOOT, b"[]")[0], 403)
+            for wrong in ({"Origin": "null"}, {"Host": "127.0.0.1"}, {"User-Agent": "fixture"},
+                          {"Cookie": "synthetic"}, {"Authorization": "synthetic"}):
+                self.assertEqual(self.request(https, probe.BOOT, b"{}", **wrong)[0], 403)
+        self.assertTrue(obs.bad)
+        self.assertEqual(obs.host, [])
+        self.assertEqual(obs.assets, set())
