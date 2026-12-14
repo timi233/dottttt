@@ -36,12 +36,12 @@ final class SafariUITests: XCTestCase {
     }
 
     @MainActor
-    func testDeniedBootstrap() throws {
-        continueAfterFailure = false
-        let url = "http://127.0.0.1:__HTTP_PORT__/"
+    private func openLoopback(path: String) throws -> XCUIApplication {
+        let url = "http://127.0.0.1:__HTTP_PORT__/" + path
         guard let parsed = URLComponents(string: url), let port = parsed.port,
-              (1024...65535).contains(port), url == "http://127.0.0.1:\(port)/" else {
-            return XCTFail("Expected an ephemeral loopback port from the hosted fixture")
+              (1024...65535).contains(port), path == "" || path == "preflight",
+              url == "http://127.0.0.1:\(port)/" + path else {
+            throw NSError(domain: "Invalid fixture URL", code: 2)
         }
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         mark("launch")
@@ -52,12 +52,37 @@ final class SafariUITests: XCTestCase {
         mark("address")
         control.tap()
         let input = try address(safari, editing: true)
+        // Safari can restore the previous preflight tab on the same disposable device.
+        // Only clear the address field; never type the restored value anywhere.
+        if let value = input.value as? String, value != input.placeholderValue, !value.isEmpty {
+            input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.utf16.count))
+        }
         input.typeText(url)
         // Never submit an autocomplete/search result or a partial address.
-        guard input.value as? String == url else { return XCTFail("Safari did not retain the literal URL") }
+        guard input.value as? String == url else {
+            XCTFail("Safari did not retain the literal URL")
+            throw NSError(domain: "Fixture URL was altered", code: 3)
+        }
         mark("entered")
         input.typeText("\n")
         mark("submitted")
+        return safari
+    }
+
+    @MainActor
+    func testHTTPPreflight() throws {
+        continueAfterFailure = false
+        let safari = try openLoopback(path: "preflight")
+        let marker = safari.webViews.staticTexts["Probe HTTP preflight ready"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 25))
+        XCTAssertTrue(marker.isHittable)
+        mark("preflight")
+    }
+
+    @MainActor
+    func testDeniedBootstrap() throws {
+        continueAfterFailure = false
+        let safari = try openLoopback(path: "")
 
         for (label, phase) in [("Probe HTTP ready", "http"), ("Probe HTTPS ready", "https")] {
             let link = safari.webViews.links[label]

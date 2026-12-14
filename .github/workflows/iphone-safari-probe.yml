@@ -12,7 +12,7 @@ jobs:
   safari_simulator:
     if: github.repository == 'timi233/dottttt' && github.event.repository.private == false
     runs-on: macos-15
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:

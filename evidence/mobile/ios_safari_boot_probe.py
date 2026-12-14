@@ -33,8 +33,10 @@ ASSETS = {
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'"
 
 
-UI_PHASES = ["launch", "foreground", "address", "entered", "submitted", "http", "https", "denied"]
-HOST_PHASES = ["http_marker", "https_marker", "product", "denied_bootstrap"]
+UI_NAVIGATION = ["launch", "foreground", "address", "entered", "submitted"]
+UI_PREFLIGHT = [*UI_NAVIGATION, "preflight"]
+UI_PHASES = [*UI_NAVIGATION, "http", "https", "denied"]
+HOST_PHASES = ["http_preflight", "http_marker", "https_marker", "product", "denied_bootstrap"]
 START = time.monotonic()
 
 
@@ -88,6 +90,12 @@ class Observations:
                 log("fixture." + phase, since_previous_s=round(now - self.previous, 3))
                 self.previous = now
 
+    def verify_preflight(self, ui):
+        with self.lock:
+            if (ui != UI_PREFLIGHT or self.tls or self.bad or self.assets
+                    or self.host != ["http_preflight"]):
+                raise RuntimeError("Missing/incorrect HTTP-only Safari preflight evidence")
+
     def verify(self, ui):
         with self.lock:
             if (ui != UI_PHASES or not self.tls or self.bad or self.host != HOST_PHASES
@@ -140,8 +148,15 @@ class Probe(BaseHTTPRequestHandler):
         if not self.expected_client():
             evidence.observe("unexpected")
             return self.response(404)
-        if self.path == self.server.marker_path:
-            secure = isinstance(self.connection, ssl.SSLSocket)
+        secure = isinstance(self.connection, ssl.SSLSocket)
+        if not secure and self.path == "/preflight":
+            if not self.server.preflight_open:
+                return self.response(404)
+            body = (b'<!doctype html><meta name="viewport" content="width=device-width">'
+                    b'<p>Probe HTTP preflight ready</p>')
+            evidence.observe("http_preflight")
+            return self.response(200, body, "text/html; charset=utf-8")
+        if self.path == self.server.marker_path and self.server.next_url is not None:
             label = "Probe HTTPS ready" if secure else "Probe HTTP ready"
             body = ('<!doctype html><meta name="viewport" content="width=device-width">'
                     f'<p><a href="{self.server.next_url}">{label}</a></p>').encode()
@@ -174,27 +189,36 @@ class Probe(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fixture(tls):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as http, \
-            TLSProbeServer(("127.0.0.1", 0), Probe) as https:
-        evidence = Observations()
-        for server in (http, https):
-            server.authority = "127.0.0.1:" + str(server.server_port)
-            server.observations = evidence
-        https.tls_context = tls
-        http.marker_path, https.marker_path = "/", "/fixture"
-        http.next_url = "https://" + https.authority + https.marker_path
+def listening(server):
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        worker.join(5)
+
+
+@contextmanager
+def http_fixture():
+    with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as http:
+        http.authority = "127.0.0.1:" + str(http.server_port)
+        http.observations = Observations()
+        http.marker_path, http.next_url, http.preflight_open = "/", None, True
+        with listening(http):
+            yield http
+
+
+@contextmanager
+def trusted_fixture(http, tls):
+    with TLSProbeServer(("127.0.0.1", 0), Probe) as https:
+        https.authority = "127.0.0.1:" + str(https.server_port)
+        https.observations = http.observations
+        https.tls_context, https.marker_path = tls, "/fixture"
         https.next_url = "https://" + https.authority + PAGE
-        workers = [Thread(target=s.serve_forever, daemon=True) for s in (http, https)]
-        for worker in workers:
-            worker.start()
-        try:
-            yield http, https, evidence
-        finally:
-            for server in (http, https):
-                server.shutdown()
-            for worker in workers:
-                worker.join(5)
+        with listening(https):
+            http.next_url = "https://" + https.authority + https.marker_path
+            yield https
 
 
 def certificates(folder):
@@ -257,14 +281,17 @@ def ui_evidence(output):
     return phases
 
 
-def xcode(folder, target, udid, action, timeout):
+def xcode(folder, target, udid, action, timeout, *, test=None):
     args = ["xcodebuild", "-project", str(target), "-scheme", "SafariProbe",
             "-destination", "platform=iOS Simulator,id=" + udid,
             "-derivedDataPath", str(folder / "DerivedData"),
             "-disableAutomaticPackageResolution", "-skipPackageUpdates",
-            "-parallel-testing-enabled", "NO", action]
+            "-parallel-testing-enabled", "NO"]
+    if test is not None:
+        args += ["-only-testing:SafariUITests/SafariUITests/" + test]
+    args += [action]
     # No raw device logs, attachments, test bundles, keys or screenshots are exported.
-    with step(action), (folder / "xcode.log").open("w+", encoding="utf-8", errors="replace") as output:
+    with step(test or action), (folder / "xcode.log").open("w+", encoding="utf-8", errors="replace") as output:
         proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
                                 start_new_session=True, cwd=target.parent)
         try:
@@ -303,8 +330,6 @@ def main():
             runner_image=os.environ.get("ImageVersion"))
     with TemporaryDirectory(prefix="pa-ios-probe-") as tmp:
         folder = Path(tmp)
-        with step("certificates"):
-            tls = certificates(folder)
         with step("create"):
             udid = sim("create", "Disposable Personal Agent Probe", kind, runtime, timeout=60)
             if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", udid, re.I):
@@ -314,17 +339,28 @@ def main():
                 sim("boot", udid, timeout=60)
             with step("bootstatus"):
                 sim("bootstatus", udid, "-b", timeout=150)
-            with step("simulator_trust"):
-                sim("keychain", udid, "add-root-cert", str(folder / "ca.pem"), timeout=40)
-            with fixture(tls) as (http, _, evidence):
+            with http_fixture() as http:
                 target = project(folder, http.server_port)
+                evidence = http.observations
                 try:
                     xcode(folder, target, udid, "build-for-testing", 180)
-                    ui = xcode(folder, target, udid, "test-without-building", 240)
+                    preflight = xcode(folder, target, udid, "test-without-building", 120,
+                                      test="testHTTPPreflight")
+                    evidence.verify_preflight(preflight)
+                    http.preflight_open = False
+                    log("http_preflight_observed",
+                        scope="Simulator Safari HTTP only; HTTPS and product not yet tested")
+                    with step("certificates"):
+                        tls = certificates(folder)
+                    with step("simulator_trust"):
+                        sim("keychain", udid, "add-root-cert", str(folder / "ca.pem"), timeout=40)
+                    with trusted_fixture(http, tls):
+                        ui = xcode(folder, target, udid, "test-without-building", 220,
+                                   test="testDeniedBootstrap")
+                    evidence.verify(ui)
                 finally:
                     log("fixture.summary", host=evidence.host, tls=evidence.tls,
                         unexpected=evidence.bad, assets=len(evidence.assets))
-            evidence.verify(ui)
         finally:
             # Only the fresh UUID this process created, never a preexisting simulator.
             try:

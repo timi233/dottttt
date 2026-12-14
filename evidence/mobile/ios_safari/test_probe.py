@@ -34,30 +34,77 @@ class ProbeTests(unittest.TestCase):
                 probe.main()
             sim.assert_not_called()
 
-    def test_native_timeout_deletes_only_created_simulator(self):
+    def test_each_failure_stays_failed_and_deletes_only_created_simulator(self):
+        for scenario in ("http_timeout", "http_missing_marker", "trust_timeout", "full_timeout"):
+            with self.subTest(scenario=scenario):
+                self.check_failure_order(scenario)
+
+    def check_failure_order(self, scenario):
         fake = "deadbeef-0000-4000-8000-000000000001"
         env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "timi233/dottttt",
                "GITHUB_REF": "refs/heads/feat/dot-benchmark", "GITHUB_SHA": "a" * 40}
         machine = {"devicetypes": [{"name": "iPhone 17", "identifier": "fixture_type"}],
                    "runtimes": [{"isAvailable": True, "name": "iOS 26.2", "identifier": "fixture"}]}
-        timeout = subprocess.TimeoutExpired("xcodebuild", 240)
+        ordered = []
+        bound = None
+        workspace = probe.project
+
+        def project(folder, port):
+            nonlocal bound
+            bound = port
+            return workspace(folder, port)
+
+        def simulator(op, *_a, **_kw):
+            ordered.append(op)
+            if op == "keychain" and scenario == "trust_timeout":
+                raise subprocess.TimeoutExpired("simctl keychain", 40)
+            return {"list": json.dumps(machine), "create": fake}.get(op)
+
+        def xcode_driver(_folder, _target, _udid, action, _timeout, *, test=None):
+            ordered.append(test or action)
+            if test is None:
+                return []
+            if test == "testDeniedBootstrap" or scenario == "http_timeout":
+                raise subprocess.TimeoutExpired("xcodebuild", 120)
+            # Mock native UI only: successful preflight must still hit the real HTTP fixture.
+            if scenario != "http_missing_marker":
+                conn = http.client.HTTPConnection("127.0.0.1", bound, timeout=5)
+                try:
+                    conn.request("GET", "/preflight", headers={
+                        "User-Agent": "iPhone AppleWebKit/Fixture Safari/Fixture"})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    self.assertIn(b"Probe HTTP preflight ready", reply.read())
+                finally:
+                    conn.close()
+            return probe.UI_PREFLIGHT
+
         with patch.dict(os.environ, env), patch.object(probe.platform, "system", return_value="Darwin"), \
-                patch.object(probe, "sim") as sim, patch.object(probe, "xcode") as xcode, \
+                patch.object(probe, "sim", side_effect=simulator) as sim, \
+                patch.object(probe, "xcode", side_effect=xcode_driver) as xcode, \
                 patch.object(probe, "run", return_value=env["GITHUB_SHA"]), \
-                patch.object(probe, "certificates", return_value=self.tls):
-            sim.side_effect = lambda op, *_a, **_kw: {"list": json.dumps(machine), "create": fake}.get(op)
-            xcode.side_effect = [[], timeout]
-            with self.assertRaises(subprocess.TimeoutExpired):
+                patch.object(probe, "certificates", return_value=self.tls) as certs, \
+                patch.object(probe, "project", side_effect=project), \
+                patch.object(probe, "log") as logger:
+            error = RuntimeError if scenario == "http_missing_marker" else subprocess.TimeoutExpired
+            with self.assertRaises(error):
                 probe.main()
+        expected = ["list", "create", "boot", "bootstatus", "build-for-testing", "testHTTPPreflight"]
+        if scenario in ("trust_timeout", "full_timeout"):
+            expected.append("keychain")
+            certs.assert_called_once()
+        else:
+            certs.assert_not_called()
+        if scenario == "full_timeout":
+            expected.append("testDeniedBootstrap")
+        self.assertEqual(ordered, expected + ["shutdown", "delete"])
         calls = [c.args for c in sim.call_args_list]
-        self.assertEqual([args[0] for args in calls],
-                         ["list", "create", "boot", "bootstatus", "keychain", "shutdown", "delete"])
         self.assertTrue(all(args[1] == fake for args in calls[2:]))
-        self.assertEqual(calls[4][2], "add-root-cert")
-        self.assertEqual([c.args[3] for c in xcode.call_args_list],
-                         ["build-for-testing", "test-without-building"])
         self.assertFalse(xcode.call_args.args[0].exists())
+        notes = [call.args[0] for call in logger.call_args_list]
+        self.assertEqual("http_preflight_observed" in notes, "keychain" in expected)
+        self.assertNotIn("verified", notes)
 
     def test_template_and_scheme(self):
         with TemporaryDirectory() as tmp:
@@ -67,7 +114,7 @@ class ProbeTests(unittest.TestCase):
                     probe.project(folder, bad)
             project = probe.project(folder, 56011)
             source = (project.parent / "SafariUITests.swift").read_text()
-            self.assertIn('let url = "http://127.0.0.1:56011/"', source)
+            self.assertIn('let url = "http://127.0.0.1:56011/" + path', source)
             self.assertIn('XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")', source)
             scheme = ET.parse(project / "xcshareddata/xcschemes/SafariProbe.xcscheme")
             bundle = scheme.find("./TestAction/Testables/TestableReference/BuildableReference")
@@ -85,6 +132,14 @@ class ProbeTests(unittest.TestCase):
             probe.ui_evidence(log + "\nPA_SAFARI_UI:launch:0.1")
         with self.assertRaises(RuntimeError):
             obs.verify(ui)  # Native test output alone is insufficient.
+        with self.assertRaises(RuntimeError):
+            obs.verify_preflight(probe.UI_PREFLIGHT)
+        obs.observe("http_preflight")
+        obs.verify_preflight(probe.UI_PREFLIGHT)
+        with self.assertRaises(RuntimeError):
+            obs.verify_preflight(ui)
+        with self.assertRaises(RuntimeError):
+            obs.verify(probe.UI_PREFLIGHT)
         for phase in ("http_marker", "tls", "https_marker", "product", "denied_bootstrap"):
             obs.observe(phase)
         with self.assertRaises(RuntimeError):
@@ -119,24 +174,38 @@ class ProbeTests(unittest.TestCase):
             conn.close()
 
     def test_literal_markers_real_assets_and_denied_bootstrap(self):
-        with probe.fixture(self.tls) as (http, https, obs):
-            self.assertEqual(http.server_address[0], "127.0.0.1")
-            self.assertEqual(https.server_address[0], "127.0.0.1")
-            self.assertIn(f'href="https://{https.authority}/fixture">Probe HTTP ready'.encode(),
-                          self.request(http, "/")[1])
-            self.assertIn(f'href="https://{https.authority}/mobile/chat/">Probe HTTPS ready'.encode(),
-                          self.request(https, "/fixture")[1])
-            for path, (name, _) in probe.ASSETS.items():
-                self.assertEqual(self.request(https, path), (200, (probe.ROOT / name).read_bytes()))
-            self.assertEqual(self.request(https, probe.BOOT, b"{}"), (403, b"{}"))
-        self.assertEqual(obs.host, ["http_marker", "https_marker", "product", "denied_bootstrap"])
+        with probe.http_fixture() as http:
+            obs = http.observations
+            status, body = self.request(http, "/preflight")
+            self.assertEqual(status, 200)
+            self.assertIn(b"Probe HTTP preflight ready", body)
+            self.assertNotIn(b"href", body)
+            self.assertEqual(self.request(http, "/")[0], 404)
+            obs.verify_preflight(probe.UI_PREFLIGHT)
+            http.preflight_open = False
+            self.assertEqual(self.request(http, "/preflight")[0], 404)
+            with probe.trusted_fixture(http, self.tls) as https:
+                self.check_trusted_fixture(http, https)
+        self.assertEqual(obs.host, probe.HOST_PHASES)
         self.assertFalse(obs.bad)
         self.assertTrue(obs.tls)
         with self.assertRaises(RuntimeError):
             obs.verify([])  # No Safari UI in this test.
 
+    def check_trusted_fixture(self, http, https):
+        self.assertEqual(http.server_address[0], "127.0.0.1")
+        self.assertEqual(https.server_address[0], "127.0.0.1")
+        self.assertIn(f'href="https://{https.authority}/fixture">Probe HTTP ready'.encode(),
+                      self.request(http, "/")[1])
+        self.assertIn(f'href="https://{https.authority}/mobile/chat/">Probe HTTPS ready'.encode(),
+                      self.request(https, "/fixture")[1])
+        for path, (name, _) in probe.ASSETS.items():
+            self.assertEqual(self.request(https, path), (200, (probe.ROOT / name).read_bytes()))
+        self.assertEqual(self.request(https, probe.BOOT, b"{}"), (403, b"{}"))
+
     def test_fail_closed(self):
-        with probe.fixture(self.tls) as (http, https, obs):
+        with probe.http_fixture() as http, probe.trusted_fixture(http, self.tls) as https:
+            obs = http.observations
             self.assertEqual(self.request(http, probe.PAGE)[0], 404)
             self.assertEqual(self.request(http, probe.BOOT, b"{}")[0], 403)
             self.assertEqual(self.request(https, "/api/mobile/chat/send", b"{}")[0], 403)
