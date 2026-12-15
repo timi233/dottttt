@@ -31,6 +31,12 @@ TRUSTED_MODULES = (
     "mobile_pairing_dialog",
     "mobile_attachment_owner_dialog",
     "mobile_model_consent_dialog",
+    "mobile_outbound_client",
+    "mobile_outbound_desktop_controls",
+    "mobile_outbound_owner",
+    "mobile_outbound_owner_dialog",
+    "mobile_outbound_runtime",
+    "mobile_outbound_turn",
     "mobile_private_phone_preflight",
     "mobile_windows_private_acl",
 )

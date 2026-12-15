@@ -26,6 +26,7 @@
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">先说要做什么，再把相关文件放进同一任务。不会每发一个文件就跑一次。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
 <p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。只核对原文，不筛选时间或版本。总结或其他普通任务仍按工作台当前模式处理。</p>
+<p class="muted">只核对一个字段时，也可以问：这三份附件的负责人都是谁？有缺项或冲突就不下统一结论。</p>
 <button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
 <ul class="compare-examples"><li><code id="compareZh">这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？</code><button type="button" class="secondary" data-compare-example="compareZh">使用中文例句</button></li>

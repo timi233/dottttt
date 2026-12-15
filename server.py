@@ -28,7 +28,9 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from literal_fields import Lookup, desktop_lookup as field_lookup, requested as requested_fields, validate_mobile_rows
+from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_field_intent,
+                            requested as requested_fields, validate_mobile_rows)
+from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_mentions import MentionSearch
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
@@ -87,7 +89,15 @@ class Problem(Exception):
 
 def desktop_lookup(instruction, *, expected=None):
     """Only desktop attachment tasks, during validation and after restart."""
-    return MentionSearch.parse(instruction) or field_lookup(instruction, expected=expected)
+    mention = MentionSearch.parse(instruction)
+    if mention is not None:
+        return mention
+    natural = natural_field_intent(instruction)
+    if natural is not None:
+        if natural.source_count is not None and expected is not None and natural.source_count != expected:
+            raise ValueError(f"问题指定 {natural.source_count} 份附件，请先核对预计数量。")
+        return GroundedFieldAnswer(natural.field, natural.source_count)
+    return field_lookup(instruction, expected=expected)
 
 
 def endpoint(url):
@@ -386,19 +396,26 @@ class Workbench:
     def new(self, payload):
         with self.lock:
             thread = uuid4().hex
-            expected = payload.get("expected")
+            expected, instruction = payload.get("expected"), payload.get("instruction")
             if type(expected) is int and expected == 0:
-                if not self.model:
-                    raise Problem(400, "纯文本任务需要启动本机模型；离线模式只核对附件。")
-                key = self.core.begin_text(self.scope(thread), payload.get("instruction"))
-            else:
-                # Reject malformed field questions before asking for any files.
-                if isinstance(payload.get("instruction"), str):
+                if isinstance(instruction, str):
                     try:
-                        desktop_lookup(payload["instruction"], expected=expected)
+                        natural = natural_field_intent(instruction)
                     except ValueError as exc:
                         raise Problem(400, str(exc)) from None
-                key = self.core.begin(self.scope(thread), payload.get("instruction"), expected)
+                    if natural is not None:
+                        raise Problem(400, "核对这个字段需要添加附件，不能按纯文本任务处理。")
+                if not self.model:
+                    raise Problem(400, "纯文本任务需要启动本机模型；离线模式只核对附件。")
+                key = self.core.begin_text(self.scope(thread), instruction)
+            else:
+                # Reject malformed field questions before asking for any files.
+                if isinstance(instruction, str):
+                    try:
+                        desktop_lookup(instruction, expected=expected)
+                    except ValueError as exc:
+                        raise Problem(400, str(exc)) from None
+                key = self.core.begin(self.scope(thread), instruction, expected)
             self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (key, thread))
             self.wake.set()
             return self.status(key)
@@ -424,7 +441,19 @@ class Workbench:
 
     def start(self, key):
         with self.lock:
-            self.core.start(self._web_scope(key), key)
+            scope = self._web_scope(key)
+            task = self.core.status(scope, key)
+            # Manual count: keep a not-yet-complete batch open so the user
+            # can still add the missing originals. Do not silently narrow it.
+            if task["expected"] is None and task["state"] == "collecting":
+                try:
+                    natural = natural_field_intent(task["instruction"])
+                except ValueError as exc:
+                    raise Problem(400, str(exc)) from None
+                if (natural is not None and natural.source_count is not None
+                        and task["ready"] != natural.source_count):
+                    raise Problem(400, f"问题指定 {natural.source_count} 份附件，请先核对收齐的数量。")
+            self.core.start(scope, key)
             self.wake.set()
             return self.status(key)
 
@@ -671,6 +700,14 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
+        if isinstance(lookup, GroundedFieldAnswer):
+            # A manually started batch is immutable once queued. Its full
+            # manifest, not the proposal's citation count, fixes the scope.
+            expected = task["expected"] if task["expected"] is not None else len(task["files"])
+            if task["state"] != "queued" or task["ready"] != expected:
+                raise Problem(409, "附件清单尚未收齐，未发布字段结果。")
+            return {"mode": "literal-fields", "text": lookup.report(expected=expected),
+                    "files": manifest}, None
         if lookup is not None:
             projection = None if reservation is None else json.dumps(
                 lookup.mobile_rows(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -1173,12 +1210,22 @@ class _UnixChatSession:
 
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-          on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None):
+          on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None):
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
     if enable_file_watch and not sys.platform.startswith("linux"):
         raise ValueError("文件跟进目前仅支持 Linux。")
+    outbound_model = None
+    if desktop_outbound is not None:
+        # This lane shares the real store, not another listener, task API,
+        # inherited model opt-in, or the previous private-loopback mode.
+        if model is not None or mobile_loopback is not None or unix_chat_model is not None or enable_file_watch:
+            raise ValueError("出站续聊须使用独立的本机启动模式。")
+        from mobile_outbound_runtime import prepare_desktop_outbound
+        outbound_model = prepare_desktop_outbound(desktop_outbound)
+        if desktop_outbound.model_port == port:
+            raise ValueError("本机助手端口不能用作续聊模型端口。")
     slot = (_unix_chat_slot(unix_chat_model, db, port, model, model_url, enable_file_watch, mobile_loopback)
             if unix_chat_model is not None else None)
     mobile_options = None
@@ -1187,6 +1234,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     file_watch = None
     try:
+        if desktop_outbound is not None and desktop_outbound.model_port == httpd.server_port:
+            raise ValueError("本机助手端口不能用作续聊模型端口。")
         if enable_file_watch:
             from file_watch_workbench import WorkbenchFileWatch, WatchUnavailable
             try:
@@ -1208,17 +1257,27 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 httpd.unix_chat_model = unix_chat
             native_options = {"native_chat_only": unix_chat} if unix_chat is not None else {}
             httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch,
-                legacy_turn_fencing=mobile_options is not None, **native_options)
+                legacy_turn_fencing=mobile_options is not None or desktop_outbound is not None, **native_options)
 
             transport = nullcontext()
             if mobile_options is not None:
                 from mobile_first_party_host import open_first_party_mobile_host
                 transport = open_first_party_mobile_host(assistant=store, workbench=wb, **mobile_options)
 
+            if desktop_outbound is not None:
+                from mobile_outbound_runtime import DesktopOutboundRuntime
+                runtime = DesktopOutboundRuntime(desktop_outbound, assistant=store, workbench=wb,
+                                                  local_model=outbound_model, desktop_port=httpd.server_port)
+                transport = closing(runtime)
+                httpd.desktop_outbound_owner = runtime
+
             # Keep the transport out of the desktop HTTP routing table and
             # fence/revoke it before scheduler and app database owners stop.
             with transport as owner:
-                if owner is not None:
+                if desktop_outbound is not None:
+                    if desktop_outbound.on_owner_ready is not None:
+                        desktop_outbound.on_owner_ready(owner)
+                elif owner is not None:
                     mobile_loopback.on_owner_ready(owner)
 
                 def background():

@@ -1,0 +1,196 @@
+"""Desktop-only outbound continuation on the existing, offline app workspace.
+
+Only a native in-process caller may supply a separately authenticated transport
+and a pinned peer. This module never authenticates, connects, listens, trusts a
+phone's labels, or accepts configuration from CLI, environment or a Web request.
+The supplied HTTPS origin describes disclosure; this module never opens it.
+"""
+from dataclasses import dataclass
+import re
+import sqlite3
+from threading import Event, Lock, Thread
+from time import monotonic
+from uuid import uuid4
+
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+from mobile_outbound_client import open_desktop_outbound_client
+from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_outbound_turn import _ID, _THREAD
+
+
+# Canonical DNS name only: no URLs with credentials, paths, fragments or ports.
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_ORIGIN = re.compile(r"https://(" + _LABEL + r"(?:\." + _LABEL + r")+)")
+_POLL_DELAY = 0.30
+
+
+def _matches(pattern, value, limit):
+    return type(value) is str and len(value) <= limit and pattern.fullmatch(value) is not None
+
+
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
+class DesktopOutboundLaunch:
+    """Local dependency injection, not an approval. on_owner_ready is optional.
+
+    The callback runs on the service startup thread and must return promptly.
+    It may pass this opaque handle to the native main thread, not to the Web.
+    """
+
+    workspace: str
+    peer: DesktopOutboundPeer
+    coordinator: str
+    transport: object
+    model_name: str
+    model_port: int
+    on_owner_ready: object = None
+
+
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
+class DesktopOutboundReview:
+    peer: DesktopOutboundPeer
+    workspace: str
+    thread_id: str
+    thread_label: str
+    generation: str
+    expires: float  # Pending review only; active deadline is a distinct value.
+    coordinator: str
+
+
+def prepare_desktop_outbound(launch):
+    """Validate before service startup, without polling or contacting the model."""
+    if (type(launch) is not DesktopOutboundLaunch or type(launch.peer) is not DesktopOutboundPeer
+            or not _matches(_ORIGIN, launch.coordinator, 261)
+            or not all(_matches(_ID, item, 80) for item in (
+                launch.workspace, launch.peer.deployment, launch.peer.desktop,
+                launch.peer.device, launch.peer.session))
+            or not all(callable(getattr(launch.transport, name, None)) for name in ("poll_verified", "publish"))
+            or (launch.on_owner_ready is not None and not callable(launch.on_owner_ready))):
+        raise ValueError("需要明确指定且已验证的本机出站会话配置。")
+    model = LoopbackMobileTextProvider(launch.model_name, launch.model_port, enabled=True, timeout_seconds=8)
+    return model
+
+
+class DesktopOutboundRuntime:
+    """A single launch/connection's desktop-owned state, never a Web handle."""
+
+    def __init__(self, launch, *, assistant, workbench, local_model, desktop_port):
+        self._desktop_port = desktop_port
+        self._launch, self._assistant, self._workbench, self._model = launch, assistant, workbench, local_model
+        self._gate, self._stopped = Lock(), Event()
+        self._selection = None
+        self._approved = False
+
+    def owns_local_view(self, port):
+        """Checks the existing service binding without dialing or probing it."""
+        return type(port) is int and port == self._desktop_port and not self._stopped.is_set()
+
+    def _retire_locked(self):
+        selection, self._selection = self._selection, None
+        if selection is not None:
+            selection[1].close()
+        if self._approved:
+            # A reconnected session must supply a fresh verified peer and a
+            # new launch; never re-grant against this adapter automatically.
+            self._stopped.set()
+
+    def _deadline_locked(self, review):
+        selection = self._selection
+        if review is None or selection is None or review is not selection[0]:
+            return None
+        if self._stopped.is_set() or self._workbench.stop.is_set():
+            self._retire_locked()
+            return None
+        if not self._approved:
+            deadline = review.expires if monotonic() < review.expires else None
+        else:
+            deadline = selection[1].active_deadline()
+        if deadline is None:
+            self._retire_locked()
+        return deadline
+
+    def _thread_title(self, thread_id):
+        try:
+            with self._assistant._tx():
+                return self._assistant._one("threads", thread_id)["title"]
+        except (ValueError, OSError, sqlite3.Error):
+            return None
+
+    def prepare_review(self, thread_id):
+        if not _matches(_THREAD, thread_id, 32):
+            return None
+        with self._gate:
+            if self._stopped.is_set() or self._workbench.stop.is_set():
+                return None
+            if self._selection is not None and self._deadline_locked(self._selection[0]) is not None:
+                return None
+            if self._stopped.is_set():
+                return None
+            title = self._thread_title(thread_id)
+            if title is None:
+                return None
+            opt = self._launch
+            client = open_desktop_outbound_client(
+                enabled=True, workspace=opt.workspace, assistant=self._assistant, workbench=self._workbench,
+                local_model=self._model, peer=opt.peer, thread_id=thread_id, transport=opt.transport)
+            if client is None:
+                return None
+            review = DesktopOutboundReview(opt.peer, opt.workspace, thread_id, title, uuid4().hex,
+                                           client.review.expires, opt.coordinator.removeprefix("https://"))
+            self._selection = review, client
+            return review
+
+    def approve(self, review, *, confirmed=False):
+        """Native review only. The original state, title and deadline must match."""
+        with self._gate:
+            if self._deadline_locked(review) is None or self._approved:
+                return False
+            client = self._selection[1]
+            if (confirmed is not True or self._thread_title(review.thread_id) != review.thread_label
+                    or not client.confirm(client.review, confirmed=True)):
+                self._retire_locked()
+                return False
+            self._approved = True
+            worker = Thread(target=self._run, args=(review, client), name="owned-desktop-outbound", daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self._retire_locked()
+                return False
+            return True
+
+    def deadline(self, review):
+        with self._gate:
+            return self._deadline_locked(review)
+
+    def state(self, review):
+        """Scope only; active does not mean connected or that a reply arrived."""
+        with self._gate:
+            if self._deadline_locked(review) is None:
+                return "ended"
+            return "active" if self._approved else "pending"
+
+    def revoke(self, review):
+        with self._gate:
+            if self._deadline_locked(review) is None:
+                return False
+            self._retire_locked()
+            return True
+
+    def _run(self, review, client):
+        # One worker and one turn at a time. No GUI/SQLite transaction is held
+        # during adapter I/O, and application shutdown does not wait on it.
+        try:
+            while self.state(review) == "active":
+                client.run_once()
+                if self._stopped.wait(_POLL_DELAY):
+                    break
+        finally:
+            self.close()
+
+    def close(self):
+        with self._gate:
+            self._stopped.set()
+            # Retirement fences before application stores are closed. If code
+            # is already inside the trusted transport it may return later,
+            # but it cannot perform another store action under a stale grant.
+            self._retire_locked()

@@ -186,6 +186,170 @@ def desktop_lookup(instruction, *, expected=None):
     return Lookup(fields, desktop=True, question=True) if fields is not None else None
 
 
+
+@dataclass(frozen=True)
+class NaturalFieldIntent:
+    """One exact field applied to all admitted sources. Count is never inferred."""
+    field: str
+    source_count: int | None
+
+
+_NATURAL_HELP = ("只能核对一个原文字段在全部附件中的共同值，例如：这三份附件的「负责人」都是谁？"
+                 "字段名按原文填写，不筛选时间、版本或部分附件。")
+_CN_DIGITS = dict(zip("一二三四五六七八九", range(1, 10), strict=True))
+_CN_DIGITS["两"] = 2
+_CN_NUMBER = r"[一二两三四五六七八九十百零〇0-9]{1,6}"
+_NAT_ZH_START = re.compile(
+    rf"(?:请问[，, ]*)?在?(?:(?:这|这[里边]的)? *(?P<count>{_CN_NUMBER}) *份|所有|全部|(?P<each>每份|各份))"
+    r"(?:附件|文件)(?:里|中)?的?[，, ]*")
+# Only conventional requests for summaries stay on the existing draft route.
+# These are entire, unquoted intents, not shortcuts for mixed factual requests.
+_NAT_ZH_SUMMARY = re.compile(
+    r"(?:(?:分别|各自|都)?(?:说|讲|写|提|介绍)了(?:些)?什么"
+    r"|(?:主要|关键|核心)?(?:观点|主题|内容|要点|结论|发现|建议)(?:是(?:什么|哪些)|有(?:什么|哪些)))"
+    r"[？?]?(?:[，, ]*(?:请)?(?:注明|列出|给出|标明)(?:出处|来源|文件名和行号)[。.]?)?")
+_NAT_ZH_AGREEMENT = re.compile(r" *(?:都)?(?:是否|是不是)?(?:一致|相同|一样)")
+_NAT_ZH_PREFIX = re.compile(
+    r"(?:都)?(?:记录|写|填写|列出|标注)(?:的|了)?(?:是)?(?:哪个|哪位|什么)? *")
+_NAT_ZH_TAIL = re.compile(
+    r" *(?:(?:都)?(?:是(?:什么|多少|谁|哪位|哪个)|(?:是否|是不是)?(?:一致|相同|一样)(?:吗|么)?))?"
+    r"[？?]?(?:[，, ]*(?:请)?(?:注明|列出|给出|标明)(?:出处|来源|文件名和行号)[。.]?)?\Z")
+_CN_PLAIN_FIELDS = frozenset(
+    "负责人 联系人 姓名 名称 项目名称 地址 电话 联系电话 日期 时间 编号 登记号 单号 工单号 "
+    "金额 数量 状态 总额 截止日期 到期日期 结束日期 开始日期".split())
+_EN_PLAIN_FIELDS = frozenset((
+    "owner", "manager", "lead", "contact", "name", "project", "project name",
+    "address", "phone", "phone number", "date", "time", "due date", "deadline",
+    "start date", "end date", "amount", "total", "quantity", "status",
+    "case id", "ticket id", "reference number", "registration number",
+))
+_EN_NUMBERS = {name: i for i, name in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+_NAT_EN_FILES = r"(?:attachments|(?:attached )?files)"
+_NAT_EN_COUNT = r"(?P<count>[a-z]+(?:-[a-z]+)?|[0-9]{1,6})"
+_NAT_EN_SCOPE = rf"all(?: the| {_NAT_EN_COUNT})? {_NAT_EN_FILES}"
+_NAT_EN_ASK = re.compile(r"(?:what|who|when|where) (?:is|are|was|were) ", re.I | re.ASCII)
+_NAT_EN_HEAD = re.compile(
+    r"(?:what|who) is (?:the )?(?:(?:recorded )?value of (?:the )?)?", re.I | re.ASCII)
+_NAT_EN_SUMMARY = re.compile(
+    r"what (?:is|are) (?:the )?(?:(?:main|overall|key|primary|central) )?"
+    r"(?:themes?|ideas?|points?|messages?|takeaways?|summar(?:y|ies)|recommendations?|"
+    r"conclusions?|findings?)", re.I | re.ASCII)
+_NAT_EN_ALL_OR_EACH = rf"(?:{_NAT_EN_SCOPE}|(?P<each>each) (?:attachment|(?:attached )?file))"
+_NAT_EN_SCOPE_END = re.compile(rf" (?:across|in) {_NAT_EN_ALL_OR_EACH}(?=\W|\Z)", re.I | re.ASCII)
+_NAT_EN_FRONT = re.compile(rf"(?:across|in) {_NAT_EN_ALL_OR_EACH}, +", re.I | re.ASCII)
+_NAT_EN_SAME = re.compile(rf"do {_NAT_EN_SCOPE} ", re.I | re.ASCII)
+_NAT_EN_REPORT = re.compile(
+    r"(?:list|record|report|give|show|have) the same (?:value (?:for|of) )?", re.I | re.ASCII)
+_NAT_EN_TAIL = re.compile(
+    r"\?(?: (?:please )?(?:cite (?:the )?(?:sources|original lines)|"
+    r"(?:show|quote) (?:the )?original lines)\.?)?\Z", re.I | re.ASCII)
+_NAT_QUOTES = {**_QUOTES, "‘": "’"}
+_NAT_QUOTED = re.compile("|".join(re.escape(left) + "[^" + re.escape(right) + "]*" + re.escape(right)
+                                 for left, right in _NAT_QUOTES.items()))
+
+
+def _source_count(token):
+    if token is None:
+        return None
+    if token.isascii() and token.isdigit():
+        number = int(token)
+    elif token in _CN_DIGITS:
+        number = _CN_DIGITS[token]
+    elif re.fullmatch(r"[二三]?十[一二三四五六七八九]?", token):
+        tens, ones = token.split("十")
+        number = 10 * _CN_DIGITS.get(tens, 1) + _CN_DIGITS.get(ones, 0)
+    else:
+        number = _EN_NUMBERS.get(token.casefold(), 0)
+    if not 2 <= number <= 32:
+        raise ValueError(_NATURAL_HELP)
+    return number
+
+
+def _natural_label(text, plain_fields):
+    label = text.strip(" ")
+    if label[:1] in _NAT_QUOTES:
+        closing = _NAT_QUOTES[label[0]]
+        if not label.endswith(closing) or closing in label[1:-1]:
+            raise ValueError(_NATURAL_HELP)
+        label = label[1:-1]
+    elif label.casefold() not in plain_fields:
+        raise ValueError(_NATURAL_HELP)
+    if label != label.strip() or not _KEY.fullmatch(label):
+        raise ValueError(_NATURAL_HELP)
+    return label
+
+
+def natural_field_intent(instruction):
+    """Bound exact labels selected by desktop question wording, not by a model.
+
+    None leaves unrelated tasks unchanged. ValueError is explicit clarification,
+    not a reason to fall through to model publication. This function must never
+    be used to determine phone grants; requested() remains their only grammar.
+    """
+    text = instruction.strip()
+    zh = _NAT_ZH_START.match(text)
+    if zh:
+        rest = text[zh.end():]
+        # Preserve the existing uncounted literal comparison syntax; its output
+        # intentionally allows more than one field and a per-file comparison.
+        if not zh["count"] and _COMPARE_ZH.match(text) and _COMPARE_ZH_END.search(rest):
+            return None
+        if _NAT_ZH_SUMMARY.fullmatch(rest):
+            return None
+        lead = _NAT_ZH_PREFIX.match(rest)
+        if lead:
+            rest = rest[lead.end():]
+        # Search after the entire quoted label so suffix-like words inside it
+        # cannot act as grammatical markers. Never drop a preceding qualifier.
+        quoted = _NAT_QUOTED.match(rest)
+        start = quoted.end() if quoted else 0
+        tail = _NAT_ZH_TAIL.search(rest, start)
+        if (tail is None or tail.end() != len(rest) or not (tail.group() or lead)
+                or (zh["each"] and not _NAT_ZH_AGREEMENT.match(tail.group()))):
+            raise ValueError(_NATURAL_HELP)
+        return NaturalFieldIntent(_natural_label(rest[:tail.start()], _CN_PLAIN_FIELDS),
+                                  _source_count(zh["count"]))
+
+    front = _NAT_EN_FRONT.match(text)
+    if front:
+        if not _NAT_EN_ASK.match(text, front.end()):
+            return None
+        tail = _NAT_EN_TAIL.search(text, front.end())
+        if tail and _NAT_EN_SUMMARY.fullmatch(text[front.end():tail.start()]):
+            return None
+        phrase = _NAT_EN_HEAD.match(text, front.end())
+        if tail is None or not phrase or front["each"]:
+            raise ValueError(_NATURAL_HELP)
+        return NaturalFieldIntent(_natural_label(text[phrase.end():tail.start()], _EN_PLAIN_FIELDS),
+                                  _source_count(front["count"]))
+
+    same = _NAT_EN_SAME.match(text)
+    if same:
+        phrase = _NAT_EN_REPORT.match(text, same.end())
+        tail = _NAT_EN_TAIL.search(text, phrase.end()) if phrase else None
+        if tail is None or tail.end() != len(text):
+            raise ValueError(_NATURAL_HELP)
+        return NaturalFieldIntent(_natural_label(text[phrase.end():tail.start()], _EN_PLAIN_FIELDS),
+                                  _source_count(same["count"]))
+    if not _NAT_EN_ASK.match(text):
+        return None
+    # Scope words inside quotes are literal label text. Mask those spans
+    # without changing the indices used to extract the label.
+    masked = _NAT_QUOTED.sub(lambda m: "_" * len(m[0]), text)
+    scope = _NAT_EN_SCOPE_END.search(masked)
+    if not scope:
+        return None
+    tail = _NAT_EN_TAIL.fullmatch(text[scope.end():])
+    if tail and _NAT_EN_SUMMARY.fullmatch(text[:scope.start()]):
+        return None
+    phrase = _NAT_EN_HEAD.match(text)
+    if not phrase or not tail or scope["each"]:
+        raise ValueError(_NATURAL_HELP)
+    return NaturalFieldIntent(_natural_label(text[phrase.end():scope.start()], _EN_PLAIN_FIELDS),
+                              _source_count(scope["count"]))
+
+
 def _unsafe(s):
     return any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} and c != "\t" for c in s)
 

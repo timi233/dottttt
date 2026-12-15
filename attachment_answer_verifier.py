@@ -148,3 +148,61 @@ def verify_answer(field, admitted, proposal, *, expected):
     return {"status": "verified", "reason": "literal_agreement",
             "explanation": f"{expected} 份原件的指定字段均与候选值逐字相符，仅核对字段，不判断含义。",
             "value": first.value, "citations": citations}
+
+
+def _first_row(field, raw):
+    """Propose a narrow witness, without deciding if the file is complete."""
+    label = field.encode("utf-8")
+    separators = b":", "：".encode("utf-8")
+    for line, row in enumerate(raw.removeprefix(b"\xef\xbb\xbf").split(b"\n"), 1):
+        row = row.rstrip(b"\r")
+        for separator in separators:
+            key, found, value = row.partition(separator)
+            if found and key.strip(b" \t") == label:
+                return line, value.strip(b" \t").decode("utf-8")
+    return None
+
+
+def _candidate(field, admitted):
+    # Independent of the verifier's full-source scan and exact-literal parser.
+    # Even if this sees a valid first row, later rows can disqualify it.
+    citations, value = [], None
+    for index, (_, raw, _) in enumerate(admitted, 1):
+        match = _first_row(field, raw)
+        if match is None:
+            return None
+        line, row_value = match
+        citations.append({"attachment": index, "line": line})
+        if value is None:
+            value = row_value
+    return {"value": value, "citations": citations}
+
+
+class GroundedFieldAnswer:
+    """Desktop Workbench operation. All returned facts come from verify_answer."""
+    def __init__(self, field, source_count):
+        self.field, self.source_count = field, source_count
+        self.admitted = []
+
+    def admit(self, filename, raw, digest, position):
+        if position != len(self.admitted) + 1:
+            raise ValueError("附件顺序与任务清单不符。")
+        self.admitted.append((filename, raw, digest))
+
+    def report(self, *, expected):
+        # The caller supplies the explicit expected count or the sealed queue
+        # count. A quantity stated in the question is another constraint.
+        if self.source_count is not None and self.source_count != expected:
+            return (f"未给出已核对的值：问题指定 {self.source_count} 份附件，"
+                    f"任务收齐了 {expected} 份。请核对附件范围。未调用模型。")
+        parsed = verify_answer(self.field, self.admitted, _candidate(self.field, self.admitted),
+                               expected=expected)
+        if parsed["status"] != "verified":
+            return f"未给出已核对的值：{parsed['explanation']} 未调用模型。"
+        rows = []
+        for ref in parsed["citations"]:
+            rows.append(f"附件 {ref['attachment']} · {ref['filename']} · 第 {ref['line']} 行"
+                        f" · UTF-8 字节 [{ref['byte_start']},{ref['byte_end']})"
+                        f"\n原文：{ref['quote']}\nSHA-256：{ref['sha256']}")
+        return (f"{self.field}：{parsed['value']}\n{parsed['explanation']} 未调用模型。\n\n"
+                + "\n\n".join(rows))

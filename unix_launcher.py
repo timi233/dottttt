@@ -42,11 +42,16 @@ def _database(value):
 
 
 class _OwnedService:
-    def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None):
+    def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None, desktop_outbound=None):
         self.available = threading.Event()
         self.finished = threading.Event()
         self.server = None
         self.error = None
+        if desktop_outbound is not None:
+            from mobile_outbound_runtime import DesktopOutboundLaunch
+            if type(desktop_outbound) is not DesktopOutboundLaunch or chat_selection is not None:
+                raise TypeError("expected an independent desktop outbound configuration")
+        self._desktop_outbound = desktop_outbound
         self._chat_selection = chat_selection
         self.worker = threading.Thread(target=self._run, args=(db, port, serve, port_unavailable),
                                        name="unix-owned-loopback")
@@ -57,7 +62,9 @@ class _OwnedService:
 
     def _run(self, db, port, serve, port_unavailable):
         try:
-            if self._chat_selection is None:
+            if self._desktop_outbound is not None:
+                serve(db, port, None, _MODEL_URL, on_ready=self._ready, desktop_outbound=self._desktop_outbound)
+            elif self._chat_selection is None:
                 serve(db, port, None, _MODEL_URL, on_ready=self._ready)
             else:
                 serve(db, port, None, _MODEL_URL, on_ready=self._ready, unix_chat_model=self._chat_selection)
@@ -80,7 +87,14 @@ class _OwnedService:
             self.finished.set()
             self.available.set()
 
+    @property
+    def desktop_outbound_owner(self):
+        return getattr(self.server, "desktop_outbound_owner", None) if not self.finished.is_set() else None
+
     def deactivate_chat(self):
+        outbound = self.desktop_outbound_owner
+        if outbound is not None:
+            outbound.close()
         if self._chat_selection is not None and self.server is not None:
             scope = getattr(self.server, "unix_chat_model", None)
             if scope is not None:
@@ -144,7 +158,7 @@ def _offer_chat_model(root, app, selection, scope, approved):
     return offer
 
 
-def _window(root, port, *, native_chat=None):
+def _window(root, port, *, native_chat=None, desktop_outbound_owner=None):
     import tkinter as tk
 
     from assistant_desktop import AssistantAPI, AssistantWindow, BASE
@@ -186,6 +200,16 @@ def _window(root, port, *, native_chat=None):
     class UnixWindow(AssistantWindow):
         files_window = None
         files_view = None
+        _outbound_ui = None
+
+        def activate(self, identifier):
+            if identifier and identifier != self.chat_id and self._outbound_ui is not None:
+                self._outbound_ui.selection_changed()
+            super().activate(identifier)
+
+        def close_outbound_controls(self):
+            if self._outbound_ui is not None:
+                self._outbound_ui.close()
 
         def run(self, key, work, on_done, *, on_error=None, notice=None):
             # The base fallback otherwise captures StringVar.set in the
@@ -219,7 +243,11 @@ def _window(root, port, *, native_chat=None):
             self.files_window.lift()
 
     if native_chat is None:
-        return UnixWindow(root, AssistantAPI(port))
+        app = UnixWindow(root, AssistantAPI(port))
+        if desktop_outbound_owner is not None:
+            from mobile_outbound_desktop_controls import OutboundDesktopControls
+            app._outbound_ui = OutboundDesktopControls(app, desktop_outbound_owner)
+        return app
     selection, scope, owner_api = native_chat
     api = NativeAssistantAPI(port)
     app = UnixWindow(root, api)
@@ -261,7 +289,7 @@ def _initialize_tk(record_signal, handled):
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def main(argv=None):
+def main(argv=None, *, desktop_outbound=None):
     parser = argparse.ArgumentParser(description="Dottttt Unix 本机桌面：默认离线，关窗即停止本次服务。")
     parser.add_argument("--db", required=True, metavar="ABSOLUTE_PATH", help="原数据文件的绝对路径；不选择默认工作区")
     parser.add_argument("--port", default=8765, type=int, help="本机 127.0.0.1 端口，默认 8765（0 由系统选择）")
@@ -274,6 +302,12 @@ def main(argv=None):
         parser.exit(2, "该前台入口仅用于 Linux/macOS。Windows 请按 INSTALL_WINDOWS.md 启动。\n")
     if not 0 <= args.port <= 65535:
         parser.error("--port 须为 0 至 65535")
+
+    if desktop_outbound is not None:
+        from mobile_outbound_runtime import DesktopOutboundLaunch
+        if (type(desktop_outbound) is not DesktopOutboundLaunch
+                or args.chat_model is not None or args.chat_model_port is not None):
+            parser.error("出站续聊须使用独立的本机启动模式。")
 
     chat_choice = None
     if args.chat_model is not None or args.chat_model_port is not None:
@@ -312,7 +346,8 @@ def main(argv=None):
         from server import LoopbackPortUnavailable, UnixChatModelLaunch, serve
 
         selection = UnixChatModelLaunch(db, chat_choice.name, chat_choice.port) if chat_choice is not None else None
-        backend = _OwnedService(db, args.port, serve, LoopbackPortUnavailable, chat_selection=selection)
+        backend = _OwnedService(db, args.port, serve, LoopbackPortUnavailable, chat_selection=selection,
+                                desktop_outbound=desktop_outbound)
         backend.worker.start()
         while not backend.available.wait(.08) and not interrupted:
             pass
@@ -322,7 +357,9 @@ def main(argv=None):
             raise ValueError(backend.error or "未能启动本机服务；请检查数据目录和磁盘空间。不会接管其他进程或重置数据。")
 
         port = backend.server.server_port
-        if selection is None:
+        if desktop_outbound is not None:
+            app = _window(root, port, desktop_outbound_owner=backend.desktop_outbound_owner)
+        elif selection is None:
             app = _window(root, port)
         else:
             app = _window(root, port, native_chat=(selection, backend.server.unix_chat_model,
@@ -375,6 +412,8 @@ def main(argv=None):
             check_lifetime = None
             if backend is not None:
                 backend.deactivate_chat()
+            if app is not None and desktop_outbound is not None:
+                app.close_outbound_controls()
             if root is not None:
                 try:
                     if root._tclCommands is not None:

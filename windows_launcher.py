@@ -55,9 +55,14 @@ def startup_failure(exc):
 
 class Backend:
     def __init__(self, db, port, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-                 mobile_loopback=None):
+                 mobile_loopback=None, desktop_outbound=None):
         if mobile_loopback is not None and type(mobile_loopback) is not DesktopMobileLoopback:
             raise TypeError("expected approved in-process mobile configuration")
+        if desktop_outbound is not None:
+            from mobile_outbound_runtime import DesktopOutboundLaunch
+            if type(desktop_outbound) is not DesktopOutboundLaunch or mobile_loopback is not None:
+                raise TypeError("expected an independent desktop outbound configuration")
+        self._desktop_outbound = desktop_outbound
         self._mobile_loopback = mobile_loopback
         self._ready = queue.Queue(maxsize=1)
         self._server = None
@@ -70,7 +75,9 @@ class Backend:
             self._server = server
             self._ready.put(server.server_port)
         try:
-            if self._mobile_loopback is None:
+            if self._desktop_outbound is not None:
+                serve(*self._args, on_ready=ready, desktop_outbound=self._desktop_outbound)
+            elif self._mobile_loopback is None:
                 serve(*self._args, on_ready=ready)
             else:
                 serve(*self._args, on_ready=ready, mobile_loopback=self._mobile_loopback)
@@ -90,15 +97,23 @@ class Backend:
             raise self._error from None
         return port
 
+    @property
+    def desktop_outbound_owner(self):
+        return getattr(self._server, "desktop_outbound_owner", None) if self._thread.is_alive() else None
+
     def phone_setup_context(self, thread_id):
         """Native preview may borrow only this ordinary backend's live store."""
-        if self._mobile_loopback is not None or self._server is None or not self._thread.is_alive():
+        if (self._desktop_outbound is not None or self._mobile_loopback is not None
+                or self._server is None or not self._thread.is_alive()):
             return None
         from mobile_desktop_phone_setup import DesktopPhoneContext
         db, _port, model, model_url = self._args
         return DesktopPhoneContext(self._server.assistant.store, db, thread_id, model, model_url)
 
     def close(self):
+        outbound = self.desktop_outbound_owner
+        if outbound is not None:
+            outbound.close()
         if self._server is not None and self._thread.is_alive():
             self._server.shutdown()
         if self._thread.ident is not None:
@@ -322,12 +337,19 @@ def _release_tk_view(view, worker_fields):
 
 
 class InstalledWindow(AssistantWindow):
-    def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None, model_setup=None):
+    _outbound_ui = None
+
+    def __init__(self, root, api, *, mobile_owner=None, phone_setup_context=None, model_setup=None,
+                 desktop_outbound_owner=None):
         if mobile_owner is not None and type(mobile_owner) is not _InstalledMobileOwner:
             raise TypeError("expected exact native mobile owner bridge")
         if phone_setup_context is not None and (not callable(phone_setup_context) or mobile_owner is not None):
             raise TypeError("ordinary phone setup preview and live pairing must stay separate")
         self.files_window, self._files_view, self._installed_mobile = None, None, mobile_owner
+        if desktop_outbound_owner is not None and any(
+                item is not None for item in (mobile_owner, phone_setup_context, model_setup)):
+            raise TypeError("outbound controls must stay separate from other mobile and model modes")
+        self._outbound_ui = None
         self._phone_setup_context = phone_setup_context
         self._model_setup, self._model_setup_dialog = model_setup, None
         self._phone_setup_dialog, self._phone_setup_generation = None, 0
@@ -337,6 +359,9 @@ class InstalledWindow(AssistantWindow):
             self.root, self.api = root, api
             mobile_owner.bind_window(self)
         super().__init__(root, api)
+        if desktop_outbound_owner is not None:
+            from mobile_outbound_desktop_controls import OutboundDesktopControls
+            self._outbound_ui = OutboundDesktopControls(self, desktop_outbound_owner)
         if phone_setup_context is not None:
             self.mobile_button.configure(text="手机续聊设置检查")
         if self._model_setup is not None:
@@ -375,6 +400,8 @@ class InstalledWindow(AssistantWindow):
     def activate(self, identifier):
         if identifier and identifier != self.chat_id:
             self._phone_setup_generation += 1
+            if self._outbound_ui is not None:
+                self._outbound_ui.selection_changed()
         super().activate(identifier)
         if self._phone_setup_dialog is not None:
             self._phone_setup_dialog.refresh_scope()
@@ -400,6 +427,10 @@ class InstalledWindow(AssistantWindow):
         dialog, self._phone_setup_dialog = self._phone_setup_dialog, None
         if dialog is not None:
             dialog.close()
+
+    def close_outbound_controls(self):
+        if self._outbound_ui is not None:
+            self._outbound_ui.close()
 
     def open_mobile_devices(self):
         owner = self._installed_mobile
@@ -455,7 +486,8 @@ def _clear_owned_timers(root):
         root.tk.call("after", "cancel", timer)
 
 
-def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None):
+def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None,
+            desktop_outbound_owner=None):
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk() if root is None else root
@@ -464,7 +496,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     control.title(CONTROL_TITLE)
     control.resizable(False, False)
     app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
-                          phone_setup_context=phone_setup_context, model_setup=model_setup)
+                          phone_setup_context=phone_setup_context, model_setup=model_setup,
+                          desktop_outbound_owner=desktop_outbound_owner)
     web_url = f"http://127.0.0.1:{port}/assistant"
     box = ttk.Frame(control, padding=20)
     box.pack(fill="both", expand=True)
@@ -479,6 +512,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         root.after_idle(lambda: app.compose.focus_set())
 
     def show_control():
+        app.close_outbound_controls()
         app.close_model_setup()
         app.close_phone_setup()
         if app.files_window is not None and app.files_window.winfo_exists():
@@ -512,6 +546,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         root.mainloop()
     finally:
         try:
+            app.close_outbound_controls()
             app.close_model_setup()
             app.close_phone_setup()
             if mobile_owner is not None:
@@ -554,6 +589,19 @@ def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web
             pass
         if backend is not None:
             backend.close()
+
+
+def run_trusted_outbound_desktop(db, *, desktop_outbound, port=8765):
+    """Native in-process entry only. No CLI/env/setup switch or phone endpoint."""
+    from mobile_outbound_runtime import DesktopOutboundLaunch
+    if (threading.current_thread() is not threading.main_thread()
+            or type(desktop_outbound) is not DesktopOutboundLaunch):
+        raise ValueError("续聊需要经过核对的出站配置与本机桌面。")
+    backend = Backend(db, port, desktop_outbound=desktop_outbound)
+    try:
+        run_gui(backend.start(), desktop_outbound_owner=backend.desktop_outbound_owner)
+    finally:
+        backend.close()
 
 
 def main(argv=None):
