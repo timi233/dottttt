@@ -140,6 +140,35 @@ class ComparisonTests(TestCase):
             self.assertIn("至少添加两份", self.finish(api, task)["result"]["text"])
         self.model.assert_not_called()
 
+    def test_repeated_placeholders_are_not_common_values_or_conflicts(self):
+        question = "这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？"
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            for placeholder in ("待确认", "（未指定）", "Ｎ ／ Ａ", "(NOT specified)", "UNVERIFIED"):
+                with self.subTest(placeholder=placeholder):
+                    task = api.create(question, 3)["batch_id"]
+                    for i in range(3):
+                        content = f"负责人：{placeholder}\n截止日期：2099-12-01"
+                        api.upload(task, self.write(f"{i}.txt", content))
+                    result = self.finish(api, task)["result"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertIn("负责人：证据不全，不能判定一致", result["text"])
+                    self.assertEqual(result["text"].count("占位符"), 3)
+                    self.assertNotIn(placeholder, result["text"])
+                    self.assertIn("截止日期：3 份附件均有值且一致：2099-12-01", result["text"])
+            for third in ("待确认", "待确认组"):
+                task = api.create(question, 3)["batch_id"]
+                for i, value in enumerate(("待确认组", "待确认组", third)):
+                    api.upload(task, self.write(f"{i}.log", "负责人：" + value))
+                text = self.finish(api, task)["result"]["text"]
+                self.assertNotIn("原文值有冲突", text)
+                if third == "待确认":
+                    self.assertIn("负责人：证据不全", text)
+                    self.assertNotIn("待确认组", text)
+                else:
+                    self.assertIn("负责人：3 份附件均有值且一致：待确认组", text)
+        self.model.assert_not_called()
+
     def test_agreement_requires_complete_evidence_in_every_order(self):
         # Independent oracle over the cross product, including unsupported
         # trailing rows, duplicated values, blanks, and intra-file conflicts.

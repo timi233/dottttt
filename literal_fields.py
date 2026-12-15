@@ -495,7 +495,7 @@ class Lookup:
             if len(parts) == 2 and field in self.hits:
                 complete = len(data) <= _LIMIT
                 value = (parts[1].strip(" \t") or None) if complete else None
-                if comparison and value and value.strip().casefold() in _PLACEHOLDERS:
+                if comparison and value and _unresolved(value):
                     value = None
                 self.hits[field].record(_Hit(position, filename, n, start, start + len(data), digest,
                                              line if complete else None, value))
@@ -552,6 +552,22 @@ class Lookup:
 # Never call a set of empty/placeholder records a confirmed common value.
 _PLACEHOLDERS = {"", "-", "--", "—", "/", "?", "？", "n/a", "na", "none", "null", "unknown",
                  "tbd", "未填写", "未填", "未知", "未提供", "暂无", "待定", "缺失", "待补"}
+_UNRESOLVED = _PLACEHOLDERS | {
+    "ambiguous", "unverified", "not provided", "not available", "missing",
+    "not specified", "unspecified", "not applicable", "no data",
+    "to be confirmed", "to be determined", "n / a", "n/ a", "n /a",
+    "待确认", "不明确", "未确认", "无法确定", "有冲突", "未确定",
+    "待核实", "暂无数据", "未说明", "未注明", "未指定", "未披露",
+}
+
+
+def _unresolved(value):
+    # This normalization is used only to withhold placeholders. It may not
+    # make two non-placeholder values agree or rewrite what gets published.
+    text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text in _UNRESOLVED
 
 
 class _Comparison:

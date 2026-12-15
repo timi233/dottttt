@@ -1,20 +1,28 @@
 """Network-free adapter contract tests. Scripted sockets are NOT TLS evidence."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 import json
+from pathlib import Path
 import socket
 import ssl
+from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from mobile_outbound_client import _ApprovedRoute
+from assistant_api import AssistantAPI
+from assistant_store import AssistantStore
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+from mobile_outbound_client import _ApprovedRoute, open_desktop_outbound_client
 from mobile_outbound_https import open_loopback_desktop_https
 from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
 from mobile_outbound_owner import DesktopOutboundPeer
 from mobile_outbound_runtime import DesktopOutboundLaunch
+from server import Workbench
 
 
 _DER = b"synthetic server identity"
@@ -96,6 +104,123 @@ class DesktopHTTPSTests(unittest.TestCase):
 
     def publish(self):
         return self.transport.publish(self.route, self.op, self.take)
+
+    def desktop_turn(self, answer):
+        """Real store, owner and client. Only model output and sockets are scripted."""
+        db = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
+        work = Workbench(db)
+        self.addCleanup(work.close)
+        app = AssistantStore(db)
+        self.addCleanup(app.close)
+        thread = app.new_thread("合成会话")["id"]
+        model = LoopbackMobileTextProvider("synthetic", enabled=True)
+        self.enterContext(patch.object(model, "_request", answer))
+        client = open_desktop_outbound_client(
+            enabled=True, workspace=self.identity.workspace, assistant=app, workbench=work,
+            local_model=model, peer=self.identity.peer, thread_id=thread, transport=self.transport)
+        self.addCleanup(client.close)
+        self.assertTrue(client.confirm(client.review, confirmed=True))
+        self.scope.update(thread_id=thread, generation=client._active[1].generation)
+        self.stage(self.offer)
+
+        def history():
+            result = AssistantAPI(app).handle("GET", "/api/assistant/threads/" + thread)
+            return [(m["role"], m["text"]) for m in result["messages"]]
+
+        return client, history, app
+
+    def test_retirement_immediately_after_poll_prevents_local_admission(self):
+        provider = Mock(return_value="无效消息")
+        client, history, _ = self.desktop_turn(provider)
+        poll = self.transport.poll_verified
+
+        def retire_after_poll(route):
+            item = poll(route)
+            self.identity.revoke()
+            return item
+
+        with patch.object(self.transport, "poll_verified", retire_after_poll):
+            self.assertIsNone(client.run_once())
+        self.verify.assert_called_once()
+        provider.assert_not_called()
+        self.assertEqual(history(), [])
+        self.assertEqual(self.dial.call_count, 1)
+
+    def test_channel_loss_during_model_drops_late_reply_even_without_ui_tick(self):
+        for reason in ("revoke", "disconnect", "rotate"):
+            with self.subTest(reason=reason):
+                self.start()
+                started, release = Event(), Event()
+
+                def answer(_prompts, dispatched):
+                    dispatched()
+                    started.set()
+                    return "迟到回复" if release.wait(5) else None
+
+                client, history, _ = self.desktop_turn(answer)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    turn = pool.submit(client.run_once)
+                    try:
+                        self.assertTrue(started.wait(2))
+                        self.assertEqual(history(), [("user", self.prompt)])
+                        channel = self.args["channel"]
+                        if reason == "rotate":
+                            peer = replace(self.identity.peer, session="new-session")
+                            pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest())
+                            fresh = pool.submit(self.identity.rotate, expected=pin,
+                                                channel=replace(channel, peer=peer)).result(timeout=1)
+                            self.assertIsNotNone(fresh)
+                            self.addCleanup(fresh.revoke)
+                        else:
+                            stop = self.identity.revoke if reason == "revoke" else channel.disconnect
+                            pool.submit(stop).result(timeout=1)
+                    finally:
+                        release.set()
+                    self.assertIsNone(turn.result(timeout=2))
+                self.assertEqual(history(), [("user", self.prompt)])
+                self.assertIsNone(client.run_once())
+                self.verify.assert_called_once()
+
+    def test_revoke_drains_admitted_write_but_ui_does_not_wait_or_publish(self):
+        # A transaction that already passed the completion check may commit.
+        # revoke() must drain it; retire() and status must remain nonblocking.
+        client, history, app = self.desktop_turn(lambda *_: "已经获准保存")
+        entered, release = Event(), Event()
+        complete = app.complete_mobile_model_turn
+
+        def in_writer(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError
+            return complete(*args, **kwargs)
+
+        with (patch.object(app, "complete_mobile_model_turn", in_writer),
+              ThreadPoolExecutor(max_workers=3) as pool):
+            turn = pool.submit(client.run_once)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertIsNotNone(pool.submit(client.active_deadline).result(timeout=1))
+                pool.submit(self.identity.retire).result(timeout=1)
+                self.assertIsNone(pool.submit(client.active_deadline).result(timeout=1))
+                drain = pool.submit(self.identity.revoke)
+                with self.assertRaises(TimeoutError):
+                    drain.result(timeout=.1)
+            finally:
+                release.set()
+            drain.result(timeout=2)
+            self.assertEqual(history(), [("user", self.prompt), ("assistant", "已经获准保存")])
+            self.assertIsNone(turn.result(timeout=2))
+        self.assertEqual(self.dial.call_count, 1)
+
+    def test_retirement_after_completion_preserves_local_history(self):
+        client, history, _ = self.desktop_turn(lambda *_: "已完成回复")
+        self.stage(self.ready)
+        self.stage(self.ack)
+        self.assertTrue(client.run_once())
+        self.identity.revoke()
+        self.assertIsNone(client.run_once())
+        self.assertEqual(history(), [("user", self.prompt), ("assistant", "已完成回复")])
+        self.assertEqual(self.dial.call_count, 3)
 
     def test_no_dial_config_validation_and_exact_review(self):
         self.assertIsNone(open_loopback_desktop_https())

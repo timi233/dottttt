@@ -15,11 +15,11 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from hmac import compare_digest
 import re
-from threading import Event, Lock
+from threading import Lock
 from time import monotonic
 
 from mobile_outbound_client import _ApprovedRoute
-from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_outbound_owner import DesktopOutboundPeer, _StoreRetirement
 from mobile_outbound_runtime import _ORIGIN, _matches
 from mobile_outbound_turn import _ID, _THREAD
 
@@ -41,7 +41,8 @@ class OutboundIdentityPin:
 class _Lifetime:
     def __init__(self):
         self.gate = Lock()
-        self.retired = Event()
+        self.store = _StoreRetirement()
+        self.retired = self.store.retired
         self.claimed = False
         self.route = None
 
@@ -137,10 +138,11 @@ class BoundOutboundIdentity:
         self._channel.disconnect()
 
     def revoke(self):
-        """Retire, then drain any admitted local handoff. No network here."""
+        """Retire, then drain admitted store calls and handoffs. No network here."""
         self.retire()
         with self._channel._life.gate:
             self._channel._life.route = None
+        self._channel._life.store.drain()
 
     disconnect = close = revoke
 
@@ -151,6 +153,7 @@ class BoundOutboundIdentity:
                 return None
             self.retire()
             self._channel._life.route = None
+        self._channel._life.store.drain()
         if type(expected) is not OutboundIdentityPin:
             return None
         before, after = _scope(self._pin), _scope(expected)

@@ -1,0 +1,58 @@
+{
+  "cases": [
+    {
+      "id": "sample-01",
+      "question": "根据资料馆的最后一次正式改期，我应该哪天去取纸样？只给出日期原文，引用最后一次正式改期的原句。",
+      "files": [
+        {
+          "name": "notice.md",
+          "text": "原安排是 8月13日 取纸样。\n资料馆在周日闭馆。\n"
+        },
+        {
+          "name": "agenda.txt",
+          "text": "7月18日资料馆发出正式改期通知，纸样改为 8月16日 领取。\n"
+        },
+        {
+          "name": "phone.log",
+          "text": "7月19日有人提议将取件推至 8月19日，尚未获批。\n"
+        }
+      ]
+    },
+    {
+      "id": "sample-02",
+      "question": "What colour was approved for the courtyard banner? Give just the colour as printed.",
+      "files": [
+        {
+          "name": "draft.txt",
+          "text": "The courtyard team proposed a silver banner.\n"
+        },
+        {
+          "name": "design.md",
+          "text": "Only the lobby banner was signed off in copper.\n"
+        },
+        {
+          "name": "notes.log",
+          "text": "The courtyard banner size was approved.\n"
+        }
+      ]
+    },
+    {
+      "id": "sample-03",
+      "question": "Where should I meet the kite club? Include every hall name from equally current final notices. For each hall cite the notice and the line establishing that neither notice replaces the other.",
+      "files": [
+        {
+          "name": "club.log",
+          "text": "The final notice places the kite club in Maple Hall.\n"
+        },
+        {
+          "name": "board.txt",
+          "text": "The archery group meets in Oak Hall.\nThe final notice for the same kite club meeting names Cedar Hall.\n"
+        },
+        {
+          "name": "dates.md",
+          "text": "Both kite notices were issued together and neither replaces the other.\n"
+        }
+      ]
+    }
+  ]
+}

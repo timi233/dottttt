@@ -101,6 +101,9 @@ class LoopbackDesktopHTTPS:
         self._tls, self._port = tls, port
         self._host = identity.coordinator.removeprefix("https://")
         self._identity, self._channel, self._verify = identity, channel, verify_delivery
+        # Bind the native owner to this exact channel's local cutoff before
+        # polling. No relay response can set, extend or replace this binding.
+        self._store_retirement = channel._life.store
         self._route = self._pending = None
         self._flight = Lock()
 

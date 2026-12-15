@@ -12,31 +12,13 @@ Never render the proposal or fall back to free text. Render only returned
 fields as plain text. "verified" only asserts literal agreement, not that
 the field answers a natural language question.
 """
-from dataclasses import replace
 from hashlib import sha256
-import unicodedata
 
 from inbox import MAX_FILES, _filename
-from literal_fields import Lookup, _KEY, _Matches, _PLACEHOLDERS
+from literal_fields import Lookup, _KEY, _Matches
 
 
 _FILE_LIMIT = 256 * 1024
-_UNRESOLVED = _PLACEHOLDERS | {
-    "ambiguous", "unverified", "not provided", "not available", "missing",
-    "not specified", "unspecified", "not applicable", "no data",
-    "to be confirmed", "to be determined", "n / a", "n/ a", "n /a",
-    "待确认", "不明确", "未确认", "无法确定", "有冲突", "未确定",
-    "待核实", "暂无数据", "未说明", "未注明", "未指定", "未披露",
-}
-
-
-def _unresolved(value):
-    # This normalization is used only to withhold placeholders. It may not
-    # make two non-placeholder values agree or rewrite what gets published.
-    text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-    if text.startswith("(") and text.endswith(")"):
-        text = text[1:-1].strip()
-    return text in _UNRESOLVED
 
 
 def _withhold(reason, explanation):
@@ -69,8 +51,6 @@ class _Witnesses(_Matches):
         self.cited = None
 
     def record(self, hit):
-        if hit.value is not None and _unresolved(hit.value):
-            hit = replace(hit, value=None)
         super().record(hit)
         if hit.line == self.line:
             self.cited = hit

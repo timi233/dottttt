@@ -13,6 +13,7 @@ from threading import Thread
 import time
 import unittest
 
+from desktop import LocalAPI, details
 from feishu_intake import FeishuIntake
 from result_export import InvalidExport, render_markdown
 from test_feishu_bridge import ROUTE, fetch_fixture, message, service
@@ -142,6 +143,33 @@ class ResultExportTests(unittest.TestCase):
         with running_service(self.db) as port:
             self.assertEqual(body, self.request(port, path)[1])
         self.assertEqual([], list(self.db.parent.glob("**/*.md")), "download must not create server files")
+
+    def test_blank_attachment_batch_withholds_draft_without_contacting_the_model(self):
+        calls = []
+        files = (("empty.txt", b""), ("space.md", "\ufeff\u3000\n\t".encode()),
+                 ("format.log", "\u200b\u2060\r\n".encode()))
+        with fixture_model(calls) as endpoint, running_service(
+                self.db, model="fixture", model_url=endpoint) as port:
+            api = LocalAPI(port)
+            key = api.create("总结这批附件的风险，并列出出处。", 3)["batch_id"]
+            for name, data in files:
+                path = self.db.parent / name
+                path.write_bytes(data)
+                api.upload(key, path)
+            row = self.outcome(port, key, "complete")
+            self.assertEqual(calls, [], "an all-blank batch cannot support a model answer")
+            self.assertEqual(row["result"]["mode"], "offline")
+            self.assertEqual(api.upload(key, path)["result"], row["result"])
+            url = api.path(key) + "/result.md"
+            document = self.request(port, url)[1]
+            self.verify_sources(document.decode(), files)
+            for view in (row["result"]["text"], details(row), document.decode()):
+                self.assertIn("3 份附件均无可供分析的正文", view)
+                self.assertIn("未调用模型", view)
+                self.assertNotIn(ANSWER, view)
+            self.assertEqual(calls, [])
+        with running_service(self.db) as port:
+            self.assertEqual(self.request(port, url)[1], document)
 
     def test_origin_policy_and_exact_task_routing(self):
         with running_service(self.db) as port:

@@ -22,6 +22,7 @@ import stat
 import sys
 import threading
 from time import monotonic
+import unicodedata
 from urllib.parse import urlsplit
 from uuid import uuid4
 from weakref import WeakSet
@@ -728,6 +729,14 @@ class Workbench:
             mode = "offline" if isinstance(lookup, MentionSearch) else "literal-fields"
             return {"mode": mode, "text": lookup.report(), "files": manifest}, projection
         if model is not None:
+            # File names alone cannot support an attachment answer. Keep the
+            # checked manifest and ordinary text-only/mixed batches intact.
+            if docs and scope == self.scope(scope[3]) and not any(
+                    not c.isspace() and unicodedata.category(c) != "Cf"
+                    for doc in docs for c in doc["正文"]):
+                return {"mode": "offline", "files": manifest, "text": (
+                    f"{len(docs)} 份附件均无可供分析的正文，无法据此回答。未调用模型。"
+                    "请核对文件内容，补充正文后新建任务。")}, None
             out = ask_model(self.model_port, model, task["instruction"], docs)
         else:
             boundary = ("此批次在本次启动前已登记，或无法确认是本次新建；未发送给模型。\n\n"

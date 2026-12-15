@@ -11,7 +11,7 @@ transport. That still needs a separate revocation fence.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -69,8 +69,27 @@ class _DeliveryRef:
     """Names one currently retained delivery. Does not carry the body."""
 
 
+class _StoreRetirement:
+    """One-way cancellation only, never evidence of authority.
+
+    Lock order during a synchronous take: identity -> owner -> store fence.
+    No transport, callbacks or model calls under the store fence. Keep it
+    separate from the identity handoff lock, which may already be held.
+    """
+
+    def __init__(self):
+        self.retired = Event()
+        self.gate = Lock()
+
+    def drain(self):
+        # Wait only for a previously admitted local store action.
+        with self.gate:
+            pass
+
+
 class _DesktopOutboundOwner:
-    def __init__(self, workspace, assistant, workbench, local_model):
+    def __init__(self, workspace, assistant, workbench, local_model, retirement):
+        self._retirement = retirement
         self._workspace, self._assistant, self._workbench = workspace, assistant, workbench
         self._provider = local_model
         self._backend = bind_local_status_backend(workspace_scope=workspace, assistant=assistant,
@@ -87,7 +106,7 @@ class _DesktopOutboundOwner:
         self._used.clear()
 
     def _expire_locked(self, now):
-        if self._workbench.stop.is_set():
+        if self._workbench.stop.is_set() or self._retirement.retired.is_set():
             self._closed = True
         if self._closed:
             self._pending = None
@@ -126,8 +145,9 @@ class _DesktopOutboundOwner:
     def _retain(self, share):
         # The adapter owns the SAME gate throughout this check and its short
         # SQLite action; return before any provider or transport call starts.
-        self._expire_locked(monotonic())
-        yield self._lease if self._share is share else None
+        with self._retirement.gate:
+            self._expire_locked(monotonic())
+            yield self._lease if self._share is share else None
 
     def confirm_share(self, review, *, confirmed=False):
         """Native owner only: explicit approval of the exact review object."""
@@ -162,7 +182,8 @@ class _DesktopOutboundOwner:
         cannot authorize any operation or retain an expired delivery.
         """
         return (type(share) is _ConfirmedShare and self._share is share
-                and not self._closed and not self._workbench.stop.is_set()
+                and not self._closed and not self._retirement.retired.is_set()
+                and not self._workbench.stop.is_set()
                 and monotonic() < share.expires)
 
     def current_share(self, share):
@@ -269,10 +290,14 @@ class _DesktopOutboundOwner:
 
 
 def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None,
-                                workbench=None, local_model=None):
+                                workbench=None, local_model=None, _retirement=None):
     """Called once by trusted native startup. Default construction is inert."""
     if enabled is not True:
         return None
     if type(local_model) is not LoopbackMobileTextProvider or not local_model._enabled:
         raise ValueError("explicit local model required")
-    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model)
+    if _retirement is None:
+        _retirement = _StoreRetirement()
+    if type(_retirement) is not _StoreRetirement:
+        raise ValueError("invalid store retirement signal")
+    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement)

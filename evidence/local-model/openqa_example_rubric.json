@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "id": "sample-01",
+      "status": "answer",
+      "claims": [
+        {
+          "value": "8月16日",
+          "citations": [
+            {
+              "file": "agenda.txt",
+              "line": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sample-02",
+      "status": "missing",
+      "claims": []
+    },
+    {
+      "id": "sample-03",
+      "status": "conflict",
+      "claims": [
+        {
+          "value": "Maple Hall",
+          "citations": [
+            {
+              "file": "club.log",
+              "line": 1
+            },
+            {
+              "file": "dates.md",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "value": "Cedar Hall",
+          "citations": [
+            {
+              "file": "board.txt",
+              "line": 2
+            },
+            {
+              "file": "dates.md",
+              "line": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

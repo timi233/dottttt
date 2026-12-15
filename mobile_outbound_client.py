@@ -171,8 +171,10 @@ def open_desktop_outbound_client(*, enabled=False, workspace=None, assistant=Non
         return None
     if not all(callable(getattr(transport, name, None)) for name in ("poll_verified", "publish")):
         raise ValueError("trusted verified outbound adapter required")
+    from mobile_outbound_https import LoopbackDesktopHTTPS
+    retirement = transport._store_retirement if isinstance(transport, LoopbackDesktopHTTPS) else None
     owner = open_desktop_outbound_owner(enabled=True, workspace=workspace, assistant=assistant,
-                                        workbench=workbench, local_model=local_model)
+                                        workbench=workbench, local_model=local_model, _retirement=retirement)
     pending = owner.propose_share(peer=peer, thread_id=thread_id)
     if pending is None:
         owner.close()
