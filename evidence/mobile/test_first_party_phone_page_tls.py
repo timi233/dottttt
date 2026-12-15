@@ -72,11 +72,11 @@ class Handler(host.Handler):
         return super()._request()
 
     def _respond(self, status, headers, body):
-        if (status == 200 and self.command == "POST" and self.path == SEND_ROUTE
-                and self.server.drop_send_ack.is_set()):
+        drop = {SEND_ROUTE: self.server.drop_send_ack, REPLY_ROUTE: self.server.drop_reply_ack}.get(self.path)
+        if status == 200 and self.command == "POST" and drop and drop.is_set():
             # Simulate a lost response only after (and independent of) the
             # real host's exact bound durable acknowledgement.
-            self.server.drop_send_ack.clear()
+            drop.clear()
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return None
@@ -155,6 +155,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 self.cert, self.key, self.app, self.work, port) as (wire, workspace, controls):
             wire.chat = selected = RecordedBrowserWire(wire.chat, self.shared)
             wire.drop_send_ack = Event()
+            wire.drop_reply_ack = Event()
             wire.RequestHandlerClass = Handler
             yield wire, workspace, controls, selected, captured
 
@@ -218,6 +219,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                         self.send(page, message)
                         expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
                         expect(page.locator("[data-el=question]")).to_have_text(message)
+                        expect(page.locator("[data-el=questionTitle]")).to_have_text("送达情况未确认")
                         page.get_by_role("button", name="重试原请求").tap()
                     else:
                         self.send(page, message)
@@ -288,6 +290,46 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(attempts, before, "explicit disconnect reconnected on restore")
             self.no_leak(page, attempts)
         self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
+
+    def test_dispatched_hidden_restore_waits_for_visibility_rechecks_once_with_no_draft(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.wait_for_load_state("load")
+            phone = self.allow(context, page, wire, workspace, controls)
+            # Synthetic ordering of events, not a real operating-system
+            # suspension. The bootstrap responses and grants are genuine.
+            def visibility(hidden):
+                page.evaluate("""hidden => {
+                    if (hidden) Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+                    else delete document.hidden;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""", hidden)
+
+            for revoked in (False, True):
+                self.box(page).fill("切回页面时不得还原的合成草稿")
+                before = selected.record()
+                self.signal_lifecycle(page, "pagehide")
+                visibility(True)
+                self.signal_lifecycle(page, "pageshow")
+                visibility(True)
+                expect(self.box(page)).to_be_disabled()
+                expect(self.box(page)).to_have_value("")
+                self.assertEqual(selected.record(), before)
+                if revoked:
+                    self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+                visibility(False)
+                visibility(False)
+                if revoked:
+                    expect(page.locator("#connection-title")).to_have_text("未获得续聊权限")
+                    expect(self.box(page)).to_be_disabled()
+                else:
+                    expect(self.box(page)).to_be_enabled()
+                expect(self.box(page)).to_have_value("")
+                self.assertEqual(selected.record(), before + ((BOOTSTRAP_ROUTE, 403 if revoked else 200, None),))
+            self.assertEqual(captured(), ())
+            self.assertNotIn(SEND_ROUTE, attempts)
+            self.assertNotIn(REPLY_ROUTE, attempts)
+            self.no_leak(page, attempts)
 
     def test_dispatched_restore_late_bootstrap_cannot_overwrite_revocation(self):
         with self.service() as (wire, workspace, controls, selected, captured):
@@ -572,6 +614,73 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(len(captured()), 1)
             self.no_leak(page, attempts)
 
+    def test_confirmed_send_lost_reply_can_only_check_even_after_token_expiry(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            for width in (320, 390, 430):
+                with self.subTest(width=width):
+                    context, page, attempts = self.page(wire, width)
+                    if width == 320:
+                        page.set_viewport_size({"width": 320, "height": 568})
+                    page.clock.install()
+                    self.allow(context, page, wire, workspace, controls)
+                    start, calls = len(selected.record()), len(captured())
+                    wire.drop_reply_ack.set()
+                    message = f"宽度 {width}，已收到但未取回的回复。"
+                    self.send(page, message)
+                    check = page.locator("[data-el=check]")
+                    expect(check).to_be_visible()
+                    expect(page.locator("[data-el=retry]")).to_be_hidden(timeout=1000)
+                    expect(page.locator("#connection-title")).to_have_text("暂未取回回复")
+                    expect(page.locator("[data-el=questionTitle]")).to_have_text("电脑已收到消息")
+                    expect(page.locator("[data-el=question]")).to_have_text(message)
+                    expect(page.locator("[data-el=reply]")).to_have_text("")
+                    expect(self.box(page)).to_be_disabled()
+                    self.assertGreaterEqual(check.bounding_box()["height"], 44)
+                    for item in (check, page.locator("[data-el=status]")):
+                        expect(item).to_be_in_viewport(ratio=1)
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    page.clock.fast_forward(51000)
+                    # Neither foregrounding nor an out-of-band click on a
+                    # hidden retry button may reopen submission or discard it.
+                    page.evaluate("""() => {
+                        dispatchEvent(new Event('online'));
+                        document.dispatchEvent(new Event('visibilitychange'));
+                        document.querySelector('[data-el=retry]').click();
+                    }""")
+                    expect(check).to_be_enabled()
+                    expect(page.locator("[data-el=question]")).to_have_text(message)
+                    self.assertEqual([r[0] for r in selected.record()[start:]], [SEND_ROUTE, REPLY_ROUTE])
+                    check.tap()
+                    expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                    rows = selected.record()[start:]
+                    self.assertEqual([r[0] for r in rows],
+                                     [SEND_ROUTE, REPLY_ROUTE, BOOTSTRAP_ROUTE, REPLY_ROUTE])
+                    self.assertEqual(len({r[2] for r in rows if r[0] != BOOTSTRAP_ROUTE}), 1)
+                    self.assertEqual(attempts.count(SEND_ROUTE), 1)
+                    self.assertEqual(len(captured()), calls + 1)
+                    self.no_leak(page, attempts)
+                    context.close()
+
+    def test_confirmed_send_lost_reply_revocation_scrubs_without_resubmitting(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            phone = self.allow(context, page, wire, workspace, controls)
+            wire.drop_reply_ack.set()
+            self.send(page, "只许取回这一次的回复")
+            check = page.locator("[data-el=check]")
+            expect(check).to_be_visible()
+            self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+            check.tap()
+            expect(page.locator("[data-el=state]")).to_have_text("连接已断开")
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            expect(check).to_be_hidden()
+            expect(self.box(page)).to_be_disabled()
+            self.assertEqual(attempts.count(SEND_ROUTE), 1)
+            self.assertEqual(attempts.count(REPLY_ROUTE), 2)
+            self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
     def test_expired_uncertain_send_cannot_retry_under_new_grant(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 390)
@@ -647,12 +756,23 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 self.assertEqual(pending.value.json(), {"state": "running"})
                 expect(page.locator("#connection-title")).to_have_text("电脑已收到消息")
                 expect(page.locator("[data-el=state]")).to_have_text("等待回复")
+                # Previously an interrupted check lost the running receipt
+                # and even offered another SEND after the proof expired.
+                context.set_offline(True)
+                try:
+                    with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(REPLY_ROUTE)):
+                        check.tap()
+                    expect(check).to_be_visible()
+                    expect(retry).to_be_hidden(timeout=1000)
+                    expect(page.locator("[data-el=questionTitle]")).to_have_text("电脑已收到消息")
+                finally:
+                    context.set_offline(False)
                 expect(page.locator("[data-el=question]")).to_have_text(prompt)
                 expect(page.locator("[data-el=reply]")).to_have_text("")
                 expect(check).to_be_enabled()
                 expect(retry).to_be_hidden()
                 self.assertEqual(attempts.count(SEND_ROUTE), 1)
-                self.assertEqual(attempts.count(REPLY_ROUTE), 1)
+                self.assertEqual(attempts.count(REPLY_ROUTE), 2)
             finally:
                 release.set()
                 self.assertTrue(selected.send_done.wait(5))

@@ -30,6 +30,7 @@
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
 <ul class="compare-examples"><li><code id="compareZh">这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？</code><button type="button" class="secondary" data-compare-example="compareZh">使用中文例句</button></li>
 <li><code id="compareEn" lang="en">Are "Owner" and "Due date" consistent across the attachments?</code><button type="button" class="secondary" data-compare-example="compareEn">使用英文例句</button></li></ul></details>
+<p class="muted">想定位原文？直接问：哪些附件提到了「延期」？逐份列出命中行和出处，不调用模型。</p>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="4" maxlength="8192" placeholder="例如：附件里的「负责人」和「截止日期」分别是什么？请注明出处。"></textarea>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">指定 1–32 份时，到齐后自动执行。留空时，添加完再点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>

@@ -28,7 +28,8 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from literal_fields import Lookup, desktop_lookup, requested as requested_fields, validate_mobile_rows
+from literal_fields import Lookup, desktop_lookup as field_lookup, requested as requested_fields, validate_mobile_rows
+from attachment_mentions import MentionSearch
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -82,6 +83,11 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 class Problem(Exception):
     def __init__(self, status, text):
         self.status, self.text = status, text
+
+
+def desktop_lookup(instruction, *, expected=None):
+    """Only desktop attachment tasks, during validation and after restart."""
+    return MentionSearch.parse(instruction) or field_lookup(instruction, expected=expected)
 
 
 def endpoint(url):
@@ -670,7 +676,8 @@ class Workbench:
                 lookup.mobile_rows(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             if projection is not None and len(projection) > _MOBILE_LITERAL_RESULT_BYTES:
                 raise Problem(409, "本次手机字段结果超过安全上限；未发布。")
-            return {"mode": "literal-fields", "text": lookup.report(), "files": manifest}, projection
+            mode = "offline" if isinstance(lookup, MentionSearch) else "literal-fields"
+            return {"mode": mode, "text": lookup.report(), "files": manifest}, projection
         if model is not None:
             out = ask_model(self.model_port, model, task["instruction"], docs)
         else:

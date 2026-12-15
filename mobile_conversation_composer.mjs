@@ -10,7 +10,7 @@ const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', '
 // convert a potentially delivered message into an editable, fresh operation.
 export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
 const WRITABLE = new Set(['ready', 'unsent']);
-const CAN_CHECK = new Set(['waiting','uncertain','offline']);
+const CAN_CHECK = new Set(['waiting','uncertain','offline','read_interrupted']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
 const encoder = new TextEncoder();
 let instance = 0;
@@ -52,9 +52,10 @@ const COPY = Object.freeze({
   unsent: ['草稿未发送', '连接恢复后，检查内容再点「发送」。本页不会自动发送。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
   waiting: ['等待回复', '消息已接收，回复还没就绪。可以稍后点「查看回复」。'],
+  read_interrupted: ['已送达，回复暂未取回', '连接恢复后，点「查看回复」即可。不用重新发送。'],
   checking: ['正在查看回复', '只查看这一条消息的回复。'],
   uncertain: ['暂未确认结果', '可以先查看回复，也可以重试原请求。重试不会换一个请求编号。'],
-  offline: ['桌面暂时离线', '连接恢复后，可以手动查看回复或重试原请求。本页不会自动发送。'],
+  offline: ['尚未确认送达', '连接恢复后，先点「查看回复」。本页不会自动重发。'],
   model_unavailable: ['桌面模型未就绪', '请先在桌面检查本地模型，准备好后再重试这一条。'],
   done: ['已收到回复', '这条回复只显示在本页。你也可以接着问下一条。'],
 });
@@ -183,7 +184,10 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
         emit();
         return false;
       }
+      // Retain affirmative delivery only on this in-memory operation. A
+      // network error during a later read cannot undo a genuine receipt.
       if (mode === 'submit' && state === 'complete') {
+        item.received = true;
         // One guarded read belongs to the explicit send; never poll or start inference again.
         phase = 'checking';
         emit();
@@ -198,15 +202,19 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       if (state === 'text') {
         item.reply = result;
         phase = 'done';
+      } else if (state === 'pending' || state === 'running') {
+        item.received = true;
+        phase = 'waiting';
+      } else if (item.received) {
+        phase = 'read_interrupted';
       } else {
-        phase = state === 'pending' || state === 'running' ? 'waiting'
-          : state === 'offline' || state === 'model_unavailable' ? state : 'uncertain';
+        phase = state === 'offline' || state === 'model_unavailable' ? state : 'uncertain';
       }
       emit();
       return phase === 'done';
     } catch {
       if (stillAttached(match, item, active)) {
-        phase = 'uncertain';
+        phase = item.received ? 'read_interrupted' : 'uncertain';
         emit();
       }
       return false;
@@ -225,7 +233,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     try { id = newId ? newId() : globalThis.crypto?.randomUUID(); }
     catch { return Promise.resolve(false); }
     if (typeof id !== 'string' || id.length !== 36 || !OP_ID.test(id)) return Promise.resolve(false);
-    operation = { id, text: draft, reply: '' };
+    operation = { id, text: draft, reply: '', received: false };
     draft = '';
     return launch('submit');
   }
@@ -276,7 +284,7 @@ const MARKUP = `
       <section class="mc-sheet mc-conversation" data-el="timeline" aria-label="本页对话" hidden>
         <div class="mc-message mc-user" data-el="questionBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">你</span>
-          <div><h2>你刚刚发的消息</h2><p data-el="question"></p></div>
+          <div><h2 data-el="questionTitle">你的消息</h2><p data-el="question"></p></div>
         </div>
         <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">蛙</span>
@@ -395,6 +403,12 @@ export function mountMobileConversationComposer(root) {
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
     if (elements.draft.value !== view.draft) elements.draft.value = view.draft;
+    // Keep the receipt next to the message, even when the separate
+    // connection panel is offscreen on small phones.
+    const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
+      ? '电脑已收到消息'
+      : view.phase === 'offline' || view.phase === 'uncertain' ? '送达情况未确认' : '你的消息';
+    if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
     if (elements.question.textContent !== view.question) elements.question.textContent = view.question;
     if (elements.reply.textContent !== view.reply) elements.reply.textContent = view.reply;
     elements.send.disabled = !view.canSend;

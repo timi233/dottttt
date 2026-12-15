@@ -20,8 +20,10 @@ const NOTICE = {
   unsent: ['消息没有发出', '暂时联系不上电脑。恢复连接后，请再点一次「发送」。'],
   rechecking: ['正在重新核对会话', '核对通过后才会发送这条消息。'],
   submitting: ['正在提交消息', '请等电脑确认，不用重复发送。'],
+  retrieving: ['电脑已收到消息', '正在取回回复，不用重发。'],
   waiting: ['电脑已收到消息', '回复还没就绪。稍后点「查看回复」，不用重发。'],
-  retry: ['连接暂时中断', '可查看回复或重试原请求，消息编号不会改变。'],
+  retry: ['连接暂时中断', '还不能确定是否送达。请先点「查看回复」，不用另发一条。'],
+  readInterrupted: ['暂未取回回复', '稍后点「查看回复」，只查询这条消息，不会重新发送。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
   refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
@@ -703,7 +705,7 @@ async function dispatch(route, requestData) {
         render('unsent');
         return SEND_NOT_STARTED;
       }
-      render('retry');
+      render('readInterrupted');
       return offline();
     }
     if (renewed.kind !== 'ok' || renewed.thread !== current.thread
@@ -728,7 +730,7 @@ async function dispatch(route, requestData) {
     return notPaired();
   }
   if (result.kind !== 'ok') {
-    render('retry');
+    render(sending ? 'retry' : 'readInterrupted');
     return offline();
   }
   const data = result.payload;
@@ -741,7 +743,9 @@ async function dispatch(route, requestData) {
       reset('refused', true);
       return notPaired();
     }
-    render('ready');
+    if (data.state === 'complete') render('retrieving');
+    else if (data.state === 'pending' || data.state === 'running') render('waiting');
+    else render('retry');
     return data;
   }
   if (route === REPLY && exactFields(data, ['text']) && typeof data.text === 'string'
@@ -749,7 +753,7 @@ async function dispatch(route, requestData) {
     render('ready');
     return data;
   }
-  render('retry');
+  render(sending ? 'retry' : 'readInterrupted');
   return offline();
 }
 
@@ -797,6 +801,7 @@ async function connect(expectedThread = null) {
 
 const attachmentPanel = mountAttachmentPanel();
 button.addEventListener('click', () => {
+  pendingRestore = null;
   if (link) attachmentPanel?.close();
   else void attachmentPanel?.check();
   void connect();
@@ -810,13 +815,24 @@ window.addEventListener('pagehide', event => {
   reset('closed');
   previous = null;
 });
-window.addEventListener('pageshow', event => {
+function restoreVisiblePage() {
+  // A browser can restore a cached tab before bringing it to the foreground.
+  // Ordinary app switches without a persisted pageshow never trigger a probe.
+  if (!pendingRestore?.shown || document.hidden) return;
   const candidate = pendingRestore;
   pendingRestore = null;
-  if (event.persisted && candidate && !document.hidden && !link && !probe) {
-    // Existing same-origin bootstrap only; no operation or draft is resumed.
+  if (!link && !probe) {
+    // Keep the same constraint if another pagehide interrupts this check.
+    previous = candidate.thread;
     void connect(candidate.thread);
   }
+}
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) pendingRestore = null;
+  if (!pendingRestore) return;
+  pendingRestore.shown = true;
+  restoreVisiblePage();
 });
+document.addEventListener('visibilitychange', restoreVisiblePage);
 if (secure) void connect();
 else render('insecure');

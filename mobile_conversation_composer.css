@@ -92,8 +92,8 @@
 .mc-status p{margin-top:4px;color:#4a5d51;font-size:.81rem}
 .mc-light{width:8px;height:8px;flex:none;background:#697e71;border-radius:50%}
 .mc-shell:is([data-phase="ready"],[data-phase="done"]) .mc-light{background:#347457}
-.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-status{background:var(--mc-warm)}
-.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-light{background:#8a581f}
+.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-status{background:var(--mc-warm)}
+.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-light{background:#8a581f}
 .mc-shell[data-phase="revoked"] .mc-light{background:#855644}
 .mc-help-panel{border-top:1px solid #e4ebe4;margin:.65rem 0 0}
 .mc-help-panel summary{cursor:pointer;min-height:44px;padding:.53rem .15rem;font-size:.84rem;font-weight:690;color:#28553e}
@@ -120,4 +120,14 @@
 @media (forced-colors:active) {
   .mc-sheet,.mc-button,.mc-shell textarea,.mc-private{border:1px solid ButtonText}
   .mc-shell textarea:disabled,.mc-primary:disabled{color:GrayText}
+}
+
+/* Once a phone has a message on screen, keep its delivery state and
+   actions ahead of the disabled editor, even during a guarded re-check. */
+@media (max-width:719px) {
+  .mc-shell:has(.mc-conversation:not([hidden])) .mc-hero{display:none}
+  .mc-shell:has(.mc-conversation:not([hidden])) :is(.mc-main,.mc-aside){display:contents}
+  .mc-shell:has(.mc-conversation:not([hidden])) .mc-composer{order:2}
+  .mc-shell:has(.mc-conversation:not([hidden])) .mc-footer{order:3}
+  .mc-shell .mc-button[data-el="check"]{background:#205b43;border-color:#1d533d;color:#f8fcf7}
 }

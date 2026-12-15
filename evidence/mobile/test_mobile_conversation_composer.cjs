@@ -221,11 +221,37 @@ async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED})
       assert.equal(await f.controller.retry(), false);
       assert.equal(f.controller.getView().draft, '');
       assert.equal(f.controller.getView().question, INPUT);
-      assert.equal(f.controller.getView().phase, 'uncertain');
+      assert.equal(f.controller.getView().phase, options.read ? 'read_interrupted' : 'uncertain');
       assert.equal(f.controller.writeDraft('不应打开编辑器'), false);
     }
   }
-  console.log('Mobile composer: 12 state/lifecycle cases passed.');
+  {
+    for (const state of ['complete', 'pending', 'running']) {
+      const f = fixture(create, {submit: () => ({state}), read() { throw Error('synthetic interruption'); }});
+      f.controller.connect(f.link);
+      f.controller.writeDraft(INPUT);
+      assert.equal(await f.controller.send(), false);
+      if (state !== 'complete') assert.equal(await f.controller.checkReply(), false);
+      assert.equal(f.controller.getView().phase, 'read_interrupted');
+      assert.equal(await f.controller.retry(), false);
+      assert.equal(f.controller.writeDraft('不能重发'), false);
+      f.transport.readReply = async () => ({status:'offline'});
+      assert.equal(await f.controller.checkReply(), false);
+      assert.equal(f.controller.getView().phase, 'read_interrupted');
+      assert.equal(await f.controller.retry(), false);
+      assert.deepEqual(f.calls.map(c => c[0]), ['submit','read']);
+      f.transport.readReply = async request => {
+        assert.equal(request.operationId, ID);
+        assert.equal(request.text, INPUT);
+        return {text: ANSWER};
+      };
+      assert.equal(await f.controller.checkReply(), true);
+      assert.equal(f.controller.getView().reply, ANSWER);
+      assert.equal(f.controller.newMessage(), true);
+      assert.equal(f.controller.getView().phase, 'ready');
+    }
+  }
+  console.log('Mobile composer: 13 state/lifecycle cases passed.');
 }
 
 async function browserCases(source, css) {
