@@ -36,7 +36,8 @@ RUN set -eux; \
     case "$DISTRO" in \
       ubuntu) \
         DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::AllowUnauthenticated=false \
-          install -y --no-install-recommends python3-venv python3-tk binutils \
+          install -y --no-install-recommends python3-venv python3-tk binutils libpython3.12t64 \
+          && test -s /usr/lib/x86_64-linux-gnu/libpython3.12.so.1.0 \
         ;; \
       arch) \
         pacman -S --noconfirm --needed python-pip tk binutils \
