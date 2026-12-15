@@ -8,6 +8,7 @@ if no request arrives. Use one native owner/UI thread for native controls and
 for normal start/stop; transport callbacks may run off-thread.
 """
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import os
@@ -91,7 +92,8 @@ class _Workspace:
         self._readiness = readiness
         self._closed = False
         self._revoked = False
-        self.pairing = OwnerMobilePairing(sessions, private_transport_ready=self._ready)
+        self.pairing = OwnerMobilePairing(sessions, private_transport_ready=self._ready,
+                                          _owner_scope=self._pairing_scope)
         self.transport = ReadOnlyMobileTransport(self._claim, self._redeem, self._status)
 
     def _stop_locked(self):
@@ -105,6 +107,14 @@ class _Workspace:
                 return False
             self._revoked = True
         return True
+
+    @contextmanager
+    def _pairing_scope(self):
+        # Native pairing actions use the same lifecycle fence as transport
+        # requests. A stale view cannot read or revoke a new owner's state in
+        # the same on-disk credential database after this workspace retires.
+        with self._lock:
+            yield not self._closed
 
     def _ready(self):
         with self._lock:

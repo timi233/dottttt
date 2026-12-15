@@ -17,7 +17,7 @@ from threading import Event, Lock
 import unittest
 from unittest.mock import patch
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE, open_first_party_browser_send
@@ -168,11 +168,57 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         page.set_default_timeout(8000)
         attempts = []
         page.on("request", lambda req: attempts.append(req.url.partition(origin)[2] if req.url.startswith(origin + "/") else "unexpected origin"))
-        response = page.goto(origin + PAGE, wait_until="domcontentloaded")
-        self.assertTrue(response.ok)
-        self.assertTrue(page.evaluate("isSecureContext"))
-        expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
-        expect(self.box(page)).to_be_disabled()
+        # DOMContentLoaded is not completion of the asynchronous bootstrap.
+        # Use the existing page request budget for the real wire response,
+        # then keep the normal DOM assertion for the rendered denial.
+        startup = {(origin + route, "GET"): route for route in ASSETS}
+        startup[origin + BOOTSTRAP_ROUTE, "POST"] = BOOTSTRAP_ROUTE
+        seen, script_error = {}, []
+
+        def phase(request):
+            return startup.get((request.url, request.method))
+
+        def on_request(request):
+            if route := phase(request):
+                seen[route] = "pending"
+
+        def on_response(response):
+            if route := phase(response.request):
+                seen[route] = response.status
+
+        def on_failed(request):
+            if route := phase(request):
+                seen[route] = "request failed"
+
+        def on_script_error(_error):
+            script_error.append(True)
+
+        listeners = (("request", on_request), ("response", on_response),
+                     ("requestfailed", on_failed), ("pageerror", on_script_error))
+        for event, listener in listeners:
+            page.on(event, listener)
+        try:
+            with page.expect_response(lambda item: phase(item.request) == BOOTSTRAP_ROUTE) as bootstrap:
+                response = page.goto(origin + PAGE, wait_until="domcontentloaded")
+                self.assertTrue(response.ok)
+                self.assertTrue(page.evaluate("isSecureContext"))
+            self.assertEqual(bootstrap.value.status, 403)
+            expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
+            expect(self.box(page)).to_be_disabled()
+        except (AssertionError, BrowserError):
+            try:
+                label = page.locator("#connection-title").text_content(timeout=300)
+            except BrowserError:
+                label = None
+            state = {"等待连接电脑": "document only", "正在检查连接": "checking",
+                     "未获得续聊权限": "denied", "暂时联系不上电脑": "offline",
+                     "需要电脑提供的私有链接": "insecure", "已核对当前会话": "ready"}.get(label, "unknown")
+            summary = {path: seen.get(path, "not requested") for path in (*ASSETS, BOOTSTRAP_ROUTE)}
+            raise AssertionError(f"pre-pair startup at width {width}: state={state}; "
+                                 f"script_error={bool(script_error)}; routes={summary}") from None
+        finally:
+            for event, listener in listeners:
+                page.remove_listener(event, listener)
         return context, page, attempts
 
     @staticmethod

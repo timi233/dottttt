@@ -128,3 +128,6 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 
 - 候选 `26ee9a9` 的 [Arch x86_64 原生打包验收](https://github.com/timi233/dottttt/actions/runs/49554148586/job/152576072830)通过：在断网的独立容器中用 `pacman -U` 安装，核对包数据库和已装可执行文件，再由普通用户经私有 X11 两次打开可见窗口。重启后还在原会话，重复启动和端口冲突不影响已启动的服务。没有发行，也没有在用户目标机安装。
 - 同候选的 [Ubuntu 24.04 原生打包验收](https://github.com/timi233/dottttt/actions/runs/49554148586/job/152576073225)首跑未到安装阶段：构建镜像缺少 PyInstaller 需要的 CPython 3.12 共享库。Ubuntu 源码回归和隔离环境解包复验不能代替实装。
+
+- 补齐构建镜像的共享库后，`2df9541` 的 [Ubuntu 24.04](https://github.com/timi233/dottttt/actions/runs/49558498780/job/152591431117)与 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/49558498780/job/152591431383)均通过原生包管理器隔离实装；两次普通用户可见窗口恢复同一会话，重复进程和端口冲突未接管服务。相同开发提交的 [Windows](https://github.com/timi233/dottttt/actions/runs/49558498952)也通过了回归和临时 Inno 实装。均不是用户目标机验收或签名发行。
+- 本机配对控制与工作区生命周期绑定，已经退出的旧控制器不能读取、撤销重启后新工作区的配对。浏览器测试等待首个实际拒绝回执后再核对提示；仍未连通真机。

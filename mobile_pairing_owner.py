@@ -6,6 +6,7 @@ a UI checkbox, request, or environment text. The transport still owns startup
 and shutdown revocation, and delivers secrets independently of this panel.
 This module opens no listener, grants no resources and cannot test liveness.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from mobile_sessions import INVITE_TTL_S, MAX_DEVICES, MobileSessionStore
@@ -13,6 +14,10 @@ from mobile_sessions import INVITE_TTL_S, MAX_DEVICES, MobileSessionStore
 
 def _not_available():
     return False
+
+
+def _standalone_scope():
+    return nullcontext(True)
 
 
 @dataclass(frozen=True, repr=False)
@@ -56,29 +61,40 @@ class OwnerPairingView:
 class OwnerMobilePairing:
     """For native actions only; no network calls or stored copy of an invite."""
 
-    def __init__(self, sessions=None, *, private_transport_ready=_not_available):
+    def __init__(self, sessions=None, *, private_transport_ready=_not_available, _owner_scope=_standalone_scope):
         if sessions is not None and type(sessions) is not MobileSessionStore:
             raise TypeError("expected the fixed local MobileSessionStore")
-        if not callable(private_transport_ready):
-            raise TypeError("expected a trusted transport readiness callback")
+        if not callable(private_transport_ready) or not callable(_owner_scope):
+            raise TypeError("expected trusted native readiness and lifetime callbacks")
         self._sessions = sessions
         self._private_transport_ready = private_transport_ready
+        self._owner_scope = _owner_scope
 
     def _ready(self):
         return self._sessions is not None and self._private_transport_ready() is True
 
+    def _still_live(self):
+        # The composed owner rechecks readiness while still holding its
+        # lifecycle lock. Standalone owner fixtures retain their existing
+        # offline revocation/inspection behavior.
+        return self._owner_scope is _standalone_scope or self._ready()
+
     def snapshot(self):
-        if self._sessions is None:
-            return OwnerPairingView("unavailable")
-        phones = tuple(PairedPhone(i) for i in self._sessions.devices())
-        if not self._ready():
-            # Keep revoke controls available but never advertise remote liveness.
-            return OwnerPairingView("unavailable", phones)
-        pending = self._sessions.pending_pair()
-        if pending is not None:
-            return OwnerPairingView("comparison", phones,
-                                    OwnerComparison(pending.pair_id, pending.comparison_code, pending.expires_at))
-        return OwnerPairingView("paired" if phones else "unpaired", phones)
+        with self._owner_scope() as current:
+            if current is not True or self._sessions is None:
+                return OwnerPairingView("unavailable")
+            phones = tuple(PairedPhone(i) for i in self._sessions.devices())
+            if not self._ready():
+                # A standalone owner can still revoke offline. A composed
+                # owner instead retires and revokes on transport loss.
+                return OwnerPairingView("unavailable", phones if self._owner_scope is _standalone_scope else ())
+            pending = self._sessions.pending_pair()
+            if not self._still_live():
+                return OwnerPairingView("unavailable")
+            if pending is not None:
+                return OwnerPairingView("comparison", phones, OwnerComparison(
+                    pending.pair_id, pending.comparison_code, pending.expires_at))
+            return OwnerPairingView("paired" if phones else "unpaired", phones)
 
     def new_invitation(self, *, confirmed=False):
         """The local confirmation must explain that a new invite replaces the last.
@@ -86,10 +102,12 @@ class OwnerMobilePairing:
         Return only to the local, temporary handoff control; never serialize,
         log, put a secret in a URL, or include it in periodic status.
         """
-        if confirmed is not True or not self._ready() or len(self._sessions.devices()) >= MAX_DEVICES:
-            return None
-        secret = self._sessions.new_invite()
-        return OwnerInvitation(secret) if secret is not None else None
+        with self._owner_scope() as current:
+            if (confirmed is not True or current is not True or not self._ready()
+                    or len(self._sessions.devices()) >= MAX_DEVICES):
+                return None
+            secret = self._sessions.new_invite()
+            return OwnerInvitation(secret) if secret is not None and self._still_live() else None
 
     def approve(self, shown, phone_code):
         """Submit the exact comparison the owner saw and the code on their phone.
@@ -97,22 +115,27 @@ class OwnerMobilePairing:
         The same pair id is sent to the store even if a new claim arrived while
         the owner looked at the phone. The store verifies time, id, and code.
         """
-        if type(shown) is not OwnerComparison or not self._ready():
-            return False
-        return self._sessions.approve_pair(shown.pair_id, phone_code)
+        with self._owner_scope() as current:
+            if current is not True or type(shown) is not OwnerComparison or not self._ready():
+                return False
+            approved = self._sessions.approve_pair(shown.pair_id, phone_code)
+            return approved and self._still_live()
 
     def reject(self, shown):
         """Cancel only that displayed, not-yet-exchanged pairing request."""
-        return (self._sessions is not None and type(shown) is OwnerComparison
-                and self._sessions.reject_pair(shown.pair_id))
+        with self._owner_scope() as current:
+            return (current is True and self._sessions is not None and type(shown) is OwnerComparison
+                    and self._sessions.reject_pair(shown.pair_id))
 
     def revoke(self, selected, *, confirmed=False):
         """Unpair the exact confirmed device. Existing store clears its grants."""
-        return (confirmed is True and self._sessions is not None
-                and type(selected) is PairedPhone and self._sessions.revoke(selected.device_id))
+        with self._owner_scope() as current:
+            return (current is True and confirmed is True and self._sessions is not None
+                    and type(selected) is PairedPhone and self._sessions.revoke(selected.device_id))
 
     def revoke_all(self, *, confirmed=False):
-        """Invalidate every pairing and session, including any outstanding invite."""
-        if confirmed is not True or self._sessions is None:
-            return None
-        return self._sessions.revoke_all()
+        """Invalidate every pairing and session of this live owner."""
+        with self._owner_scope() as current:
+            if current is not True or confirmed is not True or self._sessions is None:
+                return None
+            return self._sessions.revoke_all()

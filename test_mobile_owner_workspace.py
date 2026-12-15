@@ -1,4 +1,5 @@
 """On-disk owner composition proof without browser, app bootstrap, or listener."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import fields
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -188,3 +190,103 @@ class MobileOwnerWorkspaceTests(TestCase):
         reopened = self.open()
         self.assertIsNone(reopened.transport.status("/api/assistant", session_secret=token.session_secret,
                                                    origin_acceptable=True))
+
+    def test_retired_native_controls_cannot_see_or_change_a_new_workspace_pairing(self):
+        original = self.open()
+        stale = original.pairing
+        self.pair(original)
+        self.assertTrue(original.stop())
+        reopened = self.open()
+        token, (phone,) = self.pair(reopened)
+        invitation = reopened.pairing.new_invitation(confirmed=True)
+        claim = reopened.transport.claim(invitation.secret, origin_acceptable=True)
+        comparison = reopened.pairing.snapshot().comparison
+
+        # Try the destructive old action first: before the fix it actually
+        # deletes this replacement's valid device and pending claim.
+        self.assertIsNone(stale.revoke_all(confirmed=True))
+        self.assertIsNotNone(reopened.transport.status("/api/assistant", session_secret=token.session_secret,
+                                                       origin_acceptable=True))
+        self.assertEqual(stale.snapshot().state, "unavailable")
+        self.assertEqual(stale.snapshot().phones, ())
+        self.assertIsNone(stale.snapshot().comparison)
+        self.assertIsNone(stale.new_invitation(confirmed=True))
+        self.assertFalse(stale.approve(comparison, claim.comparison_code))
+        self.assertFalse(stale.reject(comparison))
+        self.assertFalse(stale.revoke(phone, confirmed=True))
+
+        self.assertEqual(reopened.pairing.snapshot().phones, (phone,))
+        self.assertIsNotNone(reopened.transport.status("/api/assistant", session_secret=token.session_secret,
+                                                       origin_acceptable=True))
+        self.assertEqual(reopened.pairing.snapshot().comparison, comparison)
+        self.assertTrue(reopened.pairing.approve(comparison, claim.comparison_code))
+        self.assertIsNotNone(reopened.transport.redeem(claim.claim_secret, origin_acceptable=True))
+
+    def test_transport_loss_during_native_invitation_or_approval_withholds_receipt(self):
+        handle = self.open()
+        original = handle._sessions.new_invite
+
+        def disconnected_invite():
+            secret = original()
+            self.ready = False
+            return secret
+
+        with patch.object(handle._sessions, "new_invite", side_effect=disconnected_invite):
+            self.assertIsNone(handle.pairing.new_invitation(confirmed=True))
+        self.assertTrue(handle.stop())
+        self.ready = True
+        handle = self.open()
+        invite = handle.pairing.new_invitation(confirmed=True)
+        claim = handle.transport.claim(invite.secret, origin_acceptable=True)
+        comparison = handle.pairing.snapshot().comparison
+        original = handle._sessions.approve_pair
+
+        def disconnected_approval(pair_id, code):
+            approved = original(pair_id, code)
+            self.assertTrue(approved)
+            self.ready = False
+            return approved
+
+        with patch.object(handle._sessions, "approve_pair", side_effect=disconnected_approval):
+            self.assertFalse(handle.pairing.approve(comparison, claim.comparison_code))
+        self.assertIsNone(handle.transport.redeem(claim.claim_secret, origin_acceptable=True))
+        db_path, = self.directory.glob(".dot-mobile-*/sessions.sqlite")
+        with closing(sqlite3.connect(db_path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM mobile_pair").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM mobile_device").fetchone()[0], 0)
+
+    def test_explicit_stop_serializes_with_native_invite_write(self):
+        handle = self.open()
+        entered, continue_write, stop_attempted = Event(), Event(), Event()
+        original = handle._sessions.new_invite
+
+        def stalled_write():
+            entered.set()
+            self.assertTrue(continue_write.wait(5))
+            return original()
+
+        def stop():
+            stop_attempted.set()
+            return handle.stop()
+
+        with patch.object(handle._sessions, "new_invite", side_effect=stalled_write), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            invitation = pool.submit(handle.pairing.new_invitation, confirmed=True)
+            try:
+                self.assertTrue(entered.wait(5))
+                stop_future = pool.submit(stop)
+                self.assertTrue(stop_attempted.wait(5))
+                # Verify the native action actually owns the same lock stop
+                # uses, from a different thread, while the write is pending.
+                acquired = handle._lock.acquire(blocking=False)
+                if acquired:
+                    handle._lock.release()
+                self.assertFalse(acquired, "stop can bypass an admitted native invite")
+            finally:
+                continue_write.set()
+            invitation.result(timeout=5)
+            self.assertTrue(stop_future.result(timeout=5))
+
+        db_path, = self.directory.glob(".dot-mobile-*/sessions.sqlite")
+        with closing(sqlite3.connect(db_path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM mobile_pair").fetchone()[0], 0)
