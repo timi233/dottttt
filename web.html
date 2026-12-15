@@ -36,7 +36,7 @@
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
-<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。字段查询只列原文；要比较日期或版本号，请用下方的排序例句。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
+<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。字段查询只列原文；要比较日期或版本号，请用下方的日期与版本例句。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
 <p class="muted">只核对一个字段时，也可以问：这三份附件的负责人都是谁？有缺项或冲突就不下统一结论。</p>
 <button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
@@ -49,13 +49,15 @@
 <button type="button" class="secondary" data-evidence-example="evidenceEn" lang="en">What is the Owner in each attachment?</button>
 </div>
 <p class="muted" id="evidenceHelp">逐份查一个字段，不调用模型。TXT、LOG 或 MD 须按“字段：值”逐行书写。缺项、冲突或格式不符会单独标明。</p>
-<details id="orderGuide"><summary>按日期或版本号排序</summary>
+<details id="orderGuide"><summary>按日期、版本排序或比较变化</summary>
 <p class="muted">至少两份 TXT、LOG 或 MD，每行一个“字段：值”。只按原文排序，不判断哪份文件有效。</p>
 <p class="muted">日期如「日期：2026-06-18」。版本如「版本号：1.10」，各份版本号的段数要相同。</p>
-<div class="bar" role="group" aria-label="填入排序例句" aria-describedby="orderHelp">
+<div class="bar" role="group" aria-label="填入日期与版本例句" aria-describedby="orderHelp">
 <button type="button" class="secondary" data-order-example="date">按日期排序</button>
 <button type="button" class="secondary" data-order-example="version">按版本号排序</button>
+<button type="button" class="secondary" data-order-example="changes" data-prompt-id="versionChangeSample" aria-describedby="versionChangeHelp">比较版本变化</button>
 </div>
+<p class="muted" id="versionChangeHelp">例句：<span id="versionChangeSample">按版本比较这些附件的「负责人」</span>。可将「负责人」换成原文字段名；每份附件都需有版本号和这个字段。只比较该字段，不找全文差异。</p>
 <p class="muted" id="orderHelp">只填入例句。确认创建任务后，请重新选择附件。</p></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
@@ -111,8 +113,9 @@ el('useLiteral').onclick=()=>{
 for(const button of document.querySelectorAll('[data-compare-example],[data-evidence-example],[data-order-example]'))button.onclick=()=>{
  if(busy)return;
  const ordering=button.hasAttribute('data-order-example');
- const perFile=button.hasAttribute('data-evidence-example');
- const prompt=el('prompt'),example=ordering||perFile?button.textContent:el(button.dataset.compareExample).textContent;
+ const perFile=button.hasAttribute('data-evidence-example'),changes=button.dataset.orderExample==='changes';
+ const prompt=el('prompt'),example=changes?el(button.dataset.promptId).textContent:
+   ordering||perFile?button.textContent:el(button.dataset.compareExample).textContent;
  // Leaving a withheld result starts with a clean picker, never a copied task.
  if(ordering&&el('compose').hidden)el('new').click();
  if(prompt.value&&prompt.value!==example){
@@ -120,7 +123,12 @@ for(const button of document.querySelectorAll('[data-compare-example],[data-evid
   prompt.focus();return;
  }
  prompt.value=example;el('textOnly').checked=false;el('countGroup').hidden=false;
- prompt.focus();prompt.setSelectionRange(example.length,example.length);
+ prompt.focus();
+ if(changes){
+  prompt.setSelectionRange(example.indexOf('「')+1,example.indexOf('」'));
+  notice('已填入例句。可把选中的字段名换成原文名称，再创建任务并选择附件。');return;
+ }
+ prompt.setSelectionRange(example.length,example.length);
  if(ordering){notice('已填入例句。确认后创建任务，再选择至少两份附件。');return}
  notice(perFile?'已填入例句。可以把字段名换成原文中的名称，再创建任务。':'已填入例句。换成你要核对的字段名，添加至少两份附件。');
 };

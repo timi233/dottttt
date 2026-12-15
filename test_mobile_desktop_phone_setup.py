@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from assistant_store import AssistantStore
 from mobile_desktop_phone_setup import (
-    DesktopPhoneContext, DesktopPhoneTLSFiles, check_desktop_phone_setup,
+    DesktopPhoneContext, DesktopPhoneTLSFiles, check_desktop_phone_readiness, check_desktop_phone_setup,
 )
 import mobile_desktop_phone_setup as setup
 import mobile_windows_private_acl as acl
@@ -33,6 +33,60 @@ _URL = "http://127.0.0.1:11434/v1/chat/completions"
 def openssl(*args, input_bytes=None):
     source = {"stdin": DEVNULL} if input_bytes is None else {"input": input_bytes}
     return run([_OPENSSL, *args], check=True, capture_output=True, timeout=15, **source).stdout
+
+
+@unittest.skipUnless(os.name == "posix", "isolated private workspace permissions")
+class DesktopPhoneReadinessChecks(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory(prefix="dot-readiness-"))).resolve()
+        self.db = self.root / "workspace.sqlite"
+        self.store = self.enterContext(closing(AssistantStore(self.db)))
+        self.thread = self.store.new_thread(_HIDDEN_TITLE)["id"]
+        self.context = DesktopPhoneContext(self.store, self.db, self.thread, None, "")
+        for method in ("socket.socket", "socket.getaddrinfo", "sqlite3.connect", "ssl.SSLContext",
+                       "mobile_desktop_phone_setup.LoopbackMobileTextProvider",
+                       "mobile_pairing_owner.OwnerMobilePairing.new_invitation"):
+            spy = self.enterContext(patch(method, side_effect=AssertionError("no new I/O or authority")))
+            self.addCleanup(spy.assert_not_called)
+
+    def check(self, **changes):
+        return check_desktop_phone_readiness(**(dict(enabled=True, context=self.context,
+                                                   confirmed_thread_id=self.thread) | changes))
+
+    def test_exact_existing_workspace_only_without_model_or_certificate(self):
+        queries = []
+        self.store._db.set_trace_callback(queries.append)
+        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        report = self.check()
+        self.assertEqual(report.workspace_state, "local_scope_only")
+        self.assertIn("尚不能连接手机", report.title)
+        self.assertIn("没有可给手机使用的配对卡", report.detail)
+        self.assertIn("证书检查通过也不能连接", report.detail)
+        self.assertIn("手机上传三份文件：尚不可用", report.detail)
+        self.assertNotIn(_HIDDEN_TITLE, repr(report))
+        self.assertNotIn(str(self.db), repr(report))
+        self.assertNotIn(self.thread, repr(report))
+        self.assertEqual([sql for sql in queries if sql.startswith("SELECT ")],
+                         [f"SELECT 1 FROM assistant_threads WHERE id='{self.thread}'"])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+    def test_other_workspaces_and_stale_selection_never_ready(self):
+        self.assertEqual(self.check(enabled=1, context=object()).workspace_state, "unchecked")
+        self.assertEqual(self.check(confirmed_thread_id="a" * 32).workspace_state, "not_confirmed")
+        self.assertEqual(self.check(context=replace(self.context, selected_thread_id="a" * 32),
+                                    confirmed_thread_id="a" * 32).workspace_state, "unavailable")
+        other = self.root / "other.sqlite"
+        other.touch()
+        candidate = self.root / "link.sqlite"
+        candidate.symlink_to(self.db)
+        for path in (other, candidate):
+            self.assertEqual(self.check(context=replace(self.context, workspace_db=path)).workspace_state,
+                             "unavailable")
+        try:
+            self.root.chmod(0o755)
+            self.assertEqual(self.check().workspace_state, "unavailable")
+        finally:
+            self.root.chmod(0o700)
 
 
 @unittest.skipUnless(_OPENSSL and os.name == "posix", "isolated POSIX setup and disposable OpenSSL TLS fixtures")

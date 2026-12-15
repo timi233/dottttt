@@ -366,3 +366,170 @@ class GroundedAttachmentAnswer(TestCase):
             self.assertIn("段数不一致", result["text"])
             self.assertNotIn("最高版本 · ", result["text"])
         self.model.assert_not_called()
+
+    def test_version_changes_auditable_chronology_does_not_reorder_manifest(self):
+        docs = (
+            "\ufeff编号：甲\r\n版本号：1.10\r\n负责人：松岩\r\n",
+            "Version: v1.2\n负责人：桂林\n过往负责人：不应引用",
+            "版本：1.3\n负责人：桂林",
+        )
+        question = "按版本比较这些附件的「负责人」"
+        self.assertIsNone(requested(question))
+        with live(self.db, model="synthetic-a") as port:
+            api = LocalAPI(port)
+            task = api.create(question, 3)["batch_id"]
+            for i, body in enumerate(docs[:2], 1):
+                self.assertEqual(self.upload(api, task, i, body)["state"], "collecting")
+        with live(self.db, model="synthetic-b") as port:
+            api = LocalAPI(port)
+            self.assertEqual(self.upload(api, task, 2, docs[1])["ready"], 2)
+            self.upload(api, task, 3, docs[2])
+            row = self.finish(api, task)
+            result = row["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            self.assertEqual(self.upload(api, task, 3, docs[2])["result"], result)
+            text = result["text"]
+            self.assertTrue(text.startswith("字段版本对照 · 「负责人」 · 已核对全部 3 份附件"), text)
+            self.assertIn("v1.2 → 1.3：未变\n1.3 → 1.10：变化", text)
+            self.assertIn("不判断哪份有效", text)
+            self.assertNotIn("不应引用", text)
+            self.assertIn(text, details(row))
+            positions = []
+            for i, (body, lines) in enumerate(zip(docs, ((2, 3), (1, 2), (1, 2)), strict=True), 1):
+                raw = body.encode()
+                digest = sha256(raw).hexdigest()
+                self.assertEqual(result["files"][i - 1], {"filename": "same.txt", "sha256": digest})
+                self.assertEqual(api.preview_source(task, i - 1), raw.decode("utf-8-sig"))
+                self.assertIn("SHA-256：" + digest, text)
+                for lineno in lines:
+                    quote = body.splitlines()[lineno - 1]
+                    left = raw.index(quote.encode())
+                    right = left + len(quote.encode())
+                    address = f"附件 {i} · same.txt · 第 {lineno} 行 · UTF-8 字节 [{left},{right})"
+                    self.assertIn(f"{address}\n原文：{quote}\nSHA-256：{digest}", text)
+                    if lineno == lines[0]:
+                        positions.append(text.index(address))
+            self.assertLess(positions[1], positions[2], text)
+            self.assertLess(positions[2], positions[0], text)
+            document = self.download(port, task)
+            self.assertIn(text.encode(), document)
+        with live(self.db) as port:
+            self.assertEqual(LocalAPI(port).task(task)["result"], result)
+            self.assertEqual(self.download(port, task), document)
+        self.model.assert_not_called()
+
+    def test_version_changes_groups_equal_versions_only_when_field_values_agree(self):
+        question = 'Compare the changes to "Owner" by version across three attachments'
+        self.assertIsNone(requested(question))
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            task = api.create(question, 3)["batch_id"]
+            docs = ("Version: V3.10\nOwner: ALMOND-510",
+                    "版本：3.10\nOwner: ALMOND-510",
+                    "Version: v3.2\nOwner: PLUM-342")
+            for i, body in enumerate(docs, 1):
+                self.upload(api, task, i, body)
+            result = self.finish(api, task)["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            text = result["text"]
+            self.assertTrue(text.startswith("字段版本对照 · 「Owner」"), text)
+            self.assertIn("版本 V3.10 · 附件 1、附件 2（同版同值）：ALMOND-510", text)
+            self.assertIn("v3.2 → V3.10：变化", text)
+            self.assertIn("原文：Owner: ALMOND-510", text)
+            self.assertIn("原文：Owner: PLUM-342", text)
+            for i, body in enumerate(docs, 1):
+                self.assertIn("SHA-256：" + sha256(body.encode()).hexdigest(), text)
+                self.assertIn(f"附件 {i} · same.txt · 第 2 行", text)
+            self.assertLess(text.index("原文：Version: v3.2"), text.index("原文：Version: V3.10"))
+        self.model.assert_not_called()
+
+    def test_version_changes_count_must_match_before_sealing_and_through_service_restart(self):
+        question = "\u3000\t按版本比较这三份附件的「负责人」\r\n"
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            with self.assertRaisesRegex(ClientError, "不能按纯文本任务处理"):
+                api.create(question, 0)
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.create(question, 2)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, None)["batch_id"]
+            for i in (1, 2):
+                self.upload(api, task, i, f"版本：1.{i}\n负责人：桂林")
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.start(task)
+            self.assertEqual(api.task(task)["state"], "collecting")
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            self.upload(api, task, 3, "版本：1.3\n负责人：桂林")
+            api.start(task)
+            result = self.finish(api, task)["result"]
+            self.assertEqual(len(result["files"]), 3)
+            self.assertTrue(result["text"].startswith("字段版本对照 · 「负责人」"), result)
+        self.model.assert_not_called()
+
+    def test_version_changes_partial_invalid_and_conflicting_input_never_publishes_comparison(self):
+        question = 'Compare the changes to "Owner" by version across attachments'
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            for name, body, reason in (
+                ("third.txt", "Former Owner: CEDAR-009\nVersion: 1.3", "缺"),
+                ("third.txt", "Owner: CEDAR-009", "缺"),
+                ("third.log", "Owner: CEDAR-009\nVersion: 1.3-rc.1", "格式"),
+                ("third.txt", "Owner: CEDAR-009\nVersion: 1.3.1", "段数"),
+                ("third.md", "Owner: CEDAR-009\nOwner: SPICE-314\nVersion: 1.3", "冲突"),
+                ("third.md", "Owner: CEDAR-009\nVersion: 1.3\n版本：1.4", "冲突"),
+                ("third.txt", "Owner: CEDAR-009\nVersion: v1.2", "同一版本的原文字段值冲突"),
+                ("third.csv", "Owner: CEDAR-009\nVersion: 1.3", "不支持"),
+            ):
+                with self.subTest(name=name, reason=reason, body=body):
+                    task = api.create(question, 3)["batch_id"]
+                    self.upload(api, task, 1, "Version: 1.1\nOwner: CYPRESS-213")
+                    self.upload(api, task, 2, "Version: 1.2\nOwner: CYPRESS-213")
+                    self.upload(api, task, 3, body, name)
+                    result = self.finish(api, task)["result"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertEqual(len(result["files"]), 3)
+                    text = result["text"]
+                    self.assertTrue(text.startswith("未给出版本变化"), text)
+                    self.assertIn(reason, text)
+                    if reason.startswith("同一版本"):
+                        for source in (2, 3):
+                            for line in (1, 2):
+                                self.assertIn(f"附件 {source} · " +
+                                              ("third.txt" if source == 3 else "same.txt") +
+                                              f" · 第 {line} 行", text)
+                    document = self.download(port, task).decode()
+                    self.assertIn(text, document)
+                    for forbidden in ("CYPRESS-213", "CEDAR-009", "SPICE-314", self.draft):
+                        self.assertNotIn(forbidden, document)
+        self.model.assert_not_called()
+
+    def test_version_changes_final_source_integrity_failure_never_yields_partial_report(self):
+        docs = ("Version: 1.1\nOwner: A", "Version: 1.2\nOwner: B", "Version: 1.3\nOwner: C")
+        reads = [docs[0].encode(), docs[1].encode(), b"Version: 1.4\nOwner: C"]
+        with patch("inbox.Inbox.read_bytes", side_effect=reads) as read, live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            task = api.create('Compare the changes to "Owner" by version across attachments', 3)["batch_id"]
+            for i, body in enumerate(docs, 1):
+                self.upload(api, task, i, body)
+            row = self.finish(api, task, expected="failed")
+            self.assertEqual(read.call_count, 3)
+            self.assertIn("附件完整性检查未通过", row["error"])
+            self.assertIsNone(row["result"])
+            with self.assertRaisesRegex(ClientError, "任务完成后才能查看原文"):
+                api.preview_source(task, 0)
+        self.model.assert_not_called()
+
+    def test_version_changes_does_not_reclassify_open_ended_attachment_or_text_tasks(self):
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            task = api.create("按版本总结负责人变化的原因，顺便判断该信哪份", 2)["batch_id"]
+            for i in (1, 2):
+                self.upload(api, task, i, f"版本：1.{i}\n负责人：隔离样本{i}")
+            self.assertEqual(self.finish(api, task)["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.model.assert_not_called()
+            plain = "解释一下为什么软件项目要使用版本号"
+            task = api.create(plain, 0)["batch_id"]
+            self.assertEqual(self.finish(api, task)["result"],
+                             {"mode": "local-model", "text": self.draft, "files": []})
+        self.model.assert_called_once_with(11434, "synthetic", plain, [])

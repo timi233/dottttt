@@ -35,6 +35,7 @@ from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_chronology import Chronology
 from attachment_evidence_packet import EvidencePacket
 from attachment_mentions import MentionSearch
+from attachment_version_changes import VersionChanges
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
@@ -94,7 +95,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (EvidencePacket, Chronology):
+    for question in (VersionChanges, EvidencePacket, Chronology):
         answer = question.parse(instruction)
         if answer is not None:
             return answer
@@ -730,7 +731,7 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
-        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology)):
+        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.
             expected = task["expected"] if task["expected"] is not None else len(task["files"])

@@ -71,6 +71,20 @@ class PreparedDesktopPhoneSetup:
 
 
 @dataclass(frozen=True)
+class DesktopPhoneReadiness:
+    """Operator-facing status only; no data or object that can start a host."""
+    workspace_state: str
+    title: str
+    pairing: str = "配对：未启动。本窗口没有可给手机使用的配对卡。"
+    text: str = "手机续聊：Windows 安装版还没有能连接真机的入口，证书检查通过也不能连接。"
+    attachments: str = "手机上传三份文件：尚不可用。桌面仍可处理支持的文本附件。"
+
+    @property
+    def detail(self):
+        return "\n".join((self.pairing, self.text, self.attachments))
+
+
+@dataclass(frozen=True)
 class DesktopPhoneSetupResult:
     view: DesktopPhoneSetupView
     prepared: PreparedDesktopPhoneSetup | None = field(default=None, repr=False, compare=False)
@@ -221,13 +235,41 @@ def _offline_tls(cert, key, trust):
     return _verified_handshake(server, client, _LOOPBACK)
 
 
+def _confirmed(context, confirmed_thread_id):
+    return (type(context) is DesktopPhoneContext and type(context.selected_thread_id) is str
+            and _THREAD.fullmatch(context.selected_thread_id) is not None and type(confirmed_thread_id) is str
+            and confirmed_thread_id == context.selected_thread_id)
+
+
+def _check_workspace(paths, context):
+    if type(context.assistant) is not AssistantStore:
+        raise ValueError("expected existing local store")
+    path, info = paths.check(context.workspace_db, private=os.name == "nt")
+    paths.check(path.parent, directory=True, private=True)
+    if not _current_thread_exists(context, path) or _identity(path.lstat()) != _identity(info):
+        raise ValueError("workspace or conversation changed")
+    return path, info
+
+
+def check_desktop_phone_readiness(*, enabled=False, context=None, confirmed_thread_id=None):
+    """Read-only Windows ordinary-setup check, not an approval or a live route probe."""
+    if enabled is not True:
+        return DesktopPhoneReadiness("unchecked", "尚未检查本机工作区")
+    if not _confirmed(context, confirmed_thread_id):
+        return DesktopPhoneReadiness("not_confirmed", "请先确认选中的现有会话")
+    with ExitStack() as held:
+        try:
+            _check_workspace(_LocalPaths(held), context)
+        except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
+            return DesktopPhoneReadiness("unavailable", "未能核对当前会话和私有工作区")
+    return DesktopPhoneReadiness("local_scope_only", "已核对当前会话和工作区，尚不能连接手机")
+
+
 def check_desktop_phone_setup(*, enabled=False, context=None, confirmed_thread_id=None, tls_files=None):
     """Return safe native UI text and, if checked, non-operational owner evidence."""
     if enabled is not True:
         return _result("disabled")
-    if (type(context) is not DesktopPhoneContext or type(context.selected_thread_id) is not str
-            or _THREAD.fullmatch(context.selected_thread_id) is None or type(confirmed_thread_id) is not str
-            or confirmed_thread_id != context.selected_thread_id):
+    if not _confirmed(context, confirmed_thread_id):
         return _result("confirm_conversation")
     match = _MODEL_URL.fullmatch(context.model_url) if type(context.model_url) is str else None
     try:
@@ -237,16 +279,10 @@ def check_desktop_phone_setup(*, enabled=False, context=None, confirmed_thread_i
         LoopbackMobileTextProvider(context.model, int(match[1]), enabled=False)
     except ValueError:
         return _result("local_model_required")
-    if type(context.assistant) is not AssistantStore:
-        return _result("workspace_unavailable")
-
     with ExitStack() as held:
         paths = _LocalPaths(held)
         try:
-            path, db = paths.check(context.workspace_db, private=os.name == "nt")
-            paths.check(path.parent, directory=True, private=True)
-            if not _current_thread_exists(context, path):
-                return _result("workspace_unavailable")
+            path, db = _check_workspace(paths, context)
         except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
             return _result("workspace_unavailable")
         if type(tls_files) is not DesktopPhoneTLSFiles:

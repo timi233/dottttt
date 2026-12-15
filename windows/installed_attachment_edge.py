@@ -26,6 +26,7 @@ INSTALLED_LAUNCHER = "windows_launcher"
 SUITES = (
     ("test_openqa_publication.OpenQAPublicationTests", 8),
     ("test_attachment_chronology.TestAttachmentChronology", 15),
+    ("test_attachment_version_changes.TestAttachmentVersionChanges", 12),
     ("test_attachment_mentions.MentionTests", 4),
     ("test_grounded_attachment_answer.GroundedAttachmentAnswer", 6),
     ("test_mobile_first_party_attachment_host_tls.BrowserAttachmentHostTLS", 2),
@@ -34,7 +35,7 @@ SUITES = (
 )
 REQUIRED = frozenset({
     "assistant_store", "attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
-    "attachment_mentions", "inbox", "literal_fields", "openqa_publication", "server",
+    "attachment_mentions", "attachment_version_changes", "inbox", "literal_fields", "openqa_publication", "server",
     "mobile_first_party_host", "mobile_first_party_attachments",
     "mobile_first_party_attachment_protocol",
 })

@@ -6,7 +6,8 @@ from threading import Event, Thread
 import unicodedata
 
 from mobile_desktop_phone_setup import (
-    DesktopPhoneContext, DesktopPhoneSetupView, DesktopPhoneTLSFiles, check_desktop_phone_setup,
+    DesktopPhoneContext, DesktopPhoneReadiness, DesktopPhoneSetupView, DesktopPhoneTLSFiles,
+    check_desktop_phone_readiness, check_desktop_phone_setup,
 )
 
 
@@ -57,6 +58,10 @@ class DesktopPhoneSetupPreview:
     @property
     def busy(self):
         return self._pending is not None
+
+    @property
+    def can_check_readiness(self):
+        return not (self.closed or self.stale or self.busy)
 
     @property
     def can_choose(self):
@@ -116,8 +121,15 @@ class DesktopPhoneSetupPreview:
     def begin(self):
         if not self._scope_current() or not self.can_check:
             return False
-        target = self._target.context
         files = DesktopPhoneTLSFiles(**self._paths)
+        return self._start_check(self._target.context, files)
+
+    def begin_readiness(self):
+        if not self._scope_current() or not self.can_check_readiness:
+            return False
+        return self._start_check(self._target.context, None)
+
+    def _start_check(self, target, files):
         result_box, cancelled = SimpleQueue(), Event()
         self._pending = (result_box, cancelled)
         self.notice = _CHECKING
@@ -126,13 +138,19 @@ class DesktopPhoneSetupPreview:
             if cancelled.is_set():
                 return
             try:
-                result = check_desktop_phone_setup(enabled=True, context=target,
-                    confirmed_thread_id=target.selected_thread_id, tls_files=files)
-                view = result.view
+                if files is None:
+                    view = check_desktop_phone_readiness(enabled=True, context=target,
+                                                        confirmed_thread_id=target.selected_thread_id)
+                    kind = DesktopPhoneReadiness
+                else:
+                    view = check_desktop_phone_setup(enabled=True, context=target,
+                        confirmed_thread_id=target.selected_thread_id, tls_files=files).view
+                    kind = DesktopPhoneSetupView
+                view = view if type(view) is kind else None
             except Exception:
                 view = None  # No paths, exceptions, or diagnostic secrets in Tk/logs.
             if not cancelled.is_set():
-                result_box.put(view if type(view) is DesktopPhoneSetupView else None)
+                result_box.put(view)
 
         try:
             _launch(check)
@@ -152,6 +170,8 @@ class DesktopPhoneSetupPreview:
         self._pending = None
         if view is None:
             self.notice = _FAILED
+        elif type(view) is DesktopPhoneReadiness:
+            self.notice = (view.title, view.detail)
         elif view.state == "validated_local_only":
             self.notice = ("只完成检查 · 尚未配对", view.detail)
         else:
@@ -167,7 +187,7 @@ class DesktopPhoneSetupDialog:
         self._timer = None
         win.title("手机续聊设置检查")
         win.transient(parent)
-        win.minsize(420, 365)
+        win.minsize(460, 470)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda _event: self.close())
         win.bind("<Destroy>", self._destroyed, add="+")
@@ -181,6 +201,15 @@ class DesktopPhoneSetupDialog:
         self.preview = DesktopPhoneSetupPreview(target, current_target, choose_file)
         body = ttk.Frame(win, padding=(20, 17))
         body.pack(fill="both", expand=True)
+        # Reserve the full action strip first. Long results or a larger system
+        # font must not push the actions outside a resized window.
+        bar = ttk.Frame(body)
+        bar.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
+        self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
+        self._check.pack(side="right", padx=(0, 8))
+        self._readiness = ttk.Button(bar, text="检查是否能连接手机", command=self._begin_readiness)
+        self._readiness.pack(side="left")
         ttk.Label(body, text="预览 · 仅本机").pack(anchor="w")
         ttk.Label(body, text="手机续聊设置检查", font=("TkDefaultFont", 15, "bold")).pack(anchor="w", pady=(3, 5))
         ttk.Label(body, text="当前会话：" + _short_title(target.title), wraplength=410,
@@ -202,11 +231,6 @@ class DesktopPhoneSetupDialog:
         self._heading, self._detail = tk.StringVar(master=win), tk.StringVar(master=win)
         ttk.Label(body, textvariable=self._heading, font=("TkDefaultFont", 10, "bold")).pack(anchor="w", pady=(8, 1))
         ttk.Label(body, textvariable=self._detail, wraplength=410, justify="left").pack(anchor="w")
-        bar = ttk.Frame(body)
-        bar.pack(fill="x", pady=(10, 0))
-        ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
-        self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
-        self._check.pack(side="right", padx=(0, 8))
         self._render()
         self._timer = win.after(100, self._pump)
 
@@ -219,6 +243,10 @@ class DesktopPhoneSetupDialog:
         self.preview.begin()
         self._render()
 
+    def _begin_readiness(self):
+        self.preview.begin_readiness()
+        self._render()
+
     def _render(self):
         self._heading.set(self.preview.notice[0])
         self._detail.set(self.preview.notice[1])
@@ -226,6 +254,7 @@ class DesktopPhoneSetupDialog:
             self._choices[role].set("已选择" if self.preview.chosen(role) else "未选择")
             button.configure(state="normal" if self.preview.can_choose else "disabled")
         self._check.configure(state="normal" if self.preview.can_check else "disabled")
+        self._readiness.configure(state="normal" if self.preview.can_check_readiness else "disabled")
 
     def _pump(self):
         self._timer = None

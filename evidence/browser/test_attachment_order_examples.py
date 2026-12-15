@@ -45,6 +45,7 @@ class AttachmentOrderExamples(TestCase):
         guide = node("#orderGuide")
         date = node('[data-order-example="date"]')
         version = node('[data-order-example="version"]')
+        changes = node('[data-order-example="changes"]')
 
         def upload(bodies):
             expect(picker).to_be_enabled()
@@ -57,7 +58,7 @@ class AttachmentOrderExamples(TestCase):
             for width in (320, 390, 430, 1280):
                 page.set_viewport_size({"width": width, "height": 640})
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
-                for control in (guide.locator("summary"), date, version):
+                for control in (guide.locator("summary"), date, version, changes):
                     box = control.bounding_box()
                     self.assertGreaterEqual(box["x"], 0)
                     self.assertLessEqual(box["x"] + box["width"], width)
@@ -88,7 +89,7 @@ class AttachmentOrderExamples(TestCase):
             expect(node("#sourceName")).to_have_text(title)
             expect(node("#sourceBody")).to_have_text(body)
         before = list(posts)
-        date.click()
+        changes.click()
         expect(prompt).to_have_value("保留这份草稿  ")
         expect(node("#textOnly")).to_be_checked()
         expect(count).to_have_value("3")
@@ -102,6 +103,9 @@ class AttachmentOrderExamples(TestCase):
         for button, question, bodies, verdict in (
             (date, "按日期排序", ("日期：2024-02-29", "Date: 2023-03-01"), "最晚日期 · 2024-02-29：附件 1"),
             (version, "按版本号排序", ("版本号：1.2", "Version: 1.10"), "最高版本 · 1.10：附件 2"),
+            (changes, "按版本比较这些附件的「负责人」",
+             ("版本号：1.10\n值班人：青竹", "Version: 1.2\n值班人：晴岚"),
+             "1.2 → 1.10：变化"),
         ):
             node("#list button").last.click()
             expect(node("#withheldNote")).to_be_visible()
@@ -110,6 +114,10 @@ class AttachmentOrderExamples(TestCase):
             button.press("Enter")
             expect(prompt).to_have_value(question)
             expect(prompt).to_be_focused()
+            if button == changes:
+                self.assertEqual(prompt.evaluate("el => el.value.slice(el.selectionStart, el.selectionEnd)"), "负责人")
+                page.keyboard.insert_text("值班人")
+                expect(prompt).to_have_value("按版本比较这些附件的「值班人」")
             expect(count).to_have_value(count_expected)
             expect(node("#textOnly")).not_to_be_checked()
             self.assertEqual(posts, before)
@@ -125,7 +133,7 @@ class AttachmentOrderExamples(TestCase):
             count_expected = ""
             node("#new").click()
 
-        self.assertEqual(len(api.tasks()), 3)
+        self.assertEqual(len(api.tasks()), 4)
         self.assertEqual(api.task(original["batch_id"]), original)
         self.assertEqual(errors, [])
         model.assert_not_called()

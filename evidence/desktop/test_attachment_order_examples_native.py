@@ -68,7 +68,7 @@ class AttachmentOrderExamplesNative(TestCase):
         view.count.insert(0, "2")
         view.text_only.set(True)
         view.toggle_mode()
-        for button in (view.date_btn, view.version_btn):
+        for button in (view.date_btn, view.version_btn, view.version_change_btn):
             self.assertTrue(button.winfo_ismapped())
             self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
             button.invoke()
@@ -91,5 +91,13 @@ class AttachmentOrderExamplesNative(TestCase):
         text = confirm_and_attach(("日期：2024-02-29", "备注：无日期"))
         self.assertIn("未排序", text)
         self.assertNotIn("最晚日期", text)
+        view.version_change_btn.invoke()
+        self.assertEqual(view.prompt.get("1.0", "end-1c"), "按版本比较这些附件的「负责人」")
+        self.assertEqual(view.prompt.get("sel.first", "sel.last"), "负责人")
+        self.assertEqual(len(api.tasks()), 3)
+        view.count.insert(0, "2")
+        text = confirm_and_attach(("版本号：1.10\n负责人：青竹", "Version: 1.2\n负责人：晴岚"))
+        self.assertIn("1.2 → 1.10：变化", text)
+        self.assertNotIn("OLD-RIVER", text)
         self.assertEqual(api.task(original["batch_id"]), original)
         model.assert_not_called()

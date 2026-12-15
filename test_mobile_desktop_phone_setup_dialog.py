@@ -79,6 +79,25 @@ class PreviewHeadlessTests(unittest.TestCase):
             self.assertEqual(self.state.notice[0], "只完成检查 · 尚未配对")
             self.assertNotIn(_PRIVATE, repr(self.state.notice))
 
+    def test_late_readiness_cannot_be_applied_to_another_selection(self):
+        prior = self.target
+
+        def check(**kwargs):
+            self.assertEqual(kwargs, dict(enabled=True, context=prior.context, confirmed_thread_id=_A))
+            self.current = replace(prior, selection_generation=13)
+            return dialog.DesktopPhoneReadiness("local_scope_only", "过时的检查")
+
+        with patch.object(dialog, "_launch", side_effect=lambda fn: fn()), \
+             patch.object(dialog, "check_desktop_phone_readiness", side_effect=check) as check_call:
+            self.assertTrue(self.state.can_check_readiness)
+            self.assertTrue(self.state.begin_readiness())
+            self.assertFalse(self.state.begin_readiness())
+            self.state.poll()
+            self.assertEqual(self.state.notice, dialog._STALE)
+            check_call.assert_called_once()
+            self.assertFalse(self.state.can_check_readiness)
+            self.assertEqual(self.picks, [])
+
     def test_cancelled_picker_discards_this_choice_only_and_no_automatic_retry(self):
         with patch.object(dialog, "check_desktop_phone_setup", side_effect=AssertionError("no check")):
             self.choose_all()
@@ -197,7 +216,7 @@ class PreviewHeadlessTests(unittest.TestCase):
         panel._detail, panel._heading = variable(), variable()
         panel._buttons = {role: Mock() for role in _ROLES}
         panel._choices = {role: variable() for role in _ROLES}
-        panel._check = Mock()
+        panel._check, panel._readiness = Mock(), Mock()
         self.state.pick("private_key")
         panel._render()
         panel._choices["private_key"].set.assert_called_once_with("已选择")
@@ -254,7 +273,6 @@ class NativeSetupPreviewTk(unittest.TestCase):
         self.app = resources.enter_context(closing(AssistantStore(self.db)))
         self.thread, self.other = (self.app.new_thread(name) for name in ("预览会话甲", "预览会话乙"))
         type(self).tls = home
-        self.cert, self.key = self.pair("disposable", "IP:127.0.0.1")
         self.backend = launcher.Backend(self.db, 8765, _MODEL, _MODEL_URL)
         self.backend._thread = SimpleNamespace(is_alive=lambda: True)
         self.backend._server = SimpleNamespace(assistant=SimpleNamespace(store=self.app))
@@ -326,6 +344,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             yield
 
     def test_existing_button_opens_previews_checks_disposable_cert_and_does_not_pair(self):
+        self.cert, self.key = self.pair("disposable", "IP:127.0.0.1")
         self.window.activate(self.thread["id"])
         expected = self.backend.phone_setup_context(self.thread["id"])
         self.assertIs(expected.assistant, self.app)
@@ -360,6 +379,39 @@ class NativeSetupPreviewTk(unittest.TestCase):
             self.assertTrue(panel.preview.closed)
             self.assertTrue(all(not panel.preview.chosen(r) for r in _ROLES))
         self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
+
+    def test_check_real_phone_from_installed_setup_without_cert_or_model_and_never_arms_pairing(self):
+        ctx = self.backend.phone_setup_context
+        self.window._phone_setup_context = lambda tid: replace(ctx(tid), model=None)
+        self.window.activate(self.thread["id"])
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as pick, \
+             patch.object(dialog, "check_desktop_phone_setup") as tls, \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            self.window.mobile_button.invoke()
+            panel = self.window._phone_setup_dialog
+            self._watch_panel(panel)
+            self.assertIn("disabled", panel._check.state())
+            self.assertTrue(panel._readiness.instate(["!disabled"]))
+            panel._readiness.invoke()
+            self.pump(lambda: "尚不能连接手机" in panel._heading.get())
+            for explanation in ("未启动", "Windows 安装版", "手机上传三份文件：尚不可用", "桌面仍可处理"):
+                self.assertIn(explanation, panel._detail.get())
+            width, height = panel.window.minsize()
+            panel.window.geometry(f"{width}x{height}")
+            self.root.update()
+            for control in (panel._readiness, panel._check):
+                self.assertTrue(control.winfo_viewable())
+                self.assertGreaterEqual(control.winfo_height(), control.winfo_reqheight())
+                self.assertLessEqual(control.winfo_rooty() + control.winfo_height(),
+                                     panel.window.winfo_rooty() + panel.window.winfo_height())
+            self.assertIsNone(self.window._mobile_dialog)
+            self.assertTrue(all(not panel.preview.chosen(r) for r in _ROLES))
+            for tool in (pick, tls, pairing):
+                tool.assert_not_called()
+            self.window.activate(self.other["id"])
+            self.assertEqual(panel._heading.get(), "当前会话已变化")
+            self.assertIn("disabled", panel._readiness.state())
+            self.window.close_phone_setup()
 
     def test_no_selected_thread_or_cancelled_picker_never_validates(self):
         with self.offline(), patch("tkinter.filedialog.askopenfilename", side_effect=[""]) as pick, \
