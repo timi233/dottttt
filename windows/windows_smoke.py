@@ -474,6 +474,47 @@ def browser_task_link(page, port, marker, task_id, *, verify_after_restart=False
     assert posts == ([] if verify_after_restart else [home + link_path])
 
 
+def resume_chat_browser_flow(port, pending):
+    """Fresh installed Edge window explicitly submits only the remaining source."""
+    from playwright.sync_api import expect, sync_playwright
+
+    home = f"http://127.0.0.1:{port}"
+    upload_url = home + pending.task + "/files"
+    name, body = installed_chat_batch.FILES[2]
+    original = body.encode("utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge", headless=True)
+        try:
+            page = browser.new_page()
+            errors, writes = [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda req: writes.append(req) if req.method == "POST" else None)
+            page.goto(home + "/assistant")
+            page.locator(f'#threads [data-thread-id="{pending.other}"]').click()
+            expect(page.locator("#linkedTaskList [data-continue-batch]")).to_have_count(0)
+            page.locator(f'#threads [data-thread-id="{pending.thread}"]').click()
+            page.locator(f'#linkedTaskList [data-continue-batch="{pending.task_id}"]').click()
+            expect(page.locator("#chatResumeFiles")).to_be_visible()
+            submit = page.locator("#chatResumeSubmit")
+            expect(submit).to_be_disabled()
+            with page.expect_file_chooser() as choose:
+                page.locator("#chatResumeAdd").click()
+            choose.value.set_files([{"name": name, "mimeType": "text/plain", "buffer": original}])
+            expect(submit).to_be_enabled()
+            assert writes == [], "reselecting a file sent it before the user continued"
+            with page.expect_response(lambda r: r.url == upload_url and r.request.method == "POST") as sent:
+                submit.click()
+            assert sent.value.ok
+            expect(page.locator("#chatResumeFiles")).to_be_hidden()
+            assert [(req.url, req.post_data_json) for req in writes] == [(upload_url, {
+                "event_id": pending.request_id + ":2", "filename": name,
+                "data": b64encode(original).decode("ascii"),
+            })], "resume should neither register a task nor upload earlier sources"
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
 def browser_flow(port, marker, phase, evidence=None):
     from playwright.sync_api import sync_playwright
 
@@ -775,7 +816,7 @@ def test_install(setup, tmp):
             elif phase == "dismiss":
                 chronology = installed_chronology.collect(port)
                 worksheet = installed_xlsx.collect(port)
-                inline = installed_chat_batch.complete(port, inline)
+                inline = installed_chat_batch.complete(port, inline, reselect=resume_chat_browser_flow)
             elif phase == "verify-dismissed":
                 installed_chronology.verify_restart(port, chronology)
                 installed_xlsx.verify_restart(port, worksheet)

@@ -214,7 +214,7 @@ class ChatAttachmentBatchBrowser(TestCase):
             side = ctx.new_page()
             try:
                 side.goto(origin + "/#task=" + key)
-                expect(side.locator("#hint")).to_contain_text("原会话提交")
+                expect(side.locator("#hint")).to_contain_text("回到原会话续传")
                 expect(side.locator("#add")).to_be_hidden()
             finally:
                 side.close()

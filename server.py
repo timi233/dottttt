@@ -56,6 +56,7 @@ SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(/d
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
+CHAT_ATTACHMENT_RECOVERY_LIMIT = 8
 _SHA256_HEX = re.compile(r"[a-f0-9]{64}\Z")
 CHAT_TASK_LINK_LIMIT = 20
 _MOBILE_LITERAL_RESULT_BYTES = 4096
@@ -118,6 +119,26 @@ def _unique_json_object(pairs):
             raise Problem(400, "批次登记不接受重复 JSON 字段。")
         result[key] = value
     return result
+
+
+def _inline_manifest(files, expected):
+    if type(files) is not list or len(files) != expected:
+        raise Problem(400, "批次登记需有有效请求编号、任务说明和 1–8 份附件的预检清单。")
+    manifest = []
+    for item in files:
+        if type(item) is not dict or set(item) != {"filename", "sha256"}:
+            raise Problem(400, "每份附件须提供文件名和 SHA-256。")
+        name, digest = item["filename"], item["sha256"]
+        if (type(name) is not str or _unsafe(name)
+                or Path(name).suffix.lower() not in TYPES | {".xlsx"}
+                or type(digest) is not str or not _SHA256_HEX.fullmatch(digest)):
+            raise Problem(400, "附件名称、类型或 SHA-256 不符合要求。")
+        try:
+            _filename(name)
+        except ValueError:
+            raise Problem(400, "附件名称不符合要求。") from None
+        manifest.append({"filename": name, "sha256": digest})
+    return manifest
 
 
 def desktop_lookup(instruction, *, expected=None):
@@ -271,6 +292,8 @@ class Workbench:
             instruction_sha256 TEXT NOT NULL,
             expected INTEGER NOT NULL CHECK(expected BETWEEN 1 AND 8),
             manifest TEXT NOT NULL)""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS workbench_chat_batch_thread "
+                        "ON workbench_chat_batch_requests(assistant_thread_id)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_mobile_literal_results(
             task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id) ON DELETE CASCADE,
             projection BLOB NOT NULL CHECK(typeof(projection)='blob' AND length(projection) BETWEEN 2 AND 4096)
@@ -512,6 +535,68 @@ class Workbench:
                 raise
             return {"task_id": task_id}
 
+    def chat_attachment_batches(self, thread_id):
+        """Read current recoverable local receipts, never attachment BLOBs."""
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                self._require_assistant_thread(thread_id)
+                rows = self.db.execute("""SELECT r.request_id, r.batch_id, r.manifest, r.expected,
+                           r.instruction_sha256, b.instruction, b.scope, w.thread AS owner_thread
+                    FROM workbench_chat_batch_requests r
+                    JOIN workbench_chat_task_links l ON l.task_id=r.batch_id
+                    JOIN workbench_tasks w ON w.id=r.batch_id
+                    JOIN batches b ON b.id=r.batch_id
+                    WHERE r.assistant_thread_id=? AND l.assistant_thread_id=r.assistant_thread_id
+                      AND b.state='collecting' AND r.expected=b.expected
+                      AND r.expected BETWEEN 1 AND ?
+                      AND w.outcome IS NULL AND w.result IS NULL AND w.error IS NULL
+                      AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 32768
+                      AND length(CAST(r.manifest AS BLOB)) BETWEEN 2 AND 16384
+                      AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.batch_id=b.id)
+                      AND NOT EXISTS (SELECT 1 FROM workbench_feishu_jobs f WHERE f.id=b.id)
+                      AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations n WHERE n.batch_id=b.id)
+                    ORDER BY r.rowid DESC LIMIT ?""",
+                    (thread_id, CHAT_ATTACHMENT_BATCH_LIMIT, CHAT_ATTACHMENT_RECOVERY_LIMIT)).fetchall()
+                batches = []
+                for row in rows:
+                    item = self._recover_one_chat_batch(row)
+                    if item is not None:
+                        batches.append(item)
+                return {"batches": batches}
+            finally:
+                self.db.rollback()
+
+    def _recover_one_chat_batch(self, row):
+        rid, batch, owner = (row[k] for k in ("request_id", "batch_id", "owner_thread"))
+        if not all(type(key) is str and TASK_ID.fullmatch(key) for key in (rid, batch, owner)):
+            return None
+        scope = _scope_key(self.scope(owner))
+        instruction = row["instruction"]
+        expected = row["expected"]
+        if (row["scope"] != scope or type(instruction) is not str or not instruction.strip()
+                or len(instruction) > 8192 or type(expected) is not int
+                or hashlib.sha256(instruction.encode("utf-8")).hexdigest() != row["instruction_sha256"]):
+            return None
+        try:
+            files = _inline_manifest(json.loads(row["manifest"], object_pairs_hook=_unique_json_object), expected)
+        except (Problem, ValueError, TypeError, RecursionError):
+            return None
+        # A fully sealed batch does not belong in recovery. Only the original
+        # ordered, committed prefix counts; a gap fails the whole receipt.
+        # Read name/digest/event and only BLOB type/size, never the contents.
+        prefix = self.db.execute("""SELECT scope,event_id,filename,digest,
+                    typeof(content)='blob' AND length(content)<=? AS stored
+                FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (FILE_LIMIT, batch, expected)).fetchall()
+        if len(prefix) >= expected or any(
+                entry["scope"] != scope or entry["event_id"] != f"{rid}:{i}"
+                or entry["stored"] != 1 or entry["filename"] != files[i]["filename"]
+                or entry["digest"] != files[i]["sha256"]
+                for i, entry in enumerate(prefix)):
+            return None
+        return {"request_id": rid, "task_id": batch, "instruction": instruction,
+                "files": files, "received": len(prefix)}
+
     def new_chat_batch(self, thread_id, payload):
         """Create one local attachment task and its exact chat link atomically."""
         if (type(thread_id) is not str or not TASK_ID.fullmatch(thread_id)
@@ -523,20 +608,7 @@ class Workbench:
                 or type(expected) is not int or not 1 <= expected <= CHAT_ATTACHMENT_BATCH_LIMIT
                 or type(files) is not list or len(files) != expected):
             raise Problem(400, "批次登记需有有效请求编号、任务说明和 1–8 份附件的预检清单。")
-        manifest = []
-        for item in files:
-            if type(item) is not dict or set(item) != {"filename", "sha256"}:
-                raise Problem(400, "每份附件须提供文件名和 SHA-256。")
-            name, digest = item["filename"], item["sha256"]
-            if (type(name) is not str or _unsafe(name)
-                    or Path(name).suffix.lower() not in TYPES | {".xlsx"}
-                    or type(digest) is not str or not _SHA256_HEX.fullmatch(digest)):
-                raise Problem(400, "附件名称、类型或 SHA-256 不符合要求。")
-            try:
-                _filename(name)
-            except ValueError:
-                raise Problem(400, "附件名称不符合要求。") from None
-            manifest.append({"filename": name, "sha256": digest})
+        manifest = _inline_manifest(files, expected)
         encoded_manifest = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False)
         instruction_digest = hashlib.sha256(instruction.encode("utf-8")).hexdigest()
 
@@ -1185,7 +1257,10 @@ class Handler(BaseHTTPRequestHandler):
                 if chat_links:
                     return self.reply(200, wb.chat_task_links(chat_links[1]))
                 if chat_batch:
-                    raise Problem(404, "未找到此接口。")
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if site and site != ["same-origin"]:
+                        raise Problem(403, "请从本机助理页面恢复附件。")
+                    return self.reply(200, wb.chat_attachment_batches(chat_batch[1]))
                 if self.path == "/api/assistant":
                     snapshot = self.server.assistant.handle("GET", self.path)
                     return self.reply(200, {**snapshot, "inline_attachments_enabled": True})

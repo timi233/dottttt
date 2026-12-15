@@ -93,7 +93,7 @@ def collect(port):
     return pending
 
 
-def complete(port, pending):
+def complete(port, pending, *, reselect=None):
     saved = request(port, pending.task)
     assert saved["ready"] == 2 and saved["result"] is None and not alerts(port, pending)
     assert saved["inline_collecting"] is True
@@ -101,7 +101,10 @@ def complete(port, pending):
     assert upload(port, pending, 0) == saved
     upload(port, pending, 2, status=409, data=b64encode(b"Changed synthetic file").decode())
     assert request(port, pending.task) == saved and not alerts(port, pending)
-    upload(port, pending, 2)
+    if reselect is None:
+        upload(port, pending, 2)
+    else:
+        reselect(port, pending)
     end = monotonic() + 8
     while (row := request(port, pending.task))["state"] not in ("complete", "failed") and monotonic() < end:
         sleep(.02)

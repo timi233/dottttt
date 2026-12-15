@@ -15,6 +15,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 .chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+.resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
 .inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 /* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
@@ -47,7 +48,20 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </section>
 <div class="messages" id="messages" aria-label="会话历史" tabindex="0"></div>
 <section id="linkedTaskTray" class="proposal-tray" aria-labelledby="linkedTaskTitle" hidden>
-<h3 id="linkedTaskTitle">本会话的附件任务</h3><ul id="linkedTaskList" class="proposal-list" aria-live="polite"></ul></section>
+<h3 id="linkedTaskTitle">本会话的附件任务</h3><ul id="linkedTaskList" class="proposal-list" aria-live="polite"></ul>
+<section id="chatResumeFiles" class="resume-box" aria-labelledby="chatResumeTitle" hidden>
+<h4 id="chatResumeTitle" tabindex="-1">继续上传原附件</h4>
+<p id="chatResumeInstruction" class="wrap"></p>
+<p id="chatResumeCount" class="meta"></p>
+<p class="meta">按下面顺序重选还缺的原文件，可分次选择。只核对原件，不新建任务。切换会话会清除本页待选内容。</p>
+<ol id="chatResumeMissing" class="resume-files"></ol>
+<input id="chatResumePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx" hidden>
+<div class="line"><button id="chatResumeAdd" type="button" class="quiet">选择缺少的附件</button>
+<button id="chatResumeSubmit" type="button">继续原附件任务</button>
+<button id="chatResumeReset" type="button" class="quiet">重新选择</button>
+<button id="chatResumeCancel" type="button" class="quiet">关闭</button></div>
+<p id="chatResumeStatus" class="meta" role="status"></p>
+</section></section>
 <section class="proposal-tray" id="proposalTray" aria-labelledby="proposalTitle" hidden>
 <h3 id="proposalTitle" tabindex="-1">本机会话提议</h3><ul class="proposal-list" id="proposalList" aria-live="polite"></ul>
 </section>
@@ -111,8 +125,10 @@ const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
 const linkedTaskState=Object.freeze({collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'未完成'});
 let linkedTaskRevision=0, linkedTaskRows=[], linkedTaskTimer=null;
 let linkedTaskDetails=new Map();
+let resumeDraft=null,resumePicker=null,resumeListKey='';
+const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const chatFileDrafts=new Map(), parkedComposer=new Map();
-const CHAT_FILES_MAX=8, CHAT_FILE_BYTES=256*1024;
+const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="";
 const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
@@ -205,7 +221,7 @@ function msgList(messages,scroll=false){
 function drawLinkedTasks(){
  const list=$('linkedTaskList');list.replaceChildren();
  $('linkedTaskTray').hidden=!linkedTaskRows.length;
- for(const {task_id,state:taskState,inline,detail} of linkedTaskRows){
+ for(const {task_id,state:taskState,inline,detail,resume} of linkedTaskRows){
   const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
   const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
   link.href='/#task='+task_id;
@@ -224,11 +240,23 @@ function drawLinkedTasks(){
      output.tabIndex=0;output.setAttribute('aria-label','本会话的附件结果');row.append(output);
     }else if(taskState==='failed'&&typeof detail.error==='string')row.append(tag('p',detail.error,'meta wrap'));
    }
-   if(taskState==='collecting')row.append(tag('p','附件尚未收齐。仅提交时的页面可重试同一批；若已关闭，需重新选择原件并发送新任务。','meta wrap'));
-   else if(taskState==='complete'){link.textContent='原件与导出';row.append(link)}
+   if(taskState==='collecting'){
+    const own=resume&&chatFileDraft()?.attempt?.manifest.request_id===resume.request_id;
+    row.append(tag('p',own?'附件尚未收齐，可用本页的「重试同一附件任务」。':
+      resume?`本机已保存 ${resume.received} / ${resume.files.length} 份。可重新选择剩余原件，继续这一批。`:
+      '附件尚未收齐，目前无法核对续传记录。请刷新本会话后再试。','meta wrap'));
+    if(resume&&!own){
+     const open=btn('继续上传',()=>openChatResume(task_id));
+     open.dataset.continueBatch=task_id;open.disabled=sending||threadBusy;
+     open.setAttribute('aria-controls','chatResumeFiles');
+     open.setAttribute('aria-expanded',String(resumeDraft?.item.task_id===task_id));
+     const actions=tag('div',null,'line');actions.append(open);row.append(actions);
+    }
+   }else if(taskState==='complete'){link.textContent='原件与导出';row.append(link)}
   }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
   list.append(row);
  }
+ renderChatResume();
 }
 function resetLinkedTasks(){
  ++linkedTaskRevision;clearTimeout(linkedTaskTimer);linkedTaskRows=[];linkedTaskDetails=new Map();drawLinkedTasks();
@@ -241,6 +269,8 @@ async function loadLinkedTasks(thread){
   const result=await api(linkedTasksPath(thread));
   if(!current()||!Array.isArray(result.tasks))return;
   const links=result.tasks.slice(0,20).filter(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state));
+  const pending=state.inline_attachments_enabled&&links.some(row=>row.inline===true&&row.state==='collecting')?
+   getChatResumes(thread).catch(()=>[]):Promise.resolve([]);
   const rows=await Promise.all(links.map(async link=>{
    if(link.inline!==true)return link;
    const cached=linkedTaskDetails.get(link.task_id);
@@ -255,7 +285,11 @@ async function loadLinkedTasks(thread){
     return {...link,state:detail.state,detail};
    }catch{return link}
   }));
+  const resumeRows=await pending;
   if(!current())return;
+  for(const row of rows){
+   if(row.inline===true&&row.state==='collecting')row.resume=resumeRows.find(r=>r.task_id===row.task_id);
+  }
   if(JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
   if(rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
    linkedTaskTimer=setTimeout(()=>void loadLinkedTasks(thread),850);
@@ -263,6 +297,7 @@ async function loadLinkedTasks(thread){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
+ resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
  if(!chatFileDrafts.size&&!parkedComposer.size)return;
  const previous=chatFileDraft(),text=$('prompt').value;
@@ -350,17 +385,18 @@ async function postChatFiles(path,payload,accepted){
   return body;
  }finally{clearTimeout(timer)}
 }
+async function freezeChatFile(file){
+ const bytes=new Uint8Array(await file.arrayBuffer());
+ if(bytes.length!==file.size||bytes.length>CHAT_FILE_BYTES)throw Error('无法读取原文件，或文件超过 256 KiB。');
+ let binary='';
+ for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+ const sha256=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+ return Object.freeze({filename:file.name,sha256,data:btoa(binary)});
+}
 async function freezeChatFiles(draft,raw){
  const parts=[];
- for(const file of draft.files){
-  const bytes=new Uint8Array(await file.arrayBuffer());
-  if(bytes.length!==file.size||bytes.length>CHAT_FILE_BYTES)throw Error('读取的文件已变化，请移除后重新选择。');
-  let binary='';
-  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-  const sha256=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
-  parts.push(Object.freeze({filename:file.name,sha256,data:btoa(binary)}));
- }
+ for(const file of draft.files)parts.push(await freezeChatFile(file));
  const request_id=crypto.randomUUID().replaceAll('-','');
  if(!isTaskId(request_id))throw Error('浏览器无法创建安全任务编号。');
  const files=Object.freeze(parts.map(({filename,sha256})=>Object.freeze({filename,sha256})));
@@ -418,6 +454,147 @@ $('chatDiscardFiles').onclick=()=>{
  if(!confirm('清除此页的待发文件？已保存在本机的附件任务不会删除。'))return;
  chatFileDrafts.delete(draft.thread);
  renderKey='';draw();say('本页待发附件已清除；不影响本机已保存的任务。');
+};
+function validResume(entry){
+ if(!isTaskId(entry?.request_id)||!isTaskId(entry.task_id)||typeof entry.instruction!=='string'||
+    !entry.instruction.trim()||entry.instruction.length>8192||!Array.isArray(entry.files)||
+    entry.files.length<1||entry.files.length>CHAT_FILES_MAX||
+    !Number.isInteger(entry.received)||entry.received<0||entry.received>=entry.files.length||
+    !entry.files.every(file=>validChatFileName(file?.filename)&&validDigest(file.sha256)))return null;
+ const files=Object.freeze(entry.files.map(({filename,sha256})=>Object.freeze({filename,sha256})));
+ return Object.freeze({request_id:entry.request_id,task_id:entry.task_id,instruction:entry.instruction,
+                      files,received:entry.received});
+}
+async function getChatResumes(thread){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
+ try{
+  const response=await fetch(base+'/threads/'+thread+'/attachment-batches',
+      {mode:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal});
+  if(!response.ok)throw Error('暂时无法核对原任务。');
+  const data=await response.json();
+  if(!Array.isArray(data?.batches)||data.batches.length>CHAT_RECOVERY_LIMIT)
+   throw Error('本机没有返回可核对的续传记录。');
+  const entries=data.batches.map(validResume).filter(Boolean);
+  return entries.filter(entry=>entries.filter(other=>
+   other.task_id===entry.task_id||other.request_id===entry.request_id).length===1);
+ }finally{clearTimeout(timer)}
+}
+function sameChatResume(a,b){
+ return a?.task_id===b.task_id&&a.request_id===b.request_id&&a.instruction===b.instruction&&
+  a.files.length===b.files.length&&a.files.every((file,i)=>file.filename===b.files[i].filename&&file.sha256===b.files[i].sha256);
+}
+function renderChatResume(){
+ const draft=resumeDraft,show=Boolean(draft&&draft.thread===active&&state.inline_attachments_enabled);
+ $('chatResumeFiles').hidden=!show;
+ for(const button of $('linkedTaskList').querySelectorAll('[data-continue-batch]')){
+  button.disabled=sending||threadBusy;
+  button.setAttribute('aria-expanded',String(show&&button.dataset.continueBatch===draft.item.task_id));
+ }
+ if(!show){
+  resumeListKey='';$('chatResumeMissing').replaceChildren();
+  for(const id of ['chatResumeInstruction','chatResumeCount','chatResumeStatus'])$(id).textContent='';
+  return;
+ }
+ const {item,parts}=draft,missing=item.files.length-item.received,busy=sending||threadBusy||draft.reading;
+ $('chatResumeInstruction').textContent=item.instruction;
+ $('chatResumeCount').textContent=`本机已保存 ${draft.confirmed} / ${item.files.length} 份 · 本页已核对 ${parts.length} 份`;
+ $('chatResumeAdd').disabled=busy||draft.stale||draft.started||parts.length>=missing;
+ $('chatResumeReset').hidden=!parts.length||draft.started||draft.stale;
+ $('chatResumeReset').disabled=busy;
+ $('chatResumeSubmit').textContent=draft.started?'重试续传':'继续原附件任务';
+ $('chatResumeSubmit').disabled=busy||draft.stale||parts.length!==missing;
+ $('chatResumeCancel').disabled=sending;
+ $('chatResumeStatus').textContent=draft.note;
+ const key=JSON.stringify([item.task_id,item.received,parts.length,draft.confirmed]);
+ if(key===resumeListKey)return;resumeListKey=key;
+ const list=$('chatResumeMissing');list.replaceChildren();
+ for(let i=item.received;i<item.files.length;i++)
+  list.append(tag('li',`第 ${i+1} 份 · ${item.files[i].filename} · ${i<draft.confirmed?'已保存':
+    i-item.received<parts.length?'已核对':'待选择'}`,'meta'));
+}
+function openChatResume(task){
+ const item=linkedTaskRows.find(r=>r.inline===true&&r.state==='collecting'&&r.task_id===task)?.resume;
+ if(!item||!state.inline_attachments_enabled||!isTaskId(active)||sending||threadBusy)return;
+ if(resumeDraft?.thread===active&&resumeDraft.item.task_id===task&&!resumeDraft.stale){
+  $('chatResumeTitle').focus();return;
+ }
+ if(resumeDraft&&(resumeDraft.parts.length||resumeDraft.reading)){
+  resumeDraft.note='先关闭或完成当前续传，再选择另一条任务。';renderChatResume();return;
+ }
+ resumeDraft={thread:active,item,parts:[],confirmed:item.received,sentThrough:item.received,
+              started:false,reading:false,stale:false,note:''};
+ resumePicker=null;renderChatResume();$('chatResumeTitle').focus();
+}
+$('chatResumeAdd').onclick=()=>{
+ if($('chatResumeAdd').disabled||!resumeDraft)return;
+ resumePicker=resumeDraft;$('chatResumePicker').click();
+};
+$('chatResumePicker').onchange=async()=>{
+ const picker=$('chatResumePicker'),files=Array.from(picker.files),draft=resumePicker;
+ picker.value='';resumePicker=null;
+ if(!draft||!files.length||draft!==resumeDraft||draft.thread!==active||$('chatResumeAdd').disabled)return;
+ const {item}=draft,offset=item.received+draft.parts.length;
+ if(offset+files.length>item.files.length){
+  draft.note='所选比剩余文件多。请只选列表中还缺的原件。';renderChatResume();return;
+ }
+ const pending=[];draft.reading=true;draft.note='正在本机核对所选原件…';renderChatResume();
+ try{
+  for(const [i,file] of files.entries()){
+   if(resumeDraft!==draft||draft.thread!==active)return;
+   const expect=item.files[offset+i];
+   if(file.name!==expect.filename)throw Error(`第 ${offset+i+1} 份应是「${expect.filename}」。请按列表顺序重选。`);
+   const part=await freezeChatFile(file);
+   if(part.sha256!==expect.sha256)throw Error(`「${expect.filename}」的内容与原件不一致。请重选当时提交的文件。`);
+   pending.push(part);
+  }
+  if(resumeDraft!==draft||draft.thread!==active)return;
+  draft.parts.push(...pending);
+  draft.note=draft.parts.length===item.files.length-item.received?'缺少的原件已核对，可继续提交原任务。':'已核对本次选择，可继续选择剩余原件。';
+ }catch(err){if(resumeDraft===draft)draft.note=err.message||'未能核对所选文件。'}
+ finally{if(resumeDraft===draft){draft.reading=false;renderChatResume()}}
+};
+$('chatResumeReset').onclick=()=>{
+ if(!resumeDraft||$('chatResumeReset').disabled||$('chatResumeReset').hidden)return;
+ resumeDraft.parts=[];resumeDraft.note='已清除本页选择；本机已收件不受影响。';renderChatResume();$('chatResumeAdd').focus();
+};
+$('chatResumeCancel').onclick=()=>{
+ if(!resumeDraft||sending)return;
+ const task=resumeDraft.item.task_id;resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
+ renderChatResume();$('linkedTaskList').querySelector('[data-continue-batch="'+task+'"]')?.focus();
+};
+$('chatResumeSubmit').onclick=async()=>{
+ const draft=resumeDraft,thread=active;
+ if(!draft||draft.thread!==thread||$('chatResumeSubmit').disabled||!state.inline_attachments_enabled||sending||threadBusy)return;
+ const {item}=draft,scoped=()=>resumeDraft===draft&&active===thread;
+ sending=true;draft.note='正在核对原任务与已收文件…';draw();paintTracked();
+ try{
+  const refreshed=(await getChatResumes(thread)).find(row=>row.task_id===item.task_id);
+  if(!scoped())return;
+  if(!sameChatResume(refreshed,item)||refreshed.received<draft.confirmed||refreshed.received>draft.sentThrough){
+   draft.stale=true;draft.parts=[];draft.note='原任务状态已变化，本页未继续上传。请查看当前会话的任务状态，必要时重新打开续传。';return;
+  }
+  draft.confirmed=refreshed.received;draft.started=true;
+  // Recovery only uploads to the verified, already registered batch. Never register again.
+  for(let index=draft.confirmed;index<item.files.length&&scoped();index++){
+   const part=draft.parts[index-item.received],event_id=item.request_id+':'+index;
+   draft.sentThrough=index+1;
+   draft.note=`正在续传第 ${index+1} / ${item.files.length} 份…`;renderChatResume();
+   const receipt=await postChatFiles('/api/tasks/'+item.task_id+'/files',
+      {event_id,filename:part.filename,data:part.data},[200,201]);
+   if(!scoped())return;
+   if(receipt?.batch_id!==item.task_id||receipt.expected!==item.files.length||
+      !Array.isArray(receipt.files)||!receipt.files.some(f=>f.event_id===event_id&&
+       f.filename===part.filename&&f.sha256===part.sha256&&f.status==='ready'))
+    throw Error('本机未返回匹配的附件回执。');
+   draft.confirmed=index+1;
+  }
+  if(!scoped()||draft.confirmed!==item.files.length)return;
+  resumeDraft=null;say('原附件任务已收齐，结果会留在这个会话。');
+ }catch(err){
+  if(scoped())draft.note='暂未确认附件收齐。可以在本页重试，已保存的原件不会重新登记。';
+ }finally{
+  sending=false;draw();paintTracked();renderChatResume();if(active===thread)void loadLinkedTasks(thread);
+ }
 };
 function paintTaskAttach(){
  $('taskAttachTray').hidden=!attachCandidate;
@@ -487,7 +664,7 @@ function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='butto
 function drawThreads(){
  const list=$('threads');list.replaceChildren();for(const t of state.threads){
   const li=tag('li'),id=idOf(t);const b=btn(threadTitle(t),()=>{say('');select(id,true)},'');
-  b.setAttribute('aria-current',String(id===active));b.disabled=sending||threadBusy;li.append(b);list.append(li);
+  b.setAttribute('aria-current',String(id===active));b.dataset.threadId=id;b.disabled=sending||threadBusy;li.append(b);list.append(li);
  }
  if(!state.threads.length)list.append(tag('li','暂无历史会话。','meta'));
  $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
@@ -882,7 +1059,7 @@ function draw(){
  li.append(row)});
  $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();
+ renderChatFiles();renderChatResume();
 }
 async function refresh(first=false){
  const rev=++version,actionsAt=actionRevision,d=await api();if(rev!==version)return;

@@ -58,6 +58,80 @@ class ChatAttachmentBatch:
     # and unresolved retry context are deliberately only in this window.
 
 
+@dataclass(frozen=True, repr=False)
+class ChatAttachmentResume:
+    thread_id: str
+    task_id: str
+    request_id: str
+    instruction: str
+    files: tuple[tuple[str, str], ...]
+    received: int
+
+    @property
+    def missing(self):
+        return self.files[self.received:]
+
+    @property
+    def manifest(self):
+        return [{"filename": name, "sha256": digest} for name, digest in self.files]
+
+
+def chat_attachment_resumes(api, thread_id):
+    """Read bounded immutable original manifests, never paths or source bytes."""
+    doc = api.request(thread_path(thread_id) + "/attachment-batches")
+    rows = doc.get("batches")
+    issue = "未能核对待续传任务的原件清单。"
+    if type(rows) is not list or len(rows) > ATTACHMENT_LIMIT:
+        raise ClientError(issue)
+    out, task_ids, request_ids = [], set(), set()
+    for row in rows:
+        if (type(row) is not dict or set(row) != {"request_id", "task_id", "instruction", "files", "received"}):
+            raise ClientError(issue)
+        request_id, task_id, instruction, files, received = (
+            row[k] for k in ("request_id", "task_id", "instruction", "files", "received")
+        )
+        if (type(request_id) is not str or not _TASK_ID.fullmatch(request_id) or request_id in request_ids
+                or type(task_id) is not str or not _TASK_ID.fullmatch(task_id) or task_id in task_ids
+                or type(instruction) is not str or not instruction.strip() or len(instruction) > 8192
+                or type(files) is not list or not 1 <= len(files) <= ATTACHMENT_LIMIT
+                or type(received) is not int or not 0 <= received < len(files)):
+            raise ClientError(issue)
+        manifest = []
+        for file in files:
+            if type(file) is not dict or file.keys() != {"filename", "sha256"}:
+                raise ClientError(issue)
+            name, digest = file["filename"], file["sha256"]
+            try:
+                _filename(name)
+                if (_unsafe(name) or Path(name).suffix.lower() not in _ATTACH_EXTENSIONS
+                        or type(digest) is not str or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+                    raise ValueError()
+            except ValueError:
+                raise ClientError(issue) from None
+            manifest.append((name, digest))
+        out.append(ChatAttachmentResume(thread_id, task_id, request_id, instruction, tuple(manifest), received))
+        task_ids.add(task_id)
+        request_ids.add(request_id)
+    return tuple(out)
+
+
+def verified_missing_prefix(candidate, before, selected):
+    picked = tuple((item.filename, item.sha256) for item in before + selected)
+    if not selected or len(picked) > len(candidate.missing) or picked != candidate.missing[:len(picked)]:
+        raise ClientError("所选文件的名称、顺序或内容与原件不符。没有上传文件。")
+    return before + selected
+
+
+def resume_chat_attachments(api, candidate, selected):
+    if not selected or verified_missing_prefix(candidate, (), selected) != selected or len(selected) != len(candidate.missing):
+        raise ClientError("缺少已核对的待续传原件。没有上传文件。")
+    if candidate not in chat_attachment_resumes(api, candidate.thread_id):
+        raise ClientError("原任务收件进度已变化。没有上传文件，请重新核对缺少的原件。")
+    return _upload_chat_attachments(api, candidate.task_id, candidate.instruction, candidate.request_id,
+                                    candidate.manifest, selected, first=candidate.received)
+
+
+
 def read_chat_attachments(paths, existing):
     """Snapshot only explicitly selected regular files, never send a path."""
     new = []
@@ -124,17 +198,22 @@ def submit_chat_attachments(api, batch, verified_receipt):
             or verified_receipt and verified_receipt[0] != task_id):
         raise ClientError("未能核对附件任务与原会话的关系。没有继续发送文件。")
     verified_receipt[:] = [task_id]
-    for index, item in enumerate(batch.files):
+    return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest, batch.files)
+
+
+def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, first=0):
+    expected = len(manifest)
+    for index, item in enumerate(files, first):
         doc = api.request(api.path(task_id) + "/files", {
-            "event_id": f"{batch.request_id}:{index}",
+            "event_id": f"{request_id}:{index}",
             "filename": item.filename, "data": base64.b64encode(item.data).decode("ascii"),
         }, source_preview=True)
         sources = doc.get("files")
         ready = doc.get("ready")
         if (doc.get("batch_id") != task_id or type(doc.get("expected")) is not int or doc.get("expected") != expected
-                or doc.get("instruction") != batch.instruction or type(ready) is not int
+                or doc.get("instruction") != instruction or type(ready) is not int
                 or not index + 1 <= ready <= expected or type(sources) is not list or len(sources) != ready
-                or sources != [dict(record, event_id=f"{batch.request_id}:{i}", status="ready")
+                or sources != [dict(record, event_id=f"{request_id}:{i}", status="ready")
                                for i, record in enumerate(manifest[:ready])]):
             raise ClientError("附件接收回执与原任务不符。没有继续发送文件。")
     state = doc.get("state")
@@ -399,6 +478,8 @@ class AssistantWindow:
         self.attachment_links = {}
         self.attachment_link_version = 0
         self.attachment_notices = {}
+        self.attachment_resume_rows = {}
+        self._attachment_resume_dialog = False
         self._attachment_painted_thread = None
         self._attachment_painted_keys = ()
         area = self.attachment_area = ttk.Frame(conversation)
@@ -411,6 +492,7 @@ class AssistantWindow:
         ttk.Label(bar, textvariable=self.attachment_summary).pack(side="left", padx=(7, 0))
         self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
+        self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
         self.attachment_list = tk.Listbox(self.attachment_list_row, height=2, width=30, exportselection=False)
         self.attachment_list.pack(side="left", fill="x", expand=True)
@@ -472,9 +554,14 @@ class AssistantWindow:
         show_link = bool(link and link[1] != "collecting")
         self._show_attachment_widget(self.attachment_link, show_link, side="right", padx=(5, 0))
         self._show_attachment_widget(self.attachment_edit, frozen, side="right")
+        recoverable = not frozen and self.snapshot.get("inline_attachments_enabled") is True \
+            and bool(self.attachment_resume_rows.get(identifier))
+        self._show_attachment_widget(self.attachment_resume, recoverable, side="right", padx=(5, 0))
         note = self.attachment_notices.get(identifier, "")
-        if not note and link and link[1] == "collecting" and not frozen:
-            note = "此任务仍在收件。请回到开始提交的窗口继续，工作台不能补传。"
+        if not note and recoverable:
+            note = "只需重选尚未收到的原件，核对后再续传；不会改动新草稿。"
+        elif not note and link and link[1] == "collecting" and not frozen:
+            note = "此任务仍在收件；还未确认可续传的清单。"
         self.attachment_notice.set(note)
         self._show_attachment_widget(self.attachment_notice_label, bool(note), fill="x", pady=(3, 0))
 
@@ -592,9 +679,149 @@ class AssistantWindow:
         self.run("send", lambda: submit_chat_attachments(self.api, batch, verified_receipt),
                  received, on_error=failed, notice="正在将附件作为一条本机任务提交…")
 
+    def load_chat_attachment_resumes(self, identifier):
+        if self.snapshot.get("inline_attachments_enabled") is not True:
+            return
+        version = self.attachment_link_version
+
+        def received(rows):
+            if self.chat_id != identifier or "send" in self.active or version != self.attachment_link_version:
+                return
+            if rows:
+                self.attachment_resume_rows[identifier] = rows
+            else:
+                self.attachment_resume_rows.pop(identifier, None)
+            self._update_attachment_summary()
+            self.update_controls()
+
+        self.run(("attachment-resumes", identifier), lambda: chat_attachment_resumes(self.api, identifier),
+                 received, on_error=lambda _: received(()))
+
+    def choose_chat_attachment_resume(self):
+        from tkinter import simpledialog
+        identifier = self.chat_id
+        rows = self.attachment_resume_rows.get(identifier, ())
+        if (not rows or self._attachment_resume_dialog or identifier in self.attachment_pending
+                or {"send", "attach-read"} & self.active):
+            return
+        index = 0
+        if len(rows) > 1:
+            details = "\n".join(f"{i}. {brief(row.instruction, 40)}（剩 {len(row.missing)} 份）"
+                                for i, row in enumerate(rows, 1))
+            self._attachment_resume_dialog = True
+            try:
+                choice = simpledialog.askinteger("选择原任务", details + "\n\n输入要续传的任务序号：",
+                                                minvalue=1, maxvalue=len(rows), parent=self.root)
+            finally:
+                self._attachment_resume_dialog = False
+            if choice is None:
+                return
+            index = choice - 1
+        self._select_chat_resume_files(rows[index], ())
+
+    def _chat_resume_current(self, candidate):
+        return (self.chat_id == candidate.thread_id and self.chat_id not in self.attachment_pending
+                and self.snapshot.get("inline_attachments_enabled") is True
+                and candidate in self.attachment_resume_rows.get(self.chat_id, ())
+                and not ({"send", "attach-read"} & self.active))
+
+    def _select_chat_resume_files(self, candidate, selected):
+        from tkinter import filedialog, messagebox
+        if not self._chat_resume_current(candidate):
+            return
+        remaining = candidate.missing[len(selected):]
+        self._attachment_resume_dialog = True
+        try:
+            paths = filedialog.askopenfilenames(
+                parent=self.root, title=f"续传原件：第 {candidate.received + len(selected) + 1} 份 {remaining[0][0]}",
+                filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
+        finally:
+            self._attachment_resume_dialog = False
+        if not paths or not self._chat_resume_current(candidate):
+            return
+        paths = tuple(self.root.tk.splitlist(paths) if isinstance(paths, str) else paths)
+
+        def verify():
+            if len(paths) > len(remaining):
+                raise ClientError("请只选择仍缺少的原件，按清单顺序选择。没有上传文件。")
+            files = read_chat_attachments(paths, selected)
+            if len(files) != len(paths):
+                raise ClientError("请按顺序选择不同的原文件。没有上传文件。")
+            return verified_missing_prefix(candidate, selected, files)
+
+        def ready(verified):
+            if not self._chat_resume_current(candidate):
+                return
+            missing = candidate.missing[len(verified):]
+            if missing:
+                self._attachment_resume_dialog = True
+                try:
+                    keep_going = messagebox.askyesno(
+                        "继续核对其它原件",
+                        f"已核对 {len(verified)} 份，尚未上传。下一份：{missing[0][0]}。\n要继续选择吗？",
+                        parent=self.root)
+                finally:
+                    self._attachment_resume_dialog = False
+                if keep_going:
+                    self._select_chat_resume_files(candidate, verified)
+                return
+
+            filenames = "\n".join(f"{i}. {name}" for i, (name, _) in
+                                  enumerate(candidate.missing, candidate.received + 1))
+            self._attachment_resume_dialog = True
+            try:
+                confirmed = messagebox.askyesno(
+                    "确认续传原任务",
+                    f"原任务：{brief(candidate.instruction, 100)}\n"
+                    f"只补传这 {len(verified)} 份已核对的原件，不会重复上传已收到的文件：\n\n{filenames}",
+                    parent=self.root)
+            finally:
+                self._attachment_resume_dialog = False
+            if confirmed and self._chat_resume_current(candidate):
+                self._resume_verified_chat_attachments(candidate, verified)
+
+        def failed(message):
+            if self.chat_id == candidate.thread_id:
+                self.status.set(message)
+
+        self.run("attach-read", verify, ready, on_error=failed, notice="正在核对你选中的原件；尚未上传…")
+
+    def _resume_verified_chat_attachments(self, candidate, verified):
+        identifier = candidate.thread_id
+        self.attachment_link_version += 1
+        self.attachment_notices[identifier] = "只续传本任务尚未收到的原件…"
+        self._update_attachment_summary()
+
+        def received(receipt):
+            rows = tuple(row for row in self.attachment_resume_rows.get(identifier, ())
+                         if row.task_id != candidate.task_id)
+            if rows:
+                self.attachment_resume_rows[identifier] = rows
+            else:
+                self.attachment_resume_rows.pop(identifier, None)
+            self.attachment_links[identifier] = receipt
+            self.attachment_notices.pop(identifier, None)
+            if self.chat_id == identifier:
+                self._update_attachment_summary()
+                self.status.set("已确认原任务收齐附件。可以查看它的任务进度。")
+                self.load_chat_attachment_links(identifier)
+
+        def failed(message):
+            self.attachment_resume_rows.pop(identifier, None)
+            self.attachment_notices[identifier] = "尚未确认收齐。请按最新清单续传，不需要重新发起任务。"
+            if self.chat_id == identifier:
+                self._update_attachment_summary()
+                self.status.set(message)
+                self.load_chat_attachment_links(identifier)
+
+        self.run("send", lambda: resume_chat_attachments(self.api, candidate, verified),
+                 received, on_error=failed, notice="正在续传原任务缺少的附件…")
+
+
     def load_chat_attachment_links(self, identifier):
         if self.snapshot.get("inline_attachments_enabled") is not True:
             return
+        self.load_chat_attachment_resumes(identifier)
         version = self.attachment_link_version
 
         def received(doc):
@@ -620,7 +847,7 @@ class AssistantWindow:
 
     def open_chat_attachment_task(self):
         link = self.attachment_links.get(self.chat_id)
-        if link:
+        if link and link[1] != "collecting":
             self._open_workbench_task(link[0])
 
 
@@ -637,6 +864,8 @@ class AssistantWindow:
         self.attach_button.configure(state="normal" if can_attach and len(items) < ATTACHMENT_LIMIT else "disabled")
         self.attachment_remove.configure(state="normal" if editable and self._selected_attachment_key() is not None else "disabled")
         self.attachment_edit.configure(state="normal" if frozen and not busy else "disabled")
+        self.attachment_resume.configure(state="normal" if editable and not self._attachment_resume_dialog
+                                         and self.attachment_resume_rows.get(self.chat_id) else "disabled")
         self.compose.configure(state="disabled" if frozen else "normal")
         turn_busy = bool({"send", "retry-turn"} & self.active)
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")

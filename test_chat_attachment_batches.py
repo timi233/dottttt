@@ -130,7 +130,7 @@ class ChatAttachmentBatchTests(TestCase):
         with running_service(self.db) as port:
             a = self.thread(port)
             endpoint = f"/api/assistant/threads/{a}/attachment-batches"
-            self.assertEqual(self.call(port, endpoint)[0], 404)
+            self.assertEqual(self.call(port, endpoint), (200, {"batches": []}))
             self.assertEqual(self.create(port, a, origin=False)[0], 403)
             self.assertEqual(self.create(port, a, extra_headers={"Origin": "null"})[0], 403)
             self.assertEqual(self.create(port, a, extra_headers={"Sec-Fetch-Site": "same-site"})[0], 403)
@@ -218,3 +218,127 @@ class ChatAttachmentBatchTests(TestCase):
             self.assertEqual(self.call(port, f"/api/assistant/threads/{a}/task-links",
                                        {"task_id": old["batch_id"]})[0], 200)
             self.assertEqual(self.links(port, a)[0], {"task_id": old["batch_id"], "state": "collecting"})
+
+    def recovery(self, port, thread, **kwargs):
+        return self.call(port, f"/api/assistant/threads/{thread}/attachment-batches", **kwargs)
+
+    def test_recover_exact_same_thread_after_restart_and_never_register_again(self):
+        with running_service(self.db, model="synthetic") as port:
+            owner, other = self.thread(port), self.thread(port)
+            request = self.request()
+            status, created = self.create(port, owner)
+            self.assertEqual(status, 201, created)
+            task = created["batch_id"]
+            receipt = {"request_id": request["request_id"], "task_id": task,
+                       "instruction": request["instruction"], "files": request["files"], "received": 0}
+            self.assertEqual(self.recovery(port, owner), (200, {"batches": [receipt]}))
+            self.assertEqual(self.recovery(port, other), (200, {"batches": []}))
+            self.assertEqual(self.recovery(port, MISSING)[0], 404)
+            path = f"/api/tasks/{task}"
+            self.assertEqual(self.call(port, path + "/files", self.upload(0))[1]["ready"], 1)
+            self.assertEqual(self.recovery(port, owner), (200, {"batches": [receipt | {"received": 1}]}))
+        with running_service(self.db, model="synthetic") as port:
+            before = self.counts()
+            for native in (True, False, True, False):
+                self.assertEqual(self.recovery(port, owner, origin=not native),
+                                 (200, {"batches": [receipt | {"received": 1}]}))
+            self.assertEqual(self.counts(), before)
+            self.assertEqual(self.recovery(port, other), (200, {"batches": []}))
+            for i in (1, 2):
+                self.assertEqual(self.call(port, path + "/files", self.upload(i))[0], 200)
+                pending = {"batches": [receipt | {"received": 2}]} if i == 1 else {"batches": []}
+                self.assertEqual(self.recovery(port, owner), (200, pending))
+            self.assertEqual(self.finish(port, path)["result"]["files"], request["files"])
+            self.assertEqual(self.counts(), [1, 1, 1, 1, 3, 1, 1, 0])
+        with running_service(self.db) as port:
+            self.assertEqual(self.recovery(port, owner), (200, {"batches": []}))
+            self.assertEqual(self.links(port, owner), [{"task_id": task, "state": "complete", "inline": True}])
+        self.model.assert_not_called()
+
+    def test_recovery_same_origin_no_cors_and_no_global_projection(self):
+        with running_service(self.db) as port:
+            thread = self.thread(port)
+            self.assertEqual(self.create(port, thread)[0], 201)
+            for headers in (
+                {"Origin": "null"}, {"Origin": "https://fixture.invalid"},
+                {"Sec-Fetch-Site": "none"}, {"Sec-Fetch-Site": "same-site"},
+                {"Sec-Fetch-Site": "cross-site"}, {"Host": "fixture.invalid"},
+            ):
+                with self.subTest(headers=headers):
+                    self.assertEqual(self.recovery(port, thread, extra_headers=headers)[0], 403)
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                conn.request("GET", f"/api/assistant/threads/{thread}/attachment-batches")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+                [batch] = json.loads(response.read())["batches"]
+                self.assertEqual(set(batch), {"request_id", "task_id", "instruction", "files", "received"})
+                self.assertTrue(all(set(f) == {"filename", "sha256"} for f in batch["files"]))
+            self.assertEqual(set(self.links(port, thread)[0]), {"task_id", "state", "inline"})
+            self.assertNotIn("batches", self.call(port, "/api/assistant")[1])
+            self.assertNotIn("request_id", self.call(port, f"/api/tasks/{batch['task_id']}")[1])
+
+    def test_recovery_limits_newest_eight_and_hides_legacy_and_failed_rows(self):
+        with running_service(self.db) as port:
+            thread, other = self.thread(port), self.thread(port)
+            created = []
+            for i in range(1, 12):
+                status, row = self.create(port, thread, self.request(f"{i:032x}"))
+                self.assertEqual(status, 201, row)
+                created.append(row["batch_id"])
+            # A newer explicit legacy association is not resumable and a newer
+            # failed inline row has no remaining work to recover.
+            legacy = self.call(port, "/api/tasks", {"instruction": "历史任务", "expected": 2})[1]["batch_id"]
+            self.assertEqual(self.call(port, f"/api/assistant/threads/{thread}/task-links",
+                                       {"task_id": legacy})[0], 200)
+            self.assertEqual(self.create(port, other, self.request("b" * 32))[0], 201)
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE workbench_tasks SET outcome='failed',error='fixture' WHERE id=?", (created[-1],))
+            status, first = self.recovery(port, thread)
+            self.assertEqual(status, 200)
+            self.assertEqual([b["task_id"] for b in first["batches"]], list(reversed(created[-9:-1])))
+            self.assertEqual(self.recovery(port, thread), (200, first))
+        with running_service(self.db) as port:
+            self.assertEqual(self.recovery(port, thread), (200, first))
+
+    def test_recovery_omits_damaged_receipts_and_non_contiguous_commits(self):
+        with running_service(self.db) as port:
+            thread = self.thread(port)
+            main = self.create(port, thread)[1]["batch_id"]
+            other = self.create(port, thread, self.request("d" * 32))[1]["batch_id"]
+            path = f"/api/tasks/{main}"
+            self.assertEqual(self.call(port, path + "/files", self.upload(0))[1]["ready"], 1)
+            self.assertEqual([row["task_id"] for row in self.recovery(port, thread)[1]["batches"]], [other, main])
+            invalid_manifest = json.dumps([{"filename": "folder/invalid.txt", "sha256": "a" * 64},
+                                           *self.request()["files"][1:]])
+            mutations = (
+                ("UPDATE workbench_chat_batch_requests SET manifest=? WHERE batch_id=?", (invalid_manifest, main)),
+                ("UPDATE workbench_chat_batch_requests SET manifest=? WHERE batch_id=?", ("{", main)),
+                ("UPDATE batches SET instruction=? WHERE id=?", ("退回伪造说明", main)),
+                ("UPDATE files SET event_id=? WHERE batch_id=?", ("f" * 32 + ":1", main)),
+                ("UPDATE files SET digest=? WHERE batch_id=?", ("e" * 64, main)),
+                ("UPDATE files SET digest=NULL,content=NULL WHERE batch_id=?", (main,)),
+                ("UPDATE files SET scope=? WHERE batch_id=?", ('["wrong"]', main)),
+            )
+            for query, args in mutations:
+                with self.subTest(query=query):
+                    # Hold a restore snapshot separately, commit one damaged
+                    # row, then restore before running the next negative case.
+                    with closing(sqlite3.connect(self.db)) as db:
+                        row = db.execute("SELECT event_id,filename,digest,content,scope FROM files WHERE batch_id=?",
+                                         (main,)).fetchone()
+                        manifest = db.execute("SELECT manifest FROM workbench_chat_batch_requests WHERE batch_id=?",
+                                              (main,)).fetchone()[0]
+                        with db:
+                            db.execute(query, args)
+                        status, found = self.recovery(port, thread)
+                        self.assertEqual(status, 200)
+                        self.assertEqual([item["task_id"] for item in found["batches"]], [other])
+                        with db:
+                            db.execute("UPDATE files SET event_id=?,filename=?,digest=?,content=?,scope=? "
+                                       "WHERE batch_id=?", (*row, main))
+                            db.execute("UPDATE batches SET instruction=? WHERE id=?", (INSTRUCTION, main))
+                            db.execute("UPDATE workbench_chat_batch_requests SET manifest=? WHERE batch_id=?",
+                                       (manifest, main))
+            self.assertEqual([row["task_id"] for row in self.recovery(port, thread)[1]["batches"]], [other, main])

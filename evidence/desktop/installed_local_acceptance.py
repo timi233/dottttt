@@ -18,12 +18,109 @@ sys.path.insert(0, str(ROOT))
 from desktop import LocalAPI  # noqa: E402
 from evidence.desktop import installed_chat_batch, installed_chronology  # noqa: E402
 from evidence.office import installed_xlsx  # noqa: E402
-from unix.test_install import InstallerTests, query  # noqa: E402
+from unix.test_install import InstallerTests, command, query  # noqa: E402
 
 BASE = "/api/assistant"
 
 
 class InstalledLocalAcceptance(InstallerTests):
+    def test_closed_client_reselects_remaining_files_after_real_installed_restart(self):
+        if not __debug__:
+            self.fail("installed resume evidence requires assertions")
+        self.check(self.source("install"))
+        package = self.installed_version()
+        for name in ("assistant_desktop.py", "desktop.py", "server.py", "assistant_web.html"):
+            self.assertEqual((package / name).read_bytes(), (ROOT / name).read_bytes())
+
+        fixture = installed_chat_batch
+        old, new = self.work / "previous window's selection", self.work / "new window's selection"
+        old.mkdir()
+        new.mkdir()
+        for name, content in fixture.FILES:
+            (old / name).write_bytes(content.encode())
+        manifest = tuple({"filename": name, "sha256": sha256(body.encode()).hexdigest()}
+                         for name, body in fixture.FILES)
+
+        def native(port, phase, params):
+            driver = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+                      "del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name='__main__')")
+            result = command((sys.executable, "-IB", "-c", driver, package,
+                              ROOT / "evidence/desktop/installed_resume_driver.py",
+                              phase, port, json.dumps(params)), self.home, timeout=35)
+            self.check(result)
+            self.assertEqual(result.stderr, "")
+            return json.loads(result.stdout)
+
+        with self.app(self.db) as port:
+            info = native(port, "start", {"question": fixture.QUESTION,
+                                          "paths": [str(old / name) for name, _ in fixture.FILES]})
+            pending = fixture.Pending(info["thread"], info["other"], info["task"], info["request"], manifest)
+            self.assertEqual(fixture.alerts(port, pending), [])
+        # Both Tk client and owning launcher processes have exited. None of the
+        # unadded file bytes were persisted (only confirmed original and frozen manifest).
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT event_id, content FROM files WHERE batch_id=? ORDER BY seq",
+                              (pending.task_id,)).fetchall()
+            self.assertEqual(rows, [(pending.request_id + ":0", fixture.FILES[0][1].encode())])
+            self.assertEqual(db.execute(
+                "SELECT manifest FROM workbench_chat_batch_requests WHERE request_id=?", (pending.request_id,)
+            ).fetchall(), [(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),)])
+        for name, content in fixture.FILES[1:]:
+            self.assertNotIn(content.encode(), self.db.read_bytes())
+            (old / name).rename(new / name)
+        old.rename(self.work / "previous location is gone")
+
+        with self.app(self.db) as port:
+            request = installed_chronology.request
+            route = f"{BASE}/threads/{pending.thread}/attachment-batches"
+            metadata, = request(port, route)["batches"]
+            self.assertEqual(metadata, {"request_id": pending.request_id, "task_id": pending.task_id,
+                                        "instruction": fixture.QUESTION, "files": list(manifest), "received": 1})
+            self.assertEqual(request(port, f"{BASE}/threads/{pending.other}/attachment-batches"), {"batches": []})
+            self.assertEqual(native(port, "resume", info | {
+                "paths": [str(new / name) for name, _ in fixture.FILES[1:]]
+            }), {"uploads": 2, "registration": 0})
+            deadline = time.monotonic() + 8
+            while (row := request(port, pending.task))["state"] not in ("complete", "failed"):
+                if time.monotonic() >= deadline:
+                    self.fail("a resumed installed task did not finish")
+                time.sleep(.02)
+            self.assertEqual(row["state"], "complete")
+            self.assertEqual(row["result"]["files"], list(manifest))
+            self.assertEqual(request(port, route), {"batches": []})
+            self.assertEqual([item["task_id"] for item in request(
+                port, f"{BASE}/threads/{pending.thread}/task-links")["tasks"]], [pending.task_id])
+            result = row["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            for (_, body), proof in zip(fixture.FILES, manifest):
+                self.assertIn(body.splitlines()[1], result["text"])
+                self.assertIn(proof["sha256"], result["text"])
+            export = request(port, pending.task + "/result.md")
+            self.assertIn(result["text"].encode(), export)
+            notice, = fixture.alerts(port, pending)
+            self.assertEqual(notice["outcome"], "complete")
+
+        with self.app(self.db) as port:
+            fixture.links(port, pending, "complete")
+            self.assertEqual(request(port, pending.task)["result"], result)
+            self.assertEqual(request(port, pending.task + "/result.md"), export)
+            self.assertEqual(fixture.alerts(port, pending), [notice])
+            for index, (_, body) in enumerate(fixture.FILES):
+                self.assertEqual(request(port, pending.task + f"/sources/{index}", {}), {"text": body})
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT id, outcome FROM workbench_tasks").fetchall(),
+                             [(pending.task_id, "complete")])
+            self.assertEqual(db.execute("SELECT event_id FROM files ORDER BY seq").fetchall(),
+                             [(f"{pending.request_id}:{i}",) for i in range(3)])
+        before = self.db.read_bytes()
+        self.check(self.managed("remove"))
+        self.assertFalse(self.program.exists())
+        self.assertEqual(self.db.read_bytes(), before)
+        print("Installed chat resume: previous client exited, original selection moved, "
+              "new Tk process sent only missing files; single retained result and export SHA-256 "
+              + sha256(export).hexdigest())
+
     def test_installed_chronology(self):
         source = self.release_source("isolated source")
         identity = self.source("source-id", root=source)
@@ -141,6 +238,7 @@ if __name__ == "__main__":
     if sys.platform not in ("darwin", "linux") or (sys.platform == "linux" and not os.getenv("DISPLAY")):
         sys.exit("Run on a macOS desktop or on Linux with a private X display.")
     tests = [InstalledLocalAcceptance(name) for name in
-             ("test_installed_product_workbench", "test_installed_chronology")]
+             ("test_installed_product_workbench", "test_installed_chronology",
+              "test_closed_client_reselects_remaining_files_after_real_installed_restart")]
     outcome = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
     sys.exit(0 if outcome.wasSuccessful() and not outcome.skipped else 1)

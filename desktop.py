@@ -343,7 +343,7 @@ class Desktop:
             "合并查找：输入「查原文字段：负责人、截止日期」。\n"
             "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。"))
         if t and t.get("inline_collecting") is True:
-            self.output.insert("end", "\n这批附件由原会话提交。若原窗口仍开着，请在那里继续同一批。")
+            self.output.insert("end", "\n请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。")
         self.output.configure(state="disabled")
         for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
                              (self.date_btn, True), (self.version_btn, True), (self.version_change_btn, True),
