@@ -1,0 +1,265 @@
+"""Network-free adapter contract tests. Scripted sockets are NOT TLS evidence."""
+from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
+import json
+import socket
+import ssl
+from time import monotonic
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from mobile_outbound_client import _ApprovedRoute
+from mobile_outbound_https import open_loopback_desktop_https
+from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
+from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_outbound_runtime import DesktopOutboundLaunch
+
+
+_DER = b"synthetic server identity"
+_HOST = "outbound.example.invalid"
+_URL = "https://" + _HOST
+
+
+def _response(doc, *, status=200, extra="", length=None):
+    body = doc if type(doc) is bytes else json.dumps(doc).encode()
+    size = len(body) if length is None else length
+    return (f"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {size}\r\n{extra}\r\n").encode() + body
+
+
+class _Socket:
+    """Expose real http.client parsing/framing without opening any port."""
+
+    def __init__(self, raw, der=_DER):
+        self.raw, self.der, self.sent = raw, der, b""
+        self.connect, self.settimeout, self.do_handshake = Mock(), Mock(), Mock()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        pass
+
+    def getpeercert(self, *, binary_form):
+        return self.der if binary_form else None
+
+    def sendall(self, chunk):
+        self.sent += chunk
+
+    def makefile(self, mode):
+        return BytesIO(self.raw)
+
+
+class DesktopHTTPSTests(unittest.TestCase):
+    def setUp(self):
+        self.sockets = []
+        self.dial = self.enterContext(patch("socket.socket", side_effect=lambda *_: self.sockets.pop(0)))
+        self.wrap = self.enterContext(patch.object(ssl.SSLContext, "wrap_socket", autospec=True,
+                                                  side_effect=lambda _, raw, **kwargs: raw))
+        self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("no DNS")))
+        self.enterContext(patch.object(ssl.SSLContext, "load_cert_chain"))
+        self.enterContext(patch.object(ssl.SSLContext, "load_verify_locations"))
+        self.start()
+
+    def start(self):
+        peer = DesktopOutboundPeer("site", "desktop", "phone", "session")
+        pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest())
+        channel = AuthenticatedChannel(replace(peer), "workspace", _URL, monotonic() + 90, _DER)
+        self.identity = bind_outbound_identity(enabled=True, expected=pin, channel=channel)
+        self.verify = Mock(return_value=True)
+        self.args = dict(identity=self.identity, channel=channel, port=8443, ca_pem="local test CA",
+                         certfile="client.pem", keyfile="client.key", verify_delivery=self.verify)
+        self.transport = open_loopback_desktop_https(enabled=True, **self.args)
+        self.route = _ApprovedRoute(self.identity.peer, "workspace", uuid4().hex, uuid4().hex, monotonic() + 60)
+        self.scope = dict(workspace="workspace", deployment="site", desktop="desktop", device="phone",
+                          session="session", thread_id=self.route.thread_id, generation=self.route.generation)
+        self.op, self.prompt = str(uuid4()), "只传这一条"
+        self.fields = dict(scope=self.scope, operation_id=self.op)
+        self.offer = dict(self.fields, state="delivery", prompt=self.prompt, send_allowed=True,
+                          original_reply_allowed=True)
+        self.ready = dict(self.fields, state="ready", original_reply_allowed=True)
+        self.ack = dict(self.fields, state="accepted")
+        self.take = Mock(return_value="合成回答")
+
+    def stage(self, doc, *, der=_DER, **kwargs):
+        stream = _Socket(_response(doc, **kwargs), der)
+        self.sockets.append(stream)
+        return stream
+
+    def poll(self):
+        return self.transport.poll_verified(self.route)
+
+    def publish(self):
+        return self.transport.publish(self.route, self.op, self.take)
+
+    def test_no_dial_config_validation_and_exact_review(self):
+        self.assertIsNone(open_loopback_desktop_https())
+        self.assertIsNone(open_loopback_desktop_https(enabled=1, **self.args))
+        for args in ({"port": True}, {"port": 0}, {"port": 65536}, {"identity": object()},
+                     {"channel": replace(self.args["channel"])}, {"verify_delivery": None},
+                     {"certfile": None}, {"keyfile": None}, {"ca_pem": ""}):
+            with self.assertRaises(ValueError):
+                open_loopback_desktop_https(enabled=True, **(self.args | args))
+        tls = self.transport._tls
+        self.assertTrue(tls.check_hostname)
+        self.assertFalse(tls.hostname_checks_common_name)
+        self.assertEqual(tls.verify_mode, ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(tls.minimum_version, ssl.TLSVersion.TLSv1_2)
+        launch = DesktopOutboundLaunch("workspace", self.identity.peer, _URL + ":8443",
+                                       self.transport, "model", 11434)
+        self.assertTrue(self.transport.matches_launch(launch))
+        for args in ({"peer": replace(launch.peer)}, {"coordinator": _URL},
+                     {"workspace": "other"}, {"transport": object()}):
+            self.assertFalse(self.transport.matches_launch(replace(launch, **args)))
+        self.transport.retire()
+        self.transport.close()
+        self.assertFalse(self.transport.matches_launch(launch))
+        with self.assertRaises(ConnectionError):
+            self.poll()
+        self.dial.assert_not_called()
+
+    def test_exact_poll_ready_publish_verification_once_no_secrets(self):
+        idle = self.stage(dict(scope=self.scope, state="idle"))
+        self.assertIsNone(self.poll())
+        self.verify.assert_not_called()
+        poll, ready, publication = map(self.stage, (self.offer, self.ready, self.ack))
+        item = self.poll()
+        self.assertIs(item.route, self.route)
+        self.assertEqual((item.operation_id, item.prompt), (self.op, self.prompt))
+        self.assertLessEqual(item.expires, monotonic() + 10)
+        self.assertIs(self.publish(), True)
+        self.take.assert_called_once_with(self.route, self.op)
+        self.assertEqual(self.verify.call_count, 2)
+        self.verify.assert_called_with(self.route, self.op, self.prompt)
+        for stream, action, fields in (
+            (idle, "poll", {"scope": self.scope}), (poll, "poll", {"scope": self.scope}),
+            (ready, "ready", self.fields), (publication, "publish", dict(self.fields, reply="合成回答"))
+        ):
+            stream.connect.assert_called_once_with(("127.0.0.1", 8443))
+            stream.do_handshake.assert_called_once()
+            head, raw = stream.sent.split(b"\r\n\r\n")
+            self.assertTrue(head.startswith(f"POST /v1/desktop/{action} HTTP/1.1\r\n".encode()))
+            self.assertIn(f"Host: {_HOST}:8443".encode(), head)
+            self.assertEqual(json.loads(raw), fields)
+        self.assertEqual(self.dial.call_args.args, (socket.AF_INET, socket.SOCK_STREAM))
+        self.assertEqual(self.wrap.call_args.kwargs["server_hostname"], _HOST)
+        with self.assertRaises(ConnectionError):
+            self.publish()
+        self.assertEqual(self.dial.call_count, 4)
+        self.take.assert_called_once()
+
+    def test_malformed_or_redirected_poll_retires_without_authorizing(self):
+        for kwargs in [
+            {"status": 302, "extra": "Location: https://other.invalid/\r\n"},
+            {"extra": "Content-Length: 123\r\n"},
+            {"extra": "Transfer-Encoding: chunked\r\n"},
+            {"extra": "Content-Encoding: gzip\r\n"},
+            {"extra": "Content-Type: application/json\r\n"},
+            {"length": 200000}, {"length": 65535},
+        ]:
+            self.stage(self.offer, **kwargs)
+            with self.assertRaises(ConnectionError):
+                self.poll()
+            self.assertFalse(self.identity.live())
+            self.verify.assert_not_called()
+            self.start()
+
+    def test_duplicate_nested_or_top_level_fields_and_non_json_fail_closed(self):
+        for key in ("scope", "device", "send_allowed", None):
+            raw = json.dumps(self.offer).encode()
+            if key is None:
+                raw = b"\xff" + raw
+            else:
+                token = json.dumps(key).encode() + b":"
+                raw = raw.replace(token, token + b"null," + token)
+            self.stage(raw)
+            with self.assertRaises(ConnectionError):
+                self.poll()
+            self.assertFalse(self.identity.live())
+            self.verify.assert_not_called()
+            self.start()
+
+    def test_deadline_before_publication_and_new_route_fence(self):
+        for changed in (False, True):
+            self.stage(self.offer)
+            item = self.poll()
+            if changed:
+                self.route = replace(self.route)
+            with patch("mobile_outbound_https.monotonic", return_value=(
+                    monotonic() if changed else item.expires)):
+                with self.assertRaises(ConnectionError):
+                    self.publish()
+            self.take.assert_not_called()
+            self.assertFalse(self.identity.live())
+            self.start()
+        self.assertEqual(self.dial.call_count, 2)
+
+    def test_allow_only_one_exact_positive_scoped_delivery(self):
+        for changes in ({"send_allowed": 1}, {"original_reply_allowed": 1}, {"extra": True},
+                        {"state": "idle"}, {"scope": {}}, {"operation_id": "invalid"},
+                        {"prompt": " "}, {"prompt": "x" * 8001}, {"prompt": "\ud800"}):
+            self.stage(self.offer | changes)
+            with self.assertRaises(ConnectionError):
+                self.poll()
+            self.verify.assert_not_called()
+            self.start()
+        self.verify.return_value = 1
+        self.stage(self.offer)
+        with self.assertRaises(ConnectionError):
+            self.poll()
+        self.assertFalse(self.identity.live())
+
+    def test_pinned_leaf_checked_before_any_application_bytes(self):
+        stream = self.stage(self.offer, der=b"other leaf")
+        with self.assertRaises(ConnectionError):
+            self.poll()
+        self.assertFalse(stream.sent)
+        self.verify.assert_not_called()
+        self.assertFalse(self.identity.live())
+
+    def test_no_take_on_changed_ready_or_swapped_leaf_or_lost_local_grant(self):
+        for case in ("wrong_operation", "unapproved", "other_leaf", "denied", "disconnected"):
+            self.stage(self.offer)
+            self.poll()
+            if case == "wrong_operation":
+                self.stage(dict(self.ready, operation_id=str(uuid4())))
+            elif case == "unapproved":
+                self.stage(dict(self.ready, original_reply_allowed=1))
+            else:
+                self.stage(self.ready)
+                publisher = self.stage(self.ack, der=b"other" if case == "other_leaf" else _DER)
+                if case == "denied":
+                    self.verify.return_value = False
+                if case == "disconnected":
+                    self.verify.side_effect = lambda *_: self.args["channel"].disconnect() or True
+            with self.assertRaises(ConnectionError):
+                self.publish()
+            self.take.assert_not_called()
+            if case not in ("wrong_operation", "unapproved"):
+                self.assertFalse(publisher.sent)
+            self.assertFalse(self.identity.live())
+            self.start()
+
+    def test_no_retry_on_none_or_unconfirmed_receipt(self):
+        for case in ("none", "wrong_receipt", "lost"):
+            self.stage(self.offer)
+            self.poll()
+            self.stage(self.ready)
+            if case == "none":
+                self.take.return_value = None
+            stream = self.stage(dict(self.ack, scope={}))
+            if case == "lost":
+                stream.raw = b""
+            with self.assertRaises(ConnectionError):
+                self.publish()
+            self.assertEqual(bool(stream.sent), case != "none")
+            self.assertFalse(self.identity.live())
+            with self.assertRaises(ConnectionError):
+                self.publish()
+            self.take.assert_called_once()
+            self.start()

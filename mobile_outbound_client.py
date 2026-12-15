@@ -108,9 +108,9 @@ class _DesktopOutboundClient:
         return True
 
     def active_deadline(self):
-        """Return only this still-live share's local deadline, never its generation."""
+        """Present the current deadline without competing for the delivery gate."""
         active = self._active
-        return active[1].expires if active is not None and self._owner.current_share(active[0]) else None
+        return active[1].expires if active is not None and self._owner.share_snapshot_is_live(active[0]) else None
 
     def close(self):
         """Permanent; a reconnect needs a new verified peer and owner review."""

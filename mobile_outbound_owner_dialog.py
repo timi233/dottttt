@@ -26,8 +26,13 @@ def _matches(value, pattern, limit):
 
 
 def _hostname(value):
-    return (type(value) is str and 1 <= len(value) <= 253
-            and all(_HOST_LABEL.fullmatch(part) for part in value.split(".")))
+    if type(value) is not str or not 1 <= len(value) <= 259:
+        return False
+    host, separator, port = value.partition(":")
+    return (1 <= len(host) <= 253
+            and all(_HOST_LABEL.fullmatch(part) for part in host.split("."))
+            and (not separator or (re.fullmatch(r"[1-9][0-9]{0,4}", port)
+                                    and int(port) <= 65535)))
 
 
 def _title(value):

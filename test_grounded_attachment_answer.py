@@ -1,4 +1,4 @@
-"""The desktop LocalAPI publishes only independently verified common values."""
+"""The desktop LocalAPI checks common and per-file answers against the sealed batch."""
 import base64
 from contextlib import closing
 from hashlib import sha256
@@ -152,6 +152,49 @@ class GroundedAttachmentAnswer(TestCase):
             self.assertNotIn("韦同", result["text"])
         self.model.assert_not_called()
 
+    def test_per_file_scope_survives_manual_restart_without_narrowing_or_guessing(self):
+        question = "这三份附件的负责人分别是谁？"
+        self.assertIsNone(requested(question))  # not a phone attachment capability
+        with live(self.db, model="synthetic-a") as port:
+            api = LocalAPI(port)
+            with self.assertRaisesRegex(ClientError, "不能按纯文本任务处理"):
+                api.create(question, 0)
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.create(question, 2)
+            with self.assertRaisesRegex(ClientError, "一个原文字段"):
+                api.create("每份附件的最新负责人是谁？", 3)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, None)["batch_id"]
+            self.upload(api, task, 1, "负责人：林风")
+            self.upload(api, task, 2, "负责人：藏一\n负责人：藏二")
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.start(task)
+            self.assertEqual(api.task(task)["state"], "collecting")
+        with live(self.db, model="synthetic-b") as port:
+            api = LocalAPI(port)
+            self.assertEqual(self.upload(api, task, 2, "负责人：藏一\n负责人：藏二")["ready"], 2)
+            self.upload(api, task, 3, "旧负责人：藏三\n负责人：严阳")
+            api.start(task)
+            row = self.finish(api, task)
+            result = row["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            self.assertEqual(len(result["files"]), 3)
+            text = result["text"]
+            self.assertIn("3 份中 2 份有可核对的值", text)
+            self.assertIn("附件 1 · same.txt · 第 1 行", text)
+            self.assertIn("原文：负责人：林风", text)
+            self.assertIn("附件 2 · same.txt：文件内有冲突", text)
+            self.assertIn("附件 3 · same.txt · 第 2 行", text)
+            self.assertIn("原文：负责人：严阳", text)
+            doc = self.download(port, task)
+            for rendered in (details(row), doc.decode()):
+                self.assertIn(text, rendered)
+                self.assertNotIn("藏", rendered)
+                self.assertNotIn("模型草稿", rendered)
+        with live(self.db) as port:
+            self.assertEqual(doc, self.download(port, task))
+        self.model.assert_not_called()
+
     def test_recognized_unsupported_does_not_route_to_model_but_draft_still_does(self):
         self.assertIsNone(requested(EN))  # exact native-phone grant grammar stays separate
         with live(self.db, model="synthetic") as port:
@@ -168,5 +211,6 @@ class GroundedAttachmentAnswer(TestCase):
             self.assertEqual(row["result"]["text"], self.draft)
             for rendered in (details(row), self.download(port, task).decode()):
                 self.assertIn("本机模型生成 · 事实和引用未核验", rendered)
+                self.assertIn("这是一份模型草稿", rendered)
                 self.assertIn(self.draft, rendered)
         self.model.assert_called_once()

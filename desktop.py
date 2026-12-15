@@ -10,8 +10,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 from literal_fields import FIELD_LABEL
-from result_export import MODEL_ATTACHMENT_LABEL, OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
+from result_export import (MODEL_ATTACHMENT_LABEL, MODEL_ATTACHMENT_NOTE, OFFLINE_ATTACHMENT_LABEL,
+                           SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE)
 
+EVIDENCE_EXAMPLE = "每份附件的负责人是谁？"
 LIMIT = 256 * 1024
 EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json", ".log")
 STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理中",
@@ -123,7 +125,10 @@ def details(t):
         label = result.get("mode", "")
         if recorded:
             label = {"offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL, "literal-fields": FIELD_LABEL}.get(label, label)
-        lines.extend(["", f"处理结果  ·  {label}", str(result.get("text") or "")])
+        lines.extend(["", f"处理结果  ·  {label}"])
+        if recorded and result.get("mode") == "local-model":
+            lines.append(MODEL_ATTACHMENT_NOTE)
+        lines.append(str(result.get("text") or ""))
         if recorded:
             lines.extend(["", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
             lines.extend(f"  {f['filename']}  ·  SHA-256 {f.get('sha256', '')}"
@@ -170,7 +175,11 @@ class Desktop:
         self.tree.bind("<<TreeviewSelect>>", self.choose)
         form = ttk.LabelFrame(right, text=" 新建任务 ", padding=8)
         form.pack(fill="x")
-        ttk.Label(form, text="任务要求 · 「查原文字段：负责人、截止日期」可核对 TXT / LOG / 纯文本 MD。").pack(anchor="w")
+        examples = ttk.Frame(form)
+        examples.pack(fill="x")
+        ttk.Label(examples, text="任务要求 · 逐份核对原文").pack(side="left")
+        self.evidence_btn = ttk.Button(examples, text=EVIDENCE_EXAMPLE, command=self.use_evidence)
+        self.evidence_btn.pack(side="left", padx=5)
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)
@@ -204,9 +213,13 @@ class Desktop:
         collecting = bool(t and t.get("state") == "collecting" and t.get("expected") != 0)
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
-        self.output.insert("end", details(t) if t else "新建任务，或在左侧选择已有任务。")
+        self.output.insert("end", details(t) if t else (
+            "新建任务，或在左侧选择已有任务。\n\n"
+            "逐份核对：点击上方例句，可修改字段名。\n"
+            "合并查找：输入「查原文字段：负责人、截止日期」。\n"
+            "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。"))
         self.output.configure(state="disabled")
-        for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True),
+        for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
                              (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
@@ -287,6 +300,19 @@ class Desktop:
 
     def toggle_mode(self):
         self.count.configure(state="disabled" if self.text_only.get() else "normal")
+
+    def use_evidence(self):
+        if self.busy:
+            return
+        self.prompt.focus_set()
+        if self.prompt.get("1.0", "end-1c").strip() not in ("", EVIDENCE_EXAMPLE):
+            self.status.set("任务要求已有内容，未替换。可参照例句修改。")
+            return
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", EVIDENCE_EXAMPLE)
+        self.text_only.set(False)
+        self.toggle_mode()
+        self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
     def create(self):
         instruction = self.prompt.get("1.0", "end-1c").strip()

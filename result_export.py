@@ -8,6 +8,7 @@ from literal_fields import FIELD_LABEL
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _MODE = {"offline": "离线核对（未调用模型）", "local-model": "本机模型结果", "literal-fields": FIELD_LABEL}
 MODEL_ATTACHMENT_LABEL = "本机模型生成 · 事实和引用未核验"
+MODEL_ATTACHMENT_NOTE = "这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。"
 OFFLINE_ATTACHMENT_LABEL = "离线核对与原文节选 · 未调用模型"
 SOURCE_RECORD_TITLE = "原始附件（留存 SHA-256）"
 SOURCE_RECORD_NOTE = "任务处理时按附件字节核对 SHA-256。此处展示留存值，未重新校验文件。"
@@ -58,9 +59,10 @@ def render_markdown(result, sources):
     else:
         label = _MODE[mode]
         provenance = "## 原始附件与校验值\n\n无附件：这是一项纯文本任务。"
+    note = f"{MODEL_ATTACHMENT_NOTE}\n\n" if sources and mode == "local-model" else ""
     return (
         "# 任务处理结果\n\n"
-        f"处理方式：{label}\n\n"
+        f"处理方式：{label}\n\n{note}"
         "## 已保存的结果\n\n"
         f"{_fenced(text)}\n\n"
         f"{provenance}\n"

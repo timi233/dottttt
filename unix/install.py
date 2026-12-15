@@ -30,7 +30,7 @@ SYSTEM_STICKY_TEMP = {Path(p) for p in (
 # This is a source-distribution allowlist, not a scan of a user's checkout.
 # It includes the runtime dependency closure, not tests, models, configs, or data.
 MODULES = """
-    approved_action assistant_api assistant_desktop assistant_proposal assistant_store attachment_answer_verifier attachment_mentions
+    approved_action assistant_api assistant_desktop assistant_proposal assistant_store attachment_answer_verifier attachment_evidence_packet attachment_mentions
     desktop desktop_local_model_settings feishu_intake file_watch file_watch_workbench inbox
     literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
     mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments
@@ -38,7 +38,7 @@ MODULES = """
     mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_loopback_text_provider
     mobile_model_call mobile_model_consent_dialog mobile_model_context mobile_model_coordinator
     mobile_model_live_consent mobile_model_owner_control mobile_native_thread_access
-    mobile_outbound_client mobile_outbound_desktop_controls mobile_outbound_owner mobile_outbound_owner_dialog
+    mobile_outbound_client mobile_outbound_desktop_controls mobile_outbound_https mobile_outbound_identity mobile_outbound_owner mobile_outbound_owner_dialog
     mobile_outbound_runtime mobile_outbound_turn mobile_owner_workspace mobile_pairing_dialog mobile_pairing_owner mobile_policy
     mobile_private_phone_network mobile_private_phone_preflight mobile_projection
     mobile_readonly_protocol mobile_sessions mobile_windows_private_acl result_export server unix_launcher

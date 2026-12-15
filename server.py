@@ -31,6 +31,7 @@ from result_export import render_markdown
 from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows)
 from attachment_answer_verifier import GroundedFieldAnswer
+from attachment_evidence_packet import EvidencePacket
 from attachment_mentions import MentionSearch
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
@@ -87,16 +88,27 @@ class Problem(Exception):
         self.status, self.text = status, text
 
 
+def _desktop_answer(instruction):
+    """Use the same scope at creation, manual seal and worker restart."""
+    packet = EvidencePacket.parse(instruction)
+    if packet is not None:
+        return packet
+    natural = natural_field_intent(instruction)
+    if natural is not None:
+        return GroundedFieldAnswer(natural.field, natural.source_count)
+    return None
+
+
 def desktop_lookup(instruction, *, expected=None):
     """Only desktop attachment tasks, during validation and after restart."""
     mention = MentionSearch.parse(instruction)
     if mention is not None:
         return mention
-    natural = natural_field_intent(instruction)
-    if natural is not None:
-        if natural.source_count is not None and expected is not None and natural.source_count != expected:
-            raise ValueError(f"问题指定 {natural.source_count} 份附件，请先核对预计数量。")
-        return GroundedFieldAnswer(natural.field, natural.source_count)
+    answer = _desktop_answer(instruction)
+    if answer is not None:
+        if answer.source_count is not None and expected is not None and answer.source_count != expected:
+            raise ValueError(f"问题指定 {answer.source_count} 份附件，请先核对预计数量。")
+        return answer
     return field_lookup(instruction, expected=expected)
 
 
@@ -400,7 +412,7 @@ class Workbench:
             if type(expected) is int and expected == 0:
                 if isinstance(instruction, str):
                     try:
-                        natural = natural_field_intent(instruction)
+                        natural = _desktop_answer(instruction)
                     except ValueError as exc:
                         raise Problem(400, str(exc)) from None
                     if natural is not None:
@@ -447,7 +459,7 @@ class Workbench:
             # can still add the missing originals. Do not silently narrow it.
             if task["expected"] is None and task["state"] == "collecting":
                 try:
-                    natural = natural_field_intent(task["instruction"])
+                    natural = _desktop_answer(task["instruction"])
                 except ValueError as exc:
                     raise Problem(400, str(exc)) from None
                 if (natural is not None and natural.source_count is not None
@@ -700,7 +712,7 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
-        if isinstance(lookup, GroundedFieldAnswer):
+        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.
             expected = task["expected"] if task["expected"] is not None else len(task["files"])

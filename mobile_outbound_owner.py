@@ -154,6 +154,17 @@ class _DesktopOutboundOwner:
             self._share = share
             return share
 
+    def share_snapshot_is_live(self, share):
+        """Read-only presentation hint. Never an authorization check.
+
+        Native UI ticks must not contend with the delivery gate: delivery
+        deliberately fails closed when that gate is busy. A stale UI snapshot
+        cannot authorize any operation or retain an expired delivery.
+        """
+        return (type(share) is _ConfirmedShare and self._share is share
+                and not self._closed and not self._workbench.stop.is_set()
+                and monotonic() < share.expires)
+
     def current_share(self, share):
         """A lifecycle check only. Never use this as a delivery permit."""
         with self._gate:

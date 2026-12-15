@@ -33,6 +33,8 @@ TRUSTED_MODULES = (
     "mobile_model_consent_dialog",
     "mobile_outbound_client",
     "mobile_outbound_desktop_controls",
+    "mobile_outbound_https",
+    "mobile_outbound_identity",
     "mobile_outbound_owner",
     "mobile_outbound_owner_dialog",
     "mobile_outbound_runtime",

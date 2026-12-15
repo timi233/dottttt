@@ -25,13 +25,13 @@ RUNTIME = "_internal"
 INSTALLED_LAUNCHER = "windows_launcher"
 SUITES = (
     ("test_attachment_mentions.MentionTests", 4),
-    ("test_grounded_attachment_answer.GroundedAttachmentAnswer", 5),
+    ("test_grounded_attachment_answer.GroundedAttachmentAnswer", 6),
     ("test_mobile_first_party_attachment_host_tls.BrowserAttachmentHostTLS", 2),
     ("test_mobile_attachment_panel_browser.PhoneAttachmentPanelBrowser", 5),
     ("test_mobile_attachment_result_browser.SamePairedConversationResult", 4),
 )
 REQUIRED = frozenset({
-    "assistant_store", "attachment_answer_verifier", "attachment_mentions", "inbox", "literal_fields", "server",
+    "assistant_store", "attachment_answer_verifier", "attachment_evidence_packet", "attachment_mentions", "inbox", "literal_fields", "server",
     "mobile_first_party_host", "mobile_first_party_attachments",
     "mobile_first_party_attachment_protocol",
 })

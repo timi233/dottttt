@@ -184,6 +184,21 @@ class NativeOutboundReviewTkTest(TestCase):
         self.assertEqual(self.runtime.revoked, [snapshot])
         self.assertEqual(self.runtime.state(snapshot), "ended")
 
+    def test_loopback_tls_authority_displays_exact_port_without_approving(self):
+        authority = "staging.example.invalid:49152"
+        self.runtime.next_review = replace(self.runtime.next_review, coordinator=authority)
+        self.assertIsNotNone(self.open())
+        self.assertIn(authority, self.text())
+        self.assertEqual(self.runtime.approved, [])
+        self.popup.close()
+        for malformed in ("staging.example.invalid:0", "staging.example.invalid:65536",
+                          "staging.example.invalid:0443", "staging.example.invalid:443/path",
+                          "user@staging.example.invalid:443"):
+            with self.subTest(authority=malformed):
+                self.runtime.next_review = replace(self.runtime.next_review, coordinator=malformed)
+                self.assertIsNone(self.open())
+        self.assertEqual(self.runtime.approved, [])
+
     def test_decline_return_escape_and_wm_close_never_grant(self):
         for action in ("Return", "Escape", "WM_DELETE_WINDOW"):
             with self.subTest(action=action):

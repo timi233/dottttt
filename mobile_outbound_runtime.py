@@ -18,7 +18,8 @@ from mobile_outbound_owner import DesktopOutboundPeer
 from mobile_outbound_turn import _ID, _THREAD
 
 
-# Canonical DNS name only: no URLs with credentials, paths, fragments or ports.
+# A plain DNS origin remains the injected test seam. A concrete TLS adapter
+# instead binds its exact displayed authority, including its loopback port.
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _ORIGIN = re.compile(r"https://(" + _LABEL + r"(?:\." + _LABEL + r")+)")
 _POLL_DELAY = 0.30
@@ -59,15 +60,25 @@ class DesktopOutboundReview:
 def prepare_desktop_outbound(launch):
     """Validate before service startup, without polling or contacting the model."""
     if (type(launch) is not DesktopOutboundLaunch or type(launch.peer) is not DesktopOutboundPeer
-            or not _matches(_ORIGIN, launch.coordinator, 261)
+            or type(launch.coordinator) is not str
             or not all(_matches(_ID, item, 80) for item in (
                 launch.workspace, launch.peer.deployment, launch.peer.desktop,
                 launch.peer.device, launch.peer.session))
             or not all(callable(getattr(launch.transport, name, None)) for name in ("poll_verified", "publish"))
             or (launch.on_owner_ready is not None and not callable(launch.on_owner_ready))):
         raise ValueError("需要明确指定且已验证的本机出站会话配置。")
+    if _concrete_https(launch.transport):
+        if not launch.transport.matches_launch(launch):
+            raise ValueError("出站连接和将要授权的范围不一致。")
+    elif not _matches(_ORIGIN, launch.coordinator, 261):
+        raise ValueError("需要明确指定且已验证的本机出站会话配置。")
     model = LoopbackMobileTextProvider(launch.model_name, launch.model_port, enabled=True, timeout_seconds=8)
     return model
+
+
+def _concrete_https(transport):
+    from mobile_outbound_https import LoopbackDesktopHTTPS
+    return isinstance(transport, LoopbackDesktopHTTPS)
 
 
 class DesktopOutboundRuntime:
@@ -84,6 +95,10 @@ class DesktopOutboundRuntime:
         """Checks the existing service binding without dialing or probing it."""
         return type(port) is int and port == self._desktop_port and not self._stopped.is_set()
 
+    def _identity_current(self):
+        transport = self._launch.transport
+        return not _concrete_https(transport) or transport.matches_launch(self._launch)
+
     def _retire_locked(self):
         selection, self._selection = self._selection, None
         if selection is not None:
@@ -92,20 +107,27 @@ class DesktopOutboundRuntime:
             # A reconnected session must supply a fresh verified peer and a
             # new launch; never re-grant against this adapter automatically.
             self._stopped.set()
+            transport = self._launch.transport
+            if _concrete_https(transport):
+                transport.retire()
 
     def _deadline_locked(self, review):
         selection = self._selection
         if review is None or selection is None or review is not selection[0]:
             return None
-        if self._stopped.is_set() or self._workbench.stop.is_set():
+        if self._stopped.is_set() or self._workbench.stop.is_set() or not self._identity_current():
             self._retire_locked()
             return None
         if not self._approved:
             deadline = review.expires if monotonic() < review.expires else None
         else:
             deadline = selection[1].active_deadline()
-        if deadline is None:
+        transport = self._launch.transport
+        if deadline is not None and _concrete_https(transport):
+            deadline = min(deadline, transport.expires)
+        if deadline is None or monotonic() >= deadline:
             self._retire_locked()
+            return None
         return deadline
 
     def _thread_title(self, thread_id):
@@ -119,7 +141,7 @@ class DesktopOutboundRuntime:
         if not _matches(_THREAD, thread_id, 32):
             return None
         with self._gate:
-            if self._stopped.is_set() or self._workbench.stop.is_set():
+            if self._stopped.is_set() or self._workbench.stop.is_set() or not self._identity_current():
                 return None
             if self._selection is not None and self._deadline_locked(self._selection[0]) is not None:
                 return None
@@ -134,8 +156,11 @@ class DesktopOutboundRuntime:
                 local_model=self._model, peer=opt.peer, thread_id=thread_id, transport=opt.transport)
             if client is None:
                 return None
+            deadline = client.review.expires
+            if _concrete_https(opt.transport):
+                deadline = min(deadline, opt.transport.expires)
             review = DesktopOutboundReview(opt.peer, opt.workspace, thread_id, title, uuid4().hex,
-                                           client.review.expires, opt.coordinator.removeprefix("https://"))
+                                           deadline, opt.coordinator.removeprefix("https://"))
             self._selection = review, client
             return review
 
@@ -194,3 +219,6 @@ class DesktopOutboundRuntime:
             # is already inside the trusted transport it may return later,
             # but it cannot perform another store action under a stale grant.
             self._retire_locked()
+        transport = self._launch.transport
+        if _concrete_https(transport):
+            transport.close()
