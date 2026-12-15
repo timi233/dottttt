@@ -24,7 +24,7 @@ UNRELATED_THREAD = "Synthetic-local-reminder"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from evidence.desktop import installed_chronology
+from evidence.desktop import installed_chat_batch, installed_chronology
 from evidence.office import installed_xlsx
 from windows.installed_local_model import (
     MODEL,
@@ -754,9 +754,10 @@ def test_install(setup, tmp):
 
     chronology = None
     worksheet = None
+    inline = None
 
     def cycle(phase, evidence=None):
-        nonlocal chronology, worksheet
+        nonlocal chronology, worksheet, inline
         first = phase == "collect"
         p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
         try:
@@ -769,12 +770,16 @@ def test_install(setup, tmp):
             if first:
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
-            if phase == "dismiss":
+            if phase == "complete":
+                inline = installed_chat_batch.collect(port)
+            elif phase == "dismiss":
                 chronology = installed_chronology.collect(port)
                 worksheet = installed_xlsx.collect(port)
+                inline = installed_chat_batch.complete(port, inline)
             elif phase == "verify-dismissed":
                 installed_chronology.verify_restart(port, chronology)
                 installed_xlsx.verify_restart(port, worksheet)
+                installed_chat_batch.verify_restart(port, inline)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]

@@ -54,6 +54,9 @@ TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(/download)?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
+CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
+CHAT_ATTACHMENT_BATCH_LIMIT = 8
+_SHA256_HEX = re.compile(r"[a-f0-9]{64}\Z")
 CHAT_TASK_LINK_LIMIT = 20
 _MOBILE_LITERAL_RESULT_BYTES = 4096
 _TERMINAL_WRITE_BUDGET_S = 2
@@ -105,6 +108,16 @@ def _desktop_answer(instruction):
     if natural is not None:
         return GroundedFieldAnswer(natural.field, natural.source_count)
     return None
+
+
+def _unique_json_object(pairs):
+    """Do not let duplicate JSON keys pick a different batch or manifest."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Problem(400, "批次登记不接受重复 JSON 字段。")
+        result[key] = value
+    return result
 
 
 def desktop_lookup(instruction, *, expected=None):
@@ -251,6 +264,13 @@ class Workbench:
             assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id))""")
         self.db.execute("CREATE INDEX IF NOT EXISTS workbench_chat_task_thread "
                         "ON workbench_chat_task_links(assistant_thread_id)")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_chat_batch_requests(
+            request_id TEXT PRIMARY KEY NOT NULL,
+            batch_id TEXT NOT NULL UNIQUE REFERENCES workbench_chat_task_links(task_id),
+            assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id),
+            instruction_sha256 TEXT NOT NULL,
+            expected INTEGER NOT NULL CHECK(expected BETWEEN 1 AND 8),
+            manifest TEXT NOT NULL)""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_mobile_literal_results(
             task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id) ON DELETE CASCADE,
             projection BLOB NOT NULL CHECK(typeof(projection)='blob' AND length(projection) BETWEEN 2 AND 4096)
@@ -306,6 +326,9 @@ class Workbench:
         with self.lock:
             row = self.row(key)
             v = self.core.status(self._task_scope(row), key)
+            if v["state"] == "collecting" and self.db.execute(
+                    "SELECT 1 FROM workbench_chat_batch_requests WHERE batch_id=?", (key,)).fetchone():
+                v["inline_collecting"] = True
             if row["feishu_scope"] is not None:
                 v["source"] = "feishu"
                 # The local user needs names/checksums, not remote message IDs.
@@ -446,14 +469,21 @@ class Workbench:
             self.db.execute("BEGIN")
             try:
                 self._require_assistant_thread(thread_id)
-                rows = [dict(row) for row in self.db.execute("""SELECT l.task_id,
-                           COALESCE(w.outcome,b.state) AS state
+                rows = []
+                for row in self.db.execute("""SELECT l.task_id,
+                           COALESCE(w.outcome,b.state) AS state, r.batch_id IS NOT NULL AS inline
                        FROM workbench_chat_task_links l
                        JOIN workbench_tasks w ON w.id=l.task_id
                        JOIN batches b ON b.id=w.id
                        LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+                       LEFT JOIN workbench_chat_batch_requests r
+                         ON r.batch_id=l.task_id AND r.assistant_thread_id=l.assistant_thread_id
                        WHERE l.assistant_thread_id=? AND f.id IS NULL
-                       ORDER BY l.rowid DESC LIMIT ?""", (thread_id, CHAT_TASK_LINK_LIMIT))]
+                       ORDER BY l.rowid DESC LIMIT ?""", (thread_id, CHAT_TASK_LINK_LIMIT)):
+                    value = {"task_id": row["task_id"], "state": row["state"]}
+                    if row["inline"]:
+                        value["inline"] = True
+                    rows.append(value)
             finally:
                 self.db.rollback()
             return {"tasks": rows}
@@ -481,6 +511,78 @@ class Workbench:
                 self.db.rollback()
                 raise
             return {"task_id": task_id}
+
+    def new_chat_batch(self, thread_id, payload):
+        """Create one local attachment task and its exact chat link atomically."""
+        if (type(thread_id) is not str or not TASK_ID.fullmatch(thread_id)
+                or type(payload) is not dict or set(payload) != {"request_id", "instruction", "expected", "files"}):
+            raise Problem(400, "请提供有效会话、请求编号、任务说明和有序的附件预检清单。")
+        request_id, instruction, expected, files = (payload[k] for k in ("request_id", "instruction", "expected", "files"))
+        if (type(request_id) is not str or not TASK_ID.fullmatch(request_id)
+                or type(instruction) is not str or not instruction.strip() or len(instruction) > 8192
+                or type(expected) is not int or not 1 <= expected <= CHAT_ATTACHMENT_BATCH_LIMIT
+                or type(files) is not list or len(files) != expected):
+            raise Problem(400, "批次登记需有有效请求编号、任务说明和 1–8 份附件的预检清单。")
+        manifest = []
+        for item in files:
+            if type(item) is not dict or set(item) != {"filename", "sha256"}:
+                raise Problem(400, "每份附件须提供文件名和 SHA-256。")
+            name, digest = item["filename"], item["sha256"]
+            if (type(name) is not str or _unsafe(name)
+                    or Path(name).suffix.lower() not in TYPES | {".xlsx"}
+                    or type(digest) is not str or not _SHA256_HEX.fullmatch(digest)):
+                raise Problem(400, "附件名称、类型或 SHA-256 不符合要求。")
+            try:
+                _filename(name)
+            except ValueError:
+                raise Problem(400, "附件名称不符合要求。") from None
+            manifest.append({"filename": name, "sha256": digest})
+        encoded_manifest = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False)
+        instruction_digest = hashlib.sha256(instruction.encode("utf-8")).hexdigest()
+
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_assistant_thread(thread_id)
+                saved = self.db.execute("""SELECT r.*, b.instruction, b.expected AS inbox_expected,
+                           b.scope, w.thread AS owner_thread, l.assistant_thread_id AS linked_thread,
+                           f.id AS imported
+                    FROM workbench_chat_batch_requests r
+                    LEFT JOIN workbench_chat_task_links l ON l.task_id=r.batch_id
+                    LEFT JOIN workbench_tasks w ON w.id=r.batch_id
+                    LEFT JOIN batches b ON b.id=r.batch_id
+                    LEFT JOIN workbench_feishu_jobs f ON f.id=r.batch_id
+                    WHERE r.request_id=?""", (request_id,)).fetchone()
+                if saved is not None:
+                    owner_thread = saved["owner_thread"]
+                    if (saved["assistant_thread_id"] != thread_id or saved["linked_thread"] != thread_id
+                            or saved["instruction_sha256"] != instruction_digest or saved["instruction"] != instruction
+                            or saved["expected"] != expected or saved["inbox_expected"] != expected
+                            or saved["manifest"] != encoded_manifest or saved["imported"] is not None
+                            or type(owner_thread) is not str or not TASK_ID.fullmatch(owner_thread)
+                            or saved["scope"] != _scope_key(self.scope(owner_thread))):
+                        raise Problem(409, "请求编号已使用，但登记的会话、任务说明或附件清单不一致。")
+                    batch_id, status = saved["batch_id"], 200
+                else:
+                    try:
+                        desktop_lookup(instruction, expected=expected)
+                    except ValueError as exc:
+                        raise Problem(400, str(exc)) from None
+                    owner_thread = uuid4().hex
+                    batch_id = Inbox._begin_collecting(self.db, self.scope(owner_thread), instruction, expected)
+                    self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (batch_id, owner_thread))
+                    self.db.execute("INSERT INTO workbench_chat_task_links(task_id,assistant_thread_id) VALUES(?,?)",
+                                    (batch_id, thread_id))
+                    self.db.execute("""INSERT INTO workbench_chat_batch_requests
+                                    (request_id,batch_id,assistant_thread_id,instruction_sha256,expected,manifest)
+                                    VALUES(?,?,?,?,?,?)""",
+                                    (request_id, batch_id, thread_id, instruction_digest, expected, encoded_manifest))
+                    status = 201
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+        return status, {"batch_id": batch_id, "thread_id": thread_id, "request_id": request_id}
 
     def new(self, payload):
         with self.lock:
@@ -515,6 +617,43 @@ class Workbench:
             raise Problem(403, "飞书任务只允许查看，附件由原会话提交。")
         return self.scope(row["thread"])
 
+    def _check_inline_attachment(self, key, scope, payload, name, raw):
+        # Only direct-chat tasks have a confirmed immutable manifest.
+        # Called under Workbench's existing attachment writer lock, before
+        # parsing the file or allocating an event. Legacy/local native
+        # intake is not authorized by having a chat association.
+        request = self.db.execute("""SELECT request_id, expected, manifest
+            FROM workbench_chat_batch_requests WHERE batch_id=?""", (key,)).fetchone()
+        if request is None:
+            return
+        event = payload.get("event_id")
+        rid = request["request_id"]
+        if (set(payload) != {"event_id", "filename", "data"} or not isinstance(event, str)
+                or not re.fullmatch(r"[0-9a-f]{32}:[0-7]", event) or not event.startswith(rid + ":")):
+            raise Problem(400, "附件标记不属于这次提交。")
+        index = int(event[-1])
+        mismatch = "这次附件与确认过的清单不一致，未收件。"
+        expected = request["expected"]
+        try:
+            manifest = json.loads(request["manifest"])
+        except (ValueError, TypeError, RecursionError):
+            raise Problem(409, mismatch) from None
+        if (type(expected) is not int or not 1 <= expected <= 8 or index >= expected
+                or not isinstance(manifest, list) or len(manifest) != expected):
+            raise Problem(409, mismatch)
+        if manifest[index] != {"filename": name, "sha256": hashlib.sha256(raw).hexdigest()}:
+            raise Problem(409, mismatch)
+        prefix = self.db.execute("""SELECT event_id, filename, digest AS sha256
+            FROM files WHERE batch_id=? AND scope=? ORDER BY seq LIMIT ?""",
+            (key, _scope_key(scope), expected + 1)).fetchall()
+        if (len(prefix) > expected or any(
+                entry["event_id"] != f"{rid}:{i}"
+                or manifest[i] != {"filename": entry["filename"], "sha256": entry["sha256"]}
+                for i, entry in enumerate(prefix))):
+            raise Problem(409, "已保存的附件无法与这次提交核对，未收件。")
+        if index > len(prefix):
+            raise Problem(409, "请按确认过的清单顺序添加附件。")
+
     def upload(self, key, p):
         with self.lock:
             scope = self._web_scope(key)
@@ -523,6 +662,7 @@ class Workbench:
             except (KeyError, ValueError, TypeError, binascii.Error):
                 raise Problem(400, "data 必须是有效的 Base64。") from None
             name = p.get("filename")
+            self._check_inline_attachment(key, scope, p, name, b)
             if is_xlsx(name):
                 xlsx_file(name, b)
             else:
@@ -577,6 +717,7 @@ class Workbench:
             JOIN assistant_threads c ON c.id=l.assistant_thread_id
             LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
             WHERE w.id=? AND c.id=? AND f.id IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+              AND NOT EXISTS (SELECT 1 FROM workbench_chat_batch_requests r WHERE r.batch_id=b.id)
         """, (intent.task_id, intent.thread_id)).fetchone()
         if (row is None or row["expected"] != intent.expected or type(row["thread"]) is not str
                 or TASK_ID.fullmatch(row["thread"]) is None
@@ -1028,6 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
             wb = self.server.workbench
             match = TASK_ROUTE.fullmatch(self.path)
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
+            chat_batch = CHAT_ATTACHMENT_BATCH_ROUTE.fullmatch(self.path)
             if self.command == "GET":
                 if self.path == "/":
                     return self.reply(200, PAGE.read_text("utf-8").encode(), html=True)
@@ -1042,7 +1184,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.download_markdown(approved["text"].encode("utf-8"), "approved-output.md")
                 if chat_links:
                     return self.reply(200, wb.chat_task_links(chat_links[1]))
-                if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
+                if chat_batch:
+                    raise Problem(404, "未找到此接口。")
+                if self.path == "/api/assistant":
+                    snapshot = self.server.assistant.handle("GET", self.path)
+                    return self.reply(200, {**snapshot, "inline_attachments_enabled": True})
+                if self.path.startswith("/api/assistant/"):
                     return self.reply(200, self.server.assistant.handle("GET", self.path))
                 if self.path == "/api/config":
                     return self.reply(200, {"mode":"local-model" if wb.model else "offline",
@@ -1067,7 +1214,7 @@ class Handler(BaseHTTPRequestHandler):
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):
                         raise Problem(403, "请从当前任务页面打开原文。")
-                if chat_links:
+                if chat_links or chat_batch:
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):
                         raise Problem(403, "请从本机助理页面明确关联附件任务。")
@@ -1078,11 +1225,14 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= BODY_LIMIT:
                     raise Problem(413, "请求过大或为空。")
-                p = json.loads(self.rfile.read(size))
+                data = self.rfile.read(size)
+                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
                 if chat_links:
                     return self.reply(200, wb.link_chat_task(chat_links[1], p))
+                if chat_batch:
+                    return self.reply(*wb.new_chat_batch(chat_batch[1], p))
                 if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
                     try:
                         res = self.server.assistant.handle("POST", self.path, p)

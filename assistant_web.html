@@ -14,6 +14,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
+.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 /* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
 @media(max-width:650px){
@@ -52,6 +54,13 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <section id="turnTray" class="proposal-tray" aria-label="未完成的回复" hidden>
 <ul id="turnList" class="proposal-list" aria-live="polite"></ul></section>
 <form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
+<section id="chatFileComposer" class="chat-files" aria-label="本会话的待发附件" hidden>
+<input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx" hidden>
+<div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
+<span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
+<p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
+<div class="line"><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+</section>
 <div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button></div>
 <details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
 <p class="meta">默认用设备时区。需要时可明确指定固定偏移，例如 +08:00。固定偏移不会自动调整夏令时。</p>
@@ -87,7 +96,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
-const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,ready:false};
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,inline_attachments_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
 const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
 const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value);
@@ -100,7 +109,14 @@ const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
 const linkedTasksPath=id=>'/threads/'+encodeURIComponent(id)+'/task-links';
 const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
 const linkedTaskState=Object.freeze({collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'未完成'});
-let linkedTaskRevision=0, linkedTaskRows=[];
+let linkedTaskRevision=0, linkedTaskRows=[], linkedTaskTimer=null;
+let linkedTaskDetails=new Map();
+const chatFileDrafts=new Map(), parkedComposer=new Map();
+const CHAT_FILES_MAX=8, CHAT_FILE_BYTES=256*1024;
+let filePickerThread=null, fileWork=null, renderedFiles="";
+const chatFileDraft=()=>chatFileDrafts.get(active);
+const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
+ !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx)$/i.test(name);
 const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
 let attachCandidate=initialAttach, attachTask=null, attachBusy=false;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
@@ -189,25 +205,220 @@ function msgList(messages,scroll=false){
 function drawLinkedTasks(){
  const list=$('linkedTaskList');list.replaceChildren();
  $('linkedTaskTray').hidden=!linkedTaskRows.length;
- for(const {task_id,state:taskState} of linkedTaskRows){
-  const row=tag('li',null,'proposal-card line');
+ for(const {task_id,state:taskState,inline,detail} of linkedTaskRows){
+  const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
   const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
   link.href='/#task='+task_id;
-  row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
+  if(inline){
+   row.dataset.inlineBatch=task_id;
+   const title=tag('div',null,'line between');
+   title.append(tag('h4','附件任务'),tag('small',linkedTaskState[taskState],'meta'));row.append(title);
+   if(detail){
+    row.append(tag('p',detail.instruction,'wrap'));
+    const files=Array.isArray(detail.files)?detail.files.map(f=>f?.filename).filter(validChatFileName).slice(0,CHAT_FILES_MAX):[];
+    if(files.length)row.append(tag('p',files.join('、'),'meta wrap'));
+    const result=detail.result;
+    if(taskState==='complete'&&typeof result?.text==='string'&&
+       ['literal-fields','offline','attachment-withheld'].includes(result.mode)){
+     const output=tag('pre',result.text,'inline-task-result');
+     output.tabIndex=0;output.setAttribute('aria-label','本会话的附件结果');row.append(output);
+    }else if(taskState==='failed'&&typeof detail.error==='string')row.append(tag('p',detail.error,'meta wrap'));
+   }
+   if(taskState==='collecting')row.append(tag('p','附件尚未收齐。仅提交时的页面可重试同一批；若已关闭，需重新选择原件并发送新任务。','meta wrap'));
+   else if(taskState==='complete'){link.textContent='原件与导出';row.append(link)}
+  }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
   list.append(row);
  }
 }
-function resetLinkedTasks(){++linkedTaskRevision;linkedTaskRows=[];drawLinkedTasks()}
+function resetLinkedTasks(){
+ ++linkedTaskRevision;clearTimeout(linkedTaskTimer);linkedTaskRows=[];linkedTaskDetails=new Map();drawLinkedTasks();
+}
 async function loadLinkedTasks(thread){
- if(!isTaskId(thread))return;
- const revision=++linkedTaskRevision;
+ if(!isTaskId(thread)||active!==thread)return;
+ const revision=++linkedTaskRevision;clearTimeout(linkedTaskTimer);
+ const current=()=>active===thread&&revision===linkedTaskRevision;
  try{
   const result=await api(linkedTasksPath(thread));
-  if(active!==thread||revision!==linkedTaskRevision||!Array.isArray(result.tasks))return;
-  const rows=result.tasks.slice(0,20).filter(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state));
+  if(!current()||!Array.isArray(result.tasks))return;
+  const links=result.tasks.slice(0,20).filter(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state));
+  const rows=await Promise.all(links.map(async link=>{
+   if(link.inline!==true)return link;
+   const cached=linkedTaskDetails.get(link.task_id);
+   if(cached?.state===link.state&&['complete','failed'].includes(link.state))return {...link,detail:cached};
+   try{
+    const response=await fetch('/api/tasks/'+link.task_id,{cache:'no-store',mode:'same-origin',redirect:'error'});
+    if(!response.ok)return link;
+    const detail=await response.json();
+    if(!current()||detail?.batch_id!==link.task_id||typeof detail.instruction!=='string'||
+       !Object.hasOwn(linkedTaskState,detail.state))return link;
+    linkedTaskDetails.set(link.task_id,detail);
+    return {...link,state:detail.state,detail};
+   }catch{return link}
+  }));
+  if(!current())return;
   if(JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
+  if(rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
+   linkedTaskTimer=setTimeout(()=>void loadLinkedTasks(thread),850);
  }catch{/* The current conversation remains usable without task availability. */}
 }
+function moveChatComposer(thread){
+ if(thread===active)return;
+ filePickerThread=null;$('chatFilePicker').value='';
+ if(!chatFileDrafts.size&&!parkedComposer.size)return;
+ const previous=chatFileDraft(),text=$('prompt').value;
+ if(previous&&!previous.attempt)previous.text=text;
+ else if(!previous&&active&&text)parkedComposer.set(active,text);
+ const next=chatFileDrafts.get(thread);
+ $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??'';
+ parkedComposer.delete(thread);
+}
+function renderChatFiles(){
+ const draft=chatFileDraft(),files=draft?.files??[];
+ const existing=isTaskId(active)&&state.threads.some(row=>idOf(row)===active);
+ const locked=Boolean(draft&&(draft.attempt||fileWork===draft));
+ const waiting=Boolean(state.inline_attachments_enabled&&draft?.attempt&&!sending&&!threadBusy);
+ const allow=state.ready&&state.inline_attachments_enabled&&existing&&!sending&&!threadBusy&&!locked;
+ $('chatFileComposer').hidden=!state.inline_attachments_enabled;
+ $('chatAddFiles').disabled=!allow||files.length>=CHAT_FILES_MAX;
+ $('chatFileCount').textContent=files.length?`${files.length} / ${CHAT_FILES_MAX} 份`:'最多 8 份 · 每份 256 KiB';
+ $('chatRetryFiles').hidden=!waiting;
+ $('chatRetryFiles').disabled=!waiting;
+ $('chatDiscardFiles').hidden=!waiting;
+ $('chatDiscardFiles').disabled=!waiting;
+ $('prompt').readOnly=locked;
+ $('send').textContent=files.length?'发送附件任务':'发送';
+ if(files.length)$('send').disabled=!allow;
+ if(files.length)$('chatOnly').disabled=true;
+ $('chatFileStatus').textContent=draft?.note||(!existing?'先新建或选择会话，再添加文件。':
+  files.length?'可以分次添加。文件只在本页待发，确认后一起处理。':'支持 .xlsx 和 UTF-8 文本。');
+ if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':'附件需要点击按钮确认发送。';
+ const key=JSON.stringify([active,locked,sending,threadBusy,files.map(f=>[f.name,f.size,f.lastModified])]);
+ if(key===renderedFiles)return;renderedFiles=key;
+ const listing=$('chatFiles');
+ const wasFocused=listing.contains(document.activeElement);
+ listing.replaceChildren();
+ for(const [i,file] of files.entries()){
+  const li=tag('li',null);
+  li.append(tag('span',file.name));
+  if(!locked){
+   const remove=btn('移除',()=>{
+    if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
+    draft.files.splice(i,1);draft.note='';
+    if(!draft.files.length)chatFileDrafts.delete(draft.thread);
+    $('send').disabled=!state.ready||sending||threadBusy;
+    $('chatOnly').disabled=sending||threadBusy;
+    $('sendStatus').textContent='Ctrl / ⌘ + Enter 发送';
+    renderChatFiles();$('chatAddFiles').focus({preventScroll:true});
+   });
+   remove.setAttribute('aria-label','移除附件 '+(i+1)+'：'+file.name);li.append(remove);
+  }
+  listing.append(li);
+ }
+ if(wasFocused&&!listing.contains(document.activeElement)&&!$('chatAddFiles').disabled)
+  $('chatAddFiles').focus({preventScroll:true});
+}
+$('chatAddFiles').onclick=()=>{
+ if($('chatAddFiles').disabled)return;
+ filePickerThread=active;
+ $('chatFilePicker').click();
+};
+$('chatFilePicker').onchange=()=>{
+ const picker=$('chatFilePicker'),added=Array.from(picker.files),thread=filePickerThread;
+ picker.value='';filePickerThread=null;
+ if(!added.length||thread!==active||!state.inline_attachments_enabled||sending||threadBusy||!isTaskId(thread)||
+    !state.threads.some(t=>idOf(t)===thread))return;
+ const before=chatFileDraft();
+ if(before?.attempt)return;
+ if(!before&&chatFileDrafts.size>=CHAT_FILES_MAX){say('本页已有 8 个会话的待发附件，请先完成或移除其中一批。');return}
+ const draft=before||{thread,files:[],text:$('prompt').value,note:'',attempt:null};
+ let note='';
+ if(added.some(f=>!validChatFileName(f.name)||f.size>CHAT_FILE_BYTES))
+  note='本次未添加：请选择 UTF-8 文本或 .xlsx，每份不超过 256 KiB。';
+ else if(added.length+draft.files.length>CHAT_FILES_MAX)note='本次未添加：每个附件任务最多 8 份。';
+ else {draft.files.push(...added);proposalHint();say('')}
+ if(draft.files.length){draft.note=note;chatFileDrafts.set(thread,draft)}
+ else if(note)say(note);
+ renderChatFiles();
+};
+async function postChatFiles(path,payload,accepted){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+ try{
+  const response=await fetch(path,{method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),cache:'no-store',signal:controller.signal});
+  let body;try{body=await response.json()}catch{throw Error('本机回执未能读取。')}
+  if(!accepted.includes(response.status))throw Error(typeof body?.error==='string'?body.error.slice(0,300):'本机未确认本次操作。');
+  return body;
+ }finally{clearTimeout(timer)}
+}
+async function freezeChatFiles(draft,raw){
+ const parts=[];
+ for(const file of draft.files){
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  if(bytes.length!==file.size||bytes.length>CHAT_FILE_BYTES)throw Error('读取的文件已变化，请移除后重新选择。');
+  let binary='';
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  const sha256=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+  parts.push(Object.freeze({filename:file.name,sha256,data:btoa(binary)}));
+ }
+ const request_id=crypto.randomUUID().replaceAll('-','');
+ if(!isTaskId(request_id))throw Error('浏览器无法创建安全任务编号。');
+ const files=Object.freeze(parts.map(({filename,sha256})=>Object.freeze({filename,sha256})));
+ const manifest=Object.freeze({request_id,instruction:raw,expected:parts.length,files});
+ return {manifest,parts:Object.freeze(parts),batch:null,next:0};
+}
+async function submitChatFiles(retry=false){
+ const draft=chatFileDraft(),thread=active,raw=$('prompt').value;
+ if(!state.ready||!state.inline_attachments_enabled||!draft?.files.length||!isTaskId(thread)||
+    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||Boolean(draft.attempt)!==retry)return;
+ if(!retry&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw))){
+  draft.note='请用一行说明希望一起处理这些附件的什么内容。';renderChatFiles();$('prompt').focus();return;
+ }
+ sending=true;fileWork=draft;++historyVersion;
+ draft.note=retry?'正在核对并继续同一附件任务…':'正在读取并核对本次文件…';
+ proposalHint();say('');draw();paintTracked();
+ const scoped=()=>active===thread&&chatFileDrafts.get(thread)===draft&&fileWork===draft;
+ try{
+  if(!draft.attempt)draft.attempt=await freezeChatFiles(draft,raw);
+  const work=draft.attempt;
+  if(!scoped())return;
+  draft.note='正在本会话中保存附件任务…';renderChatFiles();
+  const ack=await postChatFiles(base+'/threads/'+thread+'/attachment-batches',work.manifest,[200,201]);
+  if(!scoped())return;
+  if(!isTaskId(ack?.batch_id)||ack.thread_id!==thread||ack.request_id!==work.manifest.request_id||
+     (work.batch&&work.batch!==ack.batch_id))throw Error('没有收到匹配的任务回执。');
+  work.batch=ack.batch_id;
+  while(work.next<work.parts.length&&scoped()){
+   const index=work.next,part=work.parts[index],event_id=work.manifest.request_id+':'+index;
+   draft.note=`正在提交附件 ${index+1} / ${work.parts.length}…`;renderChatFiles();
+   const receipt=await postChatFiles('/api/tasks/'+work.batch+'/files',
+      {event_id,filename:part.filename,data:part.data},[200,201]);
+   if(!scoped())return;
+   if(receipt?.batch_id!==work.batch||receipt.expected!==work.parts.length||
+      !Array.isArray(receipt.files)||!receipt.files.some(f=>f.event_id===event_id&&
+       f.filename===part.filename&&f.sha256===part.sha256&&f.status==='ready'))
+    throw Error('没有收到匹配的附件回执。');
+   work.next++;
+  }
+  if(!scoped()||work.next!==work.parts.length)return;
+  chatFileDrafts.delete(thread);$('prompt').value='';say('附件已收齐，结果会留在这个会话。');
+ }catch(err){
+  if(scoped())draft.note=draft.attempt?
+   ((err instanceof Error&&err.message&&err.name!=='AbortError'?err.message+' ':'')+
+    '未确认收齐。请保留本页，重试同一批；不会新建或发送成普通消息。'):
+   '还未提交。未能读取或核对本次文件，请移除有问题的文件再试。';
+ }finally{
+  sending=false;fileWork=null;draw();paintTracked();
+  if(active===thread)void loadLinkedTasks(thread);
+ }
+}
+$('chatRetryFiles').onclick=()=>{if(!$('chatRetryFiles').disabled)void submitChatFiles(true)};
+$('chatDiscardFiles').onclick=()=>{
+ const draft=chatFileDraft();if(!draft?.attempt||sending||threadBusy)return;
+ if(!confirm('清除此页的待发文件？已保存在本机的附件任务不会删除。'))return;
+ chatFileDrafts.delete(draft.thread);
+ renderKey='';draw();say('本页待发附件已清除；不影响本机已保存的任务。');
+};
 function paintTaskAttach(){
  $('taskAttachTray').hidden=!attachCandidate;
  $('taskAttachPreview').textContent=attachTask?'待关联：'+attachTask.instruction:'';
@@ -256,7 +467,7 @@ function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.activ
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
- active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
+ moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion;
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
@@ -671,6 +882,7 @@ function draw(){
  li.append(row)});
  $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ renderChatFiles();
 }
 async function refresh(first=false){
  const rev=++version,actionsAt=actionRevision,d=await api();if(rev!==version)return;
@@ -681,7 +893,7 @@ async function refresh(first=false){
   state[k]=next;
  }
  const proposalsWereEnabled=state.chat_proposals_enabled;
- state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.ready=true;
+ state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
  if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
  if(!first&&active){if(!sending)void loadTracked(active);void loadLinkedTasks(active)}
@@ -734,12 +946,12 @@ async function act(path,payload,success,after){
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
  if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
- active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);await refresh();return id;
+ moveChatComposer(id);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);await refresh();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
 async function sendMessage(proposeFirst){
- if(!state.ready||sending||threadBusy)return;
+ if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length)return;
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
  sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
  let checking=false,workId=null,workThread=null;
@@ -787,7 +999,11 @@ async function sendMessage(proposeFirst){
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
  }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }
-$('sendForm').onsubmit=e=>{e.preventDefault();void sendMessage(true)};
+$('sendForm').onsubmit=e=>{
+ e.preventDefault();
+ if(chatFileDraft()?.files.length){if(e.submitter===$('send')&&!$('send').disabled)void submitChatFiles();return}
+ void sendMessage(true);
+};
 $('chatOnly').onclick=()=>{if(!$('chatOnly').hidden)void sendMessage(false)};
 $('applyOffset').onclick=()=>{
  const value=$('proposalOffset').value.trim();
@@ -804,7 +1020,13 @@ $('resetOffset').onclick=()=>{
  $('zoneHint').textContent=deviceZone?'已恢复设备时区。':'未能识别设备时区，请明确输入偏移。';
 };
 setZoneLabel();
-$('prompt').onkeydown=e=>{if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('sendForm').requestSubmit()}};
+$('prompt').onkeydown=e=>{
+ if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){
+  e.preventDefault();
+  if(chatFileDraft()?.files.length){if(!chatFileDraft().attempt){chatFileDraft().note='有附件时，请点击「发送附件任务」确认。';renderChatFiles()};return}
+  $('sendForm').requestSubmit();
+ }
+};
 $('memLookupLabel').oninput=()=>clearMemoryLookup();
 $('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
 $('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};

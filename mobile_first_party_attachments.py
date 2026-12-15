@@ -365,6 +365,7 @@ class _AttachmentAdmission:
             JOIN assistant_threads c ON c.id=l.assistant_thread_id
             LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
             WHERE w.id=? AND c.id=? AND f.id IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
+              AND NOT EXISTS (SELECT 1 FROM workbench_chat_batch_requests r WHERE r.batch_id=b.id)
         """, (task_id, self._selected)).fetchone()
         if (row is None or row["expected"] != expected or not _is_hex_id(row["thread"])
                 or row["scope"] != _scope_key(wb.scope(row["thread"]))

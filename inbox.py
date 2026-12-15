@@ -98,20 +98,25 @@ class Inbox:
                 self._db.rollback()
                 raise
 
-    def begin(self, scope, instruction, expected=None):
+    @staticmethod
+    def _begin_collecting(db, scope, instruction, expected):
+        """Trusted writer: share the caller's active SQLite transaction."""
+        if not db.in_transaction:
+            raise ValueError("attachment writer transaction required")
         key = _scope_key(scope)
         if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 8192:
             raise ValueError("instruction must be non-empty and at most 8192 characters")
         if expected is not None and (type(expected) is not int or not 1 <= expected <= MAX_FILES):
             raise ValueError(f"expected must be 1..{MAX_FILES}, or None")
+        if db.execute("SELECT 1 FROM batches WHERE scope=? AND state='collecting'", (key,)).fetchone():
+            raise ValueError("finish the current batch before beginning another")
         batch_id = uuid4().hex
-        with self._transaction(write=True):
-            if self._db.execute("SELECT 1 FROM batches WHERE scope=? AND state='collecting'",
-                                (key,)).fetchone():
-                raise ValueError("finish the current batch before beginning another")
-            self._db.execute("INSERT INTO batches VALUES (?,?,?,?,'collecting')",
-                             (batch_id, key, instruction, expected))
+        db.execute("INSERT INTO batches VALUES (?,?,?,?,'collecting')", (batch_id, key, instruction, expected))
         return batch_id
+
+    def begin(self, scope, instruction, expected=None):
+        with self._transaction(write=True):
+            return self._begin_collecting(self._db, scope, instruction, expected)
 
     def begin_text(self, scope, instruction):
         """Explicit text-only path; does not weaken required-attachment checks."""

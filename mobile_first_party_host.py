@@ -378,6 +378,7 @@ def _attachment_batch_exists(db, thread_id, selection):
         WHERE b.id=? AND l.assistant_thread_id=? AND b.expected=? AND b.state='collecting'
             AND f.id IS NULL AND w.outcome IS NULL AND length(CAST(b.instruction AS BLOB))<=8192
             AND NOT EXISTS (SELECT 1 FROM files WHERE batch_id=b.id)
+            AND NOT EXISTS (SELECT 1 FROM workbench_chat_batch_requests r WHERE r.batch_id=b.id)
             AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations WHERE batch_id=b.id)
     """, (selection.task_id, thread_id, selection.expected)).fetchone()
     try:

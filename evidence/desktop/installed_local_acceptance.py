@@ -16,7 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from desktop import LocalAPI  # noqa: E402
-from evidence.desktop import installed_chronology  # noqa: E402
+from evidence.desktop import installed_chat_batch, installed_chronology  # noqa: E402
 from evidence.office import installed_xlsx  # noqa: E402
 from unix.test_install import InstallerTests, query  # noqa: E402
 
@@ -35,9 +35,13 @@ class InstalledLocalAcceptance(InstallerTests):
         with self.app(self.db) as port:
             receipt = installed_chronology.collect(port)
             worksheet = installed_xlsx.collect(port)
+            pending = installed_chat_batch.collect(port)
         with self.app(self.db) as port:
             installed_chronology.verify_restart(port, receipt)
             installed_xlsx.verify_restart(port, worksheet)
+            batch = installed_chat_batch.complete(port, pending)
+        with self.app(self.db) as port:
+            installed_chat_batch.verify_restart(port, batch)
         before = self.db.read_bytes()
         self.check(self.managed("remove"))
         self.assertEqual(self.db.read_bytes(), before)

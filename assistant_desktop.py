@@ -1,25 +1,146 @@
 """Dottttt local personal assistant: native Tk shell, no external services."""
 import argparse
+import base64
 import http.client
 import json
 import os
 import queue
 import re
+import stat
 import subprocess
 import sys
 import threading
 import webbrowser
+from dataclasses import dataclass
+from hashlib import sha256
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from assistant_store import MEMORY_CHANGED, memory_match
-from desktop import ClientError, LocalAPI
+from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI
+from inbox import _filename
+from literal_fields import _unsafe
 
 BASE = "/api/assistant"
 TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": "本机正在生成回复。",
                "failed": "消息已保存，但没有生成回复。", "unknown": "没有收到可确认的回复。",
                "expired": "已过恢复期限。", "superseded": "之后已有新消息，不会补插旧回复。"}
+
+
+ATTACHMENT_LIMIT = 8
+ATTACHMENT_DRAFT_LIMIT = 8
+_ATTACH_EXTENSIONS = (*EXTENSIONS, ".xlsx")
+_TASK_ID = re.compile(r"[a-f0-9]{32}")
+_ATTACH_STATES = {"collecting": "收件中", "queued": "等待处理", "running": "处理中",
+                  "complete": "已有结果", "failed": "处理未完成"}
+
+
+@dataclass(frozen=True, repr=False)
+class ChatAttachment:
+    source_key: str
+    filename: str
+    data: bytes
+    sha256: str
+
+    @property
+    def manifest(self):
+        return {"filename": self.filename, "sha256": self.sha256}
+
+
+@dataclass(frozen=True, repr=False)
+class ChatAttachmentBatch:
+    thread_id: str
+    instruction: str
+    request_id: str
+    files: tuple[ChatAttachment, ...]
+    # Durable task registration is owned by the local service. Unsent bytes
+    # and unresolved retry context are deliberately only in this window.
+
+
+def read_chat_attachments(paths, existing):
+    """Snapshot only explicitly selected regular files, never send a path."""
+    new = []
+    seen = {item.source_key for item in existing}
+    for path in paths:
+        p = Path(path)
+        source_key = os.path.normcase(os.path.abspath(p))
+        if source_key in seen:
+            continue
+        if len(existing) + len(new) >= ATTACHMENT_LIMIT:
+            raise ClientError(f"一条附件任务最多 {ATTACHMENT_LIMIT} 份文件；未加入这次选择。")
+        name = p.name
+        try:
+            _filename(name)
+            if _unsafe(name) or p.suffix.lower() not in _ATTACH_EXTENSIONS:
+                raise ValueError()
+        except ValueError:
+            raise ClientError("请选择文件名有效的 UTF-8 文本或 XLSX；未加入这次选择。") from None
+        try:
+            if p.is_symlink():
+                raise OSError()
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(p, flags), "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError()
+                if info.st_size > LIMIT:
+                    raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
+                raw = handle.read(LIMIT + 1)
+                latest = os.fstat(handle.fileno())
+                if (latest.st_size, latest.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+                    raise OSError()
+        except OSError:
+            raise ClientError(f"无法完整读取「{name}」，请选择未在修改的普通文件；未加入这次选择。") from None
+        if len(raw) > LIMIT:
+            raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
+        try:
+            if p.suffix.lower() == ".xlsx":
+                from xlsx_intake import read_workbook
+                read_workbook(raw)
+            else:
+                text = raw.decode("utf-8-sig")
+                if any(ord(c) < 32 and c not in "\r\n\t" for c in text):
+                    raise ValueError()
+        except ValueError:
+            raise ClientError(f"无法核对「{name}」的文本或 XLSX 内容；未加入这次选择。") from None
+        new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest()))
+        seen.add(source_key)
+    return tuple(new)
+
+
+def submit_chat_attachments(api, batch, verified_receipt):
+    """Retry against the same origin with the same manifest, bytes and IDs."""
+    expected = len(batch.files)
+    manifest = [item.manifest for item in batch.files]
+    doc = api.request(thread_path(batch.thread_id) + "/attachment-batches", {
+        "request_id": batch.request_id, "instruction": batch.instruction,
+        "expected": expected, "files": manifest,
+    }, source_preview=True)
+    task_id = doc.get("batch_id")
+    if (type(task_id) is not str or not _TASK_ID.fullmatch(task_id)
+            or doc.get("thread_id") != batch.thread_id or doc.get("request_id") != batch.request_id
+            or verified_receipt and verified_receipt[0] != task_id):
+        raise ClientError("未能核对附件任务与原会话的关系。没有继续发送文件。")
+    verified_receipt[:] = [task_id]
+    for index, item in enumerate(batch.files):
+        doc = api.request(api.path(task_id) + "/files", {
+            "event_id": f"{batch.request_id}:{index}",
+            "filename": item.filename, "data": base64.b64encode(item.data).decode("ascii"),
+        }, source_preview=True)
+        sources = doc.get("files")
+        ready = doc.get("ready")
+        if (doc.get("batch_id") != task_id or type(doc.get("expected")) is not int or doc.get("expected") != expected
+                or doc.get("instruction") != batch.instruction or type(ready) is not int
+                or not index + 1 <= ready <= expected or type(sources) is not list or len(sources) != ready
+                or sources != [dict(record, event_id=f"{batch.request_id}:{i}", status="ready")
+                               for i, record in enumerate(manifest[:ready])]):
+            raise ClientError("附件接收回执与原任务不符。没有继续发送文件。")
+    state = doc.get("state")
+    if type(state) is not str or state not in _ATTACH_STATES or state == "collecting":
+        raise ClientError("已收到附件，但未核对到任务开始状态。")
+    return task_id, state
 
 
 def local_model_status(configured):
@@ -188,6 +309,7 @@ class AssistantWindow:
         self.retry_button = ttk.Button(self.tracked_frame, text="继续这条回复", command=self.retry_turn)
         self.retry_button.pack(anchor="w", pady=(4, 0))
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
+        self._init_chat_attachments(conv)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.compose.pack(fill="x")
         # Chat text is multiline on Enter, but Tab must reach the other controls.
@@ -225,6 +347,7 @@ class AssistantWindow:
         self.status = tk.StringVar(value="正在读取工作台…")
         ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
         self.write_history([])
+        self.update_controls()
         # Set the initial target inside this window; never force the OS to focus it
         # or change focus on refresh, when a dialog or another tab may be active.
         if root.focus_get() in (None, root):
@@ -269,10 +392,252 @@ class AssistantWindow:
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
 
+    def _init_chat_attachments(self, conversation):
+        tk, ttk = self.tk, self.ttk
+        self.attachment_drafts = {}
+        self.attachment_pending = {}
+        self.attachment_links = {}
+        self.attachment_link_version = 0
+        self.attachment_notices = {}
+        self._attachment_painted_thread = None
+        self._attachment_painted_keys = ()
+        area = self.attachment_area = ttk.Frame(conversation)
+        area.pack(fill="x", pady=(0, 4))
+        bar = self.attachment_bar = ttk.Frame(area)
+        bar.pack(fill="x")
+        self.attach_button = ttk.Button(bar, text="＋ 附件", command=self.choose_chat_attachments, state="disabled")
+        self.attach_button.pack(side="left")
+        self.attachment_summary = tk.StringVar(value="新建会话后可加入附件")
+        ttk.Label(bar, textvariable=self.attachment_summary).pack(side="left", padx=(7, 0))
+        self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
+        self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
+        self.attachment_list_row = ttk.Frame(area)
+        self.attachment_list = tk.Listbox(self.attachment_list_row, height=2, width=30, exportselection=False)
+        self.attachment_list.pack(side="left", fill="x", expand=True)
+        self.attachment_list.bind("<<ListboxSelect>>", lambda _: self.update_controls())
+        self.attachment_list.bind("<Delete>", lambda _: self.remove_chat_attachment())
+        scroll = ttk.Scrollbar(self.attachment_list_row, command=self.attachment_list.yview)
+        scroll.pack(side="left", fill="y")
+        self.attachment_list.configure(yscrollcommand=scroll.set)
+        self.attachment_remove = ttk.Button(self.attachment_list_row, text="移除所选", command=self.remove_chat_attachment)
+        self.attachment_remove.pack(side="right", padx=(6, 0))
+        self.attachment_notice = tk.StringVar()
+        self.attachment_notice_label = ttk.Label(area, textvariable=self.attachment_notice,
+                                                   wraplength=490, justify="left")
+
+    @staticmethod
+    def _show_attachment_widget(widget, show, **placement):
+        if show and not widget.winfo_manager():
+            widget.pack(**placement)
+        elif not show and widget.winfo_manager():
+            widget.pack_forget()
+
+    def _selected_attachment_key(self):
+        selection = self.attachment_list.curselection()
+        if (self.chat_id == self._attachment_painted_thread and selection
+                and 0 <= selection[0] < len(self._attachment_painted_keys)):
+            return self._attachment_painted_keys[selection[0]]
+        return None
+
+    def _paint_chat_attachments(self):
+        items = self.attachment_drafts.get(self.chat_id, ())
+        selected = self._selected_attachment_key()
+        self._attachment_painted_thread = self.chat_id
+        self._attachment_painted_keys = tuple(item.source_key for item in items)
+        self.attachment_list.delete(0, "end")
+        for index, item in enumerate(items):
+            self.attachment_list.insert("end", f"{item.filename}  ·  {len(item.data):,} B")
+            if item.source_key == selected:
+                self.attachment_list.selection_set(index)
+                self.attachment_list.see(index)
+        self.attachment_list.configure(height=max(1, min(3, len(items))))
+        self._show_attachment_widget(self.attachment_list_row, bool(items), fill="x",
+                                     after=self.attachment_bar, pady=(3, 0))
+        self._update_attachment_summary()
+        self.update_controls()
+
+    def _update_attachment_summary(self):
+        identifier = self.chat_id
+        items = self.attachment_drafts.get(identifier, ())
+        frozen = identifier in self.attachment_pending
+        link = self.attachment_links.get(identifier)
+        if items:
+            summary = f"{len(items)} / {ATTACHMENT_LIMIT} 份附件"
+        elif link:
+            summary = "附件任务 · " + _ATTACH_STATES[link[1]]
+        else:
+            summary = ("当前服务不支持直接附文件" if self.snapshot.get("inline_attachments_enabled") is not True
+                       else ("合为一条任务" if identifier else "新建会话后可加入附件"))
+        self.attachment_summary.set(summary)
+        show_link = bool(link and link[1] != "collecting")
+        self._show_attachment_widget(self.attachment_link, show_link, side="right", padx=(5, 0))
+        self._show_attachment_widget(self.attachment_edit, frozen, side="right")
+        note = self.attachment_notices.get(identifier, "")
+        if not note and link and link[1] == "collecting" and not frozen:
+            note = "此任务仍在收件。请回到开始提交的窗口继续，工作台不能补传。"
+        self.attachment_notice.set(note)
+        self._show_attachment_widget(self.attachment_notice_label, bool(note), fill="x", pady=(3, 0))
+
+    def choose_chat_attachments(self):
+        from tkinter import filedialog
+        identifier = self.chat_id
+        if (self.snapshot.get("inline_attachments_enabled") is not True
+                or not identifier or identifier in self.attachment_pending or {"send", "attach-read"} & self.active):
+            return
+        if identifier not in self.attachment_drafts and len(self.attachment_drafts) >= ATTACHMENT_DRAFT_LIMIT:
+            self.status.set("已有 8 个会话保留附件草稿，请先在原会话移除或提交。")
+            return
+        paths = filedialog.askopenfilenames(
+            parent=self.root, title="加入这条消息的原始文件",
+            filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
+        if not paths or self.chat_id != identifier:
+            return
+        existing = self.attachment_drafts.get(identifier, ())
+        if isinstance(paths, str):
+            paths = self.root.tk.splitlist(paths)
+        paths = tuple(paths)
+
+        def ready(new):
+            if new:
+                self.attachment_drafts[identifier] = existing + new
+            self.attachment_notices.pop(identifier, None)
+            if self.chat_id == identifier:
+                self._paint_chat_attachments()
+                self.status.set("文件已加入草稿，尚未提交。" if new else "所选文件已在当前草稿中。")
+
+        def failed(message):
+            if self.chat_id == identifier:
+                self.status.set(message)
+
+        self.run("attach-read", lambda: read_chat_attachments(paths, existing), ready,
+                 on_error=failed, notice="正在读取你选择的文件；尚未提交…")
+
+    def remove_chat_attachment(self):
+        identifier = self.chat_id
+        selected = self._selected_attachment_key()
+        current = self.attachment_drafts.get(identifier, ())
+        if identifier in self.attachment_pending or {"send", "attach-read"} & self.active or selected is None:
+            return
+        remaining = tuple(item for item in current if item.source_key != selected)
+        if len(remaining) == len(current):
+            return
+        if remaining:
+            self.attachment_drafts[identifier] = remaining
+        else:
+            self.attachment_drafts.pop(identifier, None)
+        self.attachment_notices.pop(identifier, None)
+        self._paint_chat_attachments()
+
+    def edit_attachment_draft(self):
+        from tkinter import messagebox
+        identifier = self.chat_id
+        frozen = self.attachment_pending.get(identifier)
+        if not frozen or {"send", "attach-read"} & self.active:
+            return
+        proceed = messagebox.askyesno(
+            "解锁附件草稿", "修改后再次发送将创建新任务。原任务若已存在，仍保留已收到的附件，不会自动取消。\n\n"
+                          "只想恢复原任务时，请用「重试同一任务」。仍要修改吗？", parent=self.root)
+        if proceed and self.chat_id == identifier and self.attachment_pending.get(identifier) is frozen:
+            self.attachment_pending.pop(identifier)
+            self.attachment_notices.pop(identifier, None)
+            self._paint_chat_attachments()
+            self.compose.focus_set()
+
+    def send_chat_attachments(self, identifier, text):
+        if self.snapshot.get("inline_attachments_enabled") is not True:
+            self.status.set("请连接支持直接附件的同一本机服务后重试；草稿已保留。")
+            return
+        frozen = self.attachment_pending.get(identifier)
+        if not frozen:
+            if not text or len(text) > 8000:
+                self.status.set("写清要处理的问题再发送（1 至 8000 字）。")
+                return
+            files = self.attachment_drafts.get(identifier)
+            if not identifier or not files:
+                return
+            batch = ChatAttachmentBatch(identifier, text, uuid4().hex, files)
+            # The receipt container holds only the task ID returned for THIS
+            # frozen request, and is carried across ambiguous retry attempts.
+            frozen = batch, []
+            self.attachment_pending[identifier] = frozen
+        batch, verified_receipt = frozen
+        self.attachment_link_version += 1
+        self.attachment_notices[identifier] = "正在提交这组附件…"
+        self._update_attachment_summary()
+
+        def received(receipt):
+            task_id, state = receipt
+            self.attachment_pending.pop(identifier, None)
+            self.attachment_drafts.pop(identifier, None)
+            self.attachment_links[identifier] = (task_id, state)
+            self.attachment_notices.pop(identifier, None)
+            if self.chat_id == identifier:
+                self.compose.configure(state="normal")
+                if self.compose.get("1.0", "end-1c").strip() == batch.instruction:
+                    self.compose.delete("1.0", "end")
+                self._paint_chat_attachments()
+                self.status.set(f"已确认收到 {len(batch.files)} 份附件。结果请查看附件任务。")
+                self.load_chat_attachment_links(identifier)
+            elif self.typed.get(identifier, "").strip() == batch.instruction:
+                self.typed.pop(identifier, None)
+
+        def failed(message):
+            if verified_receipt:
+                self.attachment_links[identifier] = (verified_receipt[0], "collecting")
+            self.attachment_notices[identifier] = "尚未确认整组送达。重试会继续同一任务。"
+            if self.chat_id == identifier:
+                self._paint_chat_attachments()
+                self.status.set(message)
+
+        self.run("send", lambda: submit_chat_attachments(self.api, batch, verified_receipt),
+                 received, on_error=failed, notice="正在将附件作为一条本机任务提交…")
+
+    def load_chat_attachment_links(self, identifier):
+        if self.snapshot.get("inline_attachments_enabled") is not True:
+            return
+        version = self.attachment_link_version
+
+        def received(doc):
+            if (self.chat_id != identifier or "send" in self.active or identifier in self.attachment_pending
+                    or version != self.attachment_link_version):
+                return
+            items = doc.get("tasks")
+            if not isinstance(items, list):
+                return
+            for row in items:
+                if not isinstance(row, dict) or row.get("inline") is not True:
+                    continue
+                task, state = row.get("task_id"), row.get("state")
+                if (isinstance(task, str) and _TASK_ID.fullmatch(task)
+                        and isinstance(state, str) and state in _ATTACH_STATES):
+                    self.attachment_links[identifier] = (task, state)
+                    self._update_attachment_summary()
+                    break
+
+        self.run(("attachment-links", identifier),
+                 lambda: self.api.request(thread_path(identifier) + "/task-links"),
+                 received, on_error=lambda _: None)
+
+    def open_chat_attachment_task(self):
+        link = self.attachment_links.get(self.chat_id)
+        if link:
+            self._open_workbench_task(link[0])
+
+
     def update_controls(self):
-        self.send_button.configure(state="disabled" if "send" in self.active else "normal")
-        self.new_button.configure(state="disabled" if {"create", "send"} & self.active else "normal")
-        self.chat_only_button.configure(state="disabled" if "send" in self.active else "normal")
+        items = self.attachment_drafts.get(self.chat_id, ())
+        frozen = self.chat_id in self.attachment_pending
+        busy = bool({"send", "attach-read"} & self.active)
+        self.send_button.configure(text="重试同一任务" if frozen else ("发送附件任务" if items else "发送"),
+                                   state="disabled" if busy else "normal")
+        self.new_button.configure(state="disabled" if {"create", "send", "attach-read"} & self.active else "normal")
+        self.chat_only_button.configure(state="disabled" if busy or items else "normal")
+        editable = self.chat_id is not None and not busy and not frozen
+        can_attach = editable and self.snapshot.get("inline_attachments_enabled") is True
+        self.attach_button.configure(state="normal" if can_attach and len(items) < ATTACHMENT_LIMIT else "disabled")
+        self.attachment_remove.configure(state="normal" if editable and self._selected_attachment_key() is not None else "disabled")
+        self.attachment_edit.configure(state="normal" if frozen and not busy else "disabled")
+        self.compose.configure(state="disabled" if frozen else "normal")
         turn_busy = bool({"send", "retry-turn"} & self.active)
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
         proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
@@ -314,6 +679,7 @@ class AssistantWindow:
         self.refresh(False)
         if self.chat_id and not ({"send", "retry-turn"} & self.active):
             self.load_tracked_turn(self.chat_id)
+            self.load_chat_attachment_links(self.chat_id)
         self.root.after(7000, self.tick)
 
     def refresh(self, explicit=False):
@@ -339,6 +705,8 @@ class AssistantWindow:
                 # write. Keep its other panels, but never restore that old list.
                 snapshot = {**snapshot, "memory": self.snapshot["memory"]}
             self.snapshot = snapshot
+            self._update_attachment_summary()
+            self.update_controls()
             if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
                 self.tz_row.pack(side="left", padx=12)
             elif not snapshot.get("chat_proposals_enabled") and self.tz_row.winfo_manager():
@@ -364,6 +732,7 @@ class AssistantWindow:
                 self.activate(row_id(self.thread_rows[0]))
             elif explicit and self.chat_id and not active_chat:
                 self.load_history(self.chat_id)
+                self.load_chat_attachment_links(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
             if stale_memory or stale_alerts or stale_writes:
@@ -485,17 +854,20 @@ class AssistantWindow:
             return
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier
+        self.compose.configure(state="normal")
         self.chat_proposals, self.proposal_index = [], 0
         self.tracked_turn = None
         self.paint_tracked_turn()
         self.render_chat_proposal()
         self.compose.delete("1.0", "end")
         self.compose.insert("1.0", self.typed.get(identifier, ""))
+        self._paint_chat_attachments()
         self.mark_thread()
         self.write_history([], empty="正在读取会话…")
         self.load_history(identifier)
         self.load_chat_proposals(identifier)
         self.load_tracked_turn(identifier)
+        self.load_chat_attachment_links(identifier)
 
     def paint_tracked_turn(self):
         turn = self.tracked_turn
@@ -652,10 +1024,14 @@ class AssistantWindow:
         return "break"
 
     def send(self, *, as_chat=False):
-        if {"send", "retry-turn"} & self.active:
+        if {"send", "retry-turn", "attach-read"} & self.active:
             return
         initial = self.chat_id
         text = self.compose.get("1.0", "end-1c").strip()
+        if self.attachment_drafts.get(initial):
+            if not as_chat:
+                self.send_chat_attachments(initial, text)
+            return
         if not text or len(text) > 8000:
             self.status.set("请输入 1 至 8000 字再发送。")
             return
@@ -915,6 +1291,9 @@ class AssistantWindow:
         if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
             self.status.set("这条通知没有可打开的任务结果。")
             return
+        self._open_workbench_task(task_id)
+
+    def _open_workbench_task(self, task_id):
         url = f"http://127.0.0.1:{self.api.port}/#task={task_id}"
         try:
             opened = webbrowser.open(url, new=2)

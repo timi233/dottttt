@@ -1,0 +1,293 @@
+"""Native chat attachments against isolated local service; fixture bytes only."""
+import base64
+import gc
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from unittest import TestCase
+from unittest.mock import patch
+
+from assistant_desktop import (AssistantAPI, BASE, ChatAttachment, ChatAttachmentBatch, ClientError,
+                               read_chat_attachments, submit_chat_attachments, thread_path)
+from test_task_alerts import running_service
+from windows_launcher import InstalledWindow, _clear_owned_timers
+
+
+class RecordingAPI(AssistantAPI):
+    def __init__(self, port):
+        super().__init__(port)
+        self.writes = []
+        self.lose_registration = False
+        self.lose_file = None
+        self.on_file = None
+        self.old_snapshot = False
+
+    def request(self, path, data=None, *, source_preview=False):
+        if data is not None:
+            self.writes.append((path, data, source_preview))
+        result = super().request(path, data, source_preview=source_preview)
+        if path == BASE and self.old_snapshot:
+            result.pop("inline_attachments_enabled", None)
+        if path.endswith("/attachment-batches") and self.lose_registration:
+            self.lose_registration = False
+            raise ClientError("合成故障：已登记但回执丢失")
+        if data and path.endswith("/files"):
+            if self.on_file:
+                self.on_file(path, data)
+            if self.lose_file == data["event_id"][-1]:
+                self.lose_file = None
+                raise ClientError("合成故障：已收件但回执丢失")
+        return result
+
+
+class TestNativeChatAttachmentRead(TestCase):
+    def test_snapshot_dedups_only_same_selected_path_never_same_basename(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            a = home / "same.txt"
+            b = home / "other" / "same.txt"
+            b.parent.mkdir()
+            a.write_bytes(b"first")
+            b.write_bytes(b"second")
+            initial = read_chat_attachments([a, a], ())
+            a.write_bytes(b"rewritten")
+            final = read_chat_attachments([a, b, b], initial)
+            self.assertEqual([(row.filename, row.data) for row in initial + final],
+                             [("same.txt", b"first"), ("same.txt", b"second")])
+
+    def test_read_accepts_limit_and_rejects_bad_files_without_path_leak(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            original = home / "good.txt"
+            original.write_bytes(b"a" * (256 * 1024))
+            self.assertEqual(len(read_chat_attachments([original], ())[0].data), 256 * 1024)
+            for name, data in (("too-large.txt", b"a" * (256 * 1024 + 1)), ("invalid.txt", b"\xff"),
+                               ("binary.log", b"\x00"), ("macro.xlsm", b"fake"), ("book.xlsx", b"fake"),
+                               ("no-extension", b"x")):
+                source = home / name
+                source.write_bytes(data)
+                with self.subTest(name=name), self.assertRaises(ClientError) as error:
+                    read_chat_attachments([original, source], ())
+                self.assertNotIn(str(home), str(error.exception))
+            with self.assertRaises(ClientError):
+                read_chat_attachments([home / "missing.txt"], ())
+            many = []
+            for i in range(9):
+                source = home / f"{i}.txt"
+                source.write_text("synthetic", encoding="utf-8")
+                many.append(source)
+            self.assertEqual(len(read_chat_attachments(many[:8], ())), 8)
+            with self.assertRaisesRegex(ClientError, "最多 8"):
+                read_chat_attachments(many, ())
+
+
+    def test_mismatched_task_context_or_first_receipt_stop_before_more_uploads(self):
+        a = ChatAttachment("first", "a.txt", b"a", sha256(b"a").hexdigest())
+        b = ChatAttachment("second", "b.txt", b"b", sha256(b"b").hexdigest())
+        batch = ChatAttachmentBatch("a"*32, "question", "b"*32, (a, b))
+
+        class Api:
+            calls = []
+            path = staticmethod(AssistantAPI.path)
+            wrong_thread = True
+            def request(self, path, body, **_):
+                self.calls.append((path, body))
+                if path.endswith("/attachment-batches"):
+                    return {"batch_id": "c"*32, "request_id": batch.request_id,
+                            "thread_id": "f"*32 if self.wrong_thread else batch.thread_id}
+                return {"batch_id": "c"*32, "instruction": "question",
+                        "expected": 2, "ready": 1, "files": []}
+
+        api = Api()
+        receipt = []
+        with self.assertRaisesRegex(ClientError, "原会话"):
+            submit_chat_attachments(api, batch, receipt)
+        self.assertEqual(len(api.calls), 1)
+        self.assertFalse(receipt)
+        api.wrong_thread = False
+        with self.assertRaisesRegex(ClientError, "接收回执"):
+            submit_chat_attachments(api, batch, receipt)
+        self.assertEqual(len(api.calls), 3)
+        self.assertEqual(receipt, ["c"*32])
+        self.assertEqual(api.calls[-1][1]["event_id"], "b"*32 + ":0")
+
+
+class TestNativeChatAttachments(TestCase):
+    def root(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("a native Tk display is required")
+        root.update()
+        return root
+
+    def close(self, root, app):
+        _clear_owned_timers(root)
+        if app is not None:
+            app._release_native_view()
+        root.destroy()
+
+    def pump(self, root, check):
+        limit = monotonic() + 10
+        while monotonic() < limit:
+            root.update()
+            if check():
+                return
+            sleep(.012)
+        self.fail("native UI did not reach the expected local state")
+
+    @staticmethod
+    def files_in(directory):
+        picks = []
+        for i, text in enumerate(("负责人：甲\n", "负责人：乙\n", "负责人：丙\n", "负责人：跳过\n")):
+            parent = directory / str(i)
+            parent.mkdir()
+            p = parent / "same.txt"
+            p.write_text(text, encoding="utf-8")
+            picks.append(p)
+        return picks
+
+    def pick(self, root, app, *paths):
+        with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(map(str, paths))) as selected:
+            app.attach_button.invoke()
+            self.assertEqual(selected.call_count, 1)
+        self.pump(root, lambda: "attach-read" not in app.active)
+
+    def test_two_picker_calls_remove_retry_and_cross_thread_native_round_trip(self):
+        root, app = self.root(), None
+        query = "每份附件的负责人是谁？"
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "test.sqlite") as port:
+                api = RecordingAPI(port)
+                control = AssistantAPI(port)
+                other = control.request(BASE + "/threads", {"title": "同名"})["id"]
+                owner = control.request(BASE + "/threads", {"title": "同名"})["id"]
+                a, b, c, ignored = self.files_in(Path(directory))
+                original = [p.read_bytes() for p in (a, b, c)]
+                app = InstalledWindow(root, api)
+                root.geometry("700x500")
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                app.compose.insert("1.0", query)
+                self.pick(root, app, a)
+                self.pick(root, app, a, b, c, ignored)
+                self.assertEqual(app.attachment_list.size(), 4)
+                app.attachment_list.selection_set(3)
+                app.attachment_list.event_generate("<<ListboxSelect>>")
+                root.update()
+                # An asynchronous repaint must not clear the selected file
+                # or substitute another row with the same displayed name.
+                app._paint_chat_attachments()
+                self.assertEqual(app.attachment_list.curselection(), (3,))
+                self.assertEqual(app._selected_attachment_key(), app.attachment_drafts[owner][3].source_key)
+                app.attachment_remove.invoke()
+                self.assertEqual(app.attachment_list.size(), 3)
+                self.assertEqual(app.attachment_list.curselection(), ())
+                self.assertGreater(root.winfo_rooty() + root.winfo_height(),
+                                   app.send_button.winfo_rooty() + app.send_button.winfo_height() - 1)
+                self.assertEqual(str(app.chat_only_button["state"]), "disabled")
+                app.send(as_chat=True)
+                self.assertEqual(api.writes, [])
+                self.assertEqual(control.tasks(), [])
+                self.assertEqual(control.request(thread_path(owner))["messages"], [])
+
+                a.write_text("负责人：磁盘已修改\n", encoding="utf-8")
+                api.lose_registration = True
+                app.send_button.invoke()
+                self.pump(root, lambda: "send" not in app.active and owner in app.attachment_pending)
+                self.assertEqual(str(app.compose["state"]), "disabled")
+                self.assertEqual(app.send_button["text"], "重试同一任务")
+                self.assertEqual(app.attachment_list.size(), 3)
+                self.assertFalse(any(path.endswith("/files") for path, _, _ in api.writes))
+                links = control.request(thread_path(owner) + "/task-links")["tasks"]
+                task, = links
+                self.assertIs(task["inline"], True)
+                task_id = task["task_id"]
+                self.assertEqual(control.task(task_id)["ready"], 0)
+
+                app.activate(other)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.attachment_list.size(), 0)
+                self.assertFalse(app.attachment_link.winfo_manager())
+                self.assertEqual(str(app.compose["state"]), "normal")
+                app.compose.insert("1.0", "独立会话草稿")
+                app.activate(owner)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), query)
+                self.assertEqual(app.attachment_list.size(), 3)
+
+                api.lose_file = "0"
+                app.send_button.invoke()
+                self.pump(root, lambda: "send" not in app.active)
+                self.assertIn(owner, app.attachment_pending)
+                self.assertEqual(control.task(task_id)["ready"], 1)
+                self.assertIn("尚未确认", app.attachment_notice.get())
+                self.assertFalse(app.attachment_link.winfo_manager())
+
+                # The final receipt can arrive after the user has left the
+                # conversation. It may not overwrite the other draft or link.
+                app.send_button.invoke()
+                app.activate(other)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "独立会话草稿")
+                self.assertFalse(app.attachment_link.winfo_manager())
+                self.assertNotIn(owner, app.attachment_pending)
+                self.assertEqual(control.request(thread_path(other) + "/task-links")["tasks"], [])
+                writes = api.writes[:]
+                registers = [(path, data) for path, data, origin in writes if path.endswith("/attachment-batches")]
+                self.assertEqual(len(registers), 3)
+                self.assertTrue(all(row == registers[0] for row in registers))
+                self.assertEqual(registers[0][0], thread_path(owner) + "/attachment-batches")
+                request = registers[0][1]
+                self.assertEqual(request["expected"], 3)
+                self.assertEqual([item["filename"] for item in request["files"]], ["same.txt"] * 3)
+                self.assertTrue(all(origin is True for _, _, origin in writes))
+                uploads = [data for path, data, _ in writes if path.endswith("/files")]
+                self.assertEqual([row["event_id"] for row in uploads],
+                                 [f"{request['request_id']}:{i}" for i in (0, 0, 1, 2)])
+                self.assertEqual([base64.b64decode(row["data"]) for row in uploads],
+                                 [original[0], *original])
+                self.assertTrue(all(set(row) == {"event_id", "filename", "data"} for row in uploads))
+                self.pump(root, lambda: control.task(task_id)["state"] == "complete")
+                task = control.task(task_id)
+                self.assertEqual(task["ready"], 3)
+                self.assertEqual(len(control.tasks()), 1)
+                self.assertIn("甲", task["result"]["text"])
+                self.assertIn("丙", task["result"]["text"])
+                self.assertNotIn("磁盘已修改", task["result"]["text"])
+                self.assertEqual(control.request(thread_path(owner))["messages"], [])
+
+                app.activate(owner)
+                self.pump(root, lambda: app.attachment_links.get(owner) == (task_id, "complete"))
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                self.assertEqual(app.attachment_list.size(), 0)
+                with patch("assistant_desktop.webbrowser.open", return_value=True) as browser:
+                    app.attachment_link.invoke()
+                    browser.assert_called_once_with(f"http://127.0.0.1:{port}/#task={task_id}", new=2)
+                self.assertEqual(api.writes, writes)
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
+    def test_old_capability_off_never_registers_and_text_chat_unchanged(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "test.sqlite") as port:
+                api = RecordingAPI(port)
+                api.old_snapshot = True
+                owner = AssistantAPI(port).request(BASE + "/threads", {"title": "普通聊天"})["id"]
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.assertEqual(str(app.attach_button["state"]), "disabled")
+                app.compose.insert("1.0", "普通消息")
+                app.chat_only_button.invoke()
+                self.pump(root, lambda: not app.active)
+                self.assertFalse(any(path.endswith("/attachment-batches") for path, _, _ in api.writes))
+                doc = AssistantAPI(port).request(thread_path(owner))
+                self.assertEqual([row["text"] for row in doc["messages"] if row["role"] == "user"], ["普通消息"])
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
