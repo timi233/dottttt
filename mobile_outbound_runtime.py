@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_outbound_client import open_desktop_outbound_client
-from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_outbound_owner import DesktopOutboundPeer, matches_outbound_model, valid_outbound_model
 from mobile_outbound_turn import _ID, _THREAD
 
 
@@ -41,7 +41,7 @@ class DesktopOutboundLaunch:
     peer: DesktopOutboundPeer
     coordinator: str
     transport: object
-    model_name: str
+    model_name: str  # Displayable public alias only, never a secret, URL or path.
     model_port: int
     on_owner_ready: object = None
 
@@ -55,12 +55,15 @@ class DesktopOutboundReview:
     generation: str
     expires: float  # Pending review only; active deadline is a distinct value.
     coordinator: str
+    model_name: str
+    model_port: int
 
 
 def prepare_desktop_outbound(launch):
     """Validate before service startup, without polling or contacting the model."""
     if (type(launch) is not DesktopOutboundLaunch or type(launch.peer) is not DesktopOutboundPeer
             or type(launch.coordinator) is not str
+            or not valid_outbound_model(launch.model_name, launch.model_port)
             or not all(_matches(_ID, item, 80) for item in (
                 launch.workspace, launch.peer.deployment, launch.peer.desktop,
                 launch.peer.device, launch.peer.session))
@@ -96,8 +99,17 @@ class DesktopOutboundRuntime:
         return type(port) is int and port == self._desktop_port and not self._stopped.is_set()
 
     def _identity_current(self):
-        transport = self._launch.transport
-        return not _concrete_https(transport) or transport.matches_launch(self._launch)
+        launch = self._launch
+        if self._selection is not None:
+            review, _, pinned_launch, pinned_provider = self._selection
+            if (launch is not pinned_launch or self._model is not pinned_provider
+                    or review.model_name != launch.model_name or review.model_port != launch.model_port):
+                return False
+        if (not valid_outbound_model(launch.model_name, launch.model_port)
+                or launch.model_port == self._desktop_port
+                or not matches_outbound_model(self._model, launch.model_name, launch.model_port)):
+            return False
+        return not _concrete_https(launch.transport) or launch.transport.matches_launch(launch)
 
     def _retire_locked(self):
         selection, self._selection = self._selection, None
@@ -160,8 +172,9 @@ class DesktopOutboundRuntime:
             if _concrete_https(opt.transport):
                 deadline = min(deadline, opt.transport.expires)
             review = DesktopOutboundReview(opt.peer, opt.workspace, thread_id, title, uuid4().hex,
-                                           deadline, opt.coordinator.removeprefix("https://"))
-            self._selection = review, client
+                                           deadline, opt.coordinator.removeprefix("https://"),
+                                           opt.model_name, opt.model_port)
+            self._selection = review, client, opt, self._model
             return review
 
     def approve(self, review, *, confirmed=False):
@@ -170,8 +183,10 @@ class DesktopOutboundRuntime:
             if self._deadline_locked(review) is None or self._approved:
                 return False
             client = self._selection[1]
+            # The title lookup may wait for SQLite. Recheck the live binding
+            # and deadline after it, before consuming the pending approval.
             if (confirmed is not True or self._thread_title(review.thread_id) != review.thread_label
-                    or not client.confirm(client.review, confirmed=True)):
+                    or self._deadline_locked(review) is None or not client.confirm(client.review, confirmed=True)):
                 self._retire_locked()
                 return False
             self._approved = True

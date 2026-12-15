@@ -31,12 +31,12 @@ class GroundedAttachmentAnswer(TestCase):
             "event_id": f"fixture-{index}", "filename": filename,
             "data": base64.b64encode(raw).decode("ascii")})
 
-    def finish(self, api, task):
+    def finish(self, api, task, expected="complete"):
         deadline = monotonic() + 5
         while monotonic() < deadline:
             state = api.task(task)
             if state["state"] in {"complete", "failed"}:
-                self.assertEqual(state["state"], "complete", state["error"])
+                self.assertEqual(state["state"], expected, state["error"])
                 return state
             sleep(.02)
         self.fail("task has no terminal result")
@@ -213,4 +213,156 @@ class GroundedAttachmentAnswer(TestCase):
             rendered = self.download(port, task).decode()
             self.assertIn(ATTACHMENT_WITHHELD_LABEL, rendered)
             self.assertNotIn(self.draft, rendered)
+        self.model.assert_not_called()
+
+    def test_chronology_rank_order_does_not_replace_source_order_across_restarts(self):
+        docs = ["\ufeff编号：三\r\n日期：2026-04-05\r\n", "Date: 2024-02-29\n", "日期: 2025-12-31"]
+        question = "按日期排列这些附件"
+        self.assertIsNone(requested(question))
+        with live(self.db, model="synthetic-a") as port:
+            api = LocalAPI(port)
+            task = api.create(question, 3)["batch_id"]
+            for idx in (1, 2):
+                self.assertEqual(self.upload(api, task, idx, docs[idx - 1])["state"], "collecting")
+        with live(self.db, model="synthetic-b") as port:
+            api = LocalAPI(port)
+            self.assertEqual(self.upload(api, task, 2, docs[1])["ready"], 2)
+            self.upload(api, task, 3, docs[2])
+            row = self.finish(api, task)
+            result = row["result"]
+            self.assertEqual(self.upload(api, task, 3, docs[2])["result"], result)
+            self.assertEqual(result["mode"], "literal-fields")
+            text = result["text"]
+            self.assertTrue(text.startswith("日期顺序（从早到晚）"), text)
+            self.assertIn("最晚日期 · 2026-04-05：附件 1", text)
+            self.assertIn(text, details(row))
+            positions = []
+            for i, body in enumerate(docs, 1):
+                raw = body.encode()
+                quote = body.splitlines()[-1]
+                left, right = raw.index(quote.encode()), raw.index(quote.encode()) + len(quote.encode())
+                digest = sha256(raw).hexdigest()
+                positions.append(text.index(
+                    f"附件 {i} · same.txt · 第 {len(body.splitlines())} 行 · UTF-8 字节 [{left},{right})"))
+                self.assertIn(f"原文：{quote}\nSHA-256：{digest}", text)
+                self.assertEqual(result["files"][i - 1], {"filename": "same.txt", "sha256": digest})
+                self.assertEqual(api.preview_source(task, i - 1), raw.decode("utf-8-sig"))
+            self.assertLess(positions[1], positions[2])
+            self.assertLess(positions[2], positions[0])
+            export = self.download(port, task)
+            self.assertIn(text.encode(), export)
+        with live(self.db) as port:
+            self.assertEqual(LocalAPI(port).task(task)["result"], result)
+            self.assertEqual(self.download(port, task), export)
+        self.model.assert_not_called()
+
+    def test_chronology_highest_version_uses_numeric_order_and_keeps_ties_offline(self):
+        question = "Which attachment has the highest version?"
+        self.assertIsNone(requested(question))
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            task = api.create(question, 3)["batch_id"]
+            for idx, body in enumerate(("Version: 1.10", "版本号：1.2", "版本: 1.10"), 1):
+                self.upload(api, task, idx, body)
+            result = self.finish(api, task)["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            text = result["text"]
+            self.assertTrue(text.startswith("版本顺序（从低到高）"), text)
+            self.assertIn("最高版本 · 1.10：附件 1、附件 3（并列）", text)
+            for source in ("版本: 1.10", "Version: 1.10"):
+                self.assertLess(text.index("原文：版本号：1.2"), text.index("原文：" + source))
+        self.model.assert_not_called()
+
+    def test_chronology_count_is_mandatory_for_both_creation_and_manual_seal(self):
+        question = "按日期排列这三份附件"
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            with self.assertRaisesRegex(ClientError, "不能按纯文本任务处理"):
+                api.create(question, 0)
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.create(question, 2)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, None)["batch_id"]
+            for idx in (1, 2):
+                self.upload(api, task, idx, f"日期：2026-01-0{idx}")
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.start(task)
+            self.assertEqual(api.task(task)["state"], "collecting")
+            self.upload(api, task, 3, "日期：2026-02-29")
+            api.start(task)
+            result = self.finish(api, task)["result"]
+            self.assertEqual(len(result["files"]), 3)
+            self.assertTrue(result["text"].startswith("未排序"), result)
+        self.model.assert_not_called()
+
+    def test_chronology_one_ambiguous_file_blocks_the_whole_ranking_and_export(self):
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            for name, body, reason in (
+                ("third.txt", "截止日期：2099-09-09", "缺失"),
+                ("third.md", "Date: 2024-12-01\nDate: 2024-12-02", "冲突"),
+                ("third.log", "Date: 12/04/2026", "格式"),
+                ("third.csv", "Date: 2024-07-31", "不支持"),
+            ):
+                with self.subTest(name=name):
+                    task = api.create("哪份附件的日期最晚？", 3)["batch_id"]
+                    self.upload(api, task, 1, "Date: 2026-01-31")
+                    self.upload(api, task, 2, "Date: 2025-06-28")
+                    self.upload(api, task, 3, body, name)
+                    result = self.finish(api, task)["result"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    text = result["text"]
+                    self.assertTrue(text.startswith("未排序"), text)
+                    self.assertIn(reason, text)
+                    export = self.download(port, task).decode()
+                    self.assertIn(text, export)
+                    for value in ("日期顺序（从早到晚）", "最晚日期 · ", "2026-01-31", "2025-06-28", self.draft):
+                        self.assertNotIn(value, export)
+        self.model.assert_not_called()
+
+    def test_chronology_digest_failure_on_last_read_blocks_result_and_preview(self):
+        docs = ["Date: 2026-01-01", "Date: 2026-01-02", "Date: 2026-01-03"]
+        reads = [docs[0].encode(), docs[1].encode(), b"Date: 2099-01-01"]
+        with patch("inbox.Inbox.read_bytes", side_effect=reads) as read, live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            task = api.create("Sort attachments by date", 3)["batch_id"]
+            for idx, body in enumerate(docs, 1):
+                self.upload(api, task, idx, body)
+            row = self.finish(api, task, expected="failed")
+            self.assertEqual(read.call_count, 3)
+            self.assertIn("附件完整性检查未通过", row["error"])
+            self.assertIsNone(row["result"])
+            with self.assertRaisesRegex(ClientError, "任务完成后才能查看原文"):
+                api.preview_source(task, 0)
+        self.model.assert_not_called()
+
+    def test_chronology_does_not_claim_to_understand_summaries_or_change_text_tasks(self):
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            task = api.create("请总结这几份材料的版本演进原因", 2)["batch_id"]
+            for idx in (1, 2):
+                self.upload(api, task, idx, f"版本：1.{idx}")
+            self.assertEqual(self.finish(api, task)["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.model.assert_not_called()
+            plain = "写一句周末问候语"
+            text_task = api.create(plain, 0)["batch_id"]
+            result = self.finish(api, text_task)["result"]
+            self.assertEqual(result, {"mode": "local-model", "text": self.draft, "files": []})
+        self.model.assert_called_once_with(11434, "synthetic", plain, [])
+
+    def test_chronology_pasted_whitespace_keeps_attachment_scope_and_no_model(self):
+        question = "\u3000\t按版本号排序 \r\n"
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            with self.assertRaisesRegex(ClientError, "不能按纯文本任务处理"):
+                api.create(question, 0)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, 2)["batch_id"]
+            self.upload(api, task, 1, "版本号：v3.4.1")
+            self.upload(api, task, 2, "Version: 3.4")
+            result = self.finish(api, task)["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            self.assertTrue(result["text"].startswith("未排序"), result)
+            self.assertIn("段数不一致", result["text"])
+            self.assertNotIn("最高版本 · ", result["text"])
         self.model.assert_not_called()

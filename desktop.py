@@ -16,6 +16,8 @@ from openqa_publication import (ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_M
 from result_export import OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
 
 EVIDENCE_EXAMPLE = "每份附件的负责人是谁？"
+DATE_EXAMPLE = "按日期排序"
+VERSION_EXAMPLE = "按版本号排序"
 LIMIT = 256 * 1024
 EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json", ".log")
 STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理中",
@@ -144,7 +146,8 @@ def details(t):
         lines.extend(["", ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_TEXT,
                       "", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
         lines.extend(f"  {f['filename']}  ·  SHA-256 {f.get('sha256', '')}" for f in withheld)
-        lines.extend(["", "任务说明", t.get("instruction", "")])
+        lines.extend(["", "也可以用上方的日期或版本号例句。请新建任务并重新选择附件。",
+                      "", "任务说明", t.get("instruction", "")])
         return "\n".join(lines)
     lines.extend(["", "任务说明", t.get("instruction", ""), "", "本批文件"])
     lines.extend(f"  {n}. {f['filename']}  " + ("✓" if f.get("status") == "ready" else "未就绪")
@@ -203,13 +206,26 @@ class Desktop:
         sb.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.bind("<<TreeviewSelect>>", self.choose)
-        form = ttk.LabelFrame(right, text=" 新建任务 ", padding=8)
+        form = ttk.LabelFrame(right, text=" 新建任务 · 点例句填入任务要求 ", padding=8)
         form.pack(fill="x")
         examples = ttk.Frame(form)
         examples.pack(fill="x")
-        ttk.Label(examples, text="任务要求 · 逐份核对原文").pack(side="left")
         self.evidence_btn = ttk.Button(examples, text=EVIDENCE_EXAMPLE, command=self.use_evidence)
-        self.evidence_btn.pack(side="left", padx=5)
+        self.date_btn = ttk.Button(examples, text=DATE_EXAMPLE, width=-1,
+                                   command=lambda: self.use_evidence(DATE_EXAMPLE))
+        self.version_btn = ttk.Button(examples, text=VERSION_EXAMPLE, width=-1,
+                                      command=lambda: self.use_evidence(VERSION_EXAMPLE))
+        buttons = (self.evidence_btn, self.date_btn, self.version_btn)
+        for button in buttons:
+            button.pack(side="left", padx=(0, 4), anchor="w")
+
+        def fit_examples(event):
+            # Keep both sort actions legible in a narrow pane or at larger font scales.
+            side = "top" if event.width < sum(btn.winfo_reqwidth() + 4 for btn in buttons) else "left"
+            if self.evidence_btn.pack_info()["side"] != side:
+                self.evidence_btn.pack_configure(side=side)
+
+        examples.bind("<Configure>", fit_examples)
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)
@@ -266,11 +282,12 @@ class Desktop:
         self.output.insert("end", details(t) if t else (
             "新建任务，或在左侧选择已有任务。\n\n"
             "逐份核对：点击上方例句，可修改字段名。\n"
+            "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
             "合并查找：输入「查原文字段：负责人、截止日期」。\n"
             "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。"))
         self.output.configure(state="disabled")
         for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
-                             (self.add_btn, collecting),
+                             (self.date_btn, True), (self.version_btn, True), (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
 
@@ -386,18 +403,22 @@ class Desktop:
     def toggle_mode(self):
         self.count.configure(state="disabled" if self.text_only.get() else "normal")
 
-    def use_evidence(self):
+    def use_evidence(self, example=EVIDENCE_EXAMPLE):
         if self.busy:
             return
         self.prompt.focus_set()
-        if self.prompt.get("1.0", "end-1c").strip() not in ("", EVIDENCE_EXAMPLE):
+        if self.prompt.get("1.0", "end-1c") not in ("", example):
             self.status.set("任务要求已有内容，未替换。可参照例句修改。")
             return
         self.prompt.delete("1.0", "end")
-        self.prompt.insert("1.0", EVIDENCE_EXAMPLE)
+        self.prompt.insert("1.0", example)
         self.text_only.set(False)
         self.toggle_mode()
-        self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
+        if example in (DATE_EXAMPLE, VERSION_EXAMPLE):
+            field = "「日期：2026-06-18」" if example == DATE_EXAMPLE else "「版本号：1.10」，各份段数相同"
+            self.status.set(f"只填入例句。新建任务后请重选至少两份 TXT、LOG 或 MD。每行一个字段，如{field}。")
+        else:
+            self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
     def create(self):
         instruction = self.prompt.get("1.0", "end-1c").strip()

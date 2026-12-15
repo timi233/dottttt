@@ -16,12 +16,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from desktop import LocalAPI  # noqa: E402
+from evidence.desktop import installed_chronology  # noqa: E402
 from unix.test_install import InstallerTests, query  # noqa: E402
 
 BASE = "/api/assistant"
 
 
 class InstalledLocalAcceptance(InstallerTests):
+    def test_installed_chronology(self):
+        source = self.release_source("isolated source")
+        identity = self.source("source-id", root=source)
+        self.check(identity)
+        self.check(self.source("install", "--expect-source-sha256", identity.stdout.strip(), root=source))
+        source.rename(self.work / "source moved before launch")
+        self.assertEqual((self.installed_version() / "attachment_chronology.py").read_bytes(),
+                         (ROOT / "attachment_chronology.py").read_bytes())
+        with self.app(self.db) as port:
+            receipt = installed_chronology.collect(port)
+        with self.app(self.db) as port:
+            installed_chronology.verify_restart(port, receipt)
+        before = self.db.read_bytes()
+        self.check(self.managed("remove"))
+        self.assertEqual(self.db.read_bytes(), before)
+
     def test_installed_product_workbench(self):
         # Identify the exact installer + allowlisted payload in this checkout.
         # This compares test inputs across stages, not publisher authenticity.
@@ -116,6 +133,7 @@ class InstalledLocalAcceptance(InstallerTests):
 if __name__ == "__main__":
     if sys.platform not in ("darwin", "linux") or (sys.platform == "linux" and not os.getenv("DISPLAY")):
         sys.exit("Run on a macOS desktop or on Linux with a private X display.")
-    test = InstalledLocalAcceptance("test_installed_product_workbench")
-    outcome = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+    tests = [InstalledLocalAcceptance(name) for name in
+             ("test_installed_product_workbench", "test_installed_chronology")]
+    outcome = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
     sys.exit(0 if outcome.wasSuccessful() and not outcome.skipped else 1)

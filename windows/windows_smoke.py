@@ -24,6 +24,7 @@ UNRELATED_THREAD = "Synthetic-local-reminder"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from evidence.desktop import installed_chronology
 from windows.installed_local_model import (
     MODEL,
     PHASES,
@@ -750,7 +751,10 @@ def test_install(setup, tmp):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
+    chronology = None
+
     def cycle(phase, evidence=None):
+        nonlocal chronology
         first = phase == "collect"
         p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
         try:
@@ -763,6 +767,10 @@ def test_install(setup, tmp):
             if first:
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
+            if phase == "dismiss":
+                chronology = installed_chronology.collect(port)
+            elif phase == "verify-dismissed":
+                installed_chronology.verify_restart(port, chronology)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]

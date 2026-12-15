@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 from unicodedata import category
 
-from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_outbound_owner import DesktopOutboundPeer, valid_outbound_model
 
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -66,6 +66,7 @@ def _valid_review(review, review_type, thread_id):
             and all(_matches(item, _ID, 80) for item in (review.workspace, review.peer.desktop,
                                                         review.peer.device, review.generation))
             and _hostname(review.coordinator)
+            and valid_outbound_model(review.model_name, review.model_port)
             and type(review.expires) is float and isfinite(review.expires)
             and monotonic() < review.expires)
 
@@ -110,6 +111,8 @@ class _OutboundReviewWindow:
             ("工作区", review.workspace),
             ("会话", _title(review.thread_label)),
             ("会话编号", review.thread_id),
+            ("本机模型", review.model_name),
+            ("模型地址", f"127.0.0.1:{review.model_port}"),
             ("转发服务", review.coordinator),
         ):
             ttk.Label(fields, text=f"{label}：{value}", wraplength=430,

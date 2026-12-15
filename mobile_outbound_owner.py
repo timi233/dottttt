@@ -11,6 +11,7 @@ transport. That still needs a separate revocation fence.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
+import re
 from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
@@ -29,6 +30,22 @@ from mobile_outbound_turn import (
 _REVIEW_SECONDS = 60
 _SHARE_SECONDS = 120
 _MAX_OPERATIONS = 16  # Keep a bounded set of used IDs; never evict within a grant.
+
+
+# Only an explicitly public, printable alias may appear in a native review.
+# A model file path, URL, or free-form note is not a model identifier.
+_ALIAS = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?")
+
+
+def valid_outbound_model(name, port):
+    return (type(name) is str and 1 <= len(name) <= 128 and _ALIAS.fullmatch(name) is not None
+            and type(port) is int and 1 <= port <= 65535)
+
+
+def matches_outbound_model(provider, name, port):
+    return (type(provider) is LoopbackMobileTextProvider and provider._enabled is True
+            and type(provider._model) is str and type(provider._port) is int
+            and provider._model == name and provider._port == port)
 
 
 def _id(value, pattern):
@@ -92,6 +109,7 @@ class _DesktopOutboundOwner:
         self._retirement = retirement
         self._workspace, self._assistant, self._workbench = workspace, assistant, workbench
         self._provider = local_model
+        self._target = local_model._model, local_model._port
         self._backend = bind_local_status_backend(workspace_scope=workspace, assistant=assistant,
                                                   workbench=workbench)
         self._gate, self._closed = Lock(), False
@@ -106,7 +124,10 @@ class _DesktopOutboundOwner:
         self._used.clear()
 
     def _expire_locked(self, now):
-        if self._workbench.stop.is_set() or self._retirement.retired.is_set():
+        # Polling may outlive an otherwise current review. Recheck here too,
+        # before accepting a delivery, using the store or releasing a reply.
+        if (self._workbench.stop.is_set() or self._retirement.retired.is_set()
+                or not matches_outbound_model(self._provider, *self._target)):
             self._closed = True
         if self._closed:
             self._pending = None

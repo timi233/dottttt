@@ -8,12 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from windows.mobile_bundle import (
-    CONTENTS_DIRECTORY, LOCAL_MODEL_MODULES, PHONE_ASSETS, ROOT, TRUSTED_MODULES,
+    ATTACHMENT_MODULES, CONTENTS_DIRECTORY, LOCAL_MODEL_MODULES, PHONE_ASSETS, ROOT, TRUSTED_MODULES,
     verify_frozen_module_listing, verify_phone_package, verify_static_phone_assets,
 )
 
 
-NATIVE_MODULES = TRUSTED_MODULES + LOCAL_MODEL_MODULES
+NATIVE_MODULES = TRUSTED_MODULES + LOCAL_MODEL_MODULES + ATTACHMENT_MODULES
 
 
 class TestMobileBundle(unittest.TestCase):
@@ -80,14 +80,16 @@ class TestMobileBundle(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing frozen native phone modules: " + missing):
             verify_frozen_module_listing(wrong)
 
-    def test_only_exact_desktop_model_modules_inside_pyz_count(self):
-        for missing in LOCAL_MODEL_MODULES:
-            with self.subTest(missing=missing):
+    def test_only_exact_desktop_model_and_attachment_modules_inside_pyz_count(self):
+        self.assertIn("attachment_chronology", ATTACHMENT_MODULES)
+        for purpose, modules in (("model setting", LOCAL_MODEL_MODULES), ("attachment", ATTACHMENT_MODULES)):
+            for missing in modules:
                 wrong = (f"Contents of 'Dottttt.exe' (PKG/CArchive):\n {missing}\n"
                          + "Contents of 'PYZ.pyz' (PYZ):\n"
                          + "\n".join(" " + name for name in NATIVE_MODULES if name != missing)
                          + f"\n {missing}_stub")
-                with self.assertRaisesRegex(RuntimeError, "Missing frozen native model setting modules: " + missing):
+                with self.subTest(missing=missing), self.assertRaisesRegex(
+                        RuntimeError, "Missing frozen native " + purpose + " modules: " + missing):
                     verify_frozen_module_listing(wrong)
 
 

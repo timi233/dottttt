@@ -44,6 +44,8 @@ TRUSTED_MODULES = (
 )
 # Ordinary installed desktop, not the opt-in phone listener.
 LOCAL_MODEL_MODULES = ("desktop_local_model_settings", "desktop_local_model_dialog", "desktop_local_model_probe")
+ATTACHMENT_MODULES = ("attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
+                      "attachment_mentions", "literal_fields", "openqa_publication", "result_export")
 WEB_ASSETS = ("web.html", "assistant_web.html")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
@@ -102,7 +104,8 @@ def verify_frozen_module_listing(listing):
             in_pyz = line.endswith(" (PYZ):")
         elif in_pyz and line.startswith(" "):
             names.add(line.strip())
-    for purpose, modules in (("phone", TRUSTED_MODULES), ("model setting", LOCAL_MODEL_MODULES)):
+    for purpose, modules in (("phone", TRUSTED_MODULES), ("model setting", LOCAL_MODEL_MODULES),
+                             ("attachment", ATTACHMENT_MODULES)):
         missing = set(modules) - names
         if missing:
             raise RuntimeError(f"Missing frozen native {purpose} modules: " + ", ".join(sorted(missing)))
@@ -123,6 +126,7 @@ def verify_phone_package(executable):
     print(f"Phone package payload verified: {len(PHONE_ASSETS)} byte-identical runtime assets; "
           f"{len(TRUSTED_MODULES)} frozen native modules. Phone service not started.")
     print(f"Installed desktop model settings payload verified: {len(LOCAL_MODEL_MODULES)} frozen modules.")
+    print(f"Installed desktop attachment payload verified: {len(ATTACHMENT_MODULES)} frozen modules.")
 
 
 def build_onedir(output):
@@ -134,7 +138,7 @@ def build_onedir(output):
     ]
     for name in (*WEB_ASSETS, *PHONE_ASSETS):
         args.extend(("--add-data", f"{ROOT / name}:."))
-    for module in (*TRUSTED_MODULES, *LOCAL_MODEL_MODULES):
+    for module in (*TRUSTED_MODULES, *LOCAL_MODEL_MODULES, *ATTACHMENT_MODULES):
         args.extend(("--hidden-import", module))
     subprocess.run([*args, str(ROOT / "windows_launcher.py")], cwd=ROOT, check=True)
     # Check before compiling the installer and again after actual installation.

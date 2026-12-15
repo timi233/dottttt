@@ -12,6 +12,11 @@
 .evidence-examples{margin-top:6px;gap:6px}
 .evidence-examples button{font-size:.87rem;text-align:left;min-width:0;overflow-wrap:anywhere}
 #evidenceHelp{margin-top:6px}
+#orderGuide{margin:10px 0;border-block:1px solid #dce4df;padding:2px 0}
+#orderGuide summary{cursor:pointer;font-weight:600;color:#215e48;padding:9px 0}
+#orderGuide .bar{gap:6px;margin:8px 0}
+#orderGuide button{min-width:0;max-width:100%;font-size:.92rem;padding:8px 10px}
+#orderGuide summary:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #mobileAssistantLink{display:none}
 @media(max-width:700px){
  header>div{flex-wrap:wrap;gap:4px 10px}
@@ -31,7 +36,7 @@
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
-<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。只核对原文，不筛选时间或版本。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
+<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。字段查询只列原文；要比较日期或版本号，请用下方的排序例句。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
 <p class="muted">只核对一个字段时，也可以问：这三份附件的负责人都是谁？有缺项或冲突就不下统一结论。</p>
 <button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
@@ -44,6 +49,14 @@
 <button type="button" class="secondary" data-evidence-example="evidenceEn" lang="en">What is the Owner in each attachment?</button>
 </div>
 <p class="muted" id="evidenceHelp">逐份查一个字段，不调用模型。TXT、LOG 或 MD 须按“字段：值”逐行书写。缺项、冲突或格式不符会单独标明。</p>
+<details id="orderGuide"><summary>按日期或版本号排序</summary>
+<p class="muted">至少两份 TXT、LOG 或 MD，每行一个“字段：值”。只按原文排序，不判断哪份文件有效。</p>
+<p class="muted">日期如「日期：2026-06-18」。版本如「版本号：1.10」，各份版本号的段数要相同。</p>
+<div class="bar" role="group" aria-label="填入排序例句" aria-describedby="orderHelp">
+<button type="button" class="secondary" data-order-example="date">按日期排序</button>
+<button type="button" class="secondary" data-order-example="version">按版本号排序</button>
+</div>
+<p class="muted" id="orderHelp">只填入例句。确认创建任务后，请重新选择附件。</p></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
 <section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
@@ -95,16 +108,20 @@ el('useLiteral').onclick=()=>{
  prompt.focus();prompt.setSelectionRange(next.length,next.length);
  notice('请在冒号后填 1–8 个字段名，用顿号分隔。');
 };
-for(const button of document.querySelectorAll('[data-compare-example],[data-evidence-example]'))button.onclick=()=>{
+for(const button of document.querySelectorAll('[data-compare-example],[data-evidence-example],[data-order-example]'))button.onclick=()=>{
  if(busy)return;
+ const ordering=button.hasAttribute('data-order-example');
  const perFile=button.hasAttribute('data-evidence-example');
- const prompt=el('prompt'),example=perFile?button.textContent:el(button.dataset.compareExample).textContent;
- if(prompt.value.trim()&&prompt.value.trim()!==example){
+ const prompt=el('prompt'),example=ordering||perFile?button.textContent:el(button.dataset.compareExample).textContent;
+ // Leaving a withheld result starts with a clean picker, never a copied task.
+ if(ordering&&el('compose').hidden)el('new').click();
+ if(prompt.value&&prompt.value!==example){
   notice('任务要求已有内容，未替换。可以复制例句自行修改。');
   prompt.focus();return;
  }
  prompt.value=example;el('textOnly').checked=false;el('countGroup').hidden=false;
  prompt.focus();prompt.setSelectionRange(example.length,example.length);
+ if(ordering){notice('已填入例句。确认后创建任务，再选择至少两份附件。');return}
  notice(perFile?'已填入例句。可以把字段名换成原文中的名称，再创建任务。':'已填入例句。换成你要核对的字段名，添加至少两份附件。');
 };
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
@@ -157,11 +174,14 @@ function drawSources(task,withheld){
  hashes.classList.toggle('source-first',withheld);
  el('sourceHeading').textContent=withheld?'原始附件（'+files.length+' 份）':'原始附件（留存 SHA-256）';
  hashes.open=withheld&&files.length>0;
+ const numbered=new Set(files.map(file=>file.filename)).size!==files.length;
  files.forEach((file,index)=>{
   const li=document.createElement('li'),label=document.createElement('span'),btn=document.createElement('button');
-  label.textContent=file.filename+' · '+file.sha256;btn.type='button';btn.className='secondary';btn.textContent='查看原文';
-  btn.setAttribute('aria-label','查看原文：'+file.filename);btn.setAttribute('aria-expanded','false');
-  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,file.filename,key,btn);
+  const position='附件 '+(index+1),title=numbered?position+' · '+file.filename:file.filename;
+  label.textContent=file.filename+' · '+file.sha256;btn.type='button';btn.className='secondary';
+  btn.textContent=numbered?'查看原文：'+position:'查看原文';
+  btn.setAttribute('aria-label','查看原文：'+title);btn.setAttribute('aria-expanded','false');
+  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn);
   li.append(label,btn);el('sources').append(li);
  });
 }
@@ -203,6 +223,9 @@ function draw(){
  const r=task?.result,withheld=task?.state==='complete'&&
   (r?.mode==='attachment-withheld'||(r?.mode==='local-model'&&Array.isArray(r.files)&&r.files.length>0));
  drawSources(task,withheld);
+ // Keep originals first. Reuse the same optional guide, never the files.
+ const guide=el('orderGuide'),anchor=withheld?download:el('evidenceHelp');
+ if(anchor.nextElementSibling!==guide)anchor.after(guide);
  if(!task)return;
  el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);

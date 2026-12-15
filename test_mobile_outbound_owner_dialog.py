@@ -31,6 +31,8 @@ class _Review:
     generation: str
     expires: float
     coordinator: str
+    model_name: str = "lab/model-test.v2:4b"
+    model_port: int = 11434
 
 
 class _Runtime:
@@ -160,7 +162,8 @@ class NativeOutboundReviewTkTest(TestCase):
         snapshot = self.runtime.current
         rendered = self.text()
         for expected in (THREAD, PEER.device, PEER.desktop, snapshot.workspace,
-                         "周末安排", snapshot.coordinator, "转发服务可以看到", "不是端到端加密", "默认未授权"):
+                         "周末安排", snapshot.coordinator, "本机模型：" + snapshot.model_name,
+                         f"模型地址：127.0.0.1:{snapshot.model_port}", "转发服务可以看到", "不是端到端加密", "默认未授权"):
             self.assertIn(expected, rendered)
         for secret in (PEER.session, snapshot.generation, PEER.deployment, "\u202e"):
             self.assertNotIn(secret, rendered)
@@ -261,6 +264,8 @@ class NativeOutboundReviewTkTest(TestCase):
         original = self.runtime.next_review
         for update in ({"thread_id": OTHER}, {"coordinator": "someone@unverified.invalid"},
                        {"coordinator": "https://unverified.invalid/"}, {"expires": float("inf")},
+                       {"model_name": "/home/private/models"}, {"model_name": "bad\u202elabel"},
+                       {"model_port": 65536}, {"model_port": True},
                        {"workspace": "spoof\nlabel"}, {"peer": object()}):
             with self.subTest(update=update):
                 wrong = self.runtime.next_review = replace(original, **update)
