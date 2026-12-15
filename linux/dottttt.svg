@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>小蛙 · Dottttt</title>
+  <rect x="5" y="5" width="118" height="118" rx="29" fill="#17624D"/>
+  <path fill="#EAF7EC" d="M38 53c-4-10 2-22 13-22 6 0 10 3 13 8 3-5 7-8 13-8 11 0 17 12 13 22 7 4 12 10 12 17 0 14-14 24-35 24h-4l-15 8 3-10c-15-3-25-11-25-22 0-7 5-13 12-17z"/>
+  <circle cx="49" cy="50" r="6" fill="#17624D"/>
+  <circle cx="79" cy="50" r="6" fill="#17624D"/>
+  <path d="M54 72c5 6 15 6 20 0" fill="none" stroke="#17624D" stroke-width="4" stroke-linecap="round"/>
+</svg>

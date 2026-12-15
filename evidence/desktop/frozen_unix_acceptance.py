@@ -4,7 +4,11 @@ Usage: python -IB evidence/desktop/frozen_unix_acceptance.py /absolute/path/to/D
 macOS needs an on-screen Aqua session. Linux needs a fresh loopback-only network
 namespace (DOT_TEST_PARENT_NETNS names its parent), with a private loopback
 X11 fixture (DISPLAY and XAUTHORITY; opt in via DOTTTTT_TEST_PRIVATE_X11=1).
-The fixture must not serve other apps. No real profile used.
+Alternatively, opt in to stock Xvfb with DOTTTTT_TEST_PRIVATE_UNIX_X11=1,
+a new mount namespace (DOT_TEST_PARENT_MNTNS names its parent), private
+/tmp tmpfs and a local DISPLAY=:N. The fixture must not serve other apps.
+Optional managed-Linux DOTTTTT_TEST_FONT_DIR selects an existing trusted
+TTF fixture using a private fontconfig file. No real profile used.
 """
 import argparse
 from contextlib import closing, contextmanager
@@ -28,6 +32,7 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
+from xml.sax.saxutils import escape
 
 
 BASE = "/api/assistant"
@@ -71,17 +76,64 @@ def isolated_environment(root):
     return env
 
 
+def verified_unix_display(number, env):
+    parent = os.environ.get("DOT_TEST_PARENT_MNTNS", "")
+    ns = os.readlink("/proc/self/ns/mnt")
+    require(re.fullmatch(r"mnt:\[\d+\]", parent) and parent != ns,
+            "UNIX-domain X11 requires a fresh private mount namespace")
+    # Resolve the actual mount visible for /tmp, not a shadowed mount entry.
+    fd = os.open("/tmp", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = Path(f"/proc/self/fdinfo/{fd}").read_text()
+        match = re.search(r"^mnt_id:\s*(\d+)$", info, re.M)
+        require(match, "cannot establish private /tmp mount ownership")
+        mounts = [line.partition(" - ") for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+        require(any(left.split()[0] == match[1] and left.split()[4] == "/tmp"
+                    and right.split()[0] == "tmpfs" for left, sep, right in mounts if sep),
+                "UNIX-domain X11 needs a dedicated /tmp tmpfs")
+    finally:
+        os.close(fd)
+
+    socket_dir = Path("/tmp/.X11-unix")
+    socket_path = socket_dir / f"X{number}"
+    lock_file = Path(f"/tmp/.X{number}-lock")
+    require(stat.S_ISDIR(socket_dir.lstat().st_mode) and stat.S_ISSOCK(socket_path.lstat().st_mode)
+            and socket_path.lstat().st_uid == os.geteuid(),
+            "Xvfb's expected UNIX socket is not in the private /tmp")
+    require({item.name for item in socket_dir.iterdir()} == {socket_path.name},
+            "private fixture unexpectedly contains other display sockets")
+    metadata = lock_file.lstat()
+    require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.geteuid() and metadata.st_size < 32,
+            "private Xvfb lock is not an owned regular file")
+    value = lock_file.read_text(encoding="ascii").strip()
+    require(re.fullmatch(r"[1-9][0-9]{0,8}", value), "invalid private Xvfb lock identity")
+    proc = Path("/proc") / value
+    require(proc.stat().st_uid == os.geteuid()
+            and (proc / "comm").read_text().strip() == "Xvfb"
+            and os.readlink(proc / "ns/mnt") == ns
+            and os.readlink(proc / "ns/net") == os.readlink("/proc/self/ns/net"),
+            "Xvfb must be owned by this fixture and share its private namespaces")
+    sockets = Path("/proc/self/net/unix").read_text().splitlines()[1:]
+    require(any(row.split()[-1] == str(socket_path) for row in sockets)
+            and listeners(int(value), env, allow_empty=True) == [],
+            "fixture Xvfb must have the expected UNIX-domain socket and no TCP listener")
+
+
 def display(env):
     if sys.platform == "darwin":
         return env
     loopback_only_linux()
     address, auth = os.environ.get("DISPLAY", ""), os.environ.get("XAUTHORITY", "")
-    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,3}|0)", address)
-    require(os.environ.get("DOTTTTT_TEST_PRIVATE_X11") == "1" and match and Path(auth).is_absolute(),
-            "start an authenticated private loopback X11 fixture and set DOTTTTT_TEST_PRIVATE_X11=1")
+    unix_opt_in = os.environ.get("DOTTTTT_TEST_PRIVATE_UNIX_X11") == "1"
+    tcp_opt_in = os.environ.get("DOTTTTT_TEST_PRIVATE_X11") == "1"
+    match = re.fullmatch(r"(?::|127\.0\.0\.1:)([1-9][0-9]{0,3}|0)", address)
+    require(match and unix_opt_in != tcp_opt_in and address.startswith(":") == unix_opt_in
+            and Path(auth).is_absolute(), "start an explicitly opted-in private authenticated X11 fixture")
     metadata = Path(auth).lstat()
     require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.geteuid()
             and stat.S_IMODE(metadata.st_mode) == 0o600, "X11 fixture auth must be owner-only")
+    if unix_opt_in:
+        verified_unix_display(match[1], env)
     display_port = 6000 + int(match[1])
     listeners = []
     for table in ("tcp", "tcp6"):
@@ -98,9 +150,22 @@ def display(env):
                        for i in range(0, len(address), 4)).upper()
 
     eligible = {("tcp", linux_hex(ipv4)), ("tcp6", linux_hex(ipv6))}
-    require(("tcp", linux_hex(ipv4)) in listeners and set(listeners) <= eligible,
-            "X11 fixture must listen only on loopback")
+    if unix_opt_in:
+        require(not listeners, "private UNIX-domain Xvfb display may not also listen on TCP")
+    else:
+        require(("tcp", linux_hex(ipv4)) in listeners and set(listeners) <= eligible,
+                "X11 fixture must listen only on loopback")
     current = env | {"DISPLAY": address, "XAUTHORITY": auth}
+    if font_dir := os.environ.get("DOTTTTT_TEST_FONT_DIR"):
+        fonts = Path(font_dir)
+        require(fonts.is_absolute() and fonts.resolve(strict=True) == fonts and fonts.is_dir()
+                and any(p.is_file() and p.suffix.lower() in (".ttf", ".ttc", ".otf") for p in fonts.iterdir()),
+                "fixture font path must be a real local directory with standard desktop fonts")
+        config = Path(env["XDG_CONFIG_HOME"]) / "fixture-fonts.conf"
+        config.write_text(f"<fontconfig><dir>{escape(str(fonts))}</dir>"
+                          f"<cachedir>{escape(env['XDG_CACHE_HOME'])}</cachedir></fontconfig>", encoding="utf-8")
+        config.chmod(0o600)
+        current["FONTCONFIG_FILE"] = str(config)
     tree = run(["xwininfo", "-root", "-tree"], current)
     require(tree.returncode == 0 and b'"Dottttt' not in tree.stdout,
             "private fixture display unavailable or already hosting the product")

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Dottttt · Local Assistant
+Name[zh_CN]=小蛙 · 本地助理
+Name[zh_TW]=小蛙 · 本機助理
+Comment=An offline-first personal assistant with a local workspace
+Comment[zh_CN]=在本机工作区使用助理、附件和待办
+Comment[zh_TW]=在本機工作區使用助理、附件及待辦
+Exec=/opt/dottttt/Dottttt
+Icon=dottttt
+Terminal=false
+Categories=Utility;
+Keywords=Dottttt;assistant;local;offline;
+Keywords[zh_CN]=小蛙;本地助理;离线;
+Keywords[zh_TW]=小蛙;本機助理;離線;

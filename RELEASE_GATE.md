@@ -120,3 +120,8 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 ### macOS Apple silicon 应用候选
 
 [应用构建说明](INSTALL_MACOS_BUNDLE.md)提供单独构建和核对自带 Python/Tk 的 macOS Apple silicon 应用候选。首次选择新建前不创建默认工作区，应用只开本机回环端口，不自动启用本机模型或手机服务。回环启动与重启测试、原生 Aqua 测试、真实目标机验收和发布签名是不同证据。没有发行安装包，不把直接运行可执行文件算作 Finder 或 Gatekeeper 验收。
+
+### 原生桌面包装复验
+
+- [macOS Apple silicon 实际托管](https://github.com/timi233/dottttt/actions/runs/49548635504/job/152556551459)针对提交 `14f7fd9` 构建并复制了原生 `.app`。核对 ad-hoc 封印和实际可执行文件摘要；两次真实 Aqua 窗口复用原会话，拒绝重复实例和端口冲突。没有运行用户目标机、核对 Finder 启动或签名公证发行。
+- [Ubuntu 和 Arch x86_64 原生安装候选](INSTALL_LINUX_PACKAGES.md)输出各自格式、自带桌面运行时和只启动应用的菜单项。临时安装验证、已有数据隔离和正式分发分别记录；不会把 Linux 兼容包、Arch 容器或桌面图标等同目标机完整交付。

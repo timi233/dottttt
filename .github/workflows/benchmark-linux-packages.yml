@@ -1,0 +1,198 @@
+name: Native Ubuntu and Arch Linux package acceptance
+
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - ".github/workflows/benchmark-linux-packages.yml"
+      - ".github/ci/linux-packages.Dockerfile"
+      - "unix/**"
+      - "linux/**"
+      - "evidence/desktop/**"
+      - "*.py"
+      - "*.html"
+      - "*.css"
+      - "*.js"
+      - "*.mjs"
+      - "*.spec"
+      - "requirements*.txt"
+      - "pyproject.toml"
+  pull_request:
+    paths:
+      - ".github/workflows/benchmark-linux-packages.yml"
+      - ".github/ci/linux-packages.Dockerfile"
+      - "unix/**"
+      - "linux/**"
+      - "evidence/desktop/**"
+      - "*.py"
+      - "*.html"
+      - "*.css"
+      - "*.js"
+      - "*.mjs"
+      - "*.spec"
+      - "requirements*.txt"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native_package:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Docker Official Ubuntu 24.04 Noble, linux/amd64 manifest.
+          # https://hub.docker.com/layers/library/ubuntu/24.04?tab=layers
+          - distro: ubuntu
+            name: Ubuntu 24.04 amd64 .deb
+            base: docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+            package: dottttt-desktop_0.1.0_amd64.deb
+          # Same Arch Linux x86_64 Docker Official Image as benchmark-unix.yml.
+          - distro: arch
+            name: Arch Linux x86_64 .pkg.tar.zst
+            base: docker.io/library/archlinux@sha256:0324bd70c1c4b19f8fbaf4e3e288445ca85fda2b511567e8696e6c395e6c6917
+            package: dottttt-desktop-0.1.0-1-x86_64.pkg.tar.zst
+    defaults:
+      run:
+        shell: bash
+    env:
+      DISTRO: ${{ matrix.distro }}
+      BASE_IMAGE: ${{ matrix.base }}
+      PACKAGE_NAME: ${{ matrix.package }}
+      BUILD_IMAGE: dottttt-private-build:${{ matrix.distro }}
+      RUNTIME_IMAGE: dottttt-private-runtime:${{ matrix.distro }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare isolated signed distro dependencies and pinned PyInstaller
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'commit=%s tree=%s base=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$BASE_IMAGE"
+          root="$(mktemp -d "$RUNNER_TEMP/dottttt-linux-packages.XXXXXX")"
+          printf 'DOT_PACKAGE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          mkdir "$root/context" "$root/replay"
+          mkdir -m 0700 "$root/build" "$root/build/output"
+          cp .github/ci/linux-packages.Dockerfile "$root/context/Dockerfile"
+          # Only these disposable dependency image builds need network. The
+          # Docker context deliberately contains no project source or tokens.
+          docker build --platform linux/amd64 --target runtime -t "$RUNTIME_IMAGE" \
+            --build-arg BASE="$BASE_IMAGE" --build-arg DISTRO="$DISTRO" "$root/context"
+          docker build --platform linux/amd64 --target build -t "$BUILD_IMAGE" \
+            --build-arg BASE="$BASE_IMAGE" --build-arg DISTRO="$DISTRO" "$root/context"
+
+      - name: Build the frozen payload and native archive with network disabled
+        run: |
+          set -euo pipefail
+          docker run --rm -i --platform linux/amd64 --network none --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --workdir /checkout \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/checkout,readonly" \
+            --mount "type=bind,source=$DOT_PACKAGE_ROOT/build,target=/scratch" \
+            --env DISTRO --env PACKAGE_NAME "$BUILD_IMAGE" /bin/bash -euo pipefail -s <<'BUILD'
+          export HOME=/scratch/home LANG=C.UTF-8 LC_ALL=C.UTF-8
+          mkdir "$HOME"
+          py=/opt/dot-build/bin/python
+          "$py" -IB unix/build_frozen.py /scratch/frozen
+          frozen=/scratch/frozen/bundle/Dottttt
+          readelf -h "$frozen/Dottttt" | grep -E 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
+          "$py" -IB linux/stage_desktop.py "$frozen" /scratch/staged
+          case "$DISTRO" in
+            ubuntu) builder=linux/build_deb.py; tests=linux.test_build_deb ;;
+            arch) builder=linux/build_arch.py; tests=linux.test_build_arch ;;
+            *) exit 2 ;;
+          esac
+          "$py" -B -m unittest -v test_linux_stage_desktop "$tests"
+          "$py" -IB "$builder" /scratch/staged "/scratch/output/$PACKAGE_NAME"
+          cd /scratch/output
+          sha256sum "$PACKAGE_NAME" > package.sha256
+          sha256sum "$frozen/Dottttt" | awk '{print $1}' > executable.sha256
+          cat package.sha256
+          BUILD
+
+      - name: Inspect, install and replay the exact native package in a second private container
+        run: |
+          set -euo pipefail
+          # The second container receives just the hashed artifact and test
+          # tools; it never mounts the source checkout or build environment.
+          replay="$DOT_PACKAGE_ROOT/replay"
+          install -m 0644 evidence/desktop/linux_package_acceptance.py \
+            evidence/desktop/frozen_unix_acceptance.py evidence/desktop/linux_package_display.sh "$replay/"
+          export DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)"
+          export DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)"
+          docker run --rm -i --platform linux/amd64 --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --security-opt no-new-privileges \
+            --mount "type=bind,source=$DOT_PACKAGE_ROOT/build/output,target=/package,readonly" \
+            --mount "type=bind,source=$replay,target=/qa,readonly" \
+            --env DISTRO --env PACKAGE_NAME --env DOT_TEST_PARENT_NETNS --env DOT_TEST_PARENT_MNTNS \
+            "$RUNTIME_IMAGE" /bin/bash -euo pipefail -s <<'VERIFY'
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          cd /package
+          sha256sum --check --strict package.sha256
+          package="/package/$PACKAGE_NAME"
+          test ! -e /opt/dottttt
+          case "$DISTRO" in
+            ubuntu)
+              dpkg-deb --info "$package"
+              dpkg-deb --contents "$package" > /tmp/native-package-files
+              grep -E '[[:space:]]\./opt/dottttt/Dottttt$' /tmp/native-package-files
+              test "$(dpkg-deb --field "$package" Package)" = dottttt-desktop
+              test "$(dpkg-deb --field "$package" Architecture)" = amd64
+              ;;
+            arch)
+              pacman -Qip "$package"
+              pacman -Qlp "$package" > /tmp/native-package-files
+              grep -E '[[:space:]]/opt/dottttt/Dottttt$' /tmp/native-package-files
+              ;;
+            *) exit 2 ;;
+          esac
+          # Also check the package allowlist before any package-manager install.
+          inspect_home="$(mktemp -d /tmp/dottttt-package-inspect.XXXXXX)"
+          HOME="$inspect_home" /usr/bin/python3 -IB /qa/linux_package_acceptance.py --inspect-only "$package"
+          case "$DISTRO" in
+            ubuntu)
+              dpkg --install "$package"
+              test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
+              test "$(dpkg-query -S /opt/dottttt/Dottttt)" = 'dottttt-desktop: /opt/dottttt/Dottttt'
+              ;;
+            arch)
+              pacman -U --noconfirm "$package"
+              test "$(pacman -Q dottttt-desktop)" = 'dottttt-desktop 0.1.0-1'
+              pacman -Qk dottttt-desktop
+              ;;
+          esac
+          test -f /usr/share/applications/dottttt.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/dottttt.svg
+          exe=/opt/dottttt/Dottttt
+          expected="$(cat /package/executable.sha256)"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+
+          install -d -m 1777 /tmp/.X11-unix
+          home="$(mktemp -d /tmp/dottttt-installed-home.XXXXXX)"
+          chown dottttt-ci "$home"
+          cd "$home"
+          # Real authenticated Unix X11; the fixture/replay enforce new net and
+          # mount namespaces, a private /tmp and no X11 TCP. No optional skip.
+          runuser -u dottttt-ci -- env -i \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+            bash /qa/linux_package_display.sh /usr/bin/python3 -IB /qa/frozen_unix_acceptance.py "$exe"
+          test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          VERIFY
+          test -z "$(git status --porcelain --untracked-files=all)"
