@@ -99,3 +99,8 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 [开发提交 `4adc59c`](https://github.com/timi233/dottttt/commit/4adc59c43f84c1ea5103e779130e0bc35fd112f0) 的 [Windows 回归](https://github.com/timi233/dottttt/actions/runs/49497922743/job/152380671245)、[Windows 隔离实装](https://github.com/timi233/dottttt/actions/runs/49497922743/job/152380670659)、[macOS](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667947)、[Ubuntu](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667576) 和 [Arch x86_64 容器](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667950)均通过。四组常规回归各发现 741 项，通过 / 跳过依次为 674 / 67、700 / 41、722 / 19、716 / 25。Windows 使用临时 EXE，未保留可下载的交付物；隔离授权驱动不代表安装后启用了手机入口。三附件离线交付保留证据；真机配对和目标机验收仍未完成。
 
 [真实模型三附件留出汇总](evidence/local-model/QWEN_OPENQA_FROZEN_AGGREGATE.zh-CN.md)：单次隔离 Qwen3-4B 严格通过 2 / 18，缺失和冲突题各 0 / 6。没有传输截断；仅从能切出的不合规 JSON 前缀复核也没有新增通过题。字面上有引用并不等于引用支持结论。结果不能作为发布或启用模型的依据。
+
+### 12 月 15 日本机 Excel 核对候选
+
+- [本机 XLSX](evidence/office/XLSX_INTAKE_READINESS.md)：指定一个工作表、一列常量等于给定值，再列出匹配行的另一列。结果列出原工作簿 SHA-256 和两格的地址、原值。只处理本机明确投递的一份兼容工作簿，不计算公式，不编造缺项，不给混合文件批次输出部分答案。Markdown 和原件可分开下载并核对；不生成、修改或自动打开 Excel 文档，不用于手机、不发送给模型。
+- [手机出站的本机会话锁定](evidence/mobile/OUTBOUND_WORKSPACE_SELECTION.md)：候选独立 HTTPS 启动需要明确选中的私有 SQLite 工作区和确切会话；换库、换文件或同名不同会话不能继承选择。仍无真机可用入口、实际认证和批准后的私网验收，不能当作手机交付。

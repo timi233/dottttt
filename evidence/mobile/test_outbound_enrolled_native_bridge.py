@@ -41,7 +41,7 @@ from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_outbound_https import open_loopback_desktop_https
 from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
 from mobile_outbound_owner import DesktopOutboundPeer
-from mobile_outbound_runtime import DesktopOutboundLaunch
+from mobile_outbound_runtime import DesktopOutboundLaunch, select_local_outbound_workspace
 from test_mobile_local_provider_composed import _ANSWER, _PRIVATE, _synthetic_provider
 from test_mobile_outbound_runtime import request
 from windows_launcher import Backend
@@ -137,7 +137,9 @@ def _host(control, keys, physical, peer, slot, prompt_digest, tls_port, provider
     wire = open_loopback_desktop_https(enabled=True, identity=bound, channel=channel, port=tls_port,
         ca_pem=(keys / "server.pem").read_text("ascii"), certfile=str(keys / "desktop.pem"),
         keyfile=str(keys / "desktop.key"), verify_delivery=verify)
-    launch = DesktopOutboundLaunch(slot.workspace, bound.peer, wire.endpoint, wire, "synthetic", provider)
+    launch = select_local_outbound_workspace(
+        enabled=True, launch=DesktopOutboundLaunch(slot.workspace, bound.peer, wire.endpoint, wire, "synthetic", provider),
+        db=path, thread_id=slot.thread, confirmed_thread_id=slot.thread)
     with control, closing(Backend(path, 0, desktop_outbound=launch)) as backend:
         port = backend.start()
         owner = backend.desktop_outbound_owner
@@ -216,6 +218,7 @@ class EnrolledNativeBridge(joint.DurableHarness, unittest.TestCase):
             app.append(self.other, "user", _PRIVATE[3])
             self.physical = _database(app)
             self.assertNotEqual(self.physical[1:], _database(self.store)[1:])
+        (self.root / "app.sqlite").chmod(0o600)
         self.turn = self.identity.turn
         self.message = "合成行程：" + uuid4().hex
         self.relay = self.enterContext(_EnrolledRelay(self.keys, self.identity, self.phone_a))

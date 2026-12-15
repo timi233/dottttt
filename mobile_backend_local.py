@@ -17,11 +17,16 @@ _ID = re.compile(r"[a-f0-9]{32}")
 _PROPOSAL = re.compile(r"[A-Za-z0-9_-]{43}")
 # These predicates select the exact, local Workbench/Inbox ownership binding.
 # Imported/chat scopes are not inferred from similar-looking IDs or metadata.
+# Spreadsheet tasks are desktop-only, including their status and alert rows.
 _LOCAL_TASK = """
     JOIN batches b ON b.id=w.id
     WHERE length(w.thread)=32 AND w.thread NOT GLOB '*[^a-f0-9]*'
       AND b.scope=('["web","local","workspace","' || w.thread || '","owner"]')
       AND NOT EXISTS (SELECT 1 FROM workbench_feishu_jobs j WHERE j.id=w.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM files f WHERE f.batch_id=w.id AND f.scope=b.scope
+            AND lower(substr(f.filename,-5))='.xlsx'
+      )
 """
 
 

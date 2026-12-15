@@ -1,0 +1,113 @@
+"""Exact projection of one visible local worksheet, without model or Excel execution."""
+from hashlib import sha256
+import json
+from pathlib import PurePath
+import re
+
+from literal_fields import _unsafe
+from xlsx_intake import XlsxError, read_workbook
+
+
+EXAMPLE = "在工作表「项目」中筛选 B 列等于「通过」，列出 A 列"
+GUIDE = f"本机 Excel 目前只支持一份 .xlsx 的精确列筛选。例如：{EXAMPLE}。"
+_ZH = re.compile(
+    r"(?:请)?在工作表「(?P<sheet>[^」]{1,31})」中筛选[ \t]*(?P<where>[A-Za-z]{1,3})"
+    r"[ \t]*列等于「(?P<value>[^」]{1,120})」[，,][ \t]*列出[ \t]*(?P<show>[A-Za-z]{1,3})[ \t]*列[。？?]?"
+)
+_CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})\Z")
+_SHEET_SIMPLE = re.compile(r"[\w -]+\Z")
+_MAX_MATCHES = 64
+_MAX_RESULT_BYTES = 24 * 1024
+
+
+def _column_number(column):
+    n = 0
+    for char in column:
+        n = n * 26 + ord(char) - ord("A") + 1
+    return n
+
+
+def _quoted(value):
+    # The desktop renders plain text, and exported Markdown fences all text.
+    # Keep embedded whitespace/controls intelligible without changing matching.
+    return json.dumps(value, ensure_ascii=_unsafe(value))
+
+
+def _stop(why):
+    return f"未给出 Excel 筛选结果：{why}。未调用模型。"
+
+
+class XlsxQuery:
+    source_count = None  # Mixed tasks may be saved but cannot yield a partial result.
+
+    @classmethod
+    def parse(cls, instruction):
+        if type(instruction) is not str or len(instruction) > 256 or _unsafe(instruction):
+            return None
+        match = _ZH.fullmatch(instruction.strip(" \t\u3000"))
+        if match is None:
+            return None
+        where, show = (match[k].upper() for k in ("where", "show"))
+        if any(_column_number(col) > 16384 for col in (where, show)):
+            raise ValueError(f"Excel 列须在 A 至 XFD 之间。{GUIDE}")
+        return cls(match["sheet"], where, match["value"], show)
+
+    def __init__(self, sheet, where, value, show):
+        self.sheet, self.where, self.value, self.show = sheet, where, value, show
+        self.sources = []
+
+    def admit(self, name, raw, digest, position):
+        self.sources.append((name, raw, digest, position))
+
+    def report(self, *, expected):
+        if expected != 1 or len(self.sources) != 1:
+            return _stop("需核对一份完整的 .xlsx；多份或混合格式不会只取其中一份")
+        name, raw, digest, position = self.sources[0]
+        if type(name) is not str or PurePath(name).suffix.lower() != ".xlsx":
+            return _stop("此筛选只支持一份 .xlsx 原工作簿")
+        if position != 1 or type(raw) is not bytes or sha256(raw).hexdigest() != digest:
+            return _stop("原工作簿未通过完整性检查")
+        try:
+            workbook = read_workbook(raw)
+        except XlsxError:
+            return _stop("原工作簿格式不支持或超出安全范围")
+        if self.sheet not in workbook:
+            return _stop(f"未找到精确名称为 {_quoted(self.sheet)} 的可见工作表")
+        cells = workbook[self.sheet]
+        cite_sheet = self.sheet if _SHEET_SIMPLE.fullmatch(self.sheet) else _quoted(self.sheet)
+        formula = workbook.formula_cells.get(self.sheet, ())
+        errors = workbook.error_cells.get(self.sheet, ())
+        nonliteral = set(formula).union(errors)
+
+        def address_order(addr):
+            col, row = _CELL.fullmatch(addr).groups()
+            return (int(row), _column_number(col))
+
+        unresolved = sorted((a for a in nonliteral if _CELL.fullmatch(a)[1] == self.where),
+                            key=address_order)
+        if unresolved:
+            return _stop(f"筛选列含公式或错误，不能判断是否匹配：{cite_sheet}!{unresolved[0]}")
+        matches = sorted((a for a, value in cells.items() if value == self.value
+                          and _CELL.fullmatch(a)[1] == self.where), key=address_order)
+        if len(matches) > _MAX_MATCHES:
+            return _stop(f"符合条件的行超过 {_MAX_MATCHES} 行，未截取发布部分结果")
+        records = []
+        for index, where_cell in enumerate(matches, 1):
+            show_cell = self.show + _CELL.fullmatch(where_cell)[2]
+            if show_cell not in cells:
+                reason = "含公式或错误" if show_cell in nonliteral else "没有可核对的常量值"
+                return _stop(f"匹配行的输出单元格{reason}：{cite_sheet}!{show_cell}")
+            records.append(
+                f"{index}. {cite_sheet}!{show_cell} 原值：{_quoted(cells[show_cell])}"
+                f"；筛选依据 {cite_sheet}!{where_cell} 原值：{_quoted(cells[where_cell])}"
+            )
+        lines = [
+            f"Excel 筛选：找到 {len(matches)} 行（{cite_sheet}，{self.where} 列等于 {_quoted(self.value)}）。",
+            f"原工作簿：{_quoted(name)}",
+            f"SHA-256：{digest}", *records,
+        ]
+        lines.append("只按可见工作表中的常量原文精确匹配，不计算公式、不填充合并单元格。未调用模型。")
+        report = "\n".join(lines)
+        if len(report.encode("utf-8")) > _MAX_RESULT_BYTES:
+            return _stop("结果超出可核对的大小，未截取发布部分结果")
+        return report

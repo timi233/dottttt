@@ -32,6 +32,8 @@ python3 -B evidence/desktop/installed_local_acceptance.py
 
 仅比较平铺字段值，不从文件名、上传先后推断时间，不判定哪版应生效。脚本覆盖范围不等于当前提交的托管运行记录，更不代表目标机验收。
 
+同一安装验收另外运行[本机 Excel 精确筛选](../office/XLSX_INTAKE_READINESS.md)：报告保留工作表和单元格出处，Markdown 与另行下载的原始 .xlsx 重启后逐字节相同。下载原件不等于生成新工作簿。
+
 ## 托管实装记录
 
 [655d763 的五个作业及证据范围](HOSTED_655D763.md)：三个 Unix 环境均已实际执行上表脚本，Windows 另用真实 EXE 验证。以下历史摘要只适用于当时的代码与样例。

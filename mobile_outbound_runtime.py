@@ -5,7 +5,8 @@ and a pinned peer. This module never authenticates, connects, listens, trusts a
 phone's labels, or accepts configuration from CLI, environment or a Web request.
 The supplied HTTPS origin describes disclosure; this module never opens it.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+import os
 import re
 import sqlite3
 from threading import Event, Lock, Thread
@@ -16,6 +17,7 @@ from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_outbound_client import open_desktop_outbound_client
 from mobile_outbound_owner import DesktopOutboundPeer, matches_outbound_model, valid_outbound_model
 from mobile_outbound_turn import _ID, _THREAD
+from mobile_outbound_workspace import _LocalOutboundWorkspace, _private_file
 
 
 # A plain DNS origin remains the injected test seam. A concrete TLS adapter
@@ -44,6 +46,7 @@ class DesktopOutboundLaunch:
     model_name: str  # Displayable public alias only, never a secret, URL or path.
     model_port: int
     on_owner_ready: object = None
+    workspace_target: _LocalOutboundWorkspace | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -59,7 +62,31 @@ class DesktopOutboundReview:
     model_port: int
 
 
-def prepare_desktop_outbound(launch):
+def select_local_outbound_workspace(*, enabled=False, launch=None, db=None, thread_id=None,
+                                    confirmed_thread_id=None):
+    """Trusted offline selection, not a native SEND approval or identity issuer."""
+    if enabled is not True:
+        return None
+    if (type(launch) is not DesktopOutboundLaunch or launch.workspace_target is not None
+            or not _matches(_ID, launch.workspace, 80) or type(launch.peer) is not DesktopOutboundPeer
+            or not _matches(_THREAD, thread_id, 32) or type(confirmed_thread_id) is not str
+            or confirmed_thread_id != thread_id):
+        raise ValueError("需要在本机明确确认一个私有工作区和会话。")
+    try:
+        path, file_id, directory_id = _private_file(db)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise ValueError("手机续聊的私有工作区不可用。") from None
+    return replace(launch, workspace_target=_LocalOutboundWorkspace(
+        path, file_id, directory_id, thread_id, launch.workspace, launch.peer, launch.coordinator))
+
+
+def _target_matches(launch, db):
+    target = launch.workspace_target
+    return (type(target) is _LocalOutboundWorkspace and target.matches_launch(launch)
+            and target.matches_file(db, verify_private=True))
+
+
+def prepare_desktop_outbound(launch, *, workspace_db=None):
     """Validate before service startup, without polling or contacting the model."""
     if (type(launch) is not DesktopOutboundLaunch or type(launch.peer) is not DesktopOutboundPeer
             or type(launch.coordinator) is not str
@@ -70,6 +97,8 @@ def prepare_desktop_outbound(launch):
             or not all(callable(getattr(launch.transport, name, None)) for name in ("poll_verified", "publish"))
             or (launch.on_owner_ready is not None and not callable(launch.on_owner_ready))):
         raise ValueError("需要明确指定且已验证的本机出站会话配置。")
+    if (_concrete_https(launch.transport) or launch.workspace_target is not None) and not _target_matches(launch, workspace_db):
+        raise ValueError("手机续聊未确认这一个私有工作区和会话。")
     if _concrete_https(launch.transport):
         if not launch.transport.matches_launch(launch):
             raise ValueError("出站连接和将要授权的范围不一致。")
@@ -93,10 +122,23 @@ class DesktopOutboundRuntime:
         self._gate, self._stopped = Lock(), Event()
         self._selection = None
         self._approved = False
+        self._target = launch.workspace_target
+        if self._target is not None or _concrete_https(launch.transport):
+            if not _target_matches(launch, workbench.db_path) or not self._store_matches_target():
+                raise ValueError("手机续聊的本机工作区不一致。")
 
     def owns_local_view(self, port):
         """Checks the existing service binding without dialing or probing it."""
         return type(port) is int and port == self._desktop_port and not self._stopped.is_set()
+
+    def _store_matches_target(self):
+        from mobile_backend_local import _main_database
+        try:
+            with self._assistant._tx():
+                name = _main_database(self._assistant._db)
+            return os.path.normcase(name) == os.path.normcase(str(self._target.db))
+        except (AttributeError, OSError, TypeError, ValueError, sqlite3.Error):
+            return False
 
     def _identity_current(self):
         launch = self._launch
@@ -105,6 +147,10 @@ class DesktopOutboundRuntime:
             if (launch is not pinned_launch or self._model is not pinned_provider
                     or review.model_name != launch.model_name or review.model_port != launch.model_port):
                 return False
+        if self._target is not launch.workspace_target or (self._target is not None
+                and (not self._target.matches_launch(launch)
+                     or not self._target.matches_file(self._workbench.db_path, verify_private=False))):
+            return False
         if (not valid_outbound_model(launch.model_name, launch.model_port)
                 or launch.model_port == self._desktop_port
                 or not matches_outbound_model(self._model, launch.model_name, launch.model_port)):
@@ -150,7 +196,8 @@ class DesktopOutboundRuntime:
             return None
 
     def prepare_review(self, thread_id):
-        if not _matches(_THREAD, thread_id, 32):
+        if (not _matches(_THREAD, thread_id, 32)
+                or (self._target is not None and thread_id != self._target.thread_id)):
             return None
         with self._gate:
             if self._stopped.is_set() or self._workbench.stop.is_set() or not self._identity_current():
@@ -186,6 +233,8 @@ class DesktopOutboundRuntime:
             # The title lookup may wait for SQLite. Recheck the live binding
             # and deadline after it, before consuming the pending approval.
             if (confirmed is not True or self._thread_title(review.thread_id) != review.thread_label
+                    or (self._target is not None and (not self._target.matches_file(
+                        self._workbench.db_path, verify_private=True) or not self._store_matches_target()))
                     or self._deadline_locked(review) is None or not client.confirm(client.review, confirmed=True)):
                 self._retire_locked()
                 return False

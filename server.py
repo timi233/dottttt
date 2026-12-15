@@ -23,24 +23,26 @@ import sys
 import threading
 from time import monotonic
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 from weakref import WeakSet
 
-from inbox import Inbox, MAX_FILES, _NativeAttachmentReservation, _scope_key
+from inbox import Inbox, MAX_FILES, _filename, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
 from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_field_intent,
-                            requested as requested_fields, validate_mobile_rows)
+                            requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_chronology import Chronology
 from attachment_evidence_packet import EvidencePacket
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
+from xlsx_query import GUIDE as XLSX_GUIDE, XlsxQuery
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
+from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
 BODY_LIMIT = (FILE_LIMIT + 2) // 3 * 4 + 8192
@@ -50,7 +52,7 @@ PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
-SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(/download)?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_TASK_LINK_LIMIT = 20
 _MOBILE_LITERAL_RESULT_BYTES = 4096
@@ -95,7 +97,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (VersionChanges, EvidencePacket, Chronology):
+    for question in (XlsxQuery, VersionChanges, EvidencePacket, Chronology):
         answer = question.parse(instruction)
         if answer is not None:
             return answer
@@ -139,6 +141,25 @@ def text_file(name, raw):
     if any(ord(c) < 32 and c not in "\r\n\t" for c in s):
         raise Problem(400, "附件包含二进制内容，不能按文本处理。")
     return s
+
+
+def is_xlsx(name):
+    return type(name) is str and Path(name).suffix.lower() == ".xlsx"
+
+
+def xlsx_file(name, raw):
+    if not is_xlsx(name) or _unsafe(name):
+        raise Problem(400, "仅接受文件名有效的 .xlsx 工作簿。")
+    try:
+        _filename(name)
+    except ValueError:
+        raise Problem(400, "仅接受文件名有效的 .xlsx 工作簿。") from None
+    if len(raw) > FILE_LIMIT:
+        raise Problem(413, "单个文件不得超过 256 KiB。")
+    try:
+        return read_workbook(raw)
+    except XlsxError:
+        raise Problem(400, "无法安全读取此 XLSX。请提供 256 KiB 内、无宏和外部链接的工作簿。") from None
 
 
 def ask_model(port, model, instruction, docs):
@@ -328,8 +349,8 @@ class Workbench:
             except (ValueError, RecursionError):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
-    def preview_source(self, key, index):
-        if not 0 <= index < MAX_FILES:
+    def _checked_source(self, key, index, *, desktop_binary=False):
+        if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
         with self.lock:
@@ -357,6 +378,13 @@ class Workbench:
                 if manifest != [{"filename": f["filename"], "sha256": f["digest"]} for f in files]:
                     raise Problem(409, inconsistent)
                 picked = files[index]
+                if is_xlsx(picked["filename"]):
+                    # Native phone source consent never reads/serves workbook
+                    # content. XLSX files belong only to local desktop batches.
+                    if not desktop_binary:
+                        raise Problem(415, "XLSX 原件仅在桌面工作台下载。")
+                    if row["feishu_scope"] is not None or self.core._reservation_row(self.db, key) is not None:
+                        raise Problem(403, "XLSX 原件不属于桌面附件任务。")
                 bounded = self.db.execute("""
                     SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
                            THEN content END AS raw FROM files
@@ -365,13 +393,43 @@ class Workbench:
                 raw = bounded["raw"] if bounded is not None else None
                 if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
                     raise Problem(409, inconsistent)
-                try:
-                    # Revalidate UTF-8 and the same control-byte policy as ingest.
-                    return {"text": text_file(picked["filename"], raw)}
-                except Problem:
-                    raise Problem(409, inconsistent) from None
+                return picked["filename"], picked["digest"], raw
             finally:
                 self.db.rollback()
+
+    @staticmethod
+    def _source_text(name, raw):
+        try:
+            # Revalidate UTF-8 and the same control-byte policy as ingest.
+            return {"text": text_file(name, raw)}
+        except Problem:
+            raise Problem(409, "保存的附件无法核对，未显示原文。") from None
+
+    def preview_source(self, key, index):
+        """Legacy text-only path, also used by authorized mobile text previews."""
+        name, _, raw = self._checked_source(key, index)
+        return self._source_text(name, raw)
+
+    def preview_desktop_source(self, key, index):
+        name, digest, raw = self._checked_source(key, index, desktop_binary=True)
+        if not is_xlsx(name):
+            return self._source_text(name, raw)
+        self._validate_original_xlsx(name, raw)
+        return {"kind": "xlsx", "filename": name, "sha256": digest, "size": len(raw)}
+
+    @staticmethod
+    def _validate_original_xlsx(name, raw):
+        try:
+            xlsx_file(name, raw)
+        except Problem:
+            raise Problem(409, "保存的 XLSX 无法核对，未提供原件。") from None
+
+    def download_desktop_original(self, key, index):
+        name, _, raw = self._checked_source(key, index, desktop_binary=True)
+        if not is_xlsx(name):
+            raise Problem(415, "仅 XLSX 原件使用下载；文本原件可直接预览。")
+        self._validate_original_xlsx(name, raw)
+        return name, raw
 
     def tasks(self):
         with self.lock:
@@ -464,7 +522,11 @@ class Workbench:
                 b = base64.b64decode(p["data"], validate=True)
             except (KeyError, ValueError, TypeError, binascii.Error):
                 raise Problem(400, "data 必须是有效的 Base64。") from None
-            text_file(p.get("filename"), b)
+            name = p.get("filename")
+            if is_xlsx(name):
+                xlsx_file(name, b)
+            else:
+                text_file(name, b)
             # No collector can share a scope with another task, even across restarts.
             self.core._receive_to_batch(scope, key, p.get("event_id"), p.get("filename"), b)
             self.wake.set()
@@ -705,7 +767,11 @@ class Workbench:
                 raise Problem(400, str(exc)) from None
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
-        configured = self.model if lookup is None else None
+        spreadsheets = any(is_xlsx(f["filename"]) for f in task["files"])
+        if spreadsheets and (reservation is not None or scope != self.scope(scope[3])):
+            raise Problem(409, "Excel 原件只支持本机工作台，不通过手机或外部渠道处理。")
+        xlsx_requires_instruction = spreadsheets and not isinstance(lookup, XlsxQuery)
+        configured = self.model if lookup is None and not spreadsheets else None
         withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
         model = configured if configured and not withheld_on_start else None
         if model is None and not task["files"]:
@@ -719,8 +785,11 @@ class Workbench:
             sha = hashlib.sha256(raw).hexdigest()
             if sha != f["sha256"]:
                 raise Problem(500, "附件完整性检查未通过。")
-            s = text_file(f["filename"], raw)
+            if not is_xlsx(f["filename"]):
+                s = text_file(f["filename"], raw)
             manifest.append({"filename": f["filename"], "sha256": sha})
+            if xlsx_requires_instruction:
+                continue
             if lookup is not None:
                 lookup.admit(f["filename"], raw, sha, len(manifest))
             elif model is not None:
@@ -731,7 +800,10 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
-        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges)):
+        if xlsx_requires_instruction:
+            return {"mode": "literal-fields", "text": XLSX_GUIDE + "未调用模型。",
+                    "files": manifest}, None
+        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges, XlsxQuery)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.
             expected = task["expected"] if task["expected"] is not None else len(task["files"])
@@ -926,6 +998,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def download_xlsx(self, name, body):
+        # The validated basename is never written to disk by the service.
+        # Fixed ASCII fallback; percent encoding keeps all names out of headers.
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", "attachment; filename=original.xlsx; filename*=UTF-8''" + quote(name, safe=""))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
     def serve(self):
         try:
             hosts = {f"{h}:{self.server.server_port}" for h in ("127.0.0.1", "localhost")}
@@ -961,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/api/config":
                     return self.reply(200, {"mode":"local-model" if wb.model else "offline",
                                            "model":wb.model, "max_file_bytes":FILE_LIMIT,
-                                           "model_input_chars":MODEL_CHARS, "file_types":sorted(TYPES)})
+                                           "model_input_chars":MODEL_CHARS, "file_types":sorted(TYPES | {".xlsx"})})
                 if self.path == "/api/tasks":
                     return self.reply(200, wb.tasks())
                 if match and not match[2]:
@@ -1006,7 +1092,10 @@ class Handler(BaseHTTPRequestHandler):
                 if source:
                     if p:
                         raise Problem(400, "预览请求不接受额外数据。")
-                    return self.reply(200, wb.preview_source(source[1], int(source[2])))
+                    key, index = source[1], int(source[2])
+                    if source[3]:
+                        return self.download_xlsx(*wb.download_desktop_original(key, index))
+                    return self.reply(200, wb.preview_desktop_source(key, index))
                 if self.path == "/api/tasks":
                     return self.reply(201, wb.new(p))
                 if match and match[2] == "files":
@@ -1262,7 +1351,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         if model is not None or mobile_loopback is not None or unix_chat_model is not None or enable_file_watch:
             raise ValueError("出站续聊须使用独立的本机启动模式。")
         from mobile_outbound_runtime import prepare_desktop_outbound
-        outbound_model = prepare_desktop_outbound(desktop_outbound)
+        outbound_model = prepare_desktop_outbound(desktop_outbound, workspace_db=db)
         if desktop_outbound.model_port == port:
             raise ValueError("本机助手端口不能用作续聊模型端口。")
     slot = (_unix_chat_slot(unix_chat_model, db, port, model, model_url, enable_file_watch, mobile_loopback)

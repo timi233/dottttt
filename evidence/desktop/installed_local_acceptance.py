@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from desktop import LocalAPI  # noqa: E402
 from evidence.desktop import installed_chronology  # noqa: E402
+from evidence.office import installed_xlsx  # noqa: E402
 from unix.test_install import InstallerTests, query  # noqa: E402
 
 BASE = "/api/assistant"
@@ -29,12 +30,14 @@ class InstalledLocalAcceptance(InstallerTests):
         self.check(identity)
         self.check(self.source("install", "--expect-source-sha256", identity.stdout.strip(), root=source))
         source.rename(self.work / "source moved before launch")
-        for file in ("attachment_chronology.py", "attachment_version_changes.py"):
+        for file in ("attachment_chronology.py", "attachment_version_changes.py", "xlsx_intake.py", "xlsx_query.py"):
             self.assertEqual((self.installed_version() / file).read_bytes(), (ROOT / file).read_bytes())
         with self.app(self.db) as port:
             receipt = installed_chronology.collect(port)
+            worksheet = installed_xlsx.collect(port)
         with self.app(self.db) as port:
             installed_chronology.verify_restart(port, receipt)
+            installed_xlsx.verify_restart(port, worksheet)
         before = self.db.read_bytes()
         self.check(self.managed("remove"))
         self.assertEqual(self.db.read_bytes(), before)

@@ -38,6 +38,7 @@ TRUSTED_MODULES = (
     "mobile_outbound_owner",
     "mobile_outbound_owner_dialog",
     "mobile_outbound_runtime",
+    "mobile_outbound_workspace",
     "mobile_outbound_turn",
     "mobile_private_phone_preflight",
     "mobile_windows_private_acl",
@@ -46,7 +47,7 @@ TRUSTED_MODULES = (
 LOCAL_MODEL_MODULES = ("desktop_local_model_settings", "desktop_local_model_dialog", "desktop_local_model_probe")
 ATTACHMENT_MODULES = ("attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
                       "attachment_mentions", "attachment_version_changes", "literal_fields",
-                      "openqa_publication", "result_export")
+                      "openqa_publication", "result_export", "xlsx_intake", "xlsx_query")
 WEB_ASSETS = ("web.html", "assistant_web.html")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 

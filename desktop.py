@@ -19,6 +19,7 @@ EVIDENCE_EXAMPLE = "每份附件的负责人是谁？"
 DATE_EXAMPLE = "按日期排序"
 VERSION_EXAMPLE = "按版本号排序"
 VERSION_CHANGE_EXAMPLE = "按版本比较这些附件的「负责人」"
+SHEET_EXAMPLE = "在工作表「项目」中筛选 B 列等于「通过」，列出 A 列"
 LIMIT = 256 * 1024
 EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json", ".log")
 STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理中",
@@ -89,13 +90,40 @@ class LocalAPI:
             raise ClientError("未能核对原文。")
         return result["text"]
 
+    def workbook_available(self):
+        types = self.request("/api/config").get("file_types")
+        return isinstance(types, list) and ".xlsx" in types
+
+    def download_workbook(self, batch, index, digest):
+        if (not isinstance(batch, str) or re.fullmatch(r"[a-f0-9]{32}", batch) is None
+                or type(index) is not int or not 0 <= index < 32
+                or not isinstance(digest, str) or re.fullmatch(r"[a-f0-9]{64}", digest) is None):
+            raise ClientError("原始表格位置或校验值无效。")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
+        try:
+            conn.request("POST", self.path(batch) + f"/sources/{index}/download", body=b"{}", headers={
+                "Origin": f"http://127.0.0.1:{self.port}",
+                "Content-Type": "application/json", "Accept": "application/octet-stream",
+            })
+            response = conn.getresponse()
+            if response.status != 200 or response.headers.get_content_type() != "application/octet-stream":
+                raise ClientError("无法核对或下载原始表格。")
+            data = response.read(LIMIT + 1)
+            if not 0 < len(data) <= LIMIT or hashlib.sha256(data).hexdigest() != digest:
+                raise ClientError("原始表格校验失败，未保存。")
+            return data
+        except (OSError, http.client.HTTPException) as exc:
+            raise ClientError("无法读取本机原始表格。") from exc
+        finally:
+            conn.close()
+
     def start(self, batch):
         return self.request(self.path(batch) + "/start", {})
 
     def upload(self, batch, path):
         p = Path(path)
-        if p.suffix.lower() not in EXTENSIONS:
-            raise ClientError(f"{p.name} 不是支持的 UTF-8 文本格式。")
+        if p.suffix.lower() not in (*EXTENSIONS, ".xlsx"):
+            raise ClientError(f"{p.name} 不是支持的 UTF-8 文本或 .xlsx 表格。")
         if not p.is_file():
             raise ClientError(f"不是可读取的文件：{p.name}")
         with p.open("rb") as f:
@@ -134,6 +162,19 @@ def withheld_sources(task):
         # here too; only the original attachment manifest is useful.
         return result.get("files") or []
     return []
+
+
+def is_workbook(name):
+    return isinstance(name, str) and name.lower().endswith(".xlsx")
+
+
+def inspectable_sources(task):
+    sources = withheld_sources(task)
+    if sources or task.get("state") != "complete":
+        return sources
+    sources = (task.get("result") or {}).get("files") or []
+    # In a completed mixed batch keep manifest positions, not an XLSX-only reindex.
+    return sources if any(is_workbook(f["filename"]) for f in sources) else []
 
 
 def details(t):
@@ -181,6 +222,7 @@ class Desktop:
         self.win, self.tk, self.api = root, tk, api
         self.events, self.busy = queue.Queue(), False
         self.items, self.selected = {}, None
+        self.xlsx_available = False
         root.title("Dottttt · 本地工作台")
         root.geometry("950x660")
         root.minsize(650, 480)
@@ -211,24 +253,32 @@ class Desktop:
         form.pack(fill="x")
         examples = ttk.Frame(form)
         examples.pack(fill="x")
-        self.evidence_btn = ttk.Button(examples, text=EVIDENCE_EXAMPLE, command=self.use_evidence)
+        authoring = ttk.Frame(examples)
+        authoring.pack(side="left", anchor="w")
+        self.evidence_btn = ttk.Button(authoring, text=EVIDENCE_EXAMPLE, command=self.use_evidence)
+        self.evidence_btn.pack(side="left", padx=(0, 4))
+        self.sheet_btn = ttk.Button(authoring, text="表格筛选", width=-1,
+                                    command=lambda: self.use_evidence(SHEET_EXAMPLE))
         self.date_btn = ttk.Button(examples, text=DATE_EXAMPLE, width=-1,
                                    command=lambda: self.use_evidence(DATE_EXAMPLE))
         self.version_btn = ttk.Button(examples, text=VERSION_EXAMPLE, width=-1,
                                       command=lambda: self.use_evidence(VERSION_EXAMPLE))
         self.version_change_btn = ttk.Button(examples, text="比较版本变化", width=-1,
                                              command=lambda: self.use_evidence(VERSION_CHANGE_EXAMPLE))
-        buttons = (self.evidence_btn, self.date_btn, self.version_btn, self.version_change_btn)
+        buttons = (self.date_btn, self.version_btn, self.version_change_btn)
         for button in buttons:
             button.pack(side="left", padx=(0, 4), anchor="w")
 
-        def fit_examples(event):
-            # Put the longest action on its own line when the pane is narrow.
-            side = "top" if event.width < sum(btn.winfo_reqwidth() + 4 for btn in buttons) else "left"
-            if self.evidence_btn.pack_info()["side"] != side:
-                self.evidence_btn.pack_configure(side=side)
+        def fit_examples(_event):
+            # Keep related actions together without crowding narrow panes.
+            total = authoring.winfo_reqwidth() + sum(btn.winfo_reqwidth() + 4 for btn in buttons)
+            side = "top" if examples.winfo_width() < total else "left"
+            if authoring.pack_info()["side"] != side:
+                authoring.pack_configure(side=side)
 
         examples.bind("<Configure>", fit_examples)
+        authoring.bind("<Configure>", fit_examples)
+
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)
@@ -247,9 +297,10 @@ class Desktop:
         self.sources = ttk.Frame(right)
         self.source_selection = ttk.Combobox(self.sources, state="readonly", width=22)
         self.source_selection.pack(side="left", padx=(0, 6))
+        self.source_selection.bind("<<ComboboxSelected>>", self.choose_source)
         self.source_btn = ttk.Button(self.sources, text="查看原文", command=self.open_source)
         self.source_btn.pack(side="left")
-        self._source_set = None
+        self._source_set, self._source_epoch = None, 0
         self.add_btn = ttk.Button(actions, text="添加文件（可多选）", command=self.add)
         self.add_btn.pack(side="left")
         self.start_btn = ttk.Button(actions, text="开始处理", command=self.start)
@@ -266,9 +317,10 @@ class Desktop:
     def paint(self):
         t = self.items.get(self.selected)
         collecting = bool(t and t.get("state") == "collecting" and t.get("expected") != 0)
-        sources = withheld_sources(t) if t else []
+        sources = inspectable_sources(t) if t else []
         member = (self.selected, sources) if sources else None
         if member != self._source_set:
+            self._source_epoch += 1
             self._source_set = member
             if sources:
                 self.source_selection.configure(values=[
@@ -279,7 +331,7 @@ class Desktop:
                 self.source_selection.configure(values=[])
                 self.source_selection.set("")
                 self.sources.pack_forget()
-        self.source_btn.configure(state="normal" if sources and not self.busy else "disabled")
+        self.paint_source_action()
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
         self.output.insert("end", details(t) if t else (
@@ -292,9 +344,21 @@ class Desktop:
         self.output.configure(state="disabled")
         for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
                              (self.date_btn, True), (self.version_btn, True), (self.version_change_btn, True),
-                             (self.add_btn, collecting),
+                             (self.sheet_btn, self.xlsx_available), (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
+
+    def choose_source(self, _event):
+        self._source_epoch += 1
+        self.paint_source_action()
+
+    def paint_source_action(self):
+        index = self.source_selection.current()
+        records = self._source_set[1] if self._source_set else []
+        selected = records[index] if 0 <= index < len(records) else None
+        workbook = selected and is_workbook(selected["filename"])
+        self.source_btn.configure(text="保存原始表格" if workbook else "查看原文",
+                                  state="normal" if selected and not self.busy else "disabled")
 
     def open_source(self):
         from tkinter import ttk
@@ -306,6 +370,9 @@ class Desktop:
             return
         task_id, files = bound
         name = files[index]["filename"]
+        if is_workbook(name):
+            self.save_workbook(task_id, index, files[index], bound)
+            return
 
         def show(text):
             if self._source_set != bound:
@@ -330,6 +397,42 @@ class Desktop:
             btn.focus_set()
 
         self.async_call("正在核对原文…", lambda: self.api.preview_source(task_id, index), show)
+
+    def save_workbook(self, task_id, index, file, bound):
+        from tkinter import filedialog
+
+        epoch = self._source_epoch
+
+        def still_selected():
+            return (self._source_epoch == epoch and self._source_set == bound
+                    and self.source_selection.current() == index)
+
+        def save(data):
+            if not still_selected():
+                self.status.set("已切换附件，未保存表格。")
+                self.paint()
+                return
+            target = filedialog.asksaveasfilename(
+                parent=self.win, title="保存原始表格（不打开）", initialfile=file["filename"],
+                defaultextension=".xlsx", filetypes=[("Excel 工作簿", "*.xlsx")])
+            if not target or not still_selected():
+                self.status.set("未保存表格。")
+            elif not is_workbook(target):
+                self.status.set("请使用 .xlsx 扩展名，未保存表格。")
+            else:
+                try:
+                    with Path(target).open("xb") as handle:
+                        handle.write(data)
+                except FileExistsError:
+                    self.status.set("目标文件已存在，未覆盖。")
+                except OSError:
+                    self.status.set("未能完整保存表格，请检查目标位置。")
+                else:
+                    self.status.set("原始表格已核对并保存，未打开。")
+            self.paint()
+
+        self.async_call("正在核对原始表格…",
+                        lambda: self.api.download_workbook(task_id, index, file["sha256"]), save)
 
     def choose(self, _=None):
         selection = self.tree.selection()
@@ -395,10 +498,18 @@ class Desktop:
         self.win.after(5000, self.tick)
 
     def refresh(self):
-        def done(items):
+        def fetch():
+            return self.api.workbook_available(), self.api.tasks()
+
+        def done(data):
+            self.xlsx_available, items = data
+            if self.xlsx_available and not self.sheet_btn.winfo_manager():
+                self.sheet_btn.pack(side="left", padx=(0, 4))
+            if not self.xlsx_available:
+                self.sheet_btn.pack_forget()
             self.display(items)
             self.status.set(f"已连接 · 共 {len(items)} 个任务")
-        self.async_call("正在刷新…", self.api.tasks, done)
+        self.async_call("正在刷新…", fetch, done)
 
     def apply_task(self, task, message):
         existing = [t for i, t in self.items.items() if i != task["batch_id"]]
@@ -413,7 +524,7 @@ class Desktop:
             return
         self.prompt.focus_set()
         if self.prompt.get("1.0", "end-1c") not in ("", example):
-            if example == VERSION_CHANGE_EXAMPLE:
+            if example in (VERSION_CHANGE_EXAMPLE, SHEET_EXAMPLE):
                 self.status.set(f"任务要求已有内容，未替换。例句：{example}")
             else:
                 self.status.set("任务要求已有内容，未替换。可参照例句修改。")
@@ -425,11 +536,13 @@ class Desktop:
         if example in (DATE_EXAMPLE, VERSION_EXAMPLE):
             field = "「日期：2026-06-18」" if example == DATE_EXAMPLE else "「版本号：1.10」，各份段数相同"
             self.status.set(f"只填入例句。新建任务后请重选至少两份 TXT、LOG 或 MD。每行一个字段，如{field}。")
-        elif example == VERSION_CHANGE_EXAMPLE:
+        elif example in (VERSION_CHANGE_EXAMPLE, SHEET_EXAMPLE):
             left, right = example.index("「") + 1, example.index("」")
             self.prompt.tag_add("sel", f"1.{left}", f"1.{right}")
             self.prompt.mark_set("insert", f"1.{right}")
-            self.status.set("可修改选中的字段名。每份文件需有版本号和这个字段；新建后重选附件。")
+            self.status.set("按原表修改工作表名、列字母和筛选值。创建后选择一份 .xlsx。"
+                            if example == SHEET_EXAMPLE else
+                            "可修改选中的字段名。每份文件需有版本号和这个字段；新建后重选附件。")
         else:
             self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
@@ -454,8 +567,12 @@ class Desktop:
     def add(self):
         from tkinter import filedialog
         batch = self.selected
-        paths = filedialog.askopenfilenames(parent=self.win, title="添加到当前任务（每份 UTF-8 文本最多 256 KiB）",
-                                             filetypes=[("UTF-8 文本", tuple("*" + ext for ext in EXTENSIONS))])
+        text_patterns = tuple("*" + ext for ext in EXTENSIONS)
+        filetypes = [("UTF-8 文本", text_patterns)]
+        if self.xlsx_available:
+            filetypes = [("支持的文件", (*text_patterns, "*.xlsx")), ("Excel 工作簿", "*.xlsx"), *filetypes]
+        paths = filedialog.askopenfilenames(parent=self.win, title="添加到当前任务（每份最多 256 KiB）",
+                                             filetypes=filetypes)
         if not paths or not batch:
             return
         def work():

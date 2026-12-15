@@ -27,6 +27,9 @@ SUITES = (
     ("test_openqa_publication.OpenQAPublicationTests", 8),
     ("test_attachment_chronology.TestAttachmentChronology", 15),
     ("test_attachment_version_changes.TestAttachmentVersionChanges", 12),
+    ("test_xlsx_intake.TestXlsxIntake", 12),
+    ("test_xlsx_query.TestXlsxQuery", 6),
+    ("evidence.office.test_xlsx_readiness.XlsxReadiness", 3),
     ("test_attachment_mentions.MentionTests", 4),
     ("test_grounded_attachment_answer.GroundedAttachmentAnswer", 6),
     ("test_mobile_first_party_attachment_host_tls.BrowserAttachmentHostTLS", 2),
@@ -38,6 +41,7 @@ REQUIRED = frozenset({
     "attachment_mentions", "attachment_version_changes", "inbox", "literal_fields", "openqa_publication", "server",
     "mobile_first_party_host", "mobile_first_party_attachments",
     "mobile_first_party_attachment_protocol",
+    "xlsx_intake", "xlsx_query",
 })
 INSTALL_FLAGS = ["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS"]
 

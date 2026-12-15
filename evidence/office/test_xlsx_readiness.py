@@ -7,57 +7,18 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree
-from zipfile import ZIP_STORED, ZipFile, ZipInfo
+from zipfile import ZipFile
 
 from desktop import ClientError, LocalAPI
 from evidence.desktop.installed_chronology import request
+from evidence.office import installed_xlsx
+from evidence.office.xlsx_fixture import (
+    CONTENT, FIXTURE_SHA256, FLAT_SHA256, MAIN, OFFICE, REL, synthetic_workbook,
+)
 from test_task_alerts import running_service
 
 
-MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-REL = "http://schemas.openxmlformats.org/package/2006/relationships"
-CONTENT = "http://schemas.openxmlformats.org/package/2006/content-types"
-FIXTURE_SHA256 = "482ff85a57ac55a62130fab1f321f8e6c865015b75daee3daf1e3ac18b55f1d7"
-
-
-def synthetic_workbook():
-    """A tiny XLSX with a merged title, three projects and one uncached formula."""
-    def text(cell, value):
-        # Only fixed plain literals below; this is not a general XML writer.
-        return f'<c r="{cell}" t="inlineStr"><is><t>{value}</t></is></c>'
-
-    rows = (text("A1", "演示项目"), text("A2", "编号") + text("B2", "阶段"),
-            text("A3", "T01") + text("B3", "通过"), text("A4", "T02") + text("B4", "通过"),
-            text("A5", "T03") + text("B5", "待办") + '<c r="C5"><f>COUNTA(A3:A5)</f></c>')
-    sheet = "".join(f'<row r="{i}">{row}</row>' for i, row in enumerate(rows, 1))
-    parts = {
-        "[Content_Types].xml": f'<Types xmlns="{CONTENT}">'
-        f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        '</Types>',
-        "_rels/.rels": f'<Relationships xmlns="{REL}"><Relationship Id="rId1"'
-        f' Type="{OFFICE}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "xl/workbook.xml": f'<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}"><sheets>'
-        '<sheet name="项目" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{REL}"><Relationship Id="rId1"'
-        f' Type="{OFFICE}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{MAIN}"><sheetData>{sheet}</sheetData>'
-        '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>',
-    }
-    out = BytesIO()
-    with ZipFile(out, "w", compression=ZIP_STORED) as archive:
-        for name, body in sorted(parts.items()):
-            part = ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            part.create_system = 0    # byte-identical across CI operating systems
-            part.external_attr = 0o600 << 16
-            archive.writestr(part, body.encode("utf-8"))
-    return out.getvalue()
-
-
-class XlsxDryRun(unittest.TestCase):
+class XlsxReadiness(unittest.TestCase):
     def test_positive_citation_oracle_only_for_the_synthetic_workbook(self):
         data = synthetic_workbook()
         self.assertEqual(sha256(data).hexdigest(), FIXTURE_SHA256)
@@ -88,38 +49,43 @@ class XlsxDryRun(unittest.TestCase):
             ("fixture.xlsx", "项目", "A4", "B4", "T02", "通过", FIXTURE_SHA256),
         ])
 
-    def test_current_product_intake_contract_is_still_text_only(self):
-        data = synthetic_workbook()
+    def test_opt_in_accepts_workbook_not_renamed_as_text(self):
+        data = synthetic_workbook(flat=True)
+        self.assertEqual(sha256(data).hexdigest(), FLAT_SHA256)
         with TemporaryDirectory(prefix="dot-xlsx-dry-") as raw:
             work = Path(raw)
             fixture = work / "fixture.xlsx"
             fixture.write_bytes(data)
             with patch("server.ask_model", side_effect=AssertionError("no model allowed")), \
                     running_service(work / "offline.sqlite") as port:
-                self.assertEqual(request(port, "/api/config")["file_types"],
-                                 [".csv", ".json", ".log", ".md", ".tsv", ".txt"])
-                task = request(port, "/api/tasks", {"instruction": "Synthetic file", "expected": 2},
+                self.assertIn(".xlsx", request(port, "/api/config")["file_types"])
+                task = request(port, "/api/tasks", {"instruction": installed_xlsx.QUESTION, "expected": 2},
                                status=201)["batch_id"]
                 path = "/api/tasks/" + task
                 before = request(port, path)
-                with self.assertRaisesRegex(ClientError, "不是支持的 UTF-8 文本格式"):
-                    LocalAPI(port).upload(task, fixture)
                 encoded = b64encode(data).decode()
-                for name, reason in (("fixture.xlsx", "只支持 UTF-8 文本"),
-                                     ("fixture.txt", "UTF-8 文本")):
-                    with self.subTest(name=name):
-                        rejected = request(port, path + "/files", {
-                            "event_id": "synthetic-workbook", "filename": name, "data": encoded,
-                        }, status=400)
-                        self.assertIn(reason, rejected["error"])
-                        self.assertEqual(request(port, path), before)
-                        self.assertEqual(request(port, "/api/assistant")["alerts"], [])
-                after = request(port, path + "/files", {
-                    "event_id": "synthetic-workbook", "filename": "text-control.txt",
-                    "data": b64encode(b"synthetic text control\n").decode(),
-                })
+                request(port, path + "/files", {"event_id": "synthetic-workbook", "filename": "fixture.txt",
+                                               "data": encoded}, status=400)
+                self.assertEqual(request(port, path), before)
+                self.assertEqual(request(port, "/api/assistant")["alerts"], [])
+                after = LocalAPI(port).upload(task, fixture)
                 self.assertEqual((after["state"], after["ready"]), ("collecting", 1))
             self.assertEqual(fixture.read_bytes(), data)
+
+    def test_explicit_query_returns_cell_sources_and_retains_original_bytes(self):
+        with TemporaryDirectory(prefix="dot-xlsx-restart-") as raw:
+            db = Path(raw) / "offline.sqlite"
+            with patch("server.ask_model", side_effect=AssertionError("no model allowed")):
+                with running_service(db) as port:
+                    receipt = installed_xlsx.collect(port)
+                    task = receipt[0].rsplit("/", 1)[1]
+                    client = LocalAPI(port)
+                    self.assertEqual(client.download_workbook(task, 0, FLAT_SHA256),
+                                     synthetic_workbook(flat=True))
+                    with self.assertRaisesRegex(ClientError, "校验失败"):
+                        client.download_workbook(task, 0, FIXTURE_SHA256)
+                with running_service(db) as port:
+                    installed_xlsx.verify_restart(port, receipt)
 
 
 if __name__ == "__main__":

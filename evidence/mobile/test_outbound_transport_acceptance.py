@@ -33,7 +33,9 @@ from mobile_model_call import MobileModelCallBoundary
 from mobile_outbound_https import open_loopback_desktop_https
 from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
 from mobile_outbound_owner import DesktopOutboundPeer, _DesktopOutboundOwner
-from mobile_outbound_runtime import DesktopOutboundLaunch, DesktopOutboundRuntime, prepare_desktop_outbound
+from mobile_outbound_runtime import (
+    DesktopOutboundLaunch, DesktopOutboundRuntime, prepare_desktop_outbound, select_local_outbound_workspace,
+)
 from test_mobile_local_provider_composed import _ANSWER, _PRIVATE, _synthetic_provider
 from test_mobile_outbound_runtime import request
 from windows_launcher import Backend
@@ -188,7 +190,9 @@ def _launch(root, thread, port, model_port, approved, *, pinned="primary", worke
         certfile=str(root / "desktop.pem"), keyfile=str(root / "desktop.key"), verify_delivery=verify)
     launch = DesktopOutboundLaunch(_WORKSPACE, identity.peer, transport.endpoint, transport,
                                    "synthetic", model_port)
-    return launch, identity
+    return select_local_outbound_workspace(
+        enabled=True, launch=launch, db=root / "app.sqlite",
+        thread_id=thread, confirmed_thread_id=thread), identity
 
 
 @contextmanager
@@ -233,6 +237,7 @@ class OutboundTransportAcceptance(unittest.TestCase):
             store.append(self.thread, "assistant", _PRIVATE[2])
             store.append(self.other, "user", _PRIVATE[3])
             store.save_memory(_PRIVATE[0])
+        (root / "app.sqlite").chmod(0o600)
         self.relay = self.enterContext(_Coordinator(root))
         task = Thread(target=self.relay.serve_forever, args=(0.02,), daemon=True)
         task.start()
@@ -273,7 +278,7 @@ class OutboundTransportAcceptance(unittest.TestCase):
                 self.addCleanup(identity.revoke)
                 changed = dict(coordinator=_ORIGIN, peer=replace(config.peer), workspace="another-workspace")
                 with self.assertRaises(ValueError):
-                    prepare_desktop_outbound(replace(config, **{field: changed[field]}))
+                    prepare_desktop_outbound(replace(config, **{field: changed[field]}), workspace_db=config.workspace_target.db)
         self.assertEqual(self.relay.connections, [])
         self.assertEqual(self.calls(), ())
 
