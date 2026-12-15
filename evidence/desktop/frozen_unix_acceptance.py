@@ -1,0 +1,389 @@
+"""Run a packaged Unix executable; no imports from the product checkout.
+
+Usage: python -IB evidence/desktop/frozen_unix_acceptance.py /absolute/path/to/Dottttt
+macOS needs an on-screen Aqua session. Linux needs a fresh loopback-only network
+namespace (DOT_TEST_PARENT_NETNS names its parent), with a private loopback
+X11 fixture (DISPLAY and XAUTHORITY; opt in via DOTTTTT_TEST_PRIVATE_X11=1).
+The fixture must not serve other apps. No real profile used.
+"""
+import argparse
+from contextlib import closing, contextmanager
+import ctypes
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import time
+
+
+BASE = "/api/assistant"
+TITLE = "合成冻结包验收"
+FIRST = "合成记录：本机窗口首次启动。"
+SECOND = "Synthetic continuation in the same thread after restart."
+WINDOW = "Dottttt"
+LISTENER_BODY = {"fixture": "preexisting independent localhost listener"}
+
+
+def require(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def loopback_only_linux():
+    parent = os.environ.get("DOT_TEST_PARENT_NETNS", "")
+    interfaces = [line.split(":", 1)[0].strip()
+                  for line in Path("/proc/self/net/dev").read_text().splitlines()[2:]]
+    require(re.fullmatch(r"net:\[\d+\]", parent) and parent != os.readlink("/proc/self/ns/net")
+            and interfaces == ["lo"] and not Path("/proc/self/net/route").read_text().splitlines()[1:]
+            and all(line.split()[-1] == "lo" for line in Path("/proc/self/net/ipv6_route").read_text().splitlines()),
+            "Linux acceptance requires a new loopback-only network namespace")
+
+
+def run(args, env, *, timeout=8):
+    return subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=timeout)
+
+
+def isolated_environment(root):
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "__CF_USER_TEXT_ENCODING")
+           if key in os.environ}
+    env.setdefault("PATH", os.defpath)
+    for key, name in (("HOME", "home"), ("TMPDIR", "tmp"), ("XDG_CONFIG_HOME", "config"),
+                      ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
+                      ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run")):
+        directory = root / name
+        directory.mkdir(mode=0o700)
+        env[key] = str(directory)
+    return env
+
+
+def display(env):
+    if sys.platform == "darwin":
+        return env
+    loopback_only_linux()
+    address, auth = os.environ.get("DISPLAY", ""), os.environ.get("XAUTHORITY", "")
+    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,3}|0)", address)
+    require(os.environ.get("DOTTTTT_TEST_PRIVATE_X11") == "1" and match and Path(auth).is_absolute(),
+            "start an authenticated private loopback X11 fixture and set DOTTTTT_TEST_PRIVATE_X11=1")
+    metadata = Path(auth).lstat()
+    require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.geteuid()
+            and stat.S_IMODE(metadata.st_mode) == 0o600, "X11 fixture auth must be owner-only")
+    display_port = 6000 + int(match[1])
+    listeners = []
+    for table in ("tcp", "tcp6"):
+        for line in Path(f"/proc/self/net/{table}").read_text().splitlines()[1:]:
+            cols = line.split()
+            listen_host, listen_port = cols[1].split(":")
+            if cols[3] == "0A" and int(listen_port, 16) == display_port:
+                listeners.append((table, listen_host))
+    ipv4 = socket.inet_aton("127.0.0.1")
+    ipv6 = socket.inet_pton(socket.AF_INET6, "::1")
+
+    def linux_hex(address):
+        return "".join(address[i:i + 4][::(-1 if sys.byteorder == "little" else 1)].hex()
+                       for i in range(0, len(address), 4)).upper()
+
+    eligible = {("tcp", linux_hex(ipv4)), ("tcp6", linux_hex(ipv6))}
+    require(("tcp", linux_hex(ipv4)) in listeners and set(listeners) <= eligible,
+            "X11 fixture must listen only on loopback")
+    current = env | {"DISPLAY": address, "XAUTHORITY": auth}
+    tree = run(["xwininfo", "-root", "-tree"], current)
+    require(tree.returncode == 0 and b'"Dottttt' not in tree.stdout,
+            "private fixture display unavailable or already hosting the product")
+    return current
+
+
+def aqua_visible(pid):
+    pointer, long = ctypes.c_void_p, ctypes.c_long
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+    def call(module, name, args, result):
+        fn = getattr(module, name)
+        fn.argtypes, fn.restype = args, result
+        return fn
+
+    windows = call(cg, "CGWindowListCopyWindowInfo", (ctypes.c_uint32, ctypes.c_uint32), pointer)
+    plist = call(cf, "CFPropertyListCreateData", (pointer, pointer, long, long, pointer), pointer)
+    size = call(cf, "CFDataGetLength", (pointer,), long)
+    byte_ptr = call(cf, "CFDataGetBytePtr", (pointer,), pointer)
+    release = call(cf, "CFRelease", (pointer,), None)
+    listed = windows(1, 0)  # on-screen windows only; not pixels or a screenshot
+    if not listed:
+        return False
+    try:
+        data = plist(None, listed, 100, 0, None)  # Core Foundation XML plist
+        if not data:
+            return False
+        try:
+            rows = plistlib.loads(ctypes.string_at(byte_ptr(data), size(data)))
+        finally:
+            release(data)
+    finally:
+        release(listed)
+    return any(row.get("kCGWindowOwnerPID") == pid and row.get("kCGWindowLayer") == 0
+               and row.get("kCGWindowBounds", {}).get("Width", 0) >= 160
+               and row.get("kCGWindowBounds", {}).get("Height", 0) >= 120 for row in rows)
+
+
+def x11_visible(env, pid):
+    tree = run(["xwininfo", "-root", "-tree"], env)
+    if tree.returncode:
+        return False
+    for win in re.findall(rb'^\s+(0x[0-9a-f]+)\s+"Dottttt[^"\r\n]*"', tree.stdout, re.M):
+        window = win.decode("ascii")
+        info = run(["xwininfo", "-id", window], env)
+        if info.returncode or b"Map State: IsViewable" not in info.stdout:
+            continue
+        owner = run(["xprop", "-id", window, "_NET_WM_PID"], env)
+        known_pid = re.search(rb"=\s*(\d+)\s*$", owner.stdout)
+        if owner.returncode == 0 and (known_pid is None or int(known_pid[1]) == pid):
+            # If Tk did not publish _NET_WM_PID, a single GUI process in our
+            # freshly spawned private display still identifies this window.
+            return True
+    return False
+
+
+def request(port, path, body=None):
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+        connection.request("POST" if body is not None else "GET", path,
+                           None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        data = response.read(1024 * 1024 + 1)
+        require(response.status == 200 and len(data) <= 1024 * 1024,
+                f"synthetic HTTP {path} failed ({response.status})")
+        return json.loads(data)
+
+
+def await_condition(fn, detail, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := fn():
+            return result
+        time.sleep(.12)
+    raise RuntimeError(f"Timed out: {detail}")
+
+
+def finish(proc):
+    try:
+        return proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise RuntimeError("fixture child did not exit cleanly")
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as guard:
+        guard.bind(("127.0.0.1", 0))
+        return guard.getsockname()[1]
+
+
+def no_listener(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+        check.settimeout(.3)
+        return check.connect_ex(("127.0.0.1", port)) != 0
+
+
+def snapshot(folder):
+    return [(p.name, sha256(p.read_bytes()).hexdigest()) for p in sorted(folder.iterdir()) if p.is_file()]
+
+
+def listeners(pid, env, *, allow_empty=False):
+    cmd = shutil.which("lsof") or "/usr/sbin/lsof"
+    listed = run([cmd, "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], env)
+    if allow_empty and listed.returncode == 1 and not listed.stdout.strip():
+        return []
+    require(listed.returncode == 0, "cannot verify the frozen process listener with lsof")
+    return [line[1:] for line in listed.stdout.decode("ascii", "replace").splitlines() if line.startswith("n")]
+
+
+def argv(binary, db, port):
+    return [str(binary), "--db", str(db), "--port", str(port)]
+
+
+@contextmanager
+def application(binary, root, env, db, port, stage):
+    log = root / f"{stage}.log"
+    with log.open("wb") as capture:
+        app = subprocess.Popen(argv(binary, db, port), env=env, cwd=root,
+                               stdin=subprocess.DEVNULL, stdout=capture, stderr=subprocess.STDOUT)
+        expected_ui = "aqua" if sys.platform == "darwin" else "x11"
+        try:
+            def ready():
+                require(app.poll() is None, "frozen app exited before bringing up its window")
+                try:
+                    status = request(port, BASE)
+                except (OSError, HTTPException):
+                    return False
+                require(status.get("model_enabled") is False, "frozen package was not default-offline")
+                require(listeners(app.pid, env) == [f"127.0.0.1:{port}"],
+                        "unexpected TCP listener in the frozen executable")
+                window = aqua_visible(app.pid) if expected_ui == "aqua" else x11_visible(env, app.pid)
+                return window and status
+
+            try:
+                await_condition(ready, f"real visible {expected_ui} Tk window with offline HTTP", 42)
+            except RuntimeError as exc:
+                raise RuntimeError(f"frozen startup failed ({stage}): {exc}; "
+                                   f"exit={app.poll()}; captured stdout/stderr: {log.read_text(errors='replace')[-2500:]}") from exc
+            # If the bundled launch emits readiness diagnostics, they must
+            # agree with actual process-bound network and window observations.
+            captured = log.read_bytes()
+            if b"Local Desktop:" in captured:
+                require(f"Local Desktop: ready ({expected_ui}, Tk ".encode() in captured,
+                        "unexpected native toolkit readiness")
+            yield app.pid
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                code = finish(app)
+                require(code in (0, 128 + signal.SIGTERM), f"frozen graceful shutdown failed: {code}")
+            await_condition(lambda: no_listener(port), "frozen listener to release", 5)
+
+
+@contextmanager
+def other_listener():
+    class OtherApp(BaseHTTPRequestHandler):
+        def do_GET(self):
+            raw = json.dumps(LISTENER_BODY).encode("ascii")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), OtherApp) as service:
+        worker = threading.Thread(target=service.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield service.server_port
+        finally:
+            service.shutdown()
+            worker.join(timeout=5)
+
+
+def reject_launch(binary, root, env, db, port, reason):
+    if sys.platform == "linux":
+        try:
+            result = subprocess.run(argv(binary, db, port), env=env, cwd=root, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("duplicate or occupied-port launch did not fail closed") from exc
+        require(result.returncode > 0 and reason.encode("utf-8") in result.stdout
+                and b"Local Desktop: ready" not in result.stdout,
+                f"unsafe launch outcome: {result.returncode}, {result.stdout.decode('utf-8', 'replace')[-1500:]}")
+        return
+
+    # A windowed Mach-O may have no Python stderr. Verify its own visible
+    # refusal window and that the rejected child owns no listener; do not
+    # send clicks or keystrokes or require Accessibility privileges.
+    with subprocess.Popen(argv(binary, db, port), env=env, cwd=root, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            def refused():
+                if child.poll() is not None:
+                    output = child.communicate()[0]
+                    require(child.returncode > 0 and reason.encode("utf-8") in output
+                            and b"Local Desktop: ready" not in output, "no confirmed startup refusal")
+                    return True
+                if not aqua_visible(child.pid):
+                    return False
+                require(listeners(child.pid, env, allow_empty=True) == [], "rejected child started a TCP listener")
+                return True
+
+            await_condition(refused, "Aqua refusal or correct terminal diagnostic", 20)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                finish(child)
+
+
+def user_text(port, route):
+    return [item["text"] for item in request(port, route)["messages"] if item["role"] == "user"]
+
+
+def exercise(binary):
+    with TemporaryDirectory(prefix="dottttt-frozen-unix-", dir=Path.home().resolve(strict=True)) as directory:
+        root = Path(directory).resolve(strict=True)
+        env = isolated_environment(root)
+        profile = root / "profile"
+        profile.mkdir(mode=0o700)
+        db = profile / "assistant.sqlite"
+        require(stat.S_IMODE(profile.stat().st_mode) == 0o700, "test profile is not private")
+        env = display(env)
+        port = free_port()
+        require(no_listener(port), "fixture selected a busy port")
+        with application(binary, root, env, db, port, "first") as first_pid:
+            require(request(port, BASE)["threads"] == [], "fresh frozen profile did not start empty")
+            thread = request(port, BASE + "/threads", {"title": TITLE})["id"]
+            route = BASE + "/threads/" + thread
+            request(port, route, {"text": FIRST})
+            require(user_text(port, route) == [FIRST], "ordinary message was not saved")
+            try_port = free_port()
+            before = snapshot(profile)
+            reject_launch(binary, root, env, db, try_port, "数据库正被另一服务占用")
+            require(no_listener(try_port) and snapshot(profile) == before
+                    and user_text(port, route) == [FIRST],
+                    "duplicate launch affected the owned application or profile")
+
+        before = snapshot(profile)
+        with other_listener() as taken_port:
+            require(request(taken_port, "/fixture") == LISTENER_BODY, "other app sentinel unavailable")
+            reject_launch(binary, root, env, db, taken_port, "本机端口已被占用")
+            require(request(taken_port, "/fixture") == LISTENER_BODY and snapshot(profile) == before,
+                    "occupied port launch closed the other app or modified the profile")
+
+        with application(binary, root, env, db, port, "reopen") as second_pid:
+            require(first_pid != second_pid, "expected a separate frozen process")
+            threads = request(port, BASE)["threads"]
+            require([entry["id"] for entry in threads] == [thread]
+                    and user_text(port, route) == [FIRST], "frozen reopen did not restore the same conversation")
+            request(port, route, {"text": SECOND})
+            require(user_text(port, route) == [FIRST, SECOND], "second ordinary message was not appended")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as verify:
+            require(verify.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
+                    "persisted workspace failed the integrity check")
+    return {
+        "architecture": platform.machine(),
+        "window": "visible Aqua" if sys.platform == "darwin" else "visible private X11",
+        "offline_process_lifetimes": 2, "same_conversation_messages": 2,
+        "duplicate_rejected": True, "occupied_port_preserved": True,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path, help="absolute path to the built Dottttt executable")
+    args = parser.parse_args()
+    require(sys.platform in ("darwin", "linux"), "run this evidence on macOS or Linux")
+    require(args.executable.is_absolute() and args.executable.name == WINDOW,
+            "provide the absolute path to the packaged Dottttt executable")
+    binary = args.executable.resolve(strict=True)
+    require(binary.is_file() and os.access(binary, os.X_OK), "packaged executable is unavailable")
+    with binary.open("rb") as raw:
+        require(raw.read(4) in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe",
+                                b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf"), "not a native packaged executable")
+    print(json.dumps(exercise(binary), sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

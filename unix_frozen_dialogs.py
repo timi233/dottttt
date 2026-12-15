@@ -1,0 +1,131 @@
+"""Native launch notices for the packaged desktop app; no workspace I/O."""
+from os import fsdecode
+
+
+_ERROR_TEXT = {
+    "startup": ("小蛙未能打开", "请关闭这条提示后重新打开小蛙。若仍无法打开，"
+                "可重新安装应用。不要删除原工作区。"),
+    "workspace": ("本地工作区未能打开", "请确认当前位置可由你的账号读写，再打开小蛙。"
+                  "若这个位置不是你在使用的工作区，请保留原资料，不要删除或替换。"),
+    "display": ("无法打开助理窗口", "请在登录图形桌面后重新打开小蛙。"
+                "应用不会替你搜索或迁移工作区。"),
+    "port": ("本机服务暂时无法启动", "本机所需端口正在使用。先查看小蛙是否已经打开；"
+             "如已打开，请使用现有窗口。否则释放占用端口后重试。"),
+    "locked": ("工作区正在使用", "请先查看已有的小蛙窗口。若要重新打开，请先正常退出已有实例，"
+               "不要删除工作区或锁文件。"),
+    "recovery": ("暂时无法核对工作区", "请保留原工作区的全部文件，包括数据库旁的辅助文件。"
+                 "可在另一位置从完整备份恢复，或先检查只读副本。不要在原位置新建或删除文件。"),
+}
+
+
+def confirm_new_workspace(path):
+    """Show the caller's exact destination and authorize only an affirmative action."""
+    return _show(
+        "创建本地工作区",
+        "新工作区会保存在这台电脑上。请核对下面的位置。",
+        "不会搜索或迁移旧数据。点取消或关闭窗口，不会创建工作区。",
+        location=fsdecode(path),
+    )
+
+
+def show_startup_error(kind="startup"):
+    """Show fixed recovery advice; never pass exception contents to the dialog."""
+    title, advice = _ERROR_TEXT.get(kind, _ERROR_TEXT["startup"]) if type(kind) is str else _ERROR_TEXT["startup"]
+    return _show(title, advice)
+
+
+def _show(title, message, footnote="", *, location=None):
+    # This module is imported by the frozen entry; loading it never starts Tk.
+    try:
+        import tkinter as tk
+        from tkinter import font, ttk
+    except ImportError:
+        return False
+
+    try:
+        root = tk.Tk(className="Dottttt")
+    except (tk.TclError, OSError, RuntimeError):
+        return False
+
+    first_run = location is not None
+    accepted = False
+    shown = False
+    try:
+        root.withdraw()
+        root.title(title + " · 小蛙")
+        screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
+        width = max(230, min(560, screen_w - 40))
+        padding = 16 if width < 410 else 22
+        content_width = width - (2 * padding)
+        heading = font.nametofont("TkHeadingFont")
+        heading = heading.copy()
+        heading.configure(weight="bold", size=abs(heading.cget("size")) + 3)
+        body = ttk.Frame(root, padding=padding)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="小蛙 · 本地助理").pack(anchor="w")
+        ttk.Label(body, text=title, font=heading, wraplength=content_width, justify="left").pack(
+            anchor="w", pady=(5, 8))
+        ttk.Label(body, text=message, wraplength=content_width, justify="left").pack(anchor="w")
+
+        if first_run:
+            ttk.Label(body, text="保存位置").pack(anchor="w", pady=(12, 3))
+            path_row = ttk.Frame(body)
+            path_row.pack(fill="x")
+            path_view = tk.Text(path_row, name="workspace_path", width=10, height=3, wrap="char",
+                                font="TkFixedFont", relief="groove", borderwidth=1, padx=8, pady=5)
+            scroll = ttk.Scrollbar(path_row, orient="vertical", command=path_view.yview)
+            path_view.configure(yscrollcommand=scroll.set)
+            path_view.pack(side="left", fill="x", expand=True)
+            scroll.pack(side="right", fill="y")
+            path_view.insert("1.0", location)
+            path_view.configure(state="disabled")
+            ttk.Label(body, text=footnote, wraplength=content_width, justify="left").pack(
+                anchor="w", pady=(9, 0))
+
+        def finish(choice=False):
+            nonlocal accepted
+            accepted = choice is True
+            root.quit()
+
+        actions = ttk.Frame(body)
+        actions.pack(fill="x", pady=(16, 0))
+        cancel = ttk.Button(actions, name="cancel", text="取消" if first_run else "知道了",
+                            default="active", command=finish)
+        cancel.pack(side="right" if not first_run else "left")
+        if first_run:
+            primary = ttk.Button(actions, name="create", text="创建并打开", command=lambda: finish(True))
+            primary.pack(side="right")
+
+        def on_return(_event):
+            # Enter defaults to cancel. A keyboard user can explicitly focus
+            # the create button with Tab, then confirm with Enter or Space.
+            if first_run and root.focus_get() == primary:
+                primary.invoke()
+            else:
+                cancel.invoke()
+            return "break"
+
+        def on_escape(_event):
+            finish()
+            return "break"
+
+        root.protocol("WM_DELETE_WINDOW", finish)
+        root.bind("<Escape>", on_escape)
+        root.bind("<Return>", on_return)
+        root.update_idletasks()
+        height = root.winfo_reqheight()
+        left, top = max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 3)
+        root.geometry(f"{width}x{height}+{left}+{top}")
+        root.resizable(False, False)
+        root.deiconify()
+        root.after_idle(cancel.focus_set)
+        shown = True
+        root.mainloop()
+    except (tk.TclError, OSError, RuntimeError):
+        return False
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+    return accepted if first_run else shown

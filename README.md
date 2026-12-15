@@ -6,7 +6,7 @@
 - 保留：多次收件、去重、重启续收、结果与来源。老入口仍可用。
 - 尚未达到：自有手机入口与电脑配对后的真机联调、真实模型的完整附件验收、四种目标系统的安装运行与恢复。判断标准见 [DOT_BENCHMARK.md](DOT_BENCHMARK.md) 与 [FIRST_PARTY_CHAT.md](FIRST_PARTY_CHAT.md)。
 
-目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。本分支不发布为成品。
+目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。macOS Apple silicon 另有[自带运行时的应用候选](INSTALL_MACOS_BUNDLE.md)。本分支不发布为成品。
 
 ## 先在本机用起来
 

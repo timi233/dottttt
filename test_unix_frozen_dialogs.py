@@ -1,0 +1,119 @@
+"""Frozen-launch dialog tests. Real Tk cases require a private graphical display."""
+import contextlib
+import io
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipIf, skipUnless
+from unittest.mock import patch
+
+import unix_frozen_dialogs as dialogs
+
+try:
+    import tkinter as tk
+except ImportError:
+    tk = None
+
+
+@skipIf(tk is None, "Tk unavailable")
+class NoDisplay(TestCase):
+    def test_error_and_confirmation_fail_closed_without_stderr(self):
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / "新工作区" / "assistant.sqlite"
+            out = io.StringIO()
+            with patch.object(tk, "Tk", side_effect=tk.TclError("synthetic-private-error")):
+                with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
+                    self.assertFalse(dialogs.confirm_new_workspace(db))
+                    self.assertFalse(dialogs.show_startup_error("synthetic-private-error"))
+            self.assertEqual(out.getvalue(), "")
+            self.assertFalse(db.parent.exists())
+
+
+def _widgets(root):
+    for child in root.winfo_children():
+        yield child
+        yield from _widgets(child)
+
+
+@skipUnless(tk is not None and os.environ.get("DISPLAY"), "private X11/Tk display required")
+class NativeLaunchDialog(TestCase):
+    def drive(self, show, click):
+        real_tk = tk.Tk
+        failures = []
+        seen = []
+
+        def factory(*args, **kwargs):
+            root = real_tk(*args, **kwargs)
+
+            def timeout():
+                failures.append(AssertionError("native dialog did not close"))
+                root.quit()
+
+            fallback = root.after(3000, timeout)
+
+            def interact():
+                root.after_cancel(fallback)
+                try:
+                    seen.append(root.winfo_ismapped())
+                    self.assertGreater(root.winfo_width(), 200)
+                    self.assertTrue(root.title().endswith(" · 小蛙"))
+                    click(root, list(_widgets(root)))
+                except BaseException as exc:
+                    failures.append(exc)
+                    root.quit()
+
+            root.after(100, interact)
+            return root
+
+        with patch.object(tk, "Tk", side_effect=factory):
+            result = show()
+        if failures:
+            raise failures[0]
+        self.assertEqual(seen, [1])
+        return result
+
+    def test_close_escape_default_and_affirmative(self):
+        with TemporaryDirectory() as folder:
+            db = Path(folder).joinpath(*(["很长的合成目录 123"] * 16), "assistant.sqlite")
+            for action, expected in (("cancel", False), ("close", False), ("escape", False),
+                                     ("return-default", False), ("create", True), ("create-key", True)):
+                with self.subTest(action=action):
+                    def interact(root, widgets):
+                        path = next(w for w in widgets if w.winfo_name() == "workspace_path")
+                        self.assertEqual(path.get("1.0", "end-1c"), str(db))
+                        self.assertEqual(path.cget("state"), "disabled")
+                        self.assertLessEqual(path.winfo_x() + path.winfo_width(), root.winfo_width())
+                        cancel = next(w for w in widgets if w.winfo_name() == "cancel")
+                        create = next(w for w in widgets if w.winfo_name() == "create")
+                        self.assertEqual(str(cancel.cget("default")), "active")
+                        self.assertLessEqual(create.winfo_rootx() + create.winfo_width(),
+                                             root.winfo_rootx() + root.winfo_width())
+                        self.assertLessEqual(create.winfo_rooty() + create.winfo_height(),
+                                             root.winfo_rooty() + root.winfo_height())
+                        labels = [w.cget("text") for w in widgets if w.winfo_class() == "TLabel"]
+                        self.assertTrue(any("不会搜索或迁移" in line for line in labels))
+                        if action == "close":
+                            root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                        elif action in ("cancel", "create"):
+                            (cancel if action == "cancel" else create).invoke()
+                        else:
+                            (create if action == "create-key" else cancel).focus_force()
+                            root.event_generate("<Escape>" if action == "escape" else "<Return>")
+
+                    self.assertIs(self.drive(lambda: dialogs.confirm_new_workspace(db), interact), expected)
+                    self.assertEqual(list(Path(folder).iterdir()), [], "confirmation must not touch the workspace")
+
+    def test_error_copy_actionable_but_never_shows_argument_or_path(self):
+        for kind, clue in (("workspace", "读写"), ("locked", "已有"), ("port", "端口"),
+                           ("display", "图形桌面"), ("UNTRUSTED /home/private.sqlite", "重新打开")):
+            with self.subTest(kind=kind):
+                def interact(root, widgets):
+                    labels = [w.cget("text") for w in widgets if w.winfo_class() == "TLabel"]
+                    joined = "\n".join(labels)
+                    self.assertIn(clue, joined)
+                    self.assertNotIn("UNTRUSTED", joined)
+                    self.assertNotIn("/home/private.sqlite", joined)
+                    self.assertFalse(any(w.winfo_name() == "workspace_path" for w in widgets))
+                    next(w for w in widgets if w.winfo_name() == "cancel").invoke()
+
+                self.assertTrue(self.drive(lambda: dialogs.show_startup_error(kind), interact))

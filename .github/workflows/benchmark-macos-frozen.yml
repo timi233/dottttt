@@ -1,0 +1,125 @@
+name: macOS Apple silicon frozen desktop acceptance
+
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - ".github/workflows/benchmark-macos-frozen.yml"
+      - "unix/**"
+      - "evidence/desktop/**"
+      - "*.py"
+      - "*.html"
+      - "*.css"
+      - "*.js"
+      - "*.mjs"
+      - "*.spec"
+      - "requirements*.txt"
+      - "pyproject.toml"
+  pull_request:
+    paths:
+      - ".github/workflows/benchmark-macos-frozen.yml"
+      - "unix/**"
+      - "evidence/desktop/**"
+      - "*.py"
+      - "*.html"
+      - "*.css"
+      - "*.js"
+      - "*.mjs"
+      - "*.spec"
+      - "requirements*.txt"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-macos-frozen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frozen_app:
+    name: Build and exercise the native arm64 .app
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: arm64
+      - name: Verify the exact Apple silicon checkout and isolate build dependencies
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sw_vers
+          python -IB -c 'import platform, sys; assert sys.version_info[:2] == (3, 12); assert platform.machine() == "arm64"; print("native CPython", platform.python_version(), platform.machine())'
+          printf 'source commit=%s tree=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
+
+          scratch="$(mktemp -d "$RUNNER_TEMP/dottttt-macos-frozen.XXXXXX")"
+          printf 'DOT_FROZEN_ROOT=%s\n' "$scratch" >> "$GITHUB_ENV"
+          python -IB -m venv "$scratch/venv"
+          "$scratch/venv/bin/python" -IB -m pip --isolated --disable-pip-version-check install \
+            --no-input --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple \
+            "pyinstaller==6.16.0"
+          "$scratch/venv/bin/python" -IB -c 'import PyInstaller; assert PyInstaller.__version__ == "6.16.0"; print("PyInstaller", PyInstaller.__version__)'
+
+      - name: Check platform packaging assertions before building
+        run: python -B -m unittest -v unix.test_build_frozen
+
+      - name: Build, verify and copy the frozen app to a disposable Applications directory
+        id: image
+        run: |
+          set -euo pipefail
+          built="$DOT_FROZEN_ROOT/build"
+          test ! -e "$built"
+          "$DOT_FROZEN_ROOT/venv/bin/python" -IB unix/build_frozen.py "$built"
+          source_app="$built/bundle/Dottttt.app"
+          installed_app="$DOT_FROZEN_ROOT/Applications/Dottttt.app"
+          source_exe="$source_app/Contents/MacOS/Dottttt"
+          test -f "$source_exe" && test -x "$source_exe"
+          test "$(lipo -archs "$source_exe")" = arm64
+          codesign --verify --deep --strict "$source_app"
+
+          mkdir "$DOT_FROZEN_ROOT/Applications"
+          ditto "$source_app" "$installed_app"
+          installed_exe="$installed_app/Contents/MacOS/Dottttt"
+          test -f "$installed_exe" && test -x "$installed_exe"
+          test "$(lipo -archs "$installed_exe")" = arm64
+          codesign --verify --deep --strict "$installed_app"
+          before="$(shasum -a 256 "$source_exe" | awk '{print $1}')"
+          after="$(shasum -a 256 "$installed_exe" | awk '{print $1}')"
+          [[ "$before" =~ ^[0-9a-f]{64}$ ]]
+          test "$before" = "$after"
+          printf 'installed arm64 executable sha256=%s\n' "$after"
+          printf 'executable_sha256=%s\n' "$after" >> "$GITHUB_OUTPUT"
+
+      - name: Require installed no-source runtime replay on native Aqua Tk
+        env:
+          DOT_INSTALLED_EXECUTABLE_SHA256: ${{ steps.image.outputs.executable_sha256 }}
+        run: |
+          set -euo pipefail
+          installed_app="$DOT_FROZEN_ROOT/Applications/Dottttt.app"
+          installed_exe="$installed_app/Contents/MacOS/Dottttt"
+          run_home="$DOT_FROZEN_ROOT/runtime-home"
+          mkdir "$run_home" "$DOT_FROZEN_ROOT/runtime-cwd"
+          export HOME="$run_home" XDG_CONFIG_HOME="$run_home/config" XDG_DATA_HOME="$run_home/data"
+          unset PYTHONPATH PYTHONHOME DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
+          cd "$DOT_FROZEN_ROOT/runtime-cwd"
+          # The replay drives the app's bundled runtime; do not substitute a
+          # source launcher, a headless display, or an external model/service.
+          "$DOT_FROZEN_ROOT/venv/bin/python" -IB \
+            "$GITHUB_WORKSPACE/evidence/desktop/frozen_unix_acceptance.py" "$installed_exe"
+          test "$(shasum -a 256 "$installed_exe" | awk '{print $1}')" = "$DOT_INSTALLED_EXECUTABLE_SHA256"
+          codesign --verify --deep --strict "$installed_app"
+          test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)"

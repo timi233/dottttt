@@ -2,6 +2,8 @@
 
 这是开发候选的普通用户运行方式，不是 macOS 安装包、Linux 软件包或系统服务。Arch 指 **Arch Linux x86_64**，不是 ARM64。
 
+macOS Apple silicon 另有[自带运行时的应用候选](INSTALL_MACOS_BUNDLE.md)，不是签名发行品。
+
 如希望在移走源码后仍能使用固定入口，可选择[用户目录离线安装、更新和回退](unix/INSTALL_SOURCE.md)。不安装系统软件，也不需要搬迁已有资料。
 
 ## 启动与停止

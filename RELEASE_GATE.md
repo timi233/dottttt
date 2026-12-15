@@ -116,3 +116,7 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 
 - 本机确认过但未收齐的任务可回到原会话续传。只重选并核对余下原件；原任务编号、收件顺序及文件摘要不变。没提交过的草稿不会恢复。另一窗口若已收件，过时页面先重新核对，不当成新任务提交。工作台只提示回原会话续传，不接管上传。
 - [浏览器回放](evidence/browser/test_chat_attachment_resume_browser.py)核对跨进程及两标签页竞争；[安装回放](evidence/desktop/INSTALLED_LOCAL_ACCEPTANCE.md)覆盖已装原生客户端换进程补件。普通手机读取仍无该清单、文件名、摘要或原文授权；[隔离 HTTPS 回放](evidence/mobile/test_desktop_inline_resume_boundary_tls.py)不等于真机接入。
+
+### macOS Apple silicon 应用候选
+
+[应用构建说明](INSTALL_MACOS_BUNDLE.md)提供单独构建和核对自带 Python/Tk 的 macOS Apple silicon 应用候选。首次选择新建前不创建默认工作区，应用只开本机回环端口，不自动启用本机模型或手机服务。回环启动与重启测试、原生 Aqua 测试、真实目标机验收和发布签名是不同证据。没有发行安装包，不把直接运行可执行文件算作 Finder 或 Gatekeeper 验收。
