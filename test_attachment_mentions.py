@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from desktop import ClientError, LocalAPI, details
 from literal_fields import requested
+from openqa_publication import ATTACHMENT_WITHHELD_MODE
 from test_server import live
 
 
@@ -145,6 +146,6 @@ class MentionTests(TestCase):
             summary = api.create("总结一下附件里关于延期的原因。", 1)["batch_id"]
             api.upload(summary, file)
             plain = api.create("哪些附件提到了延期？", 0)["batch_id"]
-            for task in (summary, plain):
-                self.assertEqual(self.finish(api, task)["result"]["mode"], "local-model")
-            self.assertEqual(self.provider.call_count, 2)
+            self.assertEqual(self.finish(api, summary)["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.assertEqual(self.finish(api, plain)["result"]["mode"], "local-model")
+            self.provider.assert_called_once()

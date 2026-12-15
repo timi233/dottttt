@@ -146,6 +146,8 @@ class AttachmentPublicationChromium(TestCase):
                 else:
                     self.assertEqual(data["result"]["mode"], "literal-fields")
                     expect(page.locator("#hint")).to_contain_text("未调用模型")
+                    expect(page.locator("#withheldNote")).to_be_hidden()
+                    self.assertIsNone(page.locator("#hashes").get_attribute("open"))
                     for forbidden in (BASELINE_PREFIX, *case.concealed):
                         self.assertNotIn(forbidden, text)
                         self.assertNotIn(forbidden, detail)
@@ -168,6 +170,7 @@ class AttachmentPublicationChromium(TestCase):
             else:
                 expect(page.locator("#hint")).to_have_text("本机模型回答")
                 expect(page.locator("#hashes")).to_be_hidden()
+                expect(page.locator("#withheldNote")).to_be_hidden()
                 self.assertEqual(data["result"]["mode"], "local-model")
                 self.assertEqual(data["result"]["files"], [])
             if previous:

@@ -5,13 +5,15 @@ import hashlib
 import http.client
 import json
 import queue
+import re
 import threading
 from pathlib import Path
 from urllib.parse import quote
 
 from literal_fields import FIELD_LABEL
-from result_export import (MODEL_ATTACHMENT_LABEL, MODEL_ATTACHMENT_NOTE, OFFLINE_ATTACHMENT_LABEL,
-                           SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE)
+from openqa_publication import (ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE,
+                                ATTACHMENT_WITHHELD_TEXT)
+from result_export import OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
 
 EVIDENCE_EXAMPLE = "每份附件的负责人是谁？"
 LIMIT = 256 * 1024
@@ -31,12 +33,14 @@ class LocalAPI:
             raise ValueError("端口必须在 1 到 65535 之间")
         self.port = port
 
-    def request(self, path, data=None):
+    def request(self, path, data=None, *, source_preview=False):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
         try:
             body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-            conn.request("GET" if body is None else "POST", path, body=body,
-                         headers={"Content-Type": "application/json", "Accept": "application/json"})
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if source_preview:
+                headers["Origin"] = f"http://127.0.0.1:{self.port}"
+            conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
             response = conn.getresponse()
             raw = response.read(8 * 1024 * 1024 + 1)
             if len(raw) > 8 * 1024 * 1024:
@@ -73,6 +77,15 @@ class LocalAPI:
     def task(self, batch):
         return self.request(self.path(batch))
 
+    def preview_source(self, batch, index):
+        if (not isinstance(batch, str) or re.fullmatch(r"[a-f0-9]{32}", batch) is None
+                or type(index) is not int or not 0 <= index < 32):
+            raise ClientError("原文位置无效。")
+        result = self.request(self.path(batch) + f"/sources/{index}", {}, source_preview=True)
+        if not isinstance(result.get("text"), str):
+            raise ClientError("未能核对原文。")
+        return result["text"]
+
     def start(self, batch):
         return self.request(self.path(batch) + "/start", {})
 
@@ -108,13 +121,32 @@ def count_value(text):
     return value
 
 
+def withheld_sources(task):
+    """Only explicitly unverified outcomes expose the source-first view."""
+    result = task.get("result") or {}
+    if task.get("state") != "complete":
+        return []
+    if result.get("mode") in (ATTACHMENT_WITHHELD_MODE, "local-model"):
+        # Old clients/DBs may still provide raw model drafts. Suppress them
+        # here too; only the original attachment manifest is useful.
+        return result.get("files") or []
+    return []
+
+
 def details(t):
     files = t.get("files") or []
     ready = t.get("ready", 0)
     target = t.get("expected")
     stage = STATES.get(t.get("state"), t.get("state", "未知"))
-    lines = [f"状态：{stage}    已收：{ready} / {target if target is not None else '未指定'}", "",
-             "任务说明", t.get("instruction", ""), "", "本批文件"]
+    lines = [f"状态：{stage}    已收：{ready} / {target if target is not None else '未指定'}"]
+    withheld = withheld_sources(t)
+    if withheld:
+        lines.extend(["", ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_TEXT,
+                      "", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
+        lines.extend(f"  {f['filename']}  ·  SHA-256 {f.get('sha256', '')}" for f in withheld)
+        lines.extend(["", "任务说明", t.get("instruction", "")])
+        return "\n".join(lines)
+    lines.extend(["", "任务说明", t.get("instruction", ""), "", "本批文件"])
     lines.extend(f"  {n}. {f['filename']}  " + ("✓" if f.get("status") == "ready" else "未就绪")
                  for n, f in enumerate(files, 1))
     if not files:
@@ -124,10 +156,8 @@ def details(t):
         recorded = t.get("state") == "complete" and bool(result.get("files"))
         label = result.get("mode", "")
         if recorded:
-            label = {"offline": OFFLINE_ATTACHMENT_LABEL, "local-model": MODEL_ATTACHMENT_LABEL, "literal-fields": FIELD_LABEL}.get(label, label)
+            label = {"offline": OFFLINE_ATTACHMENT_LABEL, "literal-fields": FIELD_LABEL}.get(label, label)
         lines.extend(["", f"处理结果  ·  {label}"])
-        if recorded and result.get("mode") == "local-model":
-            lines.append(MODEL_ATTACHMENT_NOTE)
         lines.append(str(result.get("text") or ""))
         if recorded:
             lines.extend(["", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
@@ -195,6 +225,12 @@ class Desktop:
         self.new_btn.pack(side="right")
         actions = ttk.Frame(right)
         actions.pack(fill="x", pady=10)
+        self.sources = ttk.Frame(right)
+        self.source_selection = ttk.Combobox(self.sources, state="readonly", width=22)
+        self.source_selection.pack(side="left", padx=(0, 6))
+        self.source_btn = ttk.Button(self.sources, text="查看原文", command=self.open_source)
+        self.source_btn.pack(side="left")
+        self._source_set = None
         self.add_btn = ttk.Button(actions, text="添加文件（可多选）", command=self.add)
         self.add_btn.pack(side="left")
         self.start_btn = ttk.Button(actions, text="开始处理", command=self.start)
@@ -211,6 +247,20 @@ class Desktop:
     def paint(self):
         t = self.items.get(self.selected)
         collecting = bool(t and t.get("state") == "collecting" and t.get("expected") != 0)
+        sources = withheld_sources(t) if t else []
+        member = (self.selected, sources) if sources else None
+        if member != self._source_set:
+            self._source_set = member
+            if sources:
+                self.source_selection.configure(values=[
+                    f"{i}. {f['filename']}" for i, f in enumerate(sources, 1)])
+                self.source_selection.current(0)
+                self.sources.pack(fill="x", pady=(0, 6), before=self.output)
+            else:
+                self.source_selection.configure(values=[])
+                self.source_selection.set("")
+                self.sources.pack_forget()
+        self.source_btn.configure(state="normal" if sources and not self.busy else "disabled")
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
         self.output.insert("end", details(t) if t else (
@@ -223,6 +273,41 @@ class Desktop:
                              (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
+
+    def open_source(self):
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        bound = self._source_set
+        index = self.source_selection.current()
+        if self.busy or bound is None or not 0 <= index < len(bound[1]):
+            return
+        task_id, files = bound
+        name = files[index]["filename"]
+
+        def show(text):
+            if self._source_set != bound:
+                self.status.set("已切换任务，未打开上一份原文。")
+                self.paint()
+                return
+            popup = self.tk.Toplevel(self.win)
+            popup.title("原始附件")
+            popup.transient(self.win)
+            popup.geometry("640x410")
+            ttk.Label(popup, text=name, wraplength=560).pack(anchor="w", padx=10, pady=6)
+            ttk.Label(popup, text="已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
+            view = ScrolledText(popup, wrap="word", padx=6, pady=6)
+            view.pack(fill="both", expand=True, padx=10, pady=6)
+            view.insert("1.0", text if text else "这是空文件。")
+            view.configure(state="disabled")
+            btn = ttk.Button(popup, text="关闭原文", command=popup.destroy)
+            btn.pack(pady=(0, 6))
+            popup.bind("<Escape>", lambda _event: popup.destroy())
+            self.status.set("已打开本机原文。")
+            self.paint()
+            btn.focus_set()
+
+        self.async_call("正在核对原文…", lambda: self.api.preview_source(task_id, index), show)
 
     def choose(self, _=None):
         selection = self.tree.selection()

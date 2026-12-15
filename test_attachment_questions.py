@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from desktop import ClientError, LocalAPI, details
 from literal_fields import desktop_question, requested
+from openqa_publication import ATTACHMENT_WITHHELD_MODE
 from test_server import live
 
 
@@ -150,6 +151,6 @@ class AttachmentQuestions(TestCase):
                     self.assertNotIn(withheld, answer["text"])
             self.assertIn("未找到精确匹配", run("附件中字段dock是什么？", first)["text"])
             self.model.assert_not_called()
-            self.assertEqual(run("写一份交接摘要", first)["mode"], "local-model")
+            self.assertEqual(run("写一份交接摘要", first)["mode"], ATTACHMENT_WITHHELD_MODE)
             self.assertEqual(run(question)["mode"], "local-model")  # explicitly pure text
-            self.assertEqual(self.model.call_count, 2)
+            self.model.assert_called_once()

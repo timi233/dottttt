@@ -76,8 +76,8 @@ class DesktopHTTPSTests(unittest.TestCase):
 
     def start(self):
         peer = DesktopOutboundPeer("site", "desktop", "phone", "session")
-        pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest())
-        channel = AuthenticatedChannel(replace(peer), "workspace", _URL, monotonic() + 90, _DER)
+        pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest(), port=8443)
+        channel = AuthenticatedChannel(replace(peer), "workspace", _URL, monotonic() + 90, _DER, port=8443)
         self.identity = bind_outbound_identity(enabled=True, expected=pin, channel=channel)
         self.verify = Mock(return_value=True)
         self.args = dict(identity=self.identity, channel=channel, port=8443, ca_pem="local test CA",
@@ -166,7 +166,7 @@ class DesktopHTTPSTests(unittest.TestCase):
                         channel = self.args["channel"]
                         if reason == "rotate":
                             peer = replace(self.identity.peer, session="new-session")
-                            pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest())
+                            pin = OutboundIdentityPin(peer, "workspace", _URL, sha256(_DER).hexdigest(), port=8443)
                             fresh = pool.submit(self.identity.rotate, expected=pin,
                                                 channel=replace(channel, peer=peer)).result(timeout=1)
                             self.assertIsNotNone(fresh)
@@ -221,6 +221,16 @@ class DesktopHTTPSTests(unittest.TestCase):
         self.assertIsNone(client.run_once())
         self.assertEqual(history(), [("user", self.prompt), ("assistant", "已完成回复")])
         self.assertEqual(self.dial.call_count, 3)
+
+    def test_configuration_cannot_redirect_a_verified_channel_to_another_port(self):
+        # Even when a coordinator serves the identical leaf on both ports,
+        # authorization belongs to the independently validated authority.
+        with patch.object(ssl, "SSLContext", side_effect=AssertionError("TLS config was touched")):
+            with self.assertRaises(ValueError):
+                open_loopback_desktop_https(enabled=True, **(self.args | {"port": 9443}))
+        self.dial.assert_not_called()
+        self.verify.assert_not_called()
+        self.assertTrue(self.identity.live())
 
     def test_no_dial_config_validation_and_exact_review(self):
         self.assertIsNone(open_loopback_desktop_https())

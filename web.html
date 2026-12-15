@@ -5,6 +5,9 @@
 [hidden]{display:none!important}:root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#183536;background:#f3f6f3;line-height:1.55}*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #cbd9d3;background:#fff}header>div,main,footer{max-width:1060px;margin:auto;padding:20px 24px}header>div{display:flex;align-items:center;justify-content:space-between;gap:12px}header h1{font-size:1.23rem;margin:0}.badge,.pill{font-size:.78rem;background:#e1f4e9;color:#1d5b40;padding:4px 11px;border-radius:20px}main{display:grid;grid-template-columns:minmax(240px,31%) minmax(0,1fr);gap:20px}aside,article{background:#fff;padding:22px;border:1px solid #d3dfd7;border-radius:14px;align-self:start}h2,h3,p{margin:0 0 10px}h2{font-size:1.25rem}h3{font-size:1rem}small,.muted{color:#516963;font-size:.87rem}label{display:block;margin:16px 0 5px;font-weight:600}textarea,input,button{font:inherit}textarea,input[type=number]{width:100%;border:1px solid #98b1a5;border-radius:7px;padding:9px;color:inherit}textarea{resize:vertical}input[type=file]{width:100%;margin:10px 0}button{border-radius:7px;background:#215e48;color:white;border:0;padding:8px 14px;cursor:pointer;line-height:1.4}button:hover{background:#174635}button:disabled{opacity:.5;cursor:default}button.secondary{color:#215e48;background:#e6f1ea}ul{padding-left:22px}li{margin:4px 0}.tasks{padding:0;list-style:none}.tasks button{text-align:left;background:#f3f6f3;border:1px solid transparent;color:inherit;width:100%;overflow-wrap:anywhere;font-size:.9rem}.tasks button[aria-current=true]{border-color:#347a5a;background:#e5f1e9}.group li{overflow-wrap:anywhere}.group{margin:16px 0;padding-top:16px;border-top:1px solid #dce4df}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.msg{min-height:1.4em;color:#8c3c19}.wrap,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:inherit;padding:12px;background:#f3f6f3;border-radius:7px;max-height:28rem;overflow:auto}article:focus{outline:2px solid #377459}details{margin-top:8px}footer{padding-top:0}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #559cdb;outline-offset:2px}@media(max-width:700px){main{display:flex;flex-direction:column-reverse;gap:12px;padding:12px}aside,article{width:100%}header>div,footer{padding:14px}.badge{white-space:nowrap}}
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
+#hint.withheld{font-weight:650;color:#79471c}
+#hashes.source-first{margin:10px 0;padding:8px 10px;border-radius:8px;background:#f3f6f3}
+#hashes.source-first summary{cursor:pointer;font-weight:650}
 .compare-examples{padding:0;list-style:none}.compare-examples li{margin:8px 0}.compare-examples code{display:block;font:inherit;overflow-wrap:anywhere;margin-bottom:4px}
 .evidence-examples{margin-top:6px;gap:6px}
 .evidence-examples button{font-size:.87rem;text-align:left;min-width:0;overflow-wrap:anywhere}
@@ -28,7 +31,7 @@
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
-<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。只核对原文，不筛选时间或版本。总结或其他普通任务仍按工作台当前模式处理。</p>
+<p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。只核对原文，不筛选时间或版本。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
 <p class="muted">只核对一个字段时，也可以问：这三份附件的负责人都是谁？有缺项或冲突就不下统一结论。</p>
 <button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
@@ -49,16 +52,17 @@
 <p class="muted">仅 UTF-8 文本：TXT / MD / CSV / TSV / JSON / LOG，每份最多 256 KiB。</p>
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
 <div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
+<p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
 <a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a><pre id="result" hidden></pre>
-<details id="hashes" hidden><summary>原始附件（留存 SHA-256）</summary>
+<details id="hashes" hidden><summary id="sourceHeading">原始附件（留存 SHA-256）</summary>
 <p class="muted">清单显示处理时留存的 SHA-256。点「查看原文」会再核对文件。</p><ul id="sources"></ul>
 <section id="sourcePreview" aria-labelledby="sourceName" hidden><div class="bar">
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
 <p id="sourceStatus" class="muted" role="status"></p><pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
 </section></details></div></section>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
-<footer class="muted">数据保存在本机。默认离线核对原文；生成摘要草稿需启动本机模型。</footer>
+<footer class="muted">数据保存在本机。可离线核对原文；无附件的纯文本对话可以使用已配置的本机模型。</footer>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
@@ -140,13 +144,19 @@ async function openSource(taskId,index,filename,key,button){
   if(current())el('sourceStatus').textContent='无法核对或读取这份附件，未显示原文。';
  }
 }
-function drawSources(task){
+function drawSources(task,withheld){
  const files=task?.state==='complete'&&/^[a-f0-9]{32}$/.test(task.batch_id)&&Array.isArray(task.result?.files)
   ?task.result.files:[];
- const key=files.length?JSON.stringify([task.batch_id,files]):'';
- el('hashes').hidden=!key;
+ const key=files.length?JSON.stringify([task.batch_id,files,withheld]):'',hashes=el('hashes');
+ hashes.hidden=!key;
  if(key===sourceSet)return;
- sourceSet=key;clearSourcePreview();el('hashes').open=false;el('sources').replaceChildren();
+ sourceSet=key;clearSourcePreview();el('sources').replaceChildren();
+ const download=el('downloadResult');
+ if(withheld&&hashes.nextElementSibling!==download)download.before(hashes);
+ if(!withheld&&el('result').nextElementSibling!==hashes)el('result').after(hashes);
+ hashes.classList.toggle('source-first',withheld);
+ el('sourceHeading').textContent=withheld?'原始附件（'+files.length+' 份）':'原始附件（留存 SHA-256）';
+ hashes.open=withheld&&files.length>0;
  files.forEach((file,index)=>{
   const li=document.createElement('li'),label=document.createElement('span'),btn=document.createElement('button');
   label.textContent=file.filename+' · '+file.sha256;btn.type='button';btn.className='secondary';btn.textContent='查看原文';
@@ -190,7 +200,9 @@ function draw(){
  const download=el('downloadResult'),canDownload=task?.state==='complete'&&task.result&&/^[a-f0-9]{32}$/.test(task.batch_id);
  download.hidden=!canDownload;
  if(canDownload)download.href='/api/tasks/'+task.batch_id+'/result.md';else download.removeAttribute('href');
- drawSources(task);
+ const r=task?.result,withheld=task?.state==='complete'&&
+  (r?.mode==='attachment-withheld'||(r?.mode==='local-model'&&Array.isArray(r.files)&&r.files.length>0));
+ drawSources(task,withheld);
  if(!task)return;
  el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
@@ -198,13 +210,15 @@ function draw(){
  if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');
  el('add').hidden=task.state!=='collecting';el('picker').disabled=busy;el('upload').disabled=busy;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
- const r=task.result,hasSources=task.state==='complete'&&r?.files.length>0;
- el('result').hidden=!r;
- el('draftNote').hidden=!(hasSources&&r.mode==='local-model');
- const label=hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
+ const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
+ el('result').hidden=!r||withheld;
+ el('withheldNote').hidden=!withheld;
+ el('draftNote').hidden=withheld||!(hasSources&&r.mode==='local-model');
+ el('hint').classList.toggle('withheld',withheld);
+ const label=withheld?'附件问答 · 未给出结论':hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
    (r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答');
  const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:label};
- el('hint').textContent=hints[task.state]||'';el('result').textContent=r?.text||'';
+ el('hint').textContent=hints[task.state]||'';el('result').textContent=withheld?'':r?.text||'';
 }
 async function refresh(){
  const request=++epoch;const data=await api('');if(epoch!==request)return;

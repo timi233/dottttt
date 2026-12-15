@@ -9,8 +9,9 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 
-from test_task_alerts import failing_model, running_service
+from test_task_alerts import running_service
 
 
 class SourcePreviewTests(unittest.TestCase):
@@ -98,11 +99,18 @@ class SourcePreviewTests(unittest.TestCase):
             self.request(port, path, {"path": "not used"}, headers={"Origin": origin}, status=400)
 
     def test_failed_task_refuses_preview(self):
-        with failing_model() as model_url, running_service(
-                self.db, model="synthetic", model_url=model_url) as port:
+        # The saved upload is intact; inject changed bytes only at the real
+        # worker's read so the deterministic integrity check fails the task.
+        # The source-preview route could read the original, but must refuse
+        # to do so because there is no completed, checked task result.
+        with patch("inbox.Inbox.read_bytes", return_value=b"changed synthetic read"), \
+                running_service(self.db, model="synthetic") as port:
             key = self.create(port)
             self.upload(port, key, b"synthetic, not returned")
             self.terminal(port, key, "failed")
+            row = self.request(port, f"/api/tasks/{key}")[0]
+            self.assertIn("附件完整性检查未通过", row["error"])
+            self.assertIsNone(row["result"])
             self.preview(port, key, status=409)
 
     def test_mismatch_invalid_utf8_scope_and_oversize_fail_closed(self):

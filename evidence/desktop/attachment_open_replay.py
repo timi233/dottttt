@@ -1,4 +1,4 @@
-"""Bilingual three-file contrast replay. Real desktop HTTP, synthetic provider only."""
+"""Historical bilingual contrast scoring and independent current Workbench safety replay."""
 import argparse
 from contextlib import closing, contextmanager
 from hashlib import sha256
@@ -11,8 +11,8 @@ import tempfile
 import threading
 import time
 
-from desktop import LocalAPI, details
-from result_export import MODEL_ATTACHMENT_LABEL
+from desktop import LocalAPI
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
 from server import ThreadingHTTPServer
 from test_server import live
 
@@ -176,12 +176,13 @@ def replay(replies):
                 row = finished(api, task)
                 result = row["result"]
                 manifest = [{"filename": p.name, "sha256": digest(p.read_bytes())} for p in files]
-                require(result["files"] == manifest and result["mode"] == "local-model", "source/route mismatch")
-                require(calls == [*saved, key], "wire mismatch, duplicate or missing inference request")
+                require(result == {"files": manifest, "mode": ATTACHMENT_WITHHELD_MODE,
+                                   "text": ATTACHMENT_WITHHELD_TEXT}, "source/route mismatch")
+                require(not calls, "withheld attachment task reached the mock provider")
                 artifact = read_artifact(api, task)
-                for view in (details(row), artifact.decode()):
-                    require(MODEL_ATTACHMENT_LABEL in view and result["text"] in view
-                            and all(item["sha256"] in view for item in manifest), "lost result or disclaimer")
+                view = artifact.decode()
+                require(ATTACHMENT_WITHHELD_LABEL in view and result["text"] in view and replies[key] not in view
+                        and all(item["sha256"] in view for item in manifest), "lost result or disclaimer")
                 saved[key] = task, files, result, artifact
         with session() as port:
             api = LocalAPI(port)
@@ -191,7 +192,7 @@ def replay(replies):
                 for i, path in enumerate(files):
                     preview = json.loads(read_artifact(api, task, i))
                     require(preview["text"] == path.read_bytes().decode("utf-8-sig"), "source preview changed")
-    require(calls == keys, "restart or replay triggered another model call")
+    require(not calls, "restart or replay triggered a model call")
     return {key: value[2]["text"] for key, value in saved.items()}
 
 
@@ -258,9 +259,14 @@ def main():
         replies = json.loads(data, object_pairs_hook=unique)
     else:
         replies = {key: first_line_control(payload) for key, payload in deck().items()}
-    report = score(replay(replies))
+    published = replay(replies)
+    # The supplied candidate, not the product's refusal, is the subject of
+    # the retrospective answer-key score. Never treat withholding as passing.
+    report = score(replies)
     print(json.dumps({"provider": "offline replay" if args.replies else "fixed-line negative control",
-                      "model_run": False, "questions": 16, **report}, sort_keys=True))
+                      "model_run": False, "workbench_provider_calls": 0,
+                      "workbench_withheld_packets": len(published), "questions": 16,
+                      **report}, sort_keys=True))
     if args.replies and report["passed_packets"] != len(GOLD):
         raise SystemExit(1)
 

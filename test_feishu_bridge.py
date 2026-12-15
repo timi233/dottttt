@@ -5,7 +5,6 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from queue import Queue
@@ -17,7 +16,8 @@ import unittest
 from unittest.mock import patch
 
 from feishu_intake import FeishuIntake, OwnerRoute
-from server import serve
+from openqa_publication import ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
+from server import Workbench, serve
 
 
 ROUTE = OwnerRoute("cli_bridge_fixture", "tenant_bridge_fixture", "oc_bridge_fixture", "ou_bridge_fixture")
@@ -75,35 +75,19 @@ def service(db, **kwargs):
 
 
 @contextmanager
-def gated_model():
-    entered, release, requests = Event(), Event(), []
+def gated_worker():
+    entered, release, scopes = Event(), Event(), []
+    process = Workbench._process
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
+    def gate(wb, key, scope):
+        scopes.append((key, scope))
+        entered.set()
+        if not release.wait(8):
+            raise AssertionError("synthetic worker not released")
+        return process(wb, key, scope)
 
-        def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            entered.set()
-            if not release.wait(8):
-                self.send_error(503)
-                return
-            result = {"choices": [{"finish_reason": "stop", "message": {"content": "三份合成附件已核对"}}]}
-            body = json.dumps(result, ensure_ascii=False).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
-        thread = Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{httpd.server_port}/v1/chat/completions", entered, release, requests
-        finally:
-            release.set()
-            httpd.shutdown()
-            thread.join(5)
+    with patch.object(Workbench, "_process", gate), patch("server.ask_model") as provider:
+        yield entered, release, scopes, provider
 
 
 class FeishuBridgeTests(unittest.TestCase):
@@ -139,9 +123,9 @@ class FeishuBridgeTests(unittest.TestCase):
         return intake.submit_authenticated(message(anchor, count=count))["batch_id"]
 
     def test_actual_adapter_requires_all_three_and_explicit_registration_before_processing(self):
-        with gated_model() as (model_url, entered, release, calls), \
+        with gated_worker() as (entered, release, scopes, provider), \
                 FeishuIntake(self.db, ROUTE, fetch_fixture) as intake, \
-                service(self.db, model="fixture", model_url=model_url) as (httpd, wb):
+                service(self.db, model="fixture") as (httpd, wb):
             key = self.start_fixture(intake, count=3)
             try:
                 for n in (1, 2):
@@ -162,19 +146,20 @@ class FeishuBridgeTests(unittest.TestCase):
                 release.set()
             result = self.outcome(httpd, key)
             self.assertEqual("feishu", result["source"])
-            self.assertEqual("local-model", result["result"]["mode"])
-            self.assertEqual("三份合成附件已核对", result["result"]["text"])
+            self.assertEqual(ATTACHMENT_WITHHELD_MODE, result["result"]["mode"])
+            self.assertEqual(ATTACHMENT_WITHHELD_TEXT, result["result"]["text"])
             self.assertEqual([sha256(sample(n)).hexdigest() for n in (1, 2, 3)],
                              [f["sha256"] for f in result["result"]["files"]])
-            self.assertEqual(1, len(calls))
-            sent = json.loads(calls[0]["messages"][1]["content"])
-            self.assertEqual(["fixture-1.txt", "fixture-2.txt", "fixture-3.txt"],
-                             [f["文件名"] for f in sent["附件"]])
-            self.assertEqual([sample(n).decode() for n in (1, 2, 3)], [f["正文"] for f in sent["附件"]])
+            self.assertEqual(scopes, [(key, ROUTE.scope("om_bridge_0"))])
+            self.assertEqual([f["filename"] for f in result["result"]["files"]],
+                             ["fixture-1.txt", "fixture-2.txt", "fixture-3.txt"])
+            for n in (1, 2, 3):
+                self.assertEqual(wb.preview_source(key, n - 1), {"text": sample(n).decode()})
+            provider.assert_not_called()
             [alert] = self.alerts(httpd)
             self.assertEqual((f"task:{key}", key, "complete"), (alert["id"], alert["task_id"], alert["outcome"]))
             for private in (ROUTE.owner_open_id, ROUTE.chat_id, "om_bridge_0", "om_bridge_1"):
-                self.assertNotIn(private, json.dumps([result, alert, sent]))
+                self.assertNotIn(private, json.dumps([result, alert]))
 
     def test_restart_replay_and_dismissal_do_not_requeue_or_regenerate_notice(self):
         with FeishuIntake(self.db, ROUTE, fetch_fixture) as intake, service(self.db) as (httpd, wb):

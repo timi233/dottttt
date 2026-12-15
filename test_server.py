@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from openqa_publication import ATTACHMENT_WITHHELD_MODE
 from server import BODY_LIMIT, Handler, ThreadingHTTPServer as WorkbenchHTTPServer, Workbench, endpoint
 
 
@@ -186,7 +187,7 @@ class Tests(unittest.TestCase):
             self.assertEqual([{"filename": "0.txt", "sha256": hashlib.sha256(exactly_limit).hexdigest()}],
                              saved["result"]["files"])
 
-    def test_model_receives_all_files_and_failed_response_not_success(self):
+    def test_model_only_receives_pure_text_and_failed_response_not_success(self):
         calls=[]
         class Model(BaseHTTPRequestHandler):
             def log_message(self,*a):
@@ -205,24 +206,27 @@ class Tests(unittest.TestCase):
                 self.file(port,t,0,b'x')
                 self.file(port,t,1,b'y')
                 result=self.finish(port,t)['result']
-                self.assertEqual('local-model',result['mode'])
-                self.assertEqual('local fixture',result['text'])
-                self.http(port,'POST',t+'/start',{})
-                self.file(port,t,1,b'y')
-                t2=self.new(port,1);self.file(port,t2,0,b'z')
-                failed=self.finish(port,t2)
-                self.assertEqual('failed',failed['state']);self.assertIsNone(failed['result'])
-                self.assertEqual(2,len(calls))
-                self.assertEqual('/v1/chat/completions',calls[0][0])
-                docs=json.loads(calls[0][1]['messages'][1]['content'])['附件']
-                self.assertEqual(['x','y'],[d['正文'] for d in docs])
-                self.assertEqual('mock-local',self.http(port,'GET','/api/config')[1]['model'])
-                code,created,_=self.http(port,'POST','/api/tasks',{'expected':0,'instruction':'ask'})
-                self.assertEqual(201,code)
-                text_task=self.finish(port,'/api/tasks/'+created['batch_id'])
-                self.assertEqual('complete',text_task['state'])
-                self.assertEqual([],text_task['result']['files'])
-                self.assertEqual([],json.loads(calls[2][1]['messages'][1]['content'])['附件'])
+                self.assertEqual(ATTACHMENT_WITHHELD_MODE, result["mode"])
+                self.assertEqual(len(result["files"]), 2)
+                self.http(port, "POST", t + "/start", {})
+                self.file(port, t, 1, b"y")
+                self.assertEqual(calls, [])
+                self.assertEqual("mock-local", self.http(port, "GET", "/api/config")[1]["model"])
+                for expected in ("complete", "failed"):
+                    code, created, _ = self.http(port, "POST", "/api/tasks",
+                                                 {"expected": 0, "instruction": "ask"})
+                    self.assertEqual(201, code)
+                    text_task = self.finish(port, "/api/tasks/" + created["batch_id"])
+                    self.assertEqual(expected, text_task["state"])
+                    if expected == "complete":
+                        self.assertEqual(text_task["result"],
+                            {"mode": "local-model", "text": "local fixture", "files": []})
+                    else:
+                        self.assertIsNone(text_task["result"])
+                self.assertEqual(2, len(calls))
+                for path, request in calls:
+                    self.assertEqual("/v1/chat/completions", path)
+                    self.assertEqual([], json.loads(request["messages"][1]["content"])["附件"])
         finally:
             fake.shutdown();thread.join();fake.server_close()
 

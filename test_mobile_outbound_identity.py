@@ -28,9 +28,9 @@ class OutboundIdentityTests(unittest.TestCase):
         self.now = monotonic()
         self.enterContext(patch("mobile_outbound_identity.monotonic", lambda: self.now))
         peer = DesktopOutboundPeer("test-deployment", "desk-A", "phone-B", "session-A")
-        self.pin = OutboundIdentityPin(peer, "work-A", "https://link.example.invalid", sha256(_DER).hexdigest())
+        self.pin = OutboundIdentityPin(peer, "work-A", "https://link.example.invalid", sha256(_DER).hexdigest(), port=8443)
         self.channel = AuthenticatedChannel(replace(peer), self.pin.workspace, self.pin.coordinator,
-                                            self.now + 150.0, _DER)
+                                            self.now + 150.0, _DER, port=8443)
 
     def bind(self, **kwargs):
         return bind_outbound_identity(**(dict(enabled=True, expected=self.pin, channel=self.channel) | kwargs))
@@ -61,6 +61,7 @@ class OutboundIdentityTests(unittest.TestCase):
         self.assertIsNone(self.bind(channel=replace(self.channel, workspace="work-B")))
         self.assertIsNone(self.bind(channel=replace(self.channel, coordinator="https://else.invalid")))
         self.assertIsNone(self.bind(channel=replace(self.channel, server_der=_OTHER)))
+        self.assertIsNone(self.bind(channel=replace(self.channel, port=9443)))
 
     def test_matching_malformed_or_ambiguous_labels_never_bind(self):
         for origin in (
@@ -69,6 +70,9 @@ class OutboundIdentityTests(unittest.TestCase):
                 "https://LINK.example.invalid", "https://link.example.invalid.", "https://link.example.invalid\n"):
             self.assertIsNone(self.bind(expected=replace(self.pin, coordinator=origin),
                                         channel=replace(self.channel, coordinator=origin)))
+        for invalid_port in (None, True, 0, -1, 65536, 8443.0, "8443"):
+            self.assertIsNone(self.bind(expected=replace(self.pin, port=invalid_port),
+                                        channel=replace(self.channel, port=invalid_port)))
         for invalid in ("", True, "x" * 81, "x\x00", "a/b", "a b", "a\n", "同形"):
             peer = replace(self.pin.peer, device=invalid)
             self.assertIsNone(self.bind(expected=replace(self.pin, peer=peer), channel=replace(self.channel, peer=peer)))
@@ -147,6 +151,19 @@ class OutboundIdentityTests(unittest.TestCase):
             self.assertFalse(allowed)
         self.assertTrue(new.check(self.route(new), _OTHER))
         self.assertFalse(new.check(route, _OTHER))
+
+    def test_rotation_cannot_move_to_another_authority_with_the_same_leaf(self):
+        old = self.bind()
+        self.assertEqual(old.port, 8443)
+        peer = replace(self.pin.peer, session="session-new")
+        expected = replace(self.pin, peer=peer, port=9443)
+        channel = replace(self.channel, peer=replace(peer), port=9443)
+        self.assertIsNone(old.rotate(expected=expected, channel=channel))
+        self.assertFalse(old.live())
+        # A different, explicitly approved authority can start independently.
+        new = self.bind(expected=expected, channel=channel)
+        self.assertIsNotNone(new)
+        self.assertEqual(new.port, 9443)
 
     def test_failed_rotation_or_cross_device_never_leaves_old_live(self):
         for peer in (self.pin.peer, replace(self.pin.peer, device="other", session="new")):

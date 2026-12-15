@@ -13,6 +13,7 @@ from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
 
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE
 from server import Workbench
 
 
@@ -46,8 +47,8 @@ class PublicExamples(TestCase):
             self.assertIn({"file": "dates.md", "line": 1}, claim["citations"])
 
     def check_workbench(self, cases):
-        # A capture at the actual desktop boundary, not a call to the
-        # experimental scoring prompt. Product drafts stay unverified.
+        # Product checks remain separate from the offline scoring prompt.
+        # An open-ended Workbench request must not reach any provider.
         db = Path(self.enterContext(TemporaryDirectory())) / "examples.sqlite"
         self.enterContext(patch("socket.socket", side_effect=AssertionError("no network")))
         capture = self.enterContext(patch("server.ask_model", return_value="synthetic capture"))
@@ -57,9 +58,7 @@ class PublicExamples(TestCase):
                 capture.reset_mock()
                 question = case["question"]
                 key = wb.new({"expected": 3, "instruction": question})["batch_id"]
-                docs = []
                 for num, doc in enumerate(case["files"], 1):
-                    docs.append({"文件名": doc["name"], "正文": doc["text"]})
                     packet = {"event_id": str(num), "filename": doc["name"],
                               "data": base64.b64encode(doc["text"].encode()).decode("ascii")}
                     state = wb.upload(key, packet)
@@ -73,11 +72,11 @@ class PublicExamples(TestCase):
                         break
                     sleep(.01)
                 self.assertEqual(state["state"], "complete", state.get("error"))
-                self.assertEqual(state["result"]["mode"], "local-model")
+                self.assertEqual(state["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
                 self.assertEqual(wb.upload(key, packet)["result"], state["result"])
-                capture.assert_called_once_with(11434, "capture-only", question, docs)
+                capture.assert_not_called()
                 exported = wb.export_result(key)
-                self.assertIn("事实和引用未核验", exported.decode())
+                self.assertIn(ATTACHMENT_WITHHELD_LABEL, exported.decode())
                 for doc in case["files"]:
                     digest = hashlib.sha256(doc["text"].encode()).hexdigest()
                     self.assertIn(digest, exported.decode())

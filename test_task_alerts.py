@@ -118,14 +118,13 @@ class TaskAlertsTests(unittest.TestCase):
 
     def test_failed_model_notifies_once_without_claiming_success_or_exposing_details(self):
         with failing_model() as model_url, running_service(self.db, model="fixture", model_url=model_url) as port:
-            key = self.new_task(port)
-            self.upload(port, key)
+            key = self.new_task(port, expected=0)
             self.assertIsNone(self.outcome(port, key, "failed")["result"])
             [alert] = self.alerts(port)
             self.assertEqual(alert["task_id"], key)
             self.assertEqual(alert["outcome"], "failed")
             self.assertIn("任务未完成", alert["text"])
-            self.assertNotIn("fixture-1.txt", alert["text"])
+            self.assertNotIn("model fixture", alert["text"])
         with running_service(self.db) as port:
             self.assertEqual(self.alerts(port), [alert])
 

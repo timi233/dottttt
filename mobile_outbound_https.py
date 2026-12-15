@@ -84,7 +84,7 @@ class LoopbackDesktopHTTPS:
 
     def __init__(self, *, enabled, identity, channel, port, ca_pem, certfile, keyfile, verify_delivery):
         if (enabled is not True or type(identity) is not BoundOutboundIdentity
-                or not identity.current(channel) or type(port) is not int or not 1 <= port <= 65535
+                or type(port) is not int or port != identity.port or not identity.current(channel)
                 or type(ca_pem) is not str or not ca_pem
                 or not certfile or not keyfile or not callable(verify_delivery)):
             raise ValueError("invalid desktop transport configuration")
@@ -98,7 +98,7 @@ class LoopbackDesktopHTTPS:
             tls.load_cert_chain(certfile, keyfile, password=b"")
         except (OSError, TypeError, ValueError):
             raise ValueError("invalid desktop TLS material") from None
-        self._tls, self._port = tls, port
+        self._tls, self._port = tls, identity.port
         self._host = identity.coordinator.removeprefix("https://")
         self._identity, self._channel, self._verify = identity, channel, verify_delivery
         # Bind the native owner to this exact channel's local cutoff before

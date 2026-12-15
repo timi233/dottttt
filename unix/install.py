@@ -41,7 +41,7 @@ MODULES = """
     mobile_outbound_client mobile_outbound_desktop_controls mobile_outbound_https mobile_outbound_identity mobile_outbound_owner mobile_outbound_owner_dialog
     mobile_outbound_runtime mobile_outbound_turn mobile_owner_workspace mobile_pairing_dialog mobile_pairing_owner mobile_policy
     mobile_private_phone_network mobile_private_phone_preflight mobile_projection
-    mobile_readonly_protocol mobile_sessions mobile_windows_private_acl result_export server unix_launcher
+    mobile_readonly_protocol mobile_sessions mobile_windows_private_acl openqa_publication result_export server unix_launcher
 """.split()
 ASSETS = """
     web.html assistant_web.html mobile_first_party_pair.html mobile_first_party_pair.css mobile_first_party_pair.mjs

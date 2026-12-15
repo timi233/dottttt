@@ -93,3 +93,9 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 
 - **逐份附件核对**：桌面支持受控的中英文单字段逐份问法。分别列出已核对的值、原文行和出处，明确区分缺项、单文件内冲突、重复行和不支持的格式；不合并不同文件的值，不把模型草稿标成已核验。隔离浏览器与 LocalAPI 验证跨重启、三附件、同名文件和下载一致，不等于开放式问答通过。
 - **桌面出站隔离适配器**：只允许显式注入的本机回环 mTLS，验证证书、会话和精确范围；默认不连接、不监听、不接受外部配置。在隔离环境验证连接、撤销、重启去重和超时，不代表真实设备配对或生产服务。查看授权状态不再竞争处理消息需要的锁；权限判断和撤销规则不变。
+
+### 12 月 15 日第四轮托管核对
+
+[开发提交 `4adc59c`](https://github.com/timi233/dottttt/commit/4adc59c43f84c1ea5103e779130e0bc35fd112f0) 的 [Windows 回归](https://github.com/timi233/dottttt/actions/runs/49497922743/job/152380671245)、[Windows 隔离实装](https://github.com/timi233/dottttt/actions/runs/49497922743/job/152380670659)、[macOS](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667947)、[Ubuntu](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667576) 和 [Arch x86_64 容器](https://github.com/timi233/dottttt/actions/runs/49497922827/job/152380667950)均通过。四组常规回归各发现 741 项，通过 / 跳过依次为 674 / 67、700 / 41、722 / 19、716 / 25。Windows 使用临时 EXE，未保留可下载的交付物；隔离授权驱动不代表安装后启用了手机入口。三附件离线交付保留证据；真机配对和目标机验收仍未完成。
+
+[真实模型三附件留出汇总](evidence/local-model/QWEN_OPENQA_FROZEN_AGGREGATE.zh-CN.md)：单次隔离 Qwen3-4B 严格通过 2 / 18，缺失和冲突题各 0 / 6。没有传输截断；仅从能切出的不合规 JSON 前缀复核也没有新增通过题。字面上有引用并不等于引用支持结论。结果不能作为发布或启用模型的依据。

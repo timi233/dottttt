@@ -172,8 +172,8 @@ def _launch(root, thread, port, model_port, approved, *, pinned="primary", worke
     if not _isolated():
         raise RuntimeError("isolated Linux loopback namespace required")
     der = _der(root / (pinned + ".pem"))
-    pin = OutboundIdentityPin(_PEER, _WORKSPACE, _ORIGIN, sha256(der).hexdigest())
-    channel = AuthenticatedChannel(replace(_PEER), _WORKSPACE, _ORIGIN, monotonic() + 120.0, der)
+    pin = OutboundIdentityPin(_PEER, _WORKSPACE, _ORIGIN, sha256(der).hexdigest(), port=port)
+    channel = AuthenticatedChannel(replace(_PEER), _WORKSPACE, _ORIGIN, monotonic() + 120.0, der, port=port)
     identity = bind_outbound_identity(enabled=True, expected=pin, channel=channel)
 
     def verify(route, operation_id, prompt):

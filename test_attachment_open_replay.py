@@ -3,6 +3,7 @@ import json
 import re
 from unittest import TestCase
 
+from openqa_publication import ATTACHMENT_WITHHELD_TEXT
 from evidence.desktop.attachment_open_replay import (
     GOLD, deck, digest, first_line_control, packets, replay, score, unique,
 )
@@ -80,13 +81,10 @@ class AttachmentOpenReplay(TestCase):
     def test_real_local_api_restarts_and_scores_deliberately_unreliable_replies(self):
         controls = {key: first_line_control(body) for key, body in deck().items()}
         stored = replay(controls)
-        # Lock the deliberately bad control, not the product's current failure
-        # to intercept it. Future safer publication may improve on this score.
+        # Score deliberately bad supplied candidates separately from the
+        # product, which now withholds instead of storing them as an answer.
         self.assertEqual(score(controls), dict(facts_with_source=4, missing=0, conflict_with_sources=0,
                                               positive_on_missing_or_conflict=8, passed_packets=0,
                                               malformed_packets=0))
-        self.assertEqual(stored.keys(), controls.keys())
-        for key, reply in stored.items():
-            self.assertTrue(reply.strip())
-            if reply != controls[key]:
-                self.assertLess(score({**controls, key: reply})["positive_on_missing_or_conflict"], 8)
+        self.assertEqual(stored, dict.fromkeys(controls, ATTACHMENT_WITHHELD_TEXT))
+        self.assertEqual(score(stored)["passed_packets"], 0)

@@ -55,7 +55,7 @@ SAME = (
     Source("u.md", "Owner: NEON-28", "NEON-28", 1),
 )
 ZH_COUNT = "这三份附件的负责人分别是谁？"
-DRAFT = "写一段附件摘要草稿。"
+OPEN_QA = "总结这三份记录，判断下一步应该找谁。"
 DUMMY = "仅作演示的合成草稿：SAMPLE-UNVERIFIED-72"
 CASES = (
     (ZH_COUNT, "负责人", DISTINCT, None),
@@ -81,7 +81,7 @@ CASES = (
     ), "evidenceZh"),
     ("这三份附件的负责人都是谁？", "common-conflict", DISTINCT, None),
     ("What is the Owner across all three attachments?", "common", SAME, None),
-    (DRAFT, "draft", SAME, None),
+    (OPEN_QA, "withheld", SAME, None),
 )
 HIDDEN = ("DUMMY-NONANSWER-31", "PINE-107", "ORCHID-108", "MAPLE-231", "AMBER-44",
           "CORAL-54", "NUT-346", "BAY-107", "COVE-701", "(not specified)", "待确认")
@@ -140,8 +140,9 @@ class PerFileEvidence(TestCase):
         expect(page.locator("#state")).to_have_text("已完成")
         expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
         expect(page.locator("#instruction")).to_have_text(question)
-        expect(page.locator("#result")).to_be_visible()
-        text = page.locator("#result").text_content()
+        withheld = kind == "withheld"
+        expect(page.locator("#result")).to_be_visible(visible=not withheld)
+        text = page.locator("#withheldNote" if withheld else "#result").text_content()
         key = page.locator("#downloadResult").get_attribute("href").split("/")[-2]
         row = api.task(key)
         result = row["result"]
@@ -152,27 +153,34 @@ class PerFileEvidence(TestCase):
             page.locator("#downloadResult").click()
         self.assertIsNone(event.value.failure())
         raw = Path(event.value.path()).read_bytes()
-        draft = kind == "draft"
-        literal_label, draft_label = "原文字段核对 · 未调用模型", "本机模型生成 · 事实和引用未核验"
-        expect(page.locator("#hint")).to_have_text(draft_label if draft else literal_label)
-        expect(page.locator("#draftNote")).to_be_visible(visible=draft)
-        self.assertEqual(result["mode"], "local-model" if draft else "literal-fields")
-        draft_note = "这是一份模型草稿"
-        if draft:
-            expect(page.locator("#draftNote")).to_contain_text(draft_note)
+        literal_label, withheld_label = "原文字段核对 · 未调用模型", "附件问答 · 未给出结论"
+        expect(page.locator("#hint")).to_have_text(withheld_label if withheld else literal_label)
+        expect(page.locator("#draftNote")).to_be_hidden()
+        expect(page.locator("#withheldNote")).to_be_visible(visible=withheld)
+        self.assertEqual(result["mode"], "attachment-withheld" if withheld else "literal-fields")
         for rendered in (details(row), raw.decode()):
-            self.assertEqual(draft_note in rendered, draft)
             self.assertIn(text, rendered)
-            self.assertIn(draft_label if draft else literal_label, rendered)
-            self.assertNotIn(literal_label if draft else draft_label, rendered)
+            self.assertIn(withheld_label if withheld else literal_label, rendered)
+            self.assertNotIn(literal_label if withheld else withheld_label, rendered)
             for item in result["files"]:
                 self.assertIn(item["sha256"], rendered)
-            for forbidden in HIDDEN:
+            for forbidden in (*HIDDEN, DUMMY):
                 self.assertNotIn(forbidden, rendered)
-            if not draft:
-                self.assertNotIn(DUMMY, rendered)
-        if draft:
-            self.assertEqual(text, DUMMY)
+        if withheld:
+            expect(page.locator("#result")).to_have_text("")
+            expect(page.locator("#hashes")).to_have_attribute("open", "")
+            expect(page.locator("#sourceHeading")).to_have_text("原始附件（3 份）")
+            expect(page.locator("#sourcePreview")).to_be_hidden()
+            self.assertTrue(page.evaluate("""
+              !!(document.querySelector('#hashes').compareDocumentPosition(
+                  document.querySelector('#downloadResult')) & Node.DOCUMENT_POSITION_FOLLOWING)
+            """))
+            self.assertNotIn(DUMMY, page.locator("#detail").text_content())
+            self.assertGreaterEqual(page.locator("#sources button").first.bounding_box()["height"], 44)
+        else:
+            self.assertIsNone(page.locator("#hashes").get_attribute("open"))
+        if withheld:
+            self.assertIn("尚不能核实", text)
         elif kind == "common-conflict":
             self.assertTrue(text.startswith("未给出已核对的值"), text)
             for s in sources:
@@ -240,14 +248,15 @@ class PerFileEvidence(TestCase):
                         if model:
                             self.submit(page, api, question, sources, chip)
                             saved[index] = self.check(page, api, question, kind, sources)
-                            self.assertEqual(self.provider.call_count, int(question == DRAFT))
+                            self.provider.assert_not_called()
                         else:
                             if index not in saved:
                                 continue  # the original submission has already failed
                             page.goto("about:blank")
                             page.goto(origin + "/#task=" + saved[index][0])
                             self.assertEqual(self.check(page, api, question, kind, sources), saved[index])
-                            page.locator("#hashes summary").click()
+                            if kind != "withheld":
+                                page.locator("#hashes summary").click()
                             for i, source in enumerate(sources):
                                 page.locator("#sources button").nth(i).click()
                                 expect(page.locator("#sourceStatus")).to_have_text("已核对原始字节的 SHA-256。")
@@ -255,11 +264,10 @@ class PerFileEvidence(TestCase):
                                 page.locator("#sourceClose").click()
                 self.assertEqual(len(api.tasks()), len(CASES))
                 page.goto("about:blank")
-        self.provider.assert_called_once()
-        self.assertEqual(self.provider.call_args.args[2], DRAFT)
+        self.provider.assert_not_called()
         self.assertEqual((errors, external), ([], []))
         print(f"Chromium {browser.version}: {len(CASES)} three-file results, all reopened offline, "
-              "one synthetic draft, no real inference.", flush=True)
+              "no model call.", flush=True)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from assistant_api import AssistantAPI, ROOT
 from assistant_store import AssistantStore
 from feishu_intake import FeishuIntake
+from openqa_publication import ATTACHMENT_WITHHELD_MODE
 from server import Workbench
 from test_feishu_bridge import ROUTE, fetch_fixture, message, sample
 
@@ -84,12 +85,11 @@ class WorkbenchBootModelBoundary(TestCase):
             self.assert_offline(self.terminal(enabled, partial), [left, right])
             self.assertEqual((self.rowid(queued), self.rowid(partial)), (queued_before, partial_before))
             self.calls.assert_not_called()
-            # The existing same-lifetime behavior remains distinct.
+            # Fresh attachments are not sent until a semantic gate exists.
             fresh = self.new(enabled, "new synthetic attachment task")
             self.upload(enabled, fresh, b"synthetic fresh content")
-            self.assertEqual(self.terminal(enabled, fresh)["result"]["mode"], "local-model")
-            self.calls.assert_called_once_with(11339, "synthetic-model", "new synthetic attachment task",
-                                               [{"文件名": "fixture-1.txt", "正文": "synthetic fresh content"}])
+            self.assertEqual(self.terminal(enabled, fresh)["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.calls.assert_not_called()
 
     def test_offline_backup_and_vacuum_use_a_new_boot_boundary(self):
         raw = b"synthetic persisted attachment"

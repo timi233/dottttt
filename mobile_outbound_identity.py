@@ -4,7 +4,8 @@ This is neither enrollment nor a way to authenticate a phone. A trusted caller
 supplies independent local configuration and the result of verifying the live
 session, never labels from a poll, cookie, command line or web request. It must
 retire the channel on disconnect or loss of authority. Each adapter connection
-must still validate TLS (including hostname) and supply its actual peer DER.
+must still dial the approved port, validate TLS (including hostname), and supply
+its actual peer DER.
 A certificate pin alone does NOT establish SEND or original-reply rights.
 
 No I/O, persistence, key material or automatic start. This is a cooperating
@@ -36,6 +37,7 @@ class OutboundIdentityPin:
     workspace: str
     coordinator: str
     server_sha256: str
+    port: int = field(kw_only=True)  # Independently expected HTTPS authority.
 
 
 class _Lifetime:
@@ -55,6 +57,7 @@ class AuthenticatedChannel:
     coordinator: str
     expires: float
     server_der: bytes
+    port: int = field(kw_only=True)  # Actual independently verified port.
     _life: _Lifetime = field(default_factory=_Lifetime, init=False)
 
     def disconnect(self):
@@ -65,13 +68,14 @@ class AuthenticatedChannel:
 def _scope(value):
     peer = value.peer
     if (type(peer) is not DesktopOutboundPeer
+            or type(value.port) is not int or not 1 <= value.port <= 65535
             or not _matches(_ORIGIN, value.coordinator, 261)
             # A numeric final label can be interpreted as an IP, not a DNS SNI.
             or not re.search("[a-z]", value.coordinator.rsplit(".", 1)[-1])
             or not all(_matches(_ID, label, 80) for label in (
                 peer.deployment, peer.desktop, peer.device, peer.session, value.workspace))):
         return None
-    return peer.deployment, peer.desktop, peer.device, value.workspace, value.coordinator, peer.session
+    return peer.deployment, peer.desktop, peer.device, value.workspace, value.coordinator, value.port, peer.session
 
 
 def _pinned(digest, der):
@@ -113,6 +117,10 @@ class BoundOutboundIdentity:
     @property
     def coordinator(self):
         return self._pin.coordinator
+
+    @property
+    def port(self):
+        return self._pin.port
 
     @property
     def server_sha256(self):

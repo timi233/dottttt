@@ -90,20 +90,37 @@ class DesktopTest(unittest.TestCase):
                        "离线核对与原文节选 · 未调用模型", "原始附件（留存 SHA-256）", "未重新校验文件"):
             self.assertIn(needle, text)
 
-    def test_model_result_keeps_unverified_answer_separate_from_source_manifest(self):
-        raw = "原样答案：引用虚构来源.txt。\n  保留缩进。"
-        task = {"state": "complete", "result": {
-            "mode": "local-model", "text": raw,
-            "files": [{"filename": "真实来源.txt", "sha256": "a" * 64}],
-        }}
-        text = desktop.details(task)
-        answer, manifest = text.split("原始附件（留存 SHA-256）", 1)
-        self.assertIn("本机模型生成 · 事实和引用未核验", answer)
-        self.assertIn(raw, answer)
-        self.assertIn("未重新校验文件", manifest)
-        self.assertIn("真实来源.txt", manifest)
-        self.assertNotIn("虚构来源.txt", manifest)
-        self.assertNotIn("结果引用", text)
+    def test_withheld_and_legacy_results_show_originals_not_draft(self):
+        for mode in ("local-model", "attachment-withheld"):
+            with self.subTest(mode=mode):
+                task = {"state": "complete", "result": {
+                    "mode": mode, "text": "不显示：虚构来源.txt。",
+                    "files": [{"filename": "真实来源.txt", "sha256": "a" * 64}],
+                }}
+                text = desktop.details(task)
+                self.assertIn("附件问答 · 未给出结论", text)
+                self.assertIn("尚不能核实", text)
+                self.assertIn("未重新校验文件", text)
+                self.assertIn("真实来源.txt", text)
+                self.assertNotIn("虚构来源.txt", text)
+                self.assertLess(text.index("真实来源.txt"), text.index("任务说明"))
+        plain = desktop.details({"state": "complete", "expected": 0, "result": {
+            "mode": "local-model", "text": "原样纯文本", "files": [],
+        }})
+        self.assertIn("原样纯文本", plain)
+        self.assertNotIn("未给出结论", plain)
+
+    def test_preview_rejects_invalid_task_or_index_without_request(self):
+        self.api.request = MagicMock(return_value={"text": "原始文字"})
+        key = "a" * 32
+        for bad_task, index in (("bad", 0), (None, 0), (key, -1), (key, 32), (key, True)):
+            with self.subTest(bad_task=bad_task, index=index), self.assertRaisesRegex(
+                    desktop.ClientError, "原文位置"):
+                self.api.preview_source(bad_task, index)
+        self.api.request.assert_not_called()
+        self.assertEqual(self.api.preview_source(key, 0), "原始文字")
+        self.api.request.assert_called_once_with(
+            f"/api/tasks/{key}/sources/0", {}, source_preview=True)
 
     def test_explicit_text_mode_submits_zero_manual_sends_null(self):
         gui = object.__new__(desktop.Desktop)

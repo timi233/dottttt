@@ -34,6 +34,8 @@ from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_fiel
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_evidence_packet import EvidencePacket
 from attachment_mentions import MentionSearch
+from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
+                                withhold_attachment_draft)
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import AssistantAPI
@@ -285,8 +287,21 @@ class Workbench:
                 # The local user needs names/checksums, not remote message IDs.
                 for attachment in v["files"]:
                     attachment.pop("event_id")
-            v.update(state=row["outcome"] or v["state"], result=json.loads(row["result"]) if row["result"] else None,
-                     error=row["error"])
+            state, result, error = row["outcome"] or v["state"], None, row["error"]
+            if row["result"]:
+                try:
+                    saved = json.loads(row["result"])
+                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE):
+                        # Binding the projection to the Inbox's scoped and
+                        # ordered manifest also prevents a corrupt empty result
+                        # manifest from disguising a historical attachment draft.
+                        manifest = [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
+                        if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
+                            raise ValueError("saved manifest mismatch")
+                    result = project_attachment_result(saved)
+                except (ValueError, AttributeError, RecursionError):
+                    state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
+            v.update(state=state, result=result, error=error)
             return v
 
     def export_result(self, key):
@@ -694,8 +709,8 @@ class Workbench:
             if withheld_on_start:
                 raise Problem(400, "这是之前登记或无法核对提交时间的纯文本任务，未发送给模型。请重新发起任务。")
             raise Problem(400, "纯文本任务没有可用的本机模型；请配置模型后新建任务。")
-        docs, manifest, excerpts = [], [], []
-        chars = len(task["instruction"])
+        manifest, excerpts = [], []
+        has_body = False
         for f in task["files"]:
             raw = self.core.read_bytes(scope, key, f["event_id"])
             sha = hashlib.sha256(raw).hexdigest()
@@ -706,10 +721,10 @@ class Workbench:
             if lookup is not None:
                 lookup.admit(f["filename"], raw, sha, len(manifest))
             elif model is not None:
-                chars += len(s) + len(f["filename"])
-                if chars > MODEL_CHARS:
-                    raise Problem(400, "任务和附件总计超过 24,000 字符，未调用模型；请拆分或精简后重试。")
-                docs.append({"文件名": f["filename"], "正文": s})
+                # No generative attachment route without a checked semantic
+                # gate. Do not build or send a provider request for this batch.
+                has_body = has_body or any(
+                    not c.isspace() and unicodedata.category(c) != "Cf" for c in s)
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
@@ -729,15 +744,15 @@ class Workbench:
             mode = "offline" if isinstance(lookup, MentionSearch) else "literal-fields"
             return {"mode": mode, "text": lookup.report(), "files": manifest}, projection
         if model is not None:
-            # File names alone cannot support an attachment answer. Keep the
-            # checked manifest and ordinary text-only/mixed batches intact.
-            if docs and scope == self.scope(scope[3]) and not any(
-                    not c.isspace() and unicodedata.category(c) != "Cf"
-                    for doc in docs for c in doc["正文"]):
-                return {"mode": "offline", "files": manifest, "text": (
-                    f"{len(docs)} 份附件均无可供分析的正文，无法据此回答。未调用模型。"
-                    "请核对文件内容，补充正文后新建任务。")}, None
-            out = ask_model(self.model_port, model, task["instruction"], docs)
+            if manifest:
+                if not has_body:
+                    # Preserve the more specific, deterministic explanation
+                    # when the complete batch genuinely has no visible text.
+                    return {"mode": "offline", "files": manifest, "text": (
+                        f"{len(manifest)} 份附件均无可供分析的正文，无法据此回答。未调用模型。"
+                        "请核对文件内容，补充正文后新建任务。")}, None
+                return withhold_attachment_draft(manifest), None
+            out = ask_model(self.model_port, model, task["instruction"], [])
         else:
             boundary = ("此批次在本次启动前已登记，或无法确认是本次新建；未发送给模型。\n\n"
                         if withheld_on_start else "")

@@ -122,8 +122,8 @@ def _host(control, keys, physical, peer, slot, prompt_digest, tls_port, provider
     if (info.st_dev, info.st_ino) != (dev, ino) or peer.device != slot.device:
         raise AssertionError("wrong workspace or phone")
     der = transport._der(keys / "primary.pem")
-    pin = OutboundIdentityPin(peer, slot.workspace, transport._ORIGIN, sha256(der).hexdigest())
-    channel = AuthenticatedChannel(replace(peer), slot.workspace, transport._ORIGIN, monotonic() + 90., der)
+    pin = OutboundIdentityPin(peer, slot.workspace, transport._ORIGIN, sha256(der).hexdigest(), port=tls_port)
+    channel = AuthenticatedChannel(replace(peer), slot.workspace, transport._ORIGIN, monotonic() + 90., der, port=tls_port)
     bound = bind_outbound_identity(enabled=True, expected=pin, channel=channel)
 
     workers = set()

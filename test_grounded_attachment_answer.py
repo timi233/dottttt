@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from desktop import ClientError, LocalAPI, details
 from literal_fields import requested
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE
 from test_server import live
 
 
@@ -195,7 +196,7 @@ class GroundedAttachmentAnswer(TestCase):
             self.assertEqual(doc, self.download(port, task))
         self.model.assert_not_called()
 
-    def test_recognized_unsupported_does_not_route_to_model_but_draft_still_does(self):
+    def test_recognized_unsupported_and_generic_attachment_draft_do_not_route_to_model(self):
         self.assertIsNone(requested(EN))  # exact native-phone grant grammar stays separate
         with live(self.db, model="synthetic") as port:
             api = LocalAPI(port)
@@ -207,10 +208,9 @@ class GroundedAttachmentAnswer(TestCase):
             for idx in range(3):
                 self.upload(api, task, idx, f"说明：原文{idx}")
             row = self.finish(api, task)
-            self.assertEqual(row["result"]["mode"], "local-model")
-            self.assertEqual(row["result"]["text"], self.draft)
-            for rendered in (details(row), self.download(port, task).decode()):
-                self.assertIn("本机模型生成 · 事实和引用未核验", rendered)
-                self.assertIn("这是一份模型草稿", rendered)
-                self.assertIn(self.draft, rendered)
-        self.model.assert_called_once()
+            self.assertEqual(row["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.assertNotIn(self.draft, row["result"]["text"])
+            rendered = self.download(port, task).decode()
+            self.assertIn(ATTACHMENT_WITHHELD_LABEL, rendered)
+            self.assertNotIn(self.draft, rendered)
+        self.model.assert_not_called()

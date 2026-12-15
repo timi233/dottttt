@@ -5,7 +5,6 @@ checks are the ordinary task and alerts HTTP endpoints. Test fixture changes
 only the terminal UPDATE's SQLite busy timeout and observes a native lock
 error, so a genuine short collision is reproducible without 20-second sleeps.
 """
-import base64
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -166,13 +165,9 @@ class TaskAlertContentionTests(unittest.TestCase):
             return data
 
     def _queue(self, port, label):
-        task = self.request(port, "/api/tasks", {"instruction": label, "expected": 1}, 201)
-        key = task["batch_id"]
-        self.request(port, f"/api/tasks/{key}/files", {
-            "event_id": "synthetic-fixture", "filename": "synthetic.txt",
-            "data": base64.b64encode(b"synthetic text\n").decode(),
-        })
-        return key
+        # Text-only uses the same worker terminal writer and notification
+        # trigger, without giving a model access to unverified attachments.
+        return self.request(port, "/api/tasks", {"instruction": label, "expected": 0}, 201)["batch_id"]
 
     def _status(self, port, key):
         return self.request(port, "/api/tasks/" + key)

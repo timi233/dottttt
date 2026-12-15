@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from desktop import ClientError, LocalAPI, details
 from literal_fields import desktop_lookup, requested
+from openqa_publication import ATTACHMENT_WITHHELD_MODE
 from test_server import live
 
 
@@ -214,5 +215,5 @@ class ComparisonTests(TestCase):
             task = api.create("附件里的观点一致吗？", 2)["batch_id"]
             for n in range(2):
                 api.upload(task, self.write(f"{n}.txt", "资料摘要"))
-            self.assertEqual(self.finish(api, task)["result"]["mode"], "local-model")
-            self.model.assert_called_once()
+            self.assertEqual(self.finish(api, task)["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+            self.model.assert_not_called()
