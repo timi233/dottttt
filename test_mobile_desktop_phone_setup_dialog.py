@@ -381,6 +381,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
         self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
 
     def test_check_real_phone_from_installed_setup_without_cert_or_model_and_never_arms_pairing(self):
+        self.root.tk.call("tk", "scaling", 120 / 72)
         ctx = self.backend.phone_setup_context
         self.window._phone_setup_context = lambda tid: replace(ctx(tid), model=None)
         self.window.activate(self.thread["id"])
@@ -404,6 +405,19 @@ class NativeSetupPreviewTk(unittest.TestCase):
                 self.assertGreaterEqual(control.winfo_height(), control.winfo_reqheight())
                 self.assertLessEqual(control.winfo_rooty() + control.winfo_height(),
                                      panel.window.winfo_rooty() + panel.window.winfo_height())
+            # The toolbar remains accessible when content wraps. The entire
+            # three-line verdict must also be scrollable into the viewport.
+            scroll = panel._scroll
+            scroll.focus_force()
+            scroll.yview_moveto(0)
+            self.root.update()
+            scroll.event_generate("<KeyPress-End>")
+            self.root.update()
+            self.assertEqual(scroll.yview()[1], 1.0)
+            verdict = panel._detail_label
+            self.assertGreaterEqual(verdict.winfo_rooty(), scroll.winfo_rooty())
+            self.assertLessEqual(verdict.winfo_rooty() + verdict.winfo_height(),
+                                 scroll.winfo_rooty() + scroll.winfo_height())
             self.assertIsNone(self.window._mobile_dialog)
             self.assertTrue(all(not panel.preview.chosen(r) for r in _ROLES))
             for tool in (pick, tls, pairing):

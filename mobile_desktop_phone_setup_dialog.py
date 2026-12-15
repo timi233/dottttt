@@ -184,7 +184,7 @@ class DesktopPhoneSetupDialog:
         from tkinter import ttk, filedialog
 
         self.window = win = tk.Toplevel(parent)
-        self._timer = None
+        self._timer = self._result_scroll = None
         win.title("手机续聊设置检查")
         win.transient(parent)
         win.minsize(460, 470)
@@ -199,17 +199,34 @@ class DesktopPhoneSetupDialog:
                 filetypes=(("PEM / CRT / KEY", "*.pem *.crt *.key *.cer"), ("所有文件", "*")))
 
         self.preview = DesktopPhoneSetupPreview(target, current_target, choose_file)
-        body = ttk.Frame(win, padding=(20, 17))
-        body.pack(fill="both", expand=True)
+        shell = ttk.Frame(win, padding=(16, 12))
+        shell.pack(fill="both", expand=True)
         # Reserve the full action strip first. Long results or a larger system
         # font must not push the actions outside a resized window.
-        bar = ttk.Frame(body)
+        bar = ttk.Frame(shell)
         bar.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
         self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
         self._check.pack(side="right", padx=(0, 8))
         self._readiness = ttk.Button(bar, text="检查是否能连接手机", command=self._begin_readiness)
         self._readiness.pack(side="left")
+        region = ttk.Frame(shell)
+        region.pack(fill="both", expand=True)
+        canvas = self._scroll = tk.Canvas(region, width=410, height=400, borderwidth=0,
+            highlightthickness=0, background=ttk.Style(win).lookup("TFrame", "background"),
+            takefocus=True)
+        scrollbar = ttk.Scrollbar(region, orient="vertical", command=canvas.yview)
+        scrollbar.pack(side="right", fill="y")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        body = ttk.Frame(canvas)
+        item = canvas.create_window(0, 0, anchor="nw", window=body)
+        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox(item)))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+        for key, pages in (("Prior", -1), ("Next", 1)):
+            canvas.bind(f"<{key}>", lambda _e, n=pages: canvas.yview_scroll(n, "pages"))
+        canvas.bind("<Home>", lambda _e: canvas.yview_moveto(0))
+        canvas.bind("<End>", lambda _e: canvas.yview_moveto(1))
         ttk.Label(body, text="预览 · 仅本机").pack(anchor="w")
         ttk.Label(body, text="手机续聊设置检查", font=("TkDefaultFont", 15, "bold")).pack(anchor="w", pady=(3, 5))
         ttk.Label(body, text="当前会话：" + _short_title(target.title), wraplength=410,
@@ -230,7 +247,8 @@ class DesktopPhoneSetupDialog:
         ttk.Label(body, text="设备状态：尚未配对").pack(anchor="w")
         self._heading, self._detail = tk.StringVar(master=win), tk.StringVar(master=win)
         ttk.Label(body, textvariable=self._heading, font=("TkDefaultFont", 10, "bold")).pack(anchor="w", pady=(8, 1))
-        ttk.Label(body, textvariable=self._detail, wraplength=410, justify="left").pack(anchor="w")
+        self._detail_label = ttk.Label(body, textvariable=self._detail, wraplength=390, justify="left")
+        self._detail_label.pack(anchor="w")
         self._render()
         self._timer = win.after(100, self._pump)
 
@@ -258,11 +276,20 @@ class DesktopPhoneSetupDialog:
 
     def _pump(self):
         self._timer = None
+        was_busy = self.preview.busy
         self.preview.poll()
         if not self.preview.closed:
             self._render()
+            if was_busy and not self.preview.busy and not self.preview.stale:
+                # Let Tk size the result before scrolling it into view.
+                self._result_scroll = self._scroll.after_idle(self._show_result)
             if not self.preview.stale:
                 self._timer = self.window.after(100, self._pump)
+
+    def _show_result(self):
+        self._result_scroll = None
+        if not (self.preview.closed or self.preview.stale):
+            self._scroll.yview_moveto(1)
 
     def refresh_scope(self):
         self.preview.poll()
@@ -271,6 +298,9 @@ class DesktopPhoneSetupDialog:
 
     def _teardown(self):
         self.preview.close()
+        if self._result_scroll is not None:
+            pending, self._result_scroll = self._result_scroll, None
+            self.window.after_cancel(pending)
         if self._timer is not None:
             timer, self._timer = self._timer, None
             self.window.after_cancel(timer)
