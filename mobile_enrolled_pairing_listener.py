@@ -54,7 +54,7 @@ class EnrolledPairingHandoff:
 class _PairingRelease:
     def __init__(self, owner, connection, *, target, deadline):
         self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
-        self.attempted = self.complete = self.pairing_committed = False
+        self.attempted = self.complete = self.candidate_committed = self.pairing_committed = False
 
     def write_once(self, reply, witness, *, scope=None, text_permission=None):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
@@ -170,7 +170,8 @@ class _EnrolledPairingListener:
             located = "complete" if release.complete else "unconfirmed" if release.attempted else "not_attempted"
             with self._lock:
                 self._latest = EnrolledPairingHandoff(
-                    target, located, bool(release.complete and target == REDEEM_ROUTE and result.status == 200),
+                    target, located, bool(release.candidate_committed or
+                                          (release.complete and target == REDEEM_ROUTE and result.status == 200)),
                     release.pairing_committed)
             # Never fall back to another response, including after failed SQL
             # commit following a full, already queued *provisional* packet.

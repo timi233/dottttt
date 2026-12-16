@@ -18,7 +18,7 @@ import re
 from secrets import token_bytes
 import sqlite3
 from threading import Lock
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 from mobile_coordinator_device_proof import _DesktopVerifier, _issuer, _REGISTRY as _DESKTOP_DB
 from mobile_enrolled_phone_identity import (
@@ -45,6 +45,26 @@ ENROLLED_BOOTSTRAP_ROUTE = Action.ENROLLED_BOOTSTRAP.value
 ENROLLED_BOOTSTRAP_HEADER = "x-dot-mobile-enrolled-bootstrap"
 _COOKIE = re.compile(ENROLLED_COOKIE + r"=([A-Za-z0-9_-]{43})")
 _ATTEMPT = re.compile(r"[a-f0-9]{32}")
+_RECOVERY_COOKIE_PREFIX = ENROLLED_COOKIE + "-a-"
+_RECOVERY_COOKIE = re.compile(r"(" + _RECOVERY_COOKIE_PREFIX + r"[a-f0-9]{32})=([A-Za-z0-9_-]{43})")
+_RECOVERY_BUDGET = 4  # Maximum offered candidates and cookies for this native owner's lifetime.
+_RECOVERY_SECONDS = 300
+
+
+def _recovery_cookies(header):
+    """A bounded, single Cookie field. Never discard duplicates or choose first/last."""
+    if header is None:
+        return ()
+    items = header.split("; ", _RECOVERY_BUDGET)
+    if len(items) > _RECOVERY_BUDGET:
+        raise _Decline
+    found = {}
+    for item in items:
+        match = _RECOVERY_COOKIE.fullmatch(item)
+        if match is None or match[1] in found:
+            raise _Decline
+        found[match[1]] = _digest("session", match[2])
+    return tuple(found.items())
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -55,6 +75,7 @@ class _Candidate:
     csrf: bytes
     pending_until: int
     local_deadline: float
+    cookie_name: str = ENROLLED_COOKIE
 
 
 def _attempt(body):
@@ -77,7 +98,9 @@ def _token():
 
 
 class _EnrolledPairing:
-    def __init__(self, *, endpoint, phone, listener, desktop, sessions, sources):
+    def __init__(self, *, endpoint, phone, listener, desktop, sessions, sources, recover_abandoned):
+        self._recover_abandoned = recover_abandoned
+        self._close_clean = False
         self.endpoint, self._phone, self._listener = endpoint, phone, listener
         self._desktop, self._sessions, self._sources = desktop, sessions, sources
         self._pid, self._lock, self._closed = os.getpid(), Lock(), False
@@ -193,6 +216,33 @@ class _EnrolledPairing:
                 device_id TEXT NOT NULL, session_digest BLOB NOT NULL, attempt_id TEXT NOT NULL,
                 workspace BLOB NOT NULL, thread_id TEXT NOT NULL, thread_stamp BLOB NOT NULL,
                 generation BLOB NOT NULL, expires_at INTEGER NOT NULL)""")
+            if self._recover_abandoned:
+                # Digests in this fresh process-owned store are inert markers,
+                # never session credentials. No reuse/rehydration at startup.
+                db.execute("""CREATE TABLE main.mobile_enrolled_abandoned(
+                    cookie_name TEXT PRIMARY KEY, authority BLOB NOT NULL,
+                    attempt_id TEXT NOT NULL UNIQUE, session_digest BLOB NOT NULL UNIQUE,
+                    recover_until INTEGER NOT NULL, recover_before_ns INTEGER NOT NULL)""")
+
+    def _recovery_available(self, db):
+        if not self._recover_abandoned:
+            return True
+        row = db.execute("SELECT count(*) FROM main.mobile_enrolled_abandoned").fetchone()
+        return row is not None and type(row[0]) is int and 0 <= row[0] < _RECOVERY_BUDGET
+
+    def _check_abandoned_cookies(self, db, now, cookies, *, for_pairing=False):
+        if not cookies:
+            return
+        if not self._recover_abandoned:
+            raise _Decline
+        checked = monotonic_ns() if for_pairing else None
+        for name, digest in cookies:
+            row = db.execute("""SELECT session_digest,recover_until,recover_before_ns
+                FROM main.mobile_enrolled_abandoned WHERE authority=? AND cookie_name=?""",
+                             (self._commitment, name)).fetchone()
+            if (row is None or not _same_bytes(digest, row[0], 32)
+                    or for_pairing and not (now < row[1] and checked < row[2])):
+                raise _Decline
 
     def _reset(self):
         self._invite = self._claim = self._shown = None
@@ -213,6 +263,8 @@ class _EnrolledPairing:
                     return None
                 secret = _token()
                 with self._tx() as (db, now):
+                    if not self._recovery_available(db):
+                        raise _Decline
                     db.execute("UPDATE main.mobile_meta SET last_time=? WHERE one=1", (now,))
                 self._reset()
                 self._invite = (_digest("invite", secret), now + INVITE_TTL_S, monotonic() + INVITE_TTL_S)
@@ -269,7 +321,9 @@ class _EnrolledPairing:
                     or self._activation is not None or self._paired is not None):
                 return False
             try:
-                with self._tx() as (db, _):
+                with self._tx() as (db, now):
+                    if self._recover_abandoned and not self._recovery_available(db):
+                        raise _Decline
                     count = db.execute("""UPDATE main.mobile_enrolled_binding
                         SET device_id=NULL,session_digest=NULL,pending_until=NULL,attempt_id=NULL,csrf_digest=NULL
                         WHERE one=1 AND authority=? AND device_id=? AND session_digest=? AND pending_until=?
@@ -279,6 +333,14 @@ class _EnrolledPairing:
                          shown.attempt, shown.csrf)).rowcount
                     if count != 1:
                         raise _Decline
+                    if self._recover_abandoned:
+                        if shown.cookie_name != _RECOVERY_COOKIE_PREFIX + shown.attempt:
+                            raise _Decline
+                        db.execute("""INSERT INTO main.mobile_enrolled_abandoned
+                            (cookie_name,authority,attempt_id,session_digest,recover_until,recover_before_ns)
+                            VALUES (?,?,?,?,?,?)""", (shown.cookie_name, self._commitment, shown.attempt,
+                                shown.session, now + _RECOVERY_SECONDS,
+                                monotonic_ns() + _RECOVERY_SECONDS * 1_000_000_000))
                 # Never report abandonment, discard the old candidate or
                 # allow a new invitation after an unconfirmed SQLite write.
                 self._candidate = None
@@ -303,7 +365,10 @@ class _EnrolledPairing:
                     raise _Decline
                 transaction = self._tx(app=self._scope_owner, read_fence=text_take and not relay_send)
             else:
-                transaction = self._tx(read_fence=text_take or proof.action in ENROLLED_PAIRING_ASSET_ACTIONS)
+                recovery_egress = (self._recover_abandoned and proof.action is Action.PAIR_REDEEM
+                                   and phase is Phase.FINALIZATION)
+                transaction = self._tx(read_fence=text_take or recovery_egress
+                                       or proof.action in ENROLLED_PAIRING_ASSET_ACTIONS)
             with transaction as (db, now):
                 if (witness.principal is not self._principal or witness.pin is not self._phone_pin
                         or not _same_bytes(witness.epoch, self._phone_epoch, 32)
@@ -332,7 +397,7 @@ class _EnrolledPairing:
     def _match_claim(self, digest, now):
         return self._pending(now) and self._approved and compare_digest(digest, self._claim)
 
-    def _claim_reply(self, connection, proof, secret, release):
+    def _claim_reply(self, connection, proof, secret, release, abandoned=()):
         presented = _digest("invite", secret)
         claim_secret = _token()
         code = f"{int.from_bytes(token_bytes(4), 'big') % 1_000_000:06d}"
@@ -344,6 +409,7 @@ class _EnrolledPairing:
         try:
             for phase in (Phase.MUTATION, Phase.FINALIZATION):
                 with self._take(connection, proof, phase) as (db, now, witness):
+                    self._check_abandoned_cookies(db, now, abandoned, for_pairing=True)
                     self._pending(now)
                     if (self._invite is None or self._claim is not None
                             or not compare_digest(presented, self._invite[0])):
@@ -406,6 +472,54 @@ class _EnrolledPairing:
             # Ambiguous finalization never re-arms the approved exchange.
             self._reset()
 
+    def _recovery_redeem_reply(self, connection, proof, secret, release, abandoned):
+        # A provisional response can be delayed arbitrarily. A distinct
+        # cookie name prevents it changing a later attempt. Never put a
+        # cookie on wire before that exact still-unactivated row commits.
+        presented = _digest("claim", secret)
+        device, session, csrf = token_bytes(16).hex(), _token(), _token()
+        digest, csrf_digest = _digest("session", session), _digest("csrf", csrf)
+        with self._take(connection, proof, Phase.MUTATION) as (db, now, _):
+            self._check_abandoned_cookies(db, now, abandoned, for_pairing=True)
+            if not self._match_claim(presented, now) or not self._recovery_available(db):
+                raise _Decline
+            attempt = self._shown.pair_id
+            name = _RECOVERY_COOKIE_PREFIX + attempt
+            if db.execute("""SELECT 1 FROM main.mobile_enrolled_abandoned
+                WHERE cookie_name=? OR session_digest=? OR attempt_id=?""",
+                          (name, digest, attempt)).fetchone():
+                raise _Decline
+            pending = min(now + 60, self._invite[1])
+            candidate = _Candidate(device, attempt, digest, csrf_digest, pending,
+                                   min(monotonic() + pending - now, self._invite[2]), name)
+            db.execute("UPDATE main.mobile_meta SET last_time=? WHERE one=1", (now,))
+            if db.execute("""UPDATE main.mobile_enrolled_binding
+                SET device_id=?,session_digest=?,pending_until=?,attempt_id=?,csrf_digest=?
+                WHERE one=1 AND authority=? AND device_id IS NULL AND session_digest IS NULL
+                    AND pending_until IS NULL AND attempt_id IS NULL AND csrf_digest IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM main.mobile_device)""",
+                          (device, digest, pending, attempt, csrf_digest, self._commitment)).rowcount != 1:
+                raise _Decline
+            sampled = self._sessions._read_clock()
+            self._last_wall = max(self._last_wall, sampled)
+            if not now <= sampled < pending or not monotonic() < candidate.local_deadline:
+                raise _Decline
+        self._candidate = candidate
+        self._reset()  # No REDEEM replay, even when the response never arrives.
+        release.candidate_committed = True  # Historical mutation, not delivery or activation.
+        payload = {"state": "provisional", "attempt": attempt}
+        result = _reply(200, json.dumps(payload, separators=(",", ":")).encode("ascii"),
+                        f"{name}={session}; Path=/; Secure; HttpOnly; SameSite=Strict")
+        with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
+            self._check_abandoned_cookies(db, now, abandoned, for_pairing=True)
+            if (self._candidate is not candidate or self._activation is not None
+                    or self._candidate_state(db, candidate) != pending
+                    or not now < pending or not monotonic() < candidate.local_deadline
+                    or db.execute("SELECT 1 FROM main.mobile_device LIMIT 1").fetchone() is not None
+                    or not release.write_once(result, witness)):
+                raise _Decline
+        return result
+
     def _candidate_state(self, db, candidate):
         row = db.execute("""SELECT pending_until FROM main.mobile_enrolled_binding
             WHERE one=1 AND authority=? AND device_id=? AND attempt_id=? AND session_digest=? AND csrf_digest=?""",
@@ -424,13 +538,14 @@ class _EnrolledPairing:
                          (candidate.device, candidate.session, candidate.csrf)).fetchone()
         return row is not None and row == self._activation[:2] and now < min(row)
 
-    def _confirm_reply(self, connection, proof, attempt, cookie_digest, release):
+    def _confirm_reply(self, connection, proof, attempt, cookie_digest, release, abandoned=()):
         candidate = self._candidate
         if (candidate is None or not compare_digest(attempt, candidate.attempt)
                 or not _same_bytes(cookie_digest, candidate.session, 32)):
             raise _Decline
         activated = None
         with self._take(connection, proof, Phase.MUTATION) as (db, now, _):
+            self._check_abandoned_cookies(db, now, abandoned)
             pending = self._candidate_state(db, candidate)
             if pending is None:
                 if not self._confirmed(db, candidate, now):
@@ -459,17 +574,19 @@ class _EnrolledPairing:
         result = _reply(200, json.dumps({"state": "paired", "attempt": attempt},
                                         separators=(",", ":")).encode("ascii"))
         with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
+            self._check_abandoned_cookies(db, now, abandoned)
             if not self._confirmed(db, candidate, now) or not release.write_once(result, witness):
                 raise _Decline
         return result
 
-    def _boot_reply(self, connection, proof, cookie_digest, release):
+    def _boot_reply(self, connection, proof, cookie_digest, release, abandoned=()):
         candidate, owner = self._candidate, self._scope_owner
         if candidate is None or owner is None or not _same_bytes(cookie_digest, candidate.session, 32):
             raise _Decline
         original = None
         for phase in (Phase.MUTATION, Phase.FINALIZATION):
             with self._take(connection, proof, phase) as (db, now, witness):
+                self._check_abandoned_cookies(db, now, abandoned)
                 scope = owner._ready(db, now, candidate)
                 if scope is None:
                     raise _Decline
@@ -484,7 +601,7 @@ class _EnrolledPairing:
                     raise _Decline
         return result
 
-    def _text_reply(self, connection, proof, selection, cookie_digest, release):
+    def _text_reply(self, connection, proof, selection, cookie_digest, release, abandoned=()):
         from mobile_enrolled_text import _wire_available, _wire_projection
         candidate, channel = self._candidate, self._text_channel
         if candidate is None or channel is None or not _same_bytes(cookie_digest, candidate.session, 32):
@@ -492,6 +609,7 @@ class _EnrolledPairing:
         operation, text, selector = selection
         reading = proof.action is Action.ENROLLED_REPLY
         with self._take(connection, proof, Phase.MUTATION) as (db, now, _):
+            self._check_abandoned_cookies(db, now, abandoned)
             if reading:
                 permit = channel._active(db, now, attached=True)
                 job = channel._job
@@ -506,6 +624,7 @@ class _EnrolledPairing:
         if not reading:
             channel._after_admit(job)
         with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
+            self._check_abandoned_cookies(db, now, abandoned)
             if channel._job is not job or channel._active(db, now, attached=True) is not permit:
                 raise _Decline
             if job is None:
@@ -566,12 +685,24 @@ class _EnrolledPairing:
                 or marker is not None and headers.get(marker) != "v1"
                 or not _same_origin_fetch(headers, _fetch_fields(headers), allowed_modes=("same-origin",))):
             return _DENIED
-        if text_action or action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP):
-            # Fresh mTLS and live bound activity, not a cookie-only status.
-            cookie = _COOKIE.fullmatch(headers.get("cookie", ""))
-            if cookie is None or release is None:
+        uses_session = text_action or action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP)
+        cookie_digest, cookie_pairs = None, ()
+        if self._recover_abandoned:
+            if release is None:
+                return _DENIED  # This option only exists on the separately owned TLS listener.
+            try:
+                cookie_pairs = _recovery_cookies(headers.get("cookie"))
+            except _Decline:
                 return _DENIED
-            cookie_digest = _digest("session", cookie[1])
+        if uses_session:
+            # Fresh mTLS and live bound activity, not a cookie-only status.
+            if not self._recover_abandoned:
+                cookie = _COOKIE.fullmatch(headers.get("cookie", ""))
+                if cookie is None or release is None:
+                    return _DENIED
+                cookie_digest = _digest("session", cookie[1])
+            elif not cookie_pairs:
+                return _DENIED
             if text_action:
                 selection = _parse(action, body)
                 if selection is None:
@@ -584,7 +715,7 @@ class _EnrolledPairing:
                 return _DENIED
         else:
             secret = _pair_secret(body, "invite" if action is Action.PAIR_CLAIM else "claim")
-            if secret is None or "cookie" in headers:
+            if secret is None or not self._recover_abandoned and "cookie" in headers:
                 return _DENIED
         try:
             proof = self._gate.capture_request(connection, action=action, same_principal=self._principal,
@@ -599,16 +730,25 @@ class _EnrolledPairing:
                                 or release.owner is not self._transport or release.connection is not connection
                                 or release.deadline != deadline or release.target != raw_target):
                             return _DENIED
-                    if text_action:
-                        return self._text_reply(connection, proof, selection, cookie_digest, release)
-                    if action is Action.ENROLLED_BOOTSTRAP:
-                        return self._boot_reply(connection, proof, cookie_digest, release)
-                    if action is Action.PAIR_CONFIRM:
-                        return self._confirm_reply(connection, proof, secret, cookie_digest, release)
+                    if uses_session:
+                        if self._recover_abandoned:
+                            name = self._candidate.cookie_name if self._candidate is not None else None
+                            cookie_digest = next((digest for key, digest in cookie_pairs if key == name), None)
+                            if cookie_digest is None:
+                                return _DENIED
+                            cookie_pairs = tuple((key, digest) for key, digest in cookie_pairs if key != name)
+                        if text_action:
+                            return self._text_reply(connection, proof, selection, cookie_digest, release, cookie_pairs)
+                        if action is Action.ENROLLED_BOOTSTRAP:
+                            return self._boot_reply(connection, proof, cookie_digest, release, cookie_pairs)
+                        return self._confirm_reply(connection, proof, secret, cookie_digest, release, cookie_pairs)
                     if self._candidate is not None:
                         return _DENIED
-                    take = self._claim_reply if action is Action.PAIR_CLAIM else self._redeem_reply
-                    return take(connection, proof, secret, release)
+                    if action is Action.PAIR_CLAIM:
+                        return self._claim_reply(connection, proof, secret, release, cookie_pairs)
+                    if self._recover_abandoned:
+                        return self._recovery_redeem_reply(connection, proof, secret, release, cookie_pairs)
+                    return self._redeem_reply(connection, proof, secret, release)
                 finally:
                     self._lock.release()
         except _REFUSED:
@@ -665,7 +805,14 @@ class _EnrolledPairing:
             self._joined = None
         target = self._candidate or self._paired
         if target is None:
-            return True
+            if not self._recover_abandoned:
+                return True
+            try:
+                with self._tx(active=False) as (db, _):
+                    db.execute("DELETE FROM main.mobile_enrolled_abandoned WHERE authority=?", (self._commitment,))
+                return True
+            except _REFUSED:
+                return False
         if self._candidate is not None:
             device, cookie = target.device, target.session
         else:
@@ -689,6 +836,8 @@ class _EnrolledPairing:
                            "AND device_id=? AND session_digest=?", (self._commitment, device, cookie))
                 db.execute("DELETE FROM main.mobile_device WHERE device_id=? AND session_digest=?",
                            (device, cookie))
+                if self._recover_abandoned:
+                    db.execute("DELETE FROM main.mobile_enrolled_abandoned WHERE authority=?", (self._commitment,))
             self._candidate = self._paired = self._activation = None
             return True
         except _REFUSED:
@@ -700,9 +849,11 @@ class _EnrolledPairing:
             return False
         with self._lock:
             if self._closed:
+                if self._recover_abandoned:
+                    return self._close_clean
                 return self._paired is None and self._candidate is None
             self._gate.close()
-            result = self._retire()
+            result = self._close_clean = self._retire()
             self._closed = True
             self._handles.close()
             return result
@@ -715,9 +866,9 @@ class _EnrolledPairing:
 
 
 def open_enrolled_pairing(*, enabled=False, confirmed=False, endpoint=None, phone_verifier=None,
-                          phone_listener=None, desktop_verifier=None, sessions=None):
-    """Opt in only with trusted typed inputs and a dedicated, fresh private store."""
-    if (enabled is not True or confirmed is not True or os.name != "posix"
+                          phone_listener=None, desktop_verifier=None, sessions=None, recover_abandoned=False):
+    """Optional same-browser flow requires an explicit native opt-in and fresh private store."""
+    if (enabled is not True or confirmed is not True or type(recover_abandoned) is not bool or os.name != "posix"
             or type(endpoint) is not TrustedMobileEndpoint or type(phone_verifier) is not _PhoneVerifier
             or type(phone_listener) is not PhoneListenerTrustProfile
             or type(desktop_verifier) is not _DesktopVerifier or type(sessions) is not MobileSessionStore):
@@ -735,7 +886,8 @@ def open_enrolled_pairing(*, enabled=False, confirmed=False, endpoint=None, phon
             if len({s.file_id for s in sources}) != 3:
                 return None
             pairing = _EnrolledPairing(endpoint=endpoint, phone=phone_verifier, listener=phone_listener,
-                                       desktop=desktop_verifier, sessions=sessions, sources=sources)
+                                       desktop=desktop_verifier, sessions=sessions, sources=sources,
+                                       recover_abandoned=recover_abandoned)
             pairing._initialize()
             pairing._handles = stack.pop_all()
             return pairing

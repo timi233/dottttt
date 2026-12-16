@@ -64,6 +64,8 @@ def _read_view(owner, listener):
             elif pairing._pending(now):
                 view = (_PairingView("waiting") if pairing._approved else
                         _PairingView("comparison", comparison=pairing._shown))
+            elif not pairing._recovery_available(db):
+                view = _PairingView("budget_exhausted")
             else:
                 view = _PairingView("idle")
         return view
@@ -192,6 +194,7 @@ class _EnrolledPairingDialog(tk.Toplevel):
             "waiting": "电脑已同意，请回到手机确认。尚未完成配对。",
             "paired": "设备已配对 · 不代表当前在线",
             "ended": "本次配对已失效或已结束，未恢复之前的授权。",
+            "budget_exhausted": "本次私有配对已达到尝试上限。请结束当前连接后，从新的浏览会话重新开始。",
             "unavailable": "暂时无法核对配对状态；没有显示上次结果。",
         }[state])
         self._make_invite.state(["!disabled" if state == "idle" else "disabled"])
@@ -265,7 +268,8 @@ class _EnrolledPairingDialog(tk.Toplevel):
         abandoned = self._owner._pairing.abandon_provisional(shown, confirmed=True)
         self._notice.set("已放弃这次未完成配对。要重新配对，请生成新的邀请码。" if abandoned else
                          "暂时不能安全放弃这次配对，请重新核对。")
-        self._refresh()
+        if self._refresh().state == "budget_exhausted" and abandoned:
+            self._notice.set("已放弃这次未完成配对。")
 
     def destroy(self):
         if self._closed:
