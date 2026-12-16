@@ -138,7 +138,7 @@ const names={collecting:'收集中',queued:'已排队',running:'处理中',compl
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
-let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='';
+let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
 const isWorkbook=filename=>typeof filename==='string'&&/\.xlsx$/i.test(filename);
 const notice=text=>{el('notice').textContent=text};
@@ -527,6 +527,14 @@ function chronologyFormatExample(task){
  if(task.chronology_format_hint==='version')return '版本号：1.10';
  return '';
 }
+function drawResult(task,withheld){
+ const panel=el('result'),result=task?.result,visible=!!result&&!withheld;
+ const text=visible?result.text||'':'',key=visible?JSON.stringify([task.batch_id,sourceSet,result.mode]):'';
+ panel.hidden=!visible;
+ // Preserve a person's selection for copying citations during an unchanged
+ // poll, but retire it if the task, source set, mode or visible text changes.
+ if(key!==resultKey||panel.textContent!==text){panel.textContent=text;resultKey=key;}
+}
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
@@ -546,6 +554,7 @@ function draw(){
  drawSources(task,withheld);
  drawWordCitations(task,withheld);
  drawXlsxCitations(task,withheld);
+ drawResult(task,withheld);
  const formExample=chronologyFormatExample(task);
  el('chronologyFormatHelp').hidden=!formExample;
  el('chronologyFormatExample').textContent=formExample?formExample+'\n说明：仅记录备注':'';
@@ -568,14 +577,13 @@ function draw(){
  el('add').hidden=task.state!=='collecting'||task.inline_collecting===true;el('picker').disabled=busy;el('upload').disabled=busy;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
- el('result').hidden=!r||withheld;
  el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld;
  el('draftNote').hidden=withheld||!(hasSources&&r.mode==='local-model');
  el('hint').classList.toggle('withheld',withheld);
  const label=withheld?'附件问答 · 未给出结论':hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):
    (r?.mode==='offline'?'离线核对（未调用模型）':'本机模型回答');
  const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:label};
- el('hint').textContent=task.inline_collecting===true?'请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。':hints[task.state]||'';el('result').textContent=withheld?'':r?.text||'';
+ el('hint').textContent=task.inline_collecting===true?'请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。':hints[task.state]||'';
 }
 async function refresh(){
  const request=++epoch;const data=await api('');if(epoch!==request)return;

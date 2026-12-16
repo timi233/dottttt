@@ -4,6 +4,7 @@ Run with a private X11 display. The picker supplies only synthetic file paths.
 The app's installed-client adapter, loopback HTTP, and SQLite are unmodified.
 """
 from contextlib import closing
+import gc
 from hashlib import sha256
 import os
 from socket import socket
@@ -32,6 +33,9 @@ class UnixNativeAttachmentEntry(unittest.TestCase):
                               "--chat-model-port", str(reserved.getsockname()[1])])
 
     def check_entry(self, argv=()):
+        # Collect any retired Tk interpreter on its owner thread after this
+        # fixture returns, before the next entry starts service workers.
+        self.addCleanup(gc.collect)
         offer_dismissed = False
         with TemporaryDirectory(prefix="dot-native-attachment-") as tmp:
             folder = Path(tmp)

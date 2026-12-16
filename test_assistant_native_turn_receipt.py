@@ -129,6 +129,64 @@ class NativeTurnReceiptTests(unittest.TestCase):
     def test_late_exact_receipt_preserves_the_changed_editor(self):
         self.exercise("changed-draft", saved=True, edited=True)
 
+    def test_explicit_retry_is_still_scoped_after_sending_in_another_conversation(self):
+        import tkinter as tk
+
+        tmp = self.enterContext(TemporaryDirectory(prefix="native-turn-switch-"))
+        port = self.enterContext(running_service(Path(tmp) / "assistant.sqlite"))
+        client = AssistantAPI(port)
+        original, second = [client.request(BASE + "/threads", {"title": title})["id"]
+                            for title in ("原本的合成会话", "另一个合成会话")]
+        other_text = "另一会话的合成消息"
+        attempts, checks = [], []
+        path = thread_path(original) + "/turns"
+
+        class LoseFirstReceipt(AssistantAPI):
+            def chat_post(self, target, packet):
+                if target != path:
+                    return super().chat_post(target, packet)
+                attempts.append(dict(packet))
+                received = super().chat_post(target, packet)
+                if len(attempts) == 1:
+                    raise ClientError("合成测试丢失回复。")
+                return received
+
+            def request(self, target, data=None, **options):
+                if target.startswith(path + "/") and data is None:
+                    checks.append(target)
+                    raise ClientError("合成测试暂时无法核对。")
+                return super().request(target, data, **options)
+
+        root = tk.Tk()
+        self.addCleanup(self.close_tk, root)
+        app = AssistantWindow(root, LoseFirstReceipt(port))
+        self.wait_tk(root, lambda: app.snapshot.get("turn_resume_enabled") is True and not app.active)
+
+        app.activate(original)
+        self.wait_tk(root, lambda: not app.active)
+        app.compose.insert("1.0", PROMPT)
+        app.send_button.invoke()
+        self.wait_tk(root, lambda: len(checks) == 1 and not app.active)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT)
+
+        app.activate(second)
+        self.wait_tk(root, lambda: not app.active)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+        app.compose.insert("1.0", other_text)
+        app.send_button.invoke()
+        self.wait_tk(root, lambda: not app.active and not app.compose.get("1.0", "end-1c"))
+
+        app.activate(original)
+        self.wait_tk(root, lambda: not app.active)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT)
+        app.send_button.invoke()
+        self.wait_tk(root, lambda: len(attempts) == 2 and not app.active)
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(checks, [path + "/" + attempts[0]["id"]])
+        for identifier, want in ((original, PROMPT), (second, other_text)):
+            self.assertEqual([row["text"] for row in client.request(thread_path(identifier))["messages"]
+                              if row["role"] == "user"], [want])
+
 
 if __name__ == "__main__":
     unittest.main()

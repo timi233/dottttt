@@ -26,8 +26,7 @@ import test_mobile_windows_owned_sqlite_scope as scope
 import windows_launcher
 
 
-@unittest.skipUnless(os.name in ("nt", "posix"), "Windows NTFS or portable fixture")
-class OfflineBackendPrebinding(unittest.TestCase):
+class _OfflineBackendFixture:
     _privatize = scope.OwnedSQLiteScopeTests.privatize
 
     def setUp(self):
@@ -71,7 +70,7 @@ class OfflineBackendPrebinding(unittest.TestCase):
     def _manifest(self):
         return {path.name: path.read_bytes() for path in self.root.iterdir()}
 
-    def _sample(self, httpd, paths, opened):
+    def _bound_connections(self, httpd, opened):
         work, store = httpd.workbench, httpd.assistant.store
         self.assertIs(type(work), server.Workbench)
         self.assertIs(type(store), AssistantStore)
@@ -81,6 +80,11 @@ class OfflineBackendPrebinding(unittest.TestCase):
         self.assertEqual(len({id(db) for db in bound}), len(bound))
         for db, label in zip(bound, ("lease", "app", "app", "app")):
             self.assertTrue(any(db is conn and label == purpose for purpose, conn in opened))
+        return bound
+
+    def _sample(self, httpd, paths, opened):
+        bound = self._bound_connections(httpd, opened)
+        work, store = httpd.workbench, httpd.assistant.store
         # The ordinary startup has already started the reminder worker. Only
         # this empty scratch sample may wait for those locks; no live service
         # may be parked or have its callbacks changed based on this fixture.
@@ -118,7 +122,9 @@ class OfflineBackendPrebinding(unittest.TestCase):
             self.assertEqual(tuple(db.total_changes for db in bound), changes)
         return bound
 
-    def _run_backend(self, *, probe=False):
+    def _run_backend(self, *, probe=False, after_ready=None):
+        self.assertTrue(after_ready is None or probe)
+        guarded_paths = None
         timeline, opened, errors = [], [], []
         real_connect, real_serve = sqlite3.connect, server.serve
         backend = windows_launcher.Backend(self.app, 8765)
@@ -130,12 +136,23 @@ class OfflineBackendPrebinding(unittest.TestCase):
             check_owner()
             label = {str(self.lease): "lease", str(self.app): "app"}.get(os.fspath(db))
             if (label is None or (probe and "pinned" not in timeline)
-                    or "sample" in timeline or "network-double-done" in timeline):
+                    or "sample" in timeline or "post-start slot" in timeline or "network-double-done" in timeline):
                 self._deny()
             connection = real_connect(db, *args, **kwargs)
             opened.append((label, connection))
             timeline.append(label)
             return connection
+
+        def no_network_loop():
+            check_owner()
+            # Only the finite test double drains here, after the real on_ready
+            # callback. Ordinary serve_forever and the launcher remain unchanged.
+            if after_ready is not None:
+                self.assertIsNotNone(guarded_paths)
+                timeline.append("post-start slot")
+                after_ready(backend._server, guarded_paths, opened)
+                timeline.append("retired post-start slot")
+            timeline.append("network-double-done")
 
         def offline_http(address, handler):
             check_owner()
@@ -144,7 +161,7 @@ class OfflineBackendPrebinding(unittest.TestCase):
             timeline.append("constructed HTTP double")
             return SimpleNamespace(
                 server_port=8765,
-                serve_forever=lambda: timeline.append("network-double-done"),
+                serve_forever=no_network_loop,
                 server_close=lambda: timeline.append("closed HTTP double"),
             )
 
@@ -168,10 +185,14 @@ class OfflineBackendPrebinding(unittest.TestCase):
                     bound = ()
 
                     def ready(httpd):
-                        nonlocal bound
-                        timeline.append("sample")
-                        bound = self._sample(httpd, paths, opened)
-                        timeline.append("retired sample")
+                        nonlocal bound, guarded_paths
+                        if after_ready is None:
+                            timeline.append("sample")
+                            bound = self._sample(httpd, paths, opened)
+                            timeline.append("retired sample")
+                        else:
+                            bound = self._bound_connections(httpd, opened)
+                            guarded_paths = paths
                         on_ready(httpd)
 
                     real_serve(db, port, model, model_url, on_ready=ready)
@@ -213,6 +234,9 @@ class OfflineBackendPrebinding(unittest.TestCase):
         self.assertEqual(self.effects, [])
         return result, timeline
 
+
+@unittest.skipUnless(os.name in ("nt", "posix"), "Windows NTFS or portable fixture")
+class OfflineBackendPrebinding(_OfflineBackendFixture, unittest.TestCase):
     def test_ordinary_backend_default_has_no_prebinding(self):
         self._seed("zero")
         self.assertEqual(self.lease.stat().st_size, 0)

@@ -237,11 +237,19 @@ class ReviewPhoneBrowser(unittest.TestCase):
                     recover.press("Enter")
                 else:
                     recover.tap()
+                original = page.get_by_role("textbox", name="本次消息的原文（仅供查看）")
+                expect(original).to_be_visible()
                 expect(draft).to_have_value(message)
                 expect(draft).to_have_js_property("readOnly", True)
                 expect(page.locator("#connection-title")).to_have_text("本次请求已结束")
+                expect(send).to_be_hidden()
                 expect(send).to_be_disabled()
+                self.assertEqual(draft.evaluate("""node => {
+                    node.select();
+                    return node.value.slice(node.selectionStart, node.selectionEnd);
+                }"""), message)
                 draft.press("Control+Enter")
+                draft.evaluate("node => node.form.requestSubmit()")
                 expected = [SEND_ROUTE, REPLY_ROUTE] if case != "decline" else [SEND_ROUTE, REPLY_ROUTE, REPLY_ROUTE]
                 self.assertEqual([route for route, _ in requests], expected)
                 self.assertTrue(all(packet == {"thread_id": scope["thread_id"], "operation_id": op}
@@ -250,5 +258,7 @@ class ReviewPhoneBrowser(unittest.TestCase):
                 self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
                 page.locator("#connection-action").tap()
                 expect(draft).to_have_value("")
+                expect(draft).to_be_disabled()
+                expect(original).to_have_count(0)
                 expect(page.locator("[data-el=question]")).to_have_text("")
                 self.assertEqual([route for route, _ in requests], expected)

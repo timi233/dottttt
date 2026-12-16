@@ -375,8 +375,8 @@ const MARKUP = `
         <p class="mc-help" data-el="help" aria-live="polite">这一条会发到桌面已授权的对话。</p>
         <textarea data-el="draft" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
           autocomplete="off" spellcheck="false" autocapitalize="off" disabled></textarea>
-        <div class="mc-controls">
-          <p class="mc-shortcut" data-el="shortcut">Ctrl / ⌘ + Enter 发送</p>
+        <div class="mc-controls" data-el="controls">
+          <p class="mc-shortcut">Ctrl / ⌘ + Enter 发送</p>
           <span class="mc-count" data-el="count" aria-hidden="true"></span>
           <button type="submit" class="mc-button mc-primary" data-el="send"
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
@@ -420,6 +420,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   const draftAttributes = [...elements.draft.attributes].filter(({name}) => name !== 'disabled')
     .map(({name, value}) => [name, value]);
   const defaultHelp = elements.help.textContent;
+  const defaultLabel = elements.label.textContent;
   let draftActive = false;
   let composing = false;
   let keyboardFocus = null;
@@ -508,6 +509,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const active = writable || held;
     if (draftActive !== active) replaceDraft(active);
     elements.draft.readOnly = held;
+    const label = held ? '本次消息的原文（仅供查看）' : defaultLabel;
+    if (elements.label.textContent !== label) elements.label.textContent = label;
+    elements.controls.hidden = held;
     const [title, explanation] = COPY[view.phase];
     const help = view.recovering && view.phase === 'relay_read_interrupted'
       ? '恢复连接后再点「找回上一条」，不会重新发送。'
@@ -551,7 +555,6 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const checkText = view.recovering ? '找回上一条' : '查看回复';
     if (elements.check.textContent !== checkText) elements.check.textContent = checkText;
     elements.retry.hidden = view.recovering || !CAN_RETRY.has(view.phase);
-    elements.shortcut.hidden = held;
     elements.revise.hidden = !view.question || !RELAY_RECOVER.has(view.phase);
     const reviseText = view.phase === 'relay_expired' ? '取回为草稿' : '查看原文';
     if (elements.revise.textContent !== reviseText) elements.revise.textContent = reviseText;

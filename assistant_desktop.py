@@ -451,7 +451,7 @@ class AssistantWindow:
         self.proposal_version = 0
         self.tracked_turn_version = 0
         self.tracked_turn = None
-        self.unacknowledged_turn = None
+        self.unacknowledged_turns = {}
         self.tracked_frame = ttk.LabelFrame(conv, text="未完成的回复", padding=8)
         self.tracked_text = tk.StringVar()
         ttk.Label(self.tracked_frame, textvariable=self.tracked_text, wraplength=460).pack(anchor="w")
@@ -1358,7 +1358,7 @@ class AssistantWindow:
             return
         created, tracked = [], []
         resume_enabled = self.snapshot.get("turn_resume_enabled")
-        unacknowledged = self.unacknowledged_turn
+        unacknowledged = self.unacknowledged_turns.get(initial)
         proposal_enabled = self.snapshot.get("chat_proposals_enabled") and not as_chat
         explicit_timezone = self.proposal_timezone.get().strip()
         def work():
@@ -1384,7 +1384,7 @@ class AssistantWindow:
             identifier, doc = pair
             proposal_state = doc.get("status")
             if tracked:
-                self.unacknowledged_turn = None
+                self.unacknowledged_turns.pop(identifier, None)
             if proposal_state in ("clarify", "proposal"):
                 if self.chat_id not in (initial, identifier):
                     return
@@ -1419,17 +1419,20 @@ class AssistantWindow:
             if created and self.chat_id is None:
                 self.chat_id = created[0]
             self.status.set(msg)
-            if tracked and self.chat_id == tracked[0][0]:
+            if tracked:
                 identifier, op = tracked[0]
                 awaiting = (identifier, text, op)
-                self.unacknowledged_turn = awaiting
+                self.unacknowledged_turns[identifier] = awaiting
+                if self.chat_id != identifier:
+                    self.refresh()
+                    return
                 self.status.set(msg + " 请先核对已存消息或待继续回复，不要重复发送。")
 
                 def checked(doc):
-                    if (self.chat_id != identifier or self.unacknowledged_turn != awaiting
+                    if (self.chat_id != identifier or self.unacknowledged_turns.get(identifier) != awaiting
                             or "send" in self.active or not _matches_chat_turn_receipt(doc, identifier, op, text)):
                         return
-                    self.unacknowledged_turn = None
+                    self.unacknowledged_turns.pop(identifier, None)
                     if (not self.attachment_drafts.get(identifier)
                             and self.compose.get("1.0", "end-1c") == raw):
                         self.compose.delete("1.0", "end")

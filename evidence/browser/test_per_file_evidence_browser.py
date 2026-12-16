@@ -5,11 +5,13 @@ to derive expected answers. Only the provider boundary is stubbed.
 Run: CHROME=/path/to/chromium python -B -m unittest evidence.browser.test_per_file_evidence_browser
 This checks exact fields, not open-ended Q&A, native rendering or real devices.
 """
+from base64 import b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest import TestCase, main
 from unittest.mock import patch
 
@@ -213,6 +215,95 @@ class PerFileEvidence(TestCase):
                 self.assertIn("第 1 行和第 1062 行", blocks[0])
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
         return key, text, raw
+
+    def test_copying_a_verified_citation_survives_refresh_of_same_result_only(self):
+        if not os.environ.get("CHROME"):
+            self.skipTest("set CHROME to a Chromium executable in an isolated loopback-only environment")
+        browser = self.enterContext(sync_playwright()).chromium.launch(
+            executable_path=os.environ["CHROME"], args=["--no-sandbox", "--no-proxy-server",
+                "--disable-background-networking", "--disable-component-update",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+        self.addCleanup(browser.close)
+        with live(self.db, http_server=ThreadingHTTPServer) as port:
+            api, origin = LocalAPI(port), f"http://127.0.0.1:{port}"
+            keys = []
+            for instance in range(2):
+                key = api.create(ZH_COUNT, 3)["batch_id"]
+                for i, source in enumerate(DISTINCT):
+                    api.request(api.path(key) + "/files", {
+                        "event_id": f"copy-{instance}-{i}", "filename": source.name,
+                        "data": b64encode(source.body.encode()).decode("ascii"),
+                    })
+                keys.append(key)
+            deadline = monotonic() + 6
+            for key in keys:
+                while (task := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
+                    sleep(.02)
+                self.assertEqual(task["state"], "complete")
+            page = browser.new_page(viewport={"width": 320, "height": 568})
+            outside, writes, errors = [], [], []
+            changed = None
+
+            def control(route):
+                if not route.request.url.startswith(origin + "/"):
+                    outside.append(route.request.url)
+                    return route.abort()
+                if route.request.method != "GET":
+                    writes.append(route.request.url)
+                    return route.abort()
+                if changed is not None and route.request.url == origin + "/api/tasks":
+                    response = route.fetch()
+                    data = response.json()
+                    for task in data["tasks"]:
+                        if task["batch_id"] == keys[1]:
+                            task["result"] = {**task["result"], **changed}
+                    return route.fulfill(response=response, json=data)
+                return route.continue_()
+
+            page.route("**/*", control)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(origin + "/#task=" + keys[0])
+                result = page.locator("#result")
+                expect(result).to_contain_text("原文：负责人：晴岚")
+                row_text = api.task(keys[0])["result"]["text"]
+                self.assertEqual(api.task(keys[1])["result"]["text"], row_text)
+                pick = '''quote => {
+                  const node = document.querySelector('#result').firstChild;
+                  const start = node.data.indexOf(quote);
+                  if (start < 0) throw Error('synthetic citation missing');
+                  const selection = getSelection();
+                  selection.setBaseAndExtent(node, start, node, start + quote.length);
+                  window.selectedResultNode = node;
+                  return selection.toString();
+                }'''
+                quote = "原文：负责人：晴岚"
+                self.assertEqual(page.evaluate(pick, quote), quote)
+                page.evaluate("() => refresh()")  # Same handler as the 2.5-second poll.
+                self.assertEqual(page.evaluate("() => getSelection().toString()"), quote)
+                self.assertTrue(page.evaluate("() => window.selectedResultNode.isConnected"))
+                # Switch via the real task list. Identical rendered text belongs
+                # to another task and must not reuse the selected DOM node.
+                page.locator(f'[data-task-id="{keys[1]}"] button').press("Enter")
+                expect(result).to_have_text(row_text)
+                self.assertFalse(page.evaluate("() => window.selectedResultNode.isConnected"))
+                self.assertEqual(page.evaluate(pick, quote), quote)
+                changed = {"text": row_text.replace("晴岚", "北组")}
+                page.evaluate("() => refresh()")
+                expect(result).to_contain_text("原文：负责人：北组")
+                self.assertFalse(page.evaluate("() => window.selectedResultNode.isConnected"))
+                self.assertEqual(page.evaluate(pick, "原文：负责人：北组"), "原文：负责人：北组")
+                changed = {"mode": "attachment-withheld"}
+                page.evaluate("() => refresh()")
+                expect(result).to_be_hidden()
+                expect(result).to_be_empty()
+                self.assertFalse(page.evaluate("() => window.selectedResultNode.isConnected"))
+                self.assertEqual(page.evaluate("() => getSelection().toString()"), "")
+                self.assertEqual(api.task(keys[1])["result"]["text"], row_text)
+                self.assertEqual((outside, writes, errors), ([], [], []))
+            finally:
+                page.close()
+        self.provider.assert_not_called()
 
     def test_browser_per_file_and_legacy_results_survive_restart(self):
         if not os.environ.get("CHROME"):

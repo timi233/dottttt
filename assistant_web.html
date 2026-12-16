@@ -119,7 +119,8 @@ function savedOffset(){
  try{const value=localStorage.getItem(offsetKey);return validOffset(value)?value:''}catch{return ''}
 }
 let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
-let trackedRows=[], trackedRevision=0, unacknowledgedTurn=null;
+let trackedRows=[], trackedRevision=0;
+const unacknowledgedTurns=new Map();
 const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
 const linkedTasksPath=id=>'/threads/'+encodeURIComponent(id)+'/task-links';
 const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
@@ -309,12 +310,17 @@ function moveChatComposer(thread){
  if(thread===active)return;
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
- if(!chatFileDrafts.size&&!parkedComposer.size)return;
  const previous=chatFileDraft(),text=$('prompt').value;
  if(previous&&!previous.attempt)previous.text=text;
- else if(!previous&&active&&text)parkedComposer.set(active,text);
+ else if(!previous&&active){
+  if(text)parkedComposer.set(active,text);
+  else parkedComposer.delete(active);
+ }
  const next=chatFileDrafts.get(thread);
- $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??'';
+ // The unassigned first draft follows its initial conversation. After a
+ // conversation has been chosen, only drafts from that exact thread follow it.
+ const unassigned=active===null?text:'';
+ $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
  parkedComposer.delete(thread);
 }
 function renderChatFiles(){
@@ -1240,14 +1246,15 @@ async function sendMessage(proposeFirst){
   }
   let reply;
   if(state.turn_resume_enabled&&typeof crypto.randomUUID==='function'){
-   workId=unacknowledgedTurn?.thread===id&&unacknowledgedTurn.text===text?unacknowledgedTurn.id:crypto.randomUUID();
-   workThread=id;unacknowledgedTurn={thread:id,text,id:workId};
+   const previous=unacknowledgedTurns.get(id);
+   workId=previous?.text===text?previous.id:crypto.randomUUID();
+   workThread=id;unacknowledgedTurns.set(id,{text,id:workId});
    reply=await api(trackedPath(id),{id:workId,text});
    if(!matchesTurnReceipt(reply?.turn,id,workId,text))throw Error('这条消息的保存回执未能核实。');
   }else reply=await api('/threads/'+encodeURIComponent(id),{text});
   if(active!==id)return;
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
-  if(workId)unacknowledgedTurn=null;
+  if(workId)unacknowledgedTurns.delete(workThread);
   msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';
   if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
   // The turn receipt is already visible. A failed or pending list read
@@ -1263,7 +1270,7 @@ async function sendMessage(proposeFirst){
    try{
     const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId),undefined,receiptRead.signal);
     if(!receiptRead.signal.aborted&&active===workThread&&matchesTurnReceipt(found?.turn,workThread,workId,text)){
-     unacknowledgedTurn=null;if($('prompt').value===raw)$('prompt').value='';
+     unacknowledgedTurns.delete(workThread);if($('prompt').value===raw)$('prompt').value='';
      const saved=found.turn.user_message;
      showSavedTurn(workThread,saved);
      say('已核对：这条消息已经保存，无需重发。');reopenHistory(workThread,saved);
