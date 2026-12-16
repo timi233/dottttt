@@ -246,6 +246,39 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                                 "/api/mobile/pair/claim", "/api/mobile/pair/redeem"}
         self.assertTrue(set(attempts) <= expected)
 
+    def test_phone_first_use_guide_after_denial_does_not_expose_or_create_scope(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.set_viewport_size({"width": 320, "height": 568})
+            guide = page.get_by_role("region", name="先在电脑上操作")
+            expect(guide).to_be_visible()
+            expect(guide).to_contain_text("还未配对，或原配对失效")
+            expect(guide).to_contain_text("当前安装版还不能生成真机邀请")
+            expect(guide).to_contain_text("已经配对")
+            expect(guide).to_contain_text("如果还没有会话，先在电脑新建")
+            link = page.get_by_role("link", name="打开配对页", exact=True)
+            expect(link).to_have_attribute("href", "/mobile/pair/")
+            expect(self.box(page)).to_be_disabled()
+            expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+            self.assertGreaterEqual(link.bounding_box()["height"], 44)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            self.assertNotIn(host.PRIVATE, page.locator("body").inner_text())
+            self.assertEqual(tuple(row for row in attempts if row not in ASSETS), (BOOTSTRAP_ROUTE,))
+            self.assertEqual(selected.record(), ((BOOTSTRAP_ROUTE, 403, None),))
+            self.assertEqual(context.cookies(), [])
+            self.no_leak(page, attempts)
+
+            self.allow(context, page, wire, workspace, controls)
+            expect(guide).to_be_hidden()
+            expect(link).to_be_hidden()
+            page.get_by_role("button", name="断开此页").tap()
+            expect(guide).to_be_hidden()
+            expect(link).to_be_hidden()
+            expect(self.box(page)).to_be_disabled()
+            self.assertEqual(captured(), ())
+        self.assertEqual(self.app.history(self.shared), [])
+        self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
+
     def test_phone_widths_real_bootstrap_send_replay_and_disconnect(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             for width in (320, 390, 430):

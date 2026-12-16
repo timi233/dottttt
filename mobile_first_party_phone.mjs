@@ -16,7 +16,7 @@ const BOOT_KEYS = ['thread_id', 'expires_at', 'send_csrf', 'reply_csrf'];
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
 const NOTICE = {
   checking: ['正在检查连接', '核对这台设备和电脑选定的会话。'],
-  unavailable: ['未获得续聊权限', '若已配对，请在电脑上允许这台设备续聊此会话。未配对或原配对失效时，可以打开配对页。'],
+  unavailable: ['未获得续聊权限', '这台手机暂不能发消息，也看不到电脑上的会话。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
   recoverable: ['上一条回复可取回', '仍是你在电脑获准的对话。点「找回上一条」才会读取，不会重发。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
@@ -58,6 +58,7 @@ const title = document.getElementById('connection-title');
 const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
 const pairLink = document.getElementById('connection-pair');
+const guide = document.getElementById('connection-guide');
 const composer = mountMobileConversationComposer(root, {
   prepareNewMessage: coordinated ? recheckContinuation : undefined,
   onReturnToEditor: coordinated ? (key, canSend) => {
@@ -76,15 +77,15 @@ function render(state) {
   title.textContent = label;
   const coordinatorCopy = {
     ready: '本条消息与回复会经过转发服务，该服务可以读取。完整会话保存在电脑。',
-    unavailable: '已配对的话，请在电脑确认要续聊的会话并保持在线，再点「检查连接」。还没配对，可以先打开配对页。',
     offline: '暂时联系不到转发服务。检查此设备网络后再试，不会自动发送。',
     retry: '无法确定电脑是否收到。可以查看本次操作的状态，不会自动发送。',
   };
   detail.textContent = coordinated ? coordinatorCopy[state] || message : message;
   button.textContent = link ? '断开此页' : '检查连接';
   button.disabled = !secure || state === 'checking';
-  // A denial does not tell this page whether a pairing or a SEND grant lapsed.
-  // Offer a local navigation, not an inferred stale-cookie action.
+  // A denial does not identify the pairing, grant, or workspace state.
+  // Show both conditional next steps, never a claim about the computer.
+  guide.hidden = !secure || state !== 'unavailable';
   pairLink.hidden = !secure || (state !== 'unavailable' && state !== 'refused');
 }
 

@@ -139,6 +139,10 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             page.locator("#redeem-action").tap()
             expect(page).to_have_url(origin + CHAT)
             expect(page.locator("#connection-title")).to_have_text("未获得续聊权限")
+            guide = page.get_by_role("region", name="先在电脑上操作")
+            expect(guide).to_be_visible()
+            expect(guide).to_contain_text("如果还没有会话，先在电脑新建")
+            expect(page.get_by_role("link", name="打开配对页")).to_have_attribute("href", PAIR)
             box = page.locator("[data-el=draft]")
             expect(box).to_be_disabled()
             paired, = owner.snapshot().phones
@@ -152,6 +156,7 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             holder[paired.device_id] = (scope["thread_id"], scope["generation"], mailbox, phone)
             page.locator("#connection-action").tap()
             expect(box).to_be_enabled()
+            expect(guide).to_be_hidden()
             expect(page.locator("#connection-detail")).to_contain_text("该服务可以读取")
             check = page.get_by_role("button", name="查看回复")
             reply = page.locator("[data-el=reply]")

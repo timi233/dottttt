@@ -2,16 +2,14 @@
 ARG BASE
 FROM $BASE AS runtime
 ARG DISTRO
-RUN set -eux; \
+RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=/tmp/ubuntu-package-deps.sh \
+    set -eux; \
     case "$DISTRO" in \
       ubuntu) \
         . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:24.04; \
         test "$(dpkg --print-architecture)" = amd64; \
         test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg; \
-        apt-get -o Acquire::AllowInsecureRepositories=false \
-          -o Acquire::AllowDowngradeToInsecureRepositories=false -o APT::Update::Error-Mode=any update; \
-        DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::AllowUnauthenticated=false \
-          install -y --no-install-recommends \
+        sh /tmp/ubuntu-package-deps.sh \
           ca-certificates python3 xvfb xauth x11-utils openssl lsof \
           fontconfig fonts-dejavu-core fonts-wqy-zenhei util-linux zstd \
           libfontconfig1 libx11-6 libxext6 libxft2 libxrender1 libxss1 zlib1g \

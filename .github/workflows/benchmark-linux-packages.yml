@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/workflows/benchmark-linux-packages.yml"
       - ".github/ci/linux-packages.Dockerfile"
+      - ".github/ci/ubuntu-package-deps.sh"
+      - ".github/ci/test-ubuntu-package-deps.sh"
       - "unix/**"
       - "linux/**"
       - "evidence/desktop/**"
@@ -21,6 +23,8 @@ on:
     paths:
       - ".github/workflows/benchmark-linux-packages.yml"
       - ".github/ci/linux-packages.Dockerfile"
+      - ".github/ci/ubuntu-package-deps.sh"
+      - ".github/ci/test-ubuntu-package-deps.sh"
       - "unix/**"
       - "linux/**"
       - "evidence/desktop/**"
@@ -88,7 +92,11 @@ jobs:
           printf 'DOT_PACKAGE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
           mkdir "$root/context" "$root/replay"
           mkdir -m 0700 "$root/build" "$root/build/output"
+          if [[ "$DISTRO" == ubuntu ]]; then
+            sh .github/ci/test-ubuntu-package-deps.sh
+          fi
           cp .github/ci/linux-packages.Dockerfile "$root/context/Dockerfile"
+          cp .github/ci/ubuntu-package-deps.sh "$root/context/"
           # Only these disposable dependency image builds need network. The
           # Docker context deliberately contains no project source or tokens.
           docker build --platform linux/amd64 --target runtime -t "$RUNTIME_IMAGE" \

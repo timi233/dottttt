@@ -10,7 +10,9 @@ HTTP with a synthetic in-process read-only projection, so the evidence opens
 no listener. The real workspace readiness policy and exact GUI are unchanged.
 The test does not adjust the temporary profile's ACL: if its privacy cannot
 be proven, a truthful unverified verdict passes, but a connected claim never
-does. Reproduces a close with the Native Tk idle scroll still pending.
+does. The genuine copy button is measured at its Tk clipboard call boundary;
+runner OS clipboard contents are never read or changed. Reproduces a close
+with the Native Tk idle scroll still pending.
 """
 import argparse
 import faulthandler
@@ -41,6 +43,7 @@ TITLE = "合成会话 · 手机设置检查"
 OTHER = "合成会话 · 不沿用检查结果"
 WORKER = "desktop-phone-setup-preview"
 _PREREQUISITES_TITLE = "手机续聊接入条件"
+_CLIPBOARD_MARKER = "synthetic clipboard baseline, not a phone receipt"
 _UI_FAILURES = frozenset({
     "main_window_mapping_timeout", "main_window_action_label", "main_window_model_mode",
     "setup_panel_missing", "setup_panel_mapping_timeout", "setup_panel_title",
@@ -52,6 +55,8 @@ _UI_FAILURES = frozenset({
     "readiness_selection_retained", "readiness_preview_not_closed",
     "prerequisites_not_blank", "prerequisites_copy", "prerequisites_modal",
     "prerequisites_side_effect", "prerequisites_mapping_timeout", "prerequisites_dismissal_timeout",
+    "clipboard_unrequested", "checklist_copy_action", "checklist_scope_or_content",
+    "checklist_copy_not_confirmed", "checklist_stale",
 })
 
 
@@ -87,6 +92,36 @@ def _phase(label):
     print("Installed phone readiness phase: " + label, flush=True)
 
 
+class _FixtureClipboard:
+    """Synthetic content, one observation around the exact native button."""
+
+    def __init__(self, deny):
+        self.value, self.writes = _CLIPBOARD_MARKER, []
+        self._deny, self._allowed = deny, None
+
+    def clear(self, widget, *args, **kw):
+        if self._allowed is None or widget is not self._allowed[0] or self.writes or args or kw:
+            return self._deny()
+        self.value = ""
+        self.writes.append("clear")
+
+    def append(self, widget, text=None, *args, **kw):
+        if (self._allowed is None or widget is not self._allowed[0] or self.writes != ["clear"]
+                or type(text) is not str or text != self._allowed[1] or args or kw):
+            return self._deny()
+        self.value = text
+        self.writes.append("append")
+
+    def invoke(self, button, window, exact_text):
+        if self._allowed is not None or self.writes:
+            return self._deny()
+        self._allowed = (window, exact_text)
+        try:
+            button.invoke()
+        finally:
+            self._allowed = None
+
+
 def _run_product_ui(profile):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -112,6 +147,18 @@ def _run_product_ui(profile):
     def deny(*_a, **_k):
         attempted.append(True)
         raise AssertionError("readiness attempted a forbidden effect")
+
+    clipboard = _FixtureClipboard(deny)
+
+    # Plain functions retain Tk's widget binding when mounted on tk.Misc.
+    def synthetic_clear(widget, *args, **kw):
+        return clipboard.clear(widget, *args, **kw)
+
+    def synthetic_append(widget, *args, **kw):
+        return clipboard.append(widget, *args, **kw)
+
+    def clipboard_untouched():
+        _ui_check(clipboard.value == _CLIPBOARD_MARKER and not clipboard.writes, "clipboard_unrequested")
 
     def guarded_connect(*args, **kwargs):
         if current_thread().name == WORKER or checking_prerequisites.is_set():
@@ -188,9 +235,15 @@ def _run_product_ui(profile):
                 _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
                 _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
                 no_pairing_or_files(panel)
+                clipboard_untouched()
+                _ui_check(panel._copy_checklist.instate(["disabled"]) and not panel._copy_bar.winfo_manager(),
+                          "clipboard_unrequested")
                 observed.append((panel, app, root))
                 _phase("selected local check starting")
                 panel._readiness.invoke()
+                clipboard_untouched()
+                _ui_check(panel._copy_checklist.instate(["disabled"]) and not panel._copy_bar.winfo_manager(),
+                          "clipboard_unrequested")
                 root.after(8000, result_timeout)
             except Exception as exc:
                 record_error(exc, "setup_panel")
@@ -242,6 +295,7 @@ def _run_product_ui(profile):
                 _ui_check(app.chat_id is None and not app.thread_rows and app._phone_setup_dialog is None
                           and app._mobile_dialog is None and len(db_holder) == 1 and not attempted
                           and db_holder[0].read_bytes() == baselines[0], "prerequisites_side_effect")
+                clipboard_untouched()
                 checking_prerequisites.clear()
                 _phase("first-run Return closed help and returned focus")
                 first_run.append(True)
@@ -284,6 +338,7 @@ def _run_product_ui(profile):
                     root.after(25, invoke_help)
                     return
                 _ui_check(not app.thread_rows and app.chat_id is None, "prerequisites_not_blank")
+                clipboard_untouched()
                 _phase("first-run unselected native action visible")
                 checking_prerequisites.set()
                 app.mobile_button.invoke()
@@ -330,12 +385,44 @@ def _run_product_ui(profile):
             _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
             _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
             _ui_check(app._mobile_dialog is None, "pairing_dialog_opened")
+            clipboard_untouched()
+            copy = panel._copy_checklist
+            _ui_check(isinstance(copy, ttk.Button) and copy.master is panel._copy_bar
+                      and copy.winfo_manager() == panel._copy_bar.winfo_manager() == "pack"
+                      and copy.instate(["!disabled"]) and str(copy.cget("text")) == "复制核对清单",
+                      "checklist_copy_action")
+            scope, next_step = {
+                "local_scope_only": ("本机工作区：已核对选中的会话。",
+                                     "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。"),
+                "workspace_not_proved": ("本机工作区：未能核对选中的会话。",
+                                         "下一步：重新选择已有本机会话再检查；若仍失败，不要改动或替换原工作区。"),
+            }[status]
+            lines = detail.splitlines()
+            private = (TITLE, OTHER, str(profile), str(db_holder[0]), *(row["id"] for row in row_snapshot))
+            _ui_check(panel.preview.checklist == detail and len(lines) >= 5
+                      and lines[:3] == ["本机核对清单（不代表手机已连接）", scope, "本机模型：未配置。"]
+                      and lines[-1] == next_step and not any(field in detail for field in private),
+                      "checklist_scope_or_content")
+            clipboard.invoke(copy, panel.window, detail)
+            _ui_check(clipboard.writes == ["clear", "append"] and clipboard.value == detail
+                      and str(copy.cget("text")) == "已复制核对清单", "checklist_copy_not_confirmed")
+
             # Deliberately close before the already scheduled idle scroll.
+            pending = panel._result_scroll
+            _ui_check(pending is not None, "readiness_preview_not_closed")
             app.activate(row_snapshot[1]["id"])
+            app.activate(row_snapshot[0]["id"])
             _ui_check(str(panel._heading.get()) == "当前会话已变化" and panel._readiness.instate(["disabled"]),
                       "readiness_selection_retained")
+            _ui_check(copy.instate(["disabled"]) and not panel._copy_bar.winfo_manager()
+                      and panel.preview.checklist is None, "checklist_stale")
+            copy.invoke()  # The stale widget is inert even on return to its original selection.
+            _ui_check(panel._copy_readiness() is False and clipboard.writes == ["clear", "append"]
+                      and clipboard.value == detail, "checklist_stale")
+            _ui_check(panel._result_scroll == pending, "readiness_preview_not_closed")
             app.close_phone_setup()
-            _ui_check(panel.preview.closed and not panel.window.winfo_exists(), "readiness_preview_not_closed")
+            _ui_check(panel.preview.closed and not panel.window.winfo_exists() and panel._result_scroll is None,
+                      "readiness_preview_not_closed")
             outcomes.append(status)
         except Exception as exc:
             record_error(exc, "result")
@@ -350,7 +437,8 @@ def _run_product_ui(profile):
             (socket, "socket", deny), (socket, "getaddrinfo", deny),
             (sqlite3, "connect", guarded_connect),
             (filedialog, "askopenfilename", deny), (messagebox, "showerror", deny),
-            (messagebox, "showinfo", deny), (tk.Misc, "clipboard_clear", deny), (tk.Misc, "clipboard_append", deny),
+            (messagebox, "showinfo", deny), (tk.Misc, "clipboard_get", deny),
+            (tk.Misc, "clipboard_clear", synthetic_clear), (tk.Misc, "clipboard_append", synthetic_append),
             (dialog, "check_desktop_phone_setup", deny),
             (dialog, "check_desktop_phone_readiness", guarded_readiness),
             (dialog.DesktopPhoneSetupDialog, "_pump", observe_result),
@@ -362,7 +450,8 @@ def _run_product_ui(profile):
         check(launcher.main([]) == 0, "ordinary launcher did not return")
     check(not errors, "native readiness checks failed: " + ",".join(errors))
     check(first_run == [True] and len(outcomes) == len(ordinary) == len(db_holder) == 1
-          and not attempted and stop.is_set(), "readiness evidence incomplete")
+          and clipboard.writes == ["clear", "append"] and not attempted and stop.is_set(),
+          "readiness evidence incomplete")
     check(db_holder[0].read_bytes() == baselines[0]
           and not list(db_holder[0].parent.glob(".dot-mobile-*")), "readiness changed the local workspace")
     return outcomes[0]
@@ -394,6 +483,7 @@ def _frozen_worker(executable):
               for name in mount.product & sys.modules.keys()), "ordinary Tk modules not loaded from installed code")
     print("Installed native first-run phone prerequisites: default dismissal; no conversation or service created.")
     print(f"Installed native phone readiness: {status}; no pairing, TLS picker, sockets or new database.")
+    print(f"Installed native checklist copy: {status}; explicit button, redacted text, stale denied; synthetic clipboard.")
 
 
 def _installed_test(setup):
