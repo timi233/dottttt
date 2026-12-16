@@ -387,7 +387,8 @@ class Workbench:
             if row["result"]:
                 try:
                     saved = json.loads(row["result"])
-                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE):
+                    word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
+                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt:
                         # Binding the projection to the Inbox's scoped and
                         # ordered manifest also prevents a corrupt empty result
                         # manifest from disguising a historical attachment draft.
@@ -395,6 +396,12 @@ class Workbench:
                         if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
                             raise ValueError("saved manifest mismatch")
                     result = project_attachment_result(saved)
+                    if word_receipt:
+                        proof = result["word_citations"]
+                        query = DocxFields.parse(v["instruction"])
+                        if (proof["task_id"] != key or row["feishu_scope"] is not None or query is None
+                                or any(not query.matches_quote(item["quote"]) for item in proof["sources"])):
+                            raise ValueError("saved Word citation scope mismatch")
                 except (ValueError, AttributeError, RecursionError):
                     state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
             v.update(state=state, result=result, error=error)
@@ -1059,6 +1066,12 @@ class Workbench:
             expected = task["expected"] if task["expected"] is not None else len(task["files"])
             if task["state"] != "queued" or task["ready"] != expected:
                 raise Problem(409, "附件清单尚未收齐，未发布字段结果。")
+            if isinstance(lookup, DocxFields):
+                text, citations = lookup.output(expected=expected)
+                word_result = {"mode": "literal-fields", "text": text, "files": manifest}
+                if citations:
+                    word_result["word_citations"] = {"task_id": key, "sources": citations}
+                return word_result, None
             return {"mode": "literal-fields", "text": lookup.report(expected=expected),
                     "files": manifest}, None
         if lookup is not None:

@@ -6,8 +6,10 @@ semantic claims. No API in this module takes a draft, question, provider, or
 claim of verification. Only provenance and a fixed disposition are public.
 """
 import re
+from pathlib import PurePath
 
 from inbox import MAX_FILES, _filename
+from literal_fields import _LIMIT, _unsafe
 
 
 ATTACHMENT_WITHHELD_MODE = "attachment-withheld"
@@ -47,6 +49,30 @@ def withhold_attachment_draft(manifest):
     return {"mode": ATTACHMENT_WITHHELD_MODE, "text": ATTACHMENT_WITHHELD_TEXT, "files": files}
 
 
+def _check_word_citations(bundle, files):
+    """This envelope is emitted only by the app's deterministic Word reader."""
+    if (type(bundle) is not dict or bundle.keys() != {"task_id", "sources"}
+            or type(bundle["task_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}", bundle["task_id"])
+            or type(bundle["sources"]) is not list or not 1 <= len(bundle["sources"]) <= len(files)
+            or any(PurePath(file["filename"]).suffix.lower() != ".docx" for file in files)):
+        raise ValueError("invalid Word citation receipt")
+    previous = total = 0
+    for entry in bundle["sources"]:
+        if type(entry) is not dict or entry.keys() != {"attachment", "paragraph", "quote", "sha256"}:
+            raise ValueError("invalid Word citation")
+        attachment, paragraph, quote = entry["attachment"], entry["paragraph"], entry["quote"]
+        if (type(attachment) is not int or not previous < attachment <= len(files)
+                or type(paragraph) is not int or not 1 <= paragraph <= 512
+                or type(quote) is not str or _unsafe(quote) or "\t" in quote
+                or not 1 <= (size := len(quote.encode("utf-8"))) <= _LIMIT
+                or entry["sha256"] != files[attachment - 1]["sha256"]):
+            raise ValueError("invalid Word citation source")
+        previous = attachment
+        total += size
+    if total > 24 * 1024:
+        raise ValueError("Word citation receipt exceeds its size limit")
+
+
 def project_attachment_result(result):
     """Sanitize both new and legacy results at public read/export boundaries.
 
@@ -61,9 +87,14 @@ def project_attachment_result(result):
         raise ValueError("invalid workbench result scope")
     if mode == ATTACHMENT_WITHHELD_MODE or (mode == "local-model" and manifest):
         return withhold_attachment_draft(manifest)
+    keys = {"mode", "text", "files"}
+    if mode == "literal-fields" and "word_citations" in result:
+        keys.add("word_citations")
     if (mode not in {"local-model", "offline", "literal-fields"}
-            or result.keys() != {"mode", "text", "files"}
+            or result.keys() != keys
             or type(result["text"]) is not str or not result["text"].strip()):
         raise ValueError("invalid workbench result")
-    _checked_manifest(manifest, require_files=mode == "literal-fields")
+    files = _checked_manifest(manifest, require_files=mode == "literal-fields")
+    if "word_citations" in keys:
+        _check_word_citations(result["word_citations"], files)
     return result

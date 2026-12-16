@@ -6,6 +6,8 @@
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
 #hint.withheld{font-weight:650;color:#79471c}
+#wordCitationLinks{margin:3px 0 10px}#wordCitationLinks button{font-size:.86rem}
+#sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
 #hashes.source-first{margin:10px 0;padding:8px 10px;border-radius:8px;background:#f3f6f3}
 #hashes.source-first summary{cursor:pointer;font-weight:650}
 .compare-examples{padding:0;list-style:none}.compare-examples li{margin:8px 0}.compare-examples code{display:block;font:inherit;overflow-wrap:anywhere;margin-bottom:4px}
@@ -80,7 +82,9 @@
 <div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
-<a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a><pre id="result" hidden></pre>
+<a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a>
+<div class="bar" id="wordCitationLinks" role="group" aria-label="查看 Word 引用原文" hidden></div>
+<pre id="result" hidden></pre>
 <details id="hashes" hidden><summary id="sourceHeading">原始附件（留存 SHA-256）</summary>
 <p class="muted" id="textSourceHelp">清单显示处理时留存的 SHA-256。点「查看原文」会再核对文件。</p>
 <p class="muted" id="sheetSourceHelp" hidden>查看文本或下载表格时，会重新核对原始文件的 SHA-256。表格下载后不会自动打开。</p><ul id="sources"></ul>
@@ -96,7 +100,8 @@ const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0;
-let sourceSet='',previewGeneration=0,previewController=null;
+let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
+let sourceOpeners=[],wordCitationKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
 const isWorkbook=filename=>typeof filename==='string'&&/\.xlsx$/i.test(filename);
 const notice=text=>{el('notice').textContent=text};
@@ -180,12 +185,15 @@ el('useWord').onclick=()=>{
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
+ sourceReturn=null;
  el('sourcePreview').hidden=true;el('sourceName').textContent='';el('sourceStatus').textContent='';
  el('sourceBody').textContent='';el('sourceBody').hidden=true;
 }
 el('sourceClose').onclick=()=>{
  const trigger=el('sources').querySelector('[aria-expanded="true"]');
- clearSourcePreview();trigger?.setAttribute('aria-expanded','false');trigger?.focus();
+ const goBack=sourceReturn;
+ clearSourcePreview();trigger?.setAttribute('aria-expanded','false');
+ (goBack?.isConnected?goBack:trigger)?.focus();
 };
 el('hashes').addEventListener('toggle',()=>{if(!el('hashes').open){
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
@@ -207,10 +215,21 @@ async function receiveWorkbook(response,sha){
  if(Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')!==sha)throw Error();
  return new Blob([file],{type:'application/octet-stream'});
 }
-async function openSource(taskId,index,title,key,button,file){
+function focusWordParagraph(body,text,citation){
+ const parts=text.split('\n\n'),index=citation.paragraph-1;
+ const exact='正文第 '+citation.paragraph+' 段：'+citation.quote;
+ if(parts[index]!==exact)return false;
+ const offset=parts.slice(0,index).reduce((n,part)=>n+part.length+2,0);
+ const mark=document.createElement('mark');mark.textContent=exact;mark.tabIndex=-1;
+ body.replaceChildren(text.slice(0,offset),mark,text.slice(offset+exact.length));
+ body.hidden=false;mark.focus({preventScroll:true});mark.scrollIntoView({block:'center'});
+ return true;
+}
+async function openSource(taskId,index,title,key,button,file,citation=null,goBack=null){
  const workbook=isWorkbook(file.filename);
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
+ sourceReturn=goBack;
  button.setAttribute('aria-expanded','true');
  const generation=previewGeneration,controller=new AbortController();previewController=controller;
  const current=()=>generation===previewGeneration&&selected===taskId&&sourceSet===key&&el('hashes').open;
@@ -235,6 +254,14 @@ async function openSource(taskId,index,title,key,button,file){
   const result=await response.json();
   if(typeof result.text!=='string')throw Error();
   if(!current())return;
+  if(citation){
+   if(result.kind!=='docx'||!focusWordParagraph(el('sourceBody'),result.text,citation)){
+    el('sourceStatus').textContent='无法核对结果所指的正文段落。可单独查看原文。';
+    return;
+   }
+   el('sourceStatus').textContent='已核对 SHA-256，并定位到 Word 正文第 '+citation.paragraph+' 段。';
+   return;
+  }
   el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   el('sourceBody').textContent=result.text;el('sourceBody').hidden=!result.text;
@@ -248,7 +275,7 @@ function drawSources(task,withheld){
  const key=files.length?JSON.stringify([task.batch_id,files,withheld]):'',hashes=el('hashes');
  hashes.hidden=!key;
  if(key===sourceSet)return;
- sourceSet=key;clearSourcePreview();el('sources').replaceChildren();
+ sourceSet=key;sourceOpeners=[];clearSourcePreview();el('sources').replaceChildren();
  const download=el('downloadResult');
  if(withheld&&hashes.nextElementSibling!==download)download.before(hashes);
  if(!withheld&&el('result').nextElementSibling!==hashes)el('result').after(hashes);
@@ -266,7 +293,42 @@ function drawSources(task,withheld){
   btn.textContent=numbered?action+'：'+position:action;
   btn.setAttribute('aria-label',action+'：'+title);btn.setAttribute('aria-expanded','false');
   btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file);
+  sourceOpeners.push((citation,goBack)=>openSource(task.batch_id,index,title,key,btn,file,citation,goBack));
   li.append(label,btn);el('sources').append(li);
+ });
+}
+function drawWordCitations(task,withheld){
+ const result=task?.result,files=result?.files,bar=el('wordCitationLinks');
+ const proof=result?.word_citations,entries=proof?.sources;
+ // Never recover references from displayed result text. The local Word
+ // reader has already checked the typed receipt and the app's file order.
+ const valid=!withheld&&task?.state==='complete'&&sourceSet&&result?.mode==='literal-fields'
+  &&proof?.task_id===task.batch_id&&Array.isArray(entries)&&entries.length>0
+  &&Array.isArray(files)&&files.length&&files.length===sourceOpeners.length
+  &&files.every(file=>typeof file?.filename==='string'&&/\.docx$/i.test(file.filename)&&/^[a-f0-9]{64}$/.test(file.sha256));
+ const key=valid?JSON.stringify([sourceSet,entries]):'';
+ if(key===wordCitationKey)return;
+ wordCitationKey=key;bar.replaceChildren();bar.hidden=true;
+ if(!key)return;
+ const sourceKey=sourceSet;
+ let previous=0;
+ for(const item of entries){
+  if(!Number.isInteger(item?.attachment)||item.attachment<=previous||item.attachment>files.length
+     ||!Number.isInteger(item.paragraph)||item.paragraph<1||item.paragraph>512
+     ||typeof item.quote!=='string'||!item.quote||item.quote.length>2048||/[\r\n\t]/.test(item.quote)
+     ||item.sha256!==files[item.attachment-1].sha256)return;
+  previous=item.attachment;
+ }
+ entries.forEach(citation=>{
+  const index=citation.attachment-1;
+  const button=document.createElement('button');button.type='button';button.className='secondary';
+  button.textContent='查看附件 '+(index+1)+' · 正文第 '+citation.paragraph+' 段';
+  button.setAttribute('aria-controls','sourcePreview');
+  button.onclick=()=>{
+   if(selected!==task.batch_id||sourceSet!==sourceKey)return;
+   el('hashes').open=true;sourceOpeners[index](citation,button);
+  };
+  bar.append(button);bar.hidden=false;
  });
 }
 function drawTaskList(){
@@ -308,6 +370,7 @@ function draw(){
  const r=task?.result,withheld=task?.state==='complete'&&
   (r?.mode==='attachment-withheld'||(r?.mode==='local-model'&&Array.isArray(r.files)&&r.files.length>0));
  drawSources(task,withheld);
+ drawWordCitations(task,withheld);
  // Keep originals first. Reuse the same optional guide, never the files.
  const guide=el('orderGuide'),anchor=withheld?download:el('evidenceHelp');
  if(anchor.nextElementSibling!==guide)anchor.after(guide);

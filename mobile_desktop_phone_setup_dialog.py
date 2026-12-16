@@ -300,7 +300,7 @@ class DesktopPhoneSetupDialog:
         self.preview.close()
         if self._result_scroll is not None:
             pending, self._result_scroll = self._result_scroll, None
-            self.window.after_cancel(pending)
+            self._scroll.after_cancel(pending)
         if self._timer is not None:
             timer, self._timer = self._timer, None
             self.window.after_cancel(timer)

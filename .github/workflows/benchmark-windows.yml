@@ -136,6 +136,8 @@ jobs:
         run: |
           python -B windows/installed_attachment_edge.py --installer "$env:DOT_QA_INSTALLER"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installed phone readiness stays local and closes cleanly
+        run: python -B windows/installed_phone_readiness.py --installer "$env:DOT_QA_INSTALLER"
       - name: Verify installed local-model preference and truthful native offline mode
         run: python -B windows/windows_smoke.py --local-model-only "$env:DOT_QA_INSTALLER"
       - name: Recheck the exact staged installer and manifest after all installation tests

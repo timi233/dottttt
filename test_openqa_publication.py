@@ -85,3 +85,20 @@ class OpenQAPublicationTests(unittest.TestCase):
                     {"mode": "local-model", "text": "maybe has attachments"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 project_attachment_result(bad)
+
+    def test_only_bounded_typed_word_receipts_match_the_ordered_manifest(self):
+        files = [dict(row, filename="同名.docx") for row in self.manifest]
+        citation = {"attachment": 2, "paragraph": 46, "quote": "负责人：合成值", "sha256": files[1]["sha256"]}
+        proof = {"task_id": "a" * 32, "sources": [citation]}
+        row = {"mode": "literal-fields", "text": "原文核对", "files": files, "word_citations": proof}
+        self.assertIs(project_attachment_result(row), row)
+        for changes in ({"attachment": True}, {"attachment": 1}, {"attachment": 4}, {"paragraph": 513},
+                        {"quote": "A\nB"}, {"quote": "字" * 2048}, {"sha256": files[0]["sha256"]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                project_attachment_result(dict(row, word_citations=dict(proof, sources=[citation | changes])))
+        for bad in (dict(proof, task_id="../../other"), dict(proof, sources=[citation, citation])):
+            with self.assertRaises(ValueError):
+                project_attachment_result(dict(row, word_citations=bad))
+        with self.assertRaises(ValueError):
+            project_attachment_result(dict(row, files=self.manifest))
+        self.assertNotIn("word_citations", project_attachment_result(dict(row, mode="local-model")))

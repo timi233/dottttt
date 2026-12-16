@@ -336,14 +336,22 @@ class DocxFields:
         self.sources.append((name, raw, digest))
 
     def report(self, *, expected):
+        return self.output(expected=expected)[0]
+
+    def matches_quote(self, paragraph):
+        label, *value = re.split(r"[:：]", paragraph, maxsplit=1)
+        return bool(value and label.strip(" ") == self.field and not _unresolved(value[0].strip(" ")))
+
+    def output(self, *, expected):
+        """Build the readable result and exact, ordered paragraph references together."""
         def stop(why):
-            return f"未给出 Word 字段结果：{why}。未调用模型。"
+            return f"未给出 Word 字段结果：{why}。未调用模型。", []
 
         if type(expected) is not int or not 1 <= expected <= MAX_FILES or expected != len(self.sources):
             return stop("附件清单不完整")
         if any(not is_docx(name) or _unsafe(name) for name, _, _ in self.sources):
             return stop("只核对完整 DOCX 批次，不从混合格式里只挑一部分")
-        reports = []
+        reports, citations = [], []
         for index, (name, raw, digest) in enumerate(self.sources, 1):
             label = f"附件 {index} · {name}"
             try:
@@ -360,9 +368,9 @@ class DocxFields:
                     # body budget, but never truncate an actual matching
                     # field. A later long match must block the entire batch.
                     if len(paragraph.encode("utf-8")) > _LIMIT:
-                        return (stop(f"{label} · word/document.xml · 正文第 {n} 段"
-                                     f"命中字段，但原文超过 {_LIMIT // 1024} KiB，不截断或给部分结果")
-                                + f"\nSHA-256：{digest}")
+                        text, _ = stop(f"{label} · word/document.xml · 正文第 {n} 段"
+                                       f"命中字段，但原文超过 {_LIMIT // 1024} KiB，不截断或给部分结果")
+                        return text + f"\nSHA-256：{digest}", []
                     content = value[0].strip(" ")
                     matches.append((n, paragraph, content))
             if not matches:
@@ -372,10 +380,11 @@ class DocxFields:
             else:
                 n, paragraph, _ = matches[0]
                 note = f"word/document.xml · 正文第 {n} 段\n原文段落：{paragraph}"
+                citations.append({"attachment": index, "paragraph": n, "quote": paragraph, "sha256": digest})
                 if len(matches) > 1:
                     note += f"\n共 {len(matches)} 处同值，列首处。"
             reports.append(f"{label} · {note}\nSHA-256：{digest}")
         text = "\n\n".join([f"逐份核对 Word 原文字段「{self.field}」 · {expected} 份",
                              _HELP + " 段号按正文 XML 的段落顺序计算（含空段），不是页码。未调用模型。",
                              *reports])
-        return text if len(text.encode("utf-8")) <= _MAX_RESULT else stop("证据超出可展示上限，未截取部分结果")
+        return (text, citations) if len(text.encode("utf-8")) <= _MAX_RESULT else stop("证据超出可展示上限，未截取部分结果")

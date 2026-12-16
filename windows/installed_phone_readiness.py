@@ -1,0 +1,280 @@
+"""Installed Windows readiness evidence: actual frozen Tk; zero network.
+
+Run after the existing same-commit Windows Inno build and stage step:
+    python -B windows/installed_phone_readiness.py --installer "$env:DOT_QA_INSTALLER"
+
+Runs only in disposable GitHub Windows CI with the already-built installer and
+pinned PyInstaller reader. The driver invokes the ordinary compiled launcher
+main and the runner Python's native Tcl/Tk, not the installed bootloader. Substitutes ordinary local
+HTTP with a synthetic in-process read-only projection, so the evidence opens
+no listener. The real workspace readiness policy and exact GUI are unchanged.
+The test does not adjust the temporary profile's ACL: if its privacy cannot
+be proven, a truthful unverified verdict passes, but a connected claim never
+does. Reproduces a close with the Native Tk idle scroll still pending.
+"""
+import argparse
+from contextlib import ExitStack, closing
+from hashlib import sha256
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, current_thread
+from time import monotonic, sleep
+from traceback import extract_tb
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from evidence.desktop.windows_target_preflight import any_registration
+from windows.installed_attachment_edge import FrozenProduct, INSTALL_FLAGS, INSTALLED_LAUNCHER
+
+REQUIRED = {INSTALLED_LAUNCHER, "assistant_desktop", "assistant_store", "mobile_desktop_phone_setup",
+            "mobile_desktop_phone_setup_dialog", "mobile_pairing_dialog", "mobile_first_party_host"}
+TITLE = "合成会话 · 手机设置检查"
+OTHER = "合成会话 · 不沿用检查结果"
+WORKER = "desktop-phone-setup-preview"
+
+
+def check(condition, label):
+    if not condition:
+        raise RuntimeError(label)
+
+
+def _ci_root():
+    check(sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true",
+          "requires a disposable hosted Windows runner")
+    return Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+
+
+def _plain(path, kind):
+    info = path.lstat()
+    check(kind(info.st_mode) and not getattr(info, "st_file_attributes", 0)
+          & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400), "unexpected fixture path type")
+
+
+def _run_product_ui(profile):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox
+    from assistant_store import AssistantStore
+    import mobile_desktop_phone_setup_dialog as dialog
+    import mobile_first_party_host
+    import mobile_pairing_dialog
+    import windows_launcher as launcher
+
+    outcomes, attempted, errors, ordinary = [], [], [], []
+    row_snapshot = []
+    baselines = []
+    db_holder = []
+    ready = Event()
+    stop = Event()
+    real_connect = sqlite3.connect
+
+    def deny(*_a, **_k):
+        attempted.append(True)
+        raise AssertionError("readiness attempted a forbidden effect")
+
+    def guarded_connect(*args, **kwargs):
+        if current_thread().name == WORKER:
+            return deny(*args, **kwargs)
+        return real_connect(*args, **kwargs)
+
+    def no_http_service(db, port, model, model_url, *, on_ready):
+        # No opt-in kwargs. The product Backend/main must choose its ordinary
+        # path. Only the HTTP boundary is replaced with a local database seam.
+        check(Path(db) == profile / "Dottttt" / "data" / "assistant.sqlite" and model is None,
+              "ordinary startup did not use the isolated, default offline workspace")
+        with closing(AssistantStore(db)) as store:
+            row_snapshot.extend(store.new_thread(name) for name in (TITLE, OTHER))
+            baselines.append(Path(db).read_bytes())
+            db_holder.append(Path(db))
+            on_ready(SimpleNamespace(server_port=port, assistant=SimpleNamespace(store=store),
+                                     shutdown=stop.set))
+            ready.set()
+            check(stop.wait(25), "ordinary readiness runner did not shut down")
+
+    def read_only_projection(_api, path, body=None, **kw):
+        check(ready.wait(3) and body is None and not kw, "unexpected non-read UI command")
+        if path == "/api/assistant":
+            return {"threads": list(reversed(row_snapshot)), "model_enabled": False}
+        # These views are only surrounding UI bookkeeping; the readiness
+        # function still reads the genuine existing AssistantStore itself.
+        check(path.startswith("/api/assistant/threads/"), "unexpected ordinary UI route")
+        return {"messages": [], "links": [], "proposals": [], "turns": []}
+
+    actual_init = launcher.InstalledWindow.__init__
+    actual_run_gui = launcher.run_gui
+    actual_pump = dialog.DesktopPhoneSetupDialog._pump
+    observed = []
+
+    def run_gui_observed(port, web, **kw):
+        check(not web and set(kw) == {"phone_setup_context", "model_setup"},
+              "ordinary CArchive entry did not pass the expected native preview")
+        ordinary.append(True)
+        return actual_run_gui(port, web, **kw)
+
+    def record_error(exc):
+        frames = [frame.lineno for frame in extract_tb(exc.__traceback__)
+                  if Path(frame.filename).name == Path(__file__).name]
+        errors.append(f"{type(exc).__name__}:{frames[-1] if frames else 'external'}")
+
+    def init_observed(app, root, api, **kw):
+        actual_init(app, root, api, **kw)
+        deadline = monotonic() + 12
+
+        def stage():
+            try:
+                check(monotonic() < deadline, "native widgets did not settle")
+                if not root.winfo_viewable() or len(app.thread_rows) != 2 or not app.chat_id:
+                    root.after(25, stage)
+                    return
+                check(app.mobile_button.cget("text") == "手机续聊设置检查"
+                      and app.mobile_button.winfo_viewable()
+                      and "离线模式" in app.connection.get(), "ordinary native readiness entry not exposed")
+                app.activate(row_snapshot[0]["id"])
+                app.mobile_button.invoke()
+                panel = app._phone_setup_dialog
+                check(panel is not None and panel.window.title() == "手机续聊设置检查"
+                      and panel._readiness.cget("text") == "检查是否能连接手机"
+                      and panel._readiness.instate(["!disabled"]) and panel._check.instate(["disabled"]),
+                      "no-file readiness button is missing or blocked")
+                check(not any(panel.preview.chosen(role) for role in panel._buttons)
+                      and app._mobile_dialog is None, "existing setup opened pairing or chose files")
+                observed.append((panel, app, root))
+                panel._readiness.invoke()
+                root.after(8000, lambda: root.quit() if not outcomes else None)
+            except Exception as exc:
+                record_error(exc)
+                root.quit()
+        root.after(25, stage)
+
+    def observe_result(panel):
+        actual_pump(panel)
+        if not observed or panel is not observed[0][0] or panel._result_scroll is None:
+            return
+        _panel, app, root = observed.pop()
+        try:
+            heading, detail = panel._heading.get(), panel._detail.get()
+            status = {
+                "已核对当前会话和工作区，尚不能连接手机": "local_scope_only",
+                "未能核对当前会话和私有工作区": "workspace_not_proved",
+            }.get(heading)
+            check(status is not None and panel.window.winfo_viewable()
+                  and panel._detail_label.winfo_viewable()
+                  and "配对：未启动" in detail and "没有可给手机使用的配对卡" in detail
+                  and "Windows 安装版还没有能连接真机的入口" in detail
+                  and "手机上传三份文件：尚不可用" in detail
+                  and TITLE not in detail and str(profile) not in detail,
+                  "readiness verdict ambiguous or exposes private details")
+            check(panel._readiness.instate(["!disabled"]) and panel._check.instate(["disabled"])
+                  and app._mobile_dialog is None, "readiness unexpectedly armed a setup action")
+            # Deterministic owner-thread timing: switch and close immediately
+            # after result display schedules its (still pending) scroll.
+            app.activate(row_snapshot[1]["id"])
+            check(panel._heading.get() == "当前会话已变化" and panel._readiness.instate(["disabled"]),
+                  "checking result was reused after conversation switch")
+            app.close_phone_setup()
+            check(panel.preview.closed and not panel.window.winfo_exists(), "preview did not close")
+            outcomes.append(status)
+        except Exception as exc:
+            record_error(exc)
+        root.quit()
+
+    with ExitStack() as patches:
+        for obj, attr, fake in (
+            (launcher, "serve", no_http_service),
+            (launcher, "run_gui", run_gui_observed),
+            (launcher.InstalledWindow, "__init__", init_observed),
+            (launcher.AssistantAPI, "request", read_only_projection),
+            (socket, "socket", deny), (socket, "getaddrinfo", deny),
+            (sqlite3, "connect", guarded_connect),
+            (filedialog, "askopenfilename", deny), (messagebox, "showerror", deny),
+            (dialog, "check_desktop_phone_setup", deny),
+            (dialog.DesktopPhoneSetupDialog, "_pump", observe_result),
+            (mobile_first_party_host, "open_first_party_mobile_host", deny),
+            (mobile_pairing_dialog, "MobilePairingDialog", deny),
+            (launcher, "run_trusted_mobile_desktop", deny), (launcher, "run_trusted_outbound_desktop", deny),
+        ):
+            patches.enter_context(patch.object(obj, attr, fake))
+        check(launcher.main([]) == 0, "ordinary launcher did not return")
+    check(not errors, "native readiness checks failed: " + ",".join(errors))
+    check(len(outcomes) == len(ordinary) == 1 and not attempted and stop.is_set(), "readiness evidence incomplete")
+    check(db_holder[0].read_bytes() == baselines[0]
+          and not list(db_holder[0].parent.glob(".dot-mobile-*")), "readiness changed the local workspace")
+    return outcomes[0]
+
+
+def _frozen_worker(executable):
+    runner = _ci_root()
+    box = executable.parent.parent
+    profile = Path(os.environ["LOCALAPPDATA"])
+    check(box.parent == runner and box.name.startswith("dot-readiness-ci-")
+          and executable == box / "Installed" / "Dottttt.exe" and profile == box / "LocalProfile"
+          and not (profile / "Dottttt").exists(), "not a fresh, dedicated hosted install")
+    for target in (box, profile, executable.parent, executable.parent / "_internal"):
+        _plain(target, stat.S_ISDIR)
+    _plain(executable, stat.S_ISREG)
+    mount = FrozenProduct(executable, required=REQUIRED, installed_launcher=True)
+    sys.meta_path.insert(0, mount)
+    status = _run_product_ui(profile)
+    check(REQUIRED <= mount.loaded and all(getattr(sys.modules[name], "__loader__", None) is mount
+              for name in mount.product & sys.modules.keys()), "ordinary Tk modules not loaded from installed code")
+    print(f"Installed native phone readiness: {status}; no pairing, TLS picker, sockets or new database.")
+
+
+def _installed_test(setup):
+    runner = _ci_root()
+    _plain(setup, stat.S_ISREG)
+    check(setup.name == "Dottttt-Setup-x64.exe" and setup.parent.parent == ROOT / "windows-output"
+          and setup.parent.name.startswith("qa-"), "use the exact installer staged by Windows CI")
+    before = sha256(setup.read_bytes()).digest()
+    # LOCALAPPDATA isolates app data, not Inno's shared AppId in the
+    # runner user's Windows uninstall registry. Never reuse a prior install.
+    check(not any_registration(), "an earlier package registration is still present")
+    with TemporaryDirectory(prefix="dot-readiness-ci-", dir=runner) as temp:
+        box = Path(temp).resolve(strict=True)
+        installed, profile = box / "Installed", box / "LocalProfile"
+        profile.mkdir()
+        env = {**os.environ, "LOCALAPPDATA": str(profile), "PYTHONUTF8": "1"}
+        env.pop("PYTHONPATH", None)
+        executable = installed / "Dottttt.exe"
+        try:
+            subprocess.run([str(setup), *INSTALL_FLAGS, "/DIR=" + str(installed)],
+                           cwd=box, env=env, check=True, timeout=120)
+            check(any_registration(), "the disposable installer did not register")
+            subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
+                            "--frozen-worker", str(executable)], cwd=box, env=env, check=True, timeout=60)
+        finally:
+            # A setup error can happen after writing its uninstaller. Use
+            # only this fixture's own plain EXE+DAT pair, never a registry
+            # command, and never remove registry keys directly.
+            uninstallers = tuple(installed.glob("unins*.exe"))
+            if uninstallers:
+                check(len(uninstallers) == 1, "ambiguous disposable uninstaller; cleanup unconfirmed")
+                tool, = uninstallers
+                _plain(installed, stat.S_ISDIR)
+                _plain(tool, stat.S_ISREG)
+                _plain(tool.with_suffix(".dat"), stat.S_ISREG)
+                subprocess.run([str(tool), *INSTALL_FLAGS], cwd=box, env=env, check=True, timeout=90)
+            deadline = monotonic() + 3
+            while executable.exists() or any_registration():
+                check(monotonic() < deadline, "disposable installation cleanup unconfirmed")
+                sleep(.05)
+            check(sha256(setup.read_bytes()).digest() == before, "staged installer changed")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    modes = cli.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--installer", type=Path)
+    modes.add_argument("--frozen-worker", type=Path, help=argparse.SUPPRESS)
+    args = cli.parse_args()
+    if args.installer:
+        _installed_test(args.installer.resolve(strict=True))
+    else:
+        _frozen_worker(args.frozen_worker.resolve(strict=True))
