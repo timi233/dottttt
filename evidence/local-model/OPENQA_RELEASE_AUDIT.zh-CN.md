@@ -31,3 +31,16 @@ python3 -B evidence/local-model/openqa_release_audit.py audit INPUTS.json RUBRIC
 ```sh
 python3 -B -m unittest discover -s evidence/local-model -p 'test_openqa_release_audit.py'
 ```
+
+## 需要定位哪类错误时
+
+仍用同一份原始答复、原始题集和事前记录的冻结凭证：
+
+```sh
+python3 -B evidence/local-model/openqa_claim_diagnostics.py INPUTS.json RUBRIC.json RESPONSES.json \
+  --lock FROZEN.json --lock-sha256 事先独立记录的64位十六进制摘要
+```
+
+新增的 `detail_by_expected_status` 按明确答案、缺失、冲突分别列实际状态、无效答复类型和声明／引用计数。能同时看出：签批依据漏引；旧拟定行虽含同值，但不在冻结出处内；附了空白或不存在的行；缺失题出现凭原件里的无关值编出的答案或冲突；冲突题只留一方或干脆报缺失。引用计数与声明计数分开，同一错误可能落入多项，不应相加作为错误题数。无效、未保存和摘要不符不计为有效弃答，仍留在原分母。主评分、退出码以及原始冻结凭证不变；新诊断器的摘要另记，不回写历史。
+
+公开合成对照复用已公开中英文题库，不含旧盲测答复。没有任何新推理，不重计既有 2/18，也不据此宣称开放问答可用。报告只含聚合计数和摘要，消费方不能从本报告恢复原题、引用或答复。

@@ -85,6 +85,9 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 self.exercise(320, 568, outcome)
 
+    def test_cold_reply_already_in_browser_cannot_finish_after_explicit_disconnect(self):
+        self.exercise(320, 568, "disconnect-during-read")
+
     def test_invalid_replacement_never_submits_a_previous_draft(self):
         self.exercise(320, 568, "invalid-draft")
 
@@ -444,6 +447,64 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(cold.locator("[data-el=retry]")).to_be_hidden()
             wanted += [REPLY_ROUTE]
             self.assertEqual(traffic(), wanted)
+        if outcome == "disconnect-during-read":
+            # Hold the actual decoded READ from the loopback HTTPS service.
+            # Model a late continuation without inventing a reply or proof.
+            cold.evaluate("""read => {
+                const fetchReal = fetch.bind(window);
+                let hold = true;
+                const gate = new Promise(release => { window.releaseFixtureRead = release; });
+                window.fetch = async (path, options) => {
+                    const firstRead = hold && path === read;
+                    if (firstRead) hold = false;
+                    const response = await fetchReal(path, options);
+                    if (!firstRead || response.status !== 200) return response;
+                    const decode = response.json.bind(response);
+                    Object.defineProperty(response, 'json', {value: async () => {
+                        const data = await decode();
+                        document.documentElement.dataset.fixtureRead = 'buffered';
+                        await gate;
+                        document.documentElement.dataset.fixtureRead = 'released';
+                        return data;
+                    }});
+                    return response;
+                };
+            }""", REPLY_ROUTE)
+            restore.tap()
+            expect(cold.locator("html")).to_have_attribute("data-fixture-read", "buffered")
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            wanted += [REPLY_ROUTE]
+            self.assertEqual(traffic(), wanted)
+            cold.get_by_role("button", name="断开此页", exact=True).tap()
+            cold.evaluate("window.releaseFixtureRead()")
+            expect(cold.locator("html")).to_have_attribute("data-fixture-read", "released")
+            cold.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
+            expect(cold.locator("#connection-title")).to_have_text("本页已断开")
+            expect(restore).to_be_hidden()
+            expect(cold.locator("[data-el=again]")).to_be_hidden()
+            expect(cold.locator("[data-el=draft]")).to_be_disabled()
+            expect(cold.locator("[data-el=question]")).to_have_text("")
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual(traffic(), wanted)
+            self.assertEqual(mailbox.status(phone, op), "reply")
+
+            start = len(events)
+            cold.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(restore).to_be_visible()
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual(events[start:], [(BOOTSTRAP_ROUTE, None)])
+            restore.tap()
+            expect(cold.locator("[data-el=reply]")).to_have_text(ANSWER)
+            expect(cold.locator("[data-el=question]")).to_have_text("")
+            self.assertEqual(mailbox.status(phone, op), "acknowledged")
+            self.assertEqual(traffic(), wanted + [REPLY_ROUTE, ACK_ROUTE])
+            for route, packet in events:
+                if route in {REPLY_ROUTE, ACK_ROUTE}:
+                    self.assertEqual(packet, {"thread_id": scope["thread_id"], "operation_id": op})
+            self.assertTrue(cold.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+            context.close()
+            return
+
         if outcome.startswith("continue-"):
             restore.press("Enter")
             reply = cold.locator("[data-el=reply]")

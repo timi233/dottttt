@@ -16,6 +16,91 @@ class ReconciledHistoryBrowser(unittest.TestCase):
             with self.subTest(lagging_history_is_stale=stale):
                 self.exercise(stale)
 
+    def test_explicit_receipt_check_can_recover_without_sending_again(self):
+        chrome = os.environ.get("CHROME")
+        if not chrome:
+            self.skipTest("set CHROME to an installed Chromium")
+        with TemporaryDirectory(prefix="checked-turn-browser-") as tmp, running_service(
+                Path(tmp) / "assistant.sqlite") as port, sync_playwright() as driver:
+            api = AssistantAPI(port)
+            thread = api.request(BASE + "/threads", {"title": "Original synthetic thread"})["id"]
+            base = f"http://127.0.0.1:{port}"
+            path = thread_path(thread)
+            api.request(BASE + "/threads", {"title": "Other synthetic thread"})
+            original = "Original message with a lost response"
+            later = "A new unsent draft should remain"
+            browser = driver.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 390, "height": 680})
+            attempts, checks, held = [], [], []
+            warnings = []
+            page.on("pageerror", lambda error: warnings.append(str(error)))
+            page.goto(base + "/assistant")
+            page.get_by_role("button", name="Original synthetic thread", exact=True).click()
+            expect(page.locator("#chatTitle")).to_have_text("Original synthetic thread")
+
+            def first_reply_lost(route):
+                if route.request.method == "POST":
+                    attempts.append(route.request.post_data_json)
+                    self.assertEqual(route.fetch().status, 200)
+                    route.abort()
+                else:
+                    route.continue_()
+
+            def status_outage_then_wrong_then_exact(route):
+                checks.append(route.request.url)
+                if len(checks) == 1:
+                    route.fulfill(status=503, json={"error": "Synthetic local status outage"})
+                elif len(checks) == 2:
+                    # Preserve the exact text/thread; only the operation is wrong.
+                    reply = route.fetch().json()
+                    reply["turn"]["id"] = "a578cb97-c513-4a54-825a-6150817cee31"
+                    route.fulfill(json=reply)
+                elif len(checks) == 3:
+                    held.append(route)
+                else:
+                    route.continue_()
+
+            try:
+                page.route(base + path + "/turns", first_reply_lost)
+                page.route(base + path + "/turns/*", status_outage_then_wrong_then_exact)
+                editor = page.locator("#prompt")
+                editor.fill(original)
+                page.keyboard.press("Control+Enter")
+                expect(page.locator("#notice")).to_contain_text("不要重复发送")
+                check = page.get_by_role("button", name="核对上一条消息是否已保存", exact=True)
+                expect(check).to_be_enabled()
+                expect(editor).to_have_value(original)
+                check.click()
+                expect(page.locator("#notice")).to_contain_text("还不能确认这条消息是否已保存")
+                expect(check).to_be_enabled()
+                expect(editor).to_have_value(original)
+                with page.expect_request(lambda req: req.method == "GET" and req.url.startswith(
+                        base + path + "/turns/")):
+                    check.click()
+                expect(check).to_be_disabled()
+                page.get_by_role("button", name="Other synthetic thread", exact=True).click()
+                expect(check).to_be_hidden()
+                expect(editor).to_have_value("")
+                page.get_by_role("button", name="Original synthetic thread", exact=True).click()
+                # Switching away cancels the old read; a new explicit check can
+                # be made immediately, without waiting for the previous timeout.
+                expect(check).to_be_enabled(timeout=3000)
+                editor.fill(later)
+                check.click()
+                expect(page.locator("#notice")).to_have_text("已核对：这条消息已经保存，无需重发。")
+                expect(page.locator("#messages").get_by_text(original, exact=True)).to_have_count(1)
+                expect(editor).to_have_value(later)
+                expect(check).to_be_hidden()
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(checks, [base + path + "/turns/" + attempts[0]["id"]] * 4)
+                rows = api.request(path)["messages"]
+                self.assertEqual([row["text"] for row in rows if row["role"] == "user"], [original])
+                self.assertFalse(warnings)
+            finally:
+                for route in held:
+                    route.abort()
+                browser.close()
+
     def exercise(self, stale):
         chrome = os.environ.get("CHROME")
         if not chrome:

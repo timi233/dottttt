@@ -9,7 +9,7 @@ from unittest import TestCase, main
 
 from playwright.sync_api import expect, sync_playwright
 
-from assistant_desktop import BASE
+from assistant_desktop import AssistantAPI, BASE
 import test_task_alerts as fixtures
 from evidence.browser.test_proactive_crash_browser import browser_tab
 
@@ -99,6 +99,69 @@ class AlertReceipts(TestCase):
         expect(self.card(self.first)).to_be_visible()
         self.assertEqual(len(self.api.alerts(self.port)), 2)
         self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True}])
+
+
+    def schedule_pair(self):
+        client = AssistantAPI(self.port)
+        rows = [client.request(BASE + "/reminders", {
+            "text": "合成同名提醒", "due_at": f"2099-06-0{day}T10:00:00Z",
+        }) for day in (1, 2)]
+        self.page.evaluate("() => refresh()")
+        self.page.locator("#reminderPanel summary").click()
+        cards = self.page.locator("#reminders li")
+        expect(cards.get_by_role("button", name="撤回提醒", exact=True)).to_have_count(2)
+        return client, rows, cards
+
+    def test_cancelled_reminder_survives_late_snapshot_and_failed_followup_read(self):
+        page = self.page
+        client, (first, second), cards = self.schedule_pair()
+        held, writes = [], []
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.on("request", lambda req: writes.append(req.post_data_json)
+                if req.url == self.feed + "/reminders" and req.method == "POST" else None)
+
+        def snapshot(route):
+            if not held:
+                held.append((route, route.fetch(timeout=4000, max_redirects=0)))
+            else:
+                route.abort("aborted")
+
+        page.route(self.feed, snapshot)
+        # Confirm a real pre-click read reached the server, but not the page.
+        with page.expect_request(lambda req: req.url == self.feed):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        with page.expect_event("requestfailed", predicate=lambda req: req.url == self.feed, timeout=5000):
+            cards.nth(0).get_by_role("button", name="撤回提醒", exact=True).click()
+        self.assertEqual([row["state"] for row in held[0][1].json()["reminders"]], ["scheduled", "scheduled"])
+        with page.expect_request_finished(lambda req: req.url == self.feed):
+            held[0][0].fulfill(response=held[0][1])
+        expect(cards.nth(0)).to_contain_text("已取消", timeout=1500)
+        expect(cards.nth(0).get_by_role("button", name="撤回提醒", exact=True)).to_have_count(0)
+        expect(cards.nth(1)).to_contain_text("已计划")
+        expect(page.locator("#notice")).to_contain_text("提醒已撤回。")
+        saved = client.request(BASE)
+        self.assertEqual({row["id"]: row["state"] for row in saved["reminders"]},
+                         {first["id"]: "cancelled", second["id"]: "scheduled"})
+        self.assertEqual(writes, [{"id": first["id"], "cancel": True}])
+        self.assertEqual({row["task_id"] for row in saved["alerts"]}, {self.first, self.second})
+
+    def test_cancel_receipt_for_other_reminder_cannot_claim_success(self):
+        page = self.page
+        client, (first, second), cards = self.schedule_pair()
+        posts = []
+        page.once("dialog", lambda dialog: dialog.accept())
+
+        def wrong_receipt(route):
+            posts.append(route.request.post_data_json)
+            route.fulfill(json={**second, "state": "cancelled"})
+
+        page.route(self.feed + "/reminders", wrong_receipt)
+        with page.expect_request_finished(lambda req: req.url == self.feed, timeout=5000):
+            cards.nth(0).get_by_role("button", name="撤回提醒", exact=True).click()
+        expect(page.locator("#notice")).to_have_text("提醒撤回未确认，请先刷新核对。")
+        expect(cards.get_by_role("button", name="撤回提醒", exact=True)).to_have_count(2)
+        self.assertEqual([row["state"] for row in client.request(BASE)["reminders"]], ["scheduled", "scheduled"])
+        self.assertEqual(posts, [{"id": first["id"], "cancel": True}])
 
 
 if __name__ == "__main__":

@@ -137,13 +137,14 @@ const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
+let passiveRefreshPending=false;
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
 const isWorkbook=filename=>typeof filename==='string'&&/\.xlsx$/i.test(filename);
 const notice=text=>{el('notice').textContent=text};
-async function api(path,payload,expectedStatus){
- const opts=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+async function api(path,payload,expectedStatus,readSignal){
+ const opts=payload===undefined?{signal:readSignal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
  const response=await fetch('/api/tasks'+path,opts);
  const v=await response.json();
  if(!response.ok){const error=Error(v.error||'请求失败。');error.status=response.status;throw error;}
@@ -585,14 +586,26 @@ function draw(){
  const hints={collecting:task.expected===null?'文件齐了以后，点「一起处理」。':'文件到齐后自动进入队列。',queued:'已入队，页面会自动更新。',running:'正在处理整批附件，页面会自动更新。',failed:task.error||'任务未完成。',complete:label};
  el('hint').textContent=task.inline_collecting===true?'请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。':hints[task.state]||'';
 }
-async function refresh(){
- const request=++epoch;const data=await api('');if(epoch!==request)return;
+async function refresh(readSignal){
+ const request=++epoch;const data=await api('',undefined,undefined,readSignal);if(epoch!==request)return;
  if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
   // A result link still works when the original task falls outside the latest 100.
-  try{const target=await api('/'+linkedTask);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
+  try{const target=await api('/'+linkedTask,undefined,undefined,readSignal);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
   catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selected=null;notice('这个任务已找不到。')}}
  }
  items=data.tasks;draw();
+}
+// Initial and scheduled reads share one lane. Owner actions still advance
+// the epoch and issue their own fresh read without waiting for this poll.
+async function refreshPassively(){
+ if(busy||passiveRefreshPending)return;
+ passiveRefreshPending=true;
+ const controller=new AbortController();
+ const deadline=setTimeout(()=>controller.abort(),8000);
+ const pending=refresh(controller.signal),request=epoch;
+ try{await pending}
+ catch(error){if(epoch===request)throw error}
+ finally{clearTimeout(deadline);passiveRefreshPending=false}
 }
 async function action(fn){if(busy)return;busy=true;++epoch;notice('');draw();try{await fn()}catch(error){notice(error.message)}finally{try{await refresh()}catch(error){notice('无法连接本机服务：'+error.message)}busy=false;draw()}}
 el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
@@ -640,6 +653,6 @@ el('upload').onclick=()=>action(async()=>{
  el('picker').value='';notice('附件已添加。');
 });
 el('start').onclick=()=>action(async()=>{await api('/'+selected+'/start',{})});
-Promise.all([refresh(),config()]).catch(error=>notice('无法读取工作台：'+error.message));
-setInterval(()=>{if(!busy)refresh().catch(()=>notice('连接中断，请检查本机服务。'))},2500);
+Promise.all([refreshPassively(),config()]).catch(error=>notice('无法读取工作台：'+error.message));
+setInterval(()=>{refreshPassively().catch(()=>notice('连接中断，请检查本机服务。'))},2500);
 </script></body></html>

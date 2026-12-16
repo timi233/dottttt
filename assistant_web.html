@@ -81,6 +81,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
 <button type="button" id="applyOffset" class="quiet">使用此偏移</button><button type="button" id="resetOffset" class="quiet" hidden>恢复设备时区</button></div>
 <p id="zoneHint" class="meta" role="status"></p></details>
+<div class="line" id="checkTurnReceiptRow" hidden><button type="button" id="checkTurnReceipt" class="quiet">核对上一条消息是否已保存</button></div>
 <div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
@@ -121,6 +122,7 @@ function savedOffset(){
 let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
 let trackedRows=[], trackedRevision=0;
 const unacknowledgedTurns=new Map();
+let checkingTurnReceipt=null;
 const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
 const linkedTasksPath=id=>'/threads/'+encodeURIComponent(id)+'/task-links';
 const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
@@ -308,6 +310,7 @@ async function loadLinkedTasks(thread){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
+ cancelTurnReceipt();
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
  const previous=chatFileDraft(),text=$('prompt').value;
@@ -762,6 +765,33 @@ async function dismissAlert(id){
   }
  }finally{pending.delete(lock)}
 }
+async function cancelReminder(target){
+ const id=target?.id,lock='reminders:'+id;
+ const same=row=>row?.id===id&&row.text===target.text&&row.due_at===target.due_at&&row.created_at===target.created_at;
+ if(!isTaskId(id)||pending.has(lock)||!state.reminders.some(row=>same(row)&&decision(row)==='scheduled'))return;
+ if(!confirm('撤回这条提醒？'))return;
+ pending.add(lock);
+ const unknown='提醒撤回未确认，请先刷新核对。';
+ try{
+  const receipt=await api('/reminders',{id,cancel:true});
+  const confirmed=same(receipt)&&receipt.state==='cancelled';
+  const message=confirmed?'提醒已撤回。':unknown;
+  if(confirmed){
+   // An exact write receipt establishes cancellation even when the dashboard
+   // read is unavailable. A fetch started before this receipt cannot undo it.
+   ++version;
+   state.reminders=state.reminders.map(row=>same(row)?{...row,state:'cancelled'}:row);
+   draw();
+  }
+  say(message);
+  const update=refresh(),revision=version;
+  try{await update}catch{
+   if(confirmed&&revision===version&&$('notice').textContent===message)
+    say(message+' 其他变化暂未核对。');
+  }
+ }catch{say(unknown)}
+ finally{pending.delete(lock)}
+}
 let alertCards=new Map(),alertJumpVersion=0;
 function hasAlertSource(row){
  return row?.state==='unread'&&isTaskId(row.id)&&isTaskId(row.reminder_id)&&
@@ -1120,7 +1150,7 @@ function draw(){
  $('reminderCount').textContent='('+state.reminders.length+')';$('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
  drawAlerts(alerts,rule);
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open')row.append(btn('标为完成',()=>{if(confirm('标为完成？该事项未响的提醒会撤回。'))act('followups',{id:r.id,complete:true},'跟进已完成。')}));li.append(row)});
- records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>{if(confirm('撤回这条提醒？'))act('reminders',{id:r.id,cancel:true},'提醒已撤回。')},'danger'));li.append(row)});
+ records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>cancelReminder(r),'danger'));li.append(row)});
  records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{
   const old=textOf(r),id=r.id;
   li.append(tag('p',old));const row=tag('div',null,'line');
@@ -1138,7 +1168,7 @@ function draw(){
  li.append(row)});
  $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();
+ renderChatFiles();renderChatResume();paintTurnReceipt();
 }
 async function refresh(){
  const rev=++version,actionsAt=actionRevision;
@@ -1219,10 +1249,51 @@ async function makeThread(title){
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
+function paintTurnReceipt(){
+ const check=$('checkTurnReceipt');
+ $('checkTurnReceiptRow').hidden=!unacknowledgedTurns.has(active)||!state.turn_resume_enabled;
+ check.disabled=sending||threadBusy;
+ check.setAttribute('aria-disabled',String(check.disabled||checkingTurnReceipt?.thread===active));
+}
+function cancelTurnReceipt(){
+ const check=checkingTurnReceipt;checkingTurnReceipt=null;check?.control.abort();
+}
+async function readTurnReceipt(thread,pending,current,control=new AbortController()){
+ if(!pending)return false;
+ const deadline=setTimeout(()=>control.abort(),turnReceiptTimeout);
+ try{
+  const found=await api(trackedPath(thread)+'/'+encodeURIComponent(pending.id),undefined,control.signal);
+  if(control.signal.aborted||!current()||unacknowledgedTurns.get(thread)!==pending||
+     !matchesTurnReceipt(found?.turn,thread,pending.id,pending.text))return false;
+  unacknowledgedTurns.delete(thread);
+  if(!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
+  const saved=found.turn.user_message;
+  showSavedTurn(thread,saved);
+  say('已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
+  return true;
+ }catch{return false}
+ finally{clearTimeout(deadline)}
+}
+$('checkTurnReceipt').onclick=async()=>{
+ const thread=active,pending=unacknowledgedTurns.get(thread),rev=historyVersion;
+ if(!pending||!state.turn_resume_enabled||sending||threadBusy||checkingTurnReceipt?.thread===thread)return;
+ cancelTurnReceipt();const request={thread,control:new AbortController()};checkingTurnReceipt=request;
+ const current=()=>checkingTurnReceipt===request&&active===thread&&historyVersion===rev&&!sending&&!threadBusy;
+ paintTurnReceipt();say('正在核对上一条消息是否已保存，不会重新发送。');
+ let returnFocus=false;
+ try{
+  if(await readTurnReceipt(thread,pending,current,request.control)){
+   returnFocus=active===thread&&document.activeElement===$('checkTurnReceipt');
+  }else if(current())say('还不能确认这条消息是否已保存。没有重新发送。');
+ }finally{
+  if(checkingTurnReceipt===request)checkingTurnReceipt=null;
+  paintTurnReceipt();if(returnFocus)$('prompt').focus();
+ }
+};
 async function sendMessage(proposeFirst){
  if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length)return;
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
- sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
+ cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
  let checking=false,workId=null,workThread=null;
  try{
   let id=active;if(!id)id=await makeThread(text.slice(0,36));
@@ -1248,7 +1319,7 @@ async function sendMessage(proposeFirst){
   if(state.turn_resume_enabled&&typeof crypto.randomUUID==='function'){
    const previous=unacknowledgedTurns.get(id);
    workId=previous?.text===text?previous.id:crypto.randomUUID();
-   workThread=id;unacknowledgedTurns.set(id,{text,id:workId});
+   workThread=id;unacknowledgedTurns.set(id,{text,raw,id:workId});
    reply=await api(trackedPath(id),{id:workId,text});
    if(!matchesTurnReceipt(reply?.turn,id,workId,text))throw Error('这条消息的保存回执未能核实。');
   }else reply=await api('/threads/'+encodeURIComponent(id),{text});
@@ -1266,17 +1337,7 @@ async function sendMessage(proposeFirst){
    if(active)void loadProposals(active);
   }else if(workId&&active===workThread){
    say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
-   const receiptRead=new AbortController(),deadline=setTimeout(()=>receiptRead.abort(),turnReceiptTimeout);
-   try{
-    const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId),undefined,receiptRead.signal);
-    if(!receiptRead.signal.aborted&&active===workThread&&matchesTurnReceipt(found?.turn,workThread,workId,text)){
-     unacknowledgedTurns.delete(workThread);if($('prompt').value===raw)$('prompt').value='';
-     const saved=found.turn.user_message;
-     showSavedTurn(workThread,saved);
-     say('已核对：这条消息已经保存，无需重发。');reopenHistory(workThread,saved);
-    }
-   }catch{/* A failed or stalled read does not confirm the write or replay it. */}
-   finally{clearTimeout(deadline)}
+   await readTurnReceipt(workThread,unacknowledgedTurns.get(workThread),()=>active===workThread);
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
  }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }

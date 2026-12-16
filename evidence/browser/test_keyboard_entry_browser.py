@@ -93,6 +93,36 @@ def trace_first_turn(test):
     return exercise
 
 
+def step_workbench_clock(page):
+    page.add_init_script("""(() => {
+      const {setInterval, setTimeout, clearTimeout} = window;
+      const deadlines = new Map();
+      let nextTimer = 0;
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay !== 2500) return setInterval(callback, delay, ...args);
+        // Run the real registered callback on command, with real fetch.
+        window.stepWorkbenchPoll = () => callback(...args);
+        return 0;
+      };
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay !== 8000) return setTimeout(callback, delay, ...args);
+        const timer = --nextTimer;
+        deadlines.set(timer, () => callback(...args));
+        return timer;
+      };
+      window.clearTimeout = timer => {
+        if (timer < 0) deadlines.delete(timer);
+        else clearTimeout(timer);
+      };
+      window.workbenchDeadlineCount = () => deadlines.size;
+      window.expireWorkbenchRead = () => {
+        if (deadlines.size !== 1) throw Error("Expected one pending Workbench deadline.");
+        const [[timer, fire]] = deadlines;
+        deadlines.delete(timer); fire();
+      };
+    })()""")
+
+
 class OrdinaryKeyboardBrowser(TestCase):
     def setUp(self):
         chrome = os.environ.get("CHROME")
@@ -425,6 +455,140 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.keyboard.press("Enter")
         expect(page.locator("#instruction")).to_have_text("Exact synthetic attachment")
         self.assertEqual([r["task_id"] for r in self.api.request(BASE + "/threads/" + thread + "/task-links")["tasks"]], [task])
+        self.assertFalse(self.errors)
+
+    def test_workbench_slow_poll_keeps_last_read_and_exact_selection(self):
+        page = self.page
+        key = self.fixture.new_task(self.port, "Selected synthetic task", expected=None)
+        step_workbench_clock(page)
+        page.goto(self.url + "/")
+        target = page.get_by_role("button", name="收集中 · Selected synthetic task")
+        expect(target).to_be_visible()
+        tab_to(page, target)
+        page.keyboard.press("Enter")
+        expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
+        original = target.element_handle()
+        self.fixture.new_task(self.port, "First slow-read task", expected=None)
+        list_url = self.url + "/api/tasks"
+        held, methods = [], []
+
+        def list_read(req):
+            return req.url == list_url and req.method == "GET"
+
+        def hold_list(route):
+            if list_read(route.request):
+                held.append(route)
+            else:
+                route.continue_()
+
+        def step():
+            with page.expect_request(list_read):
+                page.evaluate("() => window.stepWorkbenchPoll()")
+            after_paint(page)
+
+        def release(status=None):
+            with page.expect_request_finished(list_read):
+                route = held.pop(0)
+                if status is None:
+                    route.continue_()
+                else:
+                    route.fulfill(status=status, json={"error": "Synthetic list failure"})
+
+        page.route(list_url, hold_list)
+        page.on("request", lambda req: methods.append(req.method) if
+                req.url == list_url or req.url.startswith(list_url + "/") else None)
+        try:
+            step()
+            # Two more clock ticks while the first request has not completed.
+            page.evaluate("() => { window.stepWorkbenchPoll(); window.stepWorkbenchPoll(); }")
+            after_paint(page)
+            release()
+            expect(page.get_by_role("button", name="收集中 · First slow-read task")).to_be_visible()
+            self.assertEqual(methods, ["GET"])
+            expect(target).to_be_focused()
+            self.assertTrue(original.evaluate("(e) => e === document.activeElement"))
+            expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
+            expect(page.get_by_role("link", name="关联到会话")).to_have_attribute("href", "/assistant#attach=" + key)
+
+            # Recovery is the next ordinary poll tick, never an extra poll or write.
+            step()
+            release(status=503)
+            expect(page.locator("#notice")).to_have_text("连接中断，请检查本机服务。")
+            self.assertEqual(methods, ["GET", "GET"])
+            self.fixture.new_task(self.port, "Post-failure synthetic task", expected=None)
+            step()
+            release()
+            expect(page.get_by_role("button", name="收集中 · Post-failure synthetic task")).to_be_visible()
+            self.assertEqual(methods, ["GET", "GET", "GET"])
+            expect(target).to_be_focused()
+            expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.abort()
+
+    def test_workbench_stalled_passive_reads_abort_once_then_resume_next_tick(self):
+        page = self.page
+        key = self.fixture.new_task(self.port, "Exact linked synthetic task", expected=None)
+        step_workbench_clock(page)
+        page.goto(self.url + "/#task=" + key)
+        link = page.get_by_role("link", name="关联到会话")
+        expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+        after_paint(page)
+        self.assertEqual(page.evaluate("() => window.workbenchDeadlineCount()"), 0)
+
+        list_url, detail_url = self.url + "/api/tasks", self.url + "/api/tasks/" + key
+        observed = []
+
+        def observe(req):
+            if req.url == list_url or req.url.startswith(list_url + "/"):
+                observed.append((req.method, req.url))
+
+        page.on("request", observe)
+        for use_exact_fallback in (False, True):
+            with self.subTest(exact_fallback=use_exact_fallback):
+                observed.clear()
+                held = []
+                stalled_url = detail_url if use_exact_fallback else list_url
+
+                def sparse_history(route):
+                    route.fulfill(json={"tasks": []})
+
+                def hold_read(route):
+                    held.append(route)
+
+                if use_exact_fallback:
+                    page.route(list_url, sparse_history)
+                page.route(stalled_url, hold_read)
+                try:
+                    with page.expect_request(lambda req: req.url == stalled_url):
+                        page.evaluate("() => window.stepWorkbenchPoll()")
+                    after_paint(page)
+                    self.assertEqual(page.evaluate("() => window.workbenchDeadlineCount()"), 1)
+                    page.evaluate("() => window.stepWorkbenchPoll()")  # Don't overlap the stall.
+                    with page.expect_event("requestfailed", lambda req: req.url == stalled_url):
+                        page.evaluate("() => window.expireWorkbenchRead()")
+                    after_paint(page)
+                    expect(page.locator("#notice")).to_have_text("连接中断，请检查本机服务。")
+                    expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+                    self.assertEqual(page.evaluate("() => window.workbenchDeadlineCount()"), 0)
+                    reads = [("GET", list_url)] + ([("GET", detail_url)] if use_exact_fallback else [])
+                    self.assertEqual(observed, reads)  # No immediate retry or mutation.
+                finally:
+                    for route in held:
+                        route.abort()
+                    page.unroute(stalled_url, hold_read)
+                    if use_exact_fallback:
+                        page.unroute(list_url, sparse_history)
+
+                label = "Synthetic recovered detail" if use_exact_fallback else "Synthetic recovered list"
+                self.fixture.new_task(self.port, label, expected=None)
+                with page.expect_request_finished(lambda req: req.url == list_url):
+                    page.evaluate("() => window.stepWorkbenchPoll()")
+                expect(page.get_by_role("button", name="收集中 · " + label)).to_be_visible()
+                expect(page.locator("#instruction")).to_have_text("Exact linked synthetic task")
+                expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+                self.assertEqual(observed, reads + [("GET", list_url)])
         self.assertFalse(self.errors)
 
     def test_outside_focus_is_untouched_and_evicted_task_has_safe_fallback(self):
