@@ -112,6 +112,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 'use strict';
 const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,inline_attachments_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
+let renderedHistory=null;
 const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
 const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value);
 function savedOffset(){
@@ -216,6 +217,7 @@ async function findMemory(){
 }
 function msgList(messages,scroll=false){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
+ renderedHistory={thread:active,messages};
  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
  box.replaceChildren();if(!messages.length){box.append(tag('p',active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。','empty'));return}
  for(const m of messages){
@@ -961,11 +963,27 @@ async function decideProposal(thread,id,choice){
   if(active===thread&&proposalThread===thread){say(e.message);void loadProposals(thread)}
  }finally{deciding.delete(lock);if(active===thread&&proposalThread===thread)paintProposals()}
 }
-function reopenHistory(thread){
- const rev=++historyVersion;
- api('/threads/'+encodeURIComponent(thread)).then(result=>{
-  if(rev===historyVersion&&active===thread&&Array.isArray(result.messages))msgList(result.messages,true);
- }).catch(()=>{});
+function showSavedTurn(thread,saved){
+ const prior=messageKey&&renderedHistory?.thread===thread?renderedHistory.messages:[];
+ const first=prior.findIndex(row=>row?.id===saved.id);
+ const merged=first<0?[...prior,saved]:
+  prior.flatMap((row,index)=>row?.id!==saved.id?[row]:index===first?[saved]:[]);
+ msgList(merged,true);
+}
+function reopenHistory(thread,saved=null){
+ const rev=++historyVersion,controller=saved?new AbortController():null;
+ const deadline=controller?setTimeout(()=>controller.abort(),turnReceiptTimeout):null;
+ api('/threads/'+encodeURIComponent(thread),undefined,controller?.signal).then(result=>{
+  if(rev!==historyVersion||active!==thread||controller?.signal.aborted||!Array.isArray(result?.messages))return;
+  const rows=result.messages;
+  if(saved){
+   // An older snapshot must not erase a turn independently proved saved.
+   const same=rows.filter(row=>row?.id===saved.id);
+   if(same.length!==1||same[0].role!=='user'||same[0].text!==saved.text||
+      !rows.every(row=>row?.thread_id===thread))return;
+  }
+  msgList(rows,true);
+ }).catch(()=>{}).finally(()=>{if(deadline!==null)clearTimeout(deadline)});
 }
 const decision=x=>String(x.status??x.state??'pending');
 function stopWatch(rule){
@@ -1246,7 +1264,9 @@ async function sendMessage(proposeFirst){
     const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId),undefined,receiptRead.signal);
     if(!receiptRead.signal.aborted&&active===workThread&&matchesTurnReceipt(found?.turn,workThread,workId,text)){
      unacknowledgedTurn=null;if($('prompt').value===raw)$('prompt').value='';
-     say('已核对：这条消息已经保存，无需重发。');reopenHistory(workThread);
+     const saved=found.turn.user_message;
+     showSavedTurn(workThread,saved);
+     say('已核对：这条消息已经保存，无需重发。');reopenHistory(workThread,saved);
     }
    }catch{/* A failed or stalled read does not confirm the write or replay it. */}
    finally{clearTimeout(deadline)}

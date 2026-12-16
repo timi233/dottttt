@@ -433,7 +433,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (keyboardFocus && event.target !== keyboardFocus.from) clearKeyboardFocus();
   }
   async function actWithKeyboardFocus(from, action) {
-    if (doc.activeElement !== from || !doc.hasFocus()) return action();
+    // Some engines activate a button without first focusing it. An empty
+    // focus may follow that continuation, but never take over another control.
+    const emptyContinuation = from === elements.again && doc.activeElement === doc.body;
+    if ((!emptyContinuation && doc.activeElement !== from) || !doc.hasFocus() || doc.hidden) return action();
     clearKeyboardFocus();
     const ticket = {from};
     keyboardFocus = ticket;
@@ -448,6 +451,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       // keyboard action, resume at a still-available, non-resend control.
       // Leave focus alone when authorization or the page has changed.
       const {phase} = machine.getView();
+      if (from === elements.again) {
+        if (phase === 'ready') elements.draft.focus();
+        else if (machine.getView().canStartAnother) elements.again.focus();
+        return;
+      }
       if (phase === 'unsent') elements.draft.focus();
       else if (CAN_CHECK.has(phase)) elements.check.focus();
       else if (RELAY_RECOVER.has(phase)) elements.revise.focus();
@@ -592,24 +600,28 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     else void machine.checkReply();
   });
   elements.retry.addEventListener('click', () => { void machine.retry(); });
-  function returnToEditor(key, act) {
+  function returnToEditor(key, act, focus = true) {
     if (act()) {
-      elements.draft.focus();
+      if (focus) elements.draft.focus();
       onReturnToEditor?.(key, machine.getView().canSend);
     }
   }
   elements.revise.addEventListener('click', () => returnToEditor('revise', machine.recoverDraft));
-  elements.again.addEventListener('click', async () => {
+  elements.again.addEventListener('click', () => {
     if (!machine.getView().canStartAnother || elements.again.disabled) return;
     if (!prepareNewMessage) {
       returnToEditor('again', machine.newMessage);
       return;
     }
-    elements.again.disabled = true;
-    try {
-      if (await prepareNewMessage() === true) returnToEditor('again', machine.newMessage);
-    } catch { /* A failed check must leave the existing reply in place. */ }
-    finally { elements.again.disabled = false; }
+    // A cold continuation may need a round trip. Hold focus only for
+    // the original activation; do not pull a reader back after they move.
+    void actWithKeyboardFocus(elements.again, async () => {
+      elements.again.disabled = true;
+      try {
+        if (await prepareNewMessage() === true) returnToEditor('again', machine.newMessage, false);
+      } catch { /* A failed check must leave the existing reply in place. */ }
+      finally { elements.again.disabled = false; }
+    });
   });
   const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
   host.addEventListener('pagehide', leave);

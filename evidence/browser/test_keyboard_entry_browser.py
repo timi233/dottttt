@@ -5,12 +5,16 @@ Only a disposable offline loopback service and synthetic records are used.
 """
 import os
 import re
+from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from unittest import TestCase, main
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from assistant_api import AssistantAPI as ServiceAPI
 from assistant_desktop import AssistantAPI, BASE
 import test_task_alerts as fixtures
 
@@ -25,6 +29,68 @@ def tab_to(page, locator, limit=30):
 
 def after_paint(page):
     page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+
+
+def trace_first_turn(test):
+    """Only diagnostic phase labels, no paths, request bodies, IDs or editor text."""
+    @wraps(test)
+    def exercise(self):
+        start, phases = monotonic(), []
+        page = self.page
+
+        def note(label):
+            if len(phases) < 64:
+                phases.append(f"{round((monotonic() - start) * 1000)}ms:{label}")
+
+        def observe(stage, method, path):
+            if method == "GET" and path == BASE:
+                note(stage + ":list")
+            elif method == "POST" and path == BASE + "/threads":
+                note(stage + ":create")
+            elif method == "POST" and path.startswith(BASE + "/threads/"):
+                note(stage + (":preview" if path.endswith("/proposals") else
+                              ":turn" if path.endswith("/turns") else ":other"))
+
+        def client(stage, request):
+            if request.url.startswith(self.url + "/"):
+                observe(stage, request.method, request.url[len(self.url):])
+
+        # Capture dispatch separately from browser network events. No handlers
+        # on the page are replaced, and no extra browser requests are made.
+        page.add_init_script("""addEventListener('keydown', event => {
+          if (event.ctrlKey && event.key === 'Enter') {
+            console.debug(event.target.id === 'prompt' ? 'ctrl-enter:prompt' : 'ctrl-enter:other');
+          }
+        }, true);
+        addEventListener('submit', event => {
+          if (event.target.id === 'sendForm') console.debug('submit:chat');
+        }, true);""")
+        page.on("console", lambda message: note(message.text) if message.text in
+                ("ctrl-enter:prompt", "ctrl-enter:other", "submit:chat") else None)
+        page.on("request", lambda req: client("requested", req))
+        page.on("response", lambda res: client(f"headers-{res.status}", res.request))
+        page.on("requestfinished", lambda req: client("finished", req))
+        page.on("requestfailed", lambda req: client("failed", req))
+
+        handle = ServiceAPI.handle
+
+        def dispatched(service, method, path, *args, **kwargs):
+            # Other fixture reads use a separate client; trace only server writes.
+            if method == "POST":
+                observe("handling", method, path)
+            result = handle(service, method, path, *args, **kwargs)
+            if method == "POST":
+                observe("handled", method, path)
+            return result
+
+        with patch.object(ServiceAPI, "handle", dispatched):
+            try:
+                return test(self)
+            except Exception as error:
+                note("test-failed")
+                error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}")
+                raise
+    return exercise
 
 
 class OrdinaryKeyboardBrowser(TestCase):
@@ -50,6 +116,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual(result.value.response().status, 200)
         after_paint(self.page)
 
+    @trace_first_turn
     def test_empty_chat_first_tab_and_keyboard_send(self):
         page = self.page
         page.goto(self.url + "/assistant")
@@ -67,6 +134,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual([m["text"] for m in messages if m["role"] == "user"], ["Synthetic first turn"])
         self.assertFalse(self.errors)
 
+    @trace_first_turn
     def test_first_keyboard_send_does_not_wait_for_list_refresh(self):
         page = self.page
         prompt_text = "Synthetic first turn with delayed list"
@@ -94,14 +162,7 @@ class OrdinaryKeyboardBrowser(TestCase):
                 page.evaluate("() => { void refresh(); }")
             page.locator("#prompt").fill(prompt_text)
             page.keyboard.press("Control+Enter")
-            try:
-                expect(page.locator("#messages")).to_contain_text(prompt_text)
-            except AssertionError as error:
-                self.fail(f"{error}\nHTTP writes={writes!r}; held root reads={len(held)}; "
-                          f"notice={page.locator('#notice').inner_text()!r}; "
-                          f"composer={page.locator('#prompt').input_value()!r}; "
-                          f"proposal={page.locator('#proposalNotice').inner_text()!r}; "
-                          f"errors={self.errors!r}")
+            expect(page.locator("#messages")).to_contain_text(prompt_text)
             thread, = self.api.request(BASE)["threads"]
             history = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
             self.assertEqual([row["text"] for row in history if row["role"] == "user"], [prompt_text])
@@ -121,6 +182,7 @@ class OrdinaryKeyboardBrowser(TestCase):
             for route in held:
                 route.fulfill(json=self.api.request(BASE))
 
+    @trace_first_turn
     def test_first_turn_receipt_survives_failed_root_read(self):
         page = self.page
         page.goto(self.url + "/assistant")

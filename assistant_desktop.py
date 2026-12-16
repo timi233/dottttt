@@ -128,7 +128,7 @@ def resume_chat_attachments(api, candidate, selected):
     if candidate not in chat_attachment_resumes(api, candidate.thread_id):
         raise ClientError("原任务收件进度已变化。没有上传文件，请重新核对缺少的原件。")
     return _upload_chat_attachments(api, candidate.task_id, candidate.instruction, candidate.request_id,
-                                    candidate.manifest, selected, first=candidate.received)
+                                    candidate.manifest, selected, thread_id=candidate.thread_id, first=candidate.received)
 
 
 
@@ -207,16 +207,47 @@ def submit_chat_attachments(api, batch, verified_receipt):
             or verified_receipt and verified_receipt[0] != task_id):
         raise ClientError("未能核对附件任务与原会话的关系。没有继续发送文件。")
     verified_receipt[:] = [task_id]
-    return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest, batch.files)
+    return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest, batch.files,
+                                    thread_id=batch.thread_id)
 
 
-def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, first=0):
+def _read_final_chat_receipt(api, thread_id, task_id):
+    """Read only a sealed inline task belonging to this exact conversation."""
+    try:
+        links = api.request(thread_path(thread_id) + "/task-links")
+        items = links.get("tasks") if isinstance(links, dict) else None
+        if not isinstance(items, list):
+            return None
+        matches = [row for row in items if isinstance(row, dict) and row.get("task_id") == task_id]
+        if len(matches) != 1 or matches[0].get("inline") is not True:
+            return None
+        state = matches[0].get("state")
+        if type(state) is not str or state not in _ATTACH_STATES or state == "collecting":
+            return None
+        doc = api.request(api.path(task_id))
+        if isinstance(doc, dict) and "source" not in doc and "inline_collecting" not in doc:
+            return doc
+    except ClientError:
+        pass
+    return None
+
+
+def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, thread_id, first=0):
     expected = len(manifest)
     for index, item in enumerate(files, first):
-        doc = api.request(api.path(task_id) + "/files", {
-            "event_id": f"{request_id}:{index}",
-            "filename": item.filename, "data": base64.b64encode(item.data).decode("ascii"),
-        }, source_preview=True)
+        try:
+            doc = api.request(api.path(task_id) + "/files", {
+                "event_id": f"{request_id}:{index}",
+                "filename": item.filename, "data": base64.b64encode(item.data).decode("ascii"),
+            }, source_preview=True)
+        except ClientError:
+            # The last write may have sealed the task before its reply was lost.
+            # Never replay bytes; require the same full ordered receipt below.
+            if index + 1 != expected:
+                raise
+            doc = _read_final_chat_receipt(api, thread_id, task_id)
+            if doc is None:
+                raise
         sources = doc.get("files")
         ready = doc.get("ready")
         if (doc.get("batch_id") != task_id or type(doc.get("expected")) is not int or doc.get("expected") != expected

@@ -475,6 +475,9 @@ function drawXlsxCitations(task,withheld){
  if(sourceReturn===btn||sourceReturn===all){
   clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
  }
+ // Choosing a different address retires only the previous single-cell
+ // check, including any pending read. Selection itself never fetches.
+ picker.onchange=()=>{if(sourceReturn===btn)clearSourcePreview()};
  picker.replaceChildren();btn.onclick=all.onclick=null;all.hidden=true;el('xlsxCitationLinks').hidden=!key;
  if(!key)return;
  if(cells.length>1){

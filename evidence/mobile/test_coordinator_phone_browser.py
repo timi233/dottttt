@@ -79,6 +79,12 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             with self.subTest(width=width, height=height, mode=mode):
                 self.exercise(width, height, "ack-" + mode)
 
+    def test_cold_continuation_keeps_the_readers_keyboard_position(self):
+        for outcome in ("continue-offline", "continue-moved", "continue-ready",
+                        "continue-unfocused-moved", "continue-unfocused-ready"):
+            with self.subTest(outcome=outcome):
+                self.exercise(320, 568, outcome)
+
     def test_invalid_replacement_never_submits_a_previous_draft(self):
         self.exercise(320, 568, "invalid-draft")
 
@@ -438,6 +444,59 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(cold.locator("[data-el=retry]")).to_be_hidden()
             wanted += [REPLY_ROUTE]
             self.assertEqual(traffic(), wanted)
+        if outcome.startswith("continue-"):
+            restore.press("Enter")
+            reply = cold.locator("[data-el=reply]")
+            expect(reply).to_have_text(ANSWER)
+            wanted += [REPLY_ROUTE, ACK_ROUTE]
+            self.assertEqual(mailbox.status(phone, op), "acknowledged")
+            again = cold.get_by_role("button", name="继续提问", exact=True)
+            draft = cold.locator("[data-el=draft]")
+            if outcome == "continue-offline":
+                bridge.drop_bootstrap = True
+                again.press("Enter")
+                expect(cold.locator("#connection-title")).to_have_text("暂时无法核对续聊权限")
+                expect(reply).to_have_text(ANSWER)
+                expect(draft).to_be_disabled()
+                expect(again).to_be_focused()
+            elif outcome.endswith("-moved"):
+                # Pause the same-scope recheck until the reader has tabbed
+                # on to the authorization explanation, then let it succeed.
+                held = []
+                cold.route(origin + BOOTSTRAP_ROUTE, lambda route: held.append(route))
+                explanation = cold.locator(".mc-help-panel summary")
+                with cold.expect_request(lambda r: r.url == origin + BOOTSTRAP_ROUTE):
+                    if outcome == "continue-unfocused-moved":
+                        # Simulate engines where activation does not focus a button.
+                        cold.evaluate("document.activeElement.blur()")
+                        self.assertTrue(cold.evaluate("document.activeElement === document.body"))
+                        again.evaluate("button => button.click()")
+                    else:
+                        again.press("Enter")
+                expect(again).to_be_disabled()
+                if outcome == "continue-unfocused-moved":
+                    explanation.focus()
+                else:
+                    cold.keyboard.press("Tab")
+                expect(explanation).to_be_focused()
+                request, = held
+                request.continue_()
+                expect(draft).to_be_enabled()
+                expect(explanation).to_be_focused()
+            else:
+                if outcome == "continue-unfocused-ready":
+                    cold.evaluate("document.activeElement.blur()")
+                    self.assertTrue(cold.evaluate("document.activeElement === document.body"))
+                    again.evaluate("button => button.click()")
+                else:
+                    again.press("Enter")
+                expect(draft).to_be_enabled()
+                expect(draft).to_be_focused()
+            self.assertEqual(traffic(), wanted)
+            self.assertTrue(cold.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+            context.close()
+            return
+
         if outcome in ("ack-before", "ack-after"):
             mode = outcome.removeprefix("ack-")
             bridge.lose_ack = mode

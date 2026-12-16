@@ -157,6 +157,67 @@ class XlsxCitedCellBrowser(TestCase):
                         page.locator("#sourceClose").click()
                         expect(check).to_be_focused()
 
+                        # Changing the selection retires an already displayed
+                        # single-cell value without fetching another one.
+                        check.press("Enter")
+                        expect(value).to_have_text("T02")
+                        picker.focus()
+                        picker.select_option("B3")
+                        expect(picker).to_be_focused()
+                        expect(check).to_have_attribute("aria-expanded", "false")
+                        expect(page.locator("#sourcePreview")).to_be_hidden()
+                        expect(page.locator("#sourceStatus")).to_be_empty()
+                        expect(page.locator("#sourceBody")).to_be_empty()
+                        self.assertEqual(calls, [(endpoint, {"cell": "A4"})] * 2)
+
+                        # A delayed answer for the old address also stays gone
+                        # after changing back. The local read really completes;
+                        # the test pauses its body after the server replied.
+                        page.evaluate('''path => {
+                          const original = window.fetch.bind(window);
+                          let ready;
+                          window.cellReceived = new Promise(resolve => { ready = resolve; });
+                          window.fetch = async (input, options) => {
+                            const response = await original(input, options);
+                            if (input === path && options?.method === 'POST') {
+                              window.fetch = original;
+                              const data = await response.json();
+                              return {ok: response.ok, json: () => new Promise(resolve => {
+                                window.finishCell = () => resolve(data);
+                                ready(response.status);
+                              })};
+                            }
+                            return response;
+                          };
+                        }''', endpoint)
+                        check.press("Enter")
+                        self.assertEqual(page.evaluate("() => Promise.race([window.cellReceived, "
+                                                       "new Promise(r => setTimeout(() => r(null), 5000))])"), 200)
+                        picker.focus()
+                        picker.select_option("A4")
+                        picker.select_option("B3")
+                        page.evaluate("() => window.finishCell()")
+                        expect(picker).to_be_focused()
+                        expect(check).to_have_attribute("aria-expanded", "false")
+                        expect(page.locator("#sourcePreview")).to_be_hidden()
+                        expect(page.locator("#sourceStatus")).to_be_empty()
+                        expect(page.locator("#sourceBody")).to_be_empty()
+                        self.assertEqual(calls, [(endpoint, {"cell": "A4"})] * 2 + [(endpoint, {"cell": "B3"})])
+
+                        # An all-cells receipt does not depend on the selection.
+                        all_check = page.get_by_role("button", name="核对全部 4 个引用", exact=True)
+                        all_check.press("Enter")
+                        table = page.locator("#xlsxVerifiedCells")
+                        expect(table).to_be_visible()
+                        expect(page.locator("#xlsxVerifiedRows td")).to_have_text(["T01", "通过", "T02", "通过"])
+                        picker.focus()
+                        picker.select_option("A3")
+                        expect(table).to_be_visible()
+                        expect(picker).to_be_focused()
+                        self.assertEqual(calls[3:], [(endpoint + "s", {})])
+                        page.locator("#sourceClose").press("Enter")
+                        expect(all_check).to_be_focused()
+
                         # Return real verified responses only after the user
                         # moves focus while each request is pending.
                         hold_cell = True
