@@ -116,12 +116,13 @@ class _DesktopOutboundTurns:
         return TrustedMobileCompletedReplyRequest(
             self._scope.thread_id, operation_id, prompt, self._binding)
 
-    def submit(self, *, operation_id, prompt):
+    def submit(self, *, operation_id, prompt, _operation_permit=None):
         """Save and process a fresh turn only. Busy/uncertain is not a retry."""
         if not self._sending.acquire(False):
             return None
         try:
-            result = self._coordinator.submit(self._request(operation_id, prompt))
+            result = self._coordinator.submit(self._request(operation_id, prompt),
+                                              _operation_permit=_operation_permit)
             # A synchronous submit that returned cannot establish an active
             # dispatch from a duplicate row's unexpired SQLite claim.
             return result["state"] if result is not None and result["state"] != "running" else None

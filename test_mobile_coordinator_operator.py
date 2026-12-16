@@ -234,6 +234,71 @@ class ExplicitOperator(unittest.TestCase):
             self.assertEqual(post(REPLY_ROUTE, packet, boot["reply_csrf"])[:2], (200, {"text": _answer(1)}))
             self.assertEqual(self.capture(), [[{"role": "user", "content": self.prompt}]])
 
+    def native_window(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest("a private native Tk display is required")
+        try:
+            window = tk.Tk()
+        except (RuntimeError, OSError, tk.TclError):
+            self.skipTest("a private native Tk display is required")
+        self.addCleanup(lambda: window.destroy() if window.winfo_exists() else None)
+        window.geometry("760x520")
+        window.update()
+        return window
+
+    def test_optional_native_dialog_has_no_effect_until_both_checks_then_exact_reply(self):
+        window = self.native_window()
+        with self.open() as owner:
+            phone, post = self.paired(owner)
+            boot = self.active(owner, phone, post)
+            packet = self.pending(post, boot)
+            decisions = []
+            self.assertIsNone(owner.review_next_dialog(parent=window, on_status=decisions.append))
+            dialog = owner.review_next_dialog(enabled=True, parent=window, on_status=decisions.append)
+            self.assertIsNotNone(dialog)
+            window.update()
+            self.assertTrue(dialog.window.winfo_viewable())
+            self.assertEqual(owner.review_next(), "unavailable")
+            self.assertIsNone(owner.review_next_dialog(enabled=True, parent=window))
+            dialog._send.set(True)
+            dialog._refresh()
+            dialog._approve.invoke()
+            self.assertEqual(decisions, [])
+            self.assertEqual(self.capture(), [])
+            self.assertEqual(post(REPLY_ROUTE, packet, boot["reply_csrf"])[:2],
+                             (200, {"state": "pending_review"}))
+            dialog._read.set(True)
+            dialog._refresh()
+            dialog._approve.invoke()
+            self.assertEqual(decisions, ["queued"])
+            self.assertTrue(self.started.wait(3), "approved native operation was not processed")
+            until = monotonic() + 4
+            while monotonic() < until:
+                if post(REPLY_ROUTE, packet, boot["reply_csrf"])[:2] == (200, {"text": _answer(1)}):
+                    break
+                sleep(.035)
+            else:
+                self.fail("no original reply after both native choices")
+            self.assertEqual(self.capture(), [[{"role": "user", "content": self.prompt}]])
+            self.assertIsNone(owner._operation_dialog)
+
+    def test_exact_device_revoke_closes_waiting_native_dialog_without_inference(self):
+        window = self.native_window()
+        with self.open() as owner:
+            phone, post = self.paired(owner)
+            boot = self.active(owner, phone, post)
+            packet = self.pending(post, boot)
+            decisions = []
+            dialog = owner.review_next_dialog(enabled=True, parent=window, on_status=decisions.append)
+            self.assertIsNotNone(dialog)
+            self.assertTrue(owner.revoke_phone(phone, confirmed=True))
+            self.assertTrue(dialog.closed)
+            self.assertEqual(decisions, ["unavailable"])
+            self.assertEqual(self.capture(), [])
+            self.assertEqual(post(REPLY_ROUTE, packet, boot["reply_csrf"])[0], 403)
+
     def test_exact_selected_revoke_clears_pending_but_leaves_other_pair(self):
         with self.open() as owner:
             _, other_post = self.paired(owner)

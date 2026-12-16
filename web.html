@@ -67,6 +67,7 @@
 <p class="muted">确认创建任务后，再选一份工作簿。结果会注明来源；原始表格只下载、不预览。</p></details>
 <details id="wordGuide" hidden><summary>查几份 Word 的同一字段</summary>
 <p class="muted">适合普通正文里单独成段的“字段：值”。挑选多份 .docx，可一起核对并查看正文段落出处。不处理表格、图片、修订、页眉或链接。</p>
+<p class="muted">按正文文本计，单段最多 16 KiB、全文最多 64 KiB。命中的字段段落超过 2 KiB 时不截断，也不只给其它附件的结果。</p>
 <p class="muted" id="wordSample">逐份查 Word 原文字段：负责人</p>
 <button type="button" class="secondary" id="useWord" aria-describedby="wordSample">填入 Word 核对例句</button></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">

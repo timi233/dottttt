@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import socket
 import ssl
+from subprocess import run
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
@@ -64,6 +66,17 @@ class _Socket:
 
 
 class DesktopHTTPSTests(unittest.TestCase):
+    def test_ordinary_adapter_import_does_not_require_linux_operation_control(self):
+        source = """import sys
+sys.modules["mobile_desktop_operation_permit"] = None
+sys.modules["mobile_local_operation_ipc"] = None
+import mobile_outbound_https
+assert callable(mobile_outbound_https.open_loopback_desktop_https)
+"""
+        result = run([sys.executable, "-B", "-c", source], cwd=Path(__file__).resolve().parent,
+                     capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def setUp(self):
         self.sockets = []
         self.dial = self.enterContext(patch("socket.socket", side_effect=lambda *_: self.sockets.pop(0)))

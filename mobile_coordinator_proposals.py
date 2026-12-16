@@ -50,8 +50,31 @@ class _Quarantine:
         self._phone_ref, self._facade = object(), _Phone(self)
         self._scope = self._session = self._bound = None
         self._draft = self._review = self._grant = self._op = self._timer = None
+        self._inherited_check = self._inherited_key = None
         self._last = 0
         self._state = "empty"
+
+    def _require_inherited(self, check):
+        """Private native bind before any live scope or phone proposal.
+
+        An independently protected lane cannot fall back to direct admission.
+        check must be a bounded read of local authority memory, never IPC.
+        """
+        if not callable(check):
+            return None
+        with self._gate:
+            if self._scope is not None or self._inherited_key is not None or self._state != "empty":
+                return None
+            self._inherited_check, self._inherited_key = check, object()
+            return self._inherited_key
+
+    def _inherited_live(self):
+        if self._inherited_check is None:
+            return True
+        try:
+            return self._inherited_check() is True
+        except Exception:
+            return False
 
     def derive_authorize(self, scope):
         """Trusted stage builder; pin the exact seven labels, activate no rights."""
@@ -162,7 +185,7 @@ class _Quarantine:
                     return "busy"
                 return (PENDING_REVIEW if now < self._draft[2] and prompt == self._draft[1]
                         else None)
-            if (self._state != "admitted" or self._op != operation
+            if (self._state != "admitted" or self._op != operation or not self._inherited_live()
                     or not self._grant.authorize(operation, prompt)):
                 return None
         # A lost SEND response can be recovered for the exact admitted text.
@@ -180,7 +203,7 @@ class _Quarantine:
             state = self._state
             if state in (PENDING_REVIEW, DECLINED, "expired"):
                 return state
-            if state != "admitted":
+            if state != "admitted" or not self._inherited_live():
                 return None
         return target[2].status(target[3], operation)
 
@@ -189,7 +212,7 @@ class _Quarantine:
         if target is None or not _operation(operation):
             return None
         with self._gate:
-            if operation != self._op or self._state != "admitted":
+            if operation != self._op or self._state != "admitted" or not self._inherited_live():
                 return None
         return getattr(target[2], method)(target[3], operation)
 
@@ -209,6 +232,16 @@ class _Quarantine:
                     self._finish(DECLINED)
             return self._review
 
+    def _review_deadline(self, review):
+        """Exact pending lifetime, so child authority cannot outlive this draft."""
+        if self._refresh() is None:
+            return None
+        with self._gate:
+            self._now()
+            if review is not None and review is self._review and self._state == PENDING_REVIEW:
+                return self._draft[2]
+            return None
+
     def decline(self, review, *, confirmed=False):
         with self._gate:
             self._now()
@@ -218,7 +251,7 @@ class _Quarantine:
             self._finish(DECLINED)
             return True
 
-    def admit(self, review, grant):
+    def admit(self, review, grant, *, _inherited_key=None):
         """Native-only, after independent human approval; True means queued only."""
         target = self._refresh()
         if target is None:
@@ -227,7 +260,8 @@ class _Quarantine:
             self._now()
             if (self._bound is None or self._state != PENDING_REVIEW or review is None
                     or review is not self._review or type(grant) is not NativeOperationGrant
-                    or grant._authority is not self._operator):
+                    or grant._authority is not self._operator or _inherited_key is not self._inherited_key
+                    or not self._inherited_live()):
                 return False
             operation, prompt, until = self._draft
             if (not grant.matches_scope(self._scope) or not grant.authorize(operation, prompt)):
@@ -242,7 +276,8 @@ class _Quarantine:
         stale = False
         with self._gate:
             now = self._now()
-            if accepted and self._state == "admitting" and now is not None and now < until:
+            if (accepted and self._state == "admitting" and now is not None and now < until
+                    and self._inherited_live()):
                 self._cancel_timer()
                 self._state, self._draft, self._review = "admitted", None, None
                 return True
@@ -259,7 +294,8 @@ class _Quarantine:
         with self._gate:
             now = self._now()
             return (now is not None and self._state in ("admitting", "admitted")
-                    and self._grant is not None and (self._draft is None or now < self._draft[2])
+                    and self._grant is not None and self._inherited_live()
+                    and (self._draft is None or now < self._draft[2])
                     and self._grant.authorize(operation, prompt))
 
     def verify_delivery(self, route, operation, prompt):
@@ -267,7 +303,8 @@ class _Quarantine:
         with self._gate:
             now = self._now()
             return (now is not None and self._state in ("admitting", "admitted")
-                    and self._grant is not None and (self._draft is None or now < self._draft[2])
+                    and self._grant is not None and self._inherited_live()
+                    and (self._draft is None or now < self._draft[2])
                     and self._grant.verify_delivery(route, operation, prompt))
 
     def tick(self):

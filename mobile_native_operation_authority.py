@@ -19,6 +19,7 @@ from time import monotonic
 from types import MappingProxyType
 
 from mobile_coordinator_mailbox import _operation, _scope, _timestamp
+from mobile_desktop_operation_permit import NativeOperationProjection, _project
 from mobile_model_call import _bounded_text
 from mobile_model_context import MAX_CONTEXT_BYTES, MAX_TEXT_CHARS
 
@@ -83,6 +84,16 @@ class NativeOperationGrant:
 
         return verify
 
+    def export_exact_operation(self, review, scope, *, origin, expires=None):
+        """Project once for the trusted same-host native control, never a wire grant."""
+        return self._authority._export(self, review, scope, origin, expires)
+
+    def projection_current(self, projection):
+        with self._authority._lock:
+            now = self._authority._active(self)
+            return (now is not None and type(projection) is NativeOperationProjection
+                    and self._authority._exported is projection and now < projection.expires)
+
     @contextmanager
     def activity(self):
         """Short lock for local handoff only. Never wait, call a model or block on I/O.
@@ -101,10 +112,11 @@ class _Operator:
         self._last = 0
         self._closed = False
         self._review = self._grant = None
+        self._exported = None
 
     def _retire(self):
         self._closed = True
-        self._review = self._grant = None
+        self._review = self._grant = self._exported = None
 
     def _now(self):
         try:
@@ -179,6 +191,23 @@ class _Operator:
                     and (operation_id is ... and prompt is ...
                          or (type(operation_id) is str and operation_id == review.operation_id
                              and type(prompt) is str and prompt == review.prompt)))
+
+    def _export(self, grant, review, scope, origin, expires):
+        if not _scope(scope):
+            return None
+        frozen = scope.copy()
+        with self._lock:
+            now = self._active(grant)
+            if (now is None or self._exported or review is not self._review or frozen != self._review.scope):
+                return None
+            deadline = grant.expires if expires is None else expires
+            if not _timestamp(deadline) or not now < deadline <= grant.expires:
+                return None
+            result = _project(frozen, origin, review.operation_id, review.prompt, deadline)
+            if type(result) is not NativeOperationProjection:
+                return None
+            self._exported = result
+            return result
 
     def revoke(self):
         """Irreversibly retire this authority after any bounded activity drains."""

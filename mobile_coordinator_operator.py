@@ -203,6 +203,7 @@ class LoopbackOperator:
         self._cert, self._key, self._ca = assets
         self._backend = self._identity = self._stage = self._review = self._selected = None
         self._grant_deadline, self._attempted = None, False
+        self._operation_dialog = None
         self._watch = Thread(target=self._monitor, name="dot-local-operator-review-lifetime", daemon=True)
         self._watch.start()
 
@@ -253,7 +254,10 @@ class LoopbackOperator:
             self._gate.revoke()
             return True
 
-        return self._pairing.revoke(phone, confirmed=True, retire=retire)
+        revoked = self._pairing.revoke(phone, confirmed=True, retire=retire)
+        if revoked and self._selected is not None and self._selected.device_id == phone.device_id:
+            self._close_operation_dialog()
+        return revoked
 
     def prepare_desktop(self, phone, *, confirmed=False):
         """Separately select this live paired phone, workspace and empty thread."""
@@ -334,7 +338,8 @@ class LoopbackOperator:
         _terminal is for an explicitly trusted native integration/test only.
         """
         self._local()
-        if self._stop.is_set() or self._stage is None or not self._stage.live():
+        if (self._operation_dialog is not None or self._stop.is_set()
+                or self._stage is None or not self._stage.live()):
             return "unavailable"
         review = self._gate.take_review()
         if review is None:
@@ -343,13 +348,71 @@ class LoopbackOperator:
             grant = review_operation(self._authority, review, _terminal=_terminal)
         except Exception:
             grant = None
+        return self._finish_operation_review(review, grant)
+
+    def _finish_operation_review(self, review, grant):
+        self._local()
         if grant is None:
             return "declined" if self._gate.decline(review, confirmed=True) else "unavailable"
+        if self._stop.is_set() or self._stage is None or not self._stage.live():
+            self._gate.revoke()
+            return "unavailable"
         self._grant_deadline = grant.expires
         if not self._gate.admit(review, grant):
             self._gate.revoke()
             return "unavailable"
         return "queued"
+
+    def review_next_dialog(self, *, enabled=False, parent=None, on_status=None):
+        """Open an optional native review for the next pending operation only."""
+        self._local()
+        if (enabled is not True or (on_status is not None and not callable(on_status))
+                or self._operation_dialog is not None or self._stop.is_set()
+                or self._stage is None or not self._stage.live()):
+            return None
+        from mobile_native_operation_review_dialog import open_native_operation_review
+
+        review = self._gate.take_review()
+        if review is None:
+            return None
+        stage, phone = self._stage, self._selected
+        settled = False
+
+        def current(candidate):
+            return (candidate is review and not self._stop.is_set() and stage is self._stage
+                    and stage.live() and phone is self._selected)
+
+        def result(candidate, grant):
+            nonlocal settled
+            if settled or candidate is not review:
+                return
+            settled = True
+            self._operation_dialog = None
+            status = self._finish_operation_review(review, grant)
+            if on_status is not None:
+                try:
+                    on_status(status)
+                except Exception:
+                    # The observer reports state only. It must not change
+                    # the consent decision or restart a queued operation.
+                    pass
+
+        dialog = open_native_operation_review(enabled=True, parent=parent, operator=self._authority,
+                                              review=review, scope_current=current, on_result=result)
+        if dialog is None:
+            if not settled:
+                # A disabled/unsupported viewer cannot keep a live grant.
+                self._authority.confirm(review, confirmed=False)
+                result(review, None)
+            return None
+        if not settled:
+            self._operation_dialog = dialog
+        return dialog
+
+    def _close_operation_dialog(self):
+        dialog, self._operation_dialog = self._operation_dialog, None
+        if dialog is not None:
+            dialog.close()
 
     def _monitor(self):
         # A lost desktop grant or idle completed operation also retires the
@@ -366,6 +429,7 @@ class LoopbackOperator:
         if self._stop.is_set():
             return
         self._stop.set()
+        self._close_operation_dialog()
         self._service.revoke()
         self._gate.revoke()
         self._watch.join()

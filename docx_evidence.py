@@ -66,6 +66,7 @@ _DOC_ROLES = {
 }
 _BIB_ROLES = {_R + "customXmlProps": "customXml/itemProps1.xml"}
 _MAX_PARAGRAPHS = 512
+_MAX_PARAGRAPH_BYTES = 16 * 1024
 _MAX_TEXT = 64 * 1024
 _MAX_RESULT = 24 * 1024
 _MAX_CHECKED_XML = 2 * 1024 * 1024
@@ -78,6 +79,10 @@ _UNSAFE_STYLE = {"vanish", "specVanish", "webHidden", "numPr", "pPrChange", "rPr
 
 class DocxError(ValueError):
     pass
+
+
+class DocxLimitError(DocxError):
+    """Human-actionable limits of structurally supported Word body text."""
 
 
 def _require(ok):
@@ -246,7 +251,9 @@ def _paragraphs(roots):
                          and all(k.startswith(_W) and not _unsafe(v) for k, v in child.attrib.items())
                          for child in item))
             continue
-        _require(item.tag == _W + "p" and len(lines) < _MAX_PARAGRAPHS)
+        _require(item.tag == _W + "p")
+        if len(lines) >= _MAX_PARAGRAPHS:
+            raise DocxLimitError(f"正文超过 {_MAX_PARAGRAPHS} 段。")
         chunks = []
         for order, run in enumerate(item):
             if run.tag == _W + "pPr" and order == 0:
@@ -279,8 +286,11 @@ def _paragraphs(roots):
                     _require(False)
         text = "".join(chunks)
         size = len(text.encode("utf-8"))
+        if size > _MAX_PARAGRAPH_BYTES:
+            raise DocxLimitError(f"正文第 {len(lines) + 1} 段超过 {_MAX_PARAGRAPH_BYTES // 1024} KiB（按 UTF-8 计）。")
         total += size
-        _require(size <= _LIMIT and total <= _MAX_TEXT)
+        if total > _MAX_TEXT:
+            raise DocxLimitError(f"正文合计超过 {_MAX_TEXT // 1024} KiB（按 UTF-8 计）。")
         lines.append(text)
     _styles(roots, styles)
     return tuple(lines)
@@ -346,6 +356,13 @@ class DocxFields:
             for n, paragraph in enumerate(paragraphs, 1):
                 key, *value = re.split(r"[:：]", paragraph, maxsplit=1)
                 if key.strip(" ") == self.field and value:
+                    # Scan long narrative paragraphs within the existing
+                    # body budget, but never truncate an actual matching
+                    # field. A later long match must block the entire batch.
+                    if len(paragraph.encode("utf-8")) > _LIMIT:
+                        return (stop(f"{label} · word/document.xml · 正文第 {n} 段"
+                                     f"命中字段，但原文超过 {_LIMIT // 1024} KiB，不截断或给部分结果")
+                                + f"\nSHA-256：{digest}")
                     content = value[0].strip(" ")
                     matches.append((n, paragraph, content))
             if not matches:

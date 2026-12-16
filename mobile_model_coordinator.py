@@ -233,10 +233,15 @@ class MobileModelCoordinator:
         finally:
             self._gate.release()
 
-    def submit(self, request, *, first_party_history=None):
+    def submit(self, request, *, first_party_history=None, _operation_permit=None):
         """Only a fresh operation can invoke an optional in-process native review."""
+        if _operation_permit is not None:
+            from mobile_desktop_operation_permit import DesktopOperationPermit
+            if (type(_operation_permit) is not DesktopOperationPermit or not _operation_permit.live()
+                    or first_party_history is not None or type(self._provider) is not LoopbackMobileTextProvider):
+                return None
         return self._run(request, expected_attempts=0, initial=True,
-                         first_party_history=first_party_history)
+                         first_party_history=first_party_history, _operation_permit=_operation_permit)
 
     def resume(self, request, *, expected_attempts):
         """Continue only when an authorized caller supplies the displayed count."""
@@ -244,7 +249,7 @@ class MobileModelCoordinator:
             return None
         return self._run(request, expected_attempts=expected_attempts, initial=False)
 
-    def _run(self, request, *, expected_attempts, initial, first_party_history=None):
+    def _run(self, request, *, expected_attempts, initial, first_party_history=None, _operation_permit=None):
         digest = _prompt_digest(request) if self._enabled else None
         if digest is None or (first_party_history is not None and (
                 not initial or request.prior_user_texts
@@ -334,6 +339,9 @@ class MobileModelCoordinator:
                 def provider(current):
                     return first_party_history.invoke(approval, current,
                             still_within_budget=within_budget, _on_dispatched=on_dispatched)
+            elif _operation_permit is not None:
+                def provider(current):
+                    return self._provider(current, _on_dispatched=on_dispatched, _operation_permit=_operation_permit)
             elif on_dispatched is not None:
                 def provider(current):
                     return self._provider(current, _on_dispatched=on_dispatched)

@@ -11,11 +11,15 @@ from unittest.mock import patch
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from docx_evidence import DocxError, DocxFields, read_docx
+from docx_evidence import DocxError, DocxFields, DocxLimitError, read_docx
 from literal_fields import requested
 from server import Problem, Workbench, desktop_lookup
 
 QUERY = "逐份查 Word 原文字段：负责人"
+LONG_PROSE = "交接说明。补充材料中提到「负责人：不应混入」。" + "".join(
+    f"第{i:02}项：上午接收同楼层的设备台账，现场已让维护组确认设备位置、核对备用件、记录待改事项。"
+    for i in range(1, 25)
+)
 ML = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
 OR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -72,7 +76,7 @@ class TestDocxEvidence(TestCase):
         for content in (tabs, hidden, deleted, linked, table, field, alternate, "<w:altChunk/>",
                         "<w:sectPr><w:headerReference r:id='internal'/></w:sectPr>",
                         "<w:p><w:r><w:drawing/></w:r></w:p>", para("负责人：人\u202e名"),
-                        para("负责人：" + "长" * 1200)):
+                        para("负责人：" + "长" * 5500)):
             with self.subTest(content=content[:90]), self.assertRaises(DocxError):
                 read_docx(document(body=para("负责人：甲") + content))
         external = (f'<Relationships xmlns="{PR}"><Relationship Id="main" Type="{OR}/officeDocument" '
@@ -119,7 +123,7 @@ class TestDocxEvidence(TestCase):
                 self.assertEqual(read_docx(data), ("负责人：青松",))
 
     def test_one_batch_three_word_originals_reopen_workbench_sources_and_export(self):
-        docs = (document("审批正文", "负责人：甲"), document("旧负责人：丙", "备注：负责人：丁"),
+        docs = (document(LONG_PROSE, "负责人：甲"), document("旧负责人：丙", "备注：负责人：丁"),
                 document("负责人：私人内容", "另一段", "负责人：待确认"))
         with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as provider:
             db = Path(folder) / "bench.db"
@@ -141,6 +145,7 @@ class TestDocxEvidence(TestCase):
                 self.assertIn("附件 2 · 同名.docx · 正文段落未找到该精确字段", text)
                 self.assertIn("核对正文第 1、3 段", text)
                 self.assertNotIn("私人内容", text)
+                self.assertNotIn("不应混入", text)
                 for blob in docs:
                     self.assertIn(sha256(blob).hexdigest(), text)
                 exported = wb.export_result(key)
@@ -150,8 +155,48 @@ class TestDocxEvidence(TestCase):
                 with self.assertRaises(Problem):
                     wb.preview_source(key, 0)
                 self.assertIn("正文第 2 段：负责人：甲", wb.preview_desktop_source(key, 0)["text"])
+                self.assertIn(LONG_PROSE, wb.preview_desktop_source(key, 0)["text"])
                 self.assertEqual(wb.db.execute("SELECT count(*) FROM assistant_task_alerts").fetchone()[0], 1)
             provider.assert_not_called()
+
+    def test_later_large_literal_withholds_entire_batch_and_cites_exact_original(self):
+        common = "负责人："
+        exact_fit = common + "字" * 650
+        exact_fit += "a" * (2048 - len(exact_fit.encode()))
+        valid, too_long = document(exact_fit), document("审批", "负责人：短值", exact_fit + "乙")
+        self.assertEqual(len(exact_fit.encode()), 2048)
+        for blobs in ((valid,), (valid, too_long), (too_long, valid)):
+            reader = desktop_lookup(QUERY)
+            for i, raw in enumerate(blobs, 1):
+                reader.admit("同名.docx", raw, sha256(raw).hexdigest(), i)
+            text = reader.report(expected=len(blobs))
+            if too_long not in blobs:
+                self.assertIn(exact_fit, text)
+                continue
+            pos = blobs.index(too_long) + 1
+            self.assertIn(f"附件 {pos} · 同名.docx · word/document.xml · 正文第 3 段", text)
+            self.assertIn("原文超过 2 KiB，不截断或给部分结果", text)
+            self.assertIn(sha256(too_long).hexdigest(), text)
+            self.assertNotIn("原文段落：", text)
+            self.assertNotIn(exact_fit, text)
+            self.assertNotIn("短值", text)
+
+    def test_existing_body_budget_and_precise_upload_error(self):
+        at_limit = "字" * 5461 + "a"
+        self.assertEqual(len(at_limit.encode()), 16 * 1024)
+        self.assertEqual(read_docx(document(*(at_limit,) * 4)), (at_limit,) * 4)
+        excessive = document(*(at_limit,) * 4, "a")
+        with self.assertRaisesRegex(DocxLimitError, "正文合计超过 64 KiB"):
+            read_docx(excessive)
+        with self.assertRaisesRegex(DocxLimitError, "正文超过 512 段"):
+            read_docx(document(*("a",) * 513))
+        with TemporaryDirectory() as folder, closing(Workbench(Path(folder) / "bench.db")) as wb:
+            key = wb.new({"instruction": QUERY, "expected": 1})["batch_id"]
+            with self.assertRaises(Problem) as rejected:
+                wb.upload(key, item("条目.docx", document("前段", at_limit + "a"), 1))
+            self.assertEqual(rejected.exception.status, 413)
+            self.assertIn("正文第 2 段超过 16 KiB", rejected.exception.text)
+            self.assertEqual(wb.status(key)["ready"], 0)
 
     def test_mixed_and_unclear_prompt_do_not_expose_partial_paragraphs(self):
         with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as provider:

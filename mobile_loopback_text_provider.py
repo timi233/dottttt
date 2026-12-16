@@ -175,10 +175,14 @@ class LoopbackMobileTextProvider:
         self._model, self._port, self._timeout = model, port, timeout_seconds
         self._enabled, self._slot = enabled is True, Lock()
 
-    def __call__(self, context: MobileModelContext, *, _on_dispatched=None) -> str:
+    def __call__(self, context: MobileModelContext, *, _on_dispatched=None, _operation_permit=None) -> str:
         if not self._enabled:
             raise LocalMobileTextUnavailable("disabled")
-        return self._call((_one_prompt(context),), _on_dispatched)
+        if _operation_permit is not None:
+            from mobile_desktop_operation_permit import DesktopOperationPermit
+            if type(_operation_permit) is not DesktopOperationPermit or not _operation_permit.live():
+                raise LocalMobileTextUnavailable("disabled")
+        return self._call((_one_prompt(context),), _on_dispatched, _operation_permit)
 
     def _call_approved_history(self, context, *, _on_dispatched=None):
         """Internal only, after the native dispatch consumes its scoped permit."""
@@ -192,15 +196,16 @@ class LoopbackMobileTextProvider:
             raise LocalMobileTextUnavailable("invalid_context")
         return self._call(prompts, _on_dispatched)
 
-    def _call(self, prompts, on_dispatched):
+    def _call(self, prompts, on_dispatched, permit=None):
         if not self._slot.acquire(blocking=False):
             raise LocalMobileTextUnavailable("busy")
         try:
-            return self._request(prompts, on_dispatched)
+            return (self._request(prompts, on_dispatched) if permit is None
+                    else self._request(prompts, on_dispatched, _operation_permit=permit))
         finally:
             self._slot.release()
 
-    def _request(self, prompts, on_dispatched):
+    def _request(self, prompts, on_dispatched, *, _operation_permit=None):
         end = monotonic() + self._timeout
         messages = [{"role": "system", "content": _SYSTEM}]
         if len(prompts) == 1:
@@ -246,14 +251,34 @@ class LoopbackMobileTextProvider:
                 watchdog.daemon = True
                 watchdog.start()
                 try:
-                    conn.request("POST", _PATH, body=data, headers={
-                        "Content-Type": "application/json", "Accept": "application/json",
-                        "Connection": "close",
-                    })
-                    if on_dispatched is not None:
-                        on_dispatched()  # Trusted in-process status only, after writing the request.
-                    with closing(conn.getresponse()) as response:
-                        raw = _read_body(response)
+                    if _operation_permit is None:
+                        conn.request("POST", _PATH, body=data, headers={
+                            "Content-Type": "application/json", "Accept": "application/json",
+                            "Connection": "close",
+                        })
+                        if on_dispatched is not None:
+                            on_dispatched()
+                        with closing(conn.getresponse()) as response:
+                            raw = _read_body(response)
+                    else:
+                        if len(prompts) != 1:
+                            raise LocalMobileTextUnavailable("invalid_context")
+                        packet = (f"POST {_PATH} HTTP/1.1\r\nHost: {_HOST}:{self._port}\r\n"
+                                  "Content-Type: application/json\r\nAccept: application/json\r\n"
+                                  f"Connection: close\r\nContent-Length: {len(data)}\r\n\r\n").encode("ascii") + data
+                        sock.setblocking(False)
+                        with _operation_permit.model_egress(prompts[0]) as live:
+                            if not live:
+                                raise LocalMobileTextUnavailable("disabled")
+                            remaining()
+                            if sock.send(packet) != len(packet):
+                                raise LocalMobileTextUnavailable("provider_unavailable")
+                        if on_dispatched is not None:
+                            on_dispatched()
+                        sock.settimeout(remaining())
+                        with closing(http.client.HTTPResponse(sock, method="POST")) as response:
+                            response.begin()
+                            raw = _read_body(response)
                     remaining()
                     text = _reply(raw)
                     remaining()

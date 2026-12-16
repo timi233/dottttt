@@ -37,7 +37,7 @@ from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
-from docx_evidence import GUIDE as DOCX_GUIDE, DocxFields, is_docx, read_docx
+from docx_evidence import GUIDE as DOCX_GUIDE, DocxFields, DocxLimitError, is_docx, read_docx
 from xlsx_query import GUIDE as XLSX_GUIDE, XlsxQuery
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
@@ -206,6 +206,8 @@ def docx_file(name, raw):
         if len(raw) > FILE_LIMIT:
             raise Problem(413, "单个文件不得超过 256 KiB。")
         return read_docx(raw)
+    except DocxLimitError as exc:
+        raise Problem(413, f"此 Word 文件超出正文核对上限：{exc}请拆分后重新添加。") from None
     except ValueError:
         raise Problem(400, "无法安全读取此 DOCX。请选择 256 KiB 内的普通正文 Word 文件；"
                            "表格、嵌入对象、隐藏文本、修订和外部链接当前不支持。") from None

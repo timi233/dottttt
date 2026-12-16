@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from test_docx_evidence import QUERY, document
+from test_docx_evidence import LONG_PROSE, QUERY, document
 from test_server import live
 
 
@@ -21,7 +21,7 @@ class DocxWorkbenchBrowser(TestCase):
                 blobs = [Path(source_dir, f"{i}.docx").read_bytes() for i in range(1, 4)]
             else:
                 blobs = [
-                    document("标题", "", "负责人：松岭"),
+                    document(LONG_PROSE, "", "负责人：松岭"),
                     document("旧负责人：不应回答"),
                     document("负责人：柏林", "负责人：待核实"),
                 ]
@@ -95,6 +95,7 @@ class DocxWorkbenchBrowser(TestCase):
                 self.assertIn("附件 2 · 同名.docx · 正文段落未找到该精确字段", result)
                 self.assertIn("核对正文第 1、2 段", result)
                 self.assertNotIn("不应回答", result)
+                self.assertNotIn("不应混入", result)
                 self.assertNotIn("柏林", result)
                 for blob in blobs:
                     self.assertIn(sha256(blob).hexdigest(), result)
@@ -115,7 +116,10 @@ class DocxWorkbenchBrowser(TestCase):
                                                "正文第 2 段：负责人：待核实"), 1):
                     page.get_by_role("button", name=f"查看原文：附件 {i} · 同名.docx").click()
                     expect(page.locator("#sourceStatus")).to_contain_text("Word 主正文的原始段落")
-                    self.assertIn(paragraph, page.locator("#sourceBody").text_content())
+                    preview = page.locator("#sourceBody").text_content()
+                    self.assertIn(paragraph, preview)
+                    if i == 1 and not source_dir:
+                        self.assertIn(LONG_PROSE, preview)
                     page.get_by_role("button", name="关闭原文").click()
             self.assertEqual((outside, errors), ([], []))
             provider.assert_not_called()

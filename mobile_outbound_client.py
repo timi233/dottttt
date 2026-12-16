@@ -46,6 +46,7 @@ class VerifiedDelivery:
     operation_id: str
     prompt: str
     expires: float
+    permit: object = None
 
 
 class _ReplyHandoff:
@@ -145,7 +146,7 @@ class _DesktopOutboundClient:
                 return None
             delivery = self._owner.accept_verified_delivery(
                 share=share, peer=route.peer, operation_id=item.operation_id,
-                prompt=item.prompt, verified_until=item.expires)
+                prompt=item.prompt, verified_until=item.expires, permit=item.permit)
             if delivery is None:
                 return None
             try:

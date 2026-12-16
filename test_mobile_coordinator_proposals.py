@@ -1,14 +1,15 @@
 """Exact staged proposal through the real paired HTTPS browser adapter."""
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from mobile_coordinator_inherited_review import _InheritedOperationReview, open_inherited_operation_review
 from mobile_coordinator_phone import open_coordinator_phone_adapter
 from mobile_coordinator_proposals import open_quarantined_operations
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
-from mobile_native_operation_authority import open_native_operation_authority
+from mobile_native_operation_authority import NativeOperationGrant, open_native_operation_authority
 from mobile_operator_review_cli import review_operation
 import test_mobile_coordinator_service as service_fixture
 
@@ -29,7 +30,7 @@ class Console:
 
 
 class RealProposal(service_fixture.RealLoopbackCoordinator):
-    def setup_proposal(self):
+    def setup_proposal(self, configure=None):
         self.operator = open_native_operation_authority(enabled=True)
         self.clock = [100.]
 
@@ -44,6 +45,8 @@ class RealProposal(service_fixture.RealLoopbackCoordinator):
         self.assertIsNotNone(self.stage_scope)
         self.assertEqual(post(BOOTSTRAP_ROUTE, {}, cookie=cookie)[0], 403)
         self.assertIsNone(self.gate.take_review())
+        if configure is not None:
+            configure(self.gate)
         self.assertTrue(self.stage_scope.activate(self.route))
         self.transport._verify = self.gate.verify_delivery  # Exact native verifier, never wire allow flags.
         self.assertIsNone(self.transport.poll_verified(self.route))
@@ -60,6 +63,108 @@ class RealProposal(service_fixture.RealLoopbackCoordinator):
                         cookie=cookie, proof=boot["reply_csrf"])
 
         return submit, status
+
+    def test_proposal_inherited_gate_waits_for_native_ack_and_checks_again_before_mailbox(self):
+        receipt = Event()
+        keys = []
+        submit, status = self.setup_proposal(lambda gate: keys.append(gate._require_inherited(receipt.is_set)))
+        key, = keys
+        self.assertIsNotNone(key)
+        self.assertEqual(submit()[:2], (200, {"state": "pending_review"}))
+        review = self.gate.take_review()
+        grant = review_operation(self.operator, review, _terminal=Console("APPROVE"))
+        self.assertFalse(self.gate.admit(review, grant))
+        self.assertFalse(self.gate.admit(review, grant, _inherited_key=object()))
+        self.assertFalse(self.gate.admit(review, grant, _inherited_key=key))
+        self.assertEqual(status()[:2], (200, {"state": "pending_review"}))
+        self.assertIsNone(self.transport.poll_verified(self.route))
+
+        handoff = self.service._phone_box.submit
+
+        def invalidate_during_enqueue(*args):
+            receipt.clear()
+            return handoff(*args)
+
+        receipt.set()
+        with patch.object(self.service._phone_box, "submit", side_effect=invalidate_during_enqueue):
+            self.assertFalse(self.gate.admit(review, grant, _inherited_key=key))
+        self.assertIsNone(self.service._box.status(self.service._ref, self.op))
+        self.assertIsNone(self.transport.poll_verified(self.route))
+
+    def test_proposal_inherited_gate_lost_receipt_prevents_claim_after_admission(self):
+        receipt = Event()
+        keys = []
+        submit, _status = self.setup_proposal(lambda gate: keys.append(gate._require_inherited(receipt.is_set)))
+        self.assertEqual(submit()[:2], (200, {"state": "pending_review"}))
+        review = self.gate.take_review()
+        grant = review_operation(self.operator, review, _terminal=Console("APPROVE"))
+        receipt.set()
+        self.assertTrue(self.gate.admit(review, grant, _inherited_key=keys[0]))
+        receipt.clear()
+        self.assertFalse(self.gate.verify_delivery(self.route, self.op, self.prompt))
+        with self.assertRaises(ConnectionError):
+            self.transport.poll_verified(self.route)
+
+    def test_proposal_inherited_loader_lost_ack_never_calls_mailbox_and_close_not_drained(self):
+        # Test only local composition under a controlled missing IPC ACK.
+        # Real installation/transport/child drain is independently tested.
+        control = Mock()
+        control.arm.return_value = False
+        control.retire.return_value = False
+        control.deadline.return_value = 130.
+        reviewers = []
+        submit, status = self.setup_proposal(lambda gate: reviewers.append(
+            _InheritedOperationReview(gate, self.operator, control, self.service.desktop_origin)))
+        self.assertIsNone(open_inherited_operation_review(control=control))
+        self.assertEqual(submit()[:2], (200, {"state": "pending_review"}))
+        projection = object()
+        exports = []
+
+        def export(grant, review, scope, *, origin, expires):
+            self.assertTrue(grant.authorize(self.op, self.prompt))
+            self.assertEqual((review.operation_id, review.prompt), (self.op, self.prompt))
+            exports.append((scope, origin, expires))
+            return projection
+
+        reviewer, = reviewers
+        with patch.object(NativeOperationGrant, "export_exact_operation", export, create=True), patch.object(
+                self.service._phone_box, "submit", side_effect=AssertionError("must never enqueue")) as mailbox:
+            self.assertEqual(reviewer.review_next(_terminal=Console("APPROVE")), "unavailable")
+            mailbox.assert_not_called()
+        self.assertEqual(len(exports), 1)
+        self.assertEqual(exports[0][1:], (self.service.desktop_origin, 130.))
+        control.arm.assert_called_once()
+        control.retire.assert_called_once()
+        self.assertFalse(reviewer.retire())  # EOF/close never upgrades missing DRAINED.
+        self.assertEqual(status()[0], 403)
+        self.assertIsNone(self.gate._draft)
+
+    def test_proposal_inherited_loader_stale_ack_cannot_enqueue_after_draft_deadline(self):
+        control = Mock()
+        control.deadline.return_value = 150.
+        control.retire.return_value = True
+        reviewers = []
+        submit, _status = self.setup_proposal(lambda gate: reviewers.append(
+            _InheritedOperationReview(gate, self.operator, control, self.service.desktop_origin)))
+        self.assertEqual(submit()[:2], (200, {"state": "pending_review"}))
+        reviewer, = reviewers
+        projection = object()
+
+        def too_late(_grant, received):
+            self.assertIs(received, projection)
+            self.clock[0] += 45.
+            return True
+
+        control.arm.side_effect = too_late
+        control.allows.return_value = True
+        with patch.object(NativeOperationGrant, "export_exact_operation", return_value=projection,
+                          create=True) as export, patch.object(
+                self.service._phone_box, "submit", side_effect=AssertionError("stale proof enqueued")) as mailbox:
+            self.assertEqual(reviewer.review_next(_terminal=Console("APPROVE")), "unavailable")
+            mailbox.assert_not_called()
+        self.assertEqual(export.call_args.kwargs["expires"], 145.)
+        self.assertTrue(reviewer.retire())
+        self.assertIsNone(self.gate._draft)
 
     def test_proposal_exactly_one_no_delivery_until_independent_native_review(self):
         submit, status = self.setup_proposal()

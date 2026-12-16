@@ -107,10 +107,11 @@ class _StoreRetirement:
 
 class _DesktopOutboundOwner:
     def __init__(self, workspace, assistant, workbench, local_model, retirement, workspace_target,
-                 staged_scope, staged_deadline):
+                 staged_scope, staged_deadline, require_permit):
         self._workspace_target = workspace_target
         self._staged_scope, self._staged_deadline = staged_scope, staged_deadline
         self._retirement = retirement
+        self._require_permit, self._permit = require_permit, None
         self._workspace, self._assistant, self._workbench = workspace, assistant, workbench
         self._provider = local_model
         self._target = local_model._model, local_model._port
@@ -124,7 +125,7 @@ class _DesktopOutboundOwner:
         self._used = set()
 
     def _retire_locked(self):
-        self._share = self._scope = self._turns = self._delivery = self._lease = None
+        self._share = self._scope = self._turns = self._delivery = self._lease = self._permit = None
         self._used.clear()
 
     def _check_workspace_locked(self):
@@ -157,8 +158,10 @@ class _DesktopOutboundOwner:
             self._pending = None
         if self._share is not None and now >= self._share.expires:
             self._retire_locked()
-        if self._lease is not None and not self._lease.started <= now < self._lease.expires:
-            self._delivery = self._lease = None
+        if self._lease is not None and (
+                not self._lease.started <= now < self._lease.expires
+                or (self._permit is not None and not self._permit.live())):
+            self._delivery = self._lease = self._permit = None
 
     def expire(self):
         """Trusted lifecycle tick; drop references without reading or sending."""
@@ -236,16 +239,26 @@ class _DesktopOutboundOwner:
             self._expire_locked(monotonic())
             return self._share is not None and self._share is share
 
-    def accept_verified_delivery(self, *, share, peer, operation_id, prompt, verified_until=None):
+    def accept_verified_delivery(self, *, share, peer, operation_id, prompt, verified_until=None, permit=None):
         """Pin an already verified live delivery. Does not save or dispatch."""
         if (not _id(operation_id, TURN_ID)
                 or _bounded_text(prompt, MAX_TEXT_CHARS, MAX_CONTEXT_BYTES) is None):
+            return None
+        from mobile_desktop_operation_permit import DesktopOperationPermit
+
+        snapshot = self._scope
+        if (self._require_permit or permit is not None) and (
+                type(permit) is not DesktopOperationPermit or type(snapshot) is not TrustedOutboundScope
+                or (self._require_permit and (permit._retirement is not self._retirement
+                    or permit._stage is not self._staged_scope))
+                or not permit.matches_local(snapshot, peer, operation_id, prompt)):
             return None
         with self._gate:
             self._check_workspace_locked()
             now = monotonic()
             self._expire_locked(now)
-            if (self._share is None or share is not self._share or peer is not share.peer):
+            if (self._share is None or share is not self._share or peer is not share.peer
+                    or self._scope is not snapshot or (permit is not None and not permit.live())):
                 return None
             deadline = now + _MAX_LEASE_SECONDS
             if verified_until is not None:
@@ -253,11 +266,16 @@ class _DesktopOutboundOwner:
                     return None
                 deadline = verified_until
             if self._lease is not None:
-                return (self._delivery if operation_id == self._lease.operation_id
+                return (self._delivery if permit is self._permit and operation_id == self._lease.operation_id
                         and prompt == self._lease.prompt and deadline >= self._lease.expires else None)
             if operation_id in self._used or len(self._used) >= _MAX_OPERATIONS:
                 return None
+            if permit is not None:
+                deadline = min(deadline, permit.expires)
+            if deadline <= now:
+                return None
             self._used.add(operation_id)
+            self._permit = permit
             self._delivery = _DeliveryRef()
             self._lease = TrustedOutboundLease(
                 self._scope, operation_id, prompt, now,
@@ -268,7 +286,7 @@ class _DesktopOutboundOwner:
         with self._gate:
             self._expire_locked(monotonic())
             if self._delivery is not None and delivery is self._delivery:
-                return self._turns, self._lease.operation_id, self._lease.prompt
+                return self._turns, self._lease.operation_id, self._lease.prompt, self._permit
             return None
 
     def submit(self, delivery):
@@ -277,8 +295,8 @@ class _DesktopOutboundOwner:
         try:
             choice = self._selection(delivery)
             if choice is not None:
-                turns, operation, prompt = choice
-                return turns.submit(operation_id=operation, prompt=prompt)
+                turns, operation, prompt, permit = choice
+                return turns.submit(operation_id=operation, prompt=prompt, _operation_permit=permit)
             return None
         finally:
             self._submitting.release()
@@ -286,7 +304,7 @@ class _DesktopOutboundOwner:
     def status(self, delivery):
         choice = self._selection(delivery)
         if choice is not None:
-            turns, operation, prompt = choice
+            turns, operation, prompt, _ = choice
             return turns.status(operation_id=operation, prompt=prompt)
         return None
 
@@ -294,18 +312,18 @@ class _DesktopOutboundOwner:
         """Guarded local read; never publish it without a separate live fence."""
         choice = self._selection(delivery)
         if choice is not None:
-            turns, operation, prompt = choice
+            turns, operation, prompt, _ = choice
             return turns.original_reply(operation_id=operation, prompt=prompt)
         return None
 
     def release_delivery(self, delivery):
         """Drop this exact delivery/receipt; later replays cannot reopen it."""
-        with self._gate:
+        with self._gate, self._retirement.gate:
             if self._delivery is not None and delivery is self._delivery:
                 self._check_workspace_locked()
             self._expire_locked(monotonic())
             if self._delivery is not None and delivery is self._delivery:
-                self._delivery = self._lease = None
+                self._delivery = self._lease = self._permit = None
                 return True
             return False
 
@@ -351,10 +369,12 @@ def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None
     if _workspace_target is not None and (
             type(_workspace_target) is not _LocalOutboundWorkspace or _workspace_target.workspace != workspace):
         raise ValueError("invalid selected workspace")
+    require_permit = False
     if _staged_scope is not None:
         from mobile_coordinator_service import StagedCoordinatorScope
         from mobile_local_stage_ipc import LocalDesktopStage
         if type(_staged_scope) not in (StagedCoordinatorScope, LocalDesktopStage) or type(_staged_deadline) is not float:
             raise ValueError("invalid selected coordinator scope")
+        require_permit = type(_staged_scope) is LocalDesktopStage
     return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement,
-                                 _workspace_target, _staged_scope, _staged_deadline)
+                                 _workspace_target, _staged_scope, _staged_deadline, require_permit)
