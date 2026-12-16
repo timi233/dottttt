@@ -139,6 +139,7 @@ const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'
 const deciding=new Set();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
+const initialReadUnavailable='暂时无法读取本机记录；连接恢复后会打开上次的会话。';
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
@@ -1061,8 +1062,15 @@ function draw(){
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();
 }
-async function refresh(first=false){
- const rev=++version,actionsAt=actionRevision,d=await api();if(rev!==version)return;
+async function refresh(){
+ const rev=++version,actionsAt=actionRevision;
+ let d;
+ try{d=await api()}catch(error){if(rev===version)throw error;return}
+ if(rev!==version)return;
+ // A page can load while the first snapshot request is disconnected.
+ // Restore the remembered conversation after the first successful read.
+ const first=!state.ready;
+ if(first&&$('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
   if(k==='actions'&&actionsAt!==actionRevision)continue;
   const next=Array.isArray(d[k])?d[k]:[];
@@ -1078,7 +1086,10 @@ async function refresh(first=false){
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
  draw();
- if(first){const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];await select(t?idOf(t):null)}
+ if(first&&!active&&!sending&&!threadBusy){
+  const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];
+  await select(t?idOf(t):null);
+ }
 }
 async function changeMemory(id,old,change,success){
  // Bind to the text the person reviewed, not a later background refresh.
@@ -1231,9 +1242,11 @@ $('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(
  if(!text||Number.isNaN(+due)||+due<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
  act('reminders',{text,due_at:due.toISOString()},'提醒已设定。',()=>{$('remText').value='';$('remTime').value=''})};
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
-refresh(true).catch(e=>say(e.message));
+refresh().catch(()=>{if(!state.ready)say(initialReadUnavailable)});
 void prepareTaskAttach(initialAttach);
-setInterval(()=>{if(!document.hidden)refresh().catch(()=>say('与本机服务的连接中断。'))},10000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh().catch(e=>say(e.message))});
+setInterval(()=>{if(!document.hidden)refresh().catch(()=>say(state.ready?'与本机服务的连接中断。':initialReadUnavailable))},10000);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden)refresh().catch(e=>say(state.ready?e.message:initialReadUnavailable));
+});
 </script>
 </body></html>

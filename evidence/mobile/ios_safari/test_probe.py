@@ -35,7 +35,8 @@ class ProbeTests(unittest.TestCase):
             sim.assert_not_called()
 
     def test_each_failure_stays_failed_and_deletes_only_created_simulator(self):
-        for scenario in ("http_timeout", "http_missing_marker", "trust_timeout", "full_timeout"):
+        for scenario in ("build_timeout", "boot_timeout", "http_timeout", "http_missing_marker",
+                         "trust_timeout", "full_timeout"):
             with self.subTest(scenario=scenario):
                 self.check_failure_order(scenario)
 
@@ -49,6 +50,7 @@ class ProbeTests(unittest.TestCase):
         ordered = []
         bound = None
         workspace = probe.project
+        first_target = None
 
         def project(folder, port):
             nonlocal bound
@@ -59,12 +61,33 @@ class ProbeTests(unittest.TestCase):
             ordered.append(op)
             if op == "keychain" and scenario == "trust_timeout":
                 raise subprocess.TimeoutExpired("simctl keychain", 40)
+            if op == "boot" and scenario == "boot_timeout":
+                raise subprocess.TimeoutExpired("simctl boot", 60)
             return {"list": json.dumps(machine), "create": fake}.get(op)
 
-        def xcode_driver(_folder, _target, _udid, action, _timeout, *, test=None):
+        def xcode_driver(folder, target, udid, action, timeout, *, test=None):
+            nonlocal first_target
             ordered.append(test or action)
+            self.assertEqual(udid, fake)
+            self.assertIn(f"http://127.0.0.1:{bound}/", (target.parent / "SafariUITests.swift").read_text())
             if test is None:
+                self.assertEqual((action, timeout), ("build-for-testing", 180))
+                first_target = (folder, target)
+                # The same socket pins the compiled port but the HTTP-only gate
+                # must not be observed before the successful simulator boot.
+                conn = http.client.HTTPConnection("127.0.0.1", bound, timeout=5)
+                try:
+                    conn.request("GET", "/preflight", headers={
+                        "User-Agent": "iPhone AppleWebKit/Fixture Safari/Fixture"})
+                    self.assertEqual(conn.getresponse().status, 404)
+                finally:
+                    conn.close()
+                if scenario == "build_timeout":
+                    raise subprocess.TimeoutExpired("xcodebuild", timeout)
                 return []
+            self.assertEqual((folder, target), first_target)
+            self.assertEqual((action, timeout),
+                             ("test-without-building", 220 if test == "testDeniedBootstrap" else 120))
             if test == "testDeniedBootstrap" or scenario == "http_timeout":
                 raise subprocess.TimeoutExpired("xcodebuild", 120)
             # Mock native UI only: successful preflight must still hit the real HTTP fixture.
@@ -90,7 +113,11 @@ class ProbeTests(unittest.TestCase):
             error = RuntimeError if scenario == "http_missing_marker" else subprocess.TimeoutExpired
             with self.assertRaises(error):
                 probe.main()
-        expected = ["list", "create", "boot", "bootstatus", "build-for-testing", "testHTTPPreflight"]
+        expected = ["list", "create", "build-for-testing"]
+        if scenario != "build_timeout":
+            expected.append("boot")
+        if scenario not in ("build_timeout", "boot_timeout"):
+            expected += ["bootstatus", "testHTTPPreflight"]
         if scenario in ("trust_timeout", "full_timeout"):
             expected.append("keychain")
             certs.assert_called_once()
@@ -105,6 +132,25 @@ class ProbeTests(unittest.TestCase):
         notes = [call.args[0] for call in logger.call_args_list]
         self.assertEqual("http_preflight_observed" in notes, "keychain" in expected)
         self.assertNotIn("verified", notes)
+
+    def test_build_diagnostic_reports_only_final_allowlisted_marker(self):
+        private = "fixture private path"
+
+        def xcode_subprocess(_args, *, stdout, **_kwargs):
+            stdout.write(f"SwiftCompile normal arm64 {private}\n"
+                         f"  CodeSign {private}\n"
+                         f"unclassified output {private}\n")
+            proc = unittest.mock.Mock(returncode=1)
+            proc.poll.return_value = 1
+            return proc
+
+        with TemporaryDirectory() as tmp, patch.object(probe.subprocess, "Popen", xcode_subprocess), \
+                patch.object(probe, "log") as logger:
+            folder = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "build-for-testing exited 1"):
+                probe.xcode(folder, folder / "Probe.xcodeproj", "fixture", "build-for-testing", 180)
+        logger.assert_any_call("xcode.build.last_stage", marker="CodeSign")
+        self.assertNotIn(private, repr(logger.call_args_list))
 
     def test_template_and_scheme(self):
         with TemporaryDirectory() as tmp:

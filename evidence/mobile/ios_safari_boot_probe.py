@@ -200,11 +200,11 @@ def listening(server):
 
 
 @contextmanager
-def http_fixture():
+def http_fixture(*, preflight_open=True):
     with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as http:
         http.authority = "127.0.0.1:" + str(http.server_port)
         http.observations = Observations()
-        http.marker_path, http.next_url, http.preflight_open = "/", None, True
+        http.marker_path, http.next_url, http.preflight_open = "/", None, preflight_open
         with listening(http):
             yield http
 
@@ -305,6 +305,12 @@ def xcode(folder, target, udid, action, timeout, *, test=None):
             phases = ui_evidence(contents)
             if proc.returncode != 0:
                 # Show only reviewed build/test diagnostics, never the runner's environment.
+                if action == "build-for-testing":
+                    stages = re.findall(
+                        r"^[ \t]*(ComputeTargetDependencyGraph|CreateBuildDescription|SwiftDriver|"
+                        r"SwiftCompile|SwiftEmitModule|Ld|CodeSign)(?=[ \t]|$)", contents, re.M)
+                    if stages:
+                        log("xcode.build.last_stage", marker=stages[-1])
                 for message in ("No visible Safari address control", "No editable Safari address field",
                                 "Safari did not retain the literal URL", "Unable to find a destination",
                                 "Failed to launch", "Testing failed", "SwiftCompile", "BUILD FAILED"):
@@ -335,15 +341,18 @@ def main():
             if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", udid, re.I):
                 raise RuntimeError("Simulator did not return a device identifier")
         try:
-            with step("boot"):
-                sim("boot", udid, timeout=60)
-            with step("bootstatus"):
-                sim("bootstatus", udid, "-b", timeout=150)
-            with http_fixture() as http:
+            with http_fixture(preflight_open=False) as http:
+                # Freeze the same literal port, simulator destination and private build
+                # directory once. Do not cold-build alongside a booted simulator.
                 target = project(folder, http.server_port)
                 evidence = http.observations
                 try:
                     xcode(folder, target, udid, "build-for-testing", 180)
+                    with step("boot"):
+                        sim("boot", udid, timeout=60)
+                    with step("bootstatus"):
+                        sim("bootstatus", udid, "-b", timeout=150)
+                    http.preflight_open = True
                     preflight = xcode(folder, target, udid, "test-without-building", 120,
                                       test="testHTTPPreflight")
                     evidence.verify_preflight(preflight)

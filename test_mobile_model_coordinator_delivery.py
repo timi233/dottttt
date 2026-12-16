@@ -69,7 +69,8 @@ class CoordinatorDeliveryTests(unittest.TestCase):
             self.assertIsNotNone(current)
         return current
 
-    def service(self, authority, *, app=None, guard=None, enabled=True, reservation=None, tracking=False):
+    def service(self, authority, *, app=None, guard=None, enabled=True, reservation=None, tracking=False,
+                clock=monotonic):
         app = self.app if app is None else app
         guard = self.guard if guard is None else guard
         reservation = Lock() if reservation is None else reservation
@@ -85,7 +86,7 @@ class CoordinatorDeliveryTests(unittest.TestCase):
 
         provider = LoopbackMobileTextProvider("fixture", enabled=True) if tracking else self.no_provider
         return MobileModelCoordinator(app, authority_gate=self.gate, authorize=authorize,
-                                      local_provider=provider, enabled=enabled,
+                                      local_provider=provider, enabled=enabled, clock=clock,
                                       _dispatches=self.dispatches if tracking else None)
 
     @staticmethod
@@ -156,28 +157,35 @@ class CoordinatorDeliveryTests(unittest.TestCase):
 
     def test_waiting_is_not_exposed_for_expired_retried_future_or_replaced_attempts(self):
         _, authority = self.pair()
-        service = self.service(authority, tracking=True)
         now = datetime.now(timezone.utc)
-        start = monotonic()
-        for label, at in (("future", now + TURN_LEASE), ("expired", now - TURN_TTL - TURN_LEASE),
-                          ("elapsed", now - TURN_LEASE), ("superseded", now)):
-            with self.subTest(case=label):
-                request = self.request(authority)
-                args = (request.thread_id, request.operation_id)
-                flag = {"origin_binding": authority.origin_binding}
-                self.app.begin_mobile_model_turn(*args, PROMPT, now=at, **flag)
-                claim = self.app.claim_mobile_model_turn(*args, expected_attempts=0, now=at, **flag)
-                self.assertIsNotNone(claim["attempt_id"])
-                self.dispatches.add((*args, claim["attempt_id"]), start, start + 5)
-                if label == "superseded":
-                    self.assertTrue(service.original_reply_in_progress(request))
-                    self.app.append(self.thread, "user", "合成的新问题")
-                self.assertFalse(service.original_reply_in_progress(request))
-                if label == "elapsed":
-                    retry = self.app.claim_mobile_model_turn(*args, expected_attempts=1, now=now, **flag)
-                    self.assertEqual(retry["ack"]["state"], "running")
-                    self.dispatches.add((*args, retry["attempt_id"]), start, start + 5)
+        start = tick = 100.0
+        service = self.service(authority, tracking=True, clock=lambda: tick)
+        # The storage rows and dispatch windows describe deliberately chosen
+        # times. Host scheduling and SQLite I/O must not age this test fixture.
+        with patch("mobile_model_coordinator.utc", return_value=now.isoformat(timespec="microseconds")):
+            for label, at in (("future", now + TURN_LEASE), ("expired", now - TURN_TTL - TURN_LEASE),
+                              ("elapsed", now - TURN_LEASE), ("superseded", now), ("deadline", now)):
+                with self.subTest(case=label):
+                    request = self.request(authority)
+                    args = (request.thread_id, request.operation_id)
+                    flag = {"origin_binding": authority.origin_binding}
+                    self.app.begin_mobile_model_turn(*args, PROMPT, now=at, **flag)
+                    claim = self.app.claim_mobile_model_turn(*args, expected_attempts=0, now=at, **flag)
+                    self.assertIsNotNone(claim["attempt_id"])
+                    self.dispatches.add((*args, claim["attempt_id"]), start, start + 5)
+                    if label == "superseded":
+                        self.assertTrue(service.original_reply_in_progress(request))
+                        self.app.append(self.thread, "user", "合成的新问题")
+                    if label == "deadline":
+                        tick = start + 4
+                        self.assertTrue(service.original_reply_in_progress(request))
+                        tick = start + 5
                     self.assertFalse(service.original_reply_in_progress(request))
+                    if label == "elapsed":
+                        retry = self.app.claim_mobile_model_turn(*args, expected_attempts=1, now=now, **flag)
+                        self.assertEqual(retry["ack"]["state"], "running")
+                        self.dispatches.add((*args, retry["attempt_id"]), start, start + 5)
+                        self.assertFalse(service.original_reply_in_progress(request))
 
     def test_exact_completed_text_read_is_distinct_from_status_or_history(self):
         _, authority = self.pair()
