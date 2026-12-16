@@ -16,7 +16,7 @@ _ROLES = frozenset(name for name, _ in _FIELDS)
 _START = ("尚未检查", "本机模型的可用性未验证。选择三个已有文件后可做离线证书检查；自签证书可同时作为信任文件。")
 _CHECKING = ("正在进行本机检查", "不会连接手机或模型。关闭窗口会丢弃本次结果。")
 _STALE = ("当前会话已变化", "本次选择及结果已丢弃。关闭后，在新会话中重新打开设置检查。")
-_FAILED = ("未能完成检查", "请重新选择本机文件后再试。没有启动服务，也没有配对。")
+_FAILED = ("未能完成检查", "请稍后再试。没有启动服务，也没有配对。")
 _NO_MODEL = ("需要现有的本机模型", "当前桌面服务未配置模型。仍可检查本机工作区；这里不会连接手机，也不会验证模型可用性。")
 
 
@@ -95,15 +95,19 @@ def show_phone_setup_prerequisites(parent, *, has_conversations):
         raise
 
 
-def _readiness_checklist(state, *, model_missing):
+def _readiness_checklist(view, *, model_missing):
+    state = view.workspace_state
     # Only fixed facts from the explicit local verdict. Never format the
     # workspace path, thread identity/title, user content or TLS filenames.
     if state == "local_scope_only":
         workspace = "本机工作区：已核对选中的会话。"
         next_step = "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。"
+    elif state == "unavailable" and view.stopped_before_conversation:
+        workspace = "本机工作区：未能确认是否私有，未检查会话。"
+        next_step = "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。"
     elif state == "unavailable":
         workspace = "本机工作区：未能核对选中的会话。"
-        next_step = "下一步：重新选择已有本机会话再检查；若仍失败，不要改动或替换原工作区。"
+        next_step = "下一步：请确认当前会话仍在列表中，稍后再试。不要改动或替换原工作区。"
     else:
         return None
     model = "本机模型：未配置。" if model_missing else "本机模型：已配置，未验证可用性。"
@@ -254,7 +258,7 @@ class DesktopPhoneSetupPreview:
         if view is None:
             self.notice = _FAILED
         elif type(view) is DesktopPhoneReadiness:
-            self.checklist = _readiness_checklist(view.workspace_state, model_missing=self._model_missing)
+            self.checklist = _readiness_checklist(view, model_missing=self._model_missing)
             self.notice = (view.title, self.checklist or view.detail)
         elif view.state == "validated_local_only":
             self.notice = ("只完成检查 · 尚未配对", view.detail)

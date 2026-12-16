@@ -372,7 +372,7 @@ def _run_product_ui(profile):
             heading, detail = str(panel._heading.get()), str(panel._detail.get())
             status = {
                 "已核对当前会话和工作区，尚不能连接手机": "local_scope_only",
-                "未能核对当前会话和私有工作区": "workspace_not_proved",
+                "未能确认本机工作区是否私有": "workspace_not_proved",
             }.get(heading)
             _ui_check(status is not None, "readiness_unknown_result")
             _ui_check(panel.window.winfo_viewable() and panel._detail_label.winfo_viewable(),
@@ -394,8 +394,8 @@ def _run_product_ui(profile):
             scope, next_step = {
                 "local_scope_only": ("本机工作区：已核对选中的会话。",
                                      "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。"),
-                "workspace_not_proved": ("本机工作区：未能核对选中的会话。",
-                                         "下一步：重新选择已有本机会话再检查；若仍失败，不要改动或替换原工作区。"),
+                "workspace_not_proved": ("本机工作区：未能确认是否私有，未检查会话。",
+                                         "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。"),
             }[status]
             lines = detail.splitlines()
             private = (TITLE, OTHER, str(profile), str(db_holder[0]), *(row["id"] for row in row_snapshot))

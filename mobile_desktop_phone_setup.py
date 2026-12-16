@@ -75,6 +75,7 @@ class DesktopPhoneReadiness:
     """Operator-facing status only; no data or object that can start a host."""
     workspace_state: str
     title: str
+    stopped_before_conversation: bool = field(default=False, kw_only=True)
     pairing: str = "配对：未启动。本窗口没有可给手机使用的配对卡。"
     text: str = "手机续聊：Windows 安装版还没有能连接真机的入口，证书检查通过也不能连接。"
     attachments: str = "手机上传三份文件：尚不可用。桌面仍可处理支持的文本附件。"
@@ -241,11 +242,19 @@ def _confirmed(context, confirmed_thread_id):
             and confirmed_thread_id == context.selected_thread_id)
 
 
+class _WorkspacePathUnverified(ValueError):
+    """The local file or directory check failed before any conversation lookup."""
+
+
 def _check_workspace(paths, context):
     if type(context.assistant) is not AssistantStore:
         raise ValueError("expected existing local store")
-    path, info = paths.check(context.workspace_db, private=os.name == "nt")
-    paths.check(path.parent, directory=True, private=True)
+    try:
+        path, info = paths.check(context.workspace_db, private=os.name == "nt")
+        paths.check(path.parent, directory=True, private=True)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        # Describe the stage, never infer a particular ACL fault or missing row.
+        raise _WorkspacePathUnverified from None
     if not _current_thread_exists(context, path) or _identity(path.lstat()) != _identity(info):
         raise ValueError("workspace or conversation changed")
     return path, info
@@ -260,6 +269,9 @@ def check_desktop_phone_readiness(*, enabled=False, context=None, confirmed_thre
     with ExitStack() as held:
         try:
             _check_workspace(_LocalPaths(held), context)
+        except _WorkspacePathUnverified:
+            return DesktopPhoneReadiness("unavailable", "未能确认本机工作区是否私有",
+                                         stopped_before_conversation=True)
         except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
             return DesktopPhoneReadiness("unavailable", "未能核对当前会话和私有工作区")
     return DesktopPhoneReadiness("local_scope_only", "已核对当前会话和工作区，尚不能连接手机")

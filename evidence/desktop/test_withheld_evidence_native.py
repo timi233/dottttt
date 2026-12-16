@@ -130,10 +130,17 @@ class WithheldEvidenceNative(TestCase):
             self.assertIn("未给出结论", before)
             self.assertFalse(any(row["quote"] in before for row in evidence))
             self.assertIn(QUERY, before)
-            self.assertTrue(view.word_reask_btn.winfo_ismapped())
-            self.assertEqual(view.word_reask_btn.winfo_width(), view.word_reask_btn.winfo_reqwidth())
-            self.assertLessEqual(view.word_reask_btn.winfo_rootx() + view.word_reask_btn.winfo_width(),
-                                 view.sources.winfo_rootx() + view.sources.winfo_width())
+            # At the minimum high-DPI window and after a resize round trip,
+            # both original and recovery buttons keep their full usable width.
+            for geometry in ("650x480", "950x660", "700x525", "650x480"):
+                root.geometry(geometry)
+                root.update()
+                for button in (view.source_btn, view.word_reask_btn):
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertEqual(button.winfo_width(), button.winfo_reqwidth())
+                    self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                         view.sources.winfo_rootx() + view.sources.winfo_width())
+                    self.assertEqual(str(button["state"]), "normal")
             with patch.object(api, "file_types", return_value=(".txt", ".xlsx")):
                 view.refresh_btn.invoke()
                 wait_for(lambda: "未声明支持添加 Word" in view.output.get("1.0", "end-1c"))

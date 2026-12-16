@@ -1,4 +1,6 @@
 """Actual Tk/LocalAPI; synthetic source files and automated chooser only."""
+import gc
+from hashlib import sha256
 import os
 from pathlib import Path
 import sys
@@ -15,7 +17,10 @@ from test_server import live
 class AttachmentOrderExamplesNative(TestCase):
     def test_keep_draft_and_require_new_confirmation_and_new_files(self):
         import tkinter as tk
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
 
+        self.addCleanup(gc.collect)
         folder = Path(self.enterContext(TemporaryDirectory()))
         model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
         api = LocalAPI(self.enterContext(live(folder / "tasks.db", model="synthetic")))
@@ -80,10 +85,31 @@ class AttachmentOrderExamplesNative(TestCase):
         self.assertFalse(view.text_only.get())
         self.assertEqual(view.count.get(), "2")
         self.assertEqual(api.tasks(), [original])
-        text = confirm_and_attach(("版本号：1.2", "Version: 1.10"))
+        versions = ("版本号：1.2", "Version: 1.10")
+        text = confirm_and_attach(versions)
         self.assertIn("最高版本 · 1.10：附件 2", text)
         self.assertNotIn("OLD-RIVER", text)
-        self.assertFalse(view.sources.winfo_ismapped())
+        # The verified result keeps its own originals, not the preceding
+        # withheld task's sources. Each slot is independently opened in Tk.
+        result = api.task(view.selected)["result"]
+        self.assertEqual(result["mode"], "literal-fields")
+        self.assertEqual([(source["filename"], source["sha256"]) for source in result["files"]],
+                         [(f"{i}.txt", sha256(body.encode("utf-8")).hexdigest())
+                          for i, body in enumerate(versions)])
+        self.assertTrue(view.sources.winfo_ismapped())
+        self.assertEqual(len(view.source_selection["values"]), 2)
+        for i, body in enumerate(versions):
+            view.source_selection.current(i)
+            view.source_btn.invoke()
+            wait_for(lambda: view.status.get() == "已打开本机原文。")
+            popup, = [widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel)]
+            preview, = [widget for frame in popup.winfo_children() for widget in frame.winfo_children()
+                        if isinstance(widget, ScrolledText)]
+            self.assertEqual(preview.get("1.0", "end-1c"), body)
+            close, = [widget for widget in popup.winfo_children() if isinstance(widget, ttk.Button)]
+            self.assertEqual(close.cget("text"), "关闭原文")
+            close.invoke()
+        self.assertEqual(view.output.get("1.0", "end-1c"), text)
         view.date_btn.invoke()
         self.assertEqual(view.prompt.get("1.0", "end-1c"), "按日期排序")
         self.assertEqual(len(api.tasks()), 2)

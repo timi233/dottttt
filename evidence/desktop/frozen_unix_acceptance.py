@@ -22,6 +22,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import select
 import shutil
 import signal
 import socket
@@ -386,7 +387,45 @@ def user_text(port, route):
     return [item["text"] for item in request(port, route)["messages"] if item["role"] == "user"]
 
 
-def exercise(binary):
+def linux_reinstall(binary, root, env, db, port, thread, messages):
+    """The unprivileged fixture never invokes a package manager."""
+    def checkpoint(ready, expected):
+        print(ready, flush=True)
+        require(select.select([sys.stdin], [], [], 90)[0] and os.read(0, 64) == expected,
+                "missing or unexpected package-manager checkpoint")
+
+    before = snapshot(db.parent)
+    original = db.stat()
+    digest = sha256(binary.read_bytes()).digest()
+    route = BASE + "/threads/" + thread
+    third = "Synthetic continuation after a package reinstall."
+    with other_listener() as taken:
+        def preserved():
+            require(request(taken, "/fixture") == LISTENER_BODY and no_listener(port),
+                    "independent listener lost or application port taken")
+            require(db.is_file() and not db.is_symlink() and os.path.samestat(original, db.stat())
+                    and snapshot(db.parent) == before, "closed workspace changed across a package operation")
+
+        preserved()
+        checkpoint("ready-to-remove", b"removed\n")
+        require(not os.path.lexists(binary), "executable still present after package removal")
+        preserved()
+        checkpoint("ready-to-reinstall", b"reinstalled\n")
+        require(not binary.is_symlink() and sha256(binary.read_bytes()).digest() == digest,
+                "different executable after reinstall")
+        preserved()
+        reject_launch(binary, root, env, db, taken, "本机端口已被占用")
+        preserved()
+        with application(binary, root, env, db, port, "reinstalled"):
+            require([item["id"] for item in request(port, BASE)["threads"]] == [thread]
+                    and request(port, route)["messages"] == messages,
+                    "reinstalled application failed to recover the original conversation")
+            request(port, route, {"text": third})
+            require(user_text(port, route) == [FIRST, SECOND, third], "restored conversation not writable")
+        require(request(taken, "/fixture") == LISTENER_BODY, "reinstalled app affected the other listener")
+
+
+def exercise(binary, *, reinstall=False):
     with TemporaryDirectory(prefix="dottttt-frozen-unix-", dir=Path.home().resolve(strict=True)) as directory:
         root = Path(directory).resolve(strict=True)
         env = isolated_environment(root)
@@ -424,13 +463,18 @@ def exercise(binary):
                     and user_text(port, route) == [FIRST], "frozen reopen did not restore the same conversation")
             request(port, route, {"text": SECOND})
             require(user_text(port, route) == [FIRST, SECOND], "second ordinary message was not appended")
+            if reinstall:
+                messages = request(port, route)["messages"]
+        if reinstall:
+            linux_reinstall(binary, root, env, db, port, thread, messages)
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as verify:
             require(verify.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
                     "persisted workspace failed the integrity check")
     return {
         "architecture": platform.machine(),
         "window": "visible Aqua" if sys.platform == "darwin" else "visible private X11",
-        "offline_process_lifetimes": 2, "same_conversation_messages": 2,
+        "offline_process_lifetimes": 3 if reinstall else 2, "same_conversation_messages": 3 if reinstall else 2,
+        **({"remove_preserved_workspace": True, "same_package_reinstall_resumed": True} if reinstall else {}),
         "duplicate_rejected": True, "occupied_port_preserved": True,
     }
 
@@ -438,7 +482,11 @@ def exercise(binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="absolute path to the built Dottttt executable")
+    parser.add_argument("--linux-reinstall", action="store_true",
+                        help="synchronize with the isolated Linux package manager via stdin/stdout")
     args = parser.parse_args()
+    if args.linux_reinstall:
+        require(sys.platform == "linux" and os.geteuid() != 0, "use an unprivileged Linux fixture")
     require(sys.platform in ("darwin", "linux"), "run this evidence on macOS or Linux")
     require(args.executable.is_absolute() and args.executable.name == WINDOW,
             "provide the absolute path to the packaged Dottttt executable")
@@ -447,7 +495,8 @@ def main():
     with binary.open("rb") as raw:
         require(raw.read(4) in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe",
                                 b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf"), "not a native packaged executable")
-    print(json.dumps(exercise(binary), sort_keys=True))
+    report = exercise(binary, reinstall=args.linux_reinstall)
+    print(json.dumps(report, sort_keys=True), file=sys.stderr if args.linux_reinstall else sys.stdout)
 
 
 if __name__ == "__main__":

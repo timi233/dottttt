@@ -108,6 +108,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_ordinary_memory_native
           xvfb-run -a /usr/bin/python3 -B -m unittest -v unix.test_install
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry
+          xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_attachment_order_examples_native evidence.desktop.test_withheld_evidence_native
           xvfb-run -a /usr/bin/python3 -B evidence/desktop/installed_local_acceptance.py
           /usr/bin/python3 benchmark_smoke.py
           /usr/bin/python3 -IB unix/install.py source-id

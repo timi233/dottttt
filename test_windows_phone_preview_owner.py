@@ -148,6 +148,25 @@ class OrdinaryReadinessOwner(unittest.TestCase):
             self.assertFalse(preview.begin_readiness())
             self.checked.assert_called_once()
 
+    def test_path_failure_stops_before_any_sql_and_does_not_send_user_back_to_selection(self):
+        with self._ordinary(), patch.object(setup._LocalPaths, "check",
+                                            side_effect=OSError(str(self.path))) as path_check, \
+                patch.object(setup, "_current_thread_exists", new=self._deny):
+            preview = self._preview()
+            self._finish_read(preview)
+            preview.poll()
+            note = preview.copyable_checklist()
+            self.assertEqual(note, preview.notice[1])
+            self.assertIn("未检查会话", note)
+            self.assertIn("无需更换会话", note)
+            for private in (self.title, self.selected, str(self.path.parent), "重新选择"):
+                self.assertNotIn(private, note)
+            self.assertTrue(preview.can_check_readiness)
+            self.assertFalse(preview.can_choose)
+            path_check.assert_called_once()
+            self.checked.assert_called_once()
+        self.assertIsNone(preview.copyable_checklist())
+
     def test_unprepared_windows_scope_is_not_fixed_and_retired_checklist_is_not_copyable(self):
         decisions = []
         policy = acl._private_sddl
@@ -169,7 +188,8 @@ class OrdinaryReadinessOwner(unittest.TestCase):
                 # Confirm the ordinary inherited-path refusal without changing
                 # any owner or ACL. An unexpectedly prepared runner must not pass.
                 self.assertIn(False, decisions)
-                self.assertIn("本机工作区：未能核对", note)
+                self.assertIn("本机工作区：未能确认是否私有，未检查会话。", note)
+                self.assertNotIn("重新选择", note)
             else:
                 # Disposable POSIX private directory is deliberately not NTFS.
                 self.assertEqual(decisions, [])

@@ -172,35 +172,75 @@ jobs:
           # Also check the package allowlist before any package-manager install.
           inspect_home="$(mktemp -d /tmp/dottttt-package-inspect.XXXXXX)"
           HOME="$inspect_home" /usr/bin/python3 -IB /qa/linux_package_acceptance.py --inspect-only "$package"
-          case "$DISTRO" in
-            ubuntu)
-              dpkg --install "$package"
-              test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
-              test "$(dpkg-query -S /opt/dottttt/Dottttt)" = 'dottttt-desktop: /opt/dottttt/Dottttt'
-              ;;
-            arch)
-              pacman -U --noconfirm "$package"
-              test "$(pacman -Q dottttt-desktop)" = 'dottttt-desktop 0.1.0-1'
-              pacman -Qk dottttt-desktop
-              ;;
-          esac
-          test -f /usr/share/applications/dottttt.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/dottttt.svg
           exe=/opt/dottttt/Dottttt
+          menu=/usr/share/applications/dottttt.desktop
+          icon=/usr/share/icons/hicolor/scalable/apps/dottttt.svg
           expected="$(cat /package/executable.sha256)"
           [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-          test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          package_inventory() {
+            case "$DISTRO" in
+              ubuntu) dpkg-query -W -f='${Package} ${Version} ${db:Status-Status}\n' | awk '$NF == "installed"' ;;
+              arch) pacman -Q ;;
+            esac
+          }
+          require_absent() {
+            for path in /opt/dottttt "$menu" "$icon"; do
+              [[ ! -e "$path" && ! -L "$path" ]]
+            done
+          }
+          install_exact() {
+            sha256sum --check --strict package.sha256
+            case "$DISTRO" in
+              ubuntu)
+                dpkg --install "$package"
+                test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
+                test "$(dpkg-query -S "$exe")" = "dottttt-desktop: $exe"
+                ;;
+              arch)
+                pacman -U --noconfirm "$package"
+                test "$(pacman -Q dottttt-desktop)" = 'dottttt-desktop 0.1.0-1'
+                pacman -Qk dottttt-desktop
+                ;;
+            esac
+            test -f "$menu" && test -f "$icon" || exit 1
+            test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          }
+          require_absent
+          baseline="$(package_inventory)"
+          [[ -n "$baseline" && ! "$baseline" =~ (^|[[:space:]])dottttt-desktop[[:space:]] ]]
+          install_exact
+          installed="$(package_inventory)"
 
           install -d -m 1777 /tmp/.X11-unix
           home="$(mktemp -d /tmp/dottttt-installed-home.XXXXXX)"
           chown dottttt-ci "$home"
-          cd "$home"
-          # Real authenticated Unix X11; the fixture/replay enforce new net and
-          # mount namespaces, a private /tmp and no X11 TCP. No optional skip.
-          runuser -u dottttt-ci -- env -i \
-            PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-            DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
-            bash /qa/linux_package_display.sh /usr/bin/python3 -IB /qa/frozen_unix_acceptance.py "$exe"
+          # Keep the unprivileged X11 fixture, workspace and independent port
+          # alive across both package operations. Only fixed signals cross the
+          # pipes; the child never chooses package names, paths or commands.
+          coproc REPLAY {
+            cd "$home"
+            exec runuser -u dottttt-ci -- env -i \
+              PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+              DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+              bash /qa/linux_package_display.sh /usr/bin/python3 -IB /qa/frozen_unix_acceptance.py "$exe" --linux-reinstall
+          }
+          replay_pid=$REPLAY_PID
+          IFS= read -r -t 180 phase <&"${REPLAY[0]}"
+          test "$phase" = ready-to-remove
+          test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          case "$DISTRO" in
+            ubuntu) dpkg --remove dottttt-desktop ;;
+            arch) pacman -R --noconfirm dottttt-desktop ;;
+          esac
+          require_absent
+          test "$(package_inventory)" = "$baseline"
+          printf 'removed\n' >&"${REPLAY[1]}"
+          IFS= read -r -t 60 phase <&"${REPLAY[0]}"
+          test "$phase" = ready-to-reinstall
+          install_exact
+          test "$(package_inventory)" = "$installed"
+          printf 'reinstalled\n' >&"${REPLAY[1]}"
+          wait "$replay_pid"
           test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
           VERIFY
           test -z "$(git status --porcelain --untracked-files=all)"

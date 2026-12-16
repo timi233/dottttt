@@ -311,11 +311,13 @@ class Desktop:
         actions = self.upload_actions = ttk.Frame(right)
         actions.pack(fill="x", pady=10)
         self.sources = ttk.Frame(right)
+        # Let the filename picker yield space before clipping either action.
+        self.sources.columnconfigure(0, weight=1)
         self.source_selection = ttk.Combobox(self.sources, state="readonly", width=22)
-        self.source_selection.pack(side="left", padx=(0, 6))
+        self.source_selection.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.source_selection.bind("<<ComboboxSelected>>", self.choose_source)
         self.source_btn = ttk.Button(self.sources, text="查看原文", command=self.open_source)
-        self.source_btn.pack(side="left")
+        self.source_btn.grid(row=0, column=1)
         self.word_reask_btn = ttk.Button(self.sources, text="用 Word 例句",
                                          command=lambda: self.use_evidence(WORD_EXAMPLE))
         self._source_set, self._source_epoch = None, 0
@@ -357,10 +359,10 @@ class Desktop:
                 # that space instead of crowding out sources in short windows.
                 self.upload_actions.pack_forget()
                 self.source_selection.configure(width=15)
-                self.word_reask_btn.pack(side="left", padx=(6, 0))
+                self.word_reask_btn.grid(row=0, column=2, padx=(6, 0))
             self.word_reask_btn.configure(state="disabled" if self.busy else "normal")
         elif self.word_reask_btn.winfo_manager():
-            self.word_reask_btn.pack_forget()
+            self.word_reask_btn.grid_forget()
             self.source_selection.configure(width=22)
             before = self.sources if self.sources.winfo_manager() else self.output
             self.upload_actions.pack(fill="x", pady=10, before=before)

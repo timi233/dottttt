@@ -70,6 +70,25 @@ class DesktopPhoneReadinessChecks(unittest.TestCase):
                          [f"SELECT 1 FROM assistant_threads WHERE id='{self.thread}'"])
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_only_a_failed_filesystem_gate_reports_skipping_the_selected_conversation(self):
+        absent = "a" * 32 if self.thread != "a" * 32 else "b" * 32
+        missing_row = self.check(context=replace(self.context, selected_thread_id=absent),
+                                 confirmed_thread_id=absent)
+        self.assertEqual(missing_row.workspace_state, "unavailable")
+        self.assertFalse(missing_row.stopped_before_conversation)
+        with patch.object(setup, "_current_thread_exists", side_effect=setup.sqlite3.OperationalError("busy")):
+            busy = self.check()
+            self.assertEqual(busy.workspace_state, "unavailable")
+            self.assertFalse(busy.stopped_before_conversation)
+        statements = []
+        self.store._db.set_trace_callback(statements.append)
+        self.addCleanup(self.store._db.set_trace_callback, None)
+        missing_path = self.check(context=replace(self.context, workspace_db=self.root / "missing.sqlite"))
+        self.assertEqual(missing_path.workspace_state, "unavailable")
+        self.assertTrue(missing_path.stopped_before_conversation)
+        self.assertEqual(statements, [])
+        self.assertFalse((self.root / "missing.sqlite").exists())
+
     def test_other_workspaces_and_stale_selection_never_ready(self):
         self.assertEqual(self.check(enabled=1, context=object()).workspace_state, "unchecked")
         self.assertEqual(self.check(confirmed_thread_id="a" * 32).workspace_state, "not_confirmed")

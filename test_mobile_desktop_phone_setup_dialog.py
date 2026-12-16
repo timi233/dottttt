@@ -153,6 +153,20 @@ class PreviewHeadlessTests(unittest.TestCase):
             self.state.poll()
         self.assertEqual(self.state.notice, dialog._STALE)
 
+    def test_worker_failure_does_not_ask_for_files_on_workspace_check(self):
+        for start in (False, True):
+            launch = (lambda fn: fn()) if start else RuntimeError(_PRIVATE)
+            with self.subTest(start=start), patch.object(dialog, "_launch", side_effect=launch), \
+                    patch.object(dialog, "check_desktop_phone_readiness", side_effect=RuntimeError(_PRIVATE)):
+                self.assertEqual(self.state.begin_readiness(), start)
+                self.state.poll()
+                self.assertTrue(self.state.can_check_readiness)
+                self.assertIsNone(self.state.copyable_checklist())
+                self.assertIn("未能完成检查", self.state.notice)
+                for item in (_PRIVATE, "选择本机文件", "证书"):
+                    self.assertNotIn(item, self.state.notice[1])
+                self.assertEqual(self.picks, [])
+
     def test_offline_model_error_and_unexpected_exception_are_actionable_and_sanitized(self):
         missing = replace(self.target, context=replace(self.target.context, model=None))
         model_required = dialog.DesktopPhoneSetupPreview(missing, lambda: missing, self.pick)
