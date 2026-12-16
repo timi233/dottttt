@@ -17,7 +17,8 @@ export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
 const WRITABLE = new Set(['ready', 'unsent']);
 const CAN_CHECK = new Set(['waiting', 'relay_resume', ...RELAY_PENDING, 'relay_read_interrupted', 'uncertain', 'offline', 'read_interrupted']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
-const encoder = new TextEncoder();
+// An unavailable browser still mounts a locked, inert composer shell.
+const encoder = typeof globalThis.TextEncoder === 'function' ? new TextEncoder() : null;
 let instance = 0;
 
 function countScalars(text, max) {
@@ -31,7 +32,7 @@ function countScalars(text, max) {
 
 function exactText(text, max) {
   return typeof text === 'string' && text.length <= max * 2 && Boolean(text.trim())
-    && countScalars(text, max) !== null && encoder.encode(text).length <= MAX_UTF8;
+    && countScalars(text, max) !== null && encoder !== null && encoder.encode(text).length <= MAX_UTF8;
 }
 
 function oneField(value, field) {

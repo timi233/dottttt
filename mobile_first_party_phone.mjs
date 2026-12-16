@@ -48,6 +48,7 @@ const NOTICE = {
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
   refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
   insecure: ['需要电脑提供的私有链接', '此页面未通过受信任的 HTTPS 打开，不会连接电脑。'],
+  unsupported: ['当前浏览器不能续聊', '请用手机的系统浏览器打开电脑提供的链接。没有发送消息。'],
 };
 
 const root = document.getElementById('mobile-composer');
@@ -66,7 +67,13 @@ const composer = mountMobileConversationComposer(root, {
     render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld');
   } : undefined,
 });
-const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
+const secureLink = location.protocol === 'https:' && isSecureContext;
+// Keep these required capabilities aligned with mobile_first_party_pair.mjs.
+const canContinueInBrowser = typeof globalThis.crypto?.randomUUID === 'function'
+  && typeof Object.hasOwn === 'function' && typeof globalThis.AbortController === 'function'
+  && typeof globalThis.fetch === 'function' && typeof globalThis.TextEncoder === 'function';
+const secure = secureLink && canContinueInBrowser;
+const startupUnavailable = secureLink ? 'unsupported' : 'insecure';
 
 let link = null, previous = null, probe = null, pendingRestore = null;
 const notPaired = () => ({status: 'denied'});
@@ -954,7 +961,7 @@ window.addEventListener('pagehide', event => {
   pendingRestore = event.persisted && (link || probe)
     ? {thread: link ? scope(link) : previous} : null;
   attachmentPanel?.close();
-  reset('closed');
+  reset(secure ? 'closed' : startupUnavailable);
   previous = null;
 });
 function restoreVisiblePage() {
@@ -984,4 +991,4 @@ document.addEventListener('visibilitychange', () => {
   restoreVisiblePage();
 });
 if (secure) void connect();
-else render('insecure');
+else render(startupUnavailable);

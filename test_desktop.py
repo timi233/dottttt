@@ -110,6 +110,21 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("原样纯文本", plain)
         self.assertNotIn("未给出结论", plain)
 
+    def test_completed_text_result_keeps_each_original_slot_without_auto_read(self):
+        sources = [{"filename": "交接.txt", "sha256": "1" * 64},
+                   {"filename": "交接.txt", "sha256": "2" * 64},
+                   {"filename": "物料.log", "sha256": "3" * 64}]
+        for mode in ("literal-fields", "offline", "attachment-withheld", "local-model"):
+            task = {"state": "complete", "result": {"mode": mode, "files": sources}}
+            with self.subTest(mode=mode):
+                self.assertEqual(desktop.inspectable_sources(task), sources)
+                for state in ("collecting", "queued", "running", "failed"):
+                    self.assertEqual(desktop.inspectable_sources({**task, "state": state}), [])
+        self.assertEqual(desktop.inspectable_sources(
+            {"state": "complete", "result": {"mode": "local-model", "files": []}}), [])
+        self.assertEqual(desktop.inspectable_sources(
+            {"state": "complete", "result": {"mode": "unknown", "files": sources}}), [])
+
     def test_preview_rejects_invalid_task_or_index_without_request(self):
         self.api.request = MagicMock(return_value={"text": "原始文字"})
         key = "a" * 32

@@ -2,6 +2,12 @@
 # Called only in the disposable, network-enabled Ubuntu CI dependency image.
 set -eu
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+use_runtime_indexes=false
+if [ "${1-}" = --use-runtime-indexes ]; then
+    # The build image derives from the already authenticated runtime image.
+    use_runtime_indexes=true
+    shift
+fi
 test "$#" -gt 0
 
 apt_ci() {
@@ -91,7 +97,9 @@ download_with_cache_revalidation() {
 }
 
 index_revalidated=false
-if output=$(apt_ci -o APT::Update::Error-Mode=any update 2>&1); then
+if [ "$use_runtime_indexes" = true ]; then
+    printf '%s\n' 'Using the signed indexes from the Ubuntu runtime dependency layer.'
+elif output=$(apt_ci -o APT::Update::Error-Mode=any update 2>&1); then
     printf '%s\n' "$output"
 else
     status=$?
@@ -103,7 +111,7 @@ else
     revalidate_signed_indexes
     index_revalidated=true
 fi
-# Both causes share one refresh budget for these runtime dependencies.
+# Both causes share one refresh budget in this image layer.
 if [ "$index_revalidated" = true ]; then
     download_with_cache_revalidation "$@"
 elif output=$(apt_ci --download-only install -y --no-install-recommends "$@" 2>&1); then

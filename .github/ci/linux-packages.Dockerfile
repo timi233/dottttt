@@ -30,12 +30,12 @@ RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=/tmp/ubuntu-package-d
 
 FROM runtime AS build
 ARG DISTRO
-RUN set -eux; \
+RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=/tmp/ubuntu-package-deps.sh \
+    set -eux; \
     case "$DISTRO" in \
       ubuntu) \
-        DEBIAN_FRONTEND=noninteractive apt-get -o APT::Get::AllowUnauthenticated=false \
-          install -y --no-install-recommends python3-venv python3-tk binutils libpython3.12t64 \
-          && test -s /usr/lib/x86_64-linux-gnu/libpython3.12.so.1.0 \
+        sh /tmp/ubuntu-package-deps.sh --use-runtime-indexes python3-venv python3-tk binutils libpython3.12t64; \
+        test -s /usr/lib/x86_64-linux-gnu/libpython3.12.so.1.0 \
         ;; \
       arch) \
         pacman -S --noconfirm --needed python-pip tk binutils \

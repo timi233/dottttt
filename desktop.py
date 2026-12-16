@@ -169,12 +169,14 @@ def is_workbook(name):
 
 
 def inspectable_sources(task):
-    sources = withheld_sources(task)
-    if sources or task.get("state") != "complete":
-        return sources
-    sources = (task.get("result") or {}).get("files") or []
-    # In a completed mixed batch keep manifest positions, not an XLSX-only reindex.
-    return sources if any(is_workbook(f["filename"]) for f in sources) else []
+    if task.get("state") != "complete":
+        return []
+    result = task.get("result") or {}
+    if result.get("mode") in ("literal-fields", "offline", ATTACHMENT_WITHHELD_MODE, "local-model"):
+        # Keep every retained manifest slot, including duplicate names in
+        # an all-text task; opening an original still requires a separate read.
+        return result.get("files") or []
+    return []
 
 
 def details(t):
@@ -376,17 +378,22 @@ class Desktop:
         if is_workbook(name):
             self.save_workbook(task_id, index, files[index], bound)
             return
+        epoch = self._source_epoch
 
         def show(text):
-            if self._source_set != bound:
-                self.status.set("已切换任务，未打开上一份原文。")
+            # The picker remains usable while reading an original. If the
+            # owner changes their mind, do not open a stale source popup.
+            if (self._source_epoch != epoch or self._source_set != bound
+                    or self.source_selection.current() != index):
+                self.status.set("已切换附件或任务，未打开上一份原文。")
                 self.paint()
                 return
             popup = self.tk.Toplevel(self.win)
             popup.title("原始附件")
             popup.transient(self.win)
             popup.geometry("640x410")
-            ttk.Label(popup, text=name, wraplength=560).pack(anchor="w", padx=10, pady=6)
+            ttk.Label(popup, text=f"附件 {index + 1} / {len(files)} · {name}",
+                      wraplength=560).pack(anchor="w", padx=10, pady=6)
             ttk.Label(popup, text="已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
             view = ScrolledText(popup, wrap="word", padx=6, pady=6)
             view.pack(fill="both", expand=True, padx=10, pady=6)

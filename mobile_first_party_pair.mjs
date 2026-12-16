@@ -20,7 +20,15 @@ const redeemButton = el('redeem-action');
 const resetButton = el('reset-action');
 const clearInvalid = el('clear-invalid-action');
 const feedback = el('pair-status');
-const secure = window.isSecureContext && location.protocol === 'https:' && location.pathname === PAIR;
+const secureLink = window.isSecureContext && location.protocol === 'https:' && location.pathname === PAIR;
+// Pairing is not useful if the same browser cannot open first-party chat.
+// Keep these required capabilities aligned with mobile_first_party_phone.mjs.
+const canContinueInBrowser = typeof globalThis.crypto?.randomUUID === 'function'
+  && typeof Object.hasOwn === 'function' && typeof globalThis.AbortController === 'function'
+  && typeof globalThis.fetch === 'function' && typeof globalThis.TextEncoder === 'function';
+const secure = secureLink && canContinueInBrowser;
+const unavailable = !secureLink ? '配对只通过电脑提供的安全连接进行。'
+  : '当前浏览器不能续聊。请用手机的系统浏览器打开电脑提供的链接。没有提交邀请。';
 
 let claim = null;
 let expires = 0;
@@ -172,8 +180,8 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) {
     hidden = false;
-    showInvite('请在电脑上生成新邀请。');
+    showInvite(secure ? '请在电脑上生成新邀请。' : unavailable);
   }
 });
 if (secure && location.hash) history.replaceState(null, '', PAIR);
-showInvite(secure ? '' : '配对只通过电脑提供的安全连接进行。');
+showInvite(secure ? '' : unavailable);

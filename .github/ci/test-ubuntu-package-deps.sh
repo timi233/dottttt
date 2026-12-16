@@ -52,7 +52,7 @@ case " $* " in
             *' -o Acquire::http::No-Cache=true -o Acquire::http::Max-Age=0 -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0 '*)
                 echo refresh >>"$TMP_APT_TEST/trace"
                 case "$SCENARIO" in
-                    bad_refresh|index_bad_refresh) echo 'E: Invalid archive signature' >&2; exit 100 ;;
+                    bad_refresh|index_bad_refresh|builder_bad_refresh) echo 'E: Invalid archive signature' >&2; exit 100 ;;
                     index_repeat) index_error ;;
                 esac
                 ;;
@@ -65,19 +65,37 @@ case " $* " in
         esac
         exit 0 ;;
 esac
-case " $* " in *' install -y --no-install-recommends python3 xvfb '*) ;; *) exit 96 ;; esac
+case "$SCENARIO" in
+    builder_*) packages='python3-venv python3-tk binutils libpython3.12t64' ;;
+    *) packages='python3 xvfb' ;;
+esac
+case " $* " in *" install -y --no-install-recommends $packages "*) ;; *) exit 96 ;; esac
 case " $* " in
     *' --no-download '*)
         echo install >>"$TMP_APT_TEST/trace"
-        if [ "$SCENARIO" = dpkg ]; then echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100; fi
+        if { [ "$SCENARIO" = dpkg ] || [ "$SCENARIO" = builder_dpkg ]; }; then echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100; fi
         exit 0 ;;
     *' -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true --download-only '*)
         echo redownload >>"$TMP_APT_TEST/trace"
-        case "$SCENARIO" in repeat|index_404_after_sync) ;; *) exit 0 ;; esac ;;
+        case "$SCENARIO" in repeat|index_404_after_sync|builder_repeat) ;; *) exit 0 ;; esac ;;
     *' --download-only '*)
         echo download >>"$TMP_APT_TEST/trace"
-        if [ "$SCENARIO" = ok ] || [ "$SCENARIO" = dpkg ]; then exit 0; fi ;;
+        case "$SCENARIO" in
+            ok|dpkg|builder_ok|builder_dpkg) exit 0 ;;
+            builder_no_index) echo 'E: Unable to locate package python3-venv' >&2; exit 100 ;;
+        esac ;;
     *) exit 96 ;;
+esac
+case "$SCENARIO" in
+    builder_*)
+        if [ "$SCENARIO" = builder_mixed ]; then
+            echo 'E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/p/python3.12/libpython3.12t64_3.12.3-1ubuntu0.19_amd64.deb  Hash Sum mismatch' >&2
+        else
+            echo 'E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/p/python3.12/libpython3.12t64_3.12.3-1ubuntu0.19_amd64.deb  404  Not Found [IP: 91.189.91.82 80]' >&2
+        fi
+        echo 'E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/universe/p/python3.12/python3.12-venv_3.12.3-1ubuntu0.19_amd64.deb  404  Not Found [IP: 91.189.91.82 80]' >&2
+        echo 'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?' >&2
+        exit 100 ;;
 esac
 host=security.ubuntu.com
 scheme=http
@@ -109,10 +127,14 @@ run_case() {
     expected_trace=$3
     : >"$tmp/trace"
     status=0
-    PATH="$tmp/bin:$PATH" sh "$here/ubuntu-package-deps.sh" python3 xvfb >"$tmp/output" 2>&1 || status=$?
+    case "$SCENARIO" in
+        builder_*) set -- --use-runtime-indexes python3-venv python3-tk binutils libpython3.12t64 ;;
+        *) set -- python3 xvfb ;;
+    esac
+    PATH="$tmp/bin:$PATH" sh "$here/ubuntu-package-deps.sh" "$@" >"$tmp/output" 2>&1 || status=$?
     trace=$(tr '\n' ' ' <"$tmp/trace")
     if [ "$status" -ne "$expected_status" ] || [ "$trace" != "$expected_trace " ]; then
-        printf '%s: expected (%s, %s), got (%s, %s)\n' "$1" "$expected_status" "$expected_trace" "$status" "$trace" >&2
+        printf '%s: expected (%s, %s), got (%s, %s)\n' "$SCENARIO" "$expected_status" "$expected_trace" "$status" "$trace" >&2
         cat "$tmp/output" >&2
         exit 1
     fi
@@ -120,7 +142,7 @@ run_case() {
         *refresh*) grep -Fq 'Revalidating signed indexes once.' "$tmp/output" ;;
         *) ! grep -Fq 'Revalidating signed indexes once.' "$tmp/output" ;;
     esac
-    printf '%s: PASS\n' "$1"
+    printf '%s: PASS\n' "$SCENARIO"
 }
 run_case ok 0 'update download install'
 run_case matched_404 0 'update download refresh redownload install'
@@ -153,3 +175,31 @@ run_case index_bad_expected 100 'update'
 run_case index_no_release 100 'update'
 run_case index_fake_marker 100 'update'
 run_case index_wrong_status 1 'update'
+run_case builder_ok 0 'download install'
+run_case builder_404 0 'download refresh redownload install'
+run_case builder_repeat 100 'download refresh redownload'
+run_case builder_bad_refresh 100 'download refresh'
+run_case builder_mixed 100 'download'
+run_case builder_no_index 100 'download'
+run_case builder_dpkg 100 'download install'
+
+# Guard the independent replay image, and the builder's stop-before-venv
+# boundary: the mounted helper runs as a standalone command under set -e.
+awk '
+    /^FROM .* AS runtime$/ { stage = "runtime" }
+    /^FROM runtime AS build$/ { stage = "build" }
+    /^RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=\/tmp\/ubuntu-package-deps.sh / {
+        bind[stage]++
+    }
+    /^[[:space:]]+set -eux; / { errexit[stage]++ }
+    /^[[:space:]]+sh \/tmp\/ubuntu-package-deps.sh / {
+        called[stage]++
+        if (stage == "build" && $0 !~ / --use-runtime-indexes python3-venv python3-tk binutils libpython3\.12t64;[[:space:]]*\\$/) bad = 1
+    }
+    stage == "runtime" && /--use-runtime-indexes|python3-venv|libpython3\.12t64|\/opt\/dot-build/ { bad = 1 }
+    stage == "build" && /apt-get/ { bad = 1 }
+    stage == "build" && /^[[:space:]]+test -s \/usr\/lib\/x86_64-linux-gnu\/libpython3\.12\.so\.1\.0 / { lib++ }
+    END { exit !(bind["runtime"] == 1 && bind["build"] == 1 && errexit["build"] == 1 &&
+                 called["runtime"] == 1 && called["build"] == 1 && lib == 1 && !bad) }
+' "$here/linux-packages.Dockerfile"
+printf '%s\n' 'runtime/build mount and fail-stop boundary: PASS'

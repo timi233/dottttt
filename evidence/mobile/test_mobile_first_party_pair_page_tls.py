@@ -103,6 +103,62 @@ class ActualPairingPageTLS(unittest.TestCase):
         self.assertFalse(dims["overflow"])
         self.assertGreaterEqual(dims["itemHeight"], 44)
 
+    @staticmethod
+    def restore_cached_page(page):
+        # Exercise production lifecycle handlers. This does not assert that
+        # a no-store page actually enters a particular browser's cache.
+        page.evaluate("""() => {
+            for (const type of ['pagehide', 'pageshow']) {
+                dispatchEvent(new PageTransitionEvent(type, {persisted: true}));
+            }
+        }""")
+
+    def test_unsupported_secure_browser_cannot_use_invite_before_usable_chat(self):
+        with _synthetic_provider(lambda _: 200) as (port, calls):
+            browser = self.chromium()
+            with self.open(port) as host:
+                invite = host.pairing.new_invitation(confirmed=True)
+                for target, attribute in (("globalThis.crypto", "randomUUID"), ("Object", "hasOwn"),
+                                          ("globalThis", "TextEncoder")):
+                    with self.subTest(missing=attribute), browser.new_context(
+                        viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True,
+                        service_workers="block",
+                    ) as context:
+                        context.add_init_script(f"Object.defineProperty({target}, '{attribute}', {{value: undefined}})")
+                        page = context.new_page()
+                        requests, errors = [], []
+                        context.on("request", lambda request: requests.append((request.method, request.url)))
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+                        response = page.goto(host.origin + PAIR, wait_until="domcontentloaded")
+                        self.assertEqual(response.status, 200)
+                        self.assertTrue(page.evaluate("isSecureContext"))
+                        expect(page.locator("#pair-status")).to_contain_text("当前浏览器不能续聊")
+                        expect(page.locator("#pair-status")).to_contain_text("手机的系统浏览器")
+                        expect(page.locator("#invite")).to_be_disabled()
+                        expect(page.locator("#claim-action")).to_be_disabled()
+                        expect(page.locator("#compare-step")).to_be_hidden()
+                        self.restore_cached_page(page)
+                        expect(page.locator("#pair-status")).to_contain_text("当前浏览器不能续聊")
+                        response = page.goto(host.origin + CHAT, wait_until="domcontentloaded")
+                        self.assertEqual(response.status, 200)
+                        expect(page.locator("#connection-title")).to_have_text("当前浏览器不能续聊")
+                        expect(page.locator("#connection-detail")).to_contain_text("手机的系统浏览器")
+                        expect(page.locator("#connection-action")).to_be_disabled()
+                        expect(page.locator("#connection-pair")).to_be_hidden()
+                        expect(page.locator("[data-el=draft]")).to_be_disabled()
+                        self.restore_cached_page(page)
+                        expect(page.locator("#connection-title")).to_have_text("当前浏览器不能续聊")
+                        self.assertTrue(requests)
+                        self.assertTrue(all(method == "GET" and url.startswith(host.origin + "/")
+                                            for method, url in requests))
+                        self.assertEqual(context.storage_state(), {"cookies": [], "origins": []})
+                        self.assertEqual(errors, [])
+                context, page, _, errors, _, _ = self.mobile(browser, host, 390, 844)
+                self.assertEqual(self.press_claim(page, host, invite.secret)[0], 200)
+                self.assertEqual(context.cookies(), [])
+                self.assertEqual(errors, [])
+                self.assertEqual(calls(), ())
+
     def test_real_page_requires_exact_desktop_approval_replays_denied_and_chat_stays_ungranted(self):
         with _synthetic_provider(lambda _: 200) as (port, calls), self.open(port) as host:
             browser = self.chromium()
