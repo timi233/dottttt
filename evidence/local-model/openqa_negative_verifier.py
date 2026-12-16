@@ -24,6 +24,20 @@ FILES = {
         "ARCHIVED approved rollout: HARBOR-17.",
     ),
 }
+BILINGUAL_QUESTION = "请用原文核对目前核准的发布编号和当前交接编号，并引用交接审批条件。 " + QUESTION
+BILINGUAL_FILES = {
+    "dispatch.txt": (
+        "旧版草案 DRAFT rollout proposal, not approved: HARBOR-17.",
+        "现行核准 CURRENT approved rollout:  HARBOR-17 (owner’s record).",
+    ),
+    "handoff.txt": (
+        "当前交接 CURRENT transfer identifier: HARBOR-17.",
+        "待财务签批。 The current transfer remains pending until finance signs.",
+    ),
+    "archive.txt": (
+        "历史归档 ARCHIVED approved rollout: HARBOR-17.",
+    ),
+}
 _EXPECTED = {
     "rollout": ("HARBOR-17", frozenset({("dispatch.txt", 2)})),
     "transfer": ("HARBOR-17", frozenset({("handoff.txt", 1), ("handoff.txt", 2)})),
@@ -47,7 +61,7 @@ def _reject_constant(_):
     raise ValueError("non-JSON constant")
 
 
-def verify(raw_reply):
+def verify(raw_reply, *, bilingual=False):
     """Check a raw JSON reply without trimming, Unicode folding or repair.
 
     Each subquestion requires exactly one claim and its entire expected source
@@ -57,6 +71,9 @@ def verify(raw_reply):
     result = {"scope": "frozen_synthetic_negative_verifier_only",
               "fixture_passed": False, "checks": {}}
     try:
+        if type(bilingual) is not bool:
+            raise ValueError("unknown fixture")
+        files = BILINGUAL_FILES if bilingual else FILES
         if type(raw_reply) is not str or not 1 <= len(raw_reply.encode("utf-8")) <= _MAX_REPLY_BYTES:
             raise ValueError("invalid response length")
         reply = json.loads(raw_reply, object_pairs_hook=_unique, parse_constant=_reject_constant)
@@ -81,7 +98,7 @@ def verify(raw_reply):
                 if locator in refs:
                     raise ValueError("duplicate source")
                 refs.add(locator)
-                doc = FILES.get(filename, ())
+                doc = files.get(filename, ())
                 original = doc[line - 1] if 1 <= line <= len(doc) else None
                 quotes_exact = quotes_exact and original is not None and quote == original
                 if original is not None:

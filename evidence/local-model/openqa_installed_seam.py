@@ -6,20 +6,32 @@ inspect the immutable dispatched request; the seam does not invoke a callback.
 from hashlib import sha256
 from typing import NamedTuple
 
-from openqa_negative_verifier import FILES, QUESTION
-from openqa_slot_acceptance import FIXTURE, SLOTS, accept as accept_slots
+from openqa_negative_verifier import BILINGUAL_FILES, BILINGUAL_QUESTION, FILES, QUESTION
+from openqa_slot_acceptance import BILINGUAL_FIXTURE, FIXTURE, SLOTS, accept as accept_slots
 from openqa_source_pack import SourcePackError, SourceReceipt, build_evidence_pack, manifest_identity
 
 
-# This pre-run pin comes from the frozen test fixture, never from a caller's
-# replacement manifest, source bytes or reply. Even unused originals are bound.
-_ORIGINALS = tuple((name, ("\n".join(lines) + "\n").encode("utf-8"))
-                   for name, lines in FILES.items())
-_RECEIPTS = tuple(SourceReceipt(slot, name, len(raw), sha256(raw).hexdigest())
-                  for slot, (name, raw) in enumerate(_ORIGINALS, 1))
-_PIN = manifest_identity(_RECEIPTS)
-_PINNED_SOURCES = tuple((receipt, raw)
-                        for receipt, (_, raw) in zip(_RECEIPTS, _ORIGINALS, strict=True))
+class _Profile(NamedTuple):
+    fixture: str
+    question: str
+    manifest_sha256: str
+    sources: tuple
+
+
+def _sealed_profile(fixture, question, files):
+    # Pin independently from these frozen fixture literals, never the
+    # replacement manifest or bytes presented by the caller.
+    originals = tuple((name, ("\n".join(lines) + "\n").encode("utf-8"))
+                      for name, lines in files.items())
+    receipts = tuple(SourceReceipt(slot, name, len(raw), sha256(raw).hexdigest())
+                     for slot, (name, raw) in enumerate(originals, 1))
+    return _Profile(fixture, question, manifest_identity(receipts),
+                    tuple((receipt, raw)
+                          for receipt, (_, raw) in zip(receipts, originals, strict=True)))
+
+
+_ENGLISH = _sealed_profile(FIXTURE, QUESTION, FILES)
+_BILINGUAL = _sealed_profile(BILINGUAL_FIXTURE, BILINGUAL_QUESTION, BILINGUAL_FILES)
 
 
 class _Dispatch(NamedTuple):
@@ -28,14 +40,14 @@ class _Dispatch(NamedTuple):
     sources: tuple
 
 
-def _complete_snapshot(manifest, blobs, limits):
+def _complete_snapshot(profile, manifest, blobs, limits):
     try:
-        pack = build_evidence_pack(manifest, blobs, expected_manifest_sha256=_PIN,
+        pack = build_evidence_pack(manifest, blobs, expected_manifest_sha256=profile.manifest_sha256,
                                    per_source=limits[0], total=limits[1], enabled=True)
         sources = pack.complete_sources()
     except (SourcePackError, UnicodeError):
         return None
-    return sources if sources == _PINNED_SOURCES else None
+    return sources if sources == profile.sources else None
 
 
 def _limits_equal(now, installed):
@@ -64,7 +76,10 @@ class InstalledFixture:
     provider identities nor security boundaries against arbitrary in-process
     code; they only bind the trusted harness's two explicit handoffs.
     """
-    def __init__(self):
+    def __init__(self, *, bilingual=False):
+        if type(bilingual) is not bool:
+            raise ValueError("expected a known synthetic fixture")
+        self._profile = _BILINGUAL if bilingual else _ENGLISH
         self._pending = None
         self._dispatched = None
 
@@ -74,7 +89,7 @@ class InstalledFixture:
         if enabled is not True:
             return None
         limits = per_source, total
-        complete = _complete_snapshot(manifest, blobs, limits)
+        complete = _complete_snapshot(self._profile, manifest, blobs, limits)
         if complete is None:
             return None
         ticket = object()
@@ -97,9 +112,9 @@ class InstalledFixture:
         self._pending = None  # no retry for this installation, even on denial
         limits = per_source, total
         if (not _limits_equal(limits, prior_limits)
-                or _complete_snapshot(manifest, blobs, limits) != prior):
+                or _complete_snapshot(self._profile, manifest, blobs, limits) != prior):
             return None
-        request = _Dispatch(FIXTURE, QUESTION, prior)
+        request = _Dispatch(self._profile.fixture, self._profile.question, prior)
         self._dispatched = ticket, request, limits, prior
         return request
 
@@ -110,9 +125,10 @@ class InstalledFixture:
         self._dispatched = None  # success, invalid reply and source drift are all terminal
         limits = per_source, total
         if (not _limits_equal(limits, prior_limits)
-                or _complete_snapshot(manifest, blobs, limits) != prior):
+                or _complete_snapshot(self._profile, manifest, blobs, limits) != prior):
             return accept_slots(None)
-        scoped = accept_slots(raw_reply)
+        scoped = (accept_slots(raw_reply, bilingual=True) if self._profile is _BILINGUAL
+                  else accept_slots(raw_reply))
         if scoped["status"] == "verified_fixture" and not _source_quotes_match(scoped, prior):
             return accept_slots(None)
         return scoped

@@ -84,6 +84,7 @@
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
 <div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
+<p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
 <a id="downloadResult" download="workbench-result.md" hidden>下载结果与来源（Markdown）</a>
 <div class="bar" id="wordCitationLinks" role="group" aria-label="查看 Word 引用原文" hidden></div>
@@ -444,7 +445,7 @@ function draw(){
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
  el('result').hidden=!r||withheld;
- el('withheldNote').hidden=!withheld;
+ el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld;
  el('draftNote').hidden=withheld||!(hasSources&&r.mode==='local-model');
  el('hint').classList.toggle('withheld',withheld);
  const label=withheld?'附件问答 · 未给出结论':hasSources?(r.mode==='literal-fields'?'原文字段核对 · 未调用模型':r.mode==='offline'?'离线核对与原文节选 · 未调用模型':'本机模型生成 · 事实和引用未核验'):

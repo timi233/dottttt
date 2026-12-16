@@ -220,6 +220,27 @@ def _run_node(command, report, error):
         return process.returncode
 
 
+def _node_timeout_context(report, stderr):
+    # The exact child is already reaped and the redirect is closed. A marker
+    # found now was not necessarily visible before the original deadline.
+    try:
+        with report.open("rb") as source:
+            head = source.read(len(_NODE_STARTED))
+    except FileNotFoundError:
+        marker = "missing"
+    except OSError as exc:
+        marker = f"unreadable ({type(exc).__name__})"
+    else:
+        marker = ("exact after cleanup" if head == _NODE_STARTED else
+                  "empty" if not head else "partial" if _NODE_STARTED.startswith(head) else "mismatched")
+    try:
+        with stderr.open("rb") as source:
+            detail = source.read(1600).decode("utf-8", errors="replace").strip()
+    except OSError as exc:
+        detail = f"unavailable ({type(exc).__name__})"
+    return f"first phase marker={marker}; stderr: {detail or 'no output'}"
+
+
 def _exercise_cases(groups):
     # One bounded Node process, reading ordinary files rather than waiting
     # for a redirected Windows stdin pipe to reach EOF. Import the actual ES
@@ -231,9 +252,12 @@ def _exercise_cases(groups):
         script.write_text(NODE_SCRIPT, encoding="utf-8")
         fixture.write_text(json.dumps({"groups": groups, "scenarios": SCENARIOS}), encoding="utf-8")
         module_url = Path(__file__).with_name("mobile_status_view_adapter.mjs").resolve().as_uri()
-        with stderr.open("wb") as error:
-            returncode = _run_node([NODE, str(script), str(fixture), module_url, str(report)],
-                                   report, error)
+        try:
+            with stderr.open("wb") as error:
+                returncode = _run_node([NODE, str(script), str(fixture), module_url, str(report)],
+                                       report, error)
+        except AssertionError as exc:
+            raise AssertionError(f"{exc}; {_node_timeout_context(report, stderr)}") from None
         if returncode != 0:
             with stderr.open(encoding="utf-8", errors="replace") as error:
                 detail = error.read(1600)

@@ -13,11 +13,11 @@ from mobile_desktop_phone_setup import (
 
 _FIELDS = (("certificate", "服务证书"), ("private_key", "私钥文件"), ("trust_bundle", "信任文件"))
 _ROLES = frozenset(name for name, _ in _FIELDS)
-_START = ("尚未检查", "选择三个已有文件，再点击「仅检查此会话」。自签证书可同时作为信任文件。")
+_START = ("尚未检查", "本机模型的可用性未验证。选择三个已有文件后可做离线证书检查；自签证书可同时作为信任文件。")
 _CHECKING = ("正在进行本机检查", "不会连接手机或模型。关闭窗口会丢弃本次结果。")
 _STALE = ("当前会话已变化", "本次选择及结果已丢弃。关闭后，在新会话中重新打开设置检查。")
 _FAILED = ("未能完成检查", "请重新选择本机文件后再试。没有启动服务，也没有配对。")
-_NO_MODEL = ("需要现有的本机模型", "当前桌面服务未配置模型。请按应用的启动说明配置已安装的本机模型，再回来检查。")
+_NO_MODEL = ("需要现有的本机模型", "当前桌面服务未配置模型。仍可检查本机工作区；这里不会连接手机，也不会验证模型可用性。")
 
 
 @dataclass(frozen=True, repr=False)
@@ -208,7 +208,7 @@ class DesktopPhoneSetupDialog:
         ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
         self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
         self._check.pack(side="right", padx=(0, 8))
-        self._readiness = ttk.Button(bar, text="检查是否能连接手机", command=self._begin_readiness)
+        self._readiness = ttk.Button(bar, text="检查本机工作区", command=self._begin_readiness)
         self._readiness.pack(side="left")
         region = ttk.Frame(shell)
         region.pack(fill="both", expand=True)
@@ -231,7 +231,7 @@ class DesktopPhoneSetupDialog:
         ttk.Label(body, text="手机续聊设置检查", font=("TkDefaultFont", 15, "bold")).pack(anchor="w", pady=(3, 5))
         ttk.Label(body, text="当前会话：" + _short_title(target.title), wraplength=410,
                   justify="left").pack(anchor="w")
-        ttk.Label(body, text="只检查现有配置和证书。不会启动服务、导入信任或配对设备。",
+        ttk.Label(body, text="只核对现有会话和证书，不验证手机连接或模型可用性。不会启动服务、导入信任或配对设备。",
                   wraplength=410, justify="left").pack(anchor="w", pady=(4, 10))
         files = ttk.LabelFrame(body, text="已有 TLS 文件", padding=(9, 6))
         files.pack(fill="x")

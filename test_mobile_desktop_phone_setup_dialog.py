@@ -427,6 +427,62 @@ class NativeSetupPreviewTk(unittest.TestCase):
             self.assertIn("disabled", panel._readiness.state())
             self.window.close_phone_setup()
 
+    def test_workspace_action_does_not_promise_live_phone_or_model_across_owner_statuses(self):
+        ctx = self.backend.phone_setup_context
+        for configured, state, verdict in (
+            (False, "unavailable", "未能核对当前会话和私有工作区"),
+            (True, "local_scope_only", "已核对当前会话和工作区，尚不能连接手机"),
+        ):
+            with self.subTest(configured=configured):
+                self.window._phone_setup_context = (
+                    lambda tid, active=configured: ctx(tid) if active else replace(ctx(tid), model=None))
+                self.window.activate(self.thread["id"])
+                local_outcome = dialog.DesktopPhoneReadiness(state, verdict)
+                with self.offline(), patch("tkinter.filedialog.askopenfilename") as pick, \
+                     patch.object(dialog, "check_desktop_phone_readiness", return_value=local_outcome) as inspect, \
+                     patch.object(dialog, "check_desktop_phone_setup") as certificates, \
+                     patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+                    self.window.mobile_button.invoke()
+                    panel = self.window._phone_setup_dialog
+                    self._watch_panel(panel)
+                    self.pump(panel._readiness.winfo_viewable)
+                    self.assertEqual(panel._readiness.cget("text"), "检查本机工作区")
+                    self.assertFalse(panel.preview.can_check)
+                    self.assertEqual(panel.preview.can_choose, configured)
+                    self.assertIn("模型", panel._detail.get())
+                    self.assertIn("未验证" if configured else "不会验证", panel._detail.get())
+                    action = panel._readiness
+                    action.focus_force()
+                    self.root.update()
+                    self.assertIs(panel.window.focus_get(), action)
+                    action.event_generate("<KeyPress-space>", when="tail")
+                    action.event_generate("<KeyRelease-space>", when="tail")
+                    self.pump(lambda: panel._heading.get() == verdict)
+                    (call,) = inspect.call_args_list
+                    self.assertEqual(call.kwargs["context"].model, _MODEL if configured else None)
+                    self.assertEqual(call.kwargs["confirmed_thread_id"], self.thread["id"])
+                    self.assertIn("配对：未启动", panel._detail.get())
+                    self.assertIn("证书检查通过也不能连接", panel._detail.get())
+                    self.assertIn("手机上传三份文件：尚不可用", panel._detail.get())
+                    self.assertIsNone(self.window._mobile_dialog)
+                    self.assertFalse(any(panel.preview.chosen(r) for r in _ROLES))
+
+                    # Revoking selection invalidates prior local readiness
+                    # even if the owner navigates back to the same title.
+                    self.window.activate(self.other["id"])
+                    self.window.activate(self.thread["id"])
+                    self.assertEqual(panel._heading.get(), "当前会话已变化")
+                    self.assertTrue(action.instate(["disabled"]))
+                    self.assertNotIn(verdict, panel._detail.get())
+                    for operation in (pick, certificates, pairing):
+                        operation.assert_not_called()
+                    panel.window.focus_force()
+                    self.root.update()
+                    panel.window.event_generate("<Escape>", when="tail")
+                    self.pump(lambda: not panel.window.winfo_exists())
+                    self.assertTrue(panel.preview.closed)
+                    self.window.close_phone_setup()
+
     def test_no_selected_thread_or_cancelled_picker_never_validates(self):
         with self.offline(), patch("tkinter.filedialog.askopenfilename", side_effect=[""]) as pick, \
              patch.object(dialog, "check_desktop_phone_setup", side_effect=AssertionError("not asked")):

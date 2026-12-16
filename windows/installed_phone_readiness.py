@@ -162,7 +162,7 @@ def _run_product_ui(profile):
                     root.after(25, panel_mapped, panel)
                     return
                 _ui_check(str(panel.window.title()) == "手机续聊设置检查", "setup_panel_title")
-                _ui_check(str(panel._readiness.cget("text")) == "检查是否能连接手机", "readiness_action_label")
+                _ui_check(str(panel._readiness.cget("text")) == "检查本机工作区", "readiness_action_label")
                 _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
                 _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
                 no_pairing_or_files(panel)
