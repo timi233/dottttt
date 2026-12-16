@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from docx_evidence import DocxError, DocxFields, DocxLimitError, read_docx
 from literal_fields import requested
+from openqa_publication import ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
 from server import Problem, Workbench, desktop_lookup
 
 QUERY = "逐份查 Word 原文字段：负责人"
@@ -204,14 +205,16 @@ class TestDocxEvidence(TestCase):
             doc = item("a.docx", document("负责人：需保护"), 1)
             txt = item("b.txt", "负责人：不可部分发布".encode(), 2)
             with closing(Workbench(db, model="unused")) as wb:
-                for question, expected, warning in ((QUERY, 2, "混合格式"),
-                                                    ("请总结这几份文件", 1, "Word 核对只支持")):
+                for question, expected, warning, mode in (
+                        (QUERY, 2, "混合格式", "literal-fields"),
+                        ("请总结这几份文件", 1, ATTACHMENT_WITHHELD_TEXT, ATTACHMENT_WITHHELD_MODE)):
                     key = wb.new({"instruction": question, "expected": expected})["batch_id"]
                     wb.upload(key, doc)
                     if expected == 2:
                         wb.upload(key, txt)
                     row = finish(wb, key)
                     self.assertEqual(row["state"], "complete")
+                    self.assertEqual(row["result"]["mode"], mode)
                     text = row["result"]["text"]
                     self.assertIn(warning, text)
                     self.assertNotIn("需保护", text)

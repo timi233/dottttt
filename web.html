@@ -168,6 +168,7 @@ el('useSheet').onclick=()=>{
 };
 el('useWord').onclick=()=>{
  if(busy)return;
+ if(el('compose').hidden)el('new').click();
  const prompt=el('prompt'),example=el('wordSample').textContent;
  if(prompt.value&&prompt.value!==example){
   notice('任务要求已有内容，未替换。可以复制例句自行修改。');prompt.focus();return;
@@ -313,6 +314,11 @@ function draw(){
  const sheet=el('sheetGuide'),xlsxSources=Array.isArray(r?.files)&&r.files.some(file=>isWorkbook(file.filename));
  const sheetAnchor=xlsxSources?(withheld?guide:el('hashes')):(withheld?el('evidenceHelp'):guide);
  if(sheetAnchor.nextElementSibling!==sheet)sheetAnchor.after(sheet);
+ const word=el('wordGuide'),wordSources=Array.isArray(r?.files)&&r.files.some(file=>/\.docx$/i.test(file.filename));
+ if(withheld&&wordSources){
+  const wordAnchor=xlsxSources?sheet:guide;
+  if(wordAnchor.nextElementSibling!==word)wordAnchor.after(word);
+ }else if(word.nextElementSibling!==el('textMode'))el('textMode').before(word);
  if(!task)return;
  el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);

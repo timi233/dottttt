@@ -137,6 +137,11 @@ class _Pairing:
                                                else value) for name, value in result.headers))
 
 
+def _same_scope(current, captured):
+    return (current is not None and current[:2] == captured[:2]
+            and current[2] is captured[2] and current[3] is captured[3])
+
+
 class _Chat:
     def __init__(self, endpoint, sessions, resolve):
         self.endpoint = endpoint
@@ -187,8 +192,18 @@ class _Chat:
             now = int(time())
             if boot:
                 issue = lambda route: self._issue(cookie, thread, generation, route, now, now + _TTL)
-                return _success(thread_id=thread, generation=generation, expires_at=now + _TTL,
-                                send_csrf=issue(SEND_ROUTE), reply_csrf=issue(REPLY_ROUTE), ack_csrf=issue(ACK_ROUTE))
+                payload = dict(thread_id=thread, generation=generation, expires_at=now + _TTL,
+                               send_csrf=issue(SEND_ROUTE), reply_csrf=issue(REPLY_ROUTE), ack_csrf=issue(ACK_ROUTE))
+                recover = getattr(box, "recoverable_reply", None)
+                hint = recover(phone) if callable(recover) else None
+                if (type(hint) is tuple and len(hint) == 2 and type(hint[0]) is str
+                        and TURN_ID.fullmatch(hint[0]) and type(hint[1]) is bool):
+                    # This is an identifier, never another credential. The
+                    # live grant must still match after taking the snapshot.
+                    if recover(phone) != hint or not _same_scope(self._scope(cookie), scope):
+                        return _DENIED
+                    payload["recoverable_reply"] = {"operation_id": hint[0], "can_continue": hint[1]}
+                return _success(**payload)
             if not self._verify(fields.get(BROWSER_CSRF_HEADER, ""), cookie, thread,
                                 generation, raw_target, now):
                 return _DENIED
@@ -221,7 +236,7 @@ class _Chat:
                 current = self._scope(cookie)
             except Exception:
                 current = None
-            if current != scope:
+            if not _same_scope(current, scope):
                 # Retire the captured old generation, never a replacement.
                 # A low-level session revoke may race the mailbox mutation.
                 # Do not leave that operation queued after a denied POST.

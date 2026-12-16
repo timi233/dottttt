@@ -11,12 +11,14 @@ const CSRF = 'x-dot-mobile-chat-csrf';
 const BOOT_MARKER = 'x-dot-mobile-chat-bootstrap';
 const THREAD = /^[a-f0-9]{32}$/;
 const TOKEN = /^[A-Za-z0-9_-]{66}$/;
+const OP = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const BOOT_KEYS = ['thread_id', 'expires_at', 'send_csrf', 'reply_csrf'];
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
 const NOTICE = {
   checking: ['正在检查连接', '核对这台设备和电脑选定的会话。'],
   unavailable: ['未获得续聊权限', '若已配对，请在电脑上允许这台设备续聊此会话。未配对或原配对失效时，可以打开配对页。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
+  recoverable: ['上一条回复可取回', '仍是你在电脑获准的对话。点「找回上一条」才会读取，不会重发。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
   unsent: ['消息没有发出', '暂时联系不上电脑。恢复连接后，请再点一次「发送」。'],
   rechecking: ['正在重新核对会话', '核对通过后才会发送这条消息。'],
@@ -32,6 +34,10 @@ const NOTICE = {
   relayReviewExpired: ['等待超时', '请到电脑核对处理结果。你仍可查看原文，不会自动重发。'],
   relayUnknown: ['送达结果未知', '先在电脑核对。本页不会重发原消息。'],
   relayClaimed: ['回复已被取回', '这一条回复已结束，不会重复领取。'],
+  recoveryUnavailable: ['这条回复已无法取回', '请在电脑的原对话核对。这页不会重发原消息。'],
+  recoveryNextChecking: ['正在核对能否继续', '只核对当前授权，没有发送新消息。'],
+  recoveryNextOffline: ['暂时无法核对续聊权限', '已取回的回复仍留在本页。连接恢复后再试。'],
+  recoveryNextHeld: ['还有回复没有取回', '上一条回复尚未结束，暂不能在本页发送新消息。'],
   relayComplete: ['本次回复已取回', '回复只留在本页。要发新消息，请先在电脑核对续聊权限。'],
   relayDraft: ['已取回为草稿', '留在本页，尚未发送。内容确认后可以手动发送。'],
   relayDraftHeld: ['本次请求已结束', '原文仅供查看。要再次提交，请在电脑重新开启审核。'],
@@ -53,8 +59,11 @@ const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
 const pairLink = document.getElementById('connection-pair');
 const composer = mountMobileConversationComposer(root, {
-  onReturnToEditor: coordinated ? (key, canSend) =>
-    render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld') : undefined,
+  prepareNewMessage: coordinated ? recheckContinuation : undefined,
+  onReturnToEditor: coordinated ? (key, canSend) => {
+    if (key === 'again' && link) link.recovering = null;
+    render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld');
+  } : undefined,
 });
 const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
 
@@ -91,6 +100,9 @@ function reset(state, revoked = false) {
     old.send = null;
     old.reply = null;
     old.ack = null;
+    old.recovering = null;
+    old.continuation?.abort();
+    old.continuation = null;
     old.operation = null;
     old.onRevoke = null;
   }
@@ -138,11 +150,16 @@ async function bootstrap(signal) {
   if (response.kind !== 'ok') return response;
   const data = response.payload;
   const keys = coordinated ? [...BOOT_KEYS, 'generation', 'ack_csrf'] : BOOT_KEYS;
+  const hint = coordinated && data && typeof data === 'object' && Object.hasOwn(data, 'recoverable_reply');
+  if (hint) keys.push('recoverable_reply');
+  const recovery = hint ? data.recoverable_reply : null;
   if (!exactFields(data, keys) || typeof data.thread_id !== 'string' || !THREAD.test(data.thread_id)
       || !Number.isSafeInteger(data.expires_at) || data.expires_at <= 0
       || typeof data.send_csrf !== 'string' || !TOKEN.test(data.send_csrf)
       || typeof data.reply_csrf !== 'string' || !TOKEN.test(data.reply_csrf)
       || data.send_csrf === data.reply_csrf
+      || hint && (!exactFields(recovery, ['operation_id', 'can_continue']) || typeof recovery.operation_id !== 'string'
+        || recovery.operation_id.length !== 36 || !OP.test(recovery.operation_id) || typeof recovery.can_continue !== 'boolean')
       || coordinated && (typeof data.generation !== 'string' || !THREAD.test(data.generation)
         || typeof data.ack_csrf !== 'string' || !TOKEN.test(data.ack_csrf)
         || data.ack_csrf === data.send_csrf || data.ack_csrf === data.reply_csrf)) return {kind: 'denied'};
@@ -155,7 +172,8 @@ async function bootstrap(signal) {
   return {kind: 'ok', thread: data.thread_id,
     send: {value: data.send_csrf, until}, reply: {value: data.reply_csrf, until},
     generation: coordinated ? data.generation : null,
-    ack: coordinated ? {value: data.ack_csrf, until} : null};
+    ack: coordinated ? {value: data.ack_csrf, until} : null,
+    recoverable: recovery};
 }
 
 function live(token) {
@@ -787,7 +805,8 @@ async function dispatch(route, requestData) {
     };
     if (Object.hasOwn(receipts, data.state)) {
       const [notice, state] = receipts[data.state];
-      render(notice);
+      render(!current.operation && current.recovering && ['expired', 'unknown'].includes(data.state)
+        ? 'recoveryUnavailable' : notice);
       return {state};
     }
     if (sending && data.state === 'reply') return {state: 'complete'};
@@ -829,7 +848,7 @@ async function dispatch(route, requestData) {
       // On lost ACK, retain the complete READ we actually received. A retry
       // of SEND with a new ID is never performed in the background.
     }
-    render(coordinated && !current.operation?.ordinaryRelay ? 'relayComplete' : 'ready');
+    render(coordinated && !canContinue(current) ? 'relayComplete' : 'ready');
     return data;
   }
   render(sending ? 'retry' : 'readInterrupted');
@@ -837,6 +856,39 @@ async function dispatch(route, requestData) {
 }
 
 const scope = view => coordinated ? view.thread + ':' + view.generation : view.thread;
+const canContinue = current => current.operation ? current.operation.ordinaryRelay
+  : current.recovering?.can_continue === true;
+
+async function recheckContinuation() {
+  const current = link;
+  if (!current || !canContinue(current)) return false;
+  // Existing ordinary in-page turns keep the original behavior. For a
+  // cold receipt, reopen the editor only after freshly verifying that the
+  // exact same scope is active and its unread result is no longer held.
+  if (!current.recovering || current.operation) return true;
+  if (current.continuation) return false;
+  const check = current.continuation = new AbortController();
+  render('recoveryNextChecking');
+  const refreshed = await bootstrap(check.signal);
+  if (link !== current || check.signal.aborted) return false;
+  current.continuation = null;
+  if (refreshed.kind === 'offline') {
+    render('recoveryNextOffline');
+    return false;
+  }
+  if (refreshed.kind !== 'ok' || scope(refreshed) !== scope(current) || !live(refreshed.send)) {
+    reset(refreshed.kind === 'ok' && scope(refreshed) !== scope(current) ? 'changed' : 'refused', true);
+    return false;
+  }
+  if (refreshed.recoverable !== null) {
+    render('recoveryNextHeld');
+    return false;
+  }
+  current.send = refreshed.send;
+  current.reply = refreshed.reply;
+  current.ack = refreshed.ack;
+  return true;
+}
 
 async function connect(expectedThread = null) {
   if (!secure || probe) return;
@@ -863,7 +915,7 @@ async function connect(expectedThread = null) {
   }
   previous = scope(result);
   const current = {thread: result.thread, generation: result.generation, send: result.send,
-                   reply: result.reply, ack: result.ack,
+                   reply: result.reply, ack: result.ack, recovering: result.recoverable,
                    capability: Object.freeze(Object.create(null)), operation: null, onRevoke: null};
   link = current;
   if (!composer.connect({enabled: true, capability: current.capability, transport: {
@@ -877,12 +929,15 @@ async function connect(expectedThread = null) {
     // Unknown scope reuse (including a lost initial SEND receipt) must not
     // offer a new operation that can fail and destroy the current reply.
     canStartAnother: coordinated ? cap => cap === current.capability && current === link
-      && current.operation?.ordinaryRelay === true : undefined,
+      && canContinue(current) === true : undefined,
   }})) {
     reset('unavailable');
     return;
   }
-  render('ready');
+  if (result.recoverable !== null) {
+    if (composer.offerRecovery(result.recoverable.operation_id)) render('recoverable');
+    else reset('unavailable', true);
+  } else render('ready');
 }
 
 const attachmentPanel = mountAttachmentPanel();

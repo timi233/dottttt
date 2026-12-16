@@ -24,9 +24,10 @@ class CoordinatorPhone(TestCase):
         self.desktop_ref, self.phone_ref = object(), object()
         self.scope = dict(deployment="deployment", desktop="desktop", device="phone", session="browser",
                           workspace="work", thread_id=self.thread, generation=self.generation)
+        self.now = 100
         self.mailbox = self.enterContext(closing(open_coordinator_mailbox(
             enabled=True, scope=self.scope, desktop=self.desktop_ref, phone=self.phone_ref,
-            expires=105, clock=lambda: 100, authorize=lambda *_: True)))
+            expires=105, clock=lambda: self.now, authorize=lambda *_: True)))
         self.roster = {}
         self.pair, self.chat = self.adapter(self.roster.get)
 
@@ -159,3 +160,65 @@ class CoordinatorPhone(TestCase):
         request = {"thread_id": self.thread, "operation_id": self.operation, "prompt": "未交付的合成请求"}
         self.assertEqual(self.wire(SEND_ROUTE, request, cookie=cookie, proof=boot["send_csrf"]).status, 403)
         self.assertIsNone(self.mailbox.desktop_exchange(self.desktop_ref, "poll", {"scope": self.scope}))
+
+    def _unread(self):
+        cookie, boot = self.paired_and_allowed()
+        packet = {"thread_id": self.thread, "operation_id": self.operation, "prompt": "真实路径上的合成原文。"}
+        self.assertEqual(self.wire(SEND_ROUTE, packet, cookie=cookie, proof=boot["send_csrf"]).status, 200)
+        self.assertEqual(self.mailbox.desktop_exchange(self.desktop_ref, "poll", {"scope": self.scope})["operation_id"],
+                         self.operation)
+        desk = {"scope": self.scope, "operation_id": self.operation}
+        self.assertEqual(self.mailbox.desktop_exchange(self.desktop_ref, "ready", desk)["state"], "ready")
+        self.assertEqual(self.mailbox.desktop_exchange(self.desktop_ref, "publish", dict(desk, reply="合成回复"))["state"],
+                         "accepted")
+        return cookie
+
+    def test_boot_does_not_return_a_pointer_if_paired_cookie_revoked_after_snapshot(self):
+        cookie = self._unread()
+        device, = self.sessions.devices()
+        outer = self
+
+        class Raced:
+            def __getattr__(self, name):
+                return getattr(outer.mailbox, name)
+
+            def recoverable_reply(self, ref):
+                hint = outer.mailbox.recoverable_reply(ref)
+                outer.sessions.revoke(device)
+                return hint
+
+        self.roster[device] = (self.thread, self.generation, Raced(), self.phone_ref)
+        response = self.wire(BOOTSTRAP_ROUTE, {}, cookie=cookie)
+        self.assertEqual(response.status, 403)
+        self.assertNotIn(self.operation.encode(), response.body)
+
+    def test_boot_does_not_return_a_pointer_after_same_device_generation_changes(self):
+        cookie = self._unread()
+        device, = self.sessions.devices()
+        outer = self
+
+        class Raced:
+            def __getattr__(self, name):
+                return getattr(outer.mailbox, name)
+
+            def recoverable_reply(self, ref):
+                hint = outer.mailbox.recoverable_reply(ref)
+                outer.roster[device] = (outer.thread, uuid4().hex, outer.mailbox, outer.phone_ref)
+                return hint
+
+        self.roster[device] = (self.thread, self.generation, Raced(), self.phone_ref)
+        response = self.wire(BOOTSTRAP_ROUTE, {}, cookie=cookie)
+        self.assertEqual(response.status, 403)
+        self.assertNotIn(self.operation.encode(), response.body)
+
+    def test_recovery_pointer_expires_and_is_never_visible_to_a_second_paired_device(self):
+        cookie = self._unread()
+        self.assertEqual(json.loads(self.wire(BOOTSTRAP_ROUTE, {}, cookie=cookie).body)["recoverable_reply"],
+                         {"operation_id": self.operation, "can_continue": True})
+        different_cookie = self.pair_browser()
+        response = self.wire(BOOTSTRAP_ROUTE, {}, cookie=different_cookie)
+        self.assertEqual(response.status, 403)
+        self.assertNotIn(self.operation.encode(), response.body)
+        self.now = 105
+        response = self.wire(BOOTSTRAP_ROUTE, {}, cookie=cookie)
+        self.assertNotIn("recoverable_reply", json.loads(response.body))

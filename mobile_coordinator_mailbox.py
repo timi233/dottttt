@@ -184,6 +184,17 @@ class _Mailbox:
             spent = self._spent.get(operation_id)
             return spent[1] if spent is not None else None
 
+    def recoverable_reply(self, phone):
+        """Pointer to the sole live reply and whether a new draft may be offered.
+
+        The second field is capacity, not permission for any new SEND.
+        """
+        with self._gate:
+            if (self._live() and phone is self._phone and self._state == "reply"
+                    and self._current()):
+                return self._op, len(self._spent) + 1 < _MAX_OPERATIONS
+            return None
+
     def read(self, phone, operation_id):
         with self._gate:
             if (self._live() and phone is self._phone and _operation(operation_id)

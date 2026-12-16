@@ -23,7 +23,7 @@ operator entry. Normal paired browser session renewal must not make a zero-wait
 read mistake temporary SQLite writer contention for revocation; revoke and
 service shutdown still drain before the anchor closes.
 
-Six independent local lifetimes:
+Seven independent local lifetimes:
 
 1. **Exact successful operation.** The stock composer and reply check both
    report pending until the native local operator sees the exact text and
@@ -59,6 +59,15 @@ Six independent local lifetimes:
    sent, zero mailbox admission calls. The repeated operator/phone request is
    refused and zero SQLite/model/reply changes are observed. This test is not
    packet loss after the kernel has successfully accepted a send.
+7. **Installed and sent, but not consumed by the supervisor.** Let the desktop
+   send its actual, exact `INSTALL` packet. The real supervisor socket receives
+   the matching bytes and a fault observer discards that one frame before the
+   supervisor state machine sees it. Await the genuine local ACK timeout with
+   no other frames suppressed. The child retires the permit on timeout/EOF;
+   the intact phone draft is neither queued nor retried, and the model,
+   original SQLite conversation and phone reply remain unchanged. This tests
+   a discarded receipt after a successful local kernel send and receive,
+   not spontaneous packet loss in a reliable socket or on the physical network.
 
 Negatives in (1) exercise the actual browser/API. The independent desktop
 permit, inherited channel and coordinator suites verify other invalid capsule,

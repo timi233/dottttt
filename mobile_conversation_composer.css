@@ -90,6 +90,8 @@
   padding:6px 7px;font-size:.83rem;font-weight:700;text-decoration:underline;text-underline-offset:.2em;cursor:pointer
 }
 .mc-message p.mc-folded{max-height:3.3em;max-height:2lh;overflow:hidden}
+.mc-resume h2{font-size:1.07rem;font-weight:750;line-height:1.4}
+.mc-resume p{color:var(--mc-muted);font-size:.87rem;margin-top:4px}
 .mc-task-actions{display:flex;gap:8px;flex-wrap:wrap;padding-top:12px}
 .mc-access{padding:clamp(12px,3.5vw,17px)}
 .mc-status{padding:10px 11px;border-radius:12px;background:#f2f3ed;color:#3d5246}

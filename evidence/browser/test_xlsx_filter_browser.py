@@ -20,6 +20,7 @@ from evidence.browser.test_attachment_version_changes_browser import service
 from evidence.mobile.test_outbound_owner_process_ipc import _isolated
 from literal_fields import requested
 from mobile_first_party_attachments import _safe_file
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE
 
 
 QUERY = "在工作表「项目」中筛选 B 列等于「通过」，列出 A 列"
@@ -145,17 +146,18 @@ class XlsxFilterBrowser(TestCase):
         expect(page.locator("#state")).to_have_text("已完成", timeout=15000)
         expect(page.locator("#counts")).to_have_text("已就绪 1 / 1")
         expect(page.locator("#draftNote")).to_be_hidden()
-        expect(page.locator("#withheldNote")).to_be_hidden()
         expect(page.locator("#sourcePreview")).to_be_hidden()
         result = page.locator("#result")
-        expect(result).to_be_visible()
+        withheld = kind == "authority"
+        expect(page.locator("#withheldNote")).to_be_visible(visible=withheld)
+        expect(result).to_be_visible(visible=not withheld)
         download = page.locator("#downloadResult")
         batch_id = download.get_attribute("href").split("/")[-2]
         row = api.task(batch_id)
-        rendered = result.text_content()
+        rendered = page.locator("#withheldNote").text_content() if withheld else result.text_content()
         self.assertEqual(rendered, row["result"]["text"])
-        self.assertEqual(row["result"]["mode"], "literal-fields")
-        self.assertIn("未调用模型", page.locator("#hint").text_content())
+        self.assertEqual(row["result"]["mode"], ATTACHMENT_WITHHELD_MODE if withheld else "literal-fields")
+        expect(page.locator("#hint")).to_have_text(ATTACHMENT_WITHHELD_LABEL if withheld else "原文字段核对 · 未调用模型")
         if kind == "text":
             name, digest = "负责人.txt", sha256("负责人：白露\n".encode()).hexdigest()
             self.assertIn("白露", rendered)
@@ -178,7 +180,9 @@ class XlsxFilterBrowser(TestCase):
                     self.assertIn("未找到精确名称", rendered)
                     self.assertIn("另一个项目", rendered)
                 else:
-                    self.assertTrue(rendered.startswith("本机 Excel 目前只支持"), rendered)
+                    self.assertIn("尚不能核实", rendered)
+                    expect(page.locator("#hashes")).to_have_attribute("open", "")
+                    expect(page.locator("#detail #sheetGuide")).to_be_visible()
         self.assertEqual(row["result"]["files"], [dict(filename=name, sha256=digest)])
         self.assertEqual(page.locator("#sources li span").all_text_contents(), [f"{name} · {digest}"])
         with page.expect_download() as event:
@@ -241,7 +245,8 @@ class XlsxFilterBrowser(TestCase):
                             self.assertEqual(self.result(page, api, kind), saved[kind])
                         else:
                             continue
-                        page.locator("#hashes summary").click()
+                        if kind != "authority":
+                            page.locator("#hashes summary").click()
                         before = len(original_clicks)
                         if kind != "text":
                             with page.expect_download() as event:

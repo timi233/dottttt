@@ -163,7 +163,12 @@ class _PhoneServer(_Server):
         if target not in (BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE, _ACK) or reply.status != 200:
             return super()._emit(conn, target, reply, body)
         operation = None
-        if target == REPLY_ROUTE and "text" in json.loads(reply.body):
+        if target == BOOTSTRAP_ROUTE:
+            # The read-only pointer obeys the same final live-mailbox fence
+            # as reply text. Do not hand it off if ACK/revocation won.
+            hint = json.loads(reply.body).get("recoverable_reply")
+            operation = hint["operation_id"] if type(hint) is dict else None
+        elif target == REPLY_ROUTE and "text" in json.loads(reply.body):
             operation = json.loads(body)["operation_id"]
         self._service._release(conn, _wire(reply), phase="reply",
                                operation=operation, deadline=monotonic() + _SECONDS)
@@ -193,6 +198,9 @@ class _PhoneMailbox:
 
     def status(self, phone, operation_id):
         return self._service._phone("status", phone, operation_id)
+
+    def recoverable_reply(self, phone):
+        return self._service._phone("recoverable_reply", phone)
 
     def read(self, phone, operation_id):
         return self._service._phone("read", phone, operation_id)

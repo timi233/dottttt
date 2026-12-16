@@ -40,9 +40,13 @@ class LostRead:
     def __init__(self, chat):
         self.chat = chat
         self.drop = False
+        self.drop_bootstrap = False
 
     def reply(self, **kwargs):
         response = self.chat.reply(**kwargs)
+        if self.drop_bootstrap and kwargs["raw_target"] == BOOTSTRAP_ROUTE:
+            self.drop_bootstrap = False
+            raise TimeoutError  # Lose the same-scope continuation check response.
         if self.drop and kwargs["raw_target"] == REPLY_ROUTE:
             self.drop = False
             # The request and verified mailbox read occurred. Only its
@@ -53,6 +57,16 @@ class LostRead:
 
 class PhoneCoordinatorBrowser(unittest.TestCase):
     def test_owner_pair_two_explicit_turns_and_lost_reply_no_hidden_resend(self):
+        self.exercise()
+
+    def test_cold_entry_solicits_only_authorized_existing_reply(self):
+        for width, height, outcome in ((320, 568, "read"), (390, 844, "revoked"), (430, 932, "expired"),
+                                       (390, 844, "generation"), (430, 932, "claimed"),
+                                       (390, 844, "read-then-revoked")):
+            with self.subTest(width=width, outcome=outcome):
+                self.exercise(width, height, outcome)
+
+    def exercise(self, width=390, height=844, recovery=None):
         require_isolation()
         chrome = Path(os.environ["CHROME"])
         self.assertTrue(chrome.is_file())
@@ -98,7 +112,7 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
                 "--disable-background-networking", "--disable-quic",
                 f"--ignore-certificate-errors-spki-list={pin}"])
             stack.callback(browser.close)
-            context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
+            context = browser.new_context(viewport={"width": width, "height": height}, is_mobile=True, has_touch=True,
                                           service_workers="block")
             page = context.new_page()
             events = []
@@ -141,6 +155,10 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(page.locator("#connection-detail")).to_contain_text("该服务可以读取")
             check = page.get_by_role("button", name="查看回复")
             reply = page.locator("[data-el=reply]")
+            if recovery is not None:
+                self.cold(context, page, origin, events, record, bridge, pair, mailbox, holder, paired,
+                          clock, scope, desktop, phone, recovery)
+                return
             for ordinal in (1, 2):
                 message = f"{ordinal}. {PROMPT}"
                 box.fill(message)
@@ -257,3 +275,137 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(question).to_have_text("")
             self.assertNotIn("授权取消后必须清空", page.locator("body").inner_text())
             self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+
+    def cold(self, context, page, origin, events, record, bridge, pair, mailbox, holder, paired,
+             clock, scope, desktop, phone, outcome):
+        page.locator("[data-el=draft]").fill(PROMPT)
+        page.locator("[data-el=send]").tap()
+        check = page.locator("[data-el=check]")
+        expect(check).to_be_visible()
+        op = mailbox.desktop_exchange(desktop, "poll", {"scope": scope})["operation_id"]
+        selected = {"scope": scope, "operation_id": op}
+        self.assertEqual(mailbox.desktop_exchange(desktop, "ready", selected)["state"], "ready")
+        self.assertEqual(mailbox.desktop_exchange(desktop, "publish", dict(selected, reply=ANSWER))["state"], "accepted")
+        bridge.drop = True
+        check.tap()
+        expect(page.locator("[data-el=state]")).to_have_text("暂时无法查询")
+        self.assertEqual(mailbox.status(phone, op), "reply")
+
+        def traffic():
+            return [route for route, _ in events if route in {SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE}]
+
+        wanted = [SEND_ROUTE, REPLY_ROUTE]
+        if outcome == "read":
+            # Actual navigation/back to the stock route, not a dispatched
+            # lifecycle event. Even here the first request is only BOOT.
+            page.goto(origin + PAIR)
+            page.go_back(wait_until="domcontentloaded")
+            expect(page.get_by_role("button", name="找回上一条")).to_be_visible()
+            self.assertEqual(traffic(), wanted)
+        page.close()
+        cold = context.new_page()
+        cold.on("request", record)
+        cold.goto(origin + CHAT)
+        restore = cold.get_by_role("button", name="找回上一条", exact=True)
+        expect(restore).to_be_in_viewport(ratio=1)
+        expect(cold.locator("[data-el=draft]")).to_be_disabled()
+        expect(cold.locator("[data-el=question]")).to_have_text("")
+        expect(cold.locator("[data-el=reply]")).to_have_text("")
+        self.assertEqual(traffic(), wanted)  # No read, ACK or repeat SEND triggered by stock boot.
+        self.assertTrue(cold.evaluate("history.state === null && document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+        def retire(device):
+            self.assertEqual(device, paired.device_id)
+            mailbox.revoke()
+            holder.clear()
+            return True
+
+        if outcome == "revoked":
+            self.assertTrue(pair.revoke(paired, confirmed=True, retire=retire))
+        elif outcome == "expired":
+            clock[0] += 31
+        elif outcome == "claimed":
+            # A separate approved read from the same phone/slot won before
+            # this cold tab tapped. Only its server-side ACK is simulated.
+            self.assertEqual(mailbox.read(phone, op), ANSWER)
+            self.assertTrue(mailbox.acknowledge(phone, op))
+        elif outcome == "generation":
+            generation = uuid4().hex
+            with closing(open_coordinator_mailbox(
+                    enabled=True, scope=dict(scope, generation=generation),
+                    desktop=desktop, phone=phone, expires=clock[0]+95,
+                    clock=lambda: clock[0], authorize=lambda *_: True)) as fresh:
+                holder[paired.device_id] = (scope["thread_id"], generation, fresh, phone)
+                restore.tap()
+                expect(cold.locator("[data-el=state]")).to_have_text("连接已断开")
+                expect(cold.locator("[data-el=reply]")).to_have_text("")
+                cold.reload()
+                expect(cold.locator("#connection-title")).to_have_text("已核对当前会话")
+                expect(restore).to_be_hidden()
+                self.assertEqual(traffic(), wanted + [REPLY_ROUTE])
+                self.assertIsNone(fresh.recoverable_reply(phone))
+            context.close()
+            return
+
+        if outcome == "read":
+            bridge.drop = True
+            restore.tap()
+            expect(cold.locator("[data-el=state]")).to_have_text("暂时无法查询")
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            expect(restore).to_be_visible()
+            expect(cold.locator("[data-el=retry]")).to_be_hidden()
+            wanted += [REPLY_ROUTE]
+            self.assertEqual(traffic(), wanted)
+        restore.tap()
+        if outcome in ("read", "read-then-revoked"):
+            expect(cold.locator("[data-el=reply]")).to_have_text(ANSWER)
+            expect(cold.locator("[data-el=question]")).to_have_text("")
+            self.assertEqual(mailbox.status(phone, op), "acknowledged")
+            wanted += [REPLY_ROUTE, ACK_ROUTE]
+        else:
+            expected_state = {"revoked": "连接已断开", "expired": "这条回复已无法取回", "claimed": "回复已被取回"}
+            expect(cold.locator("[data-el=state]")).to_have_text(expected_state[outcome])
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            wanted += [REPLY_ROUTE]
+        self.assertEqual(traffic(), wanted)
+        for route, packet in events:
+            if route in {REPLY_ROUTE, ACK_ROUTE}:
+                self.assertEqual(packet, {"thread_id": scope["thread_id"], "operation_id": op})
+        if outcome == "read-then-revoked":
+            self.assertTrue(pair.revoke(paired, confirmed=True, retire=retire))
+            cold.locator("[data-el=again]").tap()
+            expect(cold.locator("[data-el=state]")).to_have_text("连接已断开")
+            expect(cold.locator("[data-el=draft]")).to_be_disabled()
+            expect(cold.locator("[data-el=reply]")).to_have_text("")
+            self.assertEqual(traffic(), wanted)
+        if outcome == "claimed":
+            bridge.drop_bootstrap = True
+            cold.locator("[data-el=again]").tap()
+            expect(cold.locator("#connection-title")).to_have_text("暂时无法核对续聊权限")
+            expect(cold.locator("[data-el=draft]")).to_be_disabled()
+            self.assertEqual(traffic(), wanted)
+        if outcome in ("read", "expired", "claimed"):
+            # The real normal mailbox allows a next manual draft. Opening an
+            # editor is inert. Only a new explicit SEND reaches that mailbox.
+            cold.locator("[data-el=again]").tap()
+            new = cold.locator("[data-el=draft]")
+            expect(new).to_be_enabled()
+            expect(new).to_have_value("")
+            self.assertEqual(traffic(), wanted)
+            new.fill("新的合成消息，不是原操作。")
+            cold.locator("[data-el=send]").tap()
+            expect(cold.locator("[data-el=state]")).to_have_text("等待电脑接收")
+            follow_up = mailbox.desktop_exchange(desktop, "poll", {"scope": scope})
+            self.assertNotEqual(follow_up["operation_id"], op)
+            self.assertEqual(follow_up["prompt"], "新的合成消息，不是原操作。")
+            wanted += [SEND_ROUTE]
+        cold.close()
+        final = context.new_page()
+        final.on("request", record)
+        final.goto(origin + CHAT)
+        room_status = "未获得续聊权限" if outcome in ("revoked", "read-then-revoked") else "已核对当前会话"
+        expect(final.locator("#connection-title")).to_have_text(room_status)
+        expect(final.get_by_role("button", name="找回上一条", exact=True)).to_be_hidden()
+        expect(final.locator("[data-el=question]")).to_have_text("")
+        expect(final.locator("[data-el=reply]")).to_have_text("")
+        self.assertEqual(traffic(), wanted)
+        context.close()

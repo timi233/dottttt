@@ -33,6 +33,9 @@ class _Phone:
     def status(self, ref, operation):
         return self._gate._status(ref, operation)
 
+    def recoverable_reply(self, ref):
+        return self._gate._recoverable_reply(ref)
+
     def read(self, ref, operation):
         return self._gate._forward(ref, operation, "read")
 
@@ -206,6 +209,18 @@ class _Quarantine:
             if state != "admitted" or not self._inherited_live():
                 return None
         return target[2].status(target[3], operation)
+
+    def _recoverable_reply(self, ref):
+        target = self._refresh() if ref is self._phone_ref else None
+        if target is None:
+            return None
+        with self._gate:
+            if self._now() is None or self._state != "admitted":
+                return None
+            exact = self._op
+        hint = getattr(target[2], "recoverable_reply", None)
+        found = hint(target[3]) if callable(hint) else None
+        return (exact, False) if type(found) is tuple and len(found) == 2 and found[0] == exact else None
 
     def _forward(self, ref, operation, method):
         target = self._refresh() if ref is self._phone_ref else None

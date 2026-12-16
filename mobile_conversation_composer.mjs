@@ -8,14 +8,14 @@ const CONTROLS = ['isPaired', 'subscribeRevocation', 'submit', 'readReply'];
 const RELAY_PENDING = new Set(['relay_review', 'queued', 'relay_unconfirmed']);
 const RELAY_TERMINAL = new Set(['relay_declined', 'relay_expired', 'relay_review_expired', 'relay_unknown', 'relay_claimed']);
 const RELAY_RECOVER = new Set(['relay_declined', 'relay_expired', 'relay_review_expired']);
-const FINISHED = new Set(['done', 'relay_unknown', 'relay_claimed']);
+const FINISHED = new Set(['done', 'relay_unknown', 'relay_claimed', 'relay_recovery_unavailable']);
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired',
   ...RELAY_PENDING, ...RELAY_TERMINAL]);
 // A local transport-only sentinel: JSON returned by the server must never
 // convert a potentially delivered message into an editable, fresh operation.
 export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
 const WRITABLE = new Set(['ready', 'unsent']);
-const CAN_CHECK = new Set(['waiting', ...RELAY_PENDING, 'relay_read_interrupted', 'uncertain', 'offline', 'read_interrupted']);
+const CAN_CHECK = new Set(['waiting', 'relay_resume', ...RELAY_PENDING, 'relay_read_interrupted', 'uncertain', 'offline', 'read_interrupted']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
 const encoder = new TextEncoder();
 let instance = 0;
@@ -56,6 +56,8 @@ const COPY = Object.freeze({
   ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
   unsent: ['草稿未发送', '内容仍留在本页。确认可发送后，请手动点「发送」。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
+  relay_resume: ['上一条回复可取回', '只取回同一条回复，不会重新发送。'],
+  relay_recovery_unavailable: ['这条回复已无法取回', '请在电脑的原对话核对。这页不会重发原消息。'],
   relay_review: ['等待人工确认', '消息还没进入电脑上的对话。可以查看进展，不用重发。'],
   relay_declined: ['本次未获批准', '消息没有进入电脑上的对话。本页可查看原文，不能再次提交。'],
   relay_review_expired: ['等待超时', '此页不能确认电脑是否已处理。可查看原文，不能重新提交。'],
@@ -96,6 +98,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   function getView() {
     return Object.freeze({
       phase, draft, question: operation?.text ?? '', reply: operation?.reply ?? '',
+      recovering: operation?.recovery === true,
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
       canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
       canStartAnother: FINISHED.has(phase) && canStartAnother(link),
@@ -187,7 +190,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
 
   async function launch(mode) {
     const match = link, item = operation;
-    if (!match || !item || inFlight || destroyed) return false;
+    if (!match || !item || inFlight || destroyed || (mode === 'submit' && item.recovery)) return false;
     const firstSubmit = mode === 'submit' && WRITABLE.has(phase);
     const active = new AbortController();
     inFlight = active;
@@ -229,7 +232,8 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
         phase = 'done';
       } else if (RELAY_PENDING.has(state) || RELAY_TERMINAL.has(state)) {
         item.relayAccepted = true;
-        phase = state;
+        phase = item.recovery && ['relay_expired', 'relay_review_expired', 'relay_unknown'].includes(state)
+          ? 'relay_recovery_unavailable' : state;
       } else if (state === 'pending' || state === 'running') {
         item.received = true;
         phase = 'waiting';
@@ -270,6 +274,17 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     return launch('submit');
   }
 
+  function offerRecovery(operationId) {
+    // A trusted host may offer only a verified scope's existing unread
+    // result. This is presentation only: do not fetch or submit anything.
+    if (destroyed || phase !== 'ready' || !link || !paired(link) || inFlight || operation || draft
+        || typeof operationId !== 'string' || operationId.length !== 36 || !OP_ID.test(operationId)) return false;
+    operation = {id: operationId, recovery: true, text: '', reply: '', received: false, relayAccepted: true};
+    phase = 'relay_resume';
+    emit();
+    return true;
+  }
+
   function checkReply() {
     return CAN_CHECK.has(phase) ? launch('read') : Promise.resolve(false);
   }
@@ -279,7 +294,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function backToEditor(recover) {
-    const expected = recover ? RELAY_RECOVER.has(phase)
+    const expected = recover ? RELAY_RECOVER.has(phase) && operation?.text
       : FINISHED.has(phase) && canStartAnother(link);
     if (!expected || inFlight || !link || !operation) return false;
     if (!paired(link)) {
@@ -304,7 +319,8 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     disconnect();
   }
 
-  return Object.freeze({ connect, disconnect, writeDraft, send, checkReply, retry, newMessage, recoverDraft, destroy, getView });
+  return Object.freeze({ connect, disconnect, writeDraft, send, offerRecovery, checkReply, retry, newMessage,
+    recoverDraft, destroy, getView });
 }
 
 const MARKUP = `
@@ -336,6 +352,10 @@ const MARKUP = `
         <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">蛙</span>
           <div><h2 data-el="replyTitle" tabindex="-1">小蛙的回复</h2><p data-el="reply"></p></div>
+        </div>
+        <div class="mc-resume" data-el="recoveryBlock" hidden>
+          <h2>找回上一条回复</h2>
+          <p>只读取已有回复，不重新发送，也不显示原问题。</p>
         </div>
         <div class="mc-task-actions" data-el="actions" hidden>
           <button type="button" data-el="check" class="mc-button mc-secondary">查看回复</button>
@@ -373,7 +393,7 @@ const MARKUP = `
 </div>`;
 
 /** Trusted shell calls this with its own mount element, never a remote selector. */
-export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
+export function mountMobileConversationComposer(root, {onReturnToEditor, prepareNewMessage} = {}) {
   const doc = root?.ownerDocument, host = doc?.defaultView;
   if (!doc || !host || !(root instanceof host.HTMLElement)) throw new TypeError('local mount element required');
   const template = doc.createElement('template');
@@ -425,7 +445,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
       if (phase === 'unsent') elements.draft.focus();
       else if (CAN_CHECK.has(phase)) elements.check.focus();
       else if (RELAY_RECOVER.has(phase)) elements.revise.focus();
-      else if (phase === 'relay_unknown' || phase === 'relay_claimed') {
+      else if (FINISHED.has(phase) && phase !== 'done') {
         (machine.getView().canStartAnother ? elements.again : elements.status).focus();
       }
       else if (phase === 'done') elements.replyTitle.focus();
@@ -475,8 +495,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     if (draftActive !== active) replaceDraft(active);
     elements.draft.readOnly = held;
     const [title, explanation] = COPY[view.phase];
-    const help = view.phase !== 'done' || view.canStartAnother ? explanation
-      : '回复只显示在本页。要发新消息，请先在电脑核对续聊权限。';
+    const help = view.recovering && view.phase === 'relay_read_interrupted'
+      ? '恢复连接后再点「找回上一条」，不会重新发送。'
+      : view.phase !== 'done' || view.canStartAnother ? explanation
+        : '回复只显示在本页。要发新消息，请先在电脑核对续聊权限。';
     content.dataset.phase = view.phase;
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
@@ -498,7 +520,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
     elements.questionBlock.hidden = !view.question;
     elements.replyBlock.hidden = !view.reply;
-    elements.timeline.hidden = !view.question;
+    elements.recoveryBlock.hidden = !view.recovering || !CAN_CHECK.has(view.phase) && view.phase !== 'checking';
+    elements.timeline.hidden = !view.question && !view.reply && elements.recoveryBlock.hidden
+      && !view.canStartAnother;
+    elements.form.hidden = view.recovering;
     if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
     elements.count.hidden = !writable || !view.draft;
@@ -506,13 +531,16 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
       : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
     if (elements.help.textContent !== hint) elements.help.textContent = hint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
-    elements.retry.hidden = !CAN_RETRY.has(view.phase);
+    const checkText = view.recovering ? '找回上一条' : '查看回复';
+    if (elements.check.textContent !== checkText) elements.check.textContent = checkText;
+    elements.retry.hidden = view.recovering || !CAN_RETRY.has(view.phase);
     elements.shortcut.hidden = held;
-    elements.revise.hidden = !RELAY_RECOVER.has(view.phase);
+    elements.revise.hidden = !view.question || !RELAY_RECOVER.has(view.phase);
     const reviseText = view.phase === 'relay_expired' ? '取回为草稿' : '查看原文';
     if (elements.revise.textContent !== reviseText) elements.revise.textContent = reviseText;
     elements.again.hidden = !view.canStartAnother;
-    const againText = view.phase === 'relay_unknown' ? '写一条新消息' : '继续提问';
+    const againText = view.phase === 'relay_unknown' || view.phase === 'relay_recovery_unavailable'
+      ? '写一条新消息' : '继续提问';
     if (elements.again.textContent !== againText) elements.again.textContent = againText;
     elements.actions.hidden = elements.check.hidden && elements.retry.hidden && elements.revise.hidden && elements.again.hidden;
   }
@@ -555,18 +583,30 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     else void machine.checkReply();
   });
   elements.retry.addEventListener('click', () => { void machine.retry(); });
-  for (const [key, act] of [['again', machine.newMessage], ['revise', machine.recoverDraft]]) {
-    elements[key].addEventListener('click', () => {
-      if (act()) {
-        elements.draft.focus();
-        onReturnToEditor?.(key, machine.getView().canSend);
-      }
-    });
+  function returnToEditor(key, act) {
+    if (act()) {
+      elements.draft.focus();
+      onReturnToEditor?.(key, machine.getView().canSend);
+    }
   }
+  elements.revise.addEventListener('click', () => returnToEditor('revise', machine.recoverDraft));
+  elements.again.addEventListener('click', async () => {
+    if (!machine.getView().canStartAnother || elements.again.disabled) return;
+    if (!prepareNewMessage) {
+      returnToEditor('again', machine.newMessage);
+      return;
+    }
+    elements.again.disabled = true;
+    try {
+      if (await prepareNewMessage() === true) returnToEditor('again', machine.newMessage);
+    } catch { /* A failed check must leave the existing reply in place. */ }
+    finally { elements.again.disabled = false; }
+  });
   const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
   host.addEventListener('pagehide', leave);
   return Object.freeze({
     connect: machine.connect,
+    offerRecovery: machine.offerRecovery,
     disconnect: machine.disconnect,
     destroy() {
       host.removeEventListener('pagehide', leave);

@@ -37,8 +37,8 @@ from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
-from docx_evidence import GUIDE as DOCX_GUIDE, DocxFields, DocxLimitError, is_docx, read_docx
-from xlsx_query import GUIDE as XLSX_GUIDE, XlsxQuery
+from docx_evidence import DocxFields, DocxLimitError, is_docx, read_docx
+from xlsx_query import XlsxQuery
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
@@ -1009,8 +1009,8 @@ class Workbench:
         documents = any(is_docx(f["filename"]) for f in task["files"])
         if (spreadsheets or documents) and (reservation is not None or scope != self.scope(scope[3])):
             raise Problem(409, "Office 原件只支持本机工作台，不通过手机或外部渠道处理。")
-        docx_requires_instruction = documents and not isinstance(lookup, DocxFields)
-        xlsx_requires_instruction = spreadsheets and not isinstance(lookup, (XlsxQuery, DocxFields))
+        office_requires_instruction = (documents and not isinstance(lookup, DocxFields)
+                                       or spreadsheets and not isinstance(lookup, (XlsxQuery, DocxFields)))
         configured = self.model if lookup is None and not (spreadsheets or documents) else None
         withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
         model = configured if configured and not withheld_on_start else None
@@ -1028,7 +1028,7 @@ class Workbench:
             if not (is_xlsx(f["filename"]) or is_docx(f["filename"])):
                 s = text_file(f["filename"], raw)
             manifest.append({"filename": f["filename"], "sha256": sha})
-            if xlsx_requires_instruction or docx_requires_instruction:
+            if office_requires_instruction:
                 continue
             if lookup is not None:
                 lookup.admit(f["filename"], raw, sha, len(manifest))
@@ -1040,12 +1040,10 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
-        if docx_requires_instruction:
-            return {"mode": "literal-fields", "text": DOCX_GUIDE + "。未调用模型。",
-                    "files": manifest}, None
-        if xlsx_requires_instruction:
-            return {"mode": "literal-fields", "text": XLSX_GUIDE + "未调用模型。",
-                    "files": manifest}, None
+        if office_requires_instruction:
+            # No requested Office operation ran. Keep verified originals
+            # available, but do not label help text as a field result.
+            return withhold_attachment_draft(manifest), None
         if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges, XlsxQuery, DocxFields)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.

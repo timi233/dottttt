@@ -53,6 +53,7 @@ class RealProposal(service_fixture.RealLoopbackCoordinator):
         status, boot, _ = post(BOOTSTRAP_ROUTE, {}, cookie=cookie)
         self.assertEqual(status, 200)
         selection = {"thread_id": self.thread, "operation_id": self.op}
+        self.boot_recovery = lambda: post(BOOTSTRAP_ROUTE, {}, cookie=cookie)
 
         def submit(**change):
             return post(SEND_ROUTE, {**selection, "prompt": self.prompt, **change},
@@ -165,6 +166,23 @@ class RealProposal(service_fixture.RealLoopbackCoordinator):
         self.assertEqual(export.call_args.kwargs["expires"], 145.)
         self.assertTrue(reviewer.retire())
         self.assertIsNone(self.gate._draft)
+
+    def test_recovery_rechecks_current_inherited_ack_not_just_published_reply(self):
+        receipt = Event()
+        keys = []
+        submit, _ = self.setup_proposal(lambda gate: keys.append(gate._require_inherited(receipt.is_set)))
+        self.assertEqual(submit()[:2], (200, {"state": "pending_review"}))
+        self.assertNotIn("recoverable_reply", self.boot_recovery()[1])
+        review = self.gate.take_review()
+        grant = review_operation(self.operator, review, _terminal=Console("APPROVE"))
+        receipt.set()
+        self.assertTrue(self.gate.admit(review, grant, _inherited_key=keys[0]))
+        self.assertEqual(self.transport.poll_verified(self.route).operation_id, self.op)
+        self.assertTrue(self.transport.publish(self.route, self.op, lambda *_: self.answer))
+        self.assertEqual(self.boot_recovery()[1]["recoverable_reply"],
+                         {"operation_id": self.op, "can_continue": False})
+        receipt.clear()
+        self.assertNotIn("recoverable_reply", self.boot_recovery()[1])
 
     def test_proposal_exactly_one_no_delivery_until_independent_native_review(self):
         submit, status = self.setup_proposal()

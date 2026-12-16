@@ -197,7 +197,7 @@ class RealLoopbackCoordinator(unittest.TestCase):
         self.transport, self.route = self.desktop()
         return post, cookie.partition(";")[0]
 
-    def browser(self):
+    def browser(self, *, provide_boot=False):
         post, cookie = self.pair_phone()
         self.assertTrue(self.approve())
         self.assertIsNone(self.transport.poll_verified(self.route))
@@ -215,7 +215,50 @@ class RealLoopbackCoordinator(unittest.TestCase):
         def ack():
             return post(ACK_ROUTE, op, cookie=cookie, proof=boot["ack_csrf"])
 
-        return read, ack
+        def bootstrap():
+            return post(BOOTSTRAP_ROUTE, {}, cookie=cookie)
+
+        return (read, ack, bootstrap) if provide_boot else (read, ack)
+
+    def test_boot_recovery_does_not_read_ack_or_disclose_text(self):
+        read, ack, boot = self.browser(provide_boot=True)
+        for _ in range(2):
+            status, result, _ = boot()
+            self.assertEqual(status, 200)
+            self.assertEqual(result["recoverable_reply"], {"operation_id": self.op, "can_continue": True})
+            self.assertEqual(set(result), {"thread_id", "generation", "expires_at", "send_csrf",
+                                           "reply_csrf", "ack_csrf", "recoverable_reply"})
+            self.assertNotIn(self.prompt, str(result))
+            self.assertNotIn(self.answer, str(result))
+            self.assertEqual(ack()[0], 403)
+        self.assertEqual(read()[:2], (200, {"text": self.answer}))
+        self.assertEqual(ack()[:2], (200, {"state": "acknowledged"}))
+        self.assertNotIn("recoverable_reply", boot()[1])
+        self.assertEqual(read()[:2], (200, {"state": "acknowledged"}))
+        self.assertIsNone(self.transport.poll_verified(self.route))
+
+    def test_prebuilt_recovery_boot_cannot_leave_after_scope_revoke(self):
+        _, _, boot = self.browser(provide_boot=True)
+        parked, proceed = Event(), Event()
+        release = self.service._release
+
+        def pause(conn, packet, *, phase, operation, deadline):
+            if phase == "reply" and operation == self.op and b'"recoverable_reply":' in packet:
+                parked.set()
+                if not proceed.wait(3):
+                    raise TimeoutError("test did not resume egress")
+            return release(conn, packet, phase=phase, operation=operation, deadline=deadline)
+
+        with patch.object(self.service, "_release", side_effect=pause), ThreadPoolExecutor(1) as pool:
+            response = pool.submit(boot)
+            try:
+                self.assertTrue(parked.wait(2))
+                self.assertTrue(self.service.revoke_device(self.device))
+            finally:
+                proceed.set()
+            with self.assertRaises(RemoteDisconnected):
+                response.result(timeout=3)
+        self.assertEqual(boot()[0], 403)
 
     def test_phone_mount_uses_real_pairing_reply_and_separate_ack_path(self):
         read, ack = self.browser()

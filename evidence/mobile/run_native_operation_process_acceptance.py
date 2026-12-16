@@ -155,7 +155,7 @@ def supervisor(assets, directory, thread, db, model_port, case):
         gate, = gates
         desktop = reviewer = operation_parent = None
         fault_counts = {"auth_offers": 0, "mailbox_admissions_attempted": 0}
-        if case == "lost_install_ack":
+        if case in {"lost_install_ack", "install_ack_unobserved"}:
             import mobile_local_operation_ipc as ipc
             from mobile_coordinator_mailbox import _Mailbox
             send_frame, mailbox_submit = ipc._send, _Mailbox.submit
@@ -172,6 +172,28 @@ def supervisor(assets, directory, thread, db, model_port, case):
 
             stack.enter_context(patch.object(ipc, "_send", observe_actual_frame))
             stack.enter_context(patch.object(_Mailbox, "submit", observe_actual_admission))
+            if case == "install_ack_unobserved":
+                read_frame = ipc._packet
+                fault_counts["kernel_install_receipts_discarded"] = 0
+                offers = []
+
+                def observe_offer(sock, frame):
+                    if operation_parent is not None and sock is operation_parent._sock and frame[:4] == ipc._OFFER:
+                        offers.append(ipc._tag(frame))
+                    return observe_actual_frame(sock, frame)
+
+                def read_but_discard_install(sock, deadline, running, *, limit):
+                    frame = read_frame(sock, deadline, running, limit=limit)
+                    # Drop only the exact genuine matching response after recv.
+                    # Returning None immediately would test EOF instead of expiry.
+                    if (operation_parent is not None and sock is operation_parent._sock
+                            and len(offers) == 1 and frame == ipc._CTL.pack(ipc._INSTALL, offers[0])):
+                        fault_counts["kernel_install_receipts_discarded"] += 1
+                        return read_frame(sock, deadline, running, limit=limit)
+                    return frame
+
+                stack.enter_context(patch.object(ipc, "_send", observe_offer))
+                stack.enter_context(patch.object(ipc, "_packet", read_but_discard_install))
 
         def control(action, data):
             nonlocal desktop, reviewer, operation_parent
@@ -208,7 +230,7 @@ def supervisor(assets, directory, thread, db, model_port, case):
             if action == "review_draft":
                 ensure(data in ("", "APPROVE"), "fixture review required a deliberate exact operator choice")
                 return reviewer.review_next(_terminal=FixtureTerminal(data))
-            if action == "install_ack_fault" and case == "lost_install_ack":
+            if action == "install_ack_fault" and case in {"lost_install_ack", "install_ack_unobserved"}:
                 return {**fault_counts, **desktop.step("install_ack_fault")}
             if action == "freeze_desktop":
                 desktop.proc.send_signal(signal.SIGSTOP)
@@ -237,13 +259,13 @@ def supervisor(assets, directory, thread, db, model_port, case):
 
 
 @contextmanager
-def withhold_real_install_ack(operation_control):
+def observe_or_withhold_real_install_ack(operation_control, *, forward=False):
     """One child-only fault, AFTER real permit creation; no grant is simulated.
 
-    The held frame never enters the kernel. We wait for genuine peer EOF from
-    the supervisor's own no-ACK timeout, then report the real send failure so
-    the child's product finally-path cancels the installed permit. No other
-    frame, decision, validator, socket, or mailbox behavior is replaced.
+    The baseline holds the frame before send and witnesses genuine EOF.
+    Forward mode observes successful kernel handoff unchanged; the parent
+    harness discards only the matching received frame before its state machine.
+    Neither mode simulates an authorization or changes any other packet.
     """
     import mobile_local_operation_ipc as ipc
     original = ipc._send
@@ -267,6 +289,11 @@ def withhold_real_install_ack(operation_control):
                 observed["wrong_digest_or_op_refused"] = (
                     operation_control.verify_delivery(route, operation, common.PROMPT + "！") is None
                     and operation_control.verify_delivery(route, str(uuid4()), common.PROMPT) is None)
+        if forward:
+            sent = original(endpoint, frame)
+            with lock:
+                observed["install_ack_frames_sent"] += int(sent)
+            return sent
         try:
             # Actual EOF, not a fake acknowledgement or a clock override.
             readable, _, _ = select((endpoint,), (), (), ipc._WAIT + 1.5)
@@ -299,8 +326,9 @@ def desktop_ui(assets, thread, db, port, model_port, expected, expires, case, *,
            "desktop did not adopt the two project-owned inherited anonymous channels")
     with ExitStack() as stack:
         fault = None
-        if case == "lost_install_ack":
-            fault = stack.enter_context(withhold_real_install_ack(operation_control))
+        if case in {"lost_install_ack", "install_ack_unobserved"}:
+            fault = stack.enter_context(observe_or_withhold_real_install_ack(
+                operation_control, forward=case == "install_ack_unobserved"))
         stack.callback(control.cancel)
         peer = DesktopOutboundPeer(**{key: expected[key] for key in ("deployment", "desktop", "device", "session")})
         der = _der(assets / "primary.pem")
@@ -524,19 +552,27 @@ def exact_draft(page, owner, db, thread, other, case, model):
         ensure(owner.step("desktop_eof", True), "dedicated desktop child did not exit")
         ensure(owner.step("review_draft", "APPROVE") != "queued", "EOF was treated as an operation ACK")
         wait(page, lambda: boot()[0] == 403, "EOF failed to retire actual scope")
-    elif case == "lost_install_ack":
+    elif case in {"lost_install_ack", "install_ack_unobserved"}:
+        forwarded = case == "install_ack_unobserved"
+        wait_start = monotonic()
         ensure(owner.step("review_draft", "APPROVE") == "unavailable",
                "coordinator claimed receipt of the deliberately lost installation acknowledgement")
+        if forwarded:
+            ensure(monotonic() - wait_start >= 2.5,
+                   "discarded receipt short-circuited instead of allowing actual no-ACK timeout")
         wait(page, lambda: owner.step("install_ack_fault")["child_permit_retired"],
              "child did not retire the truly installed but unacknowledged permit")
         ensure(owner.step("review_draft", "APPROVE") == "unavailable"
                and send(submitted)[0] == 403 and boot()[0] == 403,
                "late or repeated review recovered a lost installation acknowledgement")
-        ensure(owner.step("install_ack_fault") == {
+        expected_fault = {
                "auth_offers": 1, "mailbox_admissions_attempted": 0,
-               "install_ack_send_attempts": 1, "install_ack_frames_sent": 0,
+               "install_ack_send_attempts": 1, "install_ack_frames_sent": int(forwarded),
                "exact_live_permit_before_loss": True, "wrong_digest_or_op_refused": True,
-               "peer_eof_while_held": True, "child_permit_retired": True},
+               "peer_eof_while_held": not forwarded, "child_permit_retired": True}
+        if forwarded:
+            expected_fault["kernel_install_receipts_discarded"] = 1
+        ensure(owner.step("install_ack_fault") == expected_fault,
                "permit installation, authentic lost ACK, explicit no-retry or observed no-admission unproven")
         ensure(page.locator("[data-el=reply]").text_content() == "", "unacknowledged turn produced a reply")
     elif case == "timeout":
@@ -613,7 +649,8 @@ def run():
                 env={"HOME": str(home), "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": str(home)},
                 args=["--disable-background-networking", "--disable-quic", "--proxy-server=direct://",
                       f"--ignore-certificate-errors-spki-list={spki}"])))
-            for case in ("positive", "decline", "eof", "timeout", "revoke", "lost_install_ack"):
+            for case in ("positive", "decline", "eof", "timeout", "revoke", "lost_install_ack",
+                         "install_ack_unobserved"):
                 work = base / case
                 work.mkdir(mode=0o700)
                 app = work / "app"
@@ -643,7 +680,8 @@ def run():
                           child_eof_refused=True, no_ack_timeout_refused=True,
                           post_drain_late_result_no_write=True, physical_device_verified=False,
                           post_install_ack_loss_withheld_before_kernel_verified=True,
-                          post_kernel_ack_loss_verified=False, release_approved=False), sort_keys=True))
+                          post_kernel_received_ack_discard_verified=True,
+                          physical_packet_loss_claimed=False, release_approved=False), sort_keys=True))
 
 
 if __name__ == "__main__":

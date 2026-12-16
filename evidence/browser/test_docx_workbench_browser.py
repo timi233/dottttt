@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE
+from desktop import LocalAPI
 from test_docx_evidence import LONG_PROSE, QUERY, document
 from test_server import live
 
@@ -122,4 +124,71 @@ class DocxWorkbenchBrowser(TestCase):
                         self.assertIn(LONG_PROSE, preview)
                     page.get_by_role("button", name="关闭原文").click()
             self.assertEqual((outside, errors), ([], []))
+            provider.assert_not_called()
+
+    def test_open_question_shows_no_office_analysis_and_puts_originals_first(self):
+        question = "请总结这三份 Word 附件的风险并推荐后续处理人"
+        original = "负责人：SYNTHETIC-ORIGINAL-"
+        files = [dict(name="同名.docx",
+                      mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      buffer=document(original + str(pos))) for pos in range(1, 4)]
+        with TemporaryDirectory() as tmp, patch("server.ask_model", side_effect=AssertionError) as provider:
+            db = Path(tmp, "isolated.db")
+            chromium = self.enterContext(sync_playwright()).chromium
+            browser = chromium.launch(executable_path=os.environ["CHROME"],
+                                      args=["--no-sandbox", "--no-proxy-server", "--disable-background-networking",
+                                            "--disable-component-update",
+                                            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            self.addCleanup(browser.close)
+            page = browser.new_page(viewport={"width": 390, "height": 780}, accept_downloads=True)
+            page.route("**/*", lambda route: route.continue_()
+                       if route.request.url.startswith(origin + "/") else route.abort())
+            saved = None
+            for model in ("unused", None):
+                with live(db, model=model) as port:
+                    origin = f"http://127.0.0.1:{port}"
+                    api = LocalAPI(port)
+                    if model:
+                        page.goto(origin + "/")
+                        page.locator("#prompt").fill(question)
+                        page.locator("#count").fill("3")
+                        page.locator("#create").click()
+                        expect(page.locator("#counts")).to_have_text("已就绪 0 / 3")
+                        expect(page.locator("#picker")).to_be_enabled()
+                        page.locator("#picker").set_input_files(files)
+                        page.locator("#upload").click()
+                    else:
+                        page.goto("about:blank")
+                        page.goto(origin + "/#task=" + saved[0])
+                    expect(page.locator("#state")).to_have_text("已完成")
+                    expect(page.locator("#hint")).to_have_text(ATTACHMENT_WITHHELD_LABEL)
+                    expect(page.locator("#withheldNote")).to_be_visible()
+                    expect(page.locator("#result")).to_be_hidden()
+                    expect(page.locator("#hashes")).to_have_attribute("open", "")
+                    expect(page.locator("#detail #wordGuide")).to_be_visible()
+                    expect(page.locator("#sourcePreview")).to_be_hidden()
+                    self.assertNotIn("SYNTHETIC-ORIGINAL-", page.locator("#detail").text_content())
+                    download = page.locator("#downloadResult")
+                    key = download.get_attribute("href").split("/")[-2]
+                    row = api.task(key)
+                    self.assertEqual(row["result"]["mode"], ATTACHMENT_WITHHELD_MODE)
+                    self.assertEqual(len(row["result"]["files"]), 3)
+                    with page.expect_download() as event:
+                        download.click()
+                    artifact = Path(event.value.path()).read_bytes()
+                    self.assertIn(ATTACHMENT_WITHHELD_LABEL.encode(), artifact)
+                    self.assertNotIn(b"SYNTHETIC-ORIGINAL-", artifact)
+                    if saved:
+                        self.assertEqual((key, artifact), saved)
+                    saved = key, artifact
+                    source = page.get_by_role("button", name="查看原文：附件 2 · 同名.docx")
+                    source.press("Enter")
+                    expect(page.locator("#sourceBody")).to_contain_text(original + "2")
+                    page.get_by_role("button", name="关闭原文").press("Enter")
+                    expect(source).to_be_focused()
+                    page.locator("#wordGuide summary").click()
+                    page.locator("#useWord").click()
+                    expect(page.locator("#prompt")).to_have_value(QUERY)
+                    expect(page.locator("#picker")).to_be_hidden()
+                    self.assertEqual(len(api.tasks()), 1)
             provider.assert_not_called()

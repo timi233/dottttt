@@ -47,7 +47,8 @@ class ReviewPhoneBrowser(unittest.TestCase):
         chrome = Path(os.environ["CHROME"])
         self.assertTrue(chrome.is_file())
         for width, height, case in ((320, 568, "expiry"), (390, 844, "decline"), (430, 932, "lost-send"),
-                                    (390, 844, "done-with-lost-send"), (320, 568, "claimed"), (430, 932, "unknown")):
+                                    (390, 844, "done-with-lost-send"), (320, 568, "claimed"), (430, 932, "unknown"),
+                                    (430, 932, "reopened-review"), (390, 844, "reopened-review-expired")):
             with self.subTest(width=width, case=case), ExitStack() as stack:
                 directory = Path(stack.enter_context(TemporaryDirectory()))
                 cert, key, pin = _make_tls_assets(directory)
@@ -97,10 +98,11 @@ class ReviewPhoneBrowser(unittest.TestCase):
                                               has_touch=True, service_workers="block")
                 page = context.new_page()
                 requests = []
-                page.on("request", lambda req: requests.append((req.url.removeprefix(server.endpoint.origin),
-                                                                req.post_data_json))
-                        if req.url in {server.endpoint.origin + route for route in (SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE)}
-                        else None)
+                def observe(request):
+                    if request.url in {server.endpoint.origin + route for route in (SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE)}:
+                        requests.append((request.url.removeprefix(server.endpoint.origin), request.post_data_json))
+
+                page.on("request", observe)
                 page.goto(server.endpoint.origin + PAIR)
                 page.locator("#invite").fill(pairing.new_invitation(confirmed=True).secret)
                 page.locator("#claim-action").tap()
@@ -146,7 +148,7 @@ class ReviewPhoneBrowser(unittest.TestCase):
                 self.assertEqual(requests[0][1]["prompt"], message)
                 op = requests[0][1]["operation_id"]
                 self.assertEqual(mailbox.desktop_exchange(desk, "poll", {"scope": scope})["state"], "idle")
-                if case in ("done-with-lost-send", "claimed", "unknown"):
+                if case in ("done-with-lost-send", "claimed", "unknown", "reopened-review", "reopened-review-expired"):
                     pending = review_gate.take_review()
                     grant = operator.confirm(pending, confirmed=True, allow_send=True, allow_original_reply=True)
                     self.assertTrue(review_gate.admit(pending, grant))
@@ -162,6 +164,35 @@ class ReviewPhoneBrowser(unittest.TestCase):
                         if case == "claimed":
                             self.assertEqual(mailbox.read(access, op), answer)
                             self.assertTrue(mailbox.acknowledge(access, op))
+                    if case.startswith("reopened-review"):
+                        bridge.drop = REPLY_ROUTE
+                        check.tap()
+                        expect(state).to_have_text("暂时无法查询")
+                        page.close()
+                        reopened = context.new_page()
+                        reopened.on("request", observe)
+                        reopened.goto(server.endpoint.origin + CHAT)
+                        restore = reopened.get_by_role("button", name="找回上一条", exact=True)
+                        expect(restore).to_be_in_viewport(ratio=1)
+                        expect(reopened.locator("[data-el=reply]")).to_have_text("")
+                        expect(reopened.locator("[data-el=question]")).to_have_text("")
+                        self.assertEqual([route for route, _ in requests], [SEND_ROUTE, REPLY_ROUTE])
+                        expired_read = case.endswith("expired")
+                        if expired_read:
+                            clock[0] += 31
+                        restore.tap()
+                        if expired_read:
+                            expect(reopened.locator("[data-el=state]")).to_have_text("这条回复已无法取回")
+                            expect(reopened.locator("[data-el=reply]")).to_have_text("")
+                        else:
+                            expect(reopened.locator("[data-el=reply]")).to_have_text(answer)
+                            self.assertEqual(mailbox.status(access, op), "acknowledged")
+                        expect(reopened.locator("[data-el=question]")).to_have_text("")
+                        expect(reopened.locator("[data-el=again]")).to_be_hidden()
+                        self.assertEqual([route for route, _ in requests],
+                                         [SEND_ROUTE, REPLY_ROUTE, REPLY_ROUTE] + ([] if expired_read else [ACK_ROUTE]))
+                        self.assertEqual(mailbox.desktop_exchange(desk, "poll", {"scope": scope})["state"], "idle")
+                        continue
                     check.tap()
                     labels = {"done-with-lost-send": "已收到回复", "claimed": "回复已被取回", "unknown": "送达结果未知"}
                     expect(state).to_have_text(labels[case])
