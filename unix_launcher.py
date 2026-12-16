@@ -169,8 +169,11 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None):
         # client and normal HTTP listener cannot invoke this native path.
         _confirmed = False
 
-        def request(self, path, data=None):
-            reply = super().request(path, data)
+        def request(self, path, data=None, *, source_preview=False):
+            # Attachment registration/upload needs the standard same-origin
+            # header from LocalAPI; this does not authorize a native model.
+            reply = (super().request(path, data, source_preview=True) if source_preview
+                     else super().request(path, data))
             if path == BASE and data is None:
                 reply["model_enabled"] = self._confirmed and scope.setting() is not None
             return reply

@@ -39,6 +39,27 @@ REQUIRED = {INSTALLED_LAUNCHER, "assistant_desktop", "assistant_store", "mobile_
 TITLE = "合成会话 · 手机设置检查"
 OTHER = "合成会话 · 不沿用检查结果"
 WORKER = "desktop-phone-setup-preview"
+_UI_FAILURES = frozenset({
+    "main_window_mapping_timeout", "main_window_action_label", "main_window_model_mode",
+    "setup_panel_missing", "setup_panel_mapping_timeout", "setup_panel_title",
+    "readiness_action_label", "readiness_action_disabled", "certificate_action_enabled",
+    "setup_already_chose_files", "pairing_dialog_opened",
+    "readiness_result_timeout", "readiness_unknown_result", "readiness_result_unmapped",
+    "readiness_pairing_status_missing", "readiness_phone_limit_missing",
+    "readiness_attachments_limit_missing", "readiness_unexpected_private_info",
+    "readiness_selection_retained", "readiness_preview_not_closed",
+})
+
+
+class _UIFailure(RuntimeError):
+    pass
+
+
+def _ui_check(condition, label):
+    if label not in _UI_FAILURES:
+        raise AssertionError("invalid fixture check label")
+    if not condition:
+        raise _UIFailure(label)
 
 
 def check(condition, label):
@@ -118,38 +139,63 @@ def _run_product_ui(profile):
         ordinary.append(True)
         return actual_run_gui(port, web, **kw)
 
-    def record_error(exc):
+    def record_error(exc, phase):
         frames = [frame.lineno for frame in extract_tb(exc.__traceback__)
-                  if Path(frame.filename).name == Path(__file__).name]
-        errors.append(f"{type(exc).__name__}:{frames[-1] if frames else 'external'}")
+                  if Path(frame.filename).name == Path(__file__).name
+                  and frame.name not in {"check", "_ui_check"}]
+        code = exc.args[0] if type(exc) is _UIFailure and exc.args[0] in _UI_FAILURES else "unexpected"
+        errors.append(f"{phase}:{code}:{type(exc).__name__}:{frames[-1] if frames else 'external'}")
 
     def init_observed(app, root, api, **kw):
         actual_init(app, root, api, **kw)
         deadline = monotonic() + 12
 
+        def no_pairing_or_files(panel):
+            _ui_check(not any(panel.preview.chosen(role) for role in panel._buttons), "setup_already_chose_files")
+            _ui_check(app._mobile_dialog is None, "pairing_dialog_opened")
+
+        def panel_mapped(panel):
+            try:
+                _ui_check(monotonic() < deadline, "setup_panel_mapping_timeout")
+                if not (panel.window.winfo_viewable() and panel._readiness.winfo_viewable()
+                        and panel._check.winfo_viewable()):
+                    root.after(25, panel_mapped, panel)
+                    return
+                _ui_check(str(panel.window.title()) == "手机续聊设置检查", "setup_panel_title")
+                _ui_check(str(panel._readiness.cget("text")) == "检查是否能连接手机", "readiness_action_label")
+                _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
+                _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
+                no_pairing_or_files(panel)
+                observed.append((panel, app, root))
+                panel._readiness.invoke()
+                root.after(8000, result_timeout)
+            except Exception as exc:
+                record_error(exc, "setup_panel")
+                root.quit()
+
+        def result_timeout():
+            if not outcomes:
+                errors.append("result:readiness_result_timeout")
+                root.quit()
+
         def stage():
             try:
-                check(monotonic() < deadline, "native widgets did not settle")
-                if not root.winfo_viewable() or len(app.thread_rows) != 2 or not app.chat_id:
+                _ui_check(monotonic() < deadline, "main_window_mapping_timeout")
+                if (not root.winfo_viewable() or not app.mobile_button.winfo_viewable()
+                        or len(app.thread_rows) != 2 or not app.chat_id):
                     root.after(25, stage)
                     return
-                check(app.mobile_button.cget("text") == "手机续聊设置检查"
-                      and app.mobile_button.winfo_viewable()
-                      and "离线模式" in app.connection.get(), "ordinary native readiness entry not exposed")
+                _ui_check(str(app.mobile_button.cget("text")) == "手机续聊设置检查", "main_window_action_label")
+                _ui_check("离线模式" in str(app.connection.get()), "main_window_model_mode")
                 app.activate(row_snapshot[0]["id"])
                 app.mobile_button.invoke()
                 panel = app._phone_setup_dialog
-                check(panel is not None and panel.window.title() == "手机续聊设置检查"
-                      and panel._readiness.cget("text") == "检查是否能连接手机"
-                      and panel._readiness.instate(["!disabled"]) and panel._check.instate(["disabled"]),
-                      "no-file readiness button is missing or blocked")
-                check(not any(panel.preview.chosen(role) for role in panel._buttons)
-                      and app._mobile_dialog is None, "existing setup opened pairing or chose files")
-                observed.append((panel, app, root))
-                panel._readiness.invoke()
-                root.after(8000, lambda: root.quit() if not outcomes else None)
+                _ui_check(panel is not None, "setup_panel_missing")
+                # Native mapping is asynchronous on Win32. Wait for the actual
+                # widgets instead of assuming invoke synchronously mapped them.
+                root.after(25, panel_mapped, panel)
             except Exception as exc:
-                record_error(exc)
+                record_error(exc, "main_window")
                 root.quit()
         root.after(25, stage)
 
@@ -159,30 +205,31 @@ def _run_product_ui(profile):
             return
         _panel, app, root = observed.pop()
         try:
-            heading, detail = panel._heading.get(), panel._detail.get()
+            heading, detail = str(panel._heading.get()), str(panel._detail.get())
             status = {
                 "已核对当前会话和工作区，尚不能连接手机": "local_scope_only",
                 "未能核对当前会话和私有工作区": "workspace_not_proved",
             }.get(heading)
-            check(status is not None and panel.window.winfo_viewable()
-                  and panel._detail_label.winfo_viewable()
-                  and "配对：未启动" in detail and "没有可给手机使用的配对卡" in detail
-                  and "Windows 安装版还没有能连接真机的入口" in detail
-                  and "手机上传三份文件：尚不可用" in detail
-                  and TITLE not in detail and str(profile) not in detail,
-                  "readiness verdict ambiguous or exposes private details")
-            check(panel._readiness.instate(["!disabled"]) and panel._check.instate(["disabled"])
-                  and app._mobile_dialog is None, "readiness unexpectedly armed a setup action")
-            # Deterministic owner-thread timing: switch and close immediately
-            # after result display schedules its (still pending) scroll.
+            _ui_check(status is not None, "readiness_unknown_result")
+            _ui_check(panel.window.winfo_viewable() and panel._detail_label.winfo_viewable(),
+                      "readiness_result_unmapped")
+            _ui_check("配对：未启动" in detail and "没有可给手机使用的配对卡" in detail,
+                      "readiness_pairing_status_missing")
+            _ui_check("Windows 安装版还没有能连接真机的入口" in detail, "readiness_phone_limit_missing")
+            _ui_check("手机上传三份文件：尚不可用" in detail, "readiness_attachments_limit_missing")
+            _ui_check(TITLE not in detail and str(profile) not in detail, "readiness_unexpected_private_info")
+            _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
+            _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
+            _ui_check(app._mobile_dialog is None, "pairing_dialog_opened")
+            # Deliberately close before the already scheduled idle scroll.
             app.activate(row_snapshot[1]["id"])
-            check(panel._heading.get() == "当前会话已变化" and panel._readiness.instate(["disabled"]),
-                  "checking result was reused after conversation switch")
+            _ui_check(str(panel._heading.get()) == "当前会话已变化" and panel._readiness.instate(["disabled"]),
+                      "readiness_selection_retained")
             app.close_phone_setup()
-            check(panel.preview.closed and not panel.window.winfo_exists(), "preview did not close")
+            _ui_check(panel.preview.closed and not panel.window.winfo_exists(), "readiness_preview_not_closed")
             outcomes.append(status)
         except Exception as exc:
-            record_error(exc)
+            record_error(exc, "result")
         root.quit()
 
     with ExitStack() as patches:

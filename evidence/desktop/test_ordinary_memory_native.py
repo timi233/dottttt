@@ -30,7 +30,7 @@ EDITED = "SAFE-B02 改后的合成笔记"
 @unittest.skipUnless(sys.platform in ("linux", "darwin") and (sys.platform == "darwin" or os.getenv("DISPLAY")),
                      "native Unix display required")
 class OrdinaryMemoryNative(unittest.TestCase):
-    def run_app(self, db, driver):
+    def run_app(self, db, driver, *, argv=()):
         real = unix_launcher._window
         failures = []
 
@@ -63,7 +63,7 @@ class OrdinaryMemoryNative(unittest.TestCase):
             return app
 
         with patch.object(unix_launcher, "_window", attach):
-            self.assertEqual(unix_launcher.main(["--db", str(db), "--port", "0"]), 0)
+            self.assertEqual(unix_launcher.main(["--db", str(db), "--port", "0", *argv]), 0)
         if failures:
             self.fail(failures[0])
 
