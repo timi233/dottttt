@@ -1,0 +1,206 @@
+"""Explicit Linux loopback endpoint for a provisional enrolled-phone pairing.
+
+Own an already listening, independently reviewed kernel loopback socket and
+dedicated TLS contexts. No DNS lookup, bind, credentials, app routes, browser
+assets, status endpoint, default wiring, or trust fallback. HTTP responses
+are local handoffs, not remote receipts; REDEEM never creates an active
+session. CONFIRM is deliberately absent. Use an isolated profile, exclusively
+controlled context/socket and private rollback-protected native stores.
+"""
+from dataclasses import dataclass
+import os
+from select import select
+from socket import SHUT_RDWR
+import ssl
+import sys
+from threading import Event, Lock, Thread, current_thread
+from time import monotonic
+from types import MappingProxyType
+
+from mobile_coordinator_service import _wire
+from mobile_enrolled_pairing import _EnrolledPairing
+from mobile_enrolled_phone_identity import _exact_phone_sni
+from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
+from mobile_enrolled_phone_request import PhoneRequestEpoch
+from mobile_first_party_host import _read_request
+from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
+
+
+_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128})
+_READ_SECONDS = 3.0
+_MAX_WIRE = 2048
+_LOOPBACK = "127.0.0.1"
+
+
+@dataclass(frozen=True, slots=True)
+class EnrolledPairingHandoff:
+    """Latest native observation; no secret, identity, or remote receipt."""
+    target: str
+    handoff: str  # not_attempted | unconfirmed | complete
+    candidate_committed: bool
+
+
+class _PairingRelease:
+    def __init__(self, owner, connection, *, target, deadline):
+        self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
+        self.attempted = self.complete = False
+
+    def write_once(self, reply, witness):
+        if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
+            return False
+        packet = _wire(reply)
+        if not 1 <= len(packet) <= _MAX_WIRE or not self.owner._lock.acquire(False):
+            return False
+        try:
+            conn = self.connection
+            if (not self.owner._current() or self.owner._peer is not conn or type(conn) is not ssl.SSLSocket
+                    or conn.context is not self.owner._tls or conn.gettimeout() != 0.0
+                    or conn.getsockname() != (_LOOPBACK, self.owner._port) or monotonic() >= self.deadline
+                    or type(witness) is not PhoneRequestEpoch or not witness.live_for(self.owner._pairing._phone)
+                    or witness._proof.action.value != self.target):
+                return False
+            self.attempted = True
+            # Exactly one nonblocking call while the final enrollment and
+            # pairing reservation is live. Do not retry partial/WANT/error.
+            self.complete = conn.send(packet) == len(packet)
+            return self.complete
+        except (ValueError, OSError):
+            return False
+        finally:
+            self.owner._lock.release()
+
+
+class _EnrolledPairingListener:
+    def __init__(self, listener, pairing, port, identity):
+        self._listener, self._pairing, self._port, self._identity = listener, pairing, port, identity
+        self._endpoint, self._tls = pairing.endpoint, pairing._phone._tls
+        self._sni = self._tls.sni_callback
+        self._pid, self._lock, self._stop = os.getpid(), Lock(), Event()
+        self._peer = self._latest = None
+        self._runner = Thread(target=self._run, name="dot-enrolled-pairing-loopback", daemon=True)
+
+    def _current(self):
+        try:
+            return (os.getpid() == self._pid and not self._stop.is_set() and self._tls.sni_callback is self._sni
+                    and _exact_phone_sni(self._pairing._listener)
+                    and _socket_snapshot(self._listener, self._port) == self._identity)
+        except (OSError, TypeError, ValueError):
+            return False
+
+    def latest(self):
+        """Read the latest native disposition. Never served on the network."""
+        if os.getpid() != self._pid:
+            return None
+        with self._lock:
+            return self._latest
+
+    def _run(self):
+        # One accepted request at a time; no queues or parallel peer auth.
+        try:
+            while self._current():
+                ready, _, _ = select((self._listener,), (), (), .1)
+                if not ready:
+                    continue
+                raw, peer = self._listener.accept()
+                try:
+                    if peer[0] == _LOOPBACK:
+                        self._serve(raw)
+                finally:
+                    raw.close()
+        except (OSError, ValueError):
+            return
+
+    def _serve(self, raw):
+        conn = raw
+        try:
+            deadline = monotonic() + _READ_SECONDS
+            with self._lock:
+                if not self._current() or raw.getsockname() != (_LOOPBACK, self._port):
+                    return
+                conn = self._tls.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
+                self._peer = conn
+            conn.settimeout(max(.001, deadline - monotonic()))
+            conn.do_handshake()
+            parsed = _read_request(conn, self._endpoint, deadline, _LIMITS)
+            if parsed is None:
+                return
+            method, target, headers, body = parsed
+            if method != "POST" or target not in _LIMITS:
+                return
+            conn.setblocking(False)  # No socket wait is possible in the durable take.
+            release = _PairingRelease(self, conn, target=target, deadline=deadline)
+            result = self._pairing._reply(received_on=self._endpoint, connection=conn, deadline=deadline,
+                                          method=method, raw_target=target, headers=headers, body=body,
+                                          release=release)
+            located = "complete" if release.complete else "unconfirmed" if release.attempted else "not_attempted"
+            with self._lock:
+                self._latest = EnrolledPairingHandoff(
+                    target, located, bool(release.complete and target == REDEEM_ROUTE and result.status == 200))
+            # Never fall back to another response, including after failed SQL
+            # commit following a full, already queued *provisional* packet.
+        except (OSError, TypeError, ValueError, RuntimeError):
+            pass
+        finally:
+            conn.close()  # No TLS unwrap/retry which could flush a pending application record.
+            with self._lock:
+                if self._peer is conn:
+                    self._peer = None
+
+    def close(self):
+        """Refuse further handoffs; return True only after durable local cleanup."""
+        if os.getpid() != self._pid or current_thread() is self._runner:
+            return False
+        with self._lock:
+            self._stop.set()
+            if self._peer is not None:
+                try:
+                    self._peer.shutdown(SHUT_RDWR)
+                except OSError:
+                    pass
+            self._listener.close()
+        self._runner.join(_READ_SECONDS + 1)
+        return not self._runner.is_alive() and self._pairing.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
+                                  trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
+                                  expected_server_issuer_sha256=None):
+    """Transfer exclusive control of preflighted listener and unused pairing.
+
+    Before positive preflight, refusal leaves the supplied listener untouched.
+    Once the native pairing attaches, start failure also closes the transferred
+    assets. No native TLS assets or socket are created here.
+    """
+    if (enabled is not True or confirmed is not True or sys.platform != "linux"
+            or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
+            or not _exact_phone_sni(pairing._listener)):
+        return None
+    if not verify_enrolled_loopback_endpoint(
+            enabled=True, confirmed=True, listener=listener, endpoint=pairing.endpoint, phone=pairing._listener,
+            fixed_port=fixed_port, trusted_name_binding=trusted_name_binding, desktop_tls=pairing._desktop._tls,
+            probe_tls=probe_tls, expected_server_leaf_sha256=expected_server_leaf_sha256,
+            expected_server_issuer_sha256=expected_server_issuer_sha256):
+        return None
+    try:
+        identity = _socket_snapshot(listener, fixed_port)
+        if identity is None:
+            return None
+        host = _EnrolledPairingListener(listener, pairing, fixed_port, identity)
+        if not pairing._attach_transport(host):
+            return None
+        try:
+            listener.setblocking(False)
+            host._runner.start()
+        except (OSError, RuntimeError):
+            listener.close()
+            pairing.close()
+            return None
+        return host
+    except (OSError, TypeError, ValueError):
+        return None

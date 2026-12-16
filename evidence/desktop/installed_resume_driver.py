@@ -56,6 +56,14 @@ def run(phase, port, data):
     try:
         pump(lambda: app.chat_id == thread and not app.active)
         assert not app.attachment_pending and not app.attachment_drafts and not api.posts
+        if phase == "source":
+            pump(lambda: app.attachment_links.get(thread) == (data["task"], "complete")
+                 and app.attachment_link.winfo_viewable() and not app.active)
+            with patch("assistant_desktop.webbrowser.open", return_value=True) as opened:
+                app.attachment_link.invoke()
+                opened.assert_called_once_with(f"http://127.0.0.1:{port}/#task={data['task']}", new=2)
+            assert not api.posts
+            return {"opened_original_task": data["task"]}
         if phase == "start":
             with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(data["paths"])) as picker:
                 app.attach_button.invoke()
@@ -98,5 +106,5 @@ def run(phase, port, data):
 
 if __name__ == "__main__":
     phase, port, data = sys.argv[1:]
-    assert phase in {"start", "resume"}
+    assert phase in {"start", "resume", "source"}
     print(json.dumps(run(phase, int(port), json.loads(data)), sort_keys=True))

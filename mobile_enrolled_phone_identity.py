@@ -28,7 +28,7 @@ import sqlite3
 import ssl
 from threading import Lock
 from time import time
-from weakref import WeakSet
+from weakref import ReferenceType, WeakKeyDictionary, WeakSet, ref
 
 from mobile_coordinator_device_proof import _issuer, _private, _REFUSED
 
@@ -40,6 +40,8 @@ _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _ORIGIN = re.compile(r"https://(" + _LABEL + r"(?:\." + _LABEL + r")+)(?::([1-9][0-9]{0,4}))?")
 _USED = WeakSet()
 _LOCK = Lock()
+_SNI_BINDINGS = WeakKeyDictionary()
+_SNI_LOCK = Lock()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -176,13 +178,72 @@ def revoke_phone_certificate(*, directory=None, expected=None, confirmed=False):
 
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _ExactPhoneSNI:
+    _context_ref: object
+    _name: str
+    _pid: int
+
+    def owned_by(self, context):
+        if (self._pid != os.getpid() or type(self._context_ref) is not ReferenceType
+                or self._context_ref() is not context or context.sni_callback is not self):
+            return False
+        with _SNI_LOCK:
+            return _SNI_BINDINGS.get(context) is self
+
+    def __call__(self, connection, name, initial):
+        if (not self.owned_by(initial) or connection.context is not initial
+                or type(name) is not str or name != self._name):
+            return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+        return None
+
+
+def bind_enrolled_phone_sni(*, enabled=False, confirmed=False, expected=None, tls_context=None):
+    """Seal an already configured, dedicated context to the exact native DNS selection.
+
+    Call only before opening its phone verifier or accepting connections.
+    No callback from HTTP, no context swapping or callback I/O. The caller owns
+    this context exclusively and must not change trust, key, or callback later.
+    """
+    if enabled is not True or confirmed is not True or not _valid(expected):
+        return False
+    try:
+        issuer = _listener_issuer(tls_context)
+        if (issuer is None or tls_context.sni_callback is not None
+                or not compare_digest(sha256(issuer).hexdigest(), expected.issuer_sha256)):
+            return False
+        chosen = _ExactPhoneSNI(ref(tls_context), _ORIGIN.fullmatch(expected.origin)[1], os.getpid())
+        with _SNI_LOCK:
+            if tls_context.sni_callback is not None or tls_context in _SNI_BINDINGS:
+                return False
+            tls_context.sni_callback = chosen
+            _SNI_BINDINGS[tls_context] = chosen
+            return tls_context.sni_callback is chosen
+    except _REFUSED:
+        return False
+
+
+def _exact_phone_sni(profile):
+    if type(profile) is not PhoneListenerTrustProfile:
+        return False
+    try:
+        bound = profile._context.sni_callback
+        return (type(bound) is _ExactPhoneSNI and bound.owned_by(profile._context)
+                and bound._name == _ORIGIN.fullmatch(profile._pin.origin)[1])
+    except _REFUSED:
+        return False
+
+
 def _listener_issuer(context):
     # Force fresh TLS1.3 client proof: the trusted caller configures a new
     # dedicated context before accepting a connection and sends no tickets.
     if (type(context) is not ssl.SSLContext or context.minimum_version != ssl.TLSVersion.TLSv1_3
             or context.num_tickets != 0):
         return None
-    return _issuer(context)
+    sni = context.sni_callback
+    if sni is not None and (type(sni) is not _ExactPhoneSNI or not sni.owned_by(context)):
+        return None
+    return _issuer(context) if sni is None else _issuer(context, _expected_sni=sni)
 
 class _PhoneVerifier:
     def __init__(self, directory, expected, issuer, tls_context, epoch):
@@ -255,7 +316,9 @@ def approve_enrolled_phone_listener(*, enabled=False, confirmed=False, expected=
             return None
         issuer = _listener_issuer(tls_context)
         if issuer and compare_digest(sha256(issuer).hexdigest(), expected.issuer_sha256):
-            return PhoneListenerTrustProfile(expected, tls_context, issuer, desktop_issuer_sha256)
+            selected = PhoneListenerTrustProfile(expected, tls_context, issuer, desktop_issuer_sha256)
+            if tls_context.sni_callback is None or _exact_phone_sni(selected):
+                return selected
     except _REFUSED:
         pass
     return None

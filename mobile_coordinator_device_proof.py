@@ -140,11 +140,11 @@ def revoke_desktop_certificate(*, directory=None, expected=None, confirmed=False
         return False
 
 
-def _issuer(ctx):
+def _issuer(ctx, *, _expected_sni=None):
     # Caller must use a dedicated client CA, no extra ambient trust.
     if (type(ctx) is not ssl.SSLContext or ctx.protocol != ssl.PROTOCOL_TLS_SERVER
             or ctx.verify_mode != ssl.CERT_REQUIRED or ctx.keylog_filename is not None
-            or ctx.post_handshake_auth or ctx.sni_callback is not None
+            or ctx.post_handshake_auth or ctx.sni_callback is not _expected_sni
             or ctx.cert_store_stats()["x509"] != 1):
         return None
     roots = ctx.get_ca_certs(binary_form=True)

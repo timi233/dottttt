@@ -18,12 +18,115 @@ sys.path.insert(0, str(ROOT))
 from desktop import LocalAPI  # noqa: E402
 from evidence.desktop import installed_chat_batch, installed_chronology  # noqa: E402
 from evidence.office import installed_xlsx  # noqa: E402
+from openqa_publication import ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT  # noqa: E402
+from test_docx_evidence import QUERY as DOCX_QUERY, document as synthetic_docx  # noqa: E402
 from unix.test_install import InstallerTests, command, query  # noqa: E402
 
 BASE = "/api/assistant"
 
 
 class InstalledLocalAcceptance(InstallerTests):
+    def native_resume_driver(self, package, port, phase, params):
+        driver = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+                  "del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        result = command((sys.executable, "-IB", "-c", driver, package,
+                          ROOT / "evidence/desktop/installed_resume_driver.py",
+                          phase, port, json.dumps(params)), self.home, timeout=35)
+        self.check(result)
+        self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def test_installed_native_word_resume_originals_and_open_question_abstention(self):
+        if not __debug__:
+            self.fail("installed Word resume evidence requires assertions")
+        self.check(self.source("install"))
+        package = self.installed_version()
+        for name in ("assistant_desktop.py", "desktop.py", "server.py", "docx_evidence.py"):
+            self.assertEqual((package / name).read_bytes(), (ROOT / name).read_bytes())
+        request = installed_chronology.request
+        fixture = installed_chat_batch
+        for name, question, mode in (
+                ("exact", DOCX_QUERY, "literal-fields"),
+                ("open", "总结三份 Word 的风险并建议由谁负责", ATTACHMENT_WITHHELD_MODE)):
+            with self.subTest(case=name):
+                profile = self.data / (name + ".sqlite")
+                old, new = self.work / (name + "-old"), self.work / (name + "-new")
+                filename = "同名交接.docx"
+                originals = tuple(f"负责人：SYNTHETIC-{name}-{i}" for i in range(1, 4))
+                raw = tuple(synthetic_docx("交接资料", paragraph) for paragraph in originals)
+                manifest = tuple(dict(filename=filename, sha256=sha256(blob).hexdigest()) for blob in raw)
+                picked = [old / str(i) / filename for i in range(3)]
+                for path, blob in zip(picked, raw):
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(blob)
+                with self.app(profile) as port:
+                    self.assertIs(request(port, BASE)["model_enabled"], False)
+                    info = self.native_resume_driver(package, port, "start", {
+                        "question": question, "paths": [str(path) for path in picked]})
+                    pending = fixture.Pending(info["thread"], info["other"], info["task"], info["request"], manifest)
+                    before = request(port, pending.task)
+                    self.assertEqual((before["state"], before["ready"], before["result"]), ("collecting", 1, None))
+                    self.assertEqual(fixture.alerts(port, pending), [])
+                    request(port, pending.task + "/sources/0", {}, status=409)
+                # Both subprocesses have exited. Only the first BLOB may be
+                # durable; the next window must read two newly selected files.
+                with closing(sqlite3.connect(profile.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT event_id, content FROM files ORDER BY seq").fetchall(),
+                                     [(pending.request_id + ":0", raw[0])])
+                reselected = [new / str(i) / filename for i in (1, 2)]
+                for previous, chosen in zip(picked[1:], reselected):
+                    chosen.parent.mkdir(parents=True)
+                    previous.rename(chosen)
+                old.rename(self.work / (name + "-previous-selection-moved"))
+                with self.app(profile) as port:
+                    self.assertIs(request(port, BASE)["model_enabled"], False)
+                    route = f"{BASE}/threads/{pending.thread}/attachment-batches"
+                    self.assertEqual(request(port, route)["batches"], [{
+                        "request_id": pending.request_id, "task_id": pending.task_id,
+                        "instruction": question, "files": list(manifest), "received": 1}])
+                    self.assertEqual(self.native_resume_driver(package, port, "resume", info | {
+                        "paths": [str(path) for path in reselected]
+                    }), {"uploads": 2, "registration": 0})
+                    deadline = time.monotonic() + 8
+                    while (row := request(port, pending.task))["state"] not in ("complete", "failed"):
+                        if time.monotonic() >= deadline:
+                            self.fail("a resumed installed Word task did not finish")
+                        time.sleep(.02)
+                    self.assertEqual((row["state"], row["ready"]), ("complete", 3))
+                    result = row["result"]
+                    self.assertEqual((result["mode"], result["files"]), (mode, list(manifest)))
+                    self.assertEqual(request(port, route), {"batches": []})
+                    export = request(port, pending.task + "/result.md")
+                    self.assertIn(result["text"].encode(), export)
+                    if mode == ATTACHMENT_WITHHELD_MODE:
+                        self.assertEqual(result["text"], ATTACHMENT_WITHHELD_TEXT)
+                        self.assertIn(ATTACHMENT_WITHHELD_LABEL.encode(), export)
+                        for original in originals:
+                            self.assertNotIn(original.encode(), export)
+                    else:
+                        for i, paragraph in enumerate(originals, 1):
+                            self.assertIn(f"附件 {i} · {filename} · word/document.xml · 正文第 2 段\n"
+                                          f"原文段落：{paragraph}", result["text"])
+                    notice, = fixture.alerts(port, pending)
+                    self.assertEqual(notice["outcome"], "complete")
+                with self.app(profile) as port:
+                    fixture.links(port, pending, "complete")
+                    self.assertIs(request(port, BASE)["model_enabled"], False)
+                    self.assertEqual(self.native_resume_driver(package, port, "source", info),
+                                     {"opened_original_task": pending.task_id})
+                    self.assertEqual(request(port, pending.task)["result"], result)
+                    self.assertEqual(request(port, pending.task + "/result.md"), export)
+                    self.assertEqual(fixture.alerts(port, pending), [notice])
+                    for i, paragraph in enumerate(originals):
+                        self.assertEqual(request(port, pending.task + f"/sources/{i}", {}),
+                                         {"kind": "docx", "text": "正文第 1 段：交接资料\n\n正文第 2 段：" + paragraph})
+                with closing(sqlite3.connect(profile.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                    self.assertEqual(db.execute("SELECT id, outcome FROM workbench_tasks").fetchall(),
+                                     [(pending.task_id, "complete")])
+                    self.assertEqual(db.execute("SELECT event_id, content FROM files ORDER BY seq").fetchall(),
+                                     [(f"{pending.request_id}:{i}", blob) for i, blob in enumerate(raw)])
+
     def test_closed_client_reselects_remaining_files_after_real_installed_restart(self):
         if not __debug__:
             self.fail("installed resume evidence requires assertions")
@@ -41,19 +144,9 @@ class InstalledLocalAcceptance(InstallerTests):
         manifest = tuple({"filename": name, "sha256": sha256(body.encode()).hexdigest()}
                          for name, body in fixture.FILES)
 
-        def native(port, phase, params):
-            driver = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); "
-                      "del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name='__main__')")
-            result = command((sys.executable, "-IB", "-c", driver, package,
-                              ROOT / "evidence/desktop/installed_resume_driver.py",
-                              phase, port, json.dumps(params)), self.home, timeout=35)
-            self.check(result)
-            self.assertEqual(result.stderr, "")
-            return json.loads(result.stdout)
-
         with self.app(self.db) as port:
-            info = native(port, "start", {"question": fixture.QUESTION,
-                                          "paths": [str(old / name) for name, _ in fixture.FILES]})
+            info = self.native_resume_driver(package, port, "start", {
+                "question": fixture.QUESTION, "paths": [str(old / name) for name, _ in fixture.FILES]})
             pending = fixture.Pending(info["thread"], info["other"], info["task"], info["request"], manifest)
             self.assertEqual(fixture.alerts(port, pending), [])
         # Both Tk client and owning launcher processes have exited. None of the
@@ -77,7 +170,7 @@ class InstalledLocalAcceptance(InstallerTests):
             self.assertEqual(metadata, {"request_id": pending.request_id, "task_id": pending.task_id,
                                         "instruction": fixture.QUESTION, "files": list(manifest), "received": 1})
             self.assertEqual(request(port, f"{BASE}/threads/{pending.other}/attachment-batches"), {"batches": []})
-            self.assertEqual(native(port, "resume", info | {
+            self.assertEqual(self.native_resume_driver(package, port, "resume", info | {
                 "paths": [str(new / name) for name, _ in fixture.FILES[1:]]
             }), {"uploads": 2, "registration": 0})
             deadline = time.monotonic() + 8
