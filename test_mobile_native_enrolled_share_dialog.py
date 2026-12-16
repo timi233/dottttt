@@ -1,5 +1,6 @@
 """Actual native Tk and enrolled owner over the existing private TLS fixture."""
 from time import monotonic, sleep
+import gc
 import tkinter as tk
 import unittest
 from unittest.mock import patch
@@ -19,12 +20,16 @@ class NativeEnrolledShareDefaultTests(unittest.TestCase):
 
 class NativeEnrolledShareTkTests(enrolled.EnrolledConversationKernel):
     def setUp(self):
+        # Retire any detached Tcl widget cycles on the main thread after
+        # the owned roots and service workers have been cleaned up.
+        self.addCleanup(gc.collect)
         super().setUp()
+        previous = tk._default_root
         try:
             self.root = tk.Tk()
         except tk.TclError:
             self.skipTest("isolated native Tk display unavailable")
-        self.addCleanup(self.close_root)
+        self.addCleanup(self.close_root, previous)
         self.root.update()
         # The disposable X display has no window manager to activate the
         # owner window; the dialog itself still has to choose the safe button.
@@ -32,11 +37,10 @@ class NativeEnrolledShareTkTests(enrolled.EnrolledConversationKernel):
         self.generation = 0
         self.results = []
 
-    def close_root(self):
-        try:
+    def close_root(self, previous):
+        if self.root._tclCommands is not None:
             self.root.destroy()
-        except tk.TclError:
-            pass
+        self.assertIs(tk._default_root, previous)
 
     def dialog(self, *, result=None, thread=None):
         self.root.update()

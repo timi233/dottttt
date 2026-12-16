@@ -1,0 +1,6 @@
+.scope-compose label{margin-top:12px}
+.scope-compose textarea{display:block;width:100%;min-width:0;min-height:72px;max-height:12rem;padding:8px 10px;border:1px solid #799385;border-radius:11px;background:#f7faf6;color:#18362a;font:inherit;font-size:1rem;resize:vertical}
+.scope-compose textarea::placeholder{color:#536b5b}
+.scope-answer{border-top:1px solid #d5e2d7;margin-top:12px;padding-top:10px}
+.scope-answer h3{font-size:.96rem;color:#244838;margin:0 0 5px}
+.scope-answer p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:#19382c;font-size:.92rem}

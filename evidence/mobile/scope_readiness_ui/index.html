@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>小蛙 · 手机文字演练</title>
+<link rel="stylesheet" href="./pair.css">
+<link rel="stylesheet" href="./text.css">
+<script type="module" src="./view.mjs"></script>
+</head>
+<body>
+<main class="pair-shell">
+ <header class="pair-heading">
+  <p class="pair-brand"><span aria-hidden="true"></span> 小蛙 / 隔离演练</p>
+  <h1>检查电脑分享</h1>
+  <p>先核对电脑分享的会话。发送一条文字，需电脑另行允许。</p>
+ </header>
+ <section class="pair-card" aria-label="手机配对与分享检查">
+  <form id="invite-form" autocomplete="off" novalidate>
+   <label for="invite">电脑上的演练邀请</label>
+   <input id="invite" type="password" maxlength="43" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" disabled>
+   <button id="claim" type="submit" disabled>核对邀请</button>
+  </form>
+  <section id="compare" aria-labelledby="compare-title" hidden>
+   <h2 id="compare-title" tabindex="-1">在电脑上核对配对码</h2>
+   <p class="pair-explain">两边号码一致时，先在电脑上确认。</p>
+   <output id="code" class="pair-code"></output>
+   <button id="redeem" type="button" disabled>电脑已确认，完成配对</button>
+  </section>
+  <section id="scope" aria-labelledby="scope-title" hidden>
+   <h2 id="scope-title" tabindex="-1">电脑选定的会话</h2>
+   <button id="check" type="button" disabled>检查电脑分享</button>
+  </section>
+  <p id="notice" class="pair-status" role="status" aria-live="polite" aria-atomic="true">未配置演练连接。</p>
+  <button id="permit" type="button" hidden disabled>检查文字权限</button>
+  <section id="compose" class="scope-compose" aria-label="本次文字" hidden>
+   <label for="text">发给电脑的一条消息</label>
+   <textarea id="text" rows="2" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="notice" placeholder="在这里写一条消息" disabled></textarea>
+   <button id="send" type="button" disabled>发送这一条</button>
+  </section>
+  <button id="read" type="button" hidden disabled>查看这条消息</button>
+  <section id="answer" class="scope-answer" aria-labelledby="answer-title" hidden>
+   <h3 id="answer-title" tabindex="-1">电脑的回复</h3>
+   <p id="answer-text"></p>
+  </section>
+  <button id="confirm-again" class="pair-secondary" type="button" hidden disabled>继续确认这次配对</button>
+  <button id="discard" class="pair-secondary" type="button" hidden disabled>换一个演练邀请</button>
+  <button id="exit" class="pair-secondary" type="button" disabled>退出演练</button>
+ </section>
+ <p class="pair-footer">演练使用合成数据，不连接真实设备。</p>
+</main>
+</body>
+</html>

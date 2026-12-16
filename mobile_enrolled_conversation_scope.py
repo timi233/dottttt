@@ -10,7 +10,6 @@ loopback; owner must control workspace files and prevent rollback/replacement.
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import re
@@ -18,6 +17,7 @@ from secrets import token_bytes
 from threading import get_ident
 from time import monotonic
 
+from assistant_store import existing_thread_stamp
 from mobile_backend_local import _main_database, bind_local_status_backend
 from mobile_enrolled_pairing_listener import _EnrolledPairingListener
 from mobile_enrolled_phone_joined import _pin, _REFUSED
@@ -86,8 +86,7 @@ class _EnrolledConversationOwner:
                             WHERE id=? AND length(created_at) BETWEEN 1 AND 64""", (thread,)).fetchone()
         if row is None or type(row[0]) is not int or row[0] <= 0 or type(row[1]) is not str:
             return None
-        stamp = sha256(json.dumps((thread, row[0], row[1]), ensure_ascii=True,
-                                   separators=(",", ":")).encode("ascii")).digest()
+        stamp = existing_thread_stamp(thread, *row[:2])
         if native_title:
             return (stamp, row[2]) if type(row[2]) is str and "\x00" not in row[2] else None
         return stamp
@@ -166,12 +165,12 @@ class _EnrolledConversationOwner:
         return (self._pairing._commitment, candidate.device, candidate.session, candidate.attempt,
                 self._workspace, grant.thread, grant._stamp, grant._generation, grant.expires)
 
-    def _ready(self, db, now, candidate):
+    def _ready(self, db, now, candidate, *, attached=True):
         grant = self._grant
         if (not self._current() or grant is None or grant.phone.device_id != candidate.device
                 or now >= grant.expires or monotonic() >= grant._deadline
                 or not self._pairing._confirmed(db, candidate, now)
-                or self._identity(db, grant.thread) != grant._stamp):
+                or attached and self._identity(db, grant.thread) != grant._stamp):
             return None
         row = db.execute("""SELECT authority,device_id,session_digest,attempt_id,workspace,thread_id,
                             thread_stamp,generation,expires_at FROM main.mobile_enrolled_chat_scope

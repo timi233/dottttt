@@ -26,7 +26,8 @@ from mobile_enrolled_phone_identity import (
 )
 from mobile_enrolled_phone_joined import _pin, _same_bytes, _REFUSED, open_enrolled_phone_joined
 from mobile_enrolled_phone_request import (
-    PhoneRequestAction as Action, PhoneRequestPhase as Phase, open_enrolled_phone_request_gate,
+    ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestPhase as Phase,
+    open_enrolled_phone_request_gate,
 )
 from mobile_pairing_owner import OwnerComparison, OwnerInvitation, PairedPhone
 from mobile_readonly_protocol import (
@@ -91,6 +92,7 @@ class _EnrolledPairing:
         self._invite = self._claim = self._shown = self._paired = self._joined = None
         self._approved = False
         self._transport = self._candidate = self._activation = self._scope_owner = None
+        self._text_channel = None
         self._last_wall = 0
         self._handles = None
 
@@ -120,7 +122,7 @@ class _EnrolledPairing:
                      self._desktop_epoch)).fetchall() == [(1,)])
 
     @contextmanager
-    def _tx(self, *, active=True, app=None):
+    def _tx(self, *, active=True, app=None, read_fence=False):
         # Sole database with writes: SessionStore main. Other databases
         # only reserve the reviewed enrollment/selected app row at release.
         if app is not None:
@@ -144,6 +146,13 @@ class _EnrolledPairing:
             if {schema: file for _, schema, file in db.execute("PRAGMA database_list")} != expected:
                 raise _Decline
             db.execute("BEGIN IMMEDIATE")
+            if read_fence:
+                # Reserve all reviewed files, but this connection performs
+                # no writes. Rollback must release it without a post-offer
+                # COMMIT needing an exclusive rollback-journal lock.
+                db.execute("PRAGMA query_only=ON")
+                if db.execute("PRAGMA query_only").fetchone() != (1,):
+                    raise _Decline
             if not self._same_sources(active) or app is not None and not app._current():
                 raise _Decline
             if active:
@@ -158,7 +167,10 @@ class _EnrolledPairing:
             if (not self._same_sources(active) or active and not self._active(db)
                     or app is not None and not app._current()):
                 raise _Decline
-            db.commit()
+            if read_fence:
+                db.rollback()
+            else:
+                db.commit()
 
     def _initialize(self):
         with self._tx() as (db, _):
@@ -246,12 +258,15 @@ class _EnrolledPairing:
 
         @contextmanager
         def guard(witness):
-            if proof.action is Action.ENROLLED_BOOTSTRAP:
+            text_take = proof.action in (Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
+            uses_app = (proof.action in (Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_REPLY)
+                        or proof.action is Action.ENROLLED_SEND and phase is Phase.FINALIZATION)
+            if uses_app:
                 if self._scope_owner is None:
                     raise _Decline
-                transaction = self._tx(app=self._scope_owner)
+                transaction = self._tx(app=self._scope_owner, read_fence=text_take)
             else:
-                transaction = self._tx()
+                transaction = self._tx(read_fence=True) if text_take else self._tx()
             with transaction as (db, now):
                 if (witness.principal is not self._principal or witness.pin is not self._phone_pin
                         or not _same_bytes(witness.epoch, self._phone_epoch, 32)
@@ -432,6 +447,43 @@ class _EnrolledPairing:
                     raise _Decline
         return result
 
+    def _text_reply(self, connection, proof, selection, cookie_digest, release):
+        from mobile_enrolled_text import _wire_available, _wire_projection
+        candidate, channel = self._candidate, self._text_channel
+        if candidate is None or channel is None or not _same_bytes(cookie_digest, candidate.session, 32):
+            raise _Decline
+        operation, text, selector = selection
+        reading = proof.action is Action.ENROLLED_REPLY
+        with self._take(connection, proof, Phase.MUTATION) as (db, now, _):
+            if reading:
+                permit = channel._active(db, now, attached=True)
+                job = channel._job
+                if (permit is None or (job is None and operation is not None)
+                        or job is not None and (operation not in (None, job.operation) or job.permission is not permit)):
+                    raise _Decline
+            else:
+                job = channel._admit(db, now, operation, text, selector)
+                if job is None:
+                    raise _Decline
+                permit = job.permission
+        with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
+            if channel._job is not job or channel._active(db, now, attached=True) is not permit:
+                raise _Decline
+            if job is None:
+                result = _wire_available(permit)
+            else:
+                original_requested = reading and operation is not None
+                state = channel._project(db, job, reply=original_requested)
+                if state is None:
+                    raise _Decline
+                disposition, original = state
+                if original_requested and disposition == "complete" and original is None:
+                    disposition = "unavailable"
+                result = _wire_projection(job, disposition, original if original_requested else None)
+            if not release.write_once(result, witness, scope=permit.scope, text_permission=permit):
+                raise _Decline
+        return result
+
     def reply(self, *, received_on, connection, deadline, method, raw_target, headers, body=b""):
         """Consume one bounded local proof; not a live network send API."""
         return self._reply(received_on=received_on, connection=connection, deadline=deadline, method=method,
@@ -450,29 +502,46 @@ class _EnrolledPairing:
 
     def _reply(self, *, received_on, connection, deadline, method, raw_target, headers, body, release):
         if (os.getpid() != self._pid or received_on is not self.endpoint or method != "POST"
-                or type(raw_target) is not str or type(body) is not bytes or not 1 <= len(body) <= 128):
+                or type(raw_target) is not str or type(body) is not bytes or not 1 <= len(body) <= ENROLLED_TEXT_REQUEST_LIMIT):
             return _DENIED
         action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM, Action.PAIR_CONFIRM,
-                                   Action.ENROLLED_BOOTSTRAP) if a.value == raw_target), None)
+                                   Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
+                       if a.value == raw_target), None)
+        text_action = action in (Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
+        if text_action:
+            if self._text_channel is None:
+                return _DENIED
+            from mobile_enrolled_text import TEXT_HEADER, _parse
+            if len(body) > (ENROLLED_TEXT_REQUEST_LIMIT if action is Action.ENROLLED_SEND else 128):
+                return _DENIED
+            marker = TEXT_HEADER
+        else:
+            if len(body) > 128:
+                return _DENIED
+            marker = ENROLLED_BOOTSTRAP_HEADER if action is Action.ENROLLED_BOOTSTRAP else None
         headers = _fields(headers)
         if (action is None or headers is None or headers.get("host") != self.endpoint.authority
                 or headers.get("origin") != self.endpoint.origin or headers.get("content-type") != "application/json"
                 or headers.get("content-length") != str(len(body))
-                or {k for k in headers if k.startswith("x-dot-")} != (
-                    {ENROLLED_BOOTSTRAP_HEADER} if action is Action.ENROLLED_BOOTSTRAP else set())
+                or {k for k in headers if k.startswith("x-dot-")} != ({marker} if marker is not None else set())
+                or marker is not None and headers.get(marker) != "v1"
                 or not _same_origin_fetch(headers, _fetch_fields(headers), allowed_modes=("same-origin",))):
             return _DENIED
-        if action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP):
+        if text_action or action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP):
             # Fresh mTLS and live bound activity, not a cookie-only status.
             cookie = _COOKIE.fullmatch(headers.get("cookie", ""))
             if cookie is None or release is None:
                 return _DENIED
             cookie_digest = _digest("session", cookie[1])
-            if action is Action.PAIR_CONFIRM:
+            if text_action:
+                selection = _parse(action, body)
+                if selection is None:
+                    return _DENIED
+            elif action is Action.PAIR_CONFIRM:
                 secret = _attempt(body)
                 if secret is None:
                     return _DENIED
-            elif body != b"{}" or headers.get(ENROLLED_BOOTSTRAP_HEADER) != "v1":
+            elif body != b"{}":
                 return _DENIED
         else:
             secret = _pair_secret(body, "invite" if action is Action.PAIR_CLAIM else "claim")
@@ -491,6 +560,8 @@ class _EnrolledPairing:
                                 or release.owner is not self._transport or release.connection is not connection
                                 or release.deadline != deadline or release.target != raw_target):
                             return _DENIED
+                    if text_action:
+                        return self._text_reply(connection, proof, selection, cookie_digest, release)
                     if action is Action.ENROLLED_BOOTSTRAP:
                         return self._boot_reply(connection, proof, cookie_digest, release)
                     if action is Action.PAIR_CONFIRM:
@@ -546,6 +617,8 @@ class _EnrolledPairing:
 
     def _retire(self):
         self._reset()
+        if self._text_channel is not None:
+            self._text_channel._stop_locked()
         if self._scope_owner is not None:
             self._scope_owner._stop_locked()
         if self._joined is not None:
@@ -567,6 +640,9 @@ class _EnrolledPairing:
                     WHERE one=1 AND authority=? AND device_id=? AND session_digest=?""",
                               (self._commitment, device, cookie)).rowcount != 1:
                     raise _Decline
+                if self._text_channel is not None:
+                    db.execute("DELETE FROM main.mobile_enrolled_text_permission WHERE one=1 AND authority=?",
+                               (self._commitment,))
                 db.execute("DELETE FROM main.mobile_enrolled_chat_scope WHERE one=1 AND authority=? "
                            "AND device_id=? AND session_digest=?", (self._commitment, device, cookie))
                 db.execute("DELETE FROM main.mobile_device WHERE device_id=? AND session_digest=?",

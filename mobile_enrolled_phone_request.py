@@ -32,6 +32,7 @@ from mobile_readonly_protocol import CLAIM_ROUTE, CLEAR_INVALID_ROUTE, REDEEM_RO
 
 
 _CAP, _SECONDS = 16, 5.0
+ENROLLED_TEXT_REQUEST_LIMIT = 13_000
 _ATTEMPTED = WeakSet()
 _ATTEMPT_LOCK = Lock()
 
@@ -43,6 +44,8 @@ class PhoneRequestAction(Enum):
     PAIR_CLEAR = CLEAR_INVALID_ROUTE
     BOOTSTRAP = BOOTSTRAP_ROUTE
     ENROLLED_BOOTSTRAP = "/api/mobile/enrolled/chat/bootstrap"
+    ENROLLED_SEND = "/api/mobile/enrolled/chat/send"
+    ENROLLED_REPLY = "/api/mobile/enrolled/chat/reply"
     SEND = SEND_ROUTE
     REPLY = REPLY_ROUTE
     ACK = "/api/mobile/chat/ack"

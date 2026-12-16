@@ -20,8 +20,9 @@ from hashlib import sha256
 from hmac import compare_digest
 import math
 import re
+import sqlite3
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 
 from assistant_store import AssistantStore, MAX_TURN_ATTEMPTS, TURN_ID, utc
 from mobile_first_party_context import _NativeHistoryDispatch
@@ -36,6 +37,7 @@ from mobile_model_context import (
 _LOCK = type(Lock())
 _THREAD = re.compile(r"[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+_COMPLETION_BUSY_BACKOFF = (.025, .05, .10)
 _MAX_BUDGET_SECONDS = 90  # Deliberately shorter than the store's 120 s lease.
 
 
@@ -127,7 +129,8 @@ class MobileModelCoordinator:
     """Separate state-only acknowledgements from a guarded, local reply read."""
 
     def __init__(self, store, *, authority_gate, authorize, local_provider,
-                 enabled=False, clock=monotonic, budget_seconds=60, _dispatches=None):
+                 enabled=False, clock=monotonic, budget_seconds=60, _dispatches=None,
+                 _retry_busy_completion=False):
         if (type(store) is not AssistantStore or type(authority_gate) is not _LOCK
                 or not all(callable(fn) for fn in (authorize, local_provider, clock))
                 or not _timestamp(budget_seconds) or not 0 < budget_seconds <= _MAX_BUDGET_SECONDS
@@ -138,6 +141,7 @@ class MobileModelCoordinator:
         self._authorize, self._provider = authorize, local_provider
         self._enabled, self._clock, self._budget = enabled is True, clock, budget_seconds
         self._dispatches = _dispatches
+        self._retry_busy_completion = _retry_busy_completion is True
 
     @contextmanager
     def _authorized(self, request):
@@ -350,24 +354,37 @@ class MobileModelCoordinator:
                 authority_gate=self._gate, live_authority=live_attempt, local_provider=provider,
                 enabled=True, clock=self._clock)
             draft = boundary.run(context, expected_authority=request.origin_binding, deadline=deadline)
-            if type(draft) is not InternalMobileModelDraft or not self._gate.acquire(False):
+            if type(draft) is not InternalMobileModelDraft:
                 return None
-            try:
-                # Check again in the final writer's critical section, not just
-                # when inference returned. Completion itself atomically checks the
-                # exact attempt ID, lease, expiry and supersession in SQLite.
-                with self._authorized(request) as authorized:
-                    now = self._clock()
-                    if not authorized or not _timestamp(now) or not started <= now < deadline:
+            pauses = _COMPLETION_BUSY_BACKOFF if self._retry_busy_completion else ()
+            # A known original local reply already exists. Only retry the
+            # short SQLite write after BUSY, never the provider or admission.
+            # Release authority/app locks before each finite pause.
+            for pause in (0, *pauses):
+                if pause:
+                    if not within_budget():
                         return None
-                    if not same_attempt():
+                    sleep(pause)
+                if not self._gate.acquire(False):
+                    return None
+                try:
+                    with self._authorized(request) as authorized:
+                        now = self._clock()
+                        if not authorized or not _timestamp(now) or not started <= now < deadline:
+                            return None
+                        if not same_attempt():
+                            return None
+                        checked = self._clock()
+                        if not _timestamp(checked) or not now <= checked < deadline:
+                            return None
+                        return self._store.complete_mobile_model_turn(
+                            thread, operation, attempt, draft.text, **aliases)
+                except sqlite3.OperationalError as exc:
+                    code = getattr(exc, "sqlite_errorcode", None)
+                    if not self._retry_busy_completion or type(code) is not int or (code & 0xff) != sqlite3.SQLITE_BUSY:
                         return None
-                    checked = self._clock()
-                    if not _timestamp(checked) or not now <= checked < deadline:
-                        return None
-                    return self._store.complete_mobile_model_turn(
-                        thread, operation, attempt, draft.text, **aliases)
-            except Exception:
-                return None
-            finally:
-                self._gate.release()
+                except Exception:
+                    return None
+                finally:
+                    self._gate.release()
+            return None

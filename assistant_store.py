@@ -3,8 +3,9 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import json
 from hmac import compare_digest
-from threading import RLock
+from threading import RLock, local
 from secrets import token_urlsafe
 import re
 import sqlite3
@@ -71,10 +72,19 @@ def _operation_id(value, *, _legacy_desktop=False):
     return value
 
 
+def existing_thread_stamp(thread, rowid, created):
+    """Fingerprint one extant native app row; never a grant or bearer ID."""
+    if type(thread) is not str or type(rowid) is not int or rowid <= 0 or type(created) is not str:
+        return None
+    return sha256(json.dumps((thread, rowid, created), ensure_ascii=True,
+                             separators=(",", ":")).encode("ascii")).digest()
+
+
 class AssistantStore:
     """Thread-safe managed connection to a private, trusted local workspace."""
     def __init__(self, db_path):
         self._lock = RLock()
+        self._native_mobile = local()
         self._db = sqlite3.connect(db_path, timeout=20, isolation_level=None,
                                    check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -162,14 +172,46 @@ class AssistantStore:
 
     @contextmanager
     def _tx(self, write=False):
-        with self._lock:
+        scoped = getattr(self._native_mobile, "thread", None)
+        if not self._lock.acquire(blocking=scoped is None):
+            raise sqlite3.OperationalError("selected app database busy")
+        previous = None
+        try:
+            if scoped is not None:
+                previous = self._db.execute("PRAGMA busy_timeout").fetchone()[0]
+                self._db.execute("PRAGMA busy_timeout=0")
             self._db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
+                if scoped is not None:
+                    thread, expected = scoped
+                    row = self._db.execute("""SELECT rowid,created_at FROM assistant_threads
+                        WHERE id=? AND length(created_at) BETWEEN 1 AND 64""", (thread,)).fetchone()
+                    if row is None or existing_thread_stamp(thread, *row) != expected:
+                        raise ValueError("selected app thread is no longer current")
                 yield
                 self._db.commit()
             except BaseException:
                 self._db.rollback()
                 raise
+        finally:
+            try:
+                if previous is not None:
+                    self._db.execute(f"PRAGMA busy_timeout={int(previous)}")
+            finally:
+                self._lock.release()
+
+    @contextmanager
+    def _expect_existing_mobile_thread(self, thread, stamp):
+        """Native composition only. Check exact row inside each guarded SQLite transaction."""
+        if (type(thread) is not str or re.fullmatch(r"[0-9a-f]{32}", thread) is None
+                or type(stamp) is not bytes or len(stamp) != 32
+                or getattr(self._native_mobile, "thread", None) is not None):
+            raise ValueError("exact native selected app row required")
+        self._native_mobile.thread = (thread, stamp)
+        try:
+            yield
+        finally:
+            del self._native_mobile.thread
 
     def _insert(self, table, **record):
         # Table/column names are internal literals, never user input.
@@ -210,26 +252,28 @@ class AssistantStore:
             return self._insert("messages", id=new_id(), thread_id=thread_id, role=role,
                                 text=field(text, 32768), created_at=utc())
 
-    def _turn_row(self, thread_id, operation_id, *, _legacy_desktop=False):
-        row = self._db.execute("""
-            SELECT * FROM assistant_turn_operations WHERE thread_id=? AND id=?
+    def _turn_row(self, thread_id, operation_id, *, _legacy_desktop=False, _view=None):
+        db, schema = _view or (self._db, "main")
+        row = db.execute(f"""
+            SELECT * FROM {schema}.assistant_turn_operations WHERE thread_id=? AND id=?
         """, (field(thread_id, 128), _operation_id(operation_id, _legacy_desktop=_legacy_desktop))).fetchone()
         if row is None:
             raise ValueError("unknown turn in this conversation")
         return dict(row)
 
-    def _turn_has_newer_user(self, row):
-        return self._db.execute("""
-            SELECT 1 FROM assistant_messages
+    def _turn_has_newer_user(self, row, *, _view=None):
+        db, schema = _view or (self._db, "main")
+        return db.execute(f"""
+            SELECT 1 FROM {schema}.assistant_messages
              WHERE thread_id=? AND role='user' AND rowid > (
-                SELECT rowid FROM assistant_messages
+                SELECT rowid FROM {schema}.assistant_messages
                  WHERE id=? AND thread_id=? AND role='user'
              ) LIMIT 1
         """, (row["thread_id"], row["user_message_id"], row["thread_id"])).fetchone() is not None
 
-    def _turn_state(self, row, moment):
+    def _turn_state(self, row, moment, *, _view=None):
         state = row["state"]
-        if state not in ("complete", "superseded") and self._turn_has_newer_user(row):
+        if state not in ("complete", "superseded") and self._turn_has_newer_user(row, _view=_view):
             state = "superseded"
         elif state == "running" and row["lease_until"] <= moment:
             # Lease elapsed without a local receipt. The previous model call,
@@ -261,9 +305,10 @@ class AssistantStore:
             return {**row, "state": "superseded", "lease_until": None, "updated_at": moment}
         return row
 
-    def _mobile_turn_binding(self, operation_id):
-        row = self._db.execute(
-            "SELECT origin_binding FROM assistant_mobile_turn_origins WHERE operation_id=?",
+    def _mobile_turn_binding(self, operation_id, *, _view=None):
+        db, schema = _view or (self._db, "main")
+        row = db.execute(
+            f"SELECT origin_binding FROM {schema}.assistant_mobile_turn_origins WHERE operation_id=?",
             (operation_id,),
         ).fetchone()
         return row["origin_binding"] if row is not None else None
@@ -449,20 +494,20 @@ class AssistantStore:
         return {**row, "state": "running", "attempts": attempts, "attempt_id": attempt,
                 "lease_until": lease, "updated_at": moment}
 
-    def _bound_mobile_turn(self, thread_id, operation_id, origin_binding):
+    def _bound_mobile_turn(self, thread_id, operation_id, origin_binding, *, _view=None):
         if type(origin_binding) is not bytes or len(origin_binding) != 32:
             raise ValueError("mobile turn access denied")
         try:
-            row = self._turn_row(thread_id, operation_id)
+            row = self._turn_row(thread_id, operation_id, _view=_view)
         except ValueError:
             raise ValueError("mobile turn access denied") from None
-        saved = self._mobile_turn_binding(row["id"])
+        saved = self._mobile_turn_binding(row["id"], _view=_view)
         if saved is None or not compare_digest(saved, origin_binding):
             raise ValueError("mobile turn access denied")
         return row
 
-    def _mobile_turn_ack(self, row, moment):
-        state = "expired" if row["expires_at"] <= moment else self._turn_state(row, moment)
+    def _mobile_turn_ack(self, row, moment, *, _view=None):
+        state = "expired" if row["expires_at"] <= moment else self._turn_state(row, moment, _view=_view)
         return {"state": state, "attempts": row["attempts"],
                 "retryable": (state in ("pending", "failed", "unknown")
                               and row["attempts"] < MAX_TURN_ATTEMPTS)}
@@ -528,14 +573,15 @@ class AssistantStore:
                 and type(operation_id) is str and TURN_ID.fullmatch(operation_id) is not None
                 and type(origin_binding) is bytes and len(origin_binding) == 32)
 
-    def _completed_mobile_reply_locked(self, row, moment, *, expected_text=None):
+    def _completed_mobile_reply_locked(self, row, moment, *, expected_text=None, _view=None):
+        db, schema = _view or (self._db, "main")
         if (row["state"] != "complete" or not row["updated_at"] <= moment < row["expires_at"]
-                or self._turn_has_newer_user(row)):
+                or self._turn_has_newer_user(row, _view=_view)):
             return None
         # Check the actual persisted reply and its original user anchor in the
         # same snapshot as the operation, never a desktop-facing turn view.
-        result = self._db.execute("""SELECT reply.text
-            FROM assistant_messages reply JOIN assistant_messages anchor
+        result = db.execute(f"""SELECT reply.text
+            FROM {schema}.assistant_messages reply JOIN {schema}.assistant_messages anchor
               ON anchor.id=? AND anchor.thread_id=reply.thread_id AND anchor.role='user'
             WHERE reply.id=? AND reply.thread_id=? AND reply.role='assistant'
               AND reply.rowid > anchor.rowid AND reply.created_at=?
@@ -548,6 +594,36 @@ class AssistantStore:
             return None
         reply = field(result["text"], 16000)
         return reply if len(reply.encode("utf-8")) <= 32768 else None
+
+    def _enrolled_turn_projection(self, db, thread, operation, binding, prompt, *, reply=False, egress=False):
+        """Reuse one exact original-turn projection inside a verified attached app reservation.
+
+        This does not take locks or authorize a route. The caller holds the
+        compound enrollment/session/scope/app transaction and passes only
+        its own current operation, not a browser-supplied lookup selector.
+        """
+        if not self._valid_mobile_reply_scope(thread, operation, binding):
+            return None
+        cur = db.cursor()
+        cur.row_factory = sqlite3.Row
+        view = (cur, "app")
+        try:
+            row = self._bound_mobile_turn(thread, operation, binding, _view=view)
+            anchor = cur.execute("""SELECT text FROM app.assistant_messages
+                WHERE id=? AND thread_id=? AND role='user'""", (row["user_message_id"], thread)).fetchone()
+            if anchor is None or anchor["text"] != prompt:
+                return None
+            now = utc()
+            ack = self._mobile_turn_ack(row, now, _view=view)
+            if egress:
+                return ack["state"] == "running" and row["attempts"] == 1
+            text = (self._completed_mobile_reply_locked(row, now, expected_text=prompt, _view=view)
+                    if reply and row["attempts"] == 1 else None)
+            return ack["state"], text
+        except (ValueError, TypeError, sqlite3.Error):
+            return None
+        finally:
+            cur.close()
 
     def read_completed_mobile_model_reply(self, thread_id, operation_id, attempt_id,
                                           *, origin_binding, now=None):

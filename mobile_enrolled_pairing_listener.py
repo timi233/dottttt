@@ -5,8 +5,8 @@ dedicated TLS contexts. No DNS lookup, bind, credentials, app routes, browser
 assets, status endpoint, default wiring, or trust fallback. HTTP responses
 are local handoffs, not remote receipts. REDEEM prepares only; a separate
 CONFIRM can commit an exact session. Optional native scope review permits
-metadata-only enrolled bootstrap, not history, SEND, model or joined
-authority. Use an isolated profile, exclusively
+metadata-only enrolled bootstrap. A separate native permission can enable
+one original text turn; no history, attachments, tools or stock authority. Use an isolated profile, exclusively
 controlled context/socket and private rollback-protected native stores.
 """
 from dataclasses import dataclass
@@ -23,13 +23,14 @@ from mobile_coordinator_service import _wire
 from mobile_enrolled_pairing import CONFIRM_ROUTE, ENROLLED_BOOTSTRAP_ROUTE, _EnrolledPairing
 from mobile_enrolled_phone_identity import _exact_phone_sni
 from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
-from mobile_enrolled_phone_request import PhoneRequestEpoch
+from mobile_enrolled_phone_request import ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestEpoch
 from mobile_first_party_host import _read_request
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 
 
+_SEND, _REPLY = Action.ENROLLED_SEND.value, Action.ENROLLED_REPLY.value
 _LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128,
-                            ENROLLED_BOOTSTRAP_ROUTE: 2})
+                            ENROLLED_BOOTSTRAP_ROUTE: 2, _SEND: ENROLLED_TEXT_REQUEST_LIMIT, _REPLY: 128})
 _READ_SECONDS = 3.0
 _MAX_WIRE = 2048
 _LOOPBACK = "127.0.0.1"
@@ -49,11 +50,12 @@ class _PairingRelease:
         self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
         self.attempted = self.complete = self.pairing_committed = False
 
-    def write_once(self, reply, witness, *, scope=None):
+    def write_once(self, reply, witness, *, scope=None, text_permission=None):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
             return False
         packet = _wire(reply)
-        if not 1 <= len(packet) <= _MAX_WIRE or not self.owner._lock.acquire(False):
+        limit = 9_000 if self.target in (_SEND, _REPLY) else _MAX_WIRE
+        if not 1 <= len(packet) <= limit or not self.owner._lock.acquire(False):
             return False
         try:
             conn = self.connection
@@ -63,11 +65,16 @@ class _PairingRelease:
                     or type(witness) is not PhoneRequestEpoch or not witness.live_for(self.owner._pairing._phone)
                     or witness._proof.action.value != self.target):
                 return False
-            if self.target == ENROLLED_BOOTSTRAP_ROUTE:
-                native = self.owner._pairing._scope_owner
-                if native is None or not native._release_current(scope):
+            if self.target in (_SEND, _REPLY):
+                native = self.owner._pairing._text_channel
+                if (native is None or text_permission is None or text_permission.scope is not scope
+                        or not native._release_current(text_permission)):
                     return False
-            elif scope is not None:
+            elif self.target == ENROLLED_BOOTSTRAP_ROUTE:
+                native = self.owner._pairing._scope_owner
+                if native is None or text_permission is not None or not native._release_current(scope):
+                    return False
+            elif scope is not None or text_permission is not None:
                 return False
             self.attempted = True
             # Exactly one nonblocking call while the final enrollment and
@@ -139,9 +146,13 @@ class _EnrolledPairingListener:
                 return
             conn.setblocking(False)  # No socket wait is possible in the durable take.
             release = _PairingRelease(self, conn, target=target, deadline=deadline)
-            result = self._pairing._reply(received_on=self._endpoint, connection=conn, deadline=deadline,
-                                          method=method, raw_target=target, headers=headers, body=body,
-                                          release=release)
+            try:
+                result = self._pairing._reply(received_on=self._endpoint, connection=conn, deadline=deadline,
+                                              method=method, raw_target=target, headers=headers, body=body,
+                                              release=release)
+            finally:
+                if target == _SEND and self._pairing._text_channel is not None:
+                    self._pairing._text_channel._dispatch_due()
             located = "complete" if release.complete else "unconfirmed" if release.attempted else "not_attempted"
             with self._lock:
                 self._latest = EnrolledPairingHandoff(
