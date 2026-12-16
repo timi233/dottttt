@@ -165,10 +165,17 @@ class XlsxCitedCellBrowser(TestCase):
                             picker.select_option(address)
                             check.press("Enter")
                             expect(page.locator("#sourceStatus")).to_have_text("正在核对原单元格…")
+                            # The multi-cell check lies between the single-cell
+                            # action and the original-source summary in both directions.
+                            check_all = page.get_by_role("button", name="核对全部 4 个引用", exact=True)
+                            page.keyboard.press("Tab")
+                            expect(check_all).to_be_focused()
                             page.keyboard.press("Tab")
                             heading = page.locator("#sourceHeading")
                             expect(heading).to_be_focused()
                             if return_to_trigger:
+                                page.keyboard.press("Shift+Tab")
+                                expect(check_all).to_be_focused()
                                 page.keyboard.press("Shift+Tab")
                                 expect(check).to_be_focused()
                             (request, response), = held

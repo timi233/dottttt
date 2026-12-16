@@ -137,6 +137,23 @@ async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED})
     assert.equal(f.controller.getView().question, '');
   }
   {
+    const f = fixture(create);
+    f.controller.connect(f.link);
+    for (const replacement of ['🐸'.repeat(8001), '日'.repeat(8001), 'a\0b', '\udc00']) {
+      assert.equal(f.controller.writeDraft(INPUT), true);
+      assert.equal(f.controller.writeDraft(replacement), false);
+      assert.equal(f.controller.getView().draftIssue, replacement.length > 8000 ? 'length' : 'invalid');
+      assert.equal(f.controller.getView().draft, '');
+      assert.equal(f.controller.getView().canSend, false);
+      assert.equal(f.controller.offerRecovery(ID), false);
+      assert.equal(await f.controller.send(), false);
+      assert.equal(f.calls.length, 0);
+    }
+    f.revoke();
+    assert.equal(f.controller.getView().draftIssue, null);
+    assert.equal(f.controller.getView().draft, '');
+  }
+  {
     for (const reply of [
       {text: ANSWER, title:'must not paint'}, {text: '日'.repeat(16000)}, {text:'\ud800'},
       {get text() {throw new Error('do not execute getters');}}, {text:'\u0000'},
@@ -251,7 +268,7 @@ async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED})
       assert.equal(f.controller.getView().phase, 'ready');
     }
   }
-  console.log('Mobile composer: 13 state/lifecycle cases passed.');
+  console.log('Mobile composer: 14 state/lifecycle cases passed.');
 }
 
 async function browserCases(source, css) {

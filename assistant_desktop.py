@@ -245,6 +245,16 @@ def thread_path(identifier):
     return BASE + "/threads/" + quote(identifier, safe="")
 
 
+def _matches_chat_turn_receipt(doc, thread, operation, text):
+    """Only an exact user message in the requested operation confirms a send."""
+    turn = doc.get("turn") if isinstance(doc, dict) else None
+    row = turn.get("user_message") if isinstance(turn, dict) else None
+    return (isinstance(row, dict) and turn.get("id") == operation
+            and turn.get("thread_id") == row.get("thread_id") == thread
+            and row.get("role") == "user" and row.get("text") == text
+            and isinstance(row.get("id"), str) and _TASK_ID.fullmatch(row["id"]) is not None)
+
+
 def local_to_utc(text):
     # astimezone() applies the host's time zone for the specified local date.
     try:
@@ -1256,14 +1266,14 @@ class AssistantWindow:
         self.run("decide-proposal", lambda: self.api.request(thread_path(thread_id) + "/proposals",
                  {"id": identifier, "decision": decision}), done, notice="正在保存本机决定…")
 
-    def load_history(self, identifier):
+    def load_history(self, identifier, *, ready_notice="会话已就绪。"):
         self.history_number += 1
         version = self.history_number
         def show(doc):
             if self.chat_id == identifier and self.history_number == version:
                 self.write_history(doc.get("messages", []))
                 if "send" not in self.active:
-                    self.status.set("会话已就绪。")
+                    self.status.set(ready_notice)
         self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show)
 
     def write_history(self, messages, empty="当前没有消息。输入问题，即可开始。"):
@@ -1306,7 +1316,8 @@ class AssistantWindow:
         if {"send", "retry-turn", "attach-read"} & self.active:
             return
         initial = self.chat_id
-        text = self.compose.get("1.0", "end-1c").strip()
+        raw = self.compose.get("1.0", "end-1c")
+        text = raw.strip()
         if self.attachment_drafts.get(initial):
             if not as_chat:
                 self.send_chat_attachments(initial, text)
@@ -1333,12 +1344,15 @@ class AssistantWindow:
             if resume_enabled:
                 op = unacknowledged[2] if unacknowledged and unacknowledged[:2] == (identifier, text) else str(uuid4())
                 tracked.append((identifier, op))
-                return identifier, self.api.chat_post(thread_path(identifier) + "/turns", {"id":op,"text":text})
+                response = self.api.chat_post(thread_path(identifier) + "/turns", {"id": op, "text": text})
+                if not _matches_chat_turn_receipt(response, identifier, op, text):
+                    raise ClientError("未能核对这条消息的保存回执。")
+                return identifier, response
             return identifier, self.api.chat(identifier, text)
         def received(pair):
             identifier, doc = pair
             proposal_state = doc.get("status")
-            if tracked and (doc.get("turn") or {}).get("user_message"):
+            if tracked:
                 self.unacknowledged_turn = None
             if proposal_state in ("clarify", "proposal"):
                 if self.chat_id not in (initial, identifier):
@@ -1376,16 +1390,23 @@ class AssistantWindow:
             self.status.set(msg)
             if tracked and self.chat_id == tracked[0][0]:
                 identifier, op = tracked[0]
-                self.unacknowledged_turn = (identifier, text, op)
+                awaiting = (identifier, text, op)
+                self.unacknowledged_turn = awaiting
+                self.status.set(msg + " 请先核对已存消息或待继续回复，不要重复发送。")
+
                 def checked(doc):
-                    if self.chat_id != identifier or not (doc.get("turn") or {}).get("user_message"):
+                    if (self.chat_id != identifier or self.unacknowledged_turn != awaiting
+                            or "send" in self.active or not _matches_chat_turn_receipt(doc, identifier, op, text)):
                         return
-                    if self.unacknowledged_turn == (identifier, text, op):
-                        self.unacknowledged_turn = None
-                    if self.compose.get("1.0", "end-1c").strip() == text:
+                    self.unacknowledged_turn = None
+                    if (not self.attachment_drafts.get(identifier)
+                            and self.compose.get("1.0", "end-1c") == raw):
                         self.compose.delete("1.0", "end")
-                    self.load_history(identifier)
+                    saved = "已核对：这条消息已经保存，无需重发。"
+                    self.status.set(saved)
+                    self.load_history(identifier, ready_notice=saved)
                     self.load_tracked_turn(identifier)
+
                 self.run(("tracked-status", op), lambda: self.api.request(thread_path(identifier) + "/turns/" + op),
                          checked, on_error=lambda _: None)
             self.refresh()

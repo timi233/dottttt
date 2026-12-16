@@ -147,3 +147,23 @@ test('task switch invalidates old citation callbacks and late previews', async (
   assert.equal(h.el('sourceBody').textContent, '');
   assert.equal(h.citations().length, 2);
 });
+
+test('same-file proof changes cancel the old request and retire its button even after restoration', async () => {
+  const h = fixture(), t = task('a');
+  h.show(t);
+  const stale = h.citations()[1];
+  stale.focus(); stale.onclick();
+  const narrowed = task('a');
+  narrowed.result.word_citations.sources.pop();
+  h.show(narrowed);
+  assert.equal(h.calls[0].options.signal.aborted, true);
+  assert.equal(h.citations().length, 1);
+  stale.onclick();
+  h.show(t);
+  stale.onclick();
+  assert.equal(h.calls.length, 1);
+  await h.send(0, second);
+  assert.equal(h.el('sourcePreview').hidden, true);
+  assert.equal(h.el('sourceBody').textContent, '');
+  assert.equal(h.citations().length, 2);
+});

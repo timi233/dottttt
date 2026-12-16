@@ -94,11 +94,12 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   let inFlight = null;
   let phase = 'locked';
   let draft = '';
+  let draftIssue = null;
   let destroyed = false;
 
   function getView() {
     return Object.freeze({
-      phase, draft, question: operation?.text ?? '', reply: operation?.reply ?? '',
+      phase, draft, draftIssue, question: operation?.text ?? '', reply: operation?.reply ?? '',
       recovering: operation?.recovery === true,
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
       canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
@@ -115,6 +116,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     inFlight = null;
     operation = null;
     draft = '';
+    draftIssue = null;
     phase = revoked === true ? 'revoked' : 'locked';
     try { task?.abort(); } catch { /* Nothing retains results after detach. */ }
     try { oldLink?.unsubscribe?.(); } catch { /* A host callback cannot revive old data. */ }
@@ -173,11 +175,14 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function writeDraft(value) {
-    if (!WRITABLE.has(phase) || typeof value !== 'string' || value.length > MAX_INPUT * 2
-        || countScalars(value, MAX_INPUT) === null) return false;
-    draft = value;
+    if (!WRITABLE.has(phase) || typeof value !== 'string') return false;
+    // The user replaced the previous draft. Never silently restore or send
+    // that old text. Rejected input lives only in the editor for correction.
+    const size = value.length > MAX_INPUT * 2 ? MAX_INPUT + 1 : countScalars(value, MAX_INPUT * 2);
+    draftIssue = size === null ? 'invalid' : size > MAX_INPUT ? 'length' : null;
+    draft = draftIssue ? '' : value;
     emit();
-    return true;
+    return !draftIssue;
   }
 
   function stillAttached(match, item, active) {
@@ -278,7 +283,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   function offerRecovery(operationId) {
     // A trusted host may offer only a verified scope's existing unread
     // result. This is presentation only: do not fetch or submit anything.
-    if (destroyed || phase !== 'ready' || !link || !paired(link) || inFlight || operation || draft
+    if (destroyed || phase !== 'ready' || !link || !paired(link) || inFlight || operation || draft || draftIssue
         || typeof operationId !== 'string' || operationId.length !== 36 || !OP_ID.test(operationId)) return false;
     operation = {id: operationId, recovery: true, text: '', reply: '', received: false, relayAccepted: true};
     phase = 'relay_resume';
@@ -367,7 +372,7 @@ const MARKUP = `
       </section>
       <form class="mc-sheet mc-composer" data-el="form" autocomplete="off">
         <label class="mc-label" data-el="label">想接着说点什么？</label>
-        <p class="mc-help" data-el="help">这一条会发到桌面已授权的对话。</p>
+        <p class="mc-help" data-el="help" aria-live="polite">这一条会发到桌面已授权的对话。</p>
         <textarea data-el="draft" rows="4" placeholder="例如：继续刚才的讨论，先告诉我最重要的下一步。"
           autocomplete="off" spellcheck="false" autocapitalize="off" disabled></textarea>
         <div class="mc-controls">
@@ -503,7 +508,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     content.dataset.phase = view.phase;
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
-    if (elements.draft.value !== view.draft) elements.draft.value = view.draft;
+    elements.draft.setAttribute('aria-invalid', String(Boolean(view.draftIssue)));
+    if (!view.draftIssue && elements.draft.value !== view.draft) elements.draft.value = view.draft;
     // Keep the receipt next to the message, even when the separate
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
@@ -528,7 +534,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
     elements.count.hidden = !writable || !view.draft;
-    const hint = held ? '只能查看和选择原文，不能在本次审核下重新发送。'
+    const hint = view.draftIssue === 'length' ? '消息超过 ' + MAX_INPUT + ' 字，请缩短后再发送。'
+      : view.draftIssue ? '消息包含无效字符，请修改后再发送。'
+      : held ? '只能查看和选择原文，不能在本次审核下重新发送。'
       : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
     if (elements.help.textContent !== hint) elements.help.textContent = hint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);

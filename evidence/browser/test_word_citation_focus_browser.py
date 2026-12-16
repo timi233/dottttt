@@ -1,5 +1,8 @@
 """Real Chromium regression for a delayed, verified multi-Word citation read."""
+from contextlib import closing
+import json
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,21 +18,26 @@ from test_server import live
 # no replacement body, external URL, server sleep or fixture-only product mode.
 _GATE = """path => {
  const original = window.fetch.bind(window);
- const gate = {ready:false, armed:true, status:null, release:null};
+ const gate = {armed:true, release:null};
+ gate.status = new Promise(resolve => {gate.received = resolve;});
  window.__wordFocusGate = gate;
  window.fetch = async (input, init) => {
   const response = await original(input, init);
   if (gate.armed && input === path && init?.method === 'POST') {
    gate.armed = false;
-   gate.status = response.status;
    await new Promise(resolve => {
     gate.release = resolve;
-    gate.ready = true;
+    gate.received(response.status);
    });
   }
   return response;
  };
 }"""
+
+
+# Wait on the gate's observed response without CSP-sensitive eval polling.
+_WAIT = """() => Promise.race([window.__wordFocusGate.status,
+  new Promise(resolve => setTimeout(() => resolve(null), 5000))])"""
 
 
 @unittest.skipUnless(os.environ.get("CHROME"), "requires an existing Chromium binary")
@@ -90,8 +98,7 @@ class WordCitationFocusBrowser(unittest.TestCase):
                 second.focus()
                 with page.expect_request(lambda req: req.url == origin + path and req.method == "POST"):
                     second.press("Enter")
-                page.wait_for_function("window.__wordFocusGate.ready")
-                self.assertEqual(page.evaluate("window.__wordFocusGate.status"), 200)
+                self.assertEqual(page.evaluate(_WAIT), 200)
                 expect(page.locator("#sourceStatus")).to_have_text("正在核对本机原文…")
                 page.keyboard.press("Shift+Tab")
                 expect(first).to_be_focused()
@@ -110,6 +117,48 @@ class WordCitationFocusBrowser(unittest.TestCase):
                 expect(mark).to_be_focused()
                 page.locator("#sourceClose").press("Enter")
                 expect(second).to_be_focused()
+                # Same task and files, but a later snapshot has only a
+                # legacy, text-only receipt. No changed source response:
+                # the ordinary server still verifies the original BLOB.
+                with closing(sqlite3.connect(Path(tmp, "isolated.db"))) as db:
+                    saved, = db.execute("SELECT result FROM workbench_tasks WHERE id=?", (batch,)).fetchone()
+                    legacy = json.loads(saved)
+                    del legacy["word_citations"]
+
+                    def publish(result):
+                        with db:
+                            db.execute("UPDATE workbench_tasks SET result=? WHERE id=?", (result, batch))
+                        page.evaluate("() => refresh()")
+
+                    second.press("Enter")
+                    expect(mark).to_be_focused()
+                    publish(saved)
+                    expect(mark).to_be_focused()
+                    publish(json.dumps(legacy))
+                    expect(citations).to_be_hidden()
+                    expect(page.locator("#sourcePreview")).to_be_hidden()
+                    expect(page.locator("#sourceStatus")).to_be_empty()
+                    expect(mark).to_have_count(0)
+                    originals = page.locator("#sources button")
+                    expect(originals.nth(1)).to_have_attribute("aria-expanded", "false")
+
+                    # Manual original review has no dependency on the proof.
+                    originals.nth(1).press("Enter")
+                    expect(page.locator("#sourceBody")).to_contain_text("负责人：南组")
+                    publish(saved)
+                    expect(second).to_be_visible()
+                    expect(page.locator("#sourceBody")).to_contain_text("负责人：南组")
+                    expect(mark).to_have_count(0)
+
+                    page.evaluate(_GATE, path)
+                    second.press("Enter")
+                    self.assertEqual(page.evaluate(_WAIT), 200)
+                    publish(json.dumps(legacy))
+                    expect(citations).to_be_hidden()
+                    page.evaluate("window.__wordFocusGate.release()")
+                    expect(page.locator("#sourcePreview")).to_be_hidden()
+                    expect(page.locator("#sourceStatus")).to_be_empty()
+                    expect(mark).to_have_count(0)
                 self.assertEqual((outside, errors), ([], []))
             provider.assert_not_called()
 

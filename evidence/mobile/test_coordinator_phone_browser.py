@@ -79,6 +79,9 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             with self.subTest(width=width, height=height, mode=mode):
                 self.exercise(width, height, "ack-" + mode)
 
+    def test_invalid_replacement_never_submits_a_previous_draft(self):
+        self.exercise(320, 568, "invalid-draft")
+
     def exercise(self, width=390, height=844, recovery=None):
         require_isolation()
         chrome = Path(os.environ["CHROME"])
@@ -173,6 +176,68 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(page.locator("#connection-detail")).to_contain_text("该服务可以读取")
             check = page.get_by_role("button", name="查看回复")
             reply = page.locator("[data-el=reply]")
+            if recovery == "invalid-draft":
+                # Replace a valid draft in one input, like a paste. Rejecting
+                # the new value must never make the previous text sendable.
+                send = page.get_by_role("button", name="发送", exact=True)
+                previous = "这段内容已经作废。"
+                replacement = "甲" * 7999 + "🐸乙"
+                box.fill(previous)
+                expect(send).to_be_enabled()
+                box.fill(replacement)
+                box.press("Control+Enter")
+                box.evaluate("node => node.form.requestSubmit()")
+                self.assertEqual([packet["prompt"] for route, packet in events if route == SEND_ROUTE], [])
+                self.assertEqual(mailbox.desktop_exchange(desktop, "poll", {"scope": scope})["state"], "idle")
+                self.assertTrue(box.input_value() == replacement)
+                expect(box).to_have_attribute("aria-invalid", "true")
+                expect(page.locator("[data-el=help]")).to_contain_text("8000")
+                expect(page.locator("[data-el=help]")).to_be_in_viewport(ratio=1)
+                expect(send).to_be_disabled()
+                expect(page.locator("[data-el=count]")).to_be_hidden()
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+                # Disconnect must scrub even the rejected text held by the
+                # native editor. Reconnection must not restore the old draft.
+                old = box.element_handle()
+                page.locator("#connection-action").tap()
+                self.assertEqual(old.input_value(), "")
+                expect(box).to_have_value("")
+                page.locator("#connection-action").tap()
+                expect(box).to_be_enabled()
+                expect(box).to_have_value("")
+                expect(send).to_be_disabled()
+                expect(page.locator("[data-el=help]")).not_to_contain_text("8000")
+                self.assertNotIn(SEND_ROUTE, [r for r, _ in events])
+
+                # The accepted boundary is Unicode scalars, not UTF-16 units.
+                box.fill(previous)
+                box.evaluate("""(node, value) => {
+                    node.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+                    node.value = value;
+                    node.dispatchEvent(new InputEvent('input', {bubbles: true, isComposing: true}));
+                }""", replacement)
+                box.press("Control+Enter")
+                self.assertNotIn(SEND_ROUTE, [r for r, _ in events])
+                box.evaluate("node => node.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}))")
+                self.assertTrue(box.input_value() == replacement)
+                expect(send).to_be_disabled()
+                box.press("End")
+                box.press("Backspace")
+                corrected = replacement[:-1]
+                self.assertTrue(box.input_value() == corrected)
+                expect(box).not_to_have_attribute("aria-invalid", "true")
+                expect(page.locator("[data-el=count]")).to_have_text("0 字可用")
+                expect(send).to_be_enabled()
+                send.tap()
+                expect(check).to_be_visible()
+                claim = mailbox.desktop_exchange(desktop, "poll", {"scope": scope})
+                self.assertTrue(claim["prompt"] == corrected)
+                self.assertEqual([route for route, _ in events if route in {SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE}],
+                                 [SEND_ROUTE])
+                self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+                context.close()
+                return
             if recovery is not None:
                 self.cold(context, page, origin, events, record, bridge, pair, mailbox, holder, paired,
                           clock, scope, desktop, phone, recovery)

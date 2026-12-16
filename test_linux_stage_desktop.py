@@ -177,6 +177,7 @@ class LinuxStageDesktopTests(TestCase):
         asset.write_bytes(initial)
         extra = self.dest / "usr/share/extra"
         extra.mkdir()
+        extra.chmod(0o755)  # Exercise the unexpected path, not an inherited umask.
         with self.assertRaisesRegex(stage.StageError, "staged desktop entry"):
             stage.inspect_stage(self.dest)
         self.assertTrue(extra.is_dir())

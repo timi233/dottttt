@@ -432,6 +432,11 @@ function drawWordCitations(task,withheld){
   &&files.every(file=>typeof file?.filename==='string'&&/\.docx$/i.test(file.filename)&&/^[a-f0-9]{64}$/.test(file.sha256));
  const key=valid?JSON.stringify([sourceSet,entries]):'';
  if(key===wordCitationKey)return;
+ // A task refresh can retire the typed receipt without changing the files.
+ // Invalidate only jumps from that receipt, not an independently opened original.
+ if(sourceReturn&&Array.from(bar.children).includes(sourceReturn)){
+  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
+ }
  wordCitationKey=key;bar.replaceChildren();bar.hidden=true;
  if(!key)return;
  const sourceKey=sourceSet;
@@ -449,7 +454,7 @@ function drawWordCitations(task,withheld){
   button.textContent='查看附件 '+(index+1)+' · 正文第 '+citation.paragraph+' 段';
   button.setAttribute('aria-controls','sourcePreview');
   button.onclick=()=>{
-   if(selected!==task.batch_id||sourceSet!==sourceKey)return;
+   if(selected!==task.batch_id||sourceSet!==sourceKey||wordCitationKey!==key||!button.isConnected)return;
    el('hashes').open=true;sourceOpeners[index](citation,button);
   };
   bar.append(button);bar.hidden=false;

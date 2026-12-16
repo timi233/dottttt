@@ -27,6 +27,7 @@ jobs:
       - name: Install Python/Tk and a disposable display from signed Ubuntu archives
         shell: bash
         run: |
+          python3 -IB .github/ci/test-ubuntu-source-index.py
           . /etc/os-release
           test "$ID" = ubuntu
           test "$VERSION_CODENAME" = noble
@@ -59,7 +60,6 @@ jobs:
           apt_scope=(
             -o "Dir::Etc::sourcelist=$scope/ubuntu.sources"
             -o "Dir::Etc::sourceparts=$scope/empty"
-            -o "Dir::State::lists=$scope/lists"
             -o "Dir::Cache::archives=$scope/archives"
             -o Dir::Cache::pkgcache=
             -o Dir::Cache::srcpkgcache=
@@ -67,8 +67,26 @@ jobs:
             -o Acquire::AllowDowngradeToInsecureRepositories=false
             -o APT::Get::AllowUnauthenticated=false
           )
-          sudo apt-get "${apt_scope[@]}" -o APT::Update::Error-Mode=any -q update
-          sudo apt-get "${apt_scope[@]}" install -y --no-install-recommends python3-tk openssl xvfb xauth
+          # Never install against the partial lists of a failed update.
+          lists=$scope/lists
+          update_indexes() {
+            sudo LC_ALL=C apt-get "${apt_scope[@]}" -o "Dir::State::lists=$lists" \
+              -o APT::Update::Error-Mode=any "$@" -q update
+          }
+          if report=$(update_indexes 2>&1); then
+            printf '%s\n' "$report"
+          else
+            status=$?
+            printf '%s\n' "$report" >&2
+            if [[ $status != 100 ]] || ! printf '%s\n' "$report" | python3 -IB .github/ci/ubuntu-source-index.py; then
+              exit "$status"
+            fi
+            echo 'Ubuntu Packages.xz size mismatch; refreshing signed indexes once.'
+            lists=$scope/fresh
+            mkdir -m 0755 "$lists"
+            update_indexes -o Acquire::Retries=0 -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0
+          fi
+          sudo apt-get "${apt_scope[@]}" -o "Dir::State::lists=$lists" install -y --no-install-recommends python3-tk openssl xvfb xauth
       - name: Verify offline attachment coverage and claim provenance
         timeout-minutes: 2
         run: |
