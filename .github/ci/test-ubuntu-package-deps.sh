@@ -13,16 +13,54 @@ test "$LC_ALL:$DEBIAN_FRONTEND" = C:noninteractive
 for option in Acquire::AllowInsecureRepositories=false Acquire::AllowDowngradeToInsecureRepositories=false APT::Get::AllowUnauthenticated=false APT::Get::Fix-Missing=false; do
     case " $* " in *" -o $option "*) ;; *) exit 96 ;; esac
 done
+index_error() {
+    origin=archive.ubuntu.com
+    path=/ubuntu/dists/noble-updates/main/binary-amd64/Packages.gz
+    received=1915025
+    expected=1915045
+    case "$SCENARIO" in
+        index_bad_host) origin=archive.ubuntu.com.invalid ;;
+        index_wrong_path) path=/ubuntu/dists/noble-updates/main/binary-amd64/by-hash/SHA256/fake ;;
+        index_wrong_arch) path=/ubuntu/dists/noble-updates/main/binary-arm64/Packages.gz ;;
+        index_wrong_suite) path=/ubuntu/dists/focal-updates/main/binary-amd64/Packages.gz ;;
+        index_same_sizes) received=1915045 ;;
+        index_mixed_signature) echo 'W: GPG error: NO_PUBKEY deadbeef' >&2 ;;
+        index_expired) echo 'E: Release file is expired' >&2 ;;
+        index_mixed_hash) echo 'E: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble-updates/restricted/binary-amd64/Packages.gz  Hash Sum mismatch' >&2 ;;
+        index_fake_marker) echo 'E: Mirror sync in progress?' >&2; exit 100 ;;
+    esac
+    echo "E: Failed to fetch http://$origin$path  File has unexpected size ($received != $expected). Mirror sync in progress? [IP: 91.189.91.82 80]" >&2
+    echo '   Hashes of expected file:' >&2
+    if [ "$SCENARIO" = index_bad_expected ]; then expected=1915010; fi
+    echo "    - Filesize:$expected [weak]" >&2
+    if [ "$SCENARIO" != index_no_hash ]; then
+        echo '    - SHA256:c2eabc4d8ae86b5d217c1ebed8e8896bc9b80eb481bd770a232abd83c616c865' >&2
+    fi
+    echo '    - SHA1:4d54209261d63e542f455f6936ede0d319534512 [weak]' >&2
+    echo '    - MD5Sum:a85449a9b256a2d42920c5888d819260 [weak]' >&2
+    if [ "$SCENARIO" != index_no_release ]; then
+        echo '   Release file created at: Wed, 16 Dec 2026 15:39:10 +0000' >&2
+    fi
+    echo 'E: Some index files failed to download. They have been ignored, or old ones used instead.' >&2
+    if [ "$SCENARIO" = index_wrong_status ]; then exit 1; fi
+    exit 100
+}
 case " $* " in
     *' update '*)
         case " $* " in *' -o APT::Update::Error-Mode=any '*) ;; *) exit 96 ;; esac
         case " $* " in
             *' -o Acquire::http::No-Cache=true -o Acquire::http::Max-Age=0 -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0 '*)
                 echo refresh >>"$TMP_APT_TEST/trace"
-                if [ "$SCENARIO" = bad_refresh ]; then echo 'E: Invalid archive signature' >&2; exit 100; fi
+                case "$SCENARIO" in
+                    bad_refresh|index_bad_refresh) echo 'E: Invalid archive signature' >&2; exit 100 ;;
+                    index_repeat) index_error ;;
+                esac
                 ;;
             *) echo update >>"$TMP_APT_TEST/trace"
-                if [ "$SCENARIO" = bad_update ]; then echo 'E: Invalid archive signature' >&2; exit 100; fi
+                case "$SCENARIO" in
+                    bad_update) echo 'E: Invalid archive signature' >&2; exit 100 ;;
+                    index_*) index_error ;;
+                esac
                 ;;
         esac
         exit 0 ;;
@@ -35,7 +73,7 @@ case " $* " in
         exit 0 ;;
     *' -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true --download-only '*)
         echo redownload >>"$TMP_APT_TEST/trace"
-        if [ "$SCENARIO" != repeat ]; then exit 0; fi ;;
+        case "$SCENARIO" in repeat|index_404_after_sync) ;; *) exit 0 ;; esac ;;
     *' --download-only '*)
         echo download >>"$TMP_APT_TEST/trace"
         if [ "$SCENARIO" = ok ] || [ "$SCENARIO" = dpkg ]; then exit 0; fi ;;
@@ -98,3 +136,20 @@ run_case no_fetch 100 'update download'
 run_case wrong_status 1 'update download'
 run_case bad_update 100 'update'
 run_case dpkg 100 'update download install'
+run_case index_sync 0 'update refresh redownload install'
+run_case index_repeat 100 'update refresh'
+run_case index_bad_refresh 100 'update refresh'
+run_case index_404_after_sync 100 'update refresh redownload'
+run_case index_mixed_signature 100 'update'
+run_case index_mixed_hash 100 'update'
+run_case index_expired 100 'update'
+run_case index_bad_host 100 'update'
+run_case index_wrong_path 100 'update'
+run_case index_wrong_arch 100 'update'
+run_case index_wrong_suite 100 'update'
+run_case index_same_sizes 100 'update'
+run_case index_no_hash 100 'update'
+run_case index_bad_expected 100 'update'
+run_case index_no_release 100 'update'
+run_case index_fake_marker 100 'update'
+run_case index_wrong_status 1 'update'

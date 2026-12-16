@@ -28,8 +28,85 @@ only_official_archive_404() {
     '
 }
 
-apt_ci -o APT::Update::Error-Mode=any update
-if output=$(apt_ci --download-only install -y --no-install-recommends "$@" 2>&1); then
+only_official_index_sync() {
+    # APT's diagnostic is only a retry hint, not proof of mirror health.
+    # Require the exact failure, expected size and SHA-256 from APT, and
+    # no additional errors. Do not accept a by-hash object mismatch.
+    awk '
+        /^E: Failed to fetch / {
+            if (pending) other = 1
+            url = $5
+            detail = $0
+            sub(/^E: Failed to fetch [^[:space:]]+[[:space:]]+/, "", detail)
+            if (url !~ /^https?:\/\/(archive\.ubuntu\.com\/ubuntu\/dists\/noble-updates|security\.ubuntu\.com\/ubuntu\/dists\/noble-security)\/(main|restricted|universe|multiverse)\/binary-amd64\/Packages\.gz$/ ||
+                detail !~ /^File has unexpected size \([0-9]+ != [0-9]+\)\. Mirror sync in progress\?([[:space:]]+\[IP: [[:xdigit:].:]+ [0-9]+\])?$/) {
+                other = 1
+                next
+            }
+            seen = 1
+            actual = $10
+            wanted = $12
+            sub(/^\(/, "", actual)
+            sub(/\)\.$/, "", wanted)
+            if (actual == wanted) other = 1
+            pending = 1
+            expected = size_ok = digest_ok = 0
+            next
+        }
+        pending && /^[[:space:]]+Hashes of expected file:$/ {
+            expected = 1
+            next
+        }
+        pending && expected && /^[[:space:]]+- Filesize:[0-9]+ \[weak\]$/ {
+            size_ok = (substr($2, 10) == wanted)
+            next
+        }
+        pending && expected && /^[[:space:]]+- SHA256:[[:xdigit:]]+$/ {
+            digest_ok = (length($2) == 71)
+            next
+        }
+        pending && /^[[:space:]]+Release file created at: .+$/ {
+            if (!(expected && size_ok && digest_ok)) other = 1
+            pending = 0
+            next
+        }
+        /^E: Some index files failed to download\. They have been ignored, or old ones used instead\.$/ {
+            summary = 1
+            next
+        }
+        /^[WEN]:/ || /^WARNING:/ || /Hash Sum mismatch|NO_PUBKEY|BADSIG|EXPKEYSIG/ { other = 1 }
+        END { exit !(seen && summary && !pending && !other) }
+    '
+}
+
+revalidate_signed_indexes() {
+    apt_ci -o APT::Update::Error-Mode=any \
+        -o Acquire::http::No-Cache=true -o Acquire::http::Max-Age=0 \
+        -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0 update
+}
+
+download_with_cache_revalidation() {
+    apt_ci -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true \
+        --download-only install -y --no-install-recommends "$@"
+}
+
+index_revalidated=false
+if output=$(apt_ci -o APT::Update::Error-Mode=any update 2>&1); then
+    printf '%s\n' "$output"
+else
+    status=$?
+    printf '%s\n' "$output" >&2
+    if [ "$status" -ne 100 ] || ! printf '%s\n' "$output" | only_official_index_sync; then
+        exit "$status"
+    fi
+    printf '%s\n' 'Ubuntu archive returned a package index size mismatch during sync. Revalidating signed indexes once.' >&2
+    revalidate_signed_indexes
+    index_revalidated=true
+fi
+# Both causes share one refresh budget for these runtime dependencies.
+if [ "$index_revalidated" = true ]; then
+    download_with_cache_revalidation "$@"
+elif output=$(apt_ci --download-only install -y --no-install-recommends "$@" 2>&1); then
     printf '%s\n' "$output"
 else
     status=$?
@@ -38,11 +115,8 @@ else
         exit "$status"
     fi
     printf '%s\n' 'Ubuntu archive returned an HTTP 404 for a package. Revalidating signed indexes once.' >&2
-    apt_ci -o APT::Update::Error-Mode=any \
-        -o Acquire::http::No-Cache=true -o Acquire::http::Max-Age=0 \
-        -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0 update
-    apt_ci -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true \
-        --download-only install -y --no-install-recommends "$@"
+    revalidate_signed_indexes
+    download_with_cache_revalidation "$@"
 fi
 # No second package fetch (or dpkg retry). APT uses the same authenticated
 # indexes and cached package objects for this only installation attempt.

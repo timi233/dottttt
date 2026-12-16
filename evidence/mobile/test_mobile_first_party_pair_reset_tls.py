@@ -178,6 +178,8 @@ class ActualInvalidCookieReset(unittest.TestCase):
                 self.assertEqual(original.owner_controls.allow(old, self.shared, confirmed=True).state, "allowed")
                 page.get_by_role("button", name="检查连接", exact=True).tap()
                 expect(page.get_by_text("已核对当前会话", exact=True)).to_be_visible()
+                setup_guide = page.get_by_role("region", name="先在电脑上操作")
+                expect(setup_guide).to_be_hidden()
                 expect(page.get_by_role("link", name="打开配对页")).to_be_hidden()
 
             # The original listener really stopped. Before the desktop can
@@ -186,6 +188,7 @@ class ActualInvalidCookieReset(unittest.TestCase):
             page.get_by_role("button", name="检查连接", exact=True).tap()
             expect(page.get_by_text("暂时联系不上电脑", exact=True)).to_be_visible()
             expect(page.locator("#connection-detail")).to_contain_text("使用电脑给你的最新地址")
+            expect(setup_guide).to_be_hidden()
             expect(page.get_by_role("link", name="打开配对页")).to_be_hidden()
 
             with self.open(port) as restarted:
@@ -196,7 +199,10 @@ class ActualInvalidCookieReset(unittest.TestCase):
                     page.goto(restarted.origin + pair_test.CHAT, wait_until="domcontentloaded")
                 self.assertEqual(check.value.status, 403)
                 expect(page.get_by_text("未获得续聊权限", exact=True)).to_be_visible()
-                expect(page.locator("#connection-detail")).to_contain_text("若已配对")
+                expect(page.locator("#connection-detail")).to_contain_text("这台手机暂不能发消息")
+                expect(setup_guide).to_be_visible()
+                expect(setup_guide.get_by_text("还未配对，或原配对失效", exact=True)).to_be_visible()
+                expect(setup_guide.get_by_text("已经配对", exact=True)).to_be_visible()
                 expect(page.get_by_role("textbox", name="想接着说点什么？")).to_be_disabled()
                 pairing = page.get_by_role("link", name="打开配对页", exact=True)
                 expect(pairing).to_have_attribute("href", pair_test.PAIR)
