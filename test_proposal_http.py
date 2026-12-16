@@ -15,9 +15,12 @@ _CHILD = """
 from pathlib import Path
 import sys
 from threading import Thread
+
+print("fixture: importing server", file=sys.stderr, flush=True)
 from server import serve
 
 def publish(app):
+    print("fixture: server ready, publishing port marker", file=sys.stderr, flush=True)
     # The parent closes the pipe on success, startup failure or test failure.
     def stop_on_eof():
         sys.stdin.buffer.read(1)
@@ -28,6 +31,7 @@ def publish(app):
     staged.write_text(str(app.server_port), encoding="ascii")
     staged.replace(ready)
 
+print("fixture: entering serve", file=sys.stderr, flush=True)
 serve(Path(sys.argv[1]), 0, on_ready=publish)
 """
 
@@ -38,14 +42,20 @@ def local_app(db):
     # objects belonging to the unittest process on a server worker thread.
     with TemporaryDirectory() as control:
         ready = Path(control) / "port"
-        with (Path(control) / "startup.log").open("w+b") as log, subprocess.Popen(
+        log_path = Path(control) / "startup.log"
+        with log_path.open("wb") as log, subprocess.Popen(
             [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready)],
             cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE,
             stdout=log, stderr=subprocess.STDOUT,
         ) as child:
             def diagnostics():
-                log.seek(0)
-                return log.read(8192).decode("utf-8", errors="replace").strip()
+                # Independent reader: do not move the child's output position.
+                try:
+                    with log_path.open("rb") as snapshot:
+                        excerpt = snapshot.read(8192).decode("utf-8", errors="replace").strip()
+                except OSError as exc:
+                    return f"startup log unavailable ({type(exc).__name__})"
+                return excerpt or "no child output"
 
             completed = False
             try:
@@ -54,7 +64,7 @@ def local_app(db):
                     if child.poll() is not None:
                         raise RuntimeError(f"local server failed to start: {diagnostics()}")
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("local server did not publish its loopback port")
+                        raise TimeoutError(f"local server did not publish its loopback port: {diagnostics()}")
                     time.sleep(0.025)
                 yield int(ready.read_text(encoding="ascii"))
                 completed = True

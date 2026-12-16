@@ -119,6 +119,10 @@ class MobilePairingDialogTests(unittest.TestCase):
         self.assertTrue(self.panel._invite_button.instate(["disabled"]))
         self.assertTrue(self.panel._revoke_all_button.instate(["disabled"]))
         self.assertEqual(self.panel._status.get(), "手机未连接 · 私有连接未启用")
+        self.assertEqual(self.panel._invite_button.winfo_manager(), "")
+        self.assertEqual(self.panel._device_frame.winfo_manager(), "")
+        self.assertEqual(self.panel._revoke_all_button.winfo_manager(), "")
+        self.assertIsNone(self.panel._timer)
         self.assertEqual(self.panel._invite_secret.get(), "")
         self.assertIsNone(self.sessions.pending_pair())
 

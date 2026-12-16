@@ -55,13 +55,14 @@ class MobilePairingDialog(tk.Toplevel):
         outer.pack(fill="both", expand=True)
         ttk.Label(outer, text="手机与设备", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
         ttk.Label(outer, textvariable=self._status).pack(anchor="w", pady=(4, 2))
-        ttk.Label(
-            outer, wraplength=436, justify="left",
-            text="配对后，手机只能查看明确授权的任务状态。配对不代表设备在线，也不会自动共享聊天或文件。",
-        ).pack(anchor="w", pady=(0, 10))
+        help_text = ("配对后，手机只能查看明确授权的任务状态。配对不代表设备在线，也不会自动共享聊天或文件。"
+                     if self._injected else
+                     "当前启动不能配对手机，也不能从手机发送消息或查看回复。电脑上的本地会话不受影响。")
+        ttk.Label(outer, wraplength=436, justify="left", text=help_text).pack(anchor="w", pady=(0, 10))
 
         self._invite_button = ttk.Button(outer, text="生成一次性邀请码", command=self._new_invite)
-        self._invite_button.pack(anchor="w")
+        if self._injected:
+            self._invite_button.pack(anchor="w")
         self._invite_frame = ttk.LabelFrame(outer, text="一次性邀请码", padding=8)
         ttk.Label(self._invite_frame, textvariable=self._invite_secret,
                   font="TkFixedFont", wraplength=420).pack(anchor="w")
@@ -84,12 +85,15 @@ class MobilePairingDialog(tk.Toplevel):
         self._code_entry.bind("<Return>", self._approve_from_keyboard)
 
         self._device_frame = ttk.LabelFrame(outer, text="已配对设备", padding=8)
-        self._device_frame.pack(fill="x", pady=(10, 6))
+        if self._injected:
+            self._device_frame.pack(fill="x", pady=(10, 6))
         footer = ttk.Frame(outer)
         footer.pack(fill="x")
         self._revoke_all_button = ttk.Button(footer, text="解除全部配对", command=self._revoke_all)
-        self._revoke_all_button.pack(side="left")
-        ttk.Button(footer, text="关闭", command=self.destroy).pack(side="right")
+        if self._injected:
+            self._revoke_all_button.pack(side="left")
+        close = ttk.Button(footer, text="关闭", command=self.destroy)
+        close.pack(side="right")
         ttk.Label(outer, textvariable=self._notice, wraplength=436,
                   justify="left").pack(fill="x", pady=(8, 0))
 
@@ -97,7 +101,13 @@ class MobilePairingDialog(tk.Toplevel):
         self.bind("<Escape>", lambda event: self.destroy())
         self.bind("<Unmap>", self._on_unmap, add="+")
         self.deiconify()
-        self._tick()
+        if self._injected:
+            self._tick()
+        else:
+            # An unconfigured dialog has no live state or actionable controls.
+            self._refresh()
+            close.focus_set()
+            self.bind("<Return>", lambda event: self.destroy())
 
     def _tick(self):
         self._timer = None

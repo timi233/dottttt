@@ -116,6 +116,52 @@ class InstalledSeamTests(unittest.TestCase):
         self.assertEqual(self.accept(request, reply), WITHHELD)
         self.assertEqual(self.accept(next_request, next_reply)["status"], "verified_fixture")
 
+    def test_owner_revokes_after_mock_dispatch_even_when_reply_is_fully_valid(self):
+        ticket = self.install()
+        request, reply = self.dispatch(ticket)
+        self.model.assert_called_once_with(request)
+        # Trusted effective task state changes after dispatch while the
+        # sources, budgets and returned evidence would still pass.
+        self.assertTrue(self.case.revoke(ticket))
+        self.assertFalse(self.case.revoke(ticket))
+        self.assertEqual(self.accept(request, reply), WITHHELD)
+        self.assertEqual(self.accept(request, reply), WITHHELD)
+        self.assertEqual(self.dispatch(ticket), (None, None))
+
+        fresh_ticket = self.install()
+        fresh_request, fresh_reply = self.dispatch(fresh_ticket)
+        self.assertEqual(fresh_request, request)
+        self.assertIsNot(fresh_request, request)
+        self.assertEqual(fresh_reply, reply)
+        self.assertFalse(self.case.revoke(ticket))
+        self.assertEqual(self.accept(request, reply), WITHHELD)
+        self.assertEqual(self.accept(fresh_request, fresh_reply)["status"], "verified_fixture")
+        self.assertEqual(self.accept(fresh_request, fresh_reply), WITHHELD)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_replacing_attempt_does_not_allow_its_late_verified_subset(self):
+        old_ticket = self.install()
+        old_request, _ = self.dispatch(old_ticket)
+        new_ticket = self.install()
+        new_request, new_reply = self.dispatch(new_ticket)
+        self.assertEqual(new_request, old_request)
+        self.assertIsNot(new_request, old_request)
+        # One good slot, one wrong same-value reference; the public-shaped
+        # result is exactly the neutral reason, not even the verified slot.
+        self.assertEqual(self.accept(old_request, mock_reply(wrong=True)), WITHHELD)
+        self.assertEqual(self.accept(old_request, new_reply), WITHHELD)
+        self.assertFalse(self.case.revoke(old_ticket))
+        self.assertEqual(self.accept(new_request, mock_reply(wrong=True)), WITHHELD)
+        self.assertEqual(self.accept(new_request, new_reply), WITHHELD)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_revoking_pending_ticket_never_dispatches_the_mock(self):
+        ticket = self.install()
+        self.assertFalse(self.case.revoke(object()))
+        self.assertTrue(self.case.revoke(ticket))
+        self.assertEqual(self.dispatch(ticket), (None, None))
+        self.model.assert_not_called()
+
     def test_wrong_second_slot_and_changed_budget_accept_neither_subanswer(self):
         request, _ = self.dispatch(self.install())
         self.assertEqual(self.accept(request, mock_reply(wrong=True)), WITHHELD)

@@ -37,6 +37,9 @@ jobs:
       - name: Verify selected App and real Workbench owner on native NTFS
         timeout-minutes: 2
         run: python -S -B -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(['test_mobile_windows_owned_sqlite_scope', 'test_mobile_windows_sqlite_scope_rollback'])); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 5 and not result.skipped else 1)"
+      - name: Verify synthetic lease revocation with real SQLite rollback
+        timeout-minutes: 2
+        run: python -S -B -c "import unittest; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('test_mobile_windows_sqlite_commit_guard')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 4 and not result.skipped else 1)"
       - name: Run regression tests
         run: python -m unittest discover -v --durations 12
       - name: Run real HTTP smoke

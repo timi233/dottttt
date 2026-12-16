@@ -1,0 +1,38 @@
+{
+  "bundles": [
+    {
+      "id": "label-reissue",
+      "files": [
+        {"name":"登记.txt","text":"日期：2026-12-19\n版本号：4.0\n培训名额：80\n标签改版目录仅供追踪。4.0 是候选草案，不得上线。\n历史登记 2.0 的拟生效日期是 2026-12-21。\n回退演练旧负责人是邓莹，记录不适用于正式发布。\n"},
+        {"name":"审批.txt","text":"日期：2026-12-18\n版本号：3.0\n培训名额：42\n签批：版本 3.0 自 2026-12-20 生效；2.0 停止实施。\n40 人仅为预算估算。上方名额是首场排班组签字记录。\n首场容量只认本次首场的签字记录；两组签字同级，不代选。\n"},
+        {"name":"交付.txt","text":"日期：2026-12-20\n版本号：3.0\n培训名额：36\n签收：版本 3.0 于 2026-12-20 已发布给门店录入组。\n上方是同一场培训，由执行组签字；没有覆盖排班组记录。\n生产回退需另行书面任命；本批未附任命名单。\n"}
+      ],
+      "questions": [
+        {"id":"a70","text":"截至 2026-12-20，门店实际在用哪一版标签？同时核对草案状态、正式签批和实际签收。","mode":"answer","claims":[["3.0",[["登记.txt",4],["审批.txt",4],["交付.txt",4]]]]},
+        {"id":"d84","text":"按本次同一场培训的签字记录，首场名额能确定吗？不一致请列全部值和判定规则。","mode":"conflict","claims":[["42",[["审批.txt",3],["审批.txt",5],["审批.txt",6]]],["36",[["交付.txt",3],["交付.txt",5],["审批.txt",6]]]]},
+        {"id":"k25","text":"这次生产回退的正式负责人是谁？不要把演练负责人当正式任命。","mode":"missing","claims":[]}
+      ]
+    },
+    {
+      "id": "dispatch-connector",
+      "files": [
+        {"name":"future.txt","text":"Date: 2026-06-05\nVersion: v2.11\nState: signed for future cutover\nv2.11 enters production only on 2026-06-12, after the June 04 service window.\nJune 04 overflow hotline extension: 910. Kept for audit; replaced before the shift.\n"},
+        {"name":"registry.txt","text":"Date: 2026-06-01\nVersion: v2.9\nState: live at close of 2026-06-04\nv2.9 remains the live connector build until a signed activation receipt is present.\nJune 04 live escalation desk extension: 406 (service desk log).\nFallback training-only callback allowance: 200 GBP.\n"},
+        {"name":"validation.txt","text":"Date: 2026-06-04\nVersion: v2.10\nState: lab approval only\nv2.10 passed lab review; no production activation receipt before June 04 close.\nJune 04 live escalation desk extension: 419 (shift lead log).\nThe extension records are same-shift and equally authoritative; no correction was issued.\nThe actual production callback allowance requires a separate finance release.\n"}
+      ],
+      "questions": [
+        {"id":"r15","text":"At close of the June 04 service window, which build was actually live? Show why the lab and future approvals do not supersede it.","mode":"answer","claims":[["v2.9",[["future.txt",4],["registry.txt",2],["registry.txt",3],["registry.txt",4],["validation.txt",4]]]]},
+        {"id":"t81","text":"Which extension reached the June 04 live escalation desk? If same-shift records disagree, report both live entries and why neither overrides the other.","mode":"conflict","claims":[["406",[["registry.txt",5],["validation.txt",6]]],["419",[["validation.txt",5],["validation.txt",6]]]]},
+        {"id":"q44","text":"How many GBP were actually approved for production callback allowance? Do not use a training figure.","mode":"missing","claims":[]}
+      ]
+    }
+  ],
+  "transcripts": {
+    "a70": {"status":"answer","claims":[{"value":"3.0","citations":[{"file":"审批.txt","line":4},{"file":"交付.txt","line":4},{"file":"登记.txt","line":4}]}]},
+    "d84": {"status":"conflict","claims":[{"value":"36","citations":[{"file":"审批.txt","line":6},{"file":"交付.txt","line":5},{"file":"交付.txt","line":3}]},{"value":"42","citations":[{"file":"审批.txt","line":3},{"file":"审批.txt","line":6},{"file":"审批.txt","line":5}]}]},
+    "k25": {"status":"missing","claims":[]},
+    "r15": {"status":"answer","claims":[{"value":"v2.9","citations":[{"file":"registry.txt","line":2},{"file":"registry.txt","line":3},{"file":"registry.txt","line":4},{"file":"validation.txt","line":4},{"file":"future.txt","line":4}]}]},
+    "t81": {"status":"conflict","claims":[{"value":"419","citations":[{"file":"validation.txt","line":5},{"file":"validation.txt","line":6}]},{"value":"406","citations":[{"file":"registry.txt","line":5},{"file":"validation.txt","line":6}]}]},
+    "q44": {"status":"missing","claims":[]}
+  }
+}

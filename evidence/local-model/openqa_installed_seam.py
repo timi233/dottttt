@@ -81,6 +81,15 @@ class InstalledFixture:
         self._pending = ticket, limits, complete
         return ticket
 
+    def revoke(self, ticket):
+        """The trusted mock owner cancels only this synthetic attempt."""
+        pending = self._pending is not None and ticket is self._pending[0]
+        dispatched = self._dispatched is not None and ticket is self._dispatched[0]
+        if not (pending or dispatched):
+            return False
+        self._pending = self._dispatched = None
+        return True
+
     def dispatch(self, ticket, manifest, blobs, *, per_source, total):
         if self._pending is None or ticket is not self._pending[0]:
             return None
@@ -91,13 +100,13 @@ class InstalledFixture:
                 or _complete_snapshot(manifest, blobs, limits) != prior):
             return None
         request = _Dispatch(FIXTURE, QUESTION, prior)
-        self._dispatched = request, limits, prior
+        self._dispatched = ticket, request, limits, prior
         return request
 
     def accept_response(self, request, manifest, blobs, raw_reply, *, per_source, total):
-        if self._dispatched is None or request is not self._dispatched[0]:
+        if self._dispatched is None or request is not self._dispatched[1]:
             return accept_slots(None)
-        _, prior_limits, prior = self._dispatched
+        _, _, prior_limits, prior = self._dispatched
         self._dispatched = None  # success, invalid reply and source drift are all terminal
         limits = per_source, total
         if (not _limits_equal(limits, prior_limits)
