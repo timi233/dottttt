@@ -270,6 +270,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     else:
                         self.send(page, message)
                     expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                    expect(page.locator("[data-el=questionToggle]")).to_be_hidden()
                     self.assertEqual(len(captured()), call_before + 1)
                     # Cached SEND and REPLY tokens need no repeated bootstrap.
                     self.assertEqual(sum(r[:2] == (BOOTSTRAP_ROUTE, 200) for r in selected.record()), boot_before + 1)
@@ -704,6 +705,54 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     self.assertEqual(len({r[2] for r in rows if r[0] != BOOTSTRAP_ROUTE}), 1)
                     self.assertEqual(attempts.count(SEND_ROUTE), 1)
                     self.assertEqual(len(captured()), calls + 1)
+                    self.no_leak(page, attempts)
+                    context.close()
+
+    def test_long_question_keeps_receipt_and_reply_in_view_without_resending(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            for width, height in ((320, 568), (390, 844), (430, 932)):
+                with self.subTest(width=width):
+                    context, page, attempts = self.page(wire, width)
+                    page.set_viewport_size({"width": width, "height": height})
+                    self.allow(context, page, wire, workspace, controls)
+                    calls = len(captured())
+                    # Exercise both hard line breaks and a long unbroken word.
+                    message = "多行文本样本。\n" * 65 if width != 390 else "ABC123" * 120
+                    self.box(page).fill(message)
+                    send = page.get_by_role("button", name="发送", exact=True)
+                    expect(send).to_be_in_viewport(ratio=1)
+                    wire.drop_reply_ack.set()
+                    send.tap()
+                    check = page.locator("[data-el=check]")
+                    for item in (check, page.locator("[data-el=status]")):
+                        expect(item).to_be_in_viewport(ratio=1)
+                    question = page.locator("[data-el=question]")
+                    toggle = page.get_by_role("button", name="展开全文")
+                    expect(toggle).to_have_attribute("aria-expanded", "false")
+                    self.assertEqual(toggle.get_attribute("aria-controls"), question.get_attribute("id"))
+                    self.assertGreaterEqual(toggle.bounding_box()["height"], 44)
+                    self.assertEqual(question.text_content(), message)
+                    self.assertTrue(question.evaluate("e => e.scrollHeight > e.clientHeight"))
+                    previous = list(attempts)
+                    toggle.tap()
+                    collapse = page.get_by_role("button", name="收起全文")
+                    expect(collapse).to_have_attribute("aria-expanded", "true")
+                    self.assertTrue(question.evaluate("e => e.scrollHeight <= e.clientHeight + 1"))
+                    collapse.tap()
+                    expect(check).to_be_in_viewport(ratio=1)
+                    self.assertEqual(previous, attempts)
+                    check.tap()
+                    reply = page.locator("[data-el=reply]")
+                    expect(reply).to_have_text(_ANSWER)
+                    expect(reply).to_be_in_viewport(ratio=1)
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    self.assertEqual(attempts.count(SEND_ROUTE), 1)
+                    self.assertEqual(attempts.count(REPLY_ROUTE), 2)
+                    self.assertEqual(len(captured()), calls + 1)
+                    self.assertEqual(captured()[-1][1]["messages"][-1]["content"], message)
+                    page.get_by_role("button", name="断开此页").tap()
+                    expect(question).to_have_text("")
+                    expect(page.locator("[data-el=questionToggle]")).to_be_hidden()
                     self.no_leak(page, attempts)
                     context.close()
 

@@ -362,6 +362,9 @@ class OutboundTransportAcceptance(unittest.TestCase):
                 self.assertTrue(owner.revoke(review))
             elif which == "identity":
                 identity.revoke()
+            elif which == "workspace":
+                root = self.args[0]
+                (root / "extra-link").hardlink_to(root / "app.sqlite")
             else:
                 self.approved.remove(self.first)
         finally:
@@ -376,6 +379,9 @@ class OutboundTransportAcceptance(unittest.TestCase):
 
     def test_owner_revoke_during_ready_blocks_publication(self):
         self._withdraw_before_release("owner")
+
+    def test_new_workspace_hard_link_during_ready_blocks_publication(self):
+        self._withdraw_before_release("workspace")
 
     def test_identity_revoke_during_ready_blocks_publication(self):
         self._withdraw_before_release("identity")

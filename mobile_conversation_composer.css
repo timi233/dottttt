@@ -84,6 +84,12 @@
 .mc-assistant .mc-avatar{background:#25573f;color:#f3f8ee}
 .mc-message h2{font-size:.88rem;color:#496052;margin:.14rem 0 .3rem}
 .mc-message p{white-space:pre-wrap;overflow-wrap:anywhere;color:#193529;line-height:1.65}
+.mc-question-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px}
+.mc-shell .mc-question-toggle{
+  min-height:44px;min-width:44px;background:transparent;color:#245d42;border:0;
+  padding:6px 7px;font-size:.83rem;font-weight:700;text-decoration:underline;text-underline-offset:.2em;cursor:pointer
+}
+.mc-message p.mc-folded{max-height:3.3em;max-height:2lh;overflow:hidden}
 .mc-task-actions{display:flex;gap:8px;flex-wrap:wrap;padding-top:12px}
 .mc-access{padding:clamp(12px,3.5vw,17px)}
 .mc-status{padding:10px 11px;border-radius:12px;background:#f2f3ed;color:#3d5246}
@@ -130,4 +136,11 @@
   .mc-shell:has(.mc-conversation:not([hidden])) .mc-composer{order:2}
   .mc-shell:has(.mc-conversation:not([hidden])) .mc-footer{order:3}
   .mc-shell .mc-button[data-el="check"]{background:#205b43;border-color:#1d533d;color:#f8fcf7}
+}
+
+/* Keep the action above the fold on short phones without hiding the title. */
+@media (max-width:719px) and (max-height:720px) {
+  .mc-hero{padding:11px 16px}
+  .mc-hero h1{font-size:1.28rem;margin:0}
+  .mc-hero :is(.mc-eyebrow,p){display:none}
 }

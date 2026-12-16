@@ -2,6 +2,7 @@
 from dataclasses import replace
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -13,7 +14,9 @@ from uuid import uuid4
 from assistant_store import AssistantStore
 from mobile_outbound_client import VerifiedDelivery
 from mobile_outbound_owner import DesktopOutboundPeer
-from mobile_outbound_runtime import DesktopOutboundLaunch, DesktopOutboundRuntime
+from mobile_outbound_runtime import (
+    DesktopOutboundLaunch, DesktopOutboundRuntime, select_local_outbound_workspace,
+)
 from server import LoopbackPortUnavailable, serve
 from test_mobile_local_provider_composed import _ANSWER, _synthetic_provider
 from unix_launcher import _OwnedService
@@ -180,6 +183,104 @@ class OutboundRuntimeTests(unittest.TestCase):
         self.assertIsNone(self.transport.receipts.get(timeout=4))
         self.assertEqual(self.transport.replies, [])
         self.assertEqual(len(self.calls()), 1)
+
+    def selected_workspace(self):
+        self.db = self.db.resolve(strict=True)
+        self.db.chmod(0o600)
+        selected = select_local_outbound_workspace(
+            enabled=True, launch=self.config, db=self.db, thread_id=self.thread,
+            confirmed_thread_id=self.thread)
+        return self.windows(selected)
+
+    def pause_delivery_after(self, step):
+        operation, prompt = str(uuid4()), "仅限私有工作区"
+        entered, resume = Event(), Event()
+
+        def paused(*args, **kwargs):
+            result = step(*args, **kwargs)
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError
+            return result
+
+        self.transport.items.put((operation, prompt))
+        return paused, entered, resume, operation, prompt
+
+    @unittest.skipUnless(os.name == "posix", "isolated POSIX file modes")
+    def test_poll_cannot_admit_turn_to_newly_shared_workspace(self):
+        backend, port = self.selected_workspace()
+        runtime = backend.desktop_outbound_owner
+        paused, entered, resume, _, _ = self.pause_delivery_after(self.transport.poll_verified)
+        self.transport.poll_verified = paused
+        review = self.approve(runtime)
+        try:
+            self.assertTrue(entered.wait(4))
+            self.db.chmod(0o640)
+        finally:
+            resume.set()
+        self.assertTrue(runtime._stopped.wait(2), f"model calls: {len(self.calls())}")
+        self.assertEqual(runtime.state(review), "ended")
+        self.assertEqual(self.history(port), [])
+        self.assertEqual(self.calls(), ())
+        self.assertEqual(self.transport.replies, [])
+
+    @unittest.skipUnless(os.name == "posix", "isolated POSIX file modes")
+    def test_directory_privacy_lost_mid_model_needs_fresh_review_without_replay(self):
+        backend, port = self.selected_workspace()
+        runtime = backend.desktop_outbound_owner
+        paused, entered, resume, operation, prompt = self.pause_delivery_after(self.model_reply)
+        self.model_reply = paused
+        review = self.approve(runtime)
+        try:
+            self.assertTrue(entered.wait(4))
+            self.assertEqual(self.history(port), [("user", prompt)])
+            self.db.parent.chmod(0o750)
+        finally:
+            resume.set()
+        self.assertTrue(runtime._stopped.wait(2), f"released: {len(self.transport.replies)}")
+        self.db.parent.chmod(0o700)
+        self.assertEqual(runtime.state(review), "ended")
+        self.assertIsNone(runtime.prepare_review(self.thread))
+        self.assertEqual(self.transport.replies, [])
+        self.assertEqual(len(self.calls()), 1)
+        backend.close()
+
+        fresh = FixtureTransport()
+        fresh.items.put((operation, prompt))
+        fresh.items.put((str(uuid4()), "重新批准后的新问题"))
+        self.model_reply = lambda _: 200
+        self.peer = replace(self.peer, session="new-session")
+        self.config = replace(self.config, peer=self.peer, transport=fresh)
+        reopened, second_port = self.selected_workspace()
+        self.assertEqual(self.history(second_port), [("user", prompt)])
+        self.assertFalse(reopened.desktop_outbound_owner.approve(review, confirmed=True))
+        self.assertFalse(fresh.admitted.wait(0.1))
+        self.approve(reopened.desktop_outbound_owner)
+        self.assertEqual(fresh.receipts.get(timeout=5), _ANSWER)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.history(second_port), [
+            ("user", prompt), ("user", "重新批准后的新问题"), ("assistant", _ANSWER)])
+
+    @unittest.skipUnless(os.name == "posix", "isolated POSIX file modes")
+    def test_workspace_no_longer_private_after_final_read_blocks_reply_handoff(self):
+        backend, port = self.selected_workspace()
+        runtime = backend.desktop_outbound_owner
+        store = backend._server.assistant.store
+        paused, entered, resume, _, prompt = self.pause_delivery_after(
+            store.read_completed_mobile_model_reply_for_count)
+        store.read_completed_mobile_model_reply_for_count = paused
+        review = self.approve(runtime)
+        try:
+            self.assertTrue(entered.wait(4))
+            self.db.chmod(0o640)
+        finally:
+            resume.set()
+        self.assertIsNone(self.transport.receipts.get(timeout=4))
+        self.assertTrue(runtime._stopped.wait(2))
+        self.assertEqual(runtime.state(review), "ended")
+        self.assertEqual(self.history(port), [("user", prompt), ("assistant", _ANSWER)])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.transport.replies, [])
 
     def test_shutdown_fences_inflight_reply_before_store_reopen_or_provider_release(self):
         ready, release = Event(), Event()

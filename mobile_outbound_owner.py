@@ -21,6 +21,7 @@ from mobile_backend_local import bind_local_status_backend
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_call import _bounded_text
 from mobile_model_context import MAX_CONTEXT_BYTES, MAX_TEXT_CHARS
+from mobile_outbound_workspace import _LocalOutboundWorkspace
 from mobile_outbound_turn import (
     TrustedOutboundLease, TrustedOutboundScope, _ID, _THREAD, _MAX_LEASE_SECONDS,
     open_desktop_outbound_turns,
@@ -105,7 +106,8 @@ class _StoreRetirement:
 
 
 class _DesktopOutboundOwner:
-    def __init__(self, workspace, assistant, workbench, local_model, retirement):
+    def __init__(self, workspace, assistant, workbench, local_model, retirement, workspace_target):
+        self._workspace_target = workspace_target
         self._retirement = retirement
         self._workspace, self._assistant, self._workbench = workspace, assistant, workbench
         self._provider = local_model
@@ -122,6 +124,17 @@ class _DesktopOutboundOwner:
     def _retire_locked(self):
         self._share = self._scope = self._turns = self._delivery = self._lease = None
         self._used.clear()
+
+    def _check_workspace_locked(self):
+        # Poll, inference and a final SQLite read can all outlive the last
+        # runtime tick. Check the original file + directory and owner-only
+        # permissions at each admission and again at the outbound handoff.
+        # This is a sampled check, not a lock against external filesystem
+        # changes. Never call back into the runtime while holding the gate.
+        target = self._workspace_target
+        if (not self._closed and target is not None
+                and not target.matches_file(self._workbench.db_path, verify_private=True)):
+            self._closed = True
 
     def _expire_locked(self, now):
         # Polling may outlive an otherwise current review. Recheck here too,
@@ -147,9 +160,11 @@ class _DesktopOutboundOwner:
 
     def propose_share(self, *, peer, thread_id):
         """Return the exact local review to show; does not authorize anything."""
+        target = self._workspace_target
         if (type(peer) is not DesktopOutboundPeer
                 or not all(_id(v, _ID) for v in (peer.deployment, peer.desktop, peer.device, peer.session))
-                or not _id(thread_id, _THREAD)):
+                or not _id(thread_id, _THREAD)
+                or (target is not None and (target.peer is not peer or target.thread_id != thread_id))):
             return None
         with self._gate:
             now = monotonic()
@@ -167,6 +182,7 @@ class _DesktopOutboundOwner:
         # The adapter owns the SAME gate throughout this check and its short
         # SQLite action; return before any provider or transport call starts.
         with self._retirement.gate:
+            self._check_workspace_locked()
             self._expire_locked(monotonic())
             yield self._lease if self._share is share else None
 
@@ -219,6 +235,7 @@ class _DesktopOutboundOwner:
                 or _bounded_text(prompt, MAX_TEXT_CHARS, MAX_CONTEXT_BYTES) is None):
             return None
         with self._gate:
+            self._check_workspace_locked()
             now = monotonic()
             self._expire_locked(now)
             if (self._share is None or share is not self._share or peer is not share.peer):
@@ -277,6 +294,8 @@ class _DesktopOutboundOwner:
     def release_delivery(self, delivery):
         """Drop this exact delivery/receipt; later replays cannot reopen it."""
         with self._gate:
+            if self._delivery is not None and delivery is self._delivery:
+                self._check_workspace_locked()
             self._expire_locked(monotonic())
             if self._delivery is not None and delivery is self._delivery:
                 self._delivery = self._lease = None
@@ -311,7 +330,8 @@ class _DesktopOutboundOwner:
 
 
 def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None,
-                                workbench=None, local_model=None, _retirement=None):
+                                workbench=None, local_model=None, _retirement=None,
+                                _workspace_target=None):
     """Called once by trusted native startup. Default construction is inert."""
     if enabled is not True:
         return None
@@ -321,4 +341,7 @@ def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None
         _retirement = _StoreRetirement()
     if type(_retirement) is not _StoreRetirement:
         raise ValueError("invalid store retirement signal")
-    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement)
+    if _workspace_target is not None and (
+            type(_workspace_target) is not _LocalOutboundWorkspace or _workspace_target.workspace != workspace):
+        raise ValueError("invalid selected workspace")
+    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement, _workspace_target)

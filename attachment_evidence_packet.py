@@ -11,9 +11,9 @@ import re
 from attachment_answer_verifier import _read
 from inbox import MAX_FILES
 from literal_fields import (
-    _CN_PLAIN_FIELDS, _EN_PLAIN_FIELDS, _Hit, _KEY, _NAT_EN_ASK, _NAT_EN_COUNT,
+    _CN_NUMBER, _CN_PLAIN_FIELDS, _EN_PLAIN_FIELDS, _Hit, _KEY, _NAT_EN_ASK, _NAT_EN_COUNT,
     _NAT_EN_FILES, _NAT_EN_HEAD, _NAT_EN_SUMMARY, _NAT_QUOTED, _NAT_ZH_START,
-    _NAT_ZH_SUMMARY, _natural_label, _source_count, _unsafe,
+    _NAT_ZH_SUMMARY, _natural_label, _source_count, _unresolved, _unsafe,
 )
 
 
@@ -34,6 +34,36 @@ _EN_SCOPE = re.compile(rf" (?:in|for|of) {_EACH}(?=\W|\Z)", _FLAGS)
 _EN_END = re.compile(
     r"\?(?: (?:please )?(?:cite (?:the )?(?:sources?|original lines?)|"
     r"(?:show|give|quote) (?:the )?original lines?)\.?)?\Z", _FLAGS)
+
+
+_MATCH_HELP = ("请用引号指定一个原文字段和一个完整值，例如：哪些附件的「状态」是「通过」？"
+               "不接受占位值、额外条件或其他任务。")
+_MATCH_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:(?:这)? *(?P<count>{_CN_NUMBER}) *份(?:附件|文件)(?:里|中)[，, ]*)?"
+    rf"哪(?:些|一?份|几份)(?:附件|文件)的 *(?P<field>{_NAT_QUOTED.pattern}) *(?:是|为|等于) *")
+_MATCH_ZH_END = re.compile(
+    r"[？?]?(?:[，, ]*(?:请)?(?:给出|附上|注明|列出|引用)(?:原文|出处|来源|文件名和行号)[。.]?)?")
+_MATCH_EN = re.compile(
+    rf"which (?:of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??)?{_NAT_EN_FILES} "
+    rf"list (?P<field>{_NAT_QUOTED.pattern}) as +", _FLAGS)
+
+
+def _match_question(text):
+    # Require both operands to be literal and quoted. Never interpret a
+    # second condition, subset, extra task or placeholder as a source value.
+    for head, end in ((_MATCH_ZH, _MATCH_ZH_END), (_MATCH_EN, _EN_END)):
+        match = head.match(text)
+        if match:
+            quoted = _NAT_QUOTED.match(text, match.end())
+            if not quoted or not end.fullmatch(text, quoted.end()):
+                raise ValueError(_MATCH_HELP)
+            try:
+                label = _natural_label(match["field"], frozenset())
+                count = _source_count(match["count"])
+            except ValueError:
+                raise ValueError(_MATCH_HELP) from None
+            return label, count, quoted[0][1:-1]
+    return None
 
 
 def _question(text):
@@ -157,18 +187,27 @@ def _row(field, entry, position):
 class EvidencePacket:
     @classmethod
     def parse(cls, instruction):
+        text = instruction.strip()
+        exact = _match_question(text)
+        if exact:
+            return cls(*exact)
         try:
-            parsed = _question(instruction.strip())
+            parsed = _question(text)
         except ValueError:
             raise ValueError(_HELP) from None
         return cls(*parsed) if parsed else None
 
-    def __init__(self, field, source_count):
+    def __init__(self, field, source_count, target=None):
         if (type(field) is not str or field != field.strip() or not _KEY.fullmatch(field)
                 or source_count is not None and (
                     type(source_count) is not int or not 2 <= source_count <= MAX_FILES)):
             raise ValueError(_HELP)
-        self.field, self.source_count = field, source_count
+        if target is not None and (
+                type(target) is not str or not 1 <= len(target) <= 120 or target != target.strip()
+                or _unsafe(target) or _unresolved(target) or not any(c.isalnum() for c in target)
+                or any(x in target for x in ("\t", "<", ">", "|", "```", "~~~"))):
+            raise ValueError(_MATCH_HELP)
+        self.field, self.source_count, self.target = field, source_count, target
         self.admitted = []
 
     def admit(self, filename, raw, digest, position):
@@ -190,6 +229,8 @@ class EvidencePacket:
             rows = self.rows(expected=expected)
         except ValueError as exc:
             return f"未给出已核对的值：{exc} 未调用模型。"
+        if self.target is not None:
+            return self._match_report(rows)
         found = sum(row.witness is not None for row in rows)
         intro = f"逐份核对「{self.field}」：{expected} 份中 {found} 份有可核对的值。"
         summary = "\n".join([intro, *(row.summary() for row in rows)])
@@ -197,3 +238,28 @@ class EvidencePacket:
                     "仅核对 UTF-8 TXT、LOG 或 MD 中逐行书写的“字段：值”，区分大小写。"
                     "按原文列出，不判断含义或版本。")
         return "\n\n".join([summary, boundary, *(row.render(self.field) for row in rows)])
+
+    def _match_report(self, rows):
+        # Classify *after* validating all originals. An absent/ambiguous key
+        # is never a negative result. Quote only verified positive values.
+        matches, negatives, unknowns = [], [], []
+        for row in rows:
+            if row.witness is None:
+                unknowns.append("无法判定 · " + row.render(self.field))
+            elif row.witness.value == self.target:
+                matches.append(row)
+            else:
+                negatives.append(f"不匹配 · {row.witness.reference()}\nSHA-256：{row.sha256}")
+        if matches:
+            answer = "精确匹配：" + "、".join(f"附件 {r.attachment}" for r in matches) + "。"
+        elif negatives:
+            answer = "能核对的附件里没有精确匹配。"
+        else:
+            answer = "没有可判定的附件。"
+        summary = (f"{answer}\n核对「{self.field}」：{len(rows)} 份中 {len(matches)} 份匹配，"
+                   f"{len(negatives)} 份不匹配，{len(unknowns)} 份无法判定。")
+        boundary = ("核对依据 · 未调用模型\n"
+                    "仅核对 UTF-8 TXT、LOG 或 MD 中逐行书写的“字段：值”。"
+                    "忽略字段和值两端的空格和制表符，区分大小写，按完整值匹配，不推断含义。")
+        return "\n\n".join([summary, boundary, *(r.render(self.field) for r in matches),
+                              *negatives, *unknowns])

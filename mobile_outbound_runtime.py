@@ -212,7 +212,8 @@ class DesktopOutboundRuntime:
             opt = self._launch
             client = open_desktop_outbound_client(
                 enabled=True, workspace=opt.workspace, assistant=self._assistant, workbench=self._workbench,
-                local_model=self._model, peer=opt.peer, thread_id=thread_id, transport=opt.transport)
+                local_model=self._model, peer=opt.peer, thread_id=thread_id, transport=opt.transport,
+                _workspace_target=self._target)
             if client is None:
                 return None
             deadline = client.review.expires

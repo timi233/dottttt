@@ -80,7 +80,11 @@ jobs:
           /usr/bin/python3 benchmark_smoke.py
           /usr/bin/python3 -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
-        run: /usr/bin/python3 -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
+        run: >-
+          /usr/bin/python3 -B -m unittest -v
+          evidence.mobile.test_outbound_desktop_handoff_fixture
+          evidence.mobile.test_coordinator_adapter_contract
+          evidence.mobile.real_pairing_acceptance_test
 
   arch:
     name: Arch Linux userland (x86_64 container)
@@ -114,7 +118,11 @@ jobs:
           /usr/bin/python benchmark_smoke.py
           /usr/bin/python -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
-        run: /usr/bin/python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
+        run: >-
+          /usr/bin/python -B -m unittest -v
+          evidence.mobile.test_outbound_desktop_handoff_fixture
+          evidence.mobile.test_coordinator_adapter_contract
+          evidence.mobile.real_pairing_acceptance_test
 
   macos:
     name: macOS native runner (Apple silicon)
@@ -139,4 +147,8 @@ jobs:
           python benchmark_smoke.py
           python -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
-        run: python -B -m unittest -v evidence.mobile.test_outbound_desktop_handoff_fixture
+        run: >-
+          python -B -m unittest -v
+          evidence.mobile.test_outbound_desktop_handoff_fixture
+          evidence.mobile.test_coordinator_adapter_contract
+          evidence.mobile.real_pairing_acceptance_test

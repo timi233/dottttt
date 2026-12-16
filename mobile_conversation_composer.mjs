@@ -277,14 +277,21 @@ const MARKUP = `
   <section class="mc-hero">
     <div class="mc-eyebrow"><span aria-hidden="true"></span>同一个对话</div>
     <h1 data-el="headline">在手机上，接着聊。</h1>
-    <p>换了设备，不用重头说。把下一条消息接在刚才的对话里。</p>
+    <p>新消息会发到电脑选定的对话。带上历史消息前，需要在电脑上另行确认。</p>
   </section>
   <div class="mc-layout">
     <div class="mc-main">
       <section class="mc-sheet mc-conversation" data-el="timeline" aria-label="本页对话" hidden>
         <div class="mc-message mc-user" data-el="questionBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">你</span>
-          <div><h2 data-el="questionTitle">你的消息</h2><p data-el="question"></p></div>
+          <div>
+            <div class="mc-question-heading">
+              <h2 data-el="questionTitle">你的消息</h2>
+              <button type="button" class="mc-question-toggle" data-el="questionToggle"
+                aria-expanded="false" hidden>展开全文</button>
+            </div>
+            <p data-el="question"></p>
+          </div>
         </div>
         <div class="mc-message mc-assistant" data-el="replyBlock" hidden>
           <span class="mc-avatar" aria-hidden="true">蛙</span>
@@ -333,6 +340,8 @@ export function mountMobileConversationComposer(root) {
   const content = template.content.firstElementChild;
   const elements = Object.fromEntries([...content.querySelectorAll('[data-el]')].map(node => [node.dataset.el, node]));
   const prefix = 'mobile-conversation-' + (++instance);
+  elements.question.id = prefix + '-question';
+  elements.questionToggle.setAttribute('aria-controls', elements.question.id);
   elements.draft.id = prefix + '-draft';
   elements.label.htmlFor = elements.draft.id;
   elements.help.id = prefix + '-help';
@@ -394,6 +403,25 @@ export function mountMobileConversationComposer(root) {
   }
   replaceDraft(false);
   root.replaceChildren(content);
+  // Keep a long prompt from pushing the receipt and reply off the phone.
+  // Measure actual wrapping (including hard breaks); never shorten the text
+  // used for submission or store a second copy in a preview.
+  function fitQuestion() {
+    const {question, questionToggle} = elements;
+    const twoLines = 2 * parseFloat(host.getComputedStyle(question).lineHeight);
+    questionToggle.hidden = question.scrollHeight <= Math.ceil(twoLines);
+  }
+  function expandQuestion(expanded) {
+    elements.question.classList.toggle('mc-folded', !expanded);
+    elements.questionToggle.setAttribute('aria-expanded', String(expanded));
+    elements.questionToggle.textContent = expanded ? '收起全文' : '展开全文';
+    fitQuestion();
+  }
+  elements.questionToggle.addEventListener('click', () => {
+    expandQuestion(elements.questionToggle.getAttribute('aria-expanded') !== 'true');
+  });
+  const observer = host.ResizeObserver ? new host.ResizeObserver(fitQuestion) : null;
+  observer?.observe(elements.question);
   function paint(view) {
     if (view.phase === 'locked' || view.phase === 'revoked') clearKeyboardFocus();
     const writable = WRITABLE.has(view.phase);
@@ -409,13 +437,15 @@ export function mountMobileConversationComposer(root) {
       ? '电脑已收到消息'
       : view.phase === 'offline' || view.phase === 'uncertain' ? '送达情况未确认' : '你的消息';
     if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
-    if (elements.question.textContent !== view.question) elements.question.textContent = view.question;
+    const changedQuestion = elements.question.textContent !== view.question;
+    if (changedQuestion) elements.question.textContent = view.question;
     if (elements.reply.textContent !== view.reply) elements.reply.textContent = view.reply;
     elements.send.disabled = !view.canSend;
     elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
     elements.questionBlock.hidden = !view.question;
     elements.replyBlock.hidden = !view.reply;
     elements.timeline.hidden = !view.question;
+    if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
     elements.count.hidden = !writable || !view.draft;
     const hint = view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
@@ -474,6 +504,7 @@ export function mountMobileConversationComposer(root) {
     disconnect: machine.disconnect,
     destroy() {
       host.removeEventListener('pagehide', leave);
+      observer?.disconnect();
       machine.destroy();
       content.remove();
     },

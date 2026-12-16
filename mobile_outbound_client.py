@@ -165,7 +165,7 @@ class _DesktopOutboundClient:
 
 def open_desktop_outbound_client(*, enabled=False, workspace=None, assistant=None,
                                  workbench=None, local_model=None, peer=None,
-                                 thread_id=None, transport=None):
+                                 thread_id=None, transport=None, _workspace_target=None):
     """Prepare a review for one existing conversation, not a running worker."""
     if enabled is not True:
         return None
@@ -174,7 +174,8 @@ def open_desktop_outbound_client(*, enabled=False, workspace=None, assistant=Non
     from mobile_outbound_https import LoopbackDesktopHTTPS
     retirement = transport._store_retirement if isinstance(transport, LoopbackDesktopHTTPS) else None
     owner = open_desktop_outbound_owner(enabled=True, workspace=workspace, assistant=assistant,
-                                        workbench=workbench, local_model=local_model, _retirement=retirement)
+                                        workbench=workbench, local_model=local_model, _retirement=retirement,
+                                        _workspace_target=_workspace_target)
     pending = owner.propose_share(peer=peer, thread_id=thread_id)
     if pending is None:
         owner.close()
