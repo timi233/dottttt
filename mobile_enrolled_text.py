@@ -128,6 +128,7 @@ class _EnrolledText:
         self._permission = self._job = self._worker = None
         self._accepted = 0
         self._queued = self._closed = False
+        self._relay = None  # LOCAL mode is selected only by this existing factory.
 
     def _row(self, c, permit):
         return (self._pairing._commitment, c.device, c.session, permit.scope._generation,
@@ -253,6 +254,9 @@ class _EnrolledText:
         self._queued = True
         return job
 
+    def _after_admit(self, job):
+        pass  # LOCAL already committed in the owning app; RELAY commits in the enclosing Tx.
+
     def _project(self, db, job, *, reply=False, egress=False):
         return self._store._enrolled_turn_projection(
             db, job.permission.scope.thread, job.operation, job.permission.binding, job.text,
@@ -314,7 +318,7 @@ def open_enrolled_text_channel(*, enabled=False, confirmed=False, owner=None, lo
     """Only native startup with an explicit loopback text provider can mount this pilot."""
     if (enabled is not True or confirmed is not True or type(owner) is not _EnrolledConversationOwner
             or type(local_model) is not LoopbackMobileTextProvider or local_model._enabled is not True
-            or not owner._local()):
+            or not owner._local() or owner._split_thread is not None):
         return None
     pairing = owner._pairing
     with pairing._lock:

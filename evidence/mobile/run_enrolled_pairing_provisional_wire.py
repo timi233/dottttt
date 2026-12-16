@@ -158,6 +158,9 @@ def decode_complete(data):
 
 
 class PairFixture:
+    def desktop_verifier(self, stack, assets, directory, pin, tls):
+        return open_desktop_verifier(enabled=True, directory=directory, expected=pin, tls_context=tls)
+
     def __init__(self, stack, assets, tmp, mode):
         self.mode, self.assets = mode, assets
         desk_dir, phone_dir = (tmp / name for name in ("desktop", "handset"))
@@ -182,7 +185,7 @@ class PairFixture:
                      expected=phone_pin) and enroll_desktop_certificate(enabled=True, confirmed=True,
                      directory=desk_dir, expected=desk_pin), "fixture role enrollments were not verified")
         joined_phone = open_enrolled_phone_verifier(enabled=True, directory=phone_dir, listener=profile)
-        joined_desktop = open_desktop_verifier(enabled=True, directory=desk_dir, expected=desk_pin, tls_context=desktop_tls)
+        joined_desktop = self.desktop_verifier(stack, assets, desk_dir, desk_pin, desktop_tls)
         check(joined_phone is not None and joined_desktop is not None, "native fixture certificate proof unavailable")
         self.path = tmp / "pair.sqlite"
         self.sessions = MobileSessionStore(self.path, desk_pin.workspace)

@@ -150,7 +150,9 @@ function mount() {
   });
   read.addEventListener('click', (event) => {
     if (active || document.hidden || !event.isTrusted) return;
-    perform(text.read({requested: true}), text, read);
+    const command = text.read({requested: true});
+    if (command) perform(command, text, read);
+    else render(); // Handle an expiry between the last paint and this tap.
   });
 
   function suspend() {

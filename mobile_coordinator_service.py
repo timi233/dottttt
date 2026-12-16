@@ -9,15 +9,17 @@ LAN, automatic registration, external relay, or app startup hook here. The
 coordinator sees plaintext. Only short-lived, one-generation state is held;
 durable operation deduplication stays with the desktop's own store.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.utils import formatdate
+import os
 import json
 from pathlib import Path
 import re
 import socket
 from socketserver import TCPServer
 import ssl
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, get_ident
 from time import monotonic
 from types import MappingProxyType
 
@@ -256,11 +258,13 @@ class StagedCoordinatorScope:
 
 
 class LoopbackCoordinator:
-    def __init__(self, pin, verifier):
+    def __init__(self, pin, verifier, *, enrolled_only=False):
         self._pin, self._proof = pin, verifier
+        self._enrolled_only = enrolled_only is True
+        self._native = os.getpid(), get_ident()
         self._lock = Lock()
         self._stop = Event()
-        self._desktop_server = self._phone_server = self._pairing = None
+        self._desktop_server = self._phone_server = self._pairing = self._enrolled_relay = None
         self._retired_devices = set()
         self._workers = {}
         self._scope = self._box = self._ref = self._seen = None
@@ -283,6 +287,20 @@ class LoopbackCoordinator:
     def phone_origin(self):
         server = self._phone_server
         return server.endpoint.origin if server is not None else None
+
+    def desktop_verifier_for_enrolled_pairing(self, *, confirmed=False):
+        """Native construction dependency only, never accessible over HTTPS.
+
+        For the one expressly enrolled-only listener, pass this already opened
+        verifier into the exact independently reviewed handset pairing. Do not
+        recreate a verifier or share raw enrollment/credential records.
+        """
+        with self._lock:
+            if (confirmed is not True or not self._enrolled_only or self._stop.is_set()
+                    or self._spent or self._enrolled_relay is not None
+                    or self._native != (os.getpid(), get_ident())):
+                return None
+            return self._proof
 
     def _start(self, server):
         def serve():
@@ -312,7 +330,7 @@ class LoopbackCoordinator:
             return False
         # No callback from the browser; the host passes its own endpoint.
         with self._lock:
-            if self._stop.is_set() or self._phone_server is not None:
+            if self._stop.is_set() or self._phone_server is not None or self._enrolled_only:
                 return False
         server = _PhoneServer(_tls(certfile, keyfile), self)
         try:
@@ -323,7 +341,7 @@ class LoopbackCoordinator:
                 return False
             server.configure_phone(pairing, chat)
             with self._lock:
-                if self._stop.is_set() or self._phone_server is not None:
+                if self._stop.is_set() or self._phone_server is not None or self._enrolled_only:
                     return False
                 server.ready.set()
                 self._start(server)
@@ -340,7 +358,7 @@ class LoopbackCoordinator:
         if not self._paired(scope["device"]):
             return False
         ref = object()
-        with self._proof.activity() as live:
+        with self._route_authority(scope) as live:
             if live is not True or (self._stage is not None and not self._stage_current(self._stage)):
                 return False
             box = open_coordinator_mailbox(enabled=True, scope=scope, desktop=self._proof.handle,
@@ -359,7 +377,8 @@ class LoopbackCoordinator:
         This method is not reachable from either network listener.
         """
         with self._lock:
-            if (confirmed is not True or self._stop.is_set() or self._spent or not _scope(scope)
+            if (confirmed is not True or self._stop.is_set() or self._spent or self._enrolled_only
+                    or not _scope(scope)
                     or scope["device"] in self._retired_devices or not self._matches_desktop(scope)):
                 return False
             return self._set_box(scope, expires, authorize)
@@ -380,11 +399,13 @@ class LoopbackCoordinator:
         scope = scope.copy()
         with self._lock:
             now = monotonic()
+            relay = self._enrolled_relay
             if (self._stop.is_set() or self._spent or not self._matches_desktop(scope)
-                    or scope["device"] in self._retired_devices or self._pairing is None
+                    or scope["device"] in self._retired_devices or self._pairing is None and relay is None
+                    or relay is not None and (not relay._matches_scope(scope) or derive_authorize != relay._derive)
                     or not now < expires <= now + _SHARE_SECONDS or not self._paired(scope["device"])):
                 return None
-            with self._proof.activity() as live:
+            with self._route_authority(scope) as live:
                 now = monotonic()
                 if live is not True or not now < expires <= now + _SHARE_SECONDS:
                     return None
@@ -446,6 +467,8 @@ class LoopbackCoordinator:
                 self._retire()
 
     def _retire(self):
+        if self._enrolled_relay is not None:
+            self._enrolled_relay._signal_cutoff()
         if self._box is not None:
             self._box.close()
         self._spent = True
@@ -472,8 +495,41 @@ class LoopbackCoordinator:
                 self._retired_devices.add(device_id)
             return True
 
+    @contextmanager
+    def _route_authority(self, scope):
+        relay = self._enrolled_relay
+        if relay is not None:
+            with relay._coordinator_guard(scope) as live:
+                yield live
+        else:
+            with self._proof.activity() as live:
+                yield live
+
+    @contextmanager
+    def _desktop_authority(self, sock, scope):
+        if self._enrolled_relay is None:
+            with self._proof.admission(sock, **{k: scope[k] for k in _DESKTOP_SCOPE}) as ref:
+                yield ref
+            return
+        try:
+            # Authenticate the actual TLS client in the data plane. The
+            # enrolled join below reserves this same desktop registry and
+            # its exact epoch, rather than opening a nested verifier Tx.
+            own_tls = self._proof._accept(sock, **{k: scope[k] for k in _DESKTOP_SCOPE})
+        except (AttributeError, OSError, TypeError, ValueError, KeyError):
+            own_tls = False
+        if not own_tls:
+            yield None
+            return
+        with self._route_authority(scope) as live:
+            yield self._proof.handle if live is True else None
+
     def _paired(self, device_id):
         try:
+            if self._enrolled_relay is not None:
+                # Only an early identity filter. All enrolled admissions and
+                # releases require _route_authority's compound durable join.
+                return device_id == self._enrolled_relay._device
             return self._pairing is None or self._pairing.device_live(device_id) is True
         except Exception:
             return False
@@ -492,6 +548,8 @@ class LoopbackCoordinator:
 
     def _tick(self):
         with self._lock:
+            if self._enrolled_relay is not None:
+                self._enrolled_relay._finish_cutoff()
             if self._live():
                 self._box.tick()
 
@@ -500,7 +558,7 @@ class LoopbackCoordinator:
             if (not self._live() or message.get("scope") != self._scope
                     or not self._paired(self._scope["device"])):
                 return None
-            with self._proof.admission(sock, **{k: self._scope[k] for k in _DESKTOP_SCOPE}) as ref:
+            with self._desktop_authority(sock, self._scope) as ref:
                 if ref is not self._proof.handle or monotonic() >= deadline or not self._live():
                     return None
                 result = self._box.desktop_exchange(ref, action, message)
@@ -511,7 +569,8 @@ class LoopbackCoordinator:
     def resolve(self, session):
         """Trusted phone adapter ONLY: take context from its authenticated session."""
         with self._lock:
-            if (type(session) is not SessionContext or not self._live() or self._seen is None
+            if (self._enrolled_relay is not None or type(session) is not SessionContext
+                    or not self._live() or self._seen is None
                     or session.device_id != self._scope["device"]
                     or session.workspace_scope != self._scope["workspace"]
                     or not self._paired(session.device_id)):
@@ -526,7 +585,7 @@ class LoopbackCoordinator:
 
     def _phone(self, action, ref, *values):
         with self._lock:
-            if (not self._live() or self._seen is None or ref is not self._ref
+            if (self._enrolled_relay is not None or not self._live() or self._seen is None or ref is not self._ref
                     or not self._paired(self._scope["device"])):
                 return None
             with self._proof.activity() as live:
@@ -549,7 +608,7 @@ class LoopbackCoordinator:
             if (not self._live() or not self._paired(self._scope["device"])
                     or monotonic() >= deadline):
                 return
-            with self._proof.activity() as live:
+            with self._route_authority(self._scope) as live:
                 if live is not True:
                     self._retire()
                     return
@@ -590,12 +649,14 @@ class LoopbackCoordinator:
 
 def open_loopback_coordinator(*, enabled=False, confirmed=False, desktop_pin=None,
                               enrollment_directory=None, server_name=None, port=0,
-                              certfile=None, keyfile=None, client_ca_pem=None):
+                              certfile=None, keyfile=None, client_ca_pem=None, enrolled_only=False):
     """Start the exact literal IPv4 loopback desktop listener; default is inert.
 
     TLS assets and the bound enrollment registry are provided, never minted
     here. server_name is the fixed SNI/Host in the desktop pin, not a bind
     address or DNS lookup. Only trusted operator code can activate this API.
+    Enrolled-only reserves this listener for the independent enrolled pairing
+    path, irreversibly disabling the stock phone and direct scope paths.
     For loopback QA use synthetic records and an isolated certificate store.
     """
     if enabled is not True or confirmed is not True:
@@ -604,6 +665,7 @@ def open_loopback_coordinator(*, enabled=False, confirmed=False, desktop_pin=Non
             or not _ORIGIN.fullmatch("https://" + server_name)
             or not re.search("[a-z]", server_name.rsplit(".", 1)[-1])
             or type(port) is not int or not 0 <= port <= 65535
+            or type(enrolled_only) is not bool
             or type(client_ca_pem) is not str or not 1 <= len(client_ca_pem) <= 65536):
         raise ValueError("invalid loopback coordinator settings")
     try:
@@ -615,7 +677,7 @@ def open_loopback_coordinator(*, enabled=False, confirmed=False, desktop_pin=Non
                                          expected=desktop_pin, tls_context=tls)
         if verifier is None:
             return None
-        service = LoopbackCoordinator(desktop_pin, verifier)
+        service = LoopbackCoordinator(desktop_pin, verifier, enrolled_only=enrolled_only)
         service._desktop_server = _DesktopServer(port, tls, server_name, service)
         try:
             service._start(service._desktop_server)

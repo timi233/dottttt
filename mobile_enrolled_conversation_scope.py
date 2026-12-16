@@ -51,10 +51,11 @@ def _thread_id(thread):
 
 
 class _EnrolledConversationOwner:
-    def __init__(self, listener, app, work, source):
+    def __init__(self, listener, app, work, source, *, relay_thread=None):
         self._host, self._app, self._work, self._source = listener, app, work, source
         self._pairing = listener._pairing
-        self._assistant_db, self._work_db = app._db, work.db
+        self._split_thread = relay_thread
+        self._assistant_db, self._work_db = (app._db, work.db) if relay_thread is None else (None, None)
         self._pid, self._owner = os.getpid(), get_ident()
         self._workspace = sha256(os.fsencode(str(source.path))
                                  + repr(source.file_id).encode("ascii")).digest()
@@ -66,8 +67,13 @@ class _EnrolledConversationOwner:
 
     def _current(self):
         try:
-            return (not self._closed and os.getpid() == self._pid and self._host._current()
-                    and not self._work.stop.is_set() and self._source.current()
+            if self._closed or os.getpid() != self._pid or not self._host._current() or not self._source.current():
+                return False
+            if self._split_thread is not None:
+                # Only app file/row metadata survives split setup here. The
+                # inherited native child owns all app write and model authority.
+                return self._app is None and self._work is None
+            return (not self._work.stop.is_set()
                     and self._app._db is self._assistant_db and self._work.db is self._work_db
                     # Pure CPython connection-lifetime checks; no DB query or
                     # runtime lock reentry while the compound DB take is held.
@@ -77,6 +83,8 @@ class _EnrolledConversationOwner:
             return False
 
     def _identity(self, db, thread, *, native_title=False):
+        if self._split_thread is not None and thread != self._split_thread:
+            return None
         if native_title:
             row = db.execute("""SELECT rowid, created_at, title FROM app.assistant_threads
                             WHERE id=? AND length(title) BETWEEN 1 AND 256 AND length(created_at) BETWEEN 1 AND 64""",
@@ -156,6 +164,7 @@ class _EnrolledConversationOwner:
                                self._row(grant, c))
                     if deadline <= monotonic() or expires <= pairing._sessions._read_clock():
                         raise ValueError("native scope expired during grant")
+                self._retire_relay_locked(self._grant)
                 self._grant = grant
                 return grant
             except _REFUSED:
@@ -189,6 +198,11 @@ class _EnrolledConversationOwner:
         pairing._last_wall = wall
         return wall < scope.expires and monotonic() < scope._deadline
 
+    def _retire_relay_locked(self, grant):
+        channel = self._pairing._text_channel
+        if grant is not None and channel is not None and channel._relay is not None:
+            channel._retire_scope_locked(grant)
+
     def revoke(self, grant, *, confirmed=False):
         """Revoke only the currently shown native grant, never a replacement."""
         if not self._local() or confirmed is not True or type(grant) is not EnrolledConversationGrant:
@@ -199,6 +213,7 @@ class _EnrolledConversationOwner:
                 return False
             # A native withdrawal also retires a comparison opened
             # before this revoke. A new explicit review can share again.
+            self._retire_relay_locked(grant)
             self._shown = self._grant = None
             try:
                 with pairing._tx(active=False) as (db, _):
@@ -211,6 +226,7 @@ class _EnrolledConversationOwner:
     def _stop_locked(self):
         if not self._closed:
             self._closed = True
+            self._retire_relay_locked(self._grant)
             self._shown = self._grant = None
             if self._handles is not None:
                 self._handles.close()
@@ -261,5 +277,44 @@ def open_enrolled_conversation_owner(*, enabled=False, confirmed=False, listener
                 owner._handles = stack.pop_all()
                 pairing._scope_owner = owner
             return owner
+    except _REFUSED:
+        return None
+
+
+def open_split_enrolled_conversation_owner(*, enabled=False, confirmed=False, listener=None,
+                                           workspace_db=None, confirmed_thread_id=None):
+    """Trusted local profile only. Never create/open an app writer here.
+
+    Only the explicitly selected existing row can participate. This profile
+    holds file identity and joins its app path read-only for metadata, never
+    to learn consent. A distinct native child must then independently activate
+    and acknowledge both inherited controls before text can reach its app.
+    """
+    import sys
+    if (enabled is not True or confirmed is not True or not sys.platform.startswith("linux")
+            or type(listener) is not _EnrolledPairingListener or not listener._current()
+            or not _thread_id(confirmed_thread_id)):
+        return None
+    pair = listener._pairing
+    try:
+        with ExitStack() as stack:
+            source = _pin(workspace_db, stack)
+            if any(item.file_id == source.file_id for item in pair._sources):
+                return None
+            owner = _EnrolledConversationOwner(listener, None, None, source, relay_thread=confirmed_thread_id)
+            with pair._lock:
+                if (pair._closed or pair._scope_owner is not None or pair._transport is not listener
+                        or not owner._current()):
+                    return None
+                pair._scope_owner = owner
+                try:
+                    with pair._tx(app=owner, read_fence=True) as (db, _):
+                        if owner._identity(db, confirmed_thread_id) is None:
+                            raise ValueError("selected app row does not exist")
+                except _REFUSED:
+                    pair._scope_owner = None
+                    return None
+                owner._handles = stack.pop_all()
+                return owner
     except _REFUSED:
         return None

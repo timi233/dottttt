@@ -147,9 +147,10 @@ class _EnrolledPairingListener:
             conn.setblocking(False)  # No socket wait is possible in the durable take.
             release = _PairingRelease(self, conn, target=target, deadline=deadline)
             try:
-                result = self._pairing._reply(received_on=self._endpoint, connection=conn, deadline=deadline,
-                                              method=method, raw_target=target, headers=headers, body=body,
-                                              release=release)
+                channel = self._pairing._text_channel if target in (_SEND, _REPLY) else None
+                native_reply = self._pairing._reply if channel is None or channel._relay is None else channel._wire_take
+                result = native_reply(received_on=self._endpoint, connection=conn, deadline=deadline,
+                                      method=method, raw_target=target, headers=headers, body=body, release=release)
             finally:
                 if target == _SEND and self._pairing._text_channel is not None:
                     self._pairing._text_channel._dispatch_due()

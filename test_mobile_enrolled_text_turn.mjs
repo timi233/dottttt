@@ -282,6 +282,21 @@ test('local suspend wipes text but can check the same ID; revoke closes and reti
   assert.equal(probe(client), null);
 });
 
+test('interrupted operation supplies its own local repaint deadline after the scope view is cleared', () => {
+  const f = fixture(), client = open(f.client);
+  settle(client, send(client), pending);
+  f.advance(1000);
+  client.suspend();
+  assert.equal(client.scope.view().validForMs, 0);
+  assert.equal(client.view().canRead, true);
+  assert.equal(client.view().validForMs, 29000);
+  f.advance(29000);
+  assert.equal(client.view().phase, 'expired');
+  assert.equal(client.view().validForMs, 0);
+  assert.equal(read(client), null);
+  assert.equal(send(client), null);
+});
+
 test('scope invalidation and known permission expiry discard editor and its in-memory draft', () => {
   for (const invalidate of [true,false]) {
     const f = fixture(), client = open(f.client);

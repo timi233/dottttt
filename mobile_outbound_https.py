@@ -89,16 +89,28 @@ class LoopbackDesktopHTTPS:
                 or type(ca_pem) is not str or not ca_pem
                 or not certfile or not keyfile or (operation_control is None and not callable(verify_delivery))):
             raise ValueError("invalid desktop transport configuration")
+        native = None
         if operation_control is not None:
-            from mobile_local_operation_ipc import LocalDesktopOperationControl
-            if type(operation_control) is not LocalDesktopOperationControl or verify_delivery is not None:
+            from mobile_desktop_operation_permit import NativeDesktopOperationControl
+            if type(operation_control) is NativeDesktopOperationControl:
+                native = operation_control
+            else:
+                from mobile_local_operation_ipc import LocalDesktopOperationControl
+                if type(operation_control) is not LocalDesktopOperationControl:
+                    raise ValueError("invalid desktop operation control")
+            if verify_delivery is not None:
                 raise ValueError("invalid desktop operation control")
         # Do not inherit system trust roots, proxy settings or SSLKEYLOGFILE.
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.hostname_checks_common_name = False
         try:
+            if native is not None and tls.cert_store_stats()["x509"]:
+                raise ValueError("dedicated native server trust required")
             tls.load_verify_locations(cadata=ca_pem)
+            if native is not None and (tls.cert_store_stats()["x509"] != 1
+                                       or len(tls.get_ca_certs(binary_form=True)) != 1):
+                raise ValueError("one dedicated native server CA required")
             # Supplying a password prevents an interactive OpenSSL prompt.
             tls.load_cert_chain(certfile, keyfile, password=b"")
         except (OSError, TypeError, ValueError):
@@ -110,6 +122,11 @@ class LoopbackDesktopHTTPS:
         # Bind the native owner to this exact channel's local cutoff before
         # polling. No relay response can set, extend or replace this binding.
         self._store_retirement = channel._life.store
+        self._native_control = native
+        if native is not None:
+            if not native._bind_transport(identity, self.endpoint, self._store_retirement):
+                raise ValueError("native operation control must bind this exact transport")
+            tls.minimum_version = ssl.TLSVersion.TLSv1_3
         self._route = self._pending = None
         self._flight = Lock()
 
@@ -131,11 +148,15 @@ class LoopbackDesktopHTTPS:
     def retire(self):
         """Signal retirement without waiting for a running local handoff."""
         self._identity.retire()
+        if self._native_control is not None:
+            self._native_control.signal_retire()
         self._pending = None
 
     def close(self):
         """Permanently retire, draining local handoff only. No network I/O."""
         self._identity.revoke()
+        if self._native_control is not None:
+            self._native_control.close()
         self._pending = None
 
     @contextmanager
@@ -174,6 +195,8 @@ class LoopbackDesktopHTTPS:
                 timer.start()
                 try:
                     sock.do_handshake()
+                    if self._native_control is not None:
+                        _require(sock.version() == "TLSv1.3" and not sock.session_reused)
                     der = sock.getpeercert(binary_form=True)
                     _require(self._identity.check(route, der))
                     _remaining(end)

@@ -141,7 +141,9 @@ class _EnrolledPairing:
                 db.execute("ATTACH DATABASE ? AS desktop", (self._sources[2].uri,))
                 expected.update(handset=str(self._sources[1].path), desktop=str(self._sources[2].path))
                 if app is not None:
-                    db.execute("ATTACH DATABASE ? AS app", (app._source.uri,))
+                    app_uri = (app._source.path.as_uri() + "?mode=ro"
+                           if app._split_thread is not None else app._source.uri)
+                    db.execute("ATTACH DATABASE ? AS app", (app_uri,))
                     expected["app"] = str(app._source.path)
             if {schema: file for _, schema, file in db.execute("PRAGMA database_list")} != expected:
                 raise _Decline
@@ -259,12 +261,14 @@ class _EnrolledPairing:
         @contextmanager
         def guard(witness):
             text_take = proof.action in (Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
-            uses_app = (proof.action in (Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_REPLY)
+            relay_send = (proof.action is Action.ENROLLED_SEND and phase is Phase.MUTATION
+                          and self._text_channel is not None and self._text_channel._relay is not None)
+            uses_app = (proof.action in (Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_REPLY) or relay_send
                         or proof.action is Action.ENROLLED_SEND and phase is Phase.FINALIZATION)
             if uses_app:
                 if self._scope_owner is None:
                     raise _Decline
-                transaction = self._tx(app=self._scope_owner, read_fence=text_take)
+                transaction = self._tx(app=self._scope_owner, read_fence=text_take and not relay_send)
             else:
                 transaction = self._tx(read_fence=True) if text_take else self._tx()
             with transaction as (db, now):
@@ -466,6 +470,8 @@ class _EnrolledPairing:
                 if job is None:
                     raise _Decline
                 permit = job.permission
+        if not reading:
+            channel._after_admit(job)
         with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
             if channel._job is not job or channel._active(db, now, attached=True) is not permit:
                 raise _Decline
@@ -643,6 +649,9 @@ class _EnrolledPairing:
                 if self._text_channel is not None:
                     db.execute("DELETE FROM main.mobile_enrolled_text_permission WHERE one=1 AND authority=?",
                                (self._commitment,))
+                    if self._text_channel._relay is not None:
+                        db.execute("DELETE FROM main.mobile_enrolled_relay_offer WHERE one=1 AND authority=?",
+                                   (self._commitment,))
                 db.execute("DELETE FROM main.mobile_enrolled_chat_scope WHERE one=1 AND authority=? "
                            "AND device_id=? AND session_digest=?", (self._commitment, device, cookie))
                 db.execute("DELETE FROM main.mobile_device WHERE device_id=? AND session_digest=?",

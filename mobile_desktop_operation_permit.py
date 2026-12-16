@@ -9,8 +9,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest
+import os
 import re
-from threading import Event, Lock
+from threading import Event, Lock, get_ident
 from time import monotonic
 from uuid import UUID
 
@@ -74,6 +75,7 @@ class DesktopOperationPermit:
     _origin: str
     _stage: object = None
     _retirement: object = None
+    _native_grant: object = field(default=None, kw_only=True)
     _stopped: Event = field(default_factory=Event, init=False)
     _egress: object = field(default_factory=Lock, init=False)
 
@@ -85,7 +87,8 @@ class DesktopOperationPermit:
         """Only local monotonic time and one-way cutoff; no external lookup."""
         return (not self._stopped.is_set() and monotonic() < self.expires
                 and (self._stage is None or self._stage.live())
-                and (self._retirement is None or not self._retirement.retired.is_set()))
+                and (self._retirement is None or not self._retirement.retired.is_set())
+                and (self._native_grant is None or self._native_grant.projection_current(self._projection)))
 
     def verify_delivery(self, route, operation_id, prompt):
         if (route is not self._route or not self.live() or not _operation(operation_id)
@@ -111,17 +114,29 @@ class DesktopOperationPermit:
             pass
 
     @contextmanager
+    def _checked_egress(self, eligible):
+        with self._egress:
+            native = self._native_grant
+            if native is None:
+                yield eligible and self.live()
+            else:
+                # One already-built nonblocking write can be handed off;
+                # a native revoke drains this take before returning.
+                with native.activity() as active:
+                    yield eligible and active and self.live()
+
+    @contextmanager
     def model_egress(self, prompt):
         # No other conversation or historical text can travel on this permit.
         verified = self.verify_delivery(self._route, self._projection.operation_id, prompt) is self
-        with self._egress:
-            yield verified and self.live()
+        with self._checked_egress(verified) as live:
+            yield live
 
     @contextmanager
     def egress(self, route, origin):
-        """Only one already-built nonblocking write. No store/owner lock inside."""
-        with self._egress:
-            yield route is self._route and origin == self._origin and self.live()
+        """Only one already-built nonblocking write. No store lock inside."""
+        with self._checked_egress(route is self._route and origin == self._origin) as live:
+            yield live
 
 
 def install_desktop_operation_permit(projection, *, route, origin, stage=None, retirement=None):
@@ -151,3 +166,168 @@ def install_desktop_operation_permit(projection, *, route, origin, stage=None, r
                 or retirement.retired.is_set() or projection.expires > stage.expires):
             return None
     return DesktopOperationPermit(projection, route, origin, stage, retirement)
+
+
+class NativeDesktopOperationControl:
+    """Portable same-process decision, independently native-approved.
+
+    Owns no socket, POSIX registry, key, process IPC or trusted remote
+    channel. Scope comes from the preselected native desktop profile, not
+    from poll. Before any operation exists, idle poll is harmless. Nothing
+    in this object can register a route on the coordinator or authorize a
+    remote caller. Construct via the explicit native factory below.
+    """
+
+    def __init__(self, labels, origin, expires, authority, local_stage):
+        self._labels, self._origin, self._expires = labels, origin, expires
+        self._local_stage = local_stage
+        self._authority = authority
+        self._pid, self._owner = os.getpid(), get_ident()
+        self._gate, self._stopped = Lock(), Event()
+        self._identity = self._route = self._retirement = self._permit = None
+
+    def _local(self):
+        return os.getpid() == self._pid and get_ident() == self._owner
+
+    def _live(self):
+        return (os.getpid() == self._pid and not self._stopped.is_set()
+                and monotonic() < self._expires and self._identity is not None
+                and self._identity.live() and not self._retirement.retired.is_set()
+                and (self._local_stage is None or self._local_stage.live()))
+
+    def _bind_transport(self, identity, origin, retirement):
+        from mobile_outbound_identity import BoundOutboundIdentity
+        from mobile_outbound_owner import _StoreRetirement
+
+        if (not self._local() or type(identity) is not BoundOutboundIdentity or type(retirement) is not _StoreRetirement
+                or origin != self._origin or origin != f"{identity.coordinator}:{identity.port}"
+                or identity._channel._life.store is not retirement or not identity.live()):
+            return False
+        peer = identity.peer
+        scope = (peer.deployment, peer.desktop, peer.device, peer.session, identity.workspace)
+        with self._gate:
+            if (self._identity is not None or self._stopped.is_set()
+                    or monotonic() >= self._expires or self._labels[:5] != scope):
+                return False
+            self._identity, self._retirement = identity, retirement
+            return True
+
+    def bind_route(self, route, *, retirement):
+        """Transport-internal exact native route binding, not a wire grant."""
+        from mobile_outbound_client import _ApprovedRoute
+        from mobile_outbound_https import _scope as route_scope
+
+        with self._gate:
+            stage = self._local_stage
+            if (not self._live() or type(route) is not _ApprovedRoute or retirement is not self._retirement
+                    or route.peer is not self._identity.peer or not _timestamp(route.expires)
+                    or monotonic() >= route.expires
+                    or (self._route is not None and self._route is not route)):
+                return False
+            scope = route_scope(route)
+            if (not _scope(scope)
+                    or self._labels != _labels({k: v for k, v in scope.items() if k != "generation"})
+                    or stage is not None and not stage.matches_scope(
+                        route.workspace, route.peer, self._origin, route.thread_id)):
+                return False
+            self._route = route
+            return True
+
+    def prepare_review(self, *, operation_id, prompt):
+        """Native only: show separately obtained exact NEW prompt to the owner."""
+        from mobile_outbound_https import _scope as route_scope
+
+        if not self._local():
+            return None
+        with self._gate:
+            route = self._route
+            if not self._live() or route is None or monotonic() >= route.expires:
+                return None
+        return self._authority.propose(scope=route_scope(route), operation_id=operation_id, prompt=prompt)
+
+    def confirm(self, review, *, confirmed=False, allow_send=False, allow_original_reply=False):
+        """No native model or reply authority until both actual rights are affirmed."""
+        from mobile_outbound_https import _scope as route_scope
+
+        if not self._local():
+            return None
+        with self._gate:
+            route, identity, retirement = self._route, self._identity, self._retirement
+            if not self._live() or route is None or self._permit is not None:
+                return None
+        grant = self._authority.confirm(review, confirmed=confirmed, allow_send=allow_send,
+                                        allow_original_reply=allow_original_reply)
+        if grant is None:
+            return None
+        stage = self._local_stage
+        expires = min(grant.expires, route.expires, identity.expires, self._expires,
+                      stage.expires if stage is not None else self._expires)
+        projection = grant.export_exact_operation(review, route_scope(route), origin=self._origin, expires=expires)
+        if projection is None:
+            self.close()
+            return None
+        permit = DesktopOperationPermit(projection, route, self._origin, _stage=stage,
+                                        _retirement=retirement, _native_grant=grant)
+        attached = False
+        with self._gate:
+            if self._live() and self._route is route and self._permit is None:
+                self._permit = permit
+                attached = True
+        if not attached or not permit.live():
+            self.close()
+            return None
+        return grant
+
+    def verify_delivery(self, route, operation, prompt):
+        """Exact typed permit from earlier offline native choice; no review here."""
+        with self._gate:
+            permit = self._permit if self._live() and route is self._route else None
+        return permit.verify_delivery(route, operation, prompt) if permit is not None else None
+
+    def signal_retire(self):
+        if os.getpid() == self._pid:
+            self._stopped.set()
+            permit = self._permit
+            if permit is not None:
+                permit.signal_cancel()
+
+    def close(self):
+        if os.getpid() != self._pid:
+            return
+        self.signal_retire()
+        with self._gate:
+            permit, self._permit = self._permit, None
+            self._route = None
+        self._authority.revoke()
+        if permit is not None:
+            permit.drain_egress()
+
+    def revoke(self, *, confirmed=False):
+        if confirmed is not True or not self._local():
+            return False
+        self.close()
+        return True  # Local cutoff only, not a coordinator acknowledgement.
+
+
+def open_native_desktop_operation_control(*, enabled=False, confirmed=False, scope=None, origin=None,
+                                          expires=None, local_stage=None):
+    """Opt in from native desktop code without reading POSIX enrollment assets."""
+    if enabled is not True or confirmed is not True:
+        return None
+    from mobile_native_operation_authority import open_native_operation_authority
+
+    labels = _labels(scope)
+    if labels is None or _scope_commitment(dict(scope, generation="0" * 32), origin) is None:
+        return None
+    now = monotonic()
+    if type(expires) is not float or not now < expires <= now + 120:
+        return None
+    if local_stage is not None:
+        from mobile_coordinator_service import LoopbackCoordinator, StagedCoordinatorScope
+
+        if (type(local_stage) is not StagedCoordinatorScope or type(local_stage._service) is not LoopbackCoordinator
+                or local_stage._service._stage is not local_stage or not local_stage.live()
+                or local_stage._labels != labels or local_stage._origin != origin):
+            return None
+    return NativeDesktopOperationControl(labels, origin, expires, open_native_operation_authority(enabled=True),
+                                         local_stage)

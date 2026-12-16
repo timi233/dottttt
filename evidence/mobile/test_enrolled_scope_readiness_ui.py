@@ -630,6 +630,33 @@ class EnrolledScopeBrowser(unittest.TestCase):
         self.assertEqual(connector.text_requests[-2:], [(REPLY, {"operation_id": connector.operation})] * 2)
         self.private(page)
 
+    def test_relay_read_button_goes_away_at_expiry_after_simulated_refocus(self):
+        page, connector = self.fixture(320)
+        page.clock.install()
+        self.text_gate(page, connector)
+        connector.relay_phase = "waiting"
+        page.get_by_label("发给电脑的一条消息").fill(PROMPT)
+        page.get_by_role("button", name="发送这一条").tap()
+        status = page.get_by_role("status")
+        expect(status).to_contain_text("尚未确认送达")
+        page.evaluate("""() => {
+          window.dispatchEvent(new FocusEvent('blur'));
+          window.dispatchEvent(new FocusEvent('focus'));
+        }""")
+        expect(status).to_contain_text("暂时无法查看")
+        read = page.get_by_role("button", name="查看这条消息")
+        expect(read).to_be_visible()
+        before = list(connector.text_requests)
+        # The scope receipt and its repaint timer were cleared by the focus
+        # lifecycle; the single operation needs its own remaining UI lifetime.
+        page.clock.fast_forward(31_000)
+        expect(status).to_contain_text("本页已无法继续查看这条消息")
+        expect(read).to_be_hidden()
+        expect(status).not_to_contain_text("撤回")
+        expect(page.get_by_text(ANSWER, exact=True)).to_have_count(0)
+        self.assertEqual(connector.text_requests, before)
+        self.private(page)
+
     def test_real_reload_and_tab_reopen_require_fresh_pair_after_fixture_restart(self):
         for close_tab in (False, True):
             with self.subTest(close_tab=close_tab):

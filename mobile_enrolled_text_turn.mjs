@@ -108,17 +108,20 @@ export function createEnrolledTextTurn(config = {}, {
     const scopeView = scope.view();
     const canProbe = ['locked', 'permission_unknown'].includes(phase) && Boolean(now) &&
       !operation && !pending && scopeView.state === 'ready';
+    const canRead = ['send_unknown', 'pending', 'running', 'result_waiting', 'read_unknown', 'unknown', 'unavailable']
+      .includes(phase) && Boolean(operation && !operation.retired) && !pending;
+    const showOperation = canRead || ['sending', 'checking', 'received'].includes(phase);
     const lifetime = (max) => Math.max(0, Math.min(max.w - now.w, max.m - now.m));
     return Object.freeze({
       phase, message:COPY[phase],
       showComposer:phase === 'open', draft, reply,
       canProbe, canSend:phase === 'open' && hasText(draft),
-      canRead:['send_unknown', 'pending', 'running', 'result_waiting', 'read_unknown', 'unknown', 'unavailable']
-        .includes(phase) && Boolean(operation && !operation.retired) && !pending,
+      canRead,
       readLabel: '查看这条消息',
-      // Optional local-only repaint at this time; never a network refresh.
+      // Keep the same-operation expiry repaint even if losing focus cleared
+      // our separate scope receipt. This is never a network refresh.
       validForMs: phase === 'open' ? Math.min(lifetime(permit), scopeView.validForMs) :
-        phase === 'received' ? lifetime(operation) : 0,
+        showOperation && now && operation && !operation.retired ? lifetime(operation) : 0,
     });
   }
 

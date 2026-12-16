@@ -95,9 +95,16 @@ def _staged_matches(launch):
         return True
     from mobile_coordinator_service import StagedCoordinatorScope
     from mobile_local_stage_ipc import LocalDesktopStage
-    return (type(stage) in (StagedCoordinatorScope, LocalDesktopStage) and type(target) is _LocalOutboundWorkspace
-            and _concrete_https(launch.transport)
-            and stage.matches_scope(launch.workspace, launch.peer, launch.coordinator, target.thread_id))
+    if (type(stage) not in (StagedCoordinatorScope, LocalDesktopStage) or type(target) is not _LocalOutboundWorkspace
+            or not _concrete_https(launch.transport)
+            or not stage.matches_scope(launch.workspace, launch.peer, launch.coordinator, target.thread_id)):
+        return False
+    if type(stage) is StagedCoordinatorScope and stage._service._enrolled_only:
+        from mobile_desktop_operation_permit import NativeDesktopOperationControl
+
+        control = launch.transport._operation_control
+        return type(control) is NativeDesktopOperationControl and control._local_stage is stage
+    return True
 
 
 def prepare_desktop_outbound(launch, *, workspace_db=None):
