@@ -74,6 +74,8 @@ jobs:
         run: |
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_bounded_coverage_control.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_negative_verifier.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_source_pack.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_slot_acceptance.py -v
       - name: Run real local HTTP and Tk on Ubuntu
         run: |
           grep -Fx 'ID=ubuntu' /etc/os-release

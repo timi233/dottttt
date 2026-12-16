@@ -96,7 +96,7 @@
 <p class="muted" id="sheetSourceHelp" hidden>核对单元格、查看原文或下载表格前，都会重新核对原始文件的 SHA-256。表格下载后不会自动打开。</p><ul id="sources"></ul>
 <section id="sourcePreview" aria-labelledby="sourceName" hidden><div class="bar">
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
-<p id="sourceStatus" class="muted" role="status"></p><pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
+<p id="sourceStatus" class="muted wrap" role="status"></p><pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
 </section></details></div></section>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
 <footer class="muted">数据保存在本机。可离线核对原文；无附件的纯文本对话可以使用已配置的本机模型。</footer>
@@ -231,7 +231,7 @@ function focusWordParagraph(body,text,citation){
  body.hidden=false;mark.focus({preventScroll:true});mark.scrollIntoView({block:'center'});
  return true;
 }
-async function openSource(taskId,index,title,key,button,file,citation=null,goBack=null,xlsx=null){
+async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null){
  const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey;
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
@@ -287,7 +287,11 @@ async function openSource(taskId,index,title,key,button,file,citation=null,goBac
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   el('sourceBody').textContent=result.text;el('sourceBody').hidden=!result.text;
  }catch(error){
-  if(current())el('sourceStatus').textContent=xlsx?'无法核对该原单元格，未显示原值。'
+  if(!current())return;
+  if(neutralOriginalCount){
+   const failure=workbook?'无法核对或下载「'+title+'」。':'无法核对或读取「'+title+'」，未显示原文。';
+   el('sourceStatus').textContent=failure+(neutralOriginalCount>1?'可重试这份原件，或打开其他原件。':'可重试这份原件。');
+  }else el('sourceStatus').textContent=xlsx?'无法核对该原单元格，未显示原值。'
    :workbook?'无法核对或下载这份表格。':'无法核对或读取这份附件，未显示原文。';
  }
 }
@@ -307,6 +311,7 @@ function drawSources(task,withheld){
  const hasWorkbook=files.some(file=>isWorkbook(file.filename));
  el('textSourceHelp').hidden=hasWorkbook;el('sheetSourceHelp').hidden=!hasWorkbook;
  const numbered=new Set(files.map(file=>file.filename)).size!==files.length;
+ const neutralOriginalCount=withheld?files.length:0;
  files.forEach((file,index)=>{
   const li=document.createElement('li'),label=document.createElement('span'),btn=document.createElement('button');
   const position='附件 '+(index+1),title=numbered?position+' · '+file.filename:file.filename;
@@ -314,8 +319,8 @@ function drawSources(task,withheld){
   const action=isWorkbook(file.filename)?'下载原始表格':'查看原文';
   btn.textContent=numbered?action+'：'+position:action;
   btn.setAttribute('aria-label',action+'：'+title);btn.setAttribute('aria-expanded','false');
-  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file);
-  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,citation,goBack,xlsx));
+  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount);
+  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx));
   li.append(label,btn);el('sources').append(li);
  });
 }
