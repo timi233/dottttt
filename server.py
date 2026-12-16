@@ -141,7 +141,7 @@ def _inline_manifest(files, expected):
             raise Problem(400, "每份附件须提供文件名和 SHA-256。")
         name, digest = item["filename"], item["sha256"]
         if (type(name) is not str or _unsafe(name)
-                or Path(name).suffix.lower() not in TYPES | {".xlsx"}
+                or Path(name).suffix.lower() not in TYPES | {".xlsx", ".docx"}
                 or type(digest) is not str or not _SHA256_HEX.fullmatch(digest)):
             raise Problem(400, "附件名称、类型或 SHA-256 不符合要求。")
         try:

@@ -30,7 +30,7 @@ TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": 
 
 ATTACHMENT_LIMIT = 8
 ATTACHMENT_DRAFT_LIMIT = 8
-_ATTACH_EXTENSIONS = (*EXTENSIONS, ".xlsx")
+_ATTACH_EXTENSIONS = (*EXTENSIONS, ".xlsx", ".docx")
 _TASK_ID = re.compile(r"[a-f0-9]{32}")
 _ATTACH_STATES = {"collecting": "收件中", "queued": "等待处理", "running": "处理中",
                   "complete": "已有结果", "failed": "处理未完成"}
@@ -143,13 +143,13 @@ def read_chat_attachments(paths, existing):
             continue
         if len(existing) + len(new) >= ATTACHMENT_LIMIT:
             raise ClientError(f"一条附件任务最多 {ATTACHMENT_LIMIT} 份文件；未加入这次选择。")
-        name = p.name
+        name, suffix = p.name, p.suffix.lower()
         try:
             _filename(name)
-            if _unsafe(name) or p.suffix.lower() not in _ATTACH_EXTENSIONS:
+            if _unsafe(name) or suffix not in _ATTACH_EXTENSIONS:
                 raise ValueError()
         except ValueError:
-            raise ClientError("请选择文件名有效的 UTF-8 文本或 XLSX；未加入这次选择。") from None
+            raise ClientError("请选择文件名有效的 UTF-8 文本、XLSX 或普通正文 DOCX；未加入这次选择。") from None
         try:
             if p.is_symlink():
                 raise OSError()
@@ -170,9 +170,18 @@ def read_chat_attachments(paths, existing):
         if len(raw) > LIMIT:
             raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
         try:
-            if p.suffix.lower() == ".xlsx":
+            if suffix == ".xlsx":
                 from xlsx_intake import read_workbook
                 read_workbook(raw)
+            elif suffix == ".docx":
+                from docx_evidence import DocxLimitError, read_docx
+                try:
+                    read_docx(raw)
+                except DocxLimitError as exc:
+                    raise ClientError(f"「{name}」超出 Word 正文核对范围：{exc}未加入这次选择。") from None
+                except ValueError:
+                    raise ClientError(f"无法核对「{name}」的 Word 正文。请选择普通正文，不含表格、修订、"
+                                      "隐藏文本或外链的 DOCX；未加入这次选择。") from None
             else:
                 text = raw.decode("utf-8-sig")
                 if any(ord(c) < 32 and c not in "\r\n\t" for c in text):
