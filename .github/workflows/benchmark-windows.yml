@@ -25,6 +25,9 @@ jobs:
       - name: Verify exact inherited control on a disposable Windows child
         timeout-minutes: 2
         run: python -I -S -B evidence/mobile/run_windows_inherited_control_acceptance.py --require-native -v
+      - name: Verify anonymous Windows BOOT before same-child fixture controls
+        timeout-minutes: 2
+        run: python -I -S -B evidence/mobile/run_windows_boot_section_acceptance.py --require-native -v
       - name: Verify one SQLite writer and a read-only Windows coordinator
         timeout-minutes: 2
         run: python -I -S -B evidence/mobile/run_windows_sqlite_reader_acceptance.py --require-native

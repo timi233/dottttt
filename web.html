@@ -6,6 +6,9 @@
 #downloadResult{display:inline-flex;align-items:center;margin:3px 0 9px;padding:7px 12px;border:1px solid #b8d0c0;border-radius:7px;background:#edf5ee;color:#174c37;font-size:.88rem;font-weight:650;text-decoration:none}#downloadResult:hover{background:#e1eee4}#downloadResult:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
 #sources li{display:flex;align-items:baseline;gap:6px 10px;flex-wrap:wrap}#sources button{font-size:.82rem;padding:4px 8px}#sourcePreview{margin-top:12px;padding:10px;border:1px solid #d3dfd7;border-radius:8px}#sourcePreview h3{margin:0;overflow-wrap:anywhere}
 #hint.withheld{font-weight:650;color:#79471c}
+#createReceiptStatus:empty{min-height:0;margin:0}
+#reviewTaskRecords{margin:0 0 10px}
+#taskRecordsHeading:focus{outline:2px solid #377459;outline-offset:3px}
 #wordCitationLinks,#xlsxCitationLinks{margin:3px 0 10px}#wordCitationLinks button{font-size:.86rem}
 #xlsxCitationLinks label{margin:0;font-size:.87rem}
 #xlsxCitationCell{font:inherit;min-height:44px;max-width:100%;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit;background:white}
@@ -44,7 +47,7 @@
 }
 </style></head>
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
-<main><aside><div class="bar"><h2>任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
+<main><aside><div class="bar"><h2 id="taskRecordsHeading" tabindex="-1">任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
 <p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
@@ -114,6 +117,8 @@
 <table><thead><tr><th scope="col">单元格</th><th scope="col">原值</th></tr></thead><tbody id="xlsxVerifiedRows"></tbody></table>
 </div>
 </section></details></div></section>
+<p id="createReceiptStatus" class="msg" role="status" aria-live="polite"></p>
+<button type="button" id="reviewTaskRecords" class="secondary" aria-controls="list" hidden>查看任务记录</button>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
 <footer class="muted">数据保存在本机。可离线核对原文；无附件的纯文本对话可以使用已配置的本机模型。</footer>
 <script>
@@ -121,17 +126,18 @@
 const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
-let selected=linkedTask,busy=false,items=[],epoch=0;
+let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
 const isWorkbook=filename=>typeof filename==='string'&&/\.xlsx$/i.test(filename);
 const notice=text=>{el('notice').textContent=text};
-async function api(path,payload){
+async function api(path,payload,expectedStatus){
  const opts=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
  const response=await fetch('/api/tasks'+path,opts);
  const v=await response.json();
  if(!response.ok){const error=Error(v.error||'请求失败。');error.status=response.status;throw error;}
+ if(expectedStatus!==undefined&&response.status!==expectedStatus)throw Error('没有收到匹配的任务回执。');
  return v;
 }
 async function config(){
@@ -465,6 +471,9 @@ function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
  el('compose').hidden=!!task;el('detail').hidden=!task;el('create').disabled=busy;
+ const createLabel=createReceiptUnknown?'仍要新建…':'创建任务';
+ if(el('create').textContent!==createLabel)el('create').textContent=createLabel;
+ el('reviewTaskRecords').hidden=!createReceiptUnknown;el('reviewTaskRecords').disabled=busy;
  const attach=el('attachToChat'),canAttach=!busy&&task&&task.source!=='feishu'&&task.expected!==0&&
   /^[a-f0-9]{32}$/.test(task.batch_id);
  attach.hidden=!canAttach;
@@ -519,6 +528,11 @@ async function refresh(){
 }
 async function action(fn){if(busy)return;busy=true;++epoch;notice('');draw();try{await fn()}catch(error){notice(error.message)}finally{try{await refresh()}catch(error){notice('无法连接本机服务：'+error.message)}busy=false;draw()}}
 el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
+el('reviewTaskRecords').onclick=()=>{
+ if(!createReceiptUnknown||busy)return;
+ el('taskRecordsHeading').focus();
+ refresh().catch(error=>notice('无法连接本机服务：'+error.message));
+};
 el('create').onclick=()=>action(async()=>{
  const instruction=el('prompt').value.trim(),n=el('count').value;
  if(!instruction)throw Error('请先填写任务要求。');
@@ -529,7 +543,19 @@ el('create').onclick=()=>action(async()=>{
  }
  const expected=noFiles?0:n===''?null:Number(n);
  if(!noFiles&&expected!==null&&(!Number.isInteger(expected)||expected<1||expected>32))throw Error('预计文件数应为 1–32，或留空。');
- const t=await api('',{instruction,expected});selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
+ if(createReceiptUnknown&&!confirm('上一次创建可能已保存。继续可能产生重复任务。确定新建一个任务吗？'))return;
+ let t;
+ try{
+  t=await api('',{instruction,expected},201);
+  if(typeof t?.batch_id!=='string'||!/^[a-f0-9]{32}$/.test(t.batch_id))throw Error('没有收到匹配的任务回执。');
+ }catch(error){
+  if(error.status>=400&&error.status<500&&error.status!==408)throw error;
+  createReceiptUnknown=true;
+  const message='有一次创建没收到回执，任务可能已保存。请先查看任务记录，别重复提交。';
+  if(el('createReceiptStatus').textContent!==message)el('createReceiptStatus').textContent=message;
+  return;
+ }
+ selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
 });
 el('upload').onclick=()=>action(async()=>{
  const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);

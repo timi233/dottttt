@@ -309,6 +309,7 @@ class Desktop:
         self.start_btn.pack(side="left", padx=6)
         self.output = ScrolledText(right, wrap="word", height=8, width=20, padx=8, pady=8)
         self.output.pack(fill="both", expand=True)
+        self._painted_output = None
         self.status = tk.StringVar(value="正在连接本机服务…")
         ttk.Label(wrap, textvariable=self.status, wraplength=605).pack(anchor="w", pady=(8, 0))
         self.paint()
@@ -335,23 +336,34 @@ class Desktop:
                 self.source_selection.set("")
                 self.sources.pack_forget()
         self.paint_source_action()
-        self.output.configure(state="normal")
-        self.output.delete("1.0", "end")
-        self.output.insert("end", details(t) if t else (
-            "新建任务，或在左侧选择已有任务。\n\n"
-            "逐份核对：点击上方例句，可修改字段名。\n"
-            "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
-            "版本变化：每份原文都写版本号和指定字段，只比较该字段。\n"
-            "合并查找：输入「查原文字段：负责人、截止日期」。\n"
-            "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。"))
-        if t and t.get("inline_collecting") is True:
-            self.output.insert("end", "\n请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。")
-        self.output.configure(state="disabled")
+        self.paint_output(t)
         for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
                              (self.date_btn, True), (self.version_btn, True), (self.version_change_btn, True),
                              (self.sheet_btn, self.xlsx_available), (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
+
+    def paint_output(self, task):
+        body = details(task) if task else (
+            "新建任务，或在左侧选择已有任务。\n\n"
+            "逐份核对：点击上方例句，可修改字段名。\n"
+            "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
+            "版本变化：每份原文都写版本号和指定字段，只比较该字段。\n"
+            "合并查找：输入「查原文字段：负责人、截止日期」。\n"
+            "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。")
+        if task and task.get("inline_collecting") is True:
+            body += "\n请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。"
+        # Refreshing, including around an original-file read, must not
+        # destroy the selection or scroll position of the same saved result.
+        rendered = (self.selected if task else None, body)
+        if rendered == self._painted_output:
+            return
+        self.output.configure(state="normal")
+        self.output.delete("1.0", "end")
+        self.output.insert("1.0", body)
+        self.output.yview_moveto(0)
+        self.output.configure(state="disabled")
+        self._painted_output = rendered
 
     def choose_source(self, _event):
         self._source_epoch += 1

@@ -23,6 +23,7 @@ _WAIT = 7
 _MODES = frozenset(("exact", "wrong-scope", "wrong-receipt", "short-receipt",
                     "lost-receipt", "no-drain", "extra-terminal",
                     "handoff-reviewed", "handoff-wrong-receipt"))
+_BOOT_MODES = ("joined-boot", "joined-boot-mismatch")
 _EOF = -1
 _CREATE_SUSPENDED = 0x00000004
 _ERROR_BROKEN_PIPE = 109
@@ -77,7 +78,7 @@ def _one_resume(pin, observe, release):
 class _Exchange:
     """One owner's tiny frame exchange. Transport state is not authorization."""
 
-    def __init__(self, native, handles, pin, resume, check_pending, wait_exit, end, *, live=None):
+    def __init__(self, native, handles, pin, resume, check_pending, wait_exit, end, *, live=None, boot_scope=None):
         self._native = native
         self._handles = handles
         self._thread = current_thread()
@@ -86,6 +87,7 @@ class _Exchange:
         self._pending = check_pending
         self._wait = wait_exit
         self._live = live
+        self._boot_scope = boot_scope  # source evidence only; not a transferable receipt
         self._end = end
         self._stage = "suspended"
         self._ran = False
@@ -162,7 +164,7 @@ class _Exchange:
 
     def _retire(self):
         self._stage, self._ran, self._handles = "closed", False, ()
-        self._native = self._resume = self._pending = self._wait = self._live = None
+        self._native = self._resume = self._pending = self._wait = self._live = self._boot_scope = None
 
 
 class _ThreadScope:
@@ -322,14 +324,19 @@ class _Win:
     def suspended(self, mode):
         # Do not transfer scope enter/exit to a different thread. A caller
         # must use with on its creating thread, not retain or pool the scope.
+        _check(type(mode) is str and mode in _MODES, "no arbitrary child launch")
         return _ThreadScope(self._suspended(mode))
+
+    def suspended_boot(self, *, wrong_capsule=False):
+        _check(type(wrong_capsule) is bool, "fixed capsule fixture case expected")
+        return _ThreadScope(self._suspended(_BOOT_MODES[int(wrong_capsule)]))
 
     @contextmanager
     def _suspended(self, mode):
         import ctypes as c
         from ctypes import wintypes as w
 
-        _check(type(mode) is str and mode in _MODES, "no arbitrary child launch")
+        _check(type(mode) is str and (mode in _MODES or mode in _BOOT_MODES), "no arbitrary child launch")
         launcher = str(Path(sys.executable).resolve(strict=True))
         with ExitStack() as stack:
             _check(_LAUNCH.acquire(blocking=False), "fixed child fixture already active")
@@ -356,20 +363,43 @@ class _Win:
             o_read, o_child_write = pipe()
             decoy_read, decoy_write = pipe()
             roles = g_child_write, g_child_read, o_child_read, o_child_write
-            _check(len(set(roles + (decoy_write,))) == 5, "aliased anonymous fixture pipes")
-            for lease in roles + (decoy_write,):
-                os.set_handle_inheritable(lease, True)
-            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": list(roles)})
-            command = subprocess.list2cmdline([launcher, "-I", "-S", "-B", str(_FIXTURE),
-                                               "--fixed-win-child", mode, *map(str, roles)])
-            # CPython Windows CreateProcess wrapper accepts the same
-            # STARTUPINFO allow-list as Popen but returns the raw owned
-            # process and thread HANDLEs for explicit custody/closure.
-            hprocess, hthread, _, _ = self.api.CreateProcess(launcher, command, None, None,
-                True, _CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW, None, str(_ROOT), startup)
-            stack.callback(self._cleanup_child, hprocess)
-            open_handles.add(hthread)
-            stack.callback(close, hthread)
+            # Closing this scope drops the parent's BOOT handle *before*
+            # anyone can release the suspended child or sample its controls.
+            with ExitStack() as section:
+                extra, boot_scope, exit_code = (), None, 0
+                command = [launcher, "-I", "-S", "-B", str(_FIXTURE), "--fixed-win-child", mode]
+                if mode in _BOOT_MODES:
+                    from dataclasses import replace
+                    from secrets import token_bytes
+                    from evidence.mobile.run_windows_boot_section_acceptance import (
+                        _JOINED, _REJECTED_CAPSULE, _fixture_scope, _pack, _publish, _sample,
+                    )
+                    expected = _sample(token_bytes(16))
+                    outgoing = expected
+                    if mode == "joined-boot-mismatch":
+                        old = expected.launch
+                        outgoing = replace(expected, launch=bytes([old[0] ^ 0x80]) + old[1:])
+                        exit_code = _REJECTED_CAPSULE
+                    boot_scope = _fixture_scope(_pack(expected), expected)
+                    capsule = section.enter_context(_publish(outgoing, opt_in=True))
+                    boot_handle = capsule._claim_child_handle()
+                    extra = (boot_handle,)
+                    command = [launcher, "-I", "-S", "-B",
+                               str(_FIXTURE.with_name("run_windows_boot_section_acceptance.py")),
+                               _JOINED, str(boot_handle), expected.launch.hex()]
+                allow = roles + extra
+                _check(len(set(allow + (decoy_write,))) == len(allow) + 1, "aliased anonymous fixture objects")
+                for lease in allow + (decoy_write,):
+                    os.set_handle_inheritable(lease, True)
+                startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": list(allow)})
+                command = subprocess.list2cmdline([*command, *map(str, roles)])
+                # CPython Windows CreateProcess wrapper returns the raw owned
+                # process and thread HANDLEs for explicit custody/closure.
+                hprocess, hthread, _, _ = self.api.CreateProcess(launcher, command, None, None,
+                    True, _CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW, None, str(_ROOT), startup)
+                stack.callback(self._cleanup_child, hprocess)
+                open_handles.add(hthread)
+                stack.callback(close, hthread)
             for lease in roles + (decoy_write,):
                 close(lease)
             # Child has never executed code. Excluded inheritable decoy
@@ -401,7 +431,7 @@ class _Win:
                     milliseconds = int((end - monotonic()) * 1_000)
                     _check(milliseconds >= 0 and self._stopped(hprocess, milliseconds)
                            and monotonic() < end, "exact child exit was not observed before deadline")
-                    _check(self.api.GetExitCodeProcess(hprocess) == 0 and monotonic() < end,
+                    _check(self.api.GetExitCodeProcess(hprocess) == exit_code and monotonic() < end,
                            "fixture child failed or exit code arrived after deadline")
 
                 def pending():
@@ -409,7 +439,8 @@ class _Win:
 
                 exchange = _Exchange(self, (g_read, g_write, o_write, o_read),
                                      pin, resume, pending, clean_exit, end,
-                                     live=lambda: not self._stopped(hprocess, 0))
+                                     live=lambda: not self._stopped(hprocess, 0),
+                                     boot_scope=boot_scope)
                 try:
                     yield exchange
                 finally:

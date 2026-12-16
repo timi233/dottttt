@@ -125,6 +125,32 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(desktop.inspectable_sources(
             {"state": "complete", "result": {"mode": "unknown", "files": sources}}), [])
 
+    def test_unchanged_output_does_not_replace_widget_on_refresh(self):
+        pane = object.__new__(desktop.Desktop)
+        pane.output, pane.selected, pane._painted_output = MagicMock(), "a" * 32, None
+        task = {"state": "complete", "instruction": "核对合成原件", "result": {
+            "mode": "literal-fields", "text": "第一处原文", "files": [],
+        }}
+        pane.paint_output(task)
+        pane.output.delete.assert_called_once_with("1.0", "end")
+        pane.output.yview_moveto.assert_called_once_with(0)
+
+        pane.output.reset_mock()
+        pane.paint_output(dict(task))
+        self.assertEqual(pane.output.mock_calls, [])
+
+        pane.selected = "b" * 32
+        pane.paint_output(task)  # Identical words in a different task are not the same review.
+        pane.output.delete.assert_called_once_with("1.0", "end")
+        pane.output.yview_moveto.assert_called_once_with(0)
+
+        pane.output.reset_mock()
+        changed = {**task, "result": {**task["result"], "text": "新结果"}}
+        pane.paint_output(changed)
+        pane.output.delete.assert_called_once_with("1.0", "end")
+        pane.output.yview_moveto.assert_called_once_with(0)
+        self.assertIn("新结果", pane.output.insert.call_args.args[1])
+
     def test_preview_rejects_invalid_task_or_index_without_request(self):
         self.api.request = MagicMock(return_value={"text": "原始文字"})
         key = "a" * 32
