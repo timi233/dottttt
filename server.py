@@ -54,7 +54,7 @@ PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
-SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell))?\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
@@ -458,7 +458,7 @@ class Workbench:
             except (ValueError, RecursionError):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
-    def _checked_source(self, key, index, *, desktop_binary=False, xlsx_address=None):
+    def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -495,12 +495,14 @@ class Workbench:
                         raise Problem(415, "Office 原件仅在桌面工作台核对。")
                     if row["feishu_scope"] is not None or self.core._reservation_row(self.db, key) is not None:
                         raise Problem(403, "Office 原件不属于桌面附件任务。")
-                if xlsx_address is not None:
+                if xlsx_proof:
                     if not desktop_binary or index != 0 or len(files) != 1 or not is_xlsx(picked["filename"]):
                         raise Problem(404, "找不到这个结果引用的单元格。")
                     batch = self.db.execute(
                         "SELECT instruction, expected FROM batches WHERE id=? AND scope=? AND state='queued'",
                         (key, scope)).fetchone()
+                    if batch is None:
+                        raise Problem(409, inconsistent)
                     try:
                         result = project_attachment_result(saved)
                         proof = result.get("xlsx_citations") if result["mode"] == "literal-fields" else None
@@ -512,7 +514,7 @@ class Workbench:
                     if (proof["task_id"] != key or proof["attachment"] != index + 1 or query is None
                             or proof["sheet"] != query.sheet or batch["expected"] not in (None, 1)):
                         raise Problem(409, inconsistent)
-                    if xlsx_address not in proof["cells"]:
+                    if xlsx_address is not None and xlsx_address not in proof["cells"]:
                         raise Problem(404, "找不到这个结果引用的单元格。")
                 bounded = self.db.execute("""
                     SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
@@ -523,7 +525,7 @@ class Workbench:
                 if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
                     raise Problem(409, inconsistent)
                 source = picked["filename"], picked["digest"], raw
-                return (*source, query, proof) if xlsx_address is not None else source
+                return (*source, query, proof) if xlsx_proof else source
             finally:
                 self.db.rollback()
 
@@ -553,17 +555,29 @@ class Workbench:
         self._validate_original_xlsx(name, raw)
         return {"kind": "xlsx", "filename": name, "sha256": digest, "size": len(raw)}
 
+    def _verified_desktop_xlsx_citations(self, key, index, address=None):
+        name, digest, raw, query, proof = self._checked_source(
+            key, index, desktop_binary=True, xlsx_proof=True, xlsx_address=address)
+        query.admit(name, raw, digest, index + 1)
+        cells, _ = query.output(expected=1)
+        # This rerun preserves the parser's literal-only policy and existing
+        # size cap. Fail the entire response if the ordered receipt disagrees.
+        if list(cells) != proof["cells"]:
+            raise Problem(409, "原表与保存的单元格引用无法核对，未显示原值。")
+        binding = {"task_id": key, "attachment": index + 1, "filename": name,
+                   "sha256": digest, "sheet": query.sheet}
+        return binding, cells
+
     def verify_desktop_xlsx_cell(self, key, index, address):
         if not valid_address(address):
             raise Problem(400, "需要一个有效的 Excel 单元格地址。")
-        name, digest, raw, query, proof = self._checked_source(
-            key, index, desktop_binary=True, xlsx_address=address)
-        query.admit(name, raw, digest, index + 1)
-        cells, _ = query.output(expected=1)
-        if list(cells) != proof["cells"]:
-            raise Problem(409, "原表与保存的单元格引用无法核对，未显示原值。")
-        return {"kind": "xlsx-cell", "task_id": key, "attachment": index + 1, "filename": name,
-                "sha256": digest, "sheet": query.sheet, "cell": address, "value": cells[address]}
+        binding, cells = self._verified_desktop_xlsx_citations(key, index, address)
+        return {"kind": "xlsx-cell", **binding, "cell": address, "value": cells[address]}
+
+    def verify_desktop_xlsx_citations(self, key, index):
+        binding, cells = self._verified_desktop_xlsx_citations(key, index)
+        return {"kind": "xlsx-cells", **binding,
+                "cells": [{"cell": address, "value": value} for address, value in cells.items()]}
 
     @staticmethod
     def _validate_original_xlsx(name, raw):
@@ -1463,6 +1477,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200, wb.verify_desktop_xlsx_cell(key, index, p["cell"]))
                     if p:
                         raise Problem(400, "预览请求不接受额外数据。")
+                    if source[3] == "cells":
+                        return self.reply(200, wb.verify_desktop_xlsx_citations(key, index))
                     if source[3] == "download":
                         return self.download_xlsx(*wb.download_desktop_original(key, index))
                     return self.reply(200, wb.preview_desktop_source(key, index))

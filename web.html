@@ -9,7 +9,14 @@
 #wordCitationLinks,#xlsxCitationLinks{margin:3px 0 10px}#wordCitationLinks button{font-size:.86rem}
 #xlsxCitationLinks label{margin:0;font-size:.87rem}
 #xlsxCitationCell{font:inherit;min-height:44px;max-width:100%;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit;background:white}
-#xlsxCitationCell:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
+#xlsxCitationCell:focus-visible,#xlsxVerifiedCells:focus-visible{outline:3px solid #559cdb;outline-offset:2px}
+#xlsxVerifiedCells{max-height:24rem;overflow:auto;border:1px solid #d3dfd7;border-radius:7px}
+#xlsxVerifiedCells table{border-collapse:collapse;table-layout:fixed;width:100%;text-align:left}
+#xlsxVerifiedCells th,#xlsxVerifiedCells td{padding:7px 10px;border-bottom:1px solid #dce4df;vertical-align:top}
+#xlsxVerifiedCells thead{background:#e6f1ea}
+#xlsxVerifiedCells th:first-child{width:6.2rem}
+#xlsxVerifiedCells td{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+#xlsxVerifiedCells tr:last-child>*{border-bottom:0}
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
 #hashes.source-first{margin:10px 0;padding:8px 10px;border-radius:8px;background:#f3f6f3}
 #hashes.source-first summary{cursor:pointer;font-weight:650}
@@ -91,6 +98,7 @@
 <div class="bar" id="xlsxCitationLinks" role="group" aria-label="核对 Excel 引用" hidden>
 <label for="xlsxCitationCell">结果中的单元格</label><select id="xlsxCitationCell"></select>
 <button type="button" id="xlsxCitationOpen" class="secondary" aria-controls="sourcePreview" aria-expanded="false">核对原单元格</button>
+<button type="button" id="xlsxCitationOpenAll" class="secondary" aria-controls="sourcePreview" aria-expanded="false" hidden>核对全部引用</button>
 </div><pre id="result" hidden></pre>
 <section id="chronologyFormatHelp" aria-labelledby="chronologyFormatTitle" hidden>
 <p id="chronologyFormatTitle">按原件整理字段再核对</p>
@@ -102,6 +110,9 @@
 <section id="sourcePreview" aria-labelledby="sourceName" hidden><div class="bar">
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
 <p id="sourceStatus" class="muted wrap" role="status"></p><pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
+<div id="xlsxVerifiedCells" role="region" aria-label="已核对的单元格与原值" tabindex="0" hidden>
+<table><thead><tr><th scope="col">单元格</th><th scope="col">原值</th></tr></thead><tbody id="xlsxVerifiedRows"></tbody></table>
+</div>
 </section></details></div></section>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
 <footer class="muted">数据保存在本机。可离线核对原文；无附件的纯文本对话可以使用已配置的本机模型。</footer>
@@ -196,7 +207,10 @@ el('useWord').onclick=()=>{
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
- sourceReturn=null;el('xlsxCitationOpen').setAttribute('aria-expanded','false');
+ sourceReturn=null;
+ el('xlsxCitationOpen').setAttribute('aria-expanded','false');
+ el('xlsxCitationOpenAll').setAttribute('aria-expanded','false');
+ el('xlsxVerifiedCells').hidden=true;el('xlsxVerifiedRows').replaceChildren();
  el('sourcePreview').hidden=true;el('sourceName').textContent='';el('sourceStatus').textContent='';
  el('sourceBody').textContent='';el('sourceBody').hidden=true;el('sourceBody').setAttribute('aria-label','附件原文');
 }
@@ -238,7 +252,7 @@ function focusWordParagraph(body,text,citation,takeFocus){
  return true;
 }
 async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null){
- const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey;
+ const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey,xlsxAll=Array.isArray(xlsx?.cells);
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
  sourceReturn=goBack;
@@ -249,19 +263,33 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
  el('sourcePreview').hidden=false;el('sourceName').textContent=title;el('sourceStatus').textContent=xlsx?'正在核对原单元格…':workbook?'正在核对原始表格…':'正在核对本机原文…';
  const focusAtRequest=document.activeElement;
  try{
-  const response=await fetch('/api/tasks/'+taskId+'/sources/'+index+(xlsx?'/cell':workbook?'/download':''),{
+  const response=await fetch('/api/tasks/'+taskId+'/sources/'+index+(xlsxAll?'/cells':xlsx?'/cell':workbook?'/download':''),{
    // The page's no-referrer default can make a non-CORS POST's Origin
    // opaque; an origin-only policy is safe for this strictly same-origin fetch.
    method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',cache:'no-store',signal:controller.signal,
-   headers:{'Content-Type':'application/json'},body:xlsx?JSON.stringify({cell:xlsx.cell}):'{}',
+   headers:{'Content-Type':'application/json'},body:xlsx&&!xlsxAll?JSON.stringify({cell:xlsx.cell}):'{}',
   });
   if(!response.ok)throw Error();
   if(xlsx){
    const result=await response.json();
-   if(result.kind!=='xlsx-cell'||result.task_id!==taskId||result.attachment!==index+1
-      ||result.sheet!==xlsx.sheet||result.cell!==xlsx.cell||result.sha256!==file.sha256
-      ||result.filename!==file.filename||typeof result.value!=='string'||!result.value.length
-      ||new TextEncoder().encode(result.value).length>2048)throw Error();
+   if(result.task_id!==taskId||result.attachment!==index+1||result.sheet!==xlsx.sheet
+      ||result.sha256!==file.sha256||result.filename!==file.filename)throw Error();
+   const encoder=new TextEncoder();
+   const checkedValue=value=>typeof value==='string'&&value.length>0&&encoder.encode(value).length<=2048;
+   if(xlsxAll){
+    if(result.kind!=='xlsx-cells'||!Array.isArray(result.cells)||result.cells.length!==xlsx.cells.length
+       ||!result.cells.every((row,i)=>row?.cell===xlsx.cells[i]&&checkedValue(row.value)))throw Error();
+    if(!current())return;
+    const rows=result.cells.map(({cell,value})=>{
+     const tr=document.createElement('tr'),address=document.createElement('th'),literal=document.createElement('td');
+     address.scope='row';address.textContent=cell;literal.textContent=value;tr.append(address,literal);return tr;
+    });
+    const panel=el('xlsxVerifiedCells');el('xlsxVerifiedRows').replaceChildren(...rows);panel.hidden=false;
+    el('sourceStatus').textContent='已核对原始文件 SHA-256；仅显示「'+xlsx.sheet+'」中结果引用的 '+rows.length+' 个常量原值，不计算公式。';
+    if(document.activeElement===goBack)panel.focus();
+    return;
+   }
+   if(result.kind!=='xlsx-cell'||result.cell!==xlsx.cell||!checkedValue(result.value))throw Error();
    if(!current())return;
    const body=el('sourceBody');body.textContent=result.value;body.hidden=false;
    body.setAttribute('aria-label','单元格原值');
@@ -301,7 +329,8 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   if(neutralOriginalCount){
    const failure=workbook?'无法核对或下载「'+title+'」。':'无法核对或读取「'+title+'」，未显示原文。';
    el('sourceStatus').textContent=failure+(neutralOriginalCount>1?'可重试这份原件，或打开其他原件。':'可重试这份原件。');
-  }else el('sourceStatus').textContent=xlsx?'无法核对该原单元格，未显示原值。'
+  }else el('sourceStatus').textContent=xlsxAll?'无法核对本次引用，未显示原值。'
+   :xlsx?'无法核对该原单元格，未显示原值。'
    :workbook?'无法核对或下载这份表格。':'无法核对或读取这份附件，未显示原文。';
  }
 }
@@ -379,12 +408,19 @@ function drawXlsxCitations(task,withheld){
  const key=valid?JSON.stringify([sourceSet,proof]):'';
  if(key===xlsxCitationKey)return;
  xlsxCitationKey=key;
- const picker=el('xlsxCitationCell'),btn=el('xlsxCitationOpen');
- if(sourceReturn===btn){
+ const picker=el('xlsxCitationCell'),btn=el('xlsxCitationOpen'),all=el('xlsxCitationOpenAll');
+ if(sourceReturn===btn||sourceReturn===all){
   clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
  }
- picker.replaceChildren();btn.onclick=null;el('xlsxCitationLinks').hidden=!key;
+ picker.replaceChildren();btn.onclick=all.onclick=null;all.hidden=true;el('xlsxCitationLinks').hidden=!key;
  if(!key)return;
+ if(cells.length>1){
+  all.textContent='核对全部 '+cells.length+' 个引用';all.hidden=false;
+  all.onclick=()=>{
+   if(selected!==task.batch_id||xlsxCitationKey!==key)return;
+   el('hashes').open=true;sourceOpeners[0](null,all,{sheet:proof.sheet,cells});
+  };
+ }
  cells.forEach(cell=>{
   const option=document.createElement('option');option.value=cell;option.textContent=proof.sheet+'!'+cell;picker.append(option);
  });
