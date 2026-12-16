@@ -1123,7 +1123,10 @@ async function act(path,payload,success,after){
 async function makeThread(title){
  const created=await api('/threads',{title});const id=idOf(created);
  if(!id)throw Error('新会话返回格式不正确，请刷新核对。');
- moveChatComposer(id);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);await refresh();return id;
+ // This acknowledged thread, not a later list GET, governs the next write.
+ // Invalidate snapshots started before the receipt and show the exact new row.
+ ++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
+ moveChatComposer(id);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};

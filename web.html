@@ -259,7 +259,9 @@ async function openSource(taskId,index,title,key,button,file,citation=null,goBac
    const body=el('sourceBody');body.textContent=result.value;body.hidden=false;
    body.setAttribute('aria-label','单元格原值');
    el('sourceStatus').textContent='已核对原始文件 SHA-256；仅显示 '+xlsx.sheet+'!'+xlsx.cell+' 的常量原值，不是 Excel 排版，不计算公式。';
-   body.focus();return;
+   // Leave later keyboard navigation alone while the original is being checked.
+   if(document.activeElement===goBack)body.focus();
+   return;
   }
   if(workbook){
    const data=await receiveWorkbook(response,file.sha256);

@@ -66,6 +66,96 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual([m["text"] for m in messages if m["role"] == "user"], ["Synthetic first turn"])
         self.assertFalse(self.errors)
 
+    def test_first_keyboard_send_does_not_wait_for_list_refresh(self):
+        page = self.page
+        prompt_text = "Synthetic first turn with delayed list"
+        page.goto(self.url + "/assistant")
+        expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
+        self.assertEqual(self.api.request(BASE)["threads"], [])
+        held, writes = [], []
+
+        def hold_list(route):
+            if route.request.method == "GET":
+                held.append(route)
+            else:
+                route.continue_()
+
+        def note_write(request):
+            if request.method == "POST" and request.url.startswith(self.url + BASE + "/threads"):
+                writes.append(request.url)
+
+        page.route(self.url + BASE, hold_list)
+        page.on("request", note_write)
+        try:
+            page.locator("#prompt").fill(prompt_text)
+            page.keyboard.press("Control+Enter")
+            expect(page.locator("#messages")).to_contain_text(prompt_text)
+            thread, = self.api.request(BASE)["threads"]
+            history = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
+            self.assertEqual([row["text"] for row in history if row["role"] == "user"], [prompt_text])
+            prefix = self.url + BASE + "/threads"
+            own_thread = prefix + "/" + thread["id"]
+            self.assertIn(len(writes), (2, 3))
+            self.assertEqual(writes[0], prefix)
+            self.assertIn(writes[1:-1], ([], [own_thread + "/proposals"]))
+            self.assertIn(writes[-1], (own_thread, own_thread + "/turns"))
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.fulfill(json=self.api.request(BASE))
+
+    def test_manual_create_uses_its_receipt_and_preserves_draft_on_failure(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
+        self.assertEqual(self.api.request(BASE)["threads"], [])
+        new_title = "Exact confirmed synthetic title"
+        title, create = page.locator("#title"), page.locator("#newForm button")
+        list_url = self.url + BASE
+        create_url = list_url + "/threads"
+        held = []
+
+        def hold_list(route):
+            if route.request.method == "GET":
+                held.append(route)
+            else:
+                route.continue_()
+
+        def reject_create(route):
+            self.assertEqual(route.request.method, "POST")
+            route.fulfill(status=503, json={"error": "Synthetic create unavailable"})
+
+        page.route(list_url, hold_list)
+        page.route(create_url, reject_create)
+        title.fill(new_title)
+        create.click()
+        expect(page.locator("#notice")).to_have_text("Synthetic create unavailable")
+        expect(title).to_have_value(new_title)
+        self.assertEqual(self.api.request(BASE)["threads"], [])
+        page.unroute(create_url, reject_create)
+
+        # This list snapshot was obtained before the new conversation existed.
+        older_snapshot = self.api.request(BASE)
+        try:
+            with page.expect_request(lambda request: request.url == list_url and request.method == "GET"):
+                page.evaluate("() => { void refresh(); }")
+            with page.expect_response(lambda response: response.url == create_url and response.request.method == "POST"):
+                create.click()
+            expect(page.locator("#notice")).to_have_text("已新建会话。")
+            expect(page.locator("#threads button")).to_have_text(new_title)
+            expect(page.locator("#chatTitle")).to_have_text(new_title)
+            expect(title).to_have_value("")
+            expect(page.locator("#prompt")).to_be_focused()
+            with page.expect_response(lambda response: response.url == list_url and response.request.method == "GET"):
+                held.pop(0).fulfill(json=older_snapshot)
+            after_paint(page)
+            expect(page.locator("#threads button")).to_have_text(new_title)
+            self.assertEqual([row["title"] for row in self.api.request(BASE)["threads"]], [new_title])
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.fulfill(json=self.api.request(BASE))
+
     def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
         page = self.page
         thread = self.api.request(BASE + "/threads", {"title": "Synthetic chosen conversation"})["id"]

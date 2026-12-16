@@ -103,7 +103,8 @@ class XlsxCitedCellBrowser(TestCase):
                     page = browser.new_page(accept_downloads=True,
                                             viewport={"width": 320 if not fresh else 1280, "height": 780})
                     unexpected, errors, calls, downloads = [], [], [], []
-                    strip_proof = wrong_coordinate = False
+                    strip_proof = wrong_coordinate = hold_cell = False
+                    held = []
 
                     def checked(route):
                         request = route.request
@@ -119,6 +120,9 @@ class XlsxCitedCellBrowser(TestCase):
                             return route.fulfill(response=response, json=data)
                         if request.method == "POST":
                             calls.append((request.url.removeprefix(origin), request.post_data_json))
+                            if hold_cell and request.url == origin + endpoint:
+                                held.append((route, route.fetch()))
+                                return
                             if wrong_coordinate and request.url == origin + endpoint:
                                 response = route.fetch()
                                 data = response.json()
@@ -152,6 +156,31 @@ class XlsxCitedCellBrowser(TestCase):
                         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
                         page.locator("#sourceClose").click()
                         expect(check).to_be_focused()
+
+                        # Return real verified responses only after the user
+                        # moves focus while each request is pending.
+                        hold_cell = True
+                        count_before_delay = len(calls)
+                        for return_to_trigger, address in ((False, "B4"), (True, "B3")):
+                            picker.select_option(address)
+                            check.press("Enter")
+                            expect(page.locator("#sourceStatus")).to_have_text("正在核对原单元格…")
+                            page.keyboard.press("Tab")
+                            heading = page.locator("#sourceHeading")
+                            expect(heading).to_be_focused()
+                            if return_to_trigger:
+                                page.keyboard.press("Shift+Tab")
+                                expect(check).to_be_focused()
+                            (request, response), = held
+                            held.clear()
+                            self.assertTrue(response.ok)
+                            request.fulfill(response=response)
+                            expect(value).to_have_text("通过")
+                            expect(value if return_to_trigger else heading).to_be_focused(timeout=800)
+                            self.assertEqual(calls[-1], (endpoint, {"cell": address}))
+                            page.locator("#sourceClose").click()
+                        self.assertEqual(len(calls), count_before_delay + 2)
+                        hold_cell = False
 
                         wrong_coordinate = True
                         picker.select_option("B3")
