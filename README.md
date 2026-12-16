@@ -1,12 +1,12 @@
 # 本地个人助理 · Dot 对标开发分支
 
-独立个人助理，不依赖 OpenClaw 或飞书。产品入口是自己的聊天服务：手机与电脑配对，手机发消息，电脑运行任务，同一会话两端可见。当前开发版仍以本机桌面与 Web 为主；跨设备服务尚未开放。
+独立个人助理，不依赖 OpenClaw 或飞书。目标是用自己的聊天服务在手机与电脑之间接续同一会话，由电脑处理任务。当前普通安装以本机桌面与 Web 为主，手机配对和跨设备续聊默认未开放。
 
 - 新增：连续对话、可新增、编辑和删除的显式记忆、可撤回且在服务后台运行的定时提醒、带下一步及可选提醒的持久跟进事项、草稿审批与已批准 Markdown 下载，以及显式批准后写入应用数据目录的 Markdown。
 - 保留：多次收件、去重、重启续收、结果与来源。老入口仍可用。
-- 尚未达到：自有手机入口与电脑配对后的真机联调、真实模型的完整附件验收、四种目标系统的安装运行与恢复。判断标准见 [DOT_BENCHMARK.md](DOT_BENCHMARK.md) 与 [FIRST_PARTY_CHAT.md](FIRST_PARTY_CHAT.md)。
+- 尚未验收：真实手机与目标电脑配对、由电脑在原会话处理手机消息；真实模型的开放式附件问答；签名安装物和四种目标环境的安装、正常退出与恢复。托管安装不等于目标机通过。判断标准见 [DOT_BENCHMARK.md](DOT_BENCHMARK.md) 与 [FIRST_PARTY_CHAT.md](FIRST_PARTY_CHAT.md)。
 
-目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。另有 [macOS Apple silicon 应用候选](INSTALL_MACOS_BUNDLE.md)与 [Ubuntu、Arch Linux 安装候选](INSTALL_LINUX_PACKAGES.md)。本分支不发布为成品。
+目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。另有 [macOS Apple silicon 应用候选](INSTALL_MACOS_BUNDLE.md)与 [Ubuntu、Arch Linux 安装候选](INSTALL_LINUX_PACKAGES.md)。本分支不发布为成品。[12 月 16 日验收快照](RELEASE_GATE.md#12-月-16-日验收快照)把各平台已核对的托管证据、隔离候选和仍未验证的目标机分开记录。
 
 ## 先在本机用起来
 

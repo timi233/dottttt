@@ -2,7 +2,33 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
-最近完成四平台托管验证的源码提交是 [`7c45f9b`](https://github.com/timi233/dottttt/commit/7c45f9b343407d7693e34ae6e491f336175e07c9)。[Windows 回归和隔离安装](https://github.com/timi233/dottttt/actions/runs/49712867665)、[macOS Apple silicon 原生应用](https://github.com/timi233/dottttt/actions/runs/49712867905)、[Ubuntu 与 Arch 安装包](https://github.com/timi233/dottttt/actions/runs/49712867663)及 [macOS、Ubuntu、Arch 源码回归](https://github.com/timi233/dottttt/actions/runs/49712867756)全过。未发布安装包，未验收目标电脑、真实手机或通用附件模型。更早的分平台证据详见[托管记录](evidence/desktop/HOSTED_655D763.md)。
+较早的四平台托管回归检查点是 [`7c45f9b`](https://github.com/timi233/dottttt/commit/7c45f9b343407d7693e34ae6e491f336175e07c9)。[Windows 回归和隔离安装](https://github.com/timi233/dottttt/actions/runs/49712867665)、[macOS Apple silicon 原生应用](https://github.com/timi233/dottttt/actions/runs/49712867905)、[Ubuntu 与 Arch 安装包](https://github.com/timi233/dottttt/actions/runs/49712867663)及 [macOS、Ubuntu、Arch 源码回归](https://github.com/timi233/dottttt/actions/runs/49712867756)全过。未发布安装包，未验收目标电脑、真实手机或通用附件模型。更早的分平台证据详见[托管记录](evidence/desktop/HOSTED_655D763.md)。
+
+## 12 月 16 日验收快照
+
+这是开发证据快照，不是发版判定。[c7d8d0](https://github.com/timi233/dottttt/commit/c7d8d0c5e384054447b92da798cc31efcbdeeefa) 是本快照已核实四组托管任务通过的同一提交，不能把它的结果沿用到后续候选。
+
+| 平台 | c7d8d0 已核实 | 还没验证 |
+|---|---|---|
+| Windows x64 | [托管源码、原生 Tk 与 HTTP 回归](https://github.com/timi233/dottttt/actions/runs/49760513258/job/153293978335)；[临时 Inno 用户级安装](https://github.com/timi233/dottttt/actions/runs/49760513258/job/153293977610)覆盖窗口、Edge 交接、退出、重启和卸载恢复 | 签名可交付安装物及目标 Windows 普通用户现场；Windows 手机后端另列，不从安装测试推断 |
+| macOS Apple silicon | [原生 arm64 .app](https://github.com/timi233/dottttt/actions/runs/49760513346/job/153293978775)复制到隔离 Applications，核对临时签封后以原生 Aqua 运行并恢复原会话 | 已签名、公证的发行物，真实 Finder/Gatekeeper 环境及目标 Mac；不涵盖 Intel Mac |
+| Ubuntu 24.04 amd64 | [隔离容器内](https://github.com/timi233/dottttt/actions/runs/49760512942/job/153293977724)以发行版包管理器安装 .deb，再以普通用户打开实际 X11 窗口并复用会话 | 目标桌面由系统菜单启动、真实安装与回滚；未保留可供分发的签名包 |
+| Arch Linux x86_64 | [隔离容器内](https://github.com/timi233/dottttt/actions/runs/49760512942/job/153293977931)以 pacman 安装 .pkg.tar.zst，再以普通用户打开实际 X11 窗口并复用会话；不是 ARM64 | 目标桌面由系统菜单启动、真实安装与回滚；未保留可供分发的签名包 |
+
+同一提交还通过 [macOS、Ubuntu 和 Arch 源码运行回归](https://github.com/timi233/dottttt/actions/runs/49760513032)。没有可下载的正式安装物，也未用目标电脑或真实手机做本快照验收。
+
+**另有 Linux 隔离证据：**
+
+- `5d1808a`：隔离本地回归 1,172 项通过、19 项按环境跳过。另从同一源码构建 Linux 冻结可执行，真实 X11 首启点取消不建库，确认才建立私有工作区；从窗口正常退出后，无参数重开继续使用同一个数据库及会话，未迁移另一份合成旧库。普通启动仅开启本机助理回环监听，手机入口和模型均未开启。这不是本提交的原生 .deb、Arch 包、Windows EXE 或 macOS .app 验收。
+- `c7d8d0`：隔离全量回归 1,182 项通过、19 项因环境跳过。Linux 私有回环的同一浏览器配对恢复 10/10；独立分进程的拒绝对照 6/6，以及明确开启后重新授权的正例 1/1。普通入口仍关闭。这些隔离结果不代表真实手机、目标网络或用户安装版已通过。
+
+**独立交付门槛：**
+
+- **Windows 自有手机后端**：普通桌面的[手机续聊检查](evidence/mobile/NATIVE_OWNER_INTEGRATION.md)不创建配对或监听；[独立 Windows 进程控制证据](evidence/mobile/WINDOWS_INHERITED_CONTROL_ACCEPTANCE.md)已在本快照的 Windows 源码任务通过；它验证的是独立测试子进程，不是已接到安装版的手机后端。仍需在获批目标 Windows 和真实手机上验证第一方 HTTPS 配对、指定原会话处理、回执、断线和撤权；不拿 Linux 回环试点替代。
+- **开放式附件问答**：支持的原文字段核对与开放式答复分开。不能从附件证据核实时，显示「附件问答 · 未给出结论」和「尚不能核实」，可回看原文，不把未知当事实，也不把未核实当作已答对。[真实留出评测](evidence/local-model/QWEN_OPENQA_FROZEN_AGGREGATE.zh-CN.md)严格 2/18，证据缺失和冲突组均为 0/6；开放式附件问答仍未达标，未启用默认模型。
+- **安装与恢复交接**：先锁定同一候选和实际待验安装物，保存独立的摘要；由验收人员在经授权的一次性目标配置中，从系统入口正常启动、退出、再开原工作区，并核对默认离线及无手机监听。普通用户不需要替验收人员排错，也不需要降低系统保护。签名和分发是后续决定，不由这些测试代替。
+
+## 当场操作与通过判据
 
 | 场景 | 当场操作 | 通过判据 |
 |---|---|---|

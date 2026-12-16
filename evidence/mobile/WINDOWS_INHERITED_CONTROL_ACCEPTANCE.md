@@ -1,7 +1,7 @@
 # Native Windows inherited-control evidence (not a product route)
 
 Use a disposable, ordinary-user **Windows CPython** runner with this
-checkout. No install, administrator, network, listener, account, desktop
+checkout and a fixed local NTFS interpreter. No install, administrator, network, listener, account, desktop
 backend, app database, model or pre-existing process is needed. This is an
 evidence entry only; the Windows source regression runs it on its
 disposable runner. The installer does not include or activate it.
@@ -10,7 +10,7 @@ disposable runner. The installer does not include or activate it.
 
 The native cases must execute (no skips) before counting this as Windows
 evidence. The workflow requires them and bounds the step independently.
-Linux can run the portable protocol checks by omitting `--require-native`;
+Linux can run the portable protocol and lifetime checks by omitting `--require-native`;
 native cases will explicitly skip, and that run is not Windows evidence.
 
 ## What the native check observes
@@ -21,6 +21,19 @@ native cases will explicitly skip, and that run is not Windows evidence.
   `STARTUPINFO.lpAttributeList["handle_list"]`, and a suspended initial
   thread. CPython's Windows process wrapper returns native process/thread
   handles. The application never reads or supplies a process ID.
+- Open the resolved Python image before creation and hold the non-inheritable
+  file handle with read-only sharing through child cleanup. Require a fixed
+  drive, NTFS, a canonical path and a non-reparse file leaf. Before resume,
+  obtain the image name from **only** the returned live process handle.
+  Require the exact path and independently reopen it to compare volume serial
+  and 128-bit file ID against the held image. An injected changed volume
+  after this second genuine query must fail. This is a comparison against
+  the name returned by Windows, not inspection of mapped executable bytes.
+- Repeat the successful exchange across two creations. Reject a previous
+  launch's equal-looking image record, a synthetic numeric process claim
+  (never passed to Windows), and reused or expired resume callbacks. Each
+  attempt spends its own local callback, even on failure. The Python object
+  identity check is fixture lifetime bookkeeping only, not authentication.
 - Before resuming, close the supervisor's duplicate child ends. An
   additional **own** inheritable but excluded decoy must already read EOF
   while both intended child writers remain open and the new process handle
@@ -46,6 +59,8 @@ native cases will explicitly skip, and that run is not Windows evidence.
   or resistance to privileged/same-user handle duplication.
 
 The fixture deliberately grants no runtime, model, app or relay authority.
+The check does not lock ancestor directories, bind a script, dependencies or
+profile, simulate an actual path swap, or verify a reviewed hash/signature.
 Even a green disposable Windows result would not prove a protected installed
 launcher and image/profile pinning, real desktop/phone handoff, or any
 cross-host trust. Keep product behavior disabled pending those separately
@@ -55,4 +70,6 @@ Official interface references:
 [Win32 handle allow-list](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute),
 [anonymous pipe inheritance](https://learn.microsoft.com/en-us/windows/win32/ipc/pipe-handle-inheritance),
 [initial thread suspension](https://learn.microsoft.com/en-us/windows/win32/procthread/suspending-thread-execution),
+[process image name](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew),
+[volume and file identity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info),
 [CPython Windows subprocess bridge](https://github.com/python/cpython/blob/3.13/Lib/subprocess.py).

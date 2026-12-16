@@ -3,7 +3,7 @@
 Run from a CPython Windows source checkout. The fixed self-child never runs a
 backend or accepts a program, process ID, user input, credentials, or command
 from either pipe. It exchanges only synthetic copies of existing GEN/OP
-frames. Linux runs only the independent pure protocol assertions.
+frames. Linux runs only the independent portable assertions.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -113,16 +113,96 @@ class Observed:
     boundary: str
 
 
+@dataclass(frozen=True)
+class _Image:
+    path: str
+    volume: int
+    file_id: bytes
+
+
+@contextmanager
+def _one_resume(pin, observe, release):
+    # This is fixture-local lifetime bookkeeping, not a product credential.
+    # A process ID, a copied snapshot or a previous launch's otherwise equal
+    # image cannot select this launch. Any attempt, including failure, spends it.
+    fresh = True
+
+    def resume(selected):
+        nonlocal fresh
+        _check(fresh, "retired fixture launch")
+        fresh = False
+        _check(type(pin) is _Image and selected is pin, "not this creation's image pin")
+        current = observe()
+        _check(type(current) is _Image and current == pin, "owned child image mismatch")
+        release()
+
+    try:
+        yield resume
+    finally:
+        fresh = False  # Never touch a recycled numeric HANDLE after teardown.
+
+
 class _Win:
     def __init__(self):
         if not _WINDOWS_CPYTHON:
             raise RuntimeError("Native fixture needs CPython Windows; no fallback")
         import _winapi
-        from ctypes import WinDLL, wintypes
+        import ctypes as c
+        from ctypes import wintypes as w
 
         self.api = _winapi
-        self._resume = WinDLL("kernel32", use_last_error=True).ResumeThread
-        self._resume.argtypes, self._resume.restype = (wintypes.HANDLE,), wintypes.DWORD
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+
+        def bind(name, result, *args):
+            call = getattr(kernel, name)
+            call.argtypes, call.restype = args, result
+            return call
+
+        self._resume = bind("ResumeThread", w.DWORD, w.HANDLE)
+        self._image_name = bind("QueryFullProcessImageNameW", w.BOOL, w.HANDLE,
+                                w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+        self._drive = bind("GetDriveTypeW", w.DWORD, w.LPCWSTR)
+        self._open = bind("CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD,
+                          c.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
+        self._info = bind("GetFileInformationByHandleEx", w.BOOL, w.HANDLE,
+                          c.c_int, c.c_void_p, w.DWORD)
+        self._volume = bind("GetVolumeInformationByHandleW", w.BOOL, w.HANDLE,
+                            w.LPWSTR, w.DWORD, w.LPDWORD, w.LPDWORD, w.LPDWORD, w.LPWSTR, w.DWORD)
+        self._final = bind("GetFinalPathNameByHandleW", w.DWORD, w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD)
+
+    @contextmanager
+    def _held_image(self, path):
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        class FileId(c.Structure):
+            _fields_ = [("volume", c.c_uint64), ("identifier", c.c_ubyte * 16)]
+
+        drive, tail = os.path.splitdrive(path)
+        _check(len(drive) == 2 and drive[1] == ":" and tail.startswith("\\")
+               and self._drive(drive + "\\") == 3, "expected local fixed drive")
+        # GENERIC_READ (not just a metadata query); share only read;
+        # OPEN_EXISTING, OPEN_REPARSE_POINT.
+        handle = self._open(path, 0x80000000, 1, None, 3, 0x00200000, None)
+        if handle in (None, c.c_void_p(-1).value):
+            raise c.WinError(c.get_last_error())
+        try:
+            _check(not os.get_handle_inheritable(handle), "image pin is inheritable")
+            fs, final = c.create_unicode_buffer(32), c.create_unicode_buffer(32768)
+            _check(self._volume(handle, None, 0, None, None, None, fs, len(fs))
+                   and fs.value == "NTFS", "expected NTFS image")
+            attrs, key = (w.DWORD * 2)(), FileId()
+            # FileAttributeTagInfo and FileIdInfo from the open file, not stat(path).
+            _check(self._info(handle, 9, c.byref(attrs), c.sizeof(attrs))
+                   and not (attrs[0] & (0x400 | 0x10)) and not attrs[1], "redirected image leaf")
+            _check(self._info(handle, 18, c.byref(key), c.sizeof(key)) and any(key.identifier),
+                   "missing image file identity")
+            count = self._final(handle, final, len(final), 0)
+            _check(0 < count < len(final) and final.value == "\\\\?\\" + path,
+                   "noncanonical fixture image")
+            yield _Image(path, key.volume, bytes(key.identifier))
+        finally:
+            self.api.CloseHandle(handle)
 
     def peek(self, handle):
         try:
@@ -190,10 +270,14 @@ class _Win:
             self.api.CloseHandle(hprocess)
 
     @contextmanager
-    def launch(self, mode, *, resume=True):
+    def suspended(self, mode):
+        import ctypes as c
+        from ctypes import wintypes as w
+
         _check(mode in _MODES, "no arbitrary child launch")
         launcher = str(Path(sys.executable).resolve(strict=True))
         with ExitStack() as stack:
+            pin = stack.enter_context(self._held_image(launcher))
             open_handles = set()
 
             def close(h):
@@ -236,10 +320,25 @@ class _Win:
             _check(self.peek(decoy_read) == _EOF, "excluded ordinary inheritable pipe was leaked")
             _check(self.peek(g_read) == 0 and self.peek(o_read) == 0, "required child write role was not retained")
             _check(not self._stopped(hprocess, 0), "created child unexpectedly stopped")
-            if resume:
+
+            def observe():
+                _check(not self._stopped(hprocess, 0), "owned child exited before image check")
+                image = c.create_unicode_buffer(32768)
+                size = w.DWORD(len(image))
+                if not self._image_name(hprocess, 0, image, c.byref(size)):
+                    raise c.WinError(c.get_last_error())
+                _check(0 < size.value < len(image) and image.value == launcher,
+                       "unexpected owned image path")
+                with self._held_image(image.value) as same:
+                    return same
+
+            def release():
+                _check(not self._stopped(hprocess, 0), "owned child exited before resume")
                 _check(self._resume(hthread) == 1, "could not release exact suspended child")
                 close(hthread)
-            yield hprocess, (g_read, g_write, o_write, o_read)
+
+            with _one_resume(pin, observe, release) as resume:
+                yield hprocess, (g_read, g_write, o_write, o_read), pin, resume
 
     def wait_clean_exit(self, hprocess):
         _check(self._stopped(hprocess, int(_WAIT * 1000)), "exact child exit was not observed")
@@ -322,6 +421,31 @@ def _parent(native, handles):
 
 
 class RecordSemantics(unittest.TestCase):
+    def test_image_observation_is_exact_single_use_and_scoped_to_creation(self):
+        pin = _Image("fixed", 7, b"A" * 16)
+        calls = []
+        for wrong in (_Image("different", 7, pin.file_id), _Image(pin.path, 8, pin.file_id),
+                      _Image(pin.path, 7, b"B" * 16), None):
+            with _one_resume(pin, lambda: wrong, lambda: calls.append("released")) as resume:
+                with self.assertRaisesRegex(AssertionError, "image mismatch"):
+                    resume(pin)
+                with self.assertRaisesRegex(AssertionError, "retired"):
+                    resume(pin)
+        for invalid in (1234, _Image(pin.path, pin.volume, pin.file_id)):
+            with _one_resume(pin, lambda: calls.append("observed"), lambda: None) as resume:
+                with self.assertRaisesRegex(AssertionError, "not this creation"):
+                    resume(invalid)
+        with _one_resume(pin, lambda: pin, lambda: calls.append("released")) as expired:
+            pass
+        with self.assertRaisesRegex(AssertionError, "retired"):
+            expired(pin)
+        self.assertEqual(calls, [])
+        with _one_resume(pin, lambda: pin, lambda: calls.append("released")) as resume:
+            resume(pin)
+            with self.assertRaisesRegex(AssertionError, "retired"):
+                resume(pin)
+        self.assertEqual(calls, ["released"])
+
     def test_labels_expiry_and_exact_generation_are_separate_from_process(self):
         gen, now = b"L" * 16, monotonic()
         stamp = int((now + 20) * _NS)
@@ -366,16 +490,71 @@ class WindowsHandleCustody(unittest.TestCase):
                 ("lost-receipt", Observed(True, False, False, "empty-install-eof")),
                 ("no-drain", Observed(True, True, False, "empty-drain-eof")),
                 ("extra-terminal", Observed(True, True, False, "drain-frame+extra"))):
-            with self.subTest(mode=mode), native.launch(mode) as (hprocess, handles):
+            with self.subTest(mode=mode), native.suspended(mode) as (hprocess, handles, pin, resume):
+                resume(pin)
                 self.assertEqual(_parent(native, handles), expected)
                 native.wait_clean_exit(hprocess)
+
+    def test_restart_cannot_reuse_an_old_image_pin_or_numeric_process_claim(self):
+        native = _Win()
+        with native.suspended("exact") as (hprocess, handles, before, first):
+            first(before)
+            self.assertEqual(_parent(native, handles), Observed(True, True, True, "drain-frame+eof"))
+            native.wait_clean_exit(hprocess)
+        denied = _Win()
+        denied._resume = lambda _: self.fail("unexpected resume on stale or numeric claim")
+        for stale in (before, 1234):
+            with denied.suspended("exact") as (hprocess, handles, pin, resume):
+                self.assertEqual(before, pin)
+                self.assertIsNot(before, pin)
+                with self.assertRaisesRegex(AssertionError, "retired"):
+                    first(before)
+                with self.assertRaisesRegex(AssertionError, "not this creation"):
+                    resume(stale)
+                with self.assertRaisesRegex(AssertionError, "retired"):
+                    resume(pin)
+                self.assertFalse(denied._stopped(hprocess, 0))
+                self.assertEqual(denied.peek(handles[0]), 0)
+        with native.suspended("exact") as (hprocess, handles, after, restart):
+            restart(after)
+            with self.assertRaisesRegex(AssertionError, "retired"):
+                restart(after)
+            self.assertEqual(_parent(native, handles), Observed(True, True, True, "drain-frame+eof"))
+            native.wait_clean_exit(hprocess)
+
+    def test_same_path_changed_observation_fails_before_resume(self):
+        class ChangedObservation(_Win):
+            reads = 0
+
+            @contextmanager
+            def _held_image(self, path):
+                with super()._held_image(path) as actual:
+                    self.reads += 1
+                    # Fault injection only after the genuine second file query.
+                    # Neither replace nor run any other executable.
+                    if self.reads == 2:
+                        actual = _Image(actual.path, actual.volume ^ 1, actual.file_id)
+                    yield actual
+
+        native = ChangedObservation()
+        native._resume = lambda _: self.fail("unexpected resume on changed image")
+        with native.suspended("exact") as (hprocess, handles, pin, resume):
+            with self.assertRaisesRegex(AssertionError, "image mismatch"):
+                resume(pin)
+            self.assertEqual(native.reads, 2)
+            with self.assertRaisesRegex(AssertionError, "retired"):
+                resume(pin)
+            self.assertFalse(native._stopped(hprocess, 0))
+            self.assertEqual(native.peek(handles[0]), 0)
 
     def test_failure_cleanup_uses_own_suspended_child_handle(self):
         native = _Win()
         # The child never executes. On return the context has boundedly
         # terminated, waited for, and closed the exact created process.
-        with native.launch("exact", resume=False) as (hprocess, _):
+        with native.suspended("exact") as (hprocess, _, pin, resume):
             self.assertFalse(native._stopped(hprocess, 0))
+        with self.assertRaisesRegex(AssertionError, "retired"):
+            resume(pin)
 
 
 if __name__ == "__main__":
