@@ -30,7 +30,7 @@ from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_loopback_text_provider import _non_json_number, _unique_object
 from mobile_outbound_client import _ApprovedRoute
 from mobile_outbound_identity import _ORIGIN
-from mobile_outbound_https import _MAX_BODY, _SECONDS, _scope as _route_scope
+from mobile_outbound_https import _MAX_BODY, _SECONDS
 from mobile_outbound_owner import DesktopOutboundPeer, _SHARE_SECONDS
 from mobile_readonly_protocol import MobileWireReply, _DENIED, _fields, _reply
 from mobile_sessions import MAX_DEVICES, SessionContext
@@ -260,6 +260,7 @@ class LoopbackCoordinator:
         self._generation_deadline = 0.0
         self._stage = self._derive_authorize = None
         self._stage_claimed = False
+        self._stage_control = None
         self._phone_box = _PhoneMailbox(self)
 
     @property
@@ -389,17 +390,33 @@ class LoopbackCoordinator:
         return not self._stop.is_set() and stage is self._stage and stage.live()
 
     def _activate_stage(self, stage, route, expires):
+        if (type(route) is not _ApprovedRoute
+                or not stage.matches_scope(route.workspace, route.peer, self.desktop_origin, route.thread_id)
+                or not _timestamp(route.expires) or (expires is not None and not _timestamp(expires))):
+            return self._activate_local_generation(stage, None, None)
+        return self._activate_local_generation(
+            stage, route.generation, min(route.expires, expires if expires is not None else route.expires))
+
+    def _reserve_local_stage_control(self, stage, control):
         with self._lock:
-            if not self._stage_current(stage) or self._stage_claimed:
+            if not self._stage_current(stage) or self._stage_claimed or self._stage_control is not None:
+                return False
+            self._stage_control = control
+            return True
+
+    def _activate_local_generation(self, stage, generation, expires, *, control=None):
+        # Same-process native stage or its trusted anonymous same-launch
+        # endpoint only. The six independently staged labels do not travel.
+        with self._lock:
+            if (not self._stage_current(stage) or self._stage_claimed
+                    or self._stage_control is not control):
                 return False
             self._stage_claimed = True
-            if (type(route) is not _ApprovedRoute
-                    or not stage.matches_scope(route.workspace, route.peer, self.desktop_origin, route.thread_id)
-                    or not _timestamp(route.expires) or (expires is not None and not _timestamp(expires))):
+            if type(generation) is not str or not _timestamp(expires):
                 self._retire()
                 return False
-            scope = _route_scope(route)
-            deadline = min(stage._expires, route.expires, expires if expires is not None else route.expires)
+            scope = dict(zip(_STAGE_LABELS, stage._labels), generation=generation)
+            deadline = min(stage._expires, expires)
             if not _scope(scope) or monotonic() >= deadline:
                 self._retire()
                 return False
@@ -426,7 +443,7 @@ class LoopbackCoordinator:
         self._spent = True
         if self._stage is not None:
             self._stage.signal_cancel()
-        self._stage = self._derive_authorize = None
+        self._stage = self._derive_authorize = self._stage_control = None
         self._scope = self._box = self._ref = self._seen = None
 
     def revoke(self):

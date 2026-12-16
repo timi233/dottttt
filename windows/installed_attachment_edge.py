@@ -28,6 +28,7 @@ SUITES = (
     ("test_attachment_chronology.TestAttachmentChronology", 15),
     ("test_attachment_numeric_comparison.AttachmentNumericComparison", 6),
     ("test_attachment_version_changes.TestAttachmentVersionChanges", 12),
+    ("test_docx_evidence.TestDocxEvidence", 6),
     ("test_xlsx_intake.TestXlsxIntake", 12),
     ("test_xlsx_query.TestXlsxQuery", 6),
     ("evidence.office.test_xlsx_readiness.XlsxReadiness", 3),
@@ -40,7 +41,7 @@ SUITES = (
 REQUIRED = frozenset({
     "assistant_store", "attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
     "attachment_mentions", "attachment_numeric_comparison", "attachment_version_changes",
-    "inbox", "literal_fields", "openqa_publication", "server",
+    "docx_evidence", "inbox", "literal_fields", "openqa_publication", "server",
     "mobile_first_party_host", "mobile_first_party_attachments",
     "mobile_first_party_attachment_protocol",
     "xlsx_intake", "xlsx_query",

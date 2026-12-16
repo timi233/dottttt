@@ -94,7 +94,8 @@ def _staged_matches(launch):
     if stage is None:
         return True
     from mobile_coordinator_service import StagedCoordinatorScope
-    return (type(stage) is StagedCoordinatorScope and type(target) is _LocalOutboundWorkspace
+    from mobile_local_stage_ipc import LocalDesktopStage
+    return (type(stage) in (StagedCoordinatorScope, LocalDesktopStage) and type(target) is _LocalOutboundWorkspace
             and _concrete_https(launch.transport)
             and stage.matches_scope(launch.workspace, launch.peer, launch.coordinator, target.thread_id))
 

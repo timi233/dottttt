@@ -1,0 +1,364 @@
+"""Read-only literal field evidence from a narrow WordprocessingML body.
+
+No Office process, filesystem extraction, rendering, relationship resolution
+outside the whitelist, model, or mobile projection.
+"""
+from hashlib import sha256
+from pathlib import PurePath
+import re
+from struct import error as StructError
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+from zlib import error as ZipError
+
+from inbox import MAX_FILES, _filename
+from literal_fields import _CN_PLAIN_FIELDS, _LIMIT, _natural_label, _unresolved, _unsafe
+from xlsx_intake import XlsxError, _part, _relationships, _unpack, _xml
+
+
+GUIDE = "Word 核对只支持普通正文段落中的原文字段。例如：逐份查 Word 原文字段：负责人"
+_HELP = "只核对整批原始 .docx，不混入其他格式，不读取表格、图片、修订、页眉或链接。"
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
+_C = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+_P = "http://schemas.openxmlformats.org/package/2006/relationships/"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_A = "application/vnd.openxmlformats-officedocument."
+_M = _A + "wordprocessingml."
+_MAIN = "word/document.xml"
+_TYPES = "[Content_Types].xml"
+_ROOT = "_rels/.rels"
+_DOC_RELS = "word/_rels/document.xml.rels"
+_BIB_RELS = "customXml/_rels/item1.xml.rels"
+_RELS_TYPE = "application/vnd.openxmlformats-package.relationships+xml"
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+_BIB = "{http://schemas.openxmlformats.org/officeDocument/2006/bibliography}Sources"
+_DATA = "{http://schemas.openxmlformats.org/officeDocument/2006/customXml}datastoreItem"
+_PARTS = {
+    _MAIN: (_M + "document.main+xml", _W + "document"),
+    _ROOT: (_RELS_TYPE, None),
+    _DOC_RELS: (_RELS_TYPE, None),
+    _BIB_RELS: (_RELS_TYPE, None),
+    "docProps/core.xml": ("application/vnd.openxmlformats-package.core-properties+xml",
+                          "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}coreProperties"),
+    "docProps/app.xml": (_A + "extended-properties+xml",
+                         "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties"),
+    "docProps/thumbnail.jpeg": ("image/jpeg", None),  # Package thumbnail bytes are never interpreted.
+    "word/theme/theme1.xml": (_A + "theme+xml", "{http://schemas.openxmlformats.org/drawingml/2006/main}theme"),
+    "word/stylesWithEffects.xml": ("application/vnd.ms-word.stylesWithEffects+xml", _W + "styles"),
+    "customXml/item1.xml": ("application/xml", _BIB),
+    "customXml/itemProps1.xml": (_A + "customXmlProperties+xml", _DATA),
+    **{f"word/{kind}.xml": (_M + kind + "+xml", _W + ("fonts" if kind == "fontTable" else kind))
+       for kind in ("styles", "settings", "webSettings", "fontTable", "numbering")},
+}
+_ROOT_ROLES = {
+    _R + "officeDocument": _MAIN,
+    _P + "metadata/core-properties": "docProps/core.xml",
+    _R + "extended-properties": "docProps/app.xml",
+    _P + "metadata/thumbnail": "docProps/thumbnail.jpeg",
+}
+_DOC_ROLES = {
+    "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects": "word/stylesWithEffects.xml",
+    _R + "theme": "word/theme/theme1.xml",
+    **{_R + kind: f"word/{kind}.xml"
+       for kind in ("styles", "settings", "webSettings", "fontTable", "numbering")},
+}
+_BIB_ROLES = {_R + "customXmlProps": "customXml/itemProps1.xml"}
+_MAX_PARAGRAPHS = 512
+_MAX_TEXT = 64 * 1024
+_MAX_RESULT = 24 * 1024
+_MAX_CHECKED_XML = 2 * 1024 * 1024
+_ID = re.compile(r"[0-9a-fA-F]{8}")
+_STYLE = re.compile(r"[\w. -]{1,96}")
+_R_FREQ = {"rsidR", "rsidRPr", "rsidDel", "rsidRDefault", "rsidP", "rsidSect"}
+_UNSAFE_STYLE = {"vanish", "specVanish", "webHidden", "numPr", "pPrChange", "rPrChange", "bidi", "rtl",
+                 "ins", "del", "moveFrom", "moveTo", "drawing", "object", "tbl", "fldSimple", "altChunk"}
+
+
+class DocxError(ValueError):
+    pass
+
+
+def _require(ok):
+    if not ok:
+        raise DocxError("Word 格式不在可安全核对的范围内。")
+
+
+def _parsed(raw):
+    text = raw.decode("utf-8-sig")
+    # XML processing instructions must not smuggle a stylesheet or any
+    # alternate rendering instructions into the trusted part projection.
+    if text.startswith("<?xml "):
+        end = text.find("?>")
+        _require(end >= 0)
+        text = text[end + 2:]
+    _require("<?" not in text)
+    return _xml(raw)
+
+
+def _separate(root):
+    _require(not (root.text or "").strip() and all(not (el.tail or "").strip() for el in root))
+
+
+def _types(parts, root):
+    _require(root.tag == _C + "Types" and not root.attrib)
+    _separate(root)
+    defaults, overrides = {}, {}
+    optional_mimes = {"xml": "application/xml", "rels": _RELS_TYPE, "jpeg": "image/jpeg"}
+    for node in root:
+        _require(not len(node) and not (node.text or "").strip())
+        if node.tag == _C + "Default" and node.attrib.keys() == {"Extension", "ContentType"}:
+            ext, mime = node.get("Extension"), node.get("ContentType")
+            _require(ext not in defaults and optional_mimes.get(ext) == mime)
+            defaults[ext] = mime
+        elif node.tag == _C + "Override" and node.attrib.keys() == {"PartName", "ContentType"}:
+            path, mime = node.get("PartName"), node.get("ContentType")
+            _require(path.startswith("/"))
+            name = _part(path[1:])
+            _require(name in parts and name in _PARTS and name not in overrides and _PARTS[name][0] == mime)
+            overrides[name] = mime
+        else:
+            _require(False)
+    for name in parts.keys() - {_TYPES}:
+        _require(overrides.get(name, defaults.get(name.rsplit(".", 1)[-1])) == _PARTS[name][0])
+
+
+def _links(root, roles, *, prefix="", bibliography=False):
+    _separate(root)
+    roles = dict(roles)
+    # The default Word template may contain exactly an empty bibliography
+    # part. Never resolve a relative path from the package dynamically.
+    if bibliography:
+        roles[_R + "customXml"] = "customXml/item1.xml"
+    parsed = {}
+    for node in root:
+        if (bibliography and node.get("Type") == _R + "customXml"
+                and node.get("Target") == "../customXml/item1.xml"):
+            node.set("Target", "/customXml/item1.xml")
+    for kind, target in _relationships(root, roles, base=prefix).values():
+        _require(kind == target and target not in parsed)
+        parsed[target] = kind
+    return set(parsed)
+
+
+def _known_parts(blob):
+    parts = _unpack(blob)
+    _require({_TYPES, _ROOT, _MAIN} <= parts.keys() <= {_TYPES, *_PARTS})
+    _require(sum(map(len, parts.values())) <= _MAX_CHECKED_XML)
+    _types(parts, _parsed(parts[_TYPES]))
+    roots = {name: _parsed(parts[name]) for name in parts if name not in {_TYPES, "docProps/thumbnail.jpeg"}}
+    reached = {_TYPES, _ROOT} | _links(roots[_ROOT], _ROOT_ROLES)
+    _require(_MAIN in reached)
+    if _DOC_RELS in roots:
+        reached.add(_DOC_RELS)
+        reached |= _links(roots[_DOC_RELS], _DOC_ROLES, prefix="word/", bibliography=True)
+    if "customXml/item1.xml" in reached:
+        item = roots["customXml/item1.xml"]
+        _require(item.tag == _BIB and not len(item) and not (item.text or "").strip()
+                 and _BIB_RELS in roots)
+        reached.add(_BIB_RELS)
+        reached |= _links(roots[_BIB_RELS], _BIB_ROLES, prefix="customXml/")
+        _require("customXml/itemProps1.xml" in reached)
+    _require(reached == parts.keys())
+    for name, root in roots.items():
+        expected_root = _PARTS[name][1]
+        _require(expected_root is None or root.tag == expected_root)
+    settings = roots.get("word/settings.xml")
+    if settings is not None:
+        _require(not any(node.tag in {_W + x for x in ("attachedTemplate", "trackRevisions", "documentProtection",
+                                                        "mailMerge", "updateFields", "linkStyles")}
+                         for node in settings.iter()))
+    return roots
+
+
+def _ids(node):
+    for key, value in node.attrib.items():
+        _require((key in {_W14 + "paraId", _W14 + "textId"} or key.removeprefix(_W) in _R_FREQ
+                  and key.startswith(_W)) and bool(_ID.fullmatch(value)))
+
+
+def _properties(node, allowed):
+    _require(not node.attrib)
+    _separate(node)
+    seen = set()
+    for item in node:
+        name = item.tag.removeprefix(_W)
+        _require(item.tag.startswith(_W) and name in allowed and name not in seen and not len(item)
+                 and not (item.text or "").strip()
+                 and all(k.startswith(_W) and not _unsafe(v) for k, v in item.attrib.items()))
+        seen.add(name)
+    return {item.tag.removeprefix(_W): item for item in node}
+
+
+def _styles(roots, used):
+    blocked = {_W + tag for tag in _UNSAFE_STYLE}
+    had_styles = False
+    for path in ("word/styles.xml", "word/stylesWithEffects.xml"):
+        root = roots.get(path)
+        if root is None:
+            continue
+        had_styles = True
+        styles = {}
+        names = set(used)
+        for node in root:
+            if node.tag == _W + "docDefaults":
+                _require(not any(n.tag in blocked for n in node.iter()))
+            if node.tag == _W + "style":
+                ident = node.get(_W + "styleId", "")
+                _require(bool(_STYLE.fullmatch(ident)) and ident not in styles)
+                styles[ident] = node
+                if node.get(_W + "default") in {"1", "true"} and node.get(_W + "type") in {"paragraph", "character"}:
+                    names.add(ident)
+        checked = set()
+        for name in sorted(names):
+            chain = set()
+            while name not in checked:
+                _require(name in styles and name not in chain)
+                chain.add(name)
+                node = styles[name]
+                _require(not any(n.tag in blocked for n in node.iter()))
+                bases = node.findall(_W + "basedOn")
+                _require(len(bases) <= 1)
+                if not bases:
+                    break
+                name = bases[0].get(_W + "val", "")
+            checked.update(chain)
+    _require(had_styles or not used)
+
+
+def _paragraphs(roots):
+    root = roots[_MAIN]
+    _require(root.attrib.keys() <= {_MC + "Ignorable"} and len(root) == 1 and root[0].tag == _W + "body")
+    _separate(root)
+    body = root[0]
+    _require(not body.attrib)
+    _separate(body)
+    lines, styles = [], set()
+    total = 0
+    for index, item in enumerate(body):
+        _ids(item)
+        _separate(item)
+        if item.tag == _W + "sectPr" and index == len(body) - 1:
+            _require(all(child.tag in {_W + x for x in ("pgSz", "pgMar", "cols", "docGrid", "type",
+                                                       "pgNumType", "titlePg", "formProt", "vAlign")}
+                         and not len(child) and not (child.text or "").strip()
+                         and all(k.startswith(_W) and not _unsafe(v) for k, v in child.attrib.items())
+                         for child in item))
+            continue
+        _require(item.tag == _W + "p" and len(lines) < _MAX_PARAGRAPHS)
+        chunks = []
+        for order, run in enumerate(item):
+            if run.tag == _W + "pPr" and order == 0:
+                props = _properties(run, {"pStyle", "keepNext", "keepLines", "spacing", "ind", "jc", "widowControl",
+                                          "outlineLvl", "contextualSpacing", "pageBreakBefore"})
+                if "pStyle" in props:
+                    ident = props["pStyle"].get(_W + "val", "")
+                    _require(bool(_STYLE.fullmatch(ident)))
+                    styles.add(ident)
+                continue
+            _require(run.tag == _W + "r")
+            _ids(run)
+            _separate(run)
+            for num, token in enumerate(run):
+                if token.tag == _W + "rPr" and num == 0:
+                    props = _properties(token, {"rStyle", "b", "bCs", "i", "iCs", "u", "color", "lang", "sz",
+                                                "szCs", "rFonts", "highlight", "noProof"})
+                    if "rStyle" in props:
+                        ident = props["rStyle"].get(_W + "val", "")
+                        _require(bool(_STYLE.fullmatch(ident)))
+                        styles.add(ident)
+                elif token.tag == _W + "t":
+                    _require(not len(token) and token.attrib.keys() <= {_XML_SPACE}
+                             and token.get(_XML_SPACE, "default") in {"default", "preserve"})
+                    value = token.text or ""
+                    _require(not _unsafe(value) and "\t" not in value
+                             and (token.get(_XML_SPACE) == "preserve" or value == value.strip(" ")))
+                    chunks.append(value)
+                else:
+                    _require(False)
+        text = "".join(chunks)
+        size = len(text.encode("utf-8"))
+        total += size
+        _require(size <= _LIMIT and total <= _MAX_TEXT)
+        lines.append(text)
+    _styles(roots, styles)
+    return tuple(lines)
+
+
+def read_docx(blob):
+    """Return logical main-body paragraph text in XML order (not page order)."""
+    try:
+        return _paragraphs(_known_parts(blob))
+    except (XlsxError, BadZipFile, ParseError, StructError, UnicodeError, ZipError, OverflowError, KeyError):
+        raise DocxError("Word 的压缩包、XML 或内部关系不在可安全核对的范围内。") from None
+
+
+def is_docx(name):
+    return type(name) is str and PurePath(name).suffix.lower() == ".docx"
+
+
+_QUERY = re.compile(r"逐份查 ?Word ?原文字段[：:] *(?P<field>[^。？?]+)[。？?]?", re.I | re.ASCII)
+
+
+class DocxFields:
+    source_count = None
+
+    @classmethod
+    def parse(cls, instruction):
+        text = instruction.strip()
+        if not re.match(r"逐份查 ?Word ?原文字段[：:]", text, re.I | re.ASCII):
+            return None
+        matched = _QUERY.fullmatch(text) if len(text) <= 100 else None
+        try:
+            if not matched:
+                raise ValueError()
+            return cls(_natural_label(matched["field"], _CN_PLAIN_FIELDS))
+        except ValueError:
+            raise ValueError(GUIDE) from None
+
+    def __init__(self, field):
+        self.field, self.sources = field, []
+
+    def admit(self, name, raw, digest, index):
+        if index != len(self.sources) + 1 or index > MAX_FILES:
+            raise ValueError("附件顺序与任务清单不符。")
+        self.sources.append((name, raw, digest))
+
+    def report(self, *, expected):
+        def stop(why):
+            return f"未给出 Word 字段结果：{why}。未调用模型。"
+
+        if type(expected) is not int or not 1 <= expected <= MAX_FILES or expected != len(self.sources):
+            return stop("附件清单不完整")
+        if any(not is_docx(name) or _unsafe(name) for name, _, _ in self.sources):
+            return stop("只核对完整 DOCX 批次，不从混合格式里只挑一部分")
+        reports = []
+        for index, (name, raw, digest) in enumerate(self.sources, 1):
+            label = f"附件 {index} · {name}"
+            try:
+                _filename(name)
+                _require(type(raw) is bytes and sha256(raw).hexdigest() == digest)
+                paragraphs = read_docx(raw)
+            except ValueError:
+                return stop(f"附件 {index} 原件无法核对，不给部分结果")
+            matches = []
+            for n, paragraph in enumerate(paragraphs, 1):
+                key, *value = re.split(r"[:：]", paragraph, maxsplit=1)
+                if key.strip(" ") == self.field and value:
+                    content = value[0].strip(" ")
+                    matches.append((n, paragraph, content))
+            if not matches:
+                note = "正文段落未找到该精确字段，不推断全文缺失"
+            elif any(_unresolved(value) or value != matches[0][2] for _, _, value in matches):
+                note = "存在空值、占位或冲突，未代选；核对正文第 " + "、".join(str(n) for n, _, _ in matches) + " 段"
+            else:
+                n, paragraph, _ = matches[0]
+                note = f"word/document.xml · 正文第 {n} 段\n原文段落：{paragraph}"
+                if len(matches) > 1:
+                    note += f"\n共 {len(matches)} 处同值，列首处。"
+            reports.append(f"{label} · {note}\nSHA-256：{digest}")
+        text = "\n\n".join([f"逐份核对 Word 原文字段「{self.field}」 · {expected} 份",
+                             _HELP + " 段号按正文 XML 的段落顺序计算（含空段），不是页码。未调用模型。",
+                             *reports])
+        return text if len(text.encode("utf-8")) <= _MAX_RESULT else stop("证据超出可展示上限，未截取部分结果")

@@ -353,7 +353,8 @@ def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None
         raise ValueError("invalid selected workspace")
     if _staged_scope is not None:
         from mobile_coordinator_service import StagedCoordinatorScope
-        if type(_staged_scope) is not StagedCoordinatorScope or type(_staged_deadline) is not float:
+        from mobile_local_stage_ipc import LocalDesktopStage
+        if type(_staged_scope) not in (StagedCoordinatorScope, LocalDesktopStage) or type(_staged_deadline) is not float:
             raise ValueError("invalid selected coordinator scope")
     return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement,
                                  _workspace_target, _staged_scope, _staged_deadline)

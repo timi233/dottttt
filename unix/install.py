@@ -33,12 +33,12 @@ MODULES = """
     approved_action assistant_api assistant_desktop assistant_proposal assistant_store
     attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions
     attachment_numeric_comparison attachment_version_changes
-    desktop desktop_local_model_settings feishu_intake file_watch file_watch_workbench inbox
+    desktop desktop_local_model_settings docx_evidence feishu_intake file_watch file_watch_workbench inbox
     literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
     mobile_coordinator_device_proof mobile_coordinator_mailbox mobile_coordinator_service
     mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments
     mobile_first_party_chat mobile_first_party_context mobile_first_party_host
-    mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_loopback_text_provider
+    mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_local_stage_ipc mobile_loopback_text_provider
     mobile_model_call mobile_model_consent_dialog mobile_model_context mobile_model_coordinator
     mobile_model_live_consent mobile_model_owner_control mobile_native_thread_access
     mobile_outbound_client mobile_outbound_desktop_controls mobile_outbound_https mobile_outbound_identity mobile_outbound_owner mobile_outbound_owner_dialog

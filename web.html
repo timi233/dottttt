@@ -65,12 +65,16 @@
 <p class="muted" id="sheetSample">在工作表「项目」中筛选 B 列等于「通过」，列出 A 列</p>
 <button type="button" class="secondary" id="useSheet" aria-describedby="sheetSample">填入表格筛选例句</button>
 <p class="muted">确认创建任务后，再选一份工作簿。结果会注明来源；原始表格只下载、不预览。</p></details>
+<details id="wordGuide" hidden><summary>查几份 Word 的同一字段</summary>
+<p class="muted">适合普通正文里单独成段的“字段：值”。挑选多份 .docx，可一起核对并查看正文段落出处。不处理表格、图片、修订、页眉或链接。</p>
+<p class="muted" id="wordSample">逐份查 Word 原文字段：负责人</p>
+<button type="button" class="secondary" id="useWord" aria-describedby="wordSample">填入 Word 核对例句</button></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
 <section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
-<p class="muted"><span id="canPickWorkbook" hidden>支持 .xlsx 原始表格和</span> UTF-8 文本（TXT、MD、CSV、TSV、JSON、LOG），每份最多 256 KiB。</p>
+<p class="muted">支持 UTF-8 文本（TXT、MD、CSV、TSV、JSON、LOG）<span id="canPickWorkbook" hidden>、.xlsx 原始表格</span><span id="canPickWord" hidden>、.docx 普通正文</span>，每份最多 256 KiB。</p>
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
 <div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
@@ -110,6 +114,9 @@ async function config(){
  const sheets=Array.isArray(c.file_types)&&c.file_types.includes('.xlsx');
  el('sheetGuide').hidden=!sheets;el('canPickWorkbook').hidden=!sheets;
  if(sheets)el('picker').accept+=',.xlsx';
+ const word=Array.isArray(c.file_types)&&c.file_types.includes('.docx');
+ el('wordGuide').hidden=!word;el('canPickWord').hidden=!word;
+ if(word)el('picker').accept+=',.docx';
 }
 el('textOnly').onchange=()=>{el('countGroup').hidden=el('textOnly').checked};
 el('useLiteral').onclick=()=>{
@@ -157,6 +164,16 @@ el('useSheet').onclick=()=>{
  prompt.value=sample;el('textOnly').checked=false;el('countGroup').hidden=false;
  prompt.focus();prompt.setSelectionRange(sample.indexOf('「')+1,sample.indexOf('」'));
  notice('已填入例句。按你的表格替换工作表名、列字母和筛选值，再创建任务。');
+};
+el('useWord').onclick=()=>{
+ if(busy)return;
+ const prompt=el('prompt'),example=el('wordSample').textContent;
+ if(prompt.value&&prompt.value!==example){
+  notice('任务要求已有内容，未替换。可以复制例句自行修改。');prompt.focus();return;
+ }
+ prompt.value=example;el('textOnly').checked=false;el('countGroup').hidden=false;
+ prompt.focus();prompt.setSelectionRange(example.lastIndexOf('：')+1,example.length);
+ notice('可修改选中的字段名，再创建任务并选择 Word 文件。');
 };
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
 function clearSourcePreview(){
@@ -216,7 +233,8 @@ async function openSource(taskId,index,title,key,button,file){
   const result=await response.json();
   if(typeof result.text!=='string')throw Error();
   if(!current())return;
-  el('sourceStatus').textContent=result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
+  el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
+   result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   el('sourceBody').textContent=result.text;el('sourceBody').hidden=!result.text;
  }catch(error){
   if(current())el('sourceStatus').textContent=workbook?'无法核对或下载这份表格。':'无法核对或读取这份附件，未显示原文。';

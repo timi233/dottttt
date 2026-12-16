@@ -37,6 +37,7 @@ from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
+from docx_evidence import GUIDE as DOCX_GUIDE, DocxFields, is_docx, read_docx
 from xlsx_query import GUIDE as XLSX_GUIDE, XlsxQuery
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
@@ -102,7 +103,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (XlsxQuery, VersionChanges, EvidencePacket, Chronology, NumericComparison):
+    for question in (XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison):
         answer = question.parse(instruction)
         if answer is not None:
             return answer
@@ -195,6 +196,19 @@ def xlsx_file(name, raw):
         return read_workbook(raw)
     except XlsxError:
         raise Problem(400, "无法安全读取此 XLSX。请提供 256 KiB 内、无宏和外部链接的工作簿。") from None
+
+
+def docx_file(name, raw):
+    try:
+        if not is_docx(name) or _unsafe(name):
+            raise ValueError()
+        _filename(name)
+        if len(raw) > FILE_LIMIT:
+            raise Problem(413, "单个文件不得超过 256 KiB。")
+        return read_docx(raw)
+    except ValueError:
+        raise Problem(400, "无法安全读取此 DOCX。请选择 256 KiB 内的普通正文 Word 文件；"
+                           "表格、嵌入对象、隐藏文本、修订和外部链接当前不支持。") from None
 
 
 def ask_model(port, model, instruction, docs):
@@ -425,13 +439,13 @@ class Workbench:
                 if manifest != [{"filename": f["filename"], "sha256": f["digest"]} for f in files]:
                     raise Problem(409, inconsistent)
                 picked = files[index]
-                if is_xlsx(picked["filename"]):
-                    # Native phone source consent never reads/serves workbook
-                    # content. XLSX files belong only to local desktop batches.
+                if is_xlsx(picked["filename"]) or is_docx(picked["filename"]):
+                    # Native phone source consent never reads/serves Office
+                    # content. These files belong only to desktop batches.
                     if not desktop_binary:
-                        raise Problem(415, "XLSX 原件仅在桌面工作台下载。")
+                        raise Problem(415, "Office 原件仅在桌面工作台核对。")
                     if row["feishu_scope"] is not None or self.core._reservation_row(self.db, key) is not None:
-                        raise Problem(403, "XLSX 原件不属于桌面附件任务。")
+                        raise Problem(403, "Office 原件不属于桌面附件任务。")
                 bounded = self.db.execute("""
                     SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
                            THEN content END AS raw FROM files
@@ -459,6 +473,12 @@ class Workbench:
 
     def preview_desktop_source(self, key, index):
         name, digest, raw = self._checked_source(key, index, desktop_binary=True)
+        if is_docx(name):
+            try:
+                paragraphs = docx_file(name, raw)
+            except Problem:
+                raise Problem(409, "保存的 Word 正文无法核对，未显示原文。") from None
+            return {"kind": "docx", "text": "\n\n".join(f"正文第 {i} 段：{text}" for i, text in enumerate(paragraphs, 1))}
         if not is_xlsx(name):
             return self._source_text(name, raw)
         self._validate_original_xlsx(name, raw)
@@ -474,7 +494,7 @@ class Workbench:
     def download_desktop_original(self, key, index):
         name, _, raw = self._checked_source(key, index, desktop_binary=True)
         if not is_xlsx(name):
-            raise Problem(415, "仅 XLSX 原件使用下载；文本原件可直接预览。")
+            raise Problem(415, "仅 XLSX 原件使用下载；Word 正文和文本原件可直接预览。")
         self._validate_original_xlsx(name, raw)
         return name, raw
 
@@ -738,6 +758,8 @@ class Workbench:
             self._check_inline_attachment(key, scope, p, name, b)
             if is_xlsx(name):
                 xlsx_file(name, b)
+            elif is_docx(name):
+                docx_file(name, b)
             else:
                 text_file(name, b)
             # No collector can share a scope with another task, even across restarts.
@@ -982,10 +1004,12 @@ class Workbench:
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
         spreadsheets = any(is_xlsx(f["filename"]) for f in task["files"])
-        if spreadsheets and (reservation is not None or scope != self.scope(scope[3])):
-            raise Problem(409, "Excel 原件只支持本机工作台，不通过手机或外部渠道处理。")
-        xlsx_requires_instruction = spreadsheets and not isinstance(lookup, XlsxQuery)
-        configured = self.model if lookup is None and not spreadsheets else None
+        documents = any(is_docx(f["filename"]) for f in task["files"])
+        if (spreadsheets or documents) and (reservation is not None or scope != self.scope(scope[3])):
+            raise Problem(409, "Office 原件只支持本机工作台，不通过手机或外部渠道处理。")
+        docx_requires_instruction = documents and not isinstance(lookup, DocxFields)
+        xlsx_requires_instruction = spreadsheets and not isinstance(lookup, (XlsxQuery, DocxFields))
+        configured = self.model if lookup is None and not (spreadsheets or documents) else None
         withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
         model = configured if configured and not withheld_on_start else None
         if model is None and not task["files"]:
@@ -999,10 +1023,10 @@ class Workbench:
             sha = hashlib.sha256(raw).hexdigest()
             if sha != f["sha256"]:
                 raise Problem(500, "附件完整性检查未通过。")
-            if not is_xlsx(f["filename"]):
+            if not (is_xlsx(f["filename"]) or is_docx(f["filename"])):
                 s = text_file(f["filename"], raw)
             manifest.append({"filename": f["filename"], "sha256": sha})
-            if xlsx_requires_instruction:
+            if xlsx_requires_instruction or docx_requires_instruction:
                 continue
             if lookup is not None:
                 lookup.admit(f["filename"], raw, sha, len(manifest))
@@ -1014,10 +1038,13 @@ class Workbench:
             else:
                 excerpts.append(f"【{f['filename']}】{len(raw)} 字节，{len(s.splitlines())} 行\n{s[:400] or '（空文件）'}" +
                                 ("\n（节选止于 400 字符）" if len(s) > 400 else ""))
+        if docx_requires_instruction:
+            return {"mode": "literal-fields", "text": DOCX_GUIDE + "。未调用模型。",
+                    "files": manifest}, None
         if xlsx_requires_instruction:
             return {"mode": "literal-fields", "text": XLSX_GUIDE + "未调用模型。",
                     "files": manifest}, None
-        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges, XlsxQuery)):
+        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges, XlsxQuery, DocxFields)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.
             expected = task["expected"] if task["expected"] is not None else len(task["files"])
@@ -1270,7 +1297,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/api/config":
                     return self.reply(200, {"mode":"local-model" if wb.model else "offline",
                                            "model":wb.model, "max_file_bytes":FILE_LIMIT,
-                                           "model_input_chars":MODEL_CHARS, "file_types":sorted(TYPES | {".xlsx"})})
+                                           "model_input_chars":MODEL_CHARS, "file_types":sorted(TYPES | {".xlsx", ".docx"})})
                 if self.path == "/api/tasks":
                     return self.reply(200, wb.tasks())
                 if match and not match[2]:
