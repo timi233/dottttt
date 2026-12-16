@@ -21,6 +21,9 @@
 #xlsxVerifiedCells td{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 #xlsxVerifiedCells tr:last-child>*{border-bottom:0}
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
+#sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:6rem;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
+#sourceLineForm button{min-height:44px}#sourceLineStatus:empty{display:none}
+#sourceBody mark:empty{display:inline-block;width:.35em;height:1em;vertical-align:middle}
 #hashes.source-first{margin:10px 0;padding:8px 10px;border-radius:8px;background:#f3f6f3}
 #hashes.source-first summary{cursor:pointer;font-weight:650}
 .compare-examples{padding:0;list-style:none}.compare-examples li{margin:8px 0}.compare-examples code{display:block;font:inherit;overflow-wrap:anywhere;margin-bottom:4px}
@@ -112,7 +115,13 @@
 <p class="muted" id="sheetSourceHelp" hidden>核对单元格、查看原文或下载表格前，都会重新核对原始文件的 SHA-256。表格下载后不会自动打开。</p><ul id="sources"></ul>
 <section id="sourcePreview" aria-labelledby="sourceName" hidden><div class="bar">
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
-<p id="sourceStatus" class="muted wrap" role="status"></p><pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
+<p id="sourceStatus" class="muted wrap" role="status"></p>
+<form id="sourceLineForm" class="bar" novalidate hidden>
+<label for="sourceLineNumber">原文行号</label><input id="sourceLineNumber" type="text" inputmode="numeric" maxlength="6" autocomplete="off" size="6">
+<button class="secondary" type="submit" aria-controls="sourceBody">定位</button>
+<span id="sourceLineStatus" class="muted" role="status"></span>
+</form>
+<pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
 <div id="xlsxVerifiedCells" role="region" aria-label="已核对的单元格与原值" tabindex="0" hidden>
 <table><thead><tr><th scope="col">单元格</th><th scope="col">原值</th></tr></thead><tbody id="xlsxVerifiedRows"></tbody></table>
 </div>
@@ -211,9 +220,43 @@ el('useWord').onclick=()=>{
  notice('可修改选中的字段名，再创建任务并选择 Word 文件。');
 };
 function line(ul,text){const li=document.createElement('li');li.textContent=text;ul.append(li)}
+// Match the physical UTF-8 record reader: LF (including CRLF), not visual wrap.
+function textLineRange(text,number){
+ let start=0;
+ for(let row=1;row<number;row++){
+  const lf=text.indexOf('\n',start);
+  if(lf<0)return null;
+  start=lf+1;
+ }
+ if(start>=text.length)return null;
+ const lf=text.indexOf('\n',start);
+ const end=lf<0?text.length:lf;
+ return [start,lf>=0&&end>start&&text[end-1]==='\r'?end-1:end];
+}
+function showTextLineNavigator(text,current){
+ const form=el('sourceLineForm'),number=el('sourceLineNumber'),status=el('sourceLineStatus'),body=el('sourceBody');
+ form.onsubmit=event=>{
+  event.preventDefault();
+  if(form.hidden||!current())return;
+  const input=number.value.trim();
+  if(!/^[1-9][0-9]{0,5}$/.test(input)){status.textContent='请输入正整数行号。';return;}
+  const range=textLineRange(text,Number(input));
+  if(!range){status.textContent='这份原文没有第 '+input+' 行。';return;}
+  const [start,end]=range,mark=document.createElement('mark');
+  mark.textContent=text.slice(start,end);mark.tabIndex=-1;
+  body.replaceChildren(text.slice(0,start),mark,text.slice(end));
+  mark.focus({preventScroll:true});
+  const target=mark.getClientRects()[0];
+  if(target)body.scrollTop+=target.top-body.getBoundingClientRect().top-body.clientHeight/3;
+  status.textContent='已定位到原文第 '+input+' 行。';
+ };
+ form.hidden=false;
+}
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
  sourceReturn=null;
+ const lineForm=el('sourceLineForm');
+ lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
  el('xlsxCitationOpen').setAttribute('aria-expanded','false');
  el('xlsxCitationOpenAll').setAttribute('aria-expanded','false');
  el('xlsxVerifiedCells').hidden=true;el('xlsxVerifiedRows').replaceChildren();
@@ -330,6 +373,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   el('sourceBody').textContent=result.text;el('sourceBody').hidden=!result.text;
+ if(result.text&&!result.kind&&/\.(txt|log|md)$/i.test(file.filename))showTextLineNavigator(result.text,current);
  }catch(error){
   if(!current())return;
   if(neutralOriginalCount){

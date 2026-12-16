@@ -4,6 +4,7 @@ Run with CHROME set to an existing Chromium executable in an isolated network.
 Only a disposable offline loopback service and synthetic records are used.
 """
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
@@ -87,9 +88,20 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.route(self.url + BASE, hold_list)
         page.on("request", note_write)
         try:
+            # Force this ordering instead of assuming a background poll won
+            # the race. A pre-create read is held through the complete send.
+            with page.expect_request(lambda req: req.url == self.url + BASE and req.method == "GET"):
+                page.evaluate("() => { void refresh(); }")
             page.locator("#prompt").fill(prompt_text)
             page.keyboard.press("Control+Enter")
-            expect(page.locator("#messages")).to_contain_text(prompt_text)
+            try:
+                expect(page.locator("#messages")).to_contain_text(prompt_text)
+            except AssertionError as error:
+                self.fail(f"{error}\nHTTP writes={writes!r}; held root reads={len(held)}; "
+                          f"notice={page.locator('#notice').inner_text()!r}; "
+                          f"composer={page.locator('#prompt').input_value()!r}; "
+                          f"proposal={page.locator('#proposalNotice').inner_text()!r}; "
+                          f"errors={self.errors!r}")
             thread, = self.api.request(BASE)["threads"]
             history = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
             self.assertEqual([row["text"] for row in history if row["role"] == "user"], [prompt_text])
@@ -99,10 +111,61 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.assertEqual(writes[0], prefix)
             self.assertIn(writes[1:-1], ([], [own_thread + "/proposals"]))
             self.assertIn(writes[-1], (own_thread, own_thread + "/turns"))
+            # The list is still pending. A verified turn must already release
+            # the composer, not just put the message on screen.
+            self.assertGreaterEqual(len(held), 1)
+            expect(page.locator("#prompt")).to_have_value("")
+            expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
             self.assertFalse(self.errors)
         finally:
             for route in held:
                 route.fulfill(json=self.api.request(BASE))
+
+    def test_first_turn_receipt_survives_failed_root_read(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        root = self.url + BASE
+        def reject_root(route):
+            route.fulfill(status=503, json={"error": "Synthetic root reads unavailable"})
+
+        page.route(root, reject_root)
+        text = "Confirmed first turn with failed list read"
+        page.locator("#prompt").fill(text)
+        with page.expect_response(lambda r: r.url == root and r.status == 503):
+            page.keyboard.press("Control+Enter")
+        expect(page.locator("#messages")).to_contain_text(text)
+        expect(page.locator("#prompt")).to_have_value("")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#notice")).to_have_text("")
+        thread, = self.api.request(BASE)["threads"]
+        messages = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
+        self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [text])
+        self.assertFalse(self.errors)
+
+    def test_unconfirmed_first_turn_keeps_draft_without_replay(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        attempts = []
+        def lose_turn(route):
+            if route.request.method == "POST":
+                attempts.append(route.request.post_data_json)
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route(re.compile(re.escape(self.url + BASE + "/threads/") + r"[a-f0-9]{32}/turns$"), lose_turn)
+        text = "Unconfirmed first turn stays in the editor"
+        page.locator("#prompt").fill(text)
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#notice")).to_contain_text("不要重复发送")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#prompt")).to_have_value(text)
+        thread, = self.api.request(BASE)["threads"]
+        self.assertEqual(self.api.request(BASE + "/threads/" + thread["id"])["messages"], [])
+        self.assertEqual([a["text"] for a in attempts], [text])
+        self.assertFalse(self.errors)
 
     def test_manual_create_uses_its_receipt_and_preserves_draft_on_failure(self):
         page = self.page

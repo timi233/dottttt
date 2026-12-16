@@ -291,7 +291,8 @@ async function loadLinkedTasks(thread){
   for(const row of rows){
    if(row.inline===true&&row.state==='collecting')row.resume=resumeRows.find(r=>r.task_id===row.task_id);
   }
-  if(JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
+  const reconciled=reconcileChatResume(thread,rows);
+  if(reconciled||JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
   if(rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
    linkedTaskTimer=setTimeout(()=>void loadLinkedTasks(thread),850);
  }catch{/* The current conversation remains usable without task availability. */}
@@ -483,6 +484,26 @@ async function getChatResumes(thread){
 function sameChatResume(a,b){
  return a?.task_id===b.task_id&&a.request_id===b.request_id&&a.instruction===b.instruction&&
   a.files.length===b.files.length&&a.files.every((file,i)=>file.filename===b.files[i].filename&&file.sha256===b.files[i].sha256);
+}
+// A lost final upload receipt can leave the chooser open after the exact
+// batch is sealed. Reconcile only from the normal, scoped task reads.
+function reconcileChatResume(thread,rows){
+ const draft=resumeDraft;
+ if(!draft||draft.thread!==thread||active!==thread||sending||threadBusy||draft.stale||
+    !state.inline_attachments_enabled||!draft.started||draft.sentThrough!==draft.item.files.length)return false;
+ const {item}=draft;
+ const detail=rows.find(row=>row.inline===true&&row.task_id===item.task_id&&row.state!=='collecting')?.detail;
+ if(!detail||detail.batch_id!==item.task_id||detail.source==='feishu'||detail.instruction!==item.instruction||
+    detail.expected!==item.files.length||detail.ready!==item.files.length||
+    !Array.isArray(detail.files)||detail.files.length!==item.files.length||
+    !item.files.every((file,i)=>{
+      const saved=detail.files[i];
+      return saved?.event_id===item.request_id+':'+i&&saved.filename===file.filename&&
+        saved.sha256===file.sha256&&saved.status==='ready';
+    }))return false;
+ resumeDraft=null;
+ say('已核对：原附件任务已收齐，无需重传。');
+ return true;
 }
 function renderChatResume(){
  const draft=resumeDraft,show=Boolean(draft&&draft.thread===active&&state.inline_attachments_enabled);
@@ -1204,7 +1225,9 @@ async function sendMessage(proposeFirst){
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
   msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';
   if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
-  await refresh();
+  // The turn receipt is already visible. A failed or pending list read
+  // must not hold the composer or turn this into an unconfirmed send.
+  void refresh().catch(()=>{});
  }catch(err){
   if(checking){
    proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);

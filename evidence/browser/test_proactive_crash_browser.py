@@ -92,13 +92,44 @@ def model_capture():
             assert not runner.is_alive(), "synthetic provider did not stop"
 
 
+def _startup_detail(logfile, dbfile, child):
+    # Keep the existing gate. Read a bounded prefix for categorical failure
+    # evidence only; do not print paths, ports, URLs, errors or child output.
+    try:
+        with logfile.open("rb") as reader:
+            output = reader.read(4097)
+        prefix = output[:4096]
+        if READY.search(prefix):
+            status = "ready_marker_at_failure"
+        elif b"Local Assistant:" in prefix:
+            status = "unmatched_banner"
+        elif b"Traceback (most recent call last):" in prefix or "启动失败：".encode("utf-8") in prefix:
+            status = "startup_error"
+        else:
+            status = "other_output" if prefix else "empty"
+        log_state = f"{status}, log_bytes={min(len(output), 4096)}" + ("+" if len(output) > 4096 else "")
+    except OSError:
+        log_state = "log_unreadable"
+    try:
+        dbfile.stat()
+        db_state = "present"
+    except FileNotFoundError:
+        db_state = "absent"
+    except OSError:
+        db_state = "unknown"
+    code = child.poll()
+    process = "alive" if code is None else f"exit_code={code}"
+    return f"{process}; {log_state}; dbfile={db_state}"
+
+
 @contextmanager
 def application(folder, model_url, generation):
     # Every launch is the unmodified production CLI in a real child OS process.
     logfile = folder / f"instance-{generation}.log"
+    dbfile = folder / "assistant.sqlite"
     with logfile.open("wb") as stream:
         child = subprocess.Popen([
-            sys.executable, "-B", "-u", str(ROOT / "server.py"), "--db", str(folder / "assistant.sqlite"),
+            sys.executable, "-B", "-u", str(ROOT / "server.py"), "--db", str(dbfile),
             "--port", "0", "--model", MODEL, "--model-url", model_url,
         ], stdout=stream, stderr=subprocess.STDOUT, cwd=folder,
             env={**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "PYTHONUTF8": "1"})
@@ -107,12 +138,14 @@ def application(folder, model_url, generation):
             while monotonic() < end:
                 match = READY.search(logfile.read_bytes())
                 if child.poll() is not None:
-                    raise AssertionError(f"server lifetime {generation} exited before readiness")
+                    raise AssertionError(f"server lifetime {generation} exited before readiness "
+                                         f"({_startup_detail(logfile, dbfile, child)})")
                 if match:
                     yield int(match[1]), child
                     return
                 sleep(.025)
-            raise AssertionError(f"server lifetime {generation} did not reach readiness")
+            raise AssertionError(f"server lifetime {generation} did not reach readiness "
+                                 f"({_startup_detail(logfile, dbfile, child)})")
         finally:
             if child.poll() is None:
                 child.terminate()
