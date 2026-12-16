@@ -1,4 +1,7 @@
 """Real Tk and local HTTPS-independent preview; no model or device."""
+from base64 import b64encode
+import gc
+from hashlib import sha256
 import os
 from pathlib import Path
 import sys
@@ -8,11 +11,16 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from desktop import Desktop, LocalAPI
+from test_docx_evidence import QUERY, document
 from test_server import live
 
 
 @skipUnless(os.getenv("DISPLAY") or sys.platform in ("darwin", "win32"), "native display required")
 class WithheldEvidenceNative(TestCase):
+    def setUp(self):
+        # Retire Tk wrapper cycles on the owner thread before the next worker starts.
+        self.addCleanup(gc.collect)
+
     def test_four_sources_with_duplicate_names_are_explicitly_opened(self):
         import tkinter as tk
         from tkinter.scrolledtext import ScrolledText
@@ -77,3 +85,108 @@ class WithheldEvidenceNative(TestCase):
             close = next(child for child in popup.winfo_children() if isinstance(child, ttk.Button))
             close.invoke()
         model.assert_not_called()
+
+    def test_word_withheld_can_reselect_exact_originals_and_check_one_field(self):
+        import tkinter as tk
+
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        guard = self.enterContext(patch("server.ask_model", side_effect=AssertionError("never infer")))
+        api = LocalAPI(self.enterContext(live(directory / "word.sqlite")))
+        original = api.create("请总结三份 Word，判断先做哪项。", 3)["batch_id"]
+        paths, evidence = [], []
+        for i in range(1, 4):
+            folder = directory / str(i)
+            folder.mkdir()
+            path = folder / "同名.docx"
+            quote = f"负责人：合成人员{i}"
+            raw = document("初始段落", quote)
+            path.write_bytes(raw)
+            paths.append(str(path))
+            evidence.append(dict(attachment=i, paragraph=2, quote=quote, sha256=sha256(raw).hexdigest()))
+            api.request(api.path(original) + "/files", {"event_id": f"source-{i}", "filename": path.name,
+                                                      "data": b64encode(raw).decode("ascii")})
+
+        root = tk.Tk()
+        view = None
+        try:
+            if root.tk.call("tk", "windowingsystem") == "x11":
+                root.tk.call("tk", "scaling", 144 / 72)
+            view = Desktop(root, api)
+            root.geometry("650x480")
+
+            def wait_for(condition):
+                until = monotonic() + 10
+                while monotonic() < until:
+                    root.update()
+                    if not view.busy and condition():
+                        return
+                    sleep(.02)
+                self.fail(view.status.get())
+
+            wait_for(lambda: view.selected == original and view.items[original]["state"] == "complete")
+            old = api.task(original)["result"]
+            self.assertEqual(old["mode"], "attachment-withheld")
+            before = view.output.get("1.0", "end-1c")
+            self.assertIn("未给出结论", before)
+            self.assertFalse(any(row["quote"] in before for row in evidence))
+            self.assertIn(QUERY, before)
+            self.assertTrue(view.word_reask_btn.winfo_ismapped())
+            self.assertEqual(view.word_reask_btn.winfo_width(), view.word_reask_btn.winfo_reqwidth())
+            self.assertLessEqual(view.word_reask_btn.winfo_rootx() + view.word_reask_btn.winfo_width(),
+                                 view.sources.winfo_rootx() + view.sources.winfo_width())
+            with patch.object(api, "file_types", return_value=(".txt", ".xlsx")):
+                view.refresh_btn.invoke()
+                wait_for(lambda: "未声明支持添加 Word" in view.output.get("1.0", "end-1c"))
+                self.assertFalse(view.word_reask_btn.winfo_ismapped())
+                self.assertEqual(str(view.source_btn["state"]), "normal")
+            view.refresh_btn.invoke()
+            wait_for(lambda: view.word_reask_btn.winfo_ismapped())
+
+            view.prompt.insert("1.0", "我的另一条草稿")
+            view.word_reask_btn.invoke()
+            self.assertEqual(view.prompt.get("1.0", "end-1c"), "我的另一条草稿")
+            self.assertEqual(len(api.tasks()), 1)
+            view.prompt.delete("1.0", "end")
+            view.word_reask_btn.invoke()
+            self.assertEqual(view.prompt.get("1.0", "end-1c"), QUERY)
+            self.assertEqual(len(api.tasks()), 1)
+            view.count.insert(0, "3")
+            view.new_btn.invoke()
+            wait_for(lambda: view.selected != original and view.selected is not None)
+            second = view.selected
+            self.assertFalse(view.word_reask_btn.winfo_ismapped())
+            self.assertEqual(api.task(second)["files"], [])
+            with patch.object(api, "file_types", return_value=(".txt", ".xlsx")):
+                view.refresh_btn.invoke()
+                wait_for(lambda: not view.word_available)
+                with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(paths)):
+                    view.add_btn.invoke()
+                self.assertIn("没有发送任何附件", view.status.get())
+                self.assertEqual(api.task(second)["ready"], 0)
+            view.refresh_btn.invoke()
+            wait_for(lambda: view.word_available)
+
+            spoof = directory / "无效.docx"
+            spoof.write_bytes(b"not a Word document")
+            for picked in ((str(spoof),), tuple(paths)):
+                with patch("tkinter.filedialog.askopenfilenames", return_value=picked) as choose:
+                    view.add_btn.invoke()
+                    self.assertIn("*.docx", str(choose.call_args.kwargs["filetypes"]))
+                if len(picked) == 1:
+                    wait_for(lambda: "停止" in view.status.get())
+                    self.assertEqual(api.task(second)["ready"], 0)
+            wait_for(lambda: view.items[second]["state"] == "complete")
+            receipt = api.task(second)["result"]
+            self.assertEqual(receipt["mode"], "literal-fields")
+            self.assertEqual(receipt["word_citations"], {"task_id": second, "sources": evidence})
+            self.assertEqual(api.task(original)["result"], old)
+            for i, proof in enumerate(evidence):
+                self.assertIn(proof["quote"], api.preview_source(original, i))
+            self.assertEqual(len(api.tasks()), 2)
+            guard.assert_not_called()
+        finally:
+            for pending in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(pending)
+            root.destroy()
+            root = view = None
+            gc.collect()

@@ -607,7 +607,30 @@ async function refreshPassively(){
  catch(error){if(epoch===request)throw error}
  finally{clearTimeout(deadline);passiveRefreshPending=false}
 }
-async function action(fn){if(busy)return;busy=true;++epoch;notice('');draw();try{await fn()}catch(error){notice(error.message)}finally{try{await refresh()}catch(error){notice('无法连接本机服务：'+error.message)}busy=false;draw()}}
+class TaskReceiptMismatch extends Error {}
+function acceptTaskReceipt(previous,receipt,operationMatches){
+ const index=items.findIndex(item=>item.batch_id===previous.batch_id);
+ if(index<0||selected!==previous.batch_id||receipt?.batch_id!==previous.batch_id
+    ||receipt.instruction!==previous.instruction||receipt.expected!==previous.expected
+    ||!Object.hasOwn(names,receipt.state)||!Array.isArray(receipt.files)||!operationMatches){
+  throw new TaskReceiptMismatch('没有收到匹配的任务回执。请先核对任务记录，不要重复提交。');
+ }
+ items[index]=receipt;
+}
+async function action(fn){
+ if(busy)return;
+ busy=true;++epoch;notice('');draw();
+ let acknowledged=false,failure;
+ try{acknowledged=await fn()===true}
+ catch(error){failure=error;notice(error.message)}
+ finally{
+  // Exact write receipts already updated the selected task. The next ordinary
+  // poll can obtain later state; a read must not hold or recast the receipt.
+  if(!acknowledged)try{await refresh()}
+  catch(error){if(!(failure instanceof TaskReceiptMismatch))notice('无法连接本机服务：'+error.message)}
+  busy=false;draw();
+ }
+}
 el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
 el('reviewTaskRecords').onclick=()=>{
  if(!createReceiptUnknown||busy)return;
@@ -640,19 +663,32 @@ el('create').onclick=()=>action(async()=>{
 });
 el('upload').onclick=()=>action(async()=>{
  const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);
+ if(t?.state!=='collecting'||t.inline_collecting)throw Error('这条任务当前不能添加附件。');
  if(!files.length)throw Error('请先选择文件。');
  const fresh=files.filter(f=>!t.files.some(item=>item.event_id===eventIds.get(f)));
  if(fresh.length+t.ready>(t.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
  for(const f of files){
   if(f.size>WORKBENCH_FILE_LIMIT)throw Error(f.name+' 超过 256 KiB。');
   if(!eventIds.has(f))eventIds.set(f,crypto.randomUUID());
-  const bytes=new Uint8Array(await f.arrayBuffer());let binary='';
+  const event=eventIds.get(f),bytes=new Uint8Array(await f.arrayBuffer());let binary='';
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-  await api('/'+selected+'/files',{event_id:eventIds.get(f),filename:f.name,data:btoa(binary)});
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+    byte=>byte.toString(16).padStart(2,'0')).join('');
+  const receipt=await api('/'+t.batch_id+'/files',{event_id:event,filename:f.name,data:btoa(binary)},200);
+  const matches=Array.isArray(receipt?.files)?receipt.files.filter(row=>row?.event_id===event):[];
+  acceptTaskReceipt(t,receipt,matches.length===1&&matches[0].filename===f.name
+    &&matches[0].sha256===digest&&matches[0].status==='ready');
  }
  el('picker').value='';notice('附件已添加。');
+ return true;
 });
-el('start').onclick=()=>action(async()=>{await api('/'+selected+'/start',{})});
+el('start').onclick=()=>action(async()=>{
+ const task=items.find(row=>row.batch_id===selected);
+ if(task?.state!=='collecting'||task.inline_collecting)throw Error('这条任务当前不能开始处理。');
+ const receipt=await api('/'+task.batch_id+'/start',{},200);
+ acceptTaskReceipt(task,receipt,['queued','running','complete','failed'].includes(receipt?.state));
+ return true;
+});
 Promise.all([refreshPassively(),config()]).catch(error=>notice('无法读取工作台：'+error.message));
 setInterval(()=>{refreshPassively().catch(()=>notice('连接中断，请检查本机服务。'))},2500);
 </script></body></html>

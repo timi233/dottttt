@@ -19,6 +19,7 @@ EVIDENCE_EXAMPLE = "每份附件的负责人是谁？"
 DATE_EXAMPLE = "按日期排序"
 VERSION_EXAMPLE = "按版本号排序"
 VERSION_CHANGE_EXAMPLE = "按版本比较这些附件的「负责人」"
+WORD_EXAMPLE = "逐份查 Word 原文字段：负责人"
 SHEET_EXAMPLE = "在工作表「项目」中筛选 B 列等于「通过」，列出 A 列"
 LIMIT = 256 * 1024
 EXTENSIONS = (".txt", ".md", ".csv", ".tsv", ".json", ".log")
@@ -90,9 +91,9 @@ class LocalAPI:
             raise ClientError("未能核对原文。")
         return result["text"]
 
-    def workbook_available(self):
+    def file_types(self):
         types = self.request("/api/config").get("file_types")
-        return isinstance(types, list) and ".xlsx" in types
+        return tuple(t for t in types if isinstance(t, str)) if isinstance(types, list) else ()
 
     def download_workbook(self, batch, index, digest):
         if (not isinstance(batch, str) or re.fullmatch(r"[a-f0-9]{32}", batch) is None
@@ -122,8 +123,8 @@ class LocalAPI:
 
     def upload(self, batch, path):
         p = Path(path)
-        if p.suffix.lower() not in (*EXTENSIONS, ".xlsx"):
-            raise ClientError(f"{p.name} 不是支持的 UTF-8 文本或 .xlsx 表格。")
+        if p.suffix.lower() not in (*EXTENSIONS, ".xlsx", ".docx"):
+            raise ClientError(f"{p.name} 不是支持的 UTF-8 文本、.xlsx 表格或 .docx 正文。")
         if not p.is_file():
             raise ClientError(f"不是可读取的文件：{p.name}")
         with p.open("rb") as f:
@@ -179,7 +180,11 @@ def inspectable_sources(task):
     return []
 
 
-def details(t):
+def word_originals(files):
+    return bool(files) and all(f["filename"].lower().endswith(".docx") for f in files)
+
+
+def details(t, *, word_available=False):
     files = t.get("files") or []
     ready = t.get("ready", 0)
     target = t.get("expected")
@@ -190,8 +195,15 @@ def details(t):
         lines.extend(["", ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_TEXT,
                       "", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
         lines.extend(f"  {f['filename']}  ·  SHA-256 {f.get('sha256', '')}" for f in withheld)
-        lines.extend(["", "也可以用上方的日期与版本例句。请新建任务并重新选择附件。",
-                      "", "任务说明", t.get("instruction", "")])
+        if word_originals(withheld):
+            next_step = (
+                f"只核对一个正文里的明确字段，可以点「用 Word 例句」：{WORD_EXAMPLE}。\n"
+                "请新建任务并重选全部原件；每份用单独一段“字段：值”。不判断哪份有效。"
+                if word_available else "当前本机服务未声明支持添加 Word。可以打开这些原始附件核对。"
+            )
+        else:
+            next_step = "也可以用上方的日期与版本例句。请新建任务并重新选择附件。"
+        lines.extend(["", next_step, "", "任务说明", t.get("instruction", "")])
         return "\n".join(lines)
     lines.extend(["", "任务说明", t.get("instruction", ""), "", "本批文件"])
     lines.extend(f"  {n}. {f['filename']}  " + ("✓" if f.get("status") == "ready" else "未就绪")
@@ -216,6 +228,8 @@ def details(t):
 
 
 class Desktop:
+    word_available = False
+
     def __init__(self, root, api):
         import tkinter as tk
         from tkinter import ttk
@@ -235,7 +249,7 @@ class Desktop:
         ttk.Label(header, text="Dottttt   本地工作台", font=("TkDefaultFont", 16, "bold")).pack(side="left")
         self.refresh_btn = ttk.Button(header, text="刷新", command=self.refresh)
         self.refresh_btn.pack(side="right")
-        ttk.Label(wrap, text=f"127.0.0.1:{api.port}   ·   支持分批添加 UTF-8 文本，每份最多 256 KiB；收齐或手动开始后统一处理。").pack(anchor="w", pady=(4, 12))
+        ttk.Label(wrap, text=f"127.0.0.1:{api.port}   ·   每份最多 256 KiB；支持的格式见文件选择器。收齐或手动开始后统一处理。").pack(anchor="w", pady=(4, 12))
         pane = ttk.Panedwindow(wrap, orient="horizontal")
         pane.pack(fill="both", expand=True)
         left, right = ttk.Frame(pane, padding=(0, 0, 8, 0)), ttk.Frame(pane, padding=(8, 0, 0, 0))
@@ -294,7 +308,7 @@ class Desktop:
         ttk.Label(row, text="留空则手动开始").pack(side="left")
         self.new_btn = ttk.Button(row, text="新建任务", command=self.create)
         self.new_btn.pack(side="right")
-        actions = ttk.Frame(right)
+        actions = self.upload_actions = ttk.Frame(right)
         actions.pack(fill="x", pady=10)
         self.sources = ttk.Frame(right)
         self.source_selection = ttk.Combobox(self.sources, state="readonly", width=22)
@@ -302,6 +316,8 @@ class Desktop:
         self.source_selection.bind("<<ComboboxSelected>>", self.choose_source)
         self.source_btn = ttk.Button(self.sources, text="查看原文", command=self.open_source)
         self.source_btn.pack(side="left")
+        self.word_reask_btn = ttk.Button(self.sources, text="用 Word 例句",
+                                         command=lambda: self.use_evidence(WORD_EXAMPLE))
         self._source_set, self._source_epoch = None, 0
         self.add_btn = ttk.Button(actions, text="添加文件（可多选）", command=self.add)
         self.add_btn.pack(side="left")
@@ -335,6 +351,19 @@ class Desktop:
                 self.source_selection.configure(values=[])
                 self.source_selection.set("")
                 self.sources.pack_forget()
+        if t and self.word_available and word_originals(withheld_sources(t)):
+            if not self.word_reask_btn.winfo_manager():
+                # A completed Word task cannot receive more uploads. Reuse
+                # that space instead of crowding out sources in short windows.
+                self.upload_actions.pack_forget()
+                self.source_selection.configure(width=15)
+                self.word_reask_btn.pack(side="left", padx=(6, 0))
+            self.word_reask_btn.configure(state="disabled" if self.busy else "normal")
+        elif self.word_reask_btn.winfo_manager():
+            self.word_reask_btn.pack_forget()
+            self.source_selection.configure(width=22)
+            before = self.sources if self.sources.winfo_manager() else self.output
+            self.upload_actions.pack(fill="x", pady=10, before=before)
         self.paint_source_action()
         self.paint_output(t)
         for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
@@ -344,7 +373,7 @@ class Desktop:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
 
     def paint_output(self, task):
-        body = details(task) if task else (
+        body = details(task, word_available=self.word_available) if task else (
             "新建任务，或在左侧选择已有任务。\n\n"
             "逐份核对：点击上方例句，可修改字段名。\n"
             "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
@@ -521,10 +550,12 @@ class Desktop:
 
     def refresh(self):
         def fetch():
-            return self.api.workbook_available(), self.api.tasks()
+            return self.api.file_types(), self.api.tasks()
 
         def done(data):
-            self.xlsx_available, items = data
+            types, items = data
+            self.xlsx_available = ".xlsx" in types
+            self.word_available = ".docx" in types
             if self.xlsx_available and not self.sheet_btn.winfo_manager():
                 self.sheet_btn.pack(side="left", padx=(0, 4))
             if not self.xlsx_available:
@@ -546,7 +577,7 @@ class Desktop:
             return
         self.prompt.focus_set()
         if self.prompt.get("1.0", "end-1c") not in ("", example):
-            if example in (VERSION_CHANGE_EXAMPLE, SHEET_EXAMPLE):
+            if example in (VERSION_CHANGE_EXAMPLE, SHEET_EXAMPLE, WORD_EXAMPLE):
                 self.status.set(f"任务要求已有内容，未替换。例句：{example}")
             else:
                 self.status.set("任务要求已有内容，未替换。可参照例句修改。")
@@ -565,6 +596,8 @@ class Desktop:
             self.status.set("按原表修改工作表名、列字母和筛选值。创建后选择一份 .xlsx。"
                             if example == SHEET_EXAMPLE else
                             "可修改选中的字段名。每份文件需有版本号和这个字段；新建后重选附件。")
+        elif example == WORD_EXAMPLE:
+            self.status.set("只填入例句。可改字段名；新建任务后重选全部普通正文 .docx，不调用模型。")
         else:
             self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
@@ -591,11 +624,19 @@ class Desktop:
         batch = self.selected
         text_patterns = tuple("*" + ext for ext in EXTENSIONS)
         filetypes = [("UTF-8 文本", text_patterns)]
+        office = []
         if self.xlsx_available:
-            filetypes = [("支持的文件", (*text_patterns, "*.xlsx")), ("Excel 工作簿", "*.xlsx"), *filetypes]
+            office.append(("Excel 工作簿", "*.xlsx"))
+        if self.word_available:
+            office.append(("Word 正文", "*.docx"))
+        if office:
+            filetypes = [("支持的文件", (*text_patterns, *(pattern for _, pattern in office))), *office, *filetypes]
         paths = filedialog.askopenfilenames(parent=self.win, title="添加到当前任务（每份最多 256 KiB）",
                                              filetypes=filetypes)
         if not paths or not batch:
+            return
+        if not self.word_available and any(Path(path).suffix.lower() == ".docx" for path in paths):
+            self.status.set("当前本机服务未声明支持添加 Word；本次没有发送任何附件。")
             return
         def work():
             t = self.api.task(batch)

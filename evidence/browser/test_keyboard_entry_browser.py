@@ -591,6 +591,111 @@ class OrdinaryKeyboardBrowser(TestCase):
                 self.assertEqual(observed, reads + [("GET", list_url)])
         self.assertFalse(self.errors)
 
+    def test_workbench_write_receipts_do_not_wait_for_list_and_keep_exact_task(self):
+        page = self.page
+        key = self.fixture.new_task(self.port, "Exact synthetic write task", expected=None)
+        self.fixture.new_task(self.port, "Unrelated synthetic task", expected=None)
+        step_workbench_clock(page)
+        page.goto(self.url + "/#task=" + key)
+        expect(page.locator("#instruction")).to_have_text("Exact synthetic write task")
+        after_paint(page)
+
+        list_url = self.url + "/api/tasks"
+        upload_url, start_url = list_url + "/" + key + "/files", list_url + "/" + key + "/start"
+        held, posts = [], []
+
+        def list_read(req):
+            return req.url == list_url and req.method == "GET"
+
+        def hold_list(route):
+            if list_read(route.request):
+                held.append(route)
+            else:
+                route.continue_()
+
+        def record_post(req):
+            if req.url.startswith(list_url + "/") and req.method == "POST":
+                posts.append(req.url)
+
+        page.route(list_url, hold_list)
+        page.on("request", record_post)
+        picker = page.locator("#picker")
+        picker.set_input_files({"name": "receipt.txt", "mimeType": "text/plain", "buffer": b"synthetic receipt"})
+        try:
+            with page.expect_request_finished(lambda req: req.url == upload_url and req.method == "POST"):
+                page.locator("#upload").click()
+            expect(page.locator("#counts")).to_have_text("已就绪 1 / 手动收齐")
+            expect(page.locator("#notice")).to_have_text("附件已添加。")
+            expect(page.locator("#start")).to_be_enabled()
+            expect(page.locator("#new")).to_be_enabled()
+            self.assertEqual(picker.evaluate("(e) => e.files.length"), 0)
+            self.assertEqual(held, [])
+            self.assertEqual(posts, [upload_url])
+
+            # A real read from before Start cannot displace the later POST receipt.
+            older = self.fixture.request(self.port, "/api/tasks")
+            with page.expect_request(list_read):
+                page.evaluate("() => window.stepWorkbenchPoll()")
+            after_paint(page)
+            self.assertEqual(len(held), 1)
+            with page.expect_request_finished(lambda req: req.url == start_url and req.method == "POST"):
+                page.locator("#start").click()
+            expect(page.locator("#state")).to_have_text("已排队")
+            expect(page.locator("#new")).to_be_enabled()
+            expect(page.locator("#start")).to_be_hidden()
+            expect(page.get_by_role("link", name="关联到会话")).to_have_attribute("href", "/assistant#attach=" + key)
+            self.assertEqual(posts, [upload_url, start_url])
+            self.assertEqual(len(held), 1)
+
+            with page.expect_request_finished(list_read):
+                held.pop().fulfill(json=older)
+            after_paint(page)
+            expect(page.locator("#state")).to_have_text("已排队")
+            expect(page.locator("#start")).to_be_hidden()
+
+            task = self.fixture.outcome(self.port, key, "complete")
+            self.assertEqual([file["filename"] for file in task["files"]], ["receipt.txt"])
+            self.assertEqual(posts, [upload_url, start_url])
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.abort()
+
+    def test_workbench_upload_mismatched_receipt_keeps_picker_without_replay(self):
+        page = self.page
+        key = self.fixture.new_task(self.port, "Unconfirmed synthetic write task", expected=None)
+        step_workbench_clock(page)
+        page.goto(self.url + "/#task=" + key)
+        expect(page.locator("#instruction")).to_have_text("Unconfirmed synthetic write task")
+        after_paint(page)
+
+        list_url = self.url + "/api/tasks"
+        upload_url = list_url + "/" + key + "/files"
+        calls = []
+
+        def wrong_receipt(route):
+            calls.append(route.request.url)
+            response = route.fetch()
+            self.assertEqual(response.status, 200)
+            body = response.json()
+            self.assertEqual(body["batch_id"], key)
+            body["files"][0]["sha256"] = "0" * 64
+            route.fulfill(response=response, json=body)
+
+        page.route(upload_url, wrong_receipt)
+        page.route(list_url, lambda route: route.fulfill(status=503, json={"error": "Synthetic list failure"}))
+        picker = page.locator("#picker")
+        picker.set_input_files({"name": "unconfirmed.txt", "mimeType": "text/plain", "buffer": b"synthetic proof"})
+        page.locator("#upload").click()
+        expect(page.locator("#new")).to_be_enabled()
+        expect(page.locator("#notice")).to_contain_text("没有收到匹配的任务回执")
+        expect(page.locator("#notice")).to_contain_text("不要重复提交")
+        expect(page.locator("#counts")).to_have_text("已就绪 0 / 手动收齐")
+        self.assertEqual(picker.evaluate("(e) => e.files.length"), 1)
+        self.assertEqual(calls, [upload_url])
+        self.assertEqual(self.fixture.request(self.port, "/api/tasks/" + key)["ready"], 1)
+        self.assertFalse(self.errors)
+
     def test_outside_focus_is_untouched_and_evicted_task_has_safe_fallback(self):
         page = self.page
         task = self.fixture.new_task(self.port, "Old focus target", expected=None)

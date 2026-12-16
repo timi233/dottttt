@@ -40,7 +40,7 @@ class ReceiptFaultAPI(AssistantAPI):
         self.writes.append(dict(payload))
         if self.mode == "wrong-post":
             return self.stranger(payload)
-        if self.mode in ("committed", "changed-draft"):
+        if self.mode in ("committed", "changed-draft", "manual"):
             super().chat_post(path, payload)
         raise ClientError("合成测试丢失回复。")
 
@@ -49,7 +49,9 @@ class ReceiptFaultAPI(AssistantAPI):
             self.lookups.append(path)
             if self.mode == "wrong-status":
                 return self.stranger(self.writes[0])
-            if self.mode == "changed-draft":
+            if self.mode == "manual" and len(self.lookups) == 1:
+                raise ClientError("合成测试自动核对中断。")
+            if self.mode == "changed-draft" or (self.mode == "manual" and len(self.lookups) == 2):
                 self.hold.set()
                 if not self.release.wait(5):
                     raise AssertionError("test never released the held receipt")
@@ -128,6 +130,73 @@ class NativeTurnReceiptTests(unittest.TestCase):
 
     def test_late_exact_receipt_preserves_the_changed_editor(self):
         self.exercise("changed-draft", saved=True, edited=True)
+
+    def manual_check(self, *, switch=False, edit=False):
+        import tkinter as tk
+        tmp = self.enterContext(TemporaryDirectory(prefix="native-turn-manual-"))
+        port = self.enterContext(running_service(Path(tmp) / "assistant.sqlite"))
+        client = AssistantAPI(port)
+        other, thread = [client.request(BASE + "/threads", {"title": title})["id"]
+                         for title in ("另一合成会话", "原本的合成会话")]
+        api = ReceiptFaultAPI(port, thread, "manual")
+        root = tk.Tk()
+        self.addCleanup(self.close_tk, root)
+        self.addCleanup(api.release.set)
+        app = AssistantWindow(root, api)
+        self.wait_tk(root, lambda: app.snapshot.get("turn_resume_enabled") is True and not app.active)
+        app.activate(thread)
+        self.wait_tk(root, lambda: not app.active)
+        button = app.turn_receipt_button
+        self.assertFalse(button.winfo_ismapped())
+        app.compose.insert("1.0", PROMPT)
+        app.send_button.invoke()
+        self.wait_tk(root, lambda: len(api.lookups) == 1 and not app.active)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT)
+        self.assertIn(WAIT, app.status.get())
+        self.assertTrue(button.winfo_ismapped())
+        self.assertEqual(button.cget("text"), "核对上一条消息是否已保存")
+        button.invoke()
+        self.wait_tk(root, api.hold.is_set)
+        self.assertIn("不会重新发送", app.status.get())
+        self.assertTrue(button.instate(["disabled"]))
+        app.check_turn_receipt()
+        self.assertTrue(app.send_button.instate(["!disabled"]))
+        if edit:
+            app.compose.insert("end-1c", "  ")
+        if switch:
+            app.activate(other)
+            self.wait_tk(root, lambda: not button.winfo_ismapped())
+            self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+            app.compose.insert("1.0", "另一会话草稿")
+            app.activate(thread)
+            self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT)
+        api.release.set()
+        self.wait_tk(root, lambda: not app.active)
+        if switch:
+            self.assertTrue(button.winfo_ismapped())
+            self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT)
+            self.assertNotIn(SAVED, app.status.get())
+            self.assertEqual(app.typed[other], "另一会话草稿")
+            button.invoke()
+            self.wait_tk(root, lambda: len(api.lookups) == 3 and not app.active)
+        self.assertFalse(button.winfo_ismapped())
+        self.assertEqual(app.compose.get("1.0", "end-1c"), PROMPT + "  " if edit else "")
+        self.assertIn(SAVED, app.status.get())
+        self.assertEqual(app.history.get("1.0", "end-1c").count(PROMPT), 1)
+        self.assertEqual(len(api.writes), 1)
+        self.assertEqual(api.lookups, [api.turns + "/" + api.writes[0]["id"]] * (3 if switch else 2))
+        messages = client.request(thread_path(thread))["messages"]
+        self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [PROMPT])
+        self.assertEqual(client.request(thread_path(other))["messages"], [])
+
+    def test_manual_receipt_read_can_clear_unchanged_unsent_draft(self):
+        self.manual_check()
+
+    def test_manual_receipt_read_does_not_erase_edited_draft(self):
+        self.manual_check(edit=True)
+
+    def test_manual_receipt_read_does_not_apply_across_thread_switch_and_return(self):
+        self.manual_check(switch=True)
 
     def test_explicit_retry_is_still_scoped_after_sending_in_another_conversation(self):
         import tkinter as tk

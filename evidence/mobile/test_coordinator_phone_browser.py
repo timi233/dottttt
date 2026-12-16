@@ -79,6 +79,11 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             with self.subTest(width=width, height=height, mode=mode):
                 self.exercise(width, height, "ack-" + mode)
 
+    def test_in_page_reply_keeps_saved_reply_if_ack_was_never_recorded(self):
+        for width, height, mode in ((320, 568, "before"), (390, 844, "after")):
+            with self.subTest(width=width, height=height, mode=mode):
+                self.exercise(width, height, "in-page-ack-" + mode)
+
     def test_cold_continuation_keeps_the_readers_keyboard_position(self):
         for outcome in ("continue-offline", "continue-moved", "continue-ready",
                         "continue-unfocused-moved", "continue-unfocused-ready"):
@@ -368,6 +373,35 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             self.assertNotIn("授权取消后必须清空", page.locator("body").inner_text())
             self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
 
+    def in_page_ack(self, context, page, events, bridge, mailbox, scope, phone, operation, mode):
+        bridge.lose_ack = mode
+        page.locator("[data-el=check]").tap()
+        reply = page.locator("[data-el=reply]")
+        draft = page.locator("[data-el=draft]")
+        expect(reply).to_have_text(ANSWER)
+        expect(draft).to_be_disabled()
+        durable = "reply" if mode == "before" else "acknowledged"
+        self.assertEqual(mailbox.status(phone, operation), durable)
+        offset = len(events)
+        page.get_by_role("button", name="继续提问", exact=True).tap()
+        if mode == "before":
+            expect(page.locator("#connection-title")).to_have_text("回复已显示，取回状态待确认")
+            expect(page.locator("#connection-detail")).to_contain_text("在电脑的原对话继续")
+            expect(reply).to_have_text(ANSWER)
+            expect(draft).to_be_disabled()
+            expect(page.locator("[data-el=send]")).to_be_disabled()
+        else:
+            expect(draft).to_be_enabled()
+            expect(draft).to_have_value("")
+        self.assertEqual(mailbox.status(phone, operation), durable)
+        self.assertEqual(events[offset:], [(BOOTSTRAP_ROUTE, None)])
+        self.assertEqual([(route, packet) for route, packet in events if route in {REPLY_ROUTE, ACK_ROUTE}],
+                         [(route, {"thread_id": scope["thread_id"], "operation_id": operation})
+                          for route in (REPLY_ROUTE, ACK_ROUTE)])
+        self.assertEqual([route for route, _ in events if route == SEND_ROUTE], [SEND_ROUTE])
+        self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+        context.close()
+
     def cold(self, context, page, origin, events, record, bridge, pair, mailbox, holder, paired,
              clock, scope, desktop, phone, outcome):
         page.locator("[data-el=draft]").fill(PROMPT)
@@ -378,6 +412,10 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
         selected = {"scope": scope, "operation_id": op}
         self.assertEqual(mailbox.desktop_exchange(desktop, "ready", selected)["state"], "ready")
         self.assertEqual(mailbox.desktop_exchange(desktop, "publish", dict(selected, reply=ANSWER))["state"], "accepted")
+        if outcome.startswith("in-page-ack-"):
+            self.in_page_ack(context, page, events, bridge, mailbox, scope, phone, op,
+                             outcome.removeprefix("in-page-ack-"))
+            return
         bridge.drop = True
         check.tap()
         expect(page.locator("[data-el=state]")).to_have_text("暂时无法查询")

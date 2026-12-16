@@ -4,6 +4,19 @@
 
 较早的四平台托管回归检查点是 [`7c45f9b`](https://github.com/timi233/dottttt/commit/7c45f9b343407d7693e34ae6e491f336175e07c9)。[Windows 回归和隔离安装](https://github.com/timi233/dottttt/actions/runs/49712867665)、[macOS Apple silicon 原生应用](https://github.com/timi233/dottttt/actions/runs/49712867905)、[Ubuntu 与 Arch 安装包](https://github.com/timi233/dottttt/actions/runs/49712867663)及 [macOS、Ubuntu、Arch 源码回归](https://github.com/timi233/dottttt/actions/runs/49712867756)全过。未发布安装包，未验收目标电脑、真实手机或通用附件模型。更早的分平台证据详见[托管记录](evidence/desktop/HOSTED_655D763.md)。
 
+## 12 月 17 日托管安装记录
+
+[开发提交 `7d93962`](https://github.com/timi233/dottttt/commit/7d93962c89642f6cb7de5f47c9649a8b0c0b2852) 的[当期托管记录](evidence/desktop/HOSTED_7D93962.json)绑定提交、树、运行和作业编号。Windows 用户级安装与 Edge 续办、macOS Apple silicon 的临时应用与原生 Aqua 窗口、Ubuntu 24.04 amd64 与 Arch x86_64 的原生包管理器安装分别通过。三平台 Linux/macOS 窗口回放证明两次启动复用原会话，并拒绝重复进程和占用端口。Windows 普通安装的手机检查仍返回 `workspace_not_proved`；隔离的协调和本地所有者夹具不能当作产品手机入口。
+
+可离线检查该记录的一致性，不启动应用、不联网：
+```sh
+python -B evidence/desktop/hosted_install_evidence.py evidence/desktop/HOSTED_7D93962.json \
+  --expected-commit 7d93962c89642f6cb7de5f47c9649a8b0c0b2852 \
+  --expected-tree fbc980d315c4b7626c9840403140076ee52a984c
+```
+
+导出新记录时，先按完整提交查询 `push` 的运行，再从各作业原始检出日志核对 `git log -1 --format=%H`，不能只把请求过的提交号填回作业字段。相关安装步骤必须实际通过，跳过无效。命令成功只代表该记录满足托管检查，不验证记录签名、可下载文件、目标机、真机或模型。即使四个平台全绿，`release_ready` 仍为 `false`。没有公开安装包，也不能把这个记录用于更新后的提交。
+
 ## 12 月 16 日验收快照
 
 这是开发证据快照，不是发版判定。[c7d8d0](https://github.com/timi233/dottttt/commit/c7d8d0c5e384054447b92da798cc31efcbdeeefa) 是本快照已核实四组托管任务通过的同一提交，不能把它的结果沿用到后续候选。

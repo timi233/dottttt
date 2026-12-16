@@ -855,8 +855,12 @@ async function dispatch(route, requestData) {
         reset('refused', true);
         return notPaired();
       }
-      // On lost ACK, retain the complete READ we actually received. A retry
-      // of SEND with a new ID is never performed in the background.
+      // Keep the reply even if the receipt was lost, but a local display
+      // alone does not prove the relay released this operation's slot.
+      if (current.operation?.id === requestData.operationId) {
+        current.operation.replyAckPending = !(ack.kind === 'ok'
+          && exactFields(ack.payload, ['state']) && ack.payload.state === 'acknowledged');
+      }
     }
     render(coordinated && !canContinue(current) ? 'relayComplete' : 'ready');
     return data;
@@ -872,10 +876,13 @@ const canContinue = current => current.operation ? current.operation.ordinaryRel
 async function recheckContinuation() {
   const current = link;
   if (!current || !canContinue(current)) return false;
-  // Existing ordinary in-page turns keep the original behavior. For a
-  // cold receipt, reopen the editor only after freshly verifying that the
-  // exact same scope is active and its unread result is no longer held.
-  if (!current.recovering || current.operation) return true;
+  // A normal same-page confirmed ACK needs no extra check. After an
+  // unconfirmed ACK or cold recovery, recheck the existing scope before
+  // dropping the shown reply or opening a new editor.
+  const operation = current.operation;
+  const recoveryId = operation ? (operation.replyAckPending ? operation.id : null)
+    : current.recovering?.operation_id;
+  if (!recoveryId) return true;
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');
@@ -893,7 +900,7 @@ async function recheckContinuation() {
   if (refreshed.recoverable !== null) {
     // The exact reply is already on this page, but the mailbox might not
     // have recorded its ACK. This is not the same as an unread operation.
-    render(refreshed.recoverable.operation_id === current.recovering.operation_id
+    render(refreshed.recoverable.operation_id === recoveryId
       ? 'recoveryAckPending' : 'recoveryNextHeld');
     return false;
   }

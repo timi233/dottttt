@@ -276,6 +276,14 @@ def thread_path(identifier):
     return BASE + "/threads/" + quote(identifier, safe="")
 
 
+@dataclass(frozen=True, repr=False)
+class _PendingChatTurn:
+    thread: str
+    text: str
+    operation: str
+    raw: str
+
+
 def _matches_chat_turn_receipt(doc, thread, operation, text):
     """Only an exact user message in the requested operation confirms a send."""
     turn = doc.get("turn") if isinstance(doc, dict) else None
@@ -469,6 +477,8 @@ class AssistantWindow:
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
         if sys.platform == "darwin":
             self.compose.bind("<Command-Return>", lambda e: self.send_key())
+        self.turn_receipt_button = ttk.Button(conv, text="核对上一条消息是否已保存",
+                                              command=self.check_turn_receipt)
         footer = ttk.Frame(conv)
         footer.pack(fill="x", pady=(5, 0))
         self.proposal_timezone = tk.StringVar(value=os.environ.get("TZ", ""))
@@ -952,6 +962,12 @@ class AssistantWindow:
         self.compose.configure(state="disabled" if frozen else "normal")
         turn_busy = bool({"send", "retry-turn"} & self.active)
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
+        pending_turn = self.unacknowledged_turns.get(self.chat_id)
+        show_turn_check = pending_turn is not None and self.snapshot.get("turn_resume_enabled") is True
+        self._show_attachment_widget(self.turn_receipt_button, show_turn_check, anchor="w",
+                                     after=self.compose, pady=(4, 0))
+        checking_turn = pending_turn is not None and ("tracked-status", pending_turn.operation) in self.active
+        self.turn_receipt_button.configure(state="disabled" if turn_busy or checking_turn else "normal")
         proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
         self.proposal_approve.configure(state=proposal_state)
         self.proposal_reject.configure(state=proposal_state)
@@ -1297,7 +1313,7 @@ class AssistantWindow:
         self.run("decide-proposal", lambda: self.api.request(thread_path(thread_id) + "/proposals",
                  {"id": identifier, "decision": decision}), done, notice="正在保存本机决定…")
 
-    def load_history(self, identifier, *, ready_notice="会话已就绪。"):
+    def load_history(self, identifier, *, ready_notice="会话已就绪。", on_error=None):
         self.history_number += 1
         version = self.history_number
         def show(doc):
@@ -1305,7 +1321,7 @@ class AssistantWindow:
                 self.write_history(doc.get("messages", []))
                 if "send" not in self.active:
                     self.status.set(ready_notice)
-        self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show)
+        self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show, on_error=on_error)
 
     def write_history(self, messages, empty="当前没有消息。输入问题，即可开始。"):
         self.history.configure(state="normal")
@@ -1343,6 +1359,48 @@ class AssistantWindow:
         self.send()
         return "break"
 
+    def check_turn_receipt(self):
+        pending = self.unacknowledged_turns.get(self.chat_id)
+        if pending:
+            self._check_turn_receipt(pending, manual=True)
+
+    def _check_turn_receipt(self, pending, *, manual=False):
+        identifier, op = pending.thread, pending.operation
+        selection, history = self._attachment_selection_revision, self.history_number
+        def current():
+            return (self.chat_id == identifier and self._attachment_selection_revision == selection
+                    and self.history_number == history and self.unacknowledged_turns.get(identifier) is pending
+                    and self.snapshot.get("turn_resume_enabled") is True
+                    and not ({"send", "retry-turn"} & self.active))
+
+        def unknown(_=None):
+            if manual and current():
+                self.status.set("还不能确认这条消息是否已保存。没有重新发送。")
+
+        def checked(doc):
+            if not current():
+                return
+            if not _matches_chat_turn_receipt(doc, identifier, op, pending.text):
+                unknown()
+                return
+            del self.unacknowledged_turns[identifier]
+            if (not self.attachment_drafts.get(identifier)
+                    and self.compose.get("1.0", "end-1c") == pending.raw):
+                self.compose.delete("1.0", "end")
+            had_focus = self.root.focus_get() == self.turn_receipt_button
+            self.update_controls()
+            if had_focus:
+                self.compose.focus_set()
+            saved = "已核对：这条消息已经保存，无需重发。"
+            self.status.set(saved)
+            self.load_history(identifier, ready_notice=saved, on_error=lambda _: None)
+            self.load_tracked_turn(identifier)
+
+        if current():
+            self.run(("tracked-status", op), lambda: self.api.request(thread_path(identifier) + "/turns/" + op),
+                     checked, on_error=unknown,
+                     notice="正在核对上一条消息是否已保存，不会重新发送。" if manual else None)
+
     def send(self, *, as_chat=False):
         if {"send", "retry-turn", "attach-read"} & self.active:
             return
@@ -1373,7 +1431,8 @@ class AssistantWindow:
                 if preview.get("status") != "abstain":
                     return identifier, preview
             if resume_enabled:
-                op = unacknowledged[2] if unacknowledged and unacknowledged[:2] == (identifier, text) else str(uuid4())
+                op = (unacknowledged.operation if unacknowledged
+                      and unacknowledged.thread == identifier and unacknowledged.text == text else str(uuid4()))
                 tracked.append((identifier, op))
                 response = self.api.chat_post(thread_path(identifier) + "/turns", {"id": op, "text": text})
                 if not _matches_chat_turn_receipt(response, identifier, op, text):
@@ -1421,28 +1480,13 @@ class AssistantWindow:
             self.status.set(msg)
             if tracked:
                 identifier, op = tracked[0]
-                awaiting = (identifier, text, op)
+                awaiting = _PendingChatTurn(identifier, text, op, raw)
                 self.unacknowledged_turns[identifier] = awaiting
                 if self.chat_id != identifier:
                     self.refresh()
                     return
                 self.status.set(msg + " 请先核对已存消息或待继续回复，不要重复发送。")
-
-                def checked(doc):
-                    if (self.chat_id != identifier or self.unacknowledged_turns.get(identifier) != awaiting
-                            or "send" in self.active or not _matches_chat_turn_receipt(doc, identifier, op, text)):
-                        return
-                    self.unacknowledged_turns.pop(identifier, None)
-                    if (not self.attachment_drafts.get(identifier)
-                            and self.compose.get("1.0", "end-1c") == raw):
-                        self.compose.delete("1.0", "end")
-                    saved = "已核对：这条消息已经保存，无需重发。"
-                    self.status.set(saved)
-                    self.load_history(identifier, ready_notice=saved)
-                    self.load_tracked_turn(identifier)
-
-                self.run(("tracked-status", op), lambda: self.api.request(thread_path(identifier) + "/turns/" + op),
-                         checked, on_error=lambda _: None)
+                self._check_turn_receipt(awaiting)
             self.refresh()
         self.run("send", work, received, on_error=failed, notice="正在等待本机助手回复，可切换标签查看其他内容…")
 
