@@ -76,7 +76,7 @@ def _one_resume(pin, observe, release):
 class _Exchange:
     """One owner's tiny frame exchange. Transport state is not authorization."""
 
-    def __init__(self, native, handles, pin, resume, check_pending, wait_exit, end):
+    def __init__(self, native, handles, pin, resume, check_pending, wait_exit, end, *, live=None):
         self._native = native
         self._handles = handles
         self._thread = current_thread()
@@ -84,6 +84,7 @@ class _Exchange:
         self._resume = resume
         self._pending = check_pending
         self._wait = wait_exit
+        self._live = live
         self._end = end
         self._stage = "suspended"
         self._ran = False
@@ -141,6 +142,13 @@ class _Exchange:
         self._write(2, packet, _CTL.size)
         return self._read(3, _CTL.size, "terminal")
 
+    def role_live(self):
+        # Calling this does not open or duplicate a process and never samples
+        # a handle from a different thread or a retired creation.
+        return (current_thread() is self._thread and self._stage == "withdraw" and self._ran
+                and monotonic() < self._end and self._live is not None and self._live()
+                and monotonic() < self._end)
+
     def terminal(self):
         self._step("terminal")
         return self._native.terminal(self._handles[3], self._end)
@@ -153,7 +161,7 @@ class _Exchange:
 
     def _retire(self):
         self._stage, self._ran, self._handles = "closed", False, ()
-        self._native = self._resume = self._pending = self._wait = None
+        self._native = self._resume = self._pending = self._wait = self._live = None
 
 
 class _ThreadScope:
@@ -399,7 +407,8 @@ class _Win:
                     return not self._stopped(hprocess, 0) and self.peek(g_read) == self.peek(o_read) == 0
 
                 exchange = _Exchange(self, (g_read, g_write, o_write, o_read),
-                                     pin, resume, pending, clean_exit, end)
+                                     pin, resume, pending, clean_exit, end,
+                                     live=lambda: not self._stopped(hprocess, 0))
                 try:
                     yield exchange
                 finally:

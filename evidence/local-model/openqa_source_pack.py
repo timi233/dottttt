@@ -14,6 +14,7 @@ import unicodedata
 MAX_FILES = 3
 MAX_ORIGINAL_BYTES = 8192
 MAX_OUTPUT_BYTES = 16384
+MAX_MANIFEST_BYTES = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -31,6 +32,11 @@ class SourceReceipt:
     name: str
     byte_length: int
     sha256: str
+
+    @property
+    def label(self):
+        """Plain text: same upload names remain distinguishable by slot."""
+        return f"附件 {self.slot} · {self.name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,16 +116,54 @@ def _valid_name(name):
 def _validated_manifest(manifest):
     if type(manifest) is not tuple or not 1 <= len(manifest) <= MAX_FILES:
         raise SourcePackError("expected one to three trusted source receipts")
-    fields, names = [], set()
+    fields = []
     for slot, r in enumerate(manifest, 1):
         if (type(r) is not SourceReceipt or type(r.slot) is not int or r.slot != slot
-                or not _valid_name(r.name) or r.name.casefold() in names
+                or not _valid_name(r.name)
                 or type(r.byte_length) is not int or not 1 <= r.byte_length <= MAX_ORIGINAL_BYTES
                 or type(r.sha256) is not str or _SHA256.fullmatch(r.sha256) is None):
-            raise SourcePackError("invalid receipt, duplicate name, or wrong slot")
-        names.add(r.name.casefold())
+            raise SourcePackError("invalid receipt or wrong slot")
         fields.append((r.slot, r.name, r.byte_length, r.sha256))
     return _digest(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise SourcePackError("duplicate field in upload manifest")
+    return obj
+
+
+def _invalid_number(_):
+    raise SourcePackError("invalid number in upload manifest")
+
+
+def normalize_upload_manifest(raw):
+    """Decode the exact offline upload manifest schema without sorting or deduping.
+
+    Normalization validates shape but grants no authority: these receipts
+    must still match a separately pinned and trusted upload manifest.
+    """
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES:
+        raise SourcePackError("invalid upload manifest byte size")
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                         parse_constant=_invalid_number)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise SourcePackError("upload manifest must be UTF-8 JSON") from None
+    if type(doc) is not dict or doc.keys() != {"files"} or type(doc["files"]) is not list:
+        raise SourcePackError("upload manifest requires a files array")
+    if not 1 <= len(doc["files"]) <= MAX_FILES:
+        raise SourcePackError("expected one to three upload entries")
+    keys = {"slot", "name", "byte_length", "sha256"}
+    receipts = []
+    for entry in doc["files"]:
+        if type(entry) is not dict or entry.keys() != keys:
+            raise SourcePackError("invalid upload manifest fields")
+        receipts.append(SourceReceipt(**entry))
+    normalized = tuple(receipts)
+    _validated_manifest(normalized)
+    return normalized
 
 
 def manifest_identity(manifest):

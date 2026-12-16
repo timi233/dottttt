@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from secrets import token_bytes
 import sys
-from threading import Thread
+from threading import Thread, current_thread
 from time import monotonic
 import unittest
 from uuid import UUID
@@ -143,7 +143,7 @@ def _fixed_child(mode, handles):
             native.write(o_write, b"x", end)
 
 
-def _parent(owned):
+def _prepare(owned):
     incoming = owned.generation()
     sampled = monotonic()
     selected = _generation(incoming.frame, now=sampled)
@@ -153,13 +153,17 @@ def _parent(owned):
             phase, gen, stamp, scope = _FRAME.unpack(incoming.frame)
             if scope == bytes(32) and _generation(_FRAME.pack(phase, gen, stamp, _SCOPE), now=sampled) is not None:
                 reason = "wrong-scope-frame"
-        return Observed(False, False, False, reason)
+        return None, Observed(False, False, False, reason)
     gen, stamp = selected
     owned.accept(_FRAME.pack(_ACCEPT, gen, stamp, _SCOPE))
     arm = _projection(gen, stamp / _NS)
     installed = owned.install(arm)
     if not _receipt(installed.frame, _INSTALL, arm):
-        return Observed(True, False, False, _install_failure(installed, arm))
+        return None, Observed(True, False, False, _install_failure(installed, arm))
+    return arm, None
+
+
+def _drain(owned, arm):
     drained = owned.withdraw(_CTL.pack(_REVOKE, _tag(arm)))
     if _receipt(drained.frame, _DRAINED, arm):
         terminal = owned.terminal()
@@ -168,7 +172,143 @@ def _parent(owned):
     return Observed(True, True, False, reason)
 
 
+def _parent(owned):
+    arm, failure = _prepare(owned)
+    return failure if arm is None else _drain(owned, arm)
+
+
+@dataclass(frozen=True)
+class _Cancellation:
+    local_cutoff: bool
+    drained: bool
+    boundary: str
+
+
+class _RoleLease:
+    """Fixture-only observation, not a permission, process identity API or grant."""
+
+    def __init__(self, exchange, arm):
+        self._exchange = exchange
+        self._arm = arm
+        self._expires = _decode(arm).expires
+        self._thread = current_thread()
+        self._cancelled = False
+
+    def _matches(self, exchange, arm):
+        return (current_thread() is self._thread and not self._cancelled
+                and exchange is self._exchange and type(arm) is bytes and compare_digest(arm, self._arm))
+
+    def active_for(self, exchange, arm):
+        return self._matches(exchange, arm) and self._available(exchange)
+
+    def _available(self, exchange):
+        return monotonic() < self._expires and exchange.role_live() and monotonic() < self._expires
+
+    def cancel(self, exchange, arm):
+        if not self._matches(exchange, arm):
+            return _Cancellation(False, False, "not-current-role")
+        # Spend before observing or touching either lane. A late/missing
+        # acknowledgment or a normal exit must not revive this observation.
+        self._cancelled = True
+        try:
+            if not self._available(exchange):
+                return _Cancellation(True, False, "owned-role-no-longer-live")
+            result = _drain(exchange, self._arm)
+        except OSError:
+            return _Cancellation(True, False, "withdrawal-not-confirmed")
+        return _Cancellation(True, result.drained, result.boundary)
+
+
+def _open_role(exchange):
+    _check(type(exchange) is _Exchange, "exact fixture exchange required")
+    arm, failure = _prepare(exchange)
+    if failure is not None or not exchange.role_live():
+        return None
+    return _RoleLease(exchange, arm)
+
+
 class RecordSemantics(unittest.TestCase):
+    def test_role_cancel_is_spent_before_transport_and_cannot_claim_drain(self):
+        calls = []
+        pin = object()
+        tag = b"L" * 16
+        stamp = int((monotonic() + 12) * _NS)
+        lease = None
+
+        class DifferentExchange:
+            def role_live(self):
+                return True
+
+        class Wire:
+            def read(self, role, length, end):
+                if role == "gen-in":
+                    return _ObservedRead(_FRAME.pack(_ACTIVATE, tag, stamp, _SCOPE), "frame")
+                return _ObservedRead(_CTL.pack(_INSTALL, _tag(calls[1])), "frame")
+
+            def write(self, role, packet, end):
+                calls.append(packet)
+                if len(calls) == 3:
+                    self_test.assertFalse(lease.active_for(exchange, lease._arm))
+                    self_test.assertEqual(lease.cancel(exchange, lease._arm),
+                                          _Cancellation(False, False, "not-current-role"))
+                    raise TimeoutError("simulated cutoff after withdrawal")
+
+        self_test = self
+        exchange = _Exchange(Wire(), ("gen-in", "gen-out", "op-out", "op-in"),
+                             pin, lambda _: None, lambda: False, lambda _: None,
+                             monotonic() + 10, live=lambda: True)
+        exchange.resume(pin)
+        lease = _open_role(exchange)
+        self.assertIsNotNone(lease)
+        self.assertTrue(lease.active_for(exchange, lease._arm))
+        self.assertFalse(lease.active_for(DifferentExchange(), lease._arm))
+        self.assertFalse(lease.active_for(exchange, _other_operation_arm(lease._arm)))
+        self.assertEqual(lease.cancel(exchange, _other_operation_arm(lease._arm)),
+                         _Cancellation(False, False, "not-current-role"))
+        self.assertEqual(len(calls), 2)
+        other_thread = []
+        worker = Thread(target=lambda: other_thread.append(lease.cancel(exchange, lease._arm)), daemon=True)
+        worker.start()
+        worker.join(timeout=2)
+        self.assertEqual(other_thread, [_Cancellation(False, False, "not-current-role")])
+        self.assertTrue(lease.active_for(exchange, lease._arm))
+        self.assertEqual(lease.cancel(exchange, lease._arm),
+                         _Cancellation(True, False, "withdrawal-not-confirmed"))
+        self.assertFalse(lease.active_for(exchange, lease._arm))
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(_receipt(calls[2], _REVOKE, lease._arm))
+        exchange._retire()
+
+    def test_live_role_loss_cuts_off_without_attempting_transport(self):
+        stamp = int((monotonic() + 12) * _NS)
+        gen = b"X" * 16
+        sent = []
+        live = True
+
+        class Wire:
+            def read(self, role, length, end):
+                frame = (_FRAME.pack(_ACTIVATE, gen, stamp, _SCOPE) if role == "gen-in"
+                         else _CTL.pack(_INSTALL, _tag(sent[1])))
+                return _ObservedRead(frame, "frame")
+
+            def write(self, role, packet, end):
+                sent.append(packet)
+
+        pin = object()
+        exchange = _Exchange(Wire(), ("gen-in", "gen-out", "op-out", "op-in"),
+                             pin, lambda _: None, lambda: False, lambda _: None,
+                             monotonic() + 10, live=lambda: live)
+        exchange.resume(pin)
+        lease = _open_role(exchange)
+        self.assertIsNotNone(lease)
+        self.assertTrue(lease.active_for(exchange, lease._arm))
+        live = False
+        self.assertFalse(lease.active_for(exchange, lease._arm))
+        self.assertEqual(lease.cancel(exchange, lease._arm),
+                         _Cancellation(True, False, "owned-role-no-longer-live"))
+        self.assertEqual(len(sent), 2, "lost liveness must not send withdrawal")
+        exchange._retire()
+
     def test_opt_in_is_exact_and_no_other_platform_fallback(self):
         for val in (False, None, 1, "yes"):
             with self.assertRaisesRegex(RuntimeError, "explicit opt-in"):
@@ -455,6 +595,54 @@ class OfflineControlCorrelation(unittest.TestCase):
 
 @unittest.skipUnless(_WINDOWS_CPYTHON, "Windows handle inheritance not exercised on this host")
 class WindowsHandleCustody(unittest.TestCase):
+    def test_role_can_be_cut_off_without_proving_drained_despite_clean_exit(self):
+        native = _Win(opt_in=True)
+        for mode, drained, boundary in (
+                ("exact", True, "drain-frame+eof"),
+                ("no-drain", False, "empty-drain-eof"),
+                ("extra-terminal", False, "drain-frame+extra")):
+            with self.subTest(mode=mode), native.suspended(mode) as exchange:
+                exchange.resume(exchange.pin)
+                lease = _open_role(exchange)
+                self.assertIsNotNone(lease)
+                arm = lease._arm
+                self.assertTrue(lease.active_for(exchange, arm))
+                self.assertEqual(lease.cancel(exchange, _other_operation_arm(arm)),
+                                 _Cancellation(False, False, "not-current-role"))
+                self.assertEqual(lease.cancel(exchange, arm), _Cancellation(True, drained, boundary))
+                exchange.wait_clean_exit()
+                self.assertFalse(lease.active_for(exchange, arm))
+                self.assertEqual(lease.cancel(exchange, arm), _Cancellation(False, False, "not-current-role"))
+        with native.suspended("wrong-receipt") as exchange:
+            exchange.resume(exchange.pin)
+            self.assertIsNone(_open_role(exchange))
+            exchange.wait_clean_exit()
+
+    def test_unwithdrawn_role_cannot_cross_owned_process_restart(self):
+        native = _Win(opt_in=True)
+        with native.suspended("exact") as prior:
+            prior.resume(prior.pin)
+            retired = _open_role(prior)
+            self.assertIsNotNone(retired)
+            self.assertTrue(retired.active_for(prior, retired._arm))
+            # Leave the child waiting for OP withdrawal. Only the original
+            # CreateProcess handle is used by the existing scoped cleanup.
+        self.assertFalse(retired.active_for(prior, retired._arm))
+        with native.suspended("exact") as current:
+            current.resume(current.pin)
+            lease = _open_role(current)
+            self.assertIsNotNone(lease)
+            old_gen, new_gen = _decode(retired._arm).generation, _decode(lease._arm).generation
+            self.assertNotEqual(old_gen, new_gen)
+            self.assertEqual(retired.cancel(current, retired._arm),
+                             _Cancellation(False, False, "not-current-role"))
+            self.assertEqual(retired.cancel(prior, retired._arm),
+                             _Cancellation(True, False, "owned-role-no-longer-live"))
+            self.assertEqual(lease.cancel(current, retired._arm),
+                             _Cancellation(False, False, "not-current-role"))
+            self.assertEqual(lease.cancel(current, lease._arm), _Cancellation(True, True, "drain-frame+eof"))
+            current.wait_clean_exit()
+
     def test_exact_owned_process_with_private_generation_and_operation_receipts(self):
         native = _Win(opt_in=True)
         for mode, expected in (

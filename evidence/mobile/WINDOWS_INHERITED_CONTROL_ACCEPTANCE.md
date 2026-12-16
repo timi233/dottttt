@@ -56,6 +56,27 @@ terminal EOF; trailing bytes, timeout, and INSTALL replay do not count.
 These prove record correlation and ordering, not authentication of a peer
 or Windows scheduling, cancellation, inherited-handle or exit behavior.
 
+## Scoped OP role observation
+
+The fixture can bind a one-use role only after exact GEN/INSTALL records
+and a fresh liveness observation from its own retained process handle.
+The role is local bookkeeping for that one exchange, exact operation
+projection (including scope, generation, digest and expiry), and owning
+thread. It is not a new permission/authenticator. Exiting the owned
+process scope invalidates the role; a replacement launch cannot reuse it.
+No PID or process name can select the role.
+
+Cancellation cuts off the local role before trying withdrawal. This is
+distinct from confirmed drain, which requires an exact DRAINED frame
+followed by EOF on the original OP lane. Wrong operation never withdraws.
+EOF without that frame, extra bytes, a failed write, a retired process
+scope, and even clean child exit do not prove drain. Native cases exercise
+live cancellation, child exit with and without matched completion, and a
+restart with an unwithdrawn prior role. Portable in-memory cases prove
+cutoff ordering and one-use behavior after simulated write timeout, and
+no withdrawal after simulated loss of liveness. They do not prove
+Windows I/O cancellation or OS isolation.
+
 ## What the native check observes
 
 - Four ordinary anonymous unidirectional pipe handles become the two exact

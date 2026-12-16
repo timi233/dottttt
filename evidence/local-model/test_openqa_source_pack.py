@@ -1,11 +1,12 @@
 """Executable offline tests for the source pack envelope, not answer quality."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
+import json
 import unittest
 
 from openqa_source_pack import (
     SourceBytes, SourcePackError, SourceReceipt, SourceScopeIncomplete,
-    build_evidence_pack, manifest_identity,
+    build_evidence_pack, manifest_identity, normalize_upload_manifest,
 )
 
 
@@ -100,11 +101,8 @@ class SourcePackTest(unittest.TestCase):
         with self.assertRaisesRegex(SourcePackError, "missing or extra"):
             self.build(blobs=self.blobs[:-1])
         bad_receipt = replace(self.sealed[1], slot=1)
-        with self.assertRaisesRegex(SourcePackError, "duplicate name, or wrong slot"):
+        with self.assertRaisesRegex(SourcePackError, "wrong slot"):
             self.build(sealed=(self.sealed[0], bad_receipt, self.sealed[2]))
-        duplicate_name = replace(self.sealed[1], name=self.sealed[0].name.upper())
-        with self.assertRaisesRegex(SourcePackError, "duplicate name"):
-            self.build(sealed=(self.sealed[0], duplicate_name, self.sealed[2]))
         # Identical content is allowed and remains explicitly separate by slot.
         repeated = (("first.txt", b"same bytes"), ("second.txt", b"same bytes"))
         m, b = fixture(*repeated)
@@ -135,6 +133,96 @@ class SourcePackTest(unittest.TestCase):
         for per, total in ((0, 2), (True, 1), (1, True), (8193, 1), (3, 16385), (1, -1)):
             with self.subTest(per=per, total=total), self.assertRaisesRegex(SourcePackError, "budget"):
                 self.build(per_source=per, total=total)
+
+
+class UploadManifestTest(unittest.TestCase):
+    def encode(self, rows):
+        return json.dumps({"files": rows}, ensure_ascii=False).encode()
+
+    def setUp(self):
+        self.receipts, self.blobs = fixture(
+            ("同名.txt", b"first version\n"), ("同名.txt", b"second version\n"), ("同名.TXT", b"third\n"))
+        self.rows = [asdict(r) for r in self.receipts]
+
+    def test_same_names_keep_all_upload_slots_in_order(self):
+        raw = self.encode(self.rows)
+        normalized = normalize_upload_manifest(raw)
+        self.assertEqual(normalized, self.receipts)
+        self.assertEqual([r.label for r in normalized],
+                         ["附件 1 · 同名.txt", "附件 2 · 同名.txt", "附件 3 · 同名.TXT"])
+        result = build_evidence_pack(
+            normalized, self.blobs, expected_manifest_sha256=manifest_identity(self.receipts),
+            per_source=64, total=64, enabled=True)
+        self.assertEqual([b for _, b in result.complete_sources()], [b.payload for b in self.blobs])
+        # Re-issuing slot numbers around a reorder is still a different manifest.
+        reordered = [dict(row, slot=i) for i, row in enumerate(reversed(self.rows), 1)]
+        second = normalize_upload_manifest(self.encode(reordered))
+        self.assertNotEqual(manifest_identity(second), manifest_identity(normalized))
+        with self.assertRaisesRegex(SourcePackError, "pre-run pin"):
+            build_evidence_pack(second, self.blobs, expected_manifest_sha256=manifest_identity(normalized),
+                                per_source=64, total=64, enabled=True)
+
+    def test_near_order_wrong_type_duplicate_and_unknown_slot_fail(self):
+        variants = (
+            self.rows[1::-1] + [self.rows[2]],
+            [self.rows[0], dict(self.rows[1], slot=1), self.rows[2]],
+            [self.rows[0], dict(self.rows[1], slot=4), self.rows[2]],
+            [self.rows[0], self.rows[2]],
+            [dict(self.rows[0], slot=0)],
+            [dict(self.rows[0], slot=True)],
+            [dict(self.rows[0], slot=1.0)],
+            [dict(self.rows[0], slot="01")],
+        )
+        for rows in variants:
+            with self.subTest(rows=rows), self.assertRaisesRegex(SourcePackError, "wrong slot"):
+                normalize_upload_manifest(self.encode(rows))
+
+    def test_exact_argument_shape_and_duplicate_json_fields(self):
+        row = self.rows[0]
+        raw = self.encode([row])
+        extra = b'{"files":[],' + raw[1:]
+        duplicate = raw.replace(b'"slot": 1', b'"slot": 2, "slot": 1')
+        for bad in (extra, duplicate):
+            with self.assertRaisesRegex(SourcePackError, "duplicate field"):
+                normalize_upload_manifest(bad)
+        for bad in (b'{"items":[]}', b'{"files":{}}', b'{"files":[], "unknown":1}',
+                    self.encode([dict(row, path="/tmp/secret")]),
+                    self.encode([{k: v for k, v in row.items() if k != "slot"}])):
+            with self.assertRaises(SourcePackError):
+                normalize_upload_manifest(bad)
+        with self.assertRaisesRegex(SourcePackError, "invalid number"):
+            normalize_upload_manifest(raw.replace(b'"slot": 1', b'"slot": NaN'))
+        for bad in (b"\xff", b"\xef\xbb\xbf" + raw):
+            with self.assertRaisesRegex(SourcePackError, "UTF-8 JSON"):
+                normalize_upload_manifest(bad)
+        with self.assertRaises(SourcePackError):
+            normalize_upload_manifest(b"[" * 1000 + b"]" * 1000)
+
+    def test_wire_cap_and_both_payload_caps_on_exact_boundaries(self):
+        one, two = ("重复.txt", b"x" * 8192), ("重复.txt", b"y" * 8192)
+        receipts, originals = fixture(one, two)
+        raw = self.encode([asdict(r) for r in receipts]).ljust(4096, b" ")
+        normalized = normalize_upload_manifest(raw)
+        self.assertEqual(normalized, receipts)
+        for malformed in (raw + b" ", b"", raw.decode()):
+            with self.assertRaisesRegex(SourcePackError, "byte size"):
+                normalize_upload_manifest(malformed)
+        pin = manifest_identity(receipts)
+        for per, total, state in ((8192, 16384, "complete"), (8191, 16384, "incomplete"),
+                                  (8192, 16383, "incomplete")):
+            result = build_evidence_pack(
+                normalized, originals, expected_manifest_sha256=pin, per_source=per, total=total,
+                enabled=True)
+            self.assertEqual(result.state, state)
+            self.assertLessEqual(result.payload_bytes, min(per * 2, total))
+        with self.assertRaises(SourcePackError):
+            normalize_upload_manifest(self.encode([dict(asdict(receipts[0]), byte_length=8193)]))
+
+    def test_visible_name_codepoints_are_not_normalized(self):
+        receipts, _ = fixture(("Cafe\u0301.txt", b"a"), ("Caf\u00e9.txt", b"b"))
+        normalized = normalize_upload_manifest(self.encode([asdict(r) for r in receipts]))
+        self.assertEqual(normalized, receipts)
+        self.assertNotEqual(normalized[0].name.encode(), normalized[1].name.encode())
 
 
 if __name__ == "__main__":
