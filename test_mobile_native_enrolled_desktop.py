@@ -8,7 +8,7 @@ import tkinter as tk
 import unittest
 
 from assistant_desktop import row_id
-from mobile_native_enrolled_desktop import open_enrolled_desktop_pilot
+from mobile_native_enrolled_desktop import attach_enrolled_desktop_pilot, open_enrolled_desktop_pilot
 from server import LoopbackPortUnavailable, serve
 import test_mobile_enrolled_conversation_scope as enrolled
 from unix_launcher import _OwnedService, _window
@@ -247,6 +247,121 @@ class EnrolledDesktopPilotNative(enrolled.EnrolledConversationKernel):
         finally:
             self.clean(root, app)
 
+    def test_existing_window_can_mount_only_its_already_verified_pilot_without_granting(self):
+        root = self.make_root()
+        app = None
+        try:
+            service = self.service
+            server = service.server
+            app = _window(root, server.server_port, _owned_service=service)
+            self.pump(root, lambda: len(app.thread_rows) == 2 and not app.active)
+            thread = self.selected["id"]
+            self.select_thread(app, thread)
+            self.pump(root, lambda: not app.active)
+            before = (app.api, app.threads, app.mobile_button, app.chat_id, server.assistant.store, server.workbench)
+            self.assertIsNone(app._outbound_ui)
+            self.assertEqual(app.mobile_button.cget("text"), "手机与设备")
+            self.assertIsNone(attach_enrolled_desktop_pilot(enabled=1, app=app, service=service, owner=object()))
+            with self.assertRaises(ValueError):  # Pending device cannot mount.
+                attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            self.assertIsNone(app._outbound_ui)
+            cookie = self.confirm()
+            self.assertEqual(self.boot(cookie), b"")
+
+            app.mobile_button.invoke()
+            self.assertIn("私有连接未启用", app._mobile_dialog._status.get())
+            with self.assertRaises(ValueError):  # Never displace a live dialog.
+                attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            app._mobile_dialog.destroy()
+            with self.assertRaises(ValueError):
+                attach_enrolled_desktop_pilot(enabled=True, app=app, service=service, owner=object())
+            original = server.workbench
+            try:
+                server.workbench = object()  # This listener is not the same verified workspace.
+                with self.assertRaises(ValueError):
+                    attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            finally:
+                server.workbench = original
+            self.assertIsNone(app._outbound_ui)
+
+            controls = attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            self.assertIs(app._outbound_ui, controls)
+            self.assertIs(app.root, root)
+            self.assertEqual(before, (app.api, app.threads, app.mobile_button, app.chat_id,
+                                      server.assistant.store, server.workbench))
+            self.assertIs(service.server, server)
+            self.assertEqual([w for w in root.winfo_children() if isinstance(w, tk.Toplevel)], [])
+            self.assertIsNone(self.owner._shown)
+            self.assertIsNone(controls._pairing_listener)
+            self.assertIsNone(controls._send)
+            self.assertEqual(self.durable_scope(), [])
+            self.assertEqual(self.boot(cookie), b"")
+            with self.assertRaises(ValueError):  # No replacement owner or UI.
+                attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            self.assertIs(app._outbound_ui, controls)
+
+            app.mobile_button.invoke()
+            review = controls._review
+            self.assertIsNotNone(review, app.status.get())
+            self.assertEqual(review._thread_title.cget("text"), "当前会话：" + self.selected["title"])
+            app.mobile_button.invoke()
+            self.assertIs(controls._review, review)
+            self.assertEqual(self.boot(cookie), b"")
+            self.assertEqual(self.durable_scope(), [])
+
+            review._approve.invoke()
+            self.status(cookie, controls._grant)
+            app.close_outbound_controls()
+            self.assertEqual(self.boot(cookie), b"")
+            self.assertEqual(self.durable_scope(), [])
+            self.assertIsNotNone(self.owner.phone())  # Not unpaired on detach.
+            self.assertTrue(service.worker.is_alive())
+            self.assertIsNone(app._outbound_ui)
+            self.assertEqual(app.mobile_button.cget("text"), "手机与设备")
+            self.assertEqual(app.chat_id, thread)
+        finally:
+            self.clean(root, app)
+
+    def test_existing_window_refuses_busy_pairing_without_waiting_to_mount(self):
+        from threading import Event, Thread
+
+        root = self.make_root()
+        app = None
+        try:
+            service = self.service
+            app = _window(root, service.server.server_port, _owned_service=service)
+            self.pump(root, lambda: len(app.thread_rows) == 2 and not app.active)
+            self.select_thread(app, self.selected["id"])
+            self.pump(root, lambda: not app.active)
+            cookie = self.confirm()
+            locked, release, timed_out = Event(), Event(), Event()
+
+            def occupy_pairing():
+                with self.owner._pairing._lock:
+                    locked.set()
+                    if not release.wait(3):  # Watchdog; never leave Tk hanging on a regression.
+                        timed_out.set()
+
+            worker = Thread(target=occupy_pairing, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(locked.wait(2))
+                with self.assertRaisesRegex(ValueError, "未开启手机共享"):
+                    attach_enrolled_desktop_pilot(enabled=True, app=app, service=service, owner=self.owner)
+                self.assertFalse(timed_out.is_set())
+            finally:
+                release.set()
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(app._outbound_ui)
+            self.assertIsNone(self.owner._shown)
+            self.assertIsNone(self.owner._grant)
+            self.assertEqual(self.durable_scope(), [])
+            self.assertEqual(self.boot(cookie), b"")
+            self.assertTrue(service.worker.is_alive())
+        finally:
+            self.clean(root, app)
+
     def test_default_view_has_no_pilot_and_wrong_local_owner_cannot_attach(self):
         root = self.make_root()
         app = None
@@ -271,6 +386,11 @@ class EnrolledDesktopPilotNative(enrolled.EnrolledConversationKernel):
             self.assertEqual(app.mobile_button.cget("text"), "手机与设备")
             app.mobile_button.invoke()
             self.assertIn("私有连接未启用", app._mobile_dialog._status.get())
+            app._mobile_dialog.destroy()
+            self.confirm()
+            with self.assertRaises(ValueError):  # Proof cannot be borrowed after window construction.
+                attach_enrolled_desktop_pilot(enabled=True, app=app, service=self.service, owner=self.owner)
+            self.assertIsNone(app._outbound_ui)
             self.assertIsNone(self.owner._shown)
         finally:
             self.clean(root, app)

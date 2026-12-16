@@ -158,8 +158,27 @@ def _offer_chat_model(root, app, selection, scope, approved):
     return offer
 
 
-def _window(root, port, *, native_chat=None, desktop_outbound_owner=None):
+class _OwnedWindowIdentity:
+    """Non-owning provenance for a native host's explicitly identified view."""
+
+    def __init__(self, app, service, port):
+        from weakref import ref
+
+        self._refs = tuple(ref(item) for item in (app, app.root, app.api, service))
+        self._port = port
+
+    def matches(self, app, service, port):
+        parts = (app, app.root, app.api, service)
+        return (port == self._port == app.api.port
+                and all(handle() is part for handle, part in zip(self._refs, parts)))
+
+
+def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned_service=None):
     import tkinter as tk
+
+    if _owned_service is not None and (type(_owned_service) is not _OwnedService
+            or native_chat is not None or desktop_outbound_owner is not None):
+        raise ValueError("无法核对本机桌面窗口所有者。")
 
     from assistant_desktop import AssistantAPI, AssistantWindow, BASE
     from desktop import ClientError, Desktop, LocalAPI
@@ -247,6 +266,8 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None):
 
     if native_chat is None:
         app = UnixWindow(root, AssistantAPI(port))
+        if _owned_service is not None:
+            app._owned_window_identity = _OwnedWindowIdentity(app, _owned_service, port)
         if desktop_outbound_owner is not None:
             from mobile_outbound_desktop_controls import OutboundDesktopControls
             app._outbound_ui = OutboundDesktopControls(app, desktop_outbound_owner)

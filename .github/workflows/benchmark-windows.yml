@@ -28,6 +28,9 @@ jobs:
       - name: Verify one SQLite writer and a read-only Windows coordinator
         timeout-minutes: 2
         run: python -I -S -B evidence/mobile/run_windows_sqlite_reader_acceptance.py --require-native
+      - name: Verify Windows native application read-only preflight
+        timeout-minutes: 2
+        run: python -B -c "import unittest; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('test_mobile_windows_app_preflight.NativeWindowsAppTests')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 3 and not result.skipped else 1)"
       - name: Run regression tests
         run: python -m unittest discover -v --durations 12
       - name: Run real HTTP smoke

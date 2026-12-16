@@ -13,6 +13,36 @@ evidence. The workflow requires them and bounds the step independently.
 Linux can run the portable protocol and lifetime checks by omitting `--require-native`;
 native cases will explicitly skip, and that run is not Windows evidence.
 
+## Opt-in lifecycle candidate
+
+`windows_fixed_child_lifecycle.py` is an inert source-only helper called by
+this fixture with explicit `opt_in=True`. No app route calls it, and it grants
+no permission. It does not accept an executable, arguments, paths to a peer,
+a PID or a network target. Use one `with` scope on its creation thread; do not
+transfer the scope or read/write through an escaped object. Another helper
+scope in the process cannot overlap this one. This does not serialize unrelated
+code that may launch its own inheriting processes on that runner.
+
+The parent talks through a scoped exchange, not raw process/thread/pipe
+handles. After resume, the exact frame sequence is one generation read and
+accept, one operation install and withdrawal, each with a fixed-size
+receipt, then one terminal observation and a clean exit check. The fixture
+validates scope, receipts and the final observation; the helper enforces
+sizes/order but cannot authenticate those meanings. There is one aggregate
+deadline starting before the image query for the staged child and extending
+through the exchange and exit check, not a new timeout or retry for each
+message. An incomplete frame, timeout or expired scope never unlocks a
+subsequent step. Exit retires all exchange methods before closing the exact
+owned handles; separate finite wait is used for emergency cleanup.
+
+This is not general cancellable Win32 I/O. It uses private anonymous
+synchronous pipes with one reader/writer per endpoint and only a few known
+bytes against a requested 4 KiB buffer. Deadline checks bracket individual
+calls and reject a late result; they cannot interrupt a blocked kernel call.
+Creation itself is outside the exchange deadline. The disposable CI step
+remains the outer watchdog. Production still needs bounded cancellable I/O
+and independently verified launcher, profile and application authority.
+
 ## What the native check observes
 
 - Four ordinary anonymous unidirectional pipe handles become the two exact

@@ -106,17 +106,21 @@ class _EnrolledConversationOwner:
             return candidate
         return None
 
-    def phone(self):
-        """Native only. Pairing proves selection eligibility, not a grant."""
+    def phone(self, *, wait=True):
+        """Native only. A nonblocking check treats a busy owner as unavailable."""
         if not self._local():
             return None
-        with self._pairing._lock:
-            try:
-                with self._pairing._tx(app=self) as (db, now):
-                    c = self._phone(db, now)
-                    return PairedPhone(c.device) if c is not None else None
-            except _REFUSED:
-                return None
+        pairing = self._pairing
+        if not pairing._lock.acquire(blocking=wait):
+            return None
+        try:
+            with pairing._tx(app=self) as (db, now):
+                c = self._phone(db, now)
+                return PairedPhone(c.device) if c is not None else None
+        except _REFUSED:
+            return None
+        finally:
+            pairing._lock.release()
 
     def review(self, phone, thread_id):
         """Capture exact current app row and label on this native owner."""

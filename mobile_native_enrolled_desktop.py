@@ -276,6 +276,41 @@ class _EnrolledDesktopControls:
         self._pairing_listener = self._share_button = None
 
 
+def attach_enrolled_desktop_pilot(*, enabled=False, app=None, service=None, owner=None):
+    """Mount metadata review on a host-owned existing window, never a route.
+
+    The trusted Linux host had to supply the exact service at view creation.
+    This already-paired variant does not expose invitation or SEND controls.
+    The first click opens the existing native review, not a grant.
+    """
+    if enabled is not True:
+        return None
+    from unix_launcher import _OwnedWindowIdentity
+
+    refusal = "无法核对本机窗口与已配对试点；未开启手机共享。"
+    if current_thread() is not main_thread():
+        raise ValueError(refusal)
+    port = _service_port(service, owner)
+    proof = getattr(app, "_owned_window_identity", None)
+    if (port is None or type(proof) is not _OwnedWindowIdentity or not proof.matches(app, service, port)
+            or type(app.root) is not tk.Tk or app._outbound_ui is not None
+            or app._mobile_pairing is not None or app._mobile_thread_access is not None
+            or owner._grant is not None or owner._shown is not None):
+        raise ValueError(refusal)
+    try:
+        dialog = app._mobile_dialog
+        if (not app.root.winfo_viewable() or dialog is not None and dialog.winfo_exists()
+                or not app.chat_id or not any(row_id(row) == app.chat_id for row in app.thread_rows)):
+            raise ValueError(refusal)
+    except tk.TclError:
+        raise ValueError(refusal) from None
+    # Do not let an in-flight pairing operation stall the main Tk thread
+    # and then mount the pilot after the original attempt should have failed.
+    if type(owner.phone(wait=False)) is not PairedPhone:
+        raise ValueError(refusal)
+    return _EnrolledDesktopControls(app, service, owner)
+
+
 def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner=None,
                                  send_channel=None, pairing_listener=None):
     """Return the existing Unix desktop with explicit metadata controls.
