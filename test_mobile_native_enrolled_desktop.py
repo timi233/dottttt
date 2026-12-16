@@ -107,6 +107,21 @@ class EnrolledDesktopPilotNative(enrolled.EnrolledConversationKernel):
         app.threads.event_generate("<<ListboxSelect>>")
         self.assertEqual(app.chat_id, thread_id)
 
+    def test_enrolled_pairing_requires_this_exact_preflighted_listener_before_constructing_the_view(self):
+        from mobile_pairing_owner import OwnerMobilePairing
+
+        root = self.make_root()
+        try:
+            for invalid in (OwnerMobilePairing(), True, object()):
+                with self.subTest(invalid=type(invalid)):
+                    with self.assertRaisesRegex(ValueError, "已登记私有连接"):
+                        open_enrolled_desktop_pilot(enabled=True, root=root, service=self.service,
+                                                   owner=self.owner, pairing_listener=invalid)
+                    self.assertEqual(root.winfo_children(), [])
+            self.assertIsNone(self.owner.phone())
+        finally:
+            self.clean(root, None)
+
     def test_actual_app_button_opens_review_and_lifecycle_retires_only_the_exact_scope(self):
         root = self.make_root()
         app = None

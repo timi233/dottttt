@@ -1,8 +1,8 @@
-"""Opt-in enrolled BOOT controls on the existing Unix desktop view.
+"""Opt-in enrolled mobile controls on the existing Unix desktop view.
 
 Requires a trusted, already-started local service and its exact enrolled owner.
-Does not start a service or listener, pair, load CA material, mount a text
-channel or change the installed entry. Use on the Tk main thread in a pilot.
+Does not start a service or listener, provision a handset, load CA material,
+mount a text channel or change the installed entry. Use on the Tk main thread in a pilot.
 """
 import socket
 import sqlite3
@@ -70,25 +70,55 @@ def _current_grant(owner, grant):
 
 
 class _EnrolledDesktopControls:
-    def __init__(self, app, service, owner, send_channel=None):
+    def __init__(self, app, service, owner, send_channel=None, pairing_listener=None):
         self._app, self._service, self._owner = app, service, owner
         self._root = app.root
         self._revision = 0
         self._review = self._ticket = self._grant = self._timer = None
         self._closed = False
+        self._pairing_listener, self._pairing_view = pairing_listener, None
         self._send = None
         if send_channel is not None:
             from mobile_native_enrolled_send import _NativeEnrolledSend
             self._send = _NativeEnrolledSend(self, send_channel)
         self._revoke_button = app.ttk.Button(app.mobile_button.master, text="撤回手机共享",
                                              command=self.revoke_current)
-        app.mobile_button.configure(text=_IDLE, command=self.open)
+        self._share_button = app.mobile_button
+        if pairing_listener is not None:
+            app.mobile_button.configure(command=self.open_pairing)
+            self._share_button = app.ttk.Button(app.mobile_button.master)
+            self._share_button.pack(side="right", padx=(4, 0))
+        self._share_button.configure(text=_IDLE, command=self.open)
         # The existing UnixWindow already routes genuine activate() calls
         # through this mutually exclusive native-mobile lifecycle slot.
         app._outbound_ui = self
         self._unmap_id = self._root.bind("<Unmap>", self._on_unmap, add="+")
         self._destroy_id = self._root.bind("<Destroy>", self._on_destroy, add="+")
         self._write_status(_NOT_SHARED)
+
+    def open_pairing(self):
+        if self._closed or self._pairing_listener is None or not self._root.winfo_viewable():
+            return
+        if _service_port(self._service, self._owner) != self._app.api.port:
+            self._close_pairing()
+            self._write_status("本机手机连接未启用或已停止。")
+            return
+        view = self._pairing_view
+        if view is not None and not view._closed:
+            view.deiconify()
+            view.lift()
+            return
+        from mobile_native_enrolled_pairing import open_native_enrolled_pairing_dialog
+        try:
+            self._pairing_view = open_native_enrolled_pairing_dialog(
+                enabled=True, parent=self._root, owner=self._owner, listener=self._pairing_listener)
+        except (ValueError, tk.TclError):
+            self._write_status("本机手机连接未启用或已停止。")
+
+    def _close_pairing(self):
+        view, self._pairing_view = self._pairing_view, None
+        if view is not None and not view._closed:
+            view.destroy()
 
     def _write_status(self, text):
         if not self._closed:
@@ -98,7 +128,7 @@ class _EnrolledDesktopControls:
         if self._closed:
             return
         label = (_GRANTED if verified else "共享状态待核对") if active else _IDLE
-        self._app.mobile_button.configure(text=label, state="disabled" if active else "normal")
+        self._share_button.configure(text=label, state="disabled" if active else "normal")
         if active:
             if not self._revoke_button.winfo_manager():
                 self._revoke_button.pack(side="right", padx=(4, 0))
@@ -215,6 +245,7 @@ class _EnrolledDesktopControls:
 
     def _on_unmap(self, event):
         if event.widget is self._root and not self._closed:
+            self._close_pairing()
             self._retire()
 
     def _on_destroy(self, event):
@@ -224,6 +255,7 @@ class _EnrolledDesktopControls:
     def close(self, *, destroying=False):
         if self._closed:
             return
+        self._close_pairing()
         self._retire(destroying=destroying)
         self._closed = True
         if self._send is not None:
@@ -233,20 +265,27 @@ class _EnrolledDesktopControls:
             self._root.unbind("<Unmap>", self._unmap_id)
             self._root.unbind("<Destroy>", self._destroy_id)
             self._revoke_button.destroy()
+            if self._share_button is not self._app.mobile_button:
+                self._share_button.destroy()
             self._app.mobile_button.configure(text="手机与设备", state="normal",
                                                command=self._app.open_mobile_devices)
             self._app.status.set("手机连接试点已关闭。")
         if self._app._outbound_ui is self:
             self._app._outbound_ui = None
         self._app = self._service = self._owner = self._root = self._revoke_button = None
+        self._pairing_listener = self._share_button = None
 
 
-def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner=None, send_channel=None):
+def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner=None,
+                                 send_channel=None, pairing_listener=None):
     """Return the existing Unix desktop with explicit metadata controls.
 
     The caller owns the already-open root, local service and enrolled owner.
     A separately mounted exact send_channel only exposes a separate native
     approval control; it never authorizes sending just by being supplied.
+    Supplying this same exact preflighted pairing_listener explicitly mounts
+    enrolled pairing on the usual 手机与设备 button. It does not provision an
+    endpoint, alter the ordinary launcher, or imply any consent.
     Call before the GUI loop and close the view before stopping either owner.
     With no explicit injection, build the usual Unix window instead; this
     module adds no installed/CLI/environment opt-in or default app behavior.
@@ -261,7 +300,10 @@ def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner
     if send_channel is not None:
         from mobile_native_enrolled_send import checked_channel
         checked_channel(owner, send_channel)
+    if pairing_listener is not None:
+        from mobile_native_enrolled_pairing import checked_pairing_listener
+        checked_pairing_listener(owner, pairing_listener)
     from unix_launcher import _window
     app = _window(root, port)
-    _EnrolledDesktopControls(app, service, owner, send_channel)
+    _EnrolledDesktopControls(app, service, owner, send_channel, pairing_listener)
     return app

@@ -22,6 +22,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Verify exact inherited control on a disposable Windows child
+        timeout-minutes: 2
+        run: python -I -S -B evidence/mobile/run_windows_inherited_control_acceptance.py --require-native -v
       - name: Run regression tests
         run: python -m unittest discover -v --durations 12
       - name: Run real HTTP smoke

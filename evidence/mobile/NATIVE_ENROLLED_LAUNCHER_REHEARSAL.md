@@ -16,10 +16,12 @@ X11/Xvfb 验收显示（DISPLAY、XAUTHORITY 与已有 frozen Unix 验收同要�
    只监听自己的 127.0.0.1，模型关闭，创建的工作区无手机表。
    仅用原本机接口建一个空的合成会话，正常退出，保留原文件。
 2. 独立演练用原启动器的 _OwnedService 打开同一 SQLite 和会话编号，
-   用项目现有 native enrolled pilot 显示同款窗口。先尝试真实共享按钮，
-   未配对时窗口不授权。临时隔离证书仅进入本次 TLS 上下文；演练直接执行
-   enrolled owner 的邀请码/六位码核对。真实合成手机 mTLS CLAIM/REDEEM
-   此时只有 provisional 租约，另一次 CONFIRM 才产生配对。
+   以同一已核验 listener 显式启用 enrolled pilot。原主窗口「手机与设备」
+   开启本机 enrolled 配对面板，另有独立的会话共享按钮。真鼠标生成邀请码、
+   输错码、拒绝和确认六位码。mTLS CLAIM/REDEEM 后只有 provisional
+   租约，桌面仍提示回到手机确认，不显示已配对；准确 CONFIRM 落盘后
+   才显示设备标签。临时 SQLite 占用时 UI 显示暂不可核对，不保留旧的
+   已配对标题；释放后重新核对。关闭面板不等于撤回已经确认的配对。
 3. 在真实桌面窗口点击连接状态共享；手机只有当前会话编号和到期时间。
    点击 stock Tk 单条发送许可对话框中的否/是。只核对真实 mTLS readiness：
    否时不开放、是时仅显式单条许可，撤回 SEND 后 BOOT 仍有效，撤回 BOOT
@@ -28,8 +30,7 @@ X11/Xvfb 验收显示（DISPLAY、XAUTHORITY 与已有 frozen Unix 验收同要�
    只观察准备状态，与真正出回执/手机接续不是一回事。临时工作区、测试源证书
    和 SQLite 全部由同一演练上下文清除，不安装 CA 或改变系统信任。
 
-**尚未接线：** 默认的「手机与设备」仅支持旧 OwnerMobilePairing 类型，
-不能给它塞入对象来伪造 enrolled 版本的本机配对。因此本演练直接驱动隔离
-enrolled 的本地机主动作，而不是声称默认窗口可配对。BOOT/SEND 真实
-桌面控件在原组件上运行，但打开方式仍为可信演练装配。未验证普通安装入口
-能启用手机、打包二进制、真实 iPhone、Windows、远程可达或发布上线。
+**尚未接线：** 默认安装版仍没有可信的 enrolled 配对装配。此演练明确
+注入同一条已核对的 loopback listener，已验证桌面的正常动作，手机仍是
+独立的局部 mTLS 测试方，不是默认页面、真实 iPhone 或正式设备发证。
+未验证打包二进制、Windows、真实设备网络可达或发布上线。

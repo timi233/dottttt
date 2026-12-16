@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN" data-enrolled-origin="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>小蛙 · 确认手机配对</title>
+<link rel="stylesheet" href="./mobile_first_party_pair.css">
+<script type="module" src="./mobile_enrolled_pairing_presenter.mjs"></script>
+</head>
+<body>
+<main class="pair-shell">
+ <header class="pair-heading">
+  <p class="pair-brand"><span aria-hidden="true"></span> 小蛙 / 安全连接</p>
+  <h1>连接你的电脑</h1>
+  <p>两边核对一致后，再在手机上确认。本页不打开任何会话。</p>
+ </header>
+ <section class="pair-card" aria-label="手机配对">
+  <section id="invite-step" aria-label="输入一次性邀请">
+   <label for="invitation">电脑上的一次性邀请</label>
+   <input id="invitation" type="password" maxlength="43" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴电脑生成的邀请" disabled>
+   <button id="start" type="button" disabled>核对邀请</button>
+  </section>
+  <section id="compare" aria-labelledby="compare-title" hidden>
+   <h2 id="compare-title" tabindex="-1">回电脑核对这六位配对码</h2>
+   <p class="pair-explain">只有两边的数字一致，才在电脑上同意。然后回到手机，点下面的确认按钮。</p>
+   <output id="code" class="pair-code" aria-label="配对码"></output>
+   <button id="redeem" type="button" disabled>电脑已同意，在手机上确认</button>
+   <button id="replace" class="pair-secondary" type="button" disabled>使用新邀请</button>
+  </section>
+  <section id="paired" aria-labelledby="paired-title" hidden>
+   <h2 id="paired-title" tabindex="-1">这次配对已确认</h2>
+   <p class="pair-explain">配对不会共享会话、历史或文件。本页没有续聊入口。</p>
+  </section>
+  <p id="status" class="pair-status" role="status" aria-live="polite" aria-atomic="true">此配对入口未启用。</p>
+  <button id="confirm-again" type="button" hidden disabled>继续确认这次配对</button>
+  <button id="exit" class="pair-secondary" type="button" disabled>结束本页确认</button>
+ </section>
+ <noscript><p class="pair-footer">需要启用浏览器脚本才能在手机上确认配对。</p></noscript>
+</main>
+</body>
+</html>

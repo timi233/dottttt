@@ -1,8 +1,9 @@
 """Explicit Linux loopback endpoint for a provisional enrolled-phone pairing.
 
 Own an already listening, independently reviewed kernel loopback socket and
-dedicated TLS contexts. No DNS lookup, bind, credentials, app routes, browser
-assets, status endpoint, default wiring, or trust fallback. HTTP responses
+dedicated TLS contexts. No DNS lookup, bind, credentials, default wiring, or
+trust fallback. Fixed pairing assets need separate confirmed opt-in and
+the same enrolled handset; absent by default. HTTP responses
 are local handoffs, not remote receipts. REDEEM prepares only; a separate
 CONFIRM can commit an exact session. Optional native scope review permits
 metadata-only enrolled bootstrap. A separate native permission can enable
@@ -21,9 +22,13 @@ from types import MappingProxyType
 
 from mobile_coordinator_service import _wire
 from mobile_enrolled_pairing import CONFIRM_ROUTE, ENROLLED_BOOTSTRAP_ROUTE, _EnrolledPairing
+from mobile_enrolled_pairing_assets import MAX_ASSET_WIRE, _allows_asset, _load_pairing_assets
 from mobile_enrolled_phone_identity import _exact_phone_sni
 from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
-from mobile_enrolled_phone_request import ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestEpoch
+from mobile_enrolled_phone_joined import _REFUSED
+from mobile_enrolled_phone_request import (
+    ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestEpoch, PhoneRequestPhase as Phase,
+)
 from mobile_first_party_host import _read_request
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 
@@ -31,6 +36,7 @@ from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 _SEND, _REPLY = Action.ENROLLED_SEND.value, Action.ENROLLED_REPLY.value
 _LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128,
                             ENROLLED_BOOTSTRAP_ROUTE: 2, _SEND: ENROLLED_TEXT_REQUEST_LIMIT, _REPLY: 128})
+_NO_ASSETS = MappingProxyType({})
 _READ_SECONDS = 3.0
 _MAX_WIRE = 2048
 _LOOPBACK = "127.0.0.1"
@@ -53,8 +59,11 @@ class _PairingRelease:
     def write_once(self, reply, witness, *, scope=None, text_permission=None):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
             return False
+        asset = self.owner._assets.get(self.target)
+        if asset is not None and (reply is not asset.reply or scope is not None or text_permission is not None):
+            return False
         packet = _wire(reply)
-        limit = 9_000 if self.target in (_SEND, _REPLY) else _MAX_WIRE
+        limit = MAX_ASSET_WIRE if asset is not None else 9_000 if self.target in (_SEND, _REPLY) else _MAX_WIRE
         if not 1 <= len(packet) <= limit or not self.owner._lock.acquire(False):
             return False
         try:
@@ -88,9 +97,10 @@ class _PairingRelease:
 
 
 class _EnrolledPairingListener:
-    def __init__(self, listener, pairing, port, identity):
+    def __init__(self, listener, pairing, port, identity, assets=_NO_ASSETS):
         self._listener, self._pairing, self._port, self._identity = listener, pairing, port, identity
         self._endpoint, self._tls = pairing.endpoint, pairing._phone._tls
+        self._assets = assets
         self._sni = self._tls.sni_callback
         self._pid, self._lock, self._stop = os.getpid(), Lock(), Event()
         self._peer = self._latest = None
@@ -138,10 +148,13 @@ class _EnrolledPairingListener:
                 self._peer = conn
             conn.settimeout(max(.001, deadline - monotonic()))
             conn.do_handshake()
-            parsed = _read_request(conn, self._endpoint, deadline, _LIMITS)
+            parsed = _read_request(conn, self._endpoint, deadline, _LIMITS, get_targets=self._assets)
             if parsed is None:
                 return
             method, target, headers, body = parsed
+            if method == "GET":
+                self._serve_asset(conn, target, headers, deadline)
+                return
             if method != "POST" or target not in _LIMITS:
                 return
             conn.setblocking(False)  # No socket wait is possible in the durable take.
@@ -169,6 +182,34 @@ class _EnrolledPairingListener:
                 if self._peer is conn:
                     self._peer = None
 
+    def _serve_asset(self, conn, target, headers, deadline):
+        pairing = self._pairing
+        asset = self._assets.get(target)
+        if asset is None or not _allows_asset(asset, self._endpoint, headers):
+            return
+        conn.setblocking(False)
+        try:
+            proof = pairing._gate.capture_request(conn, action=asset.action,
+                                                  same_principal=pairing._principal, deadline=deadline)
+        except _REFUSED:
+            return
+        if proof is None or not pairing._lock.acquire(False):
+            return
+        try:
+            if pairing._closed or pairing._transport is not self:
+                return
+            # Both phases reserve the same committed roles as the POST leg,
+            # but read only. No cookie, invitation, app row or session needed.
+            release = _PairingRelease(self, conn, target=target, deadline=deadline)
+            for phase in (Phase.MUTATION, Phase.FINALIZATION):
+                with pairing._take(conn, proof, phase) as (_, _, witness):
+                    if phase is Phase.FINALIZATION:
+                        release.write_once(asset.reply, witness)
+        except _REFUSED:
+            pass
+        finally:
+            pairing._lock.release()
+
     def close(self):
         """Refuse further handoffs; return True only after durable local cleanup."""
         if os.getpid() != self._pid or current_thread() is self._runner:
@@ -193,14 +234,15 @@ class _EnrolledPairingListener:
 
 def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
                                   trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
-                                  expected_server_issuer_sha256=None):
+                                  expected_server_issuer_sha256=None, presenter_confirmed=False):
     """Transfer exclusive control of preflighted listener and unused pairing.
 
     Before positive preflight, refusal leaves the supplied listener untouched.
     Once the native pairing attaches, start failure also closes the transferred
-    assets. No native TLS assets or socket are created here.
+    assets. No native TLS assets or socket are created here. The fixed
+    pairing-only static assets require separate presenter_confirmed=True.
     """
-    if (enabled is not True or confirmed is not True or sys.platform != "linux"
+    if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool or sys.platform != "linux"
             or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
             or not _exact_phone_sni(pairing._listener)):
         return None
@@ -214,7 +256,10 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
         identity = _socket_snapshot(listener, fixed_port)
         if identity is None:
             return None
-        host = _EnrolledPairingListener(listener, pairing, fixed_port, identity)
+        assets = _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS
+        if assets is None:
+            return None
+        host = _EnrolledPairingListener(listener, pairing, fixed_port, identity, assets)
         if not pairing._attach_transport(host):
             return None
         try:

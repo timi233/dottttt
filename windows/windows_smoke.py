@@ -58,6 +58,29 @@ def api(port, path="/api/assistant"):
         c.close()
 
 
+
+def verify_ordinary_phone_routes_absent(port):
+    """Only the ordinary EXE's already-owned loopback port, with no credential."""
+    for method, route in (
+        ("GET", "/mobile/pair/"),
+        ("GET", "/mobile/chat/"),
+        ("POST", "/api/mobile/pair/claim"),
+        ("POST", "/api/mobile/pair/confirm"),
+        ("POST", "/api/mobile/enrolled/chat/bootstrap"),
+        ("POST", "/api/mobile/enrolled/chat/send"),
+        ("POST", "/api/mobile/enrolled/chat/reply"),
+    ):
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+            if method == "GET":
+                client.request(method, route)
+            else:
+                client.request(method, route, body=b"{}", headers={"Content-Type": "application/json"})
+            # A mounted authorization handler might return 401/403; this gate
+            # requires these paths to be unmounted, not merely unauthenticated.
+            assert client.getresponse().status == 404, "ordinary EXE exposed a phone route: " + route
+    print("Ordinary installed desktop: phone pages and enrolled endpoints are unmounted on its own loopback.")
+
+
 def window(pid, title, *, window_class=None):
     u = ctypes.windll.user32
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -809,6 +832,7 @@ def test_install(setup, tmp):
             if not first:
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
             if first:
+                verify_ordinary_phone_routes_absent(port)
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":

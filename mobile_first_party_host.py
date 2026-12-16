@@ -125,7 +125,7 @@ def _bounded_recv(conn, limit, deadline):
     return conn.recv(limit)
 
 
-def _read_request(conn, endpoint, deadline, limits=_LIMITS):
+def _read_request(conn, endpoint, deadline, limits=_LIMITS, *, get_targets=_ASSETS):
     data = bytearray()
     head_end = -1
     while head_end < 0:
@@ -161,7 +161,7 @@ def _read_request(conn, endpoint, deadline, limits=_LIMITS):
     body = data[head_end + 4:]
     length = fields.get("content-length")
     if method == "GET":
-        if target not in _ASSETS or body or length not in (None, "0") or "content-type" in fields:
+        if target not in get_targets or body or length not in (None, "0") or "content-type" in fields:
             return None
         return method, target, envelope, b""
     allowed = limits.get(target)

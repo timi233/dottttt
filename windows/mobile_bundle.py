@@ -50,6 +50,13 @@ ATTACHMENT_MODULES = ("attachment_answer_verifier", "attachment_chronology", "at
                       "docx_evidence", "openqa_publication", "result_export", "xlsx_intake", "xlsx_query")
 WEB_ASSETS = ("web.html", "assistant_web.html")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+_ENROLLED_EXPERIMENT_PREFIXES = ("mobile_enrolled_", "mobile_native_enrolled_")
+
+
+def _no_enrolled_experiments(entries):
+    extras = {name.replace("\\", "/").rsplit("/", 1)[-1] for name in entries}
+    if any(name.casefold().startswith(_ENROLLED_EXPERIMENT_PREFIXES) for name in extras):
+        raise RuntimeError("Experimental enrolled mobile code/assets must not ship in the Windows bundle")
 
 
 def _checked_stat(path, kind):
@@ -76,6 +83,8 @@ def verify_static_phone_assets(application_directory, source_root=ROOT):
         raise RuntimeError("Windows phone assets differ from the trusted host asset registry")
     contents = application_directory / CONTENTS_DIRECTORY
     _checked_stat(contents, stat.S_ISDIR)
+    _no_enrolled_experiments(
+        entry.name for directory in (application_directory, contents) for entry in directory.iterdir())
     misplaced = _phone_asset_names(application_directory)
     if misplaced:
         raise RuntimeError("Phone assets next to executable, not frozen modules: " + ", ".join(sorted(misplaced)))
@@ -97,15 +106,20 @@ def verify_static_phone_assets(application_directory, source_root=ROOT):
 
 def verify_frozen_module_listing(listing):
     """Check real PYZ entries, not filenames in the outer CArchive or on PYTHONPATH."""
-    in_pyz = False
-    names = set()
+    in_archive = in_pyz = False
+    names, archived = set(), set()
     for line in listing.splitlines():
         # PyInstaller 6.16 archive_viewer --recursive --brief: a heading for
         # each archive followed by entries with one leading space.
         if line.startswith("Contents of "):
+            in_archive = True
             in_pyz = line.endswith(" (PYZ):")
-        elif in_pyz and line.startswith(" "):
-            names.add(line.strip())
+        elif in_archive and line.startswith(" "):
+            entry = line.strip()
+            archived.add(entry)
+            if in_pyz:
+                names.add(entry)
+    _no_enrolled_experiments(archived)
     for purpose, modules in (("phone", TRUSTED_MODULES), ("model setting", LOCAL_MODEL_MODULES),
                              ("attachment", ATTACHMENT_MODULES)):
         missing = set(modules) - names
@@ -127,6 +141,7 @@ def verify_phone_package(executable):
     verify_frozen_module_listing(listing.stdout)
     print(f"Phone package payload verified: {len(PHONE_ASSETS)} byte-identical runtime assets; "
           f"{len(TRUSTED_MODULES)} frozen native modules. Phone service not started.")
+    print("Experimental enrolled mobile code/assets absent from the Windows archive and runtime roots.")
     print(f"Installed desktop model settings payload verified: {len(LOCAL_MODEL_MODULES)} frozen modules.")
     print(f"Installed desktop attachment payload verified: {len(ATTACHMENT_MODULES)} frozen modules.")
 

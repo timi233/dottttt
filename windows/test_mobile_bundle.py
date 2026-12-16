@@ -67,6 +67,28 @@ class TestMobileBundle(unittest.TestCase):
         self.assertEqual(argv[-1], str(exe))
         self.assertIn("PyInstaller.utils.cliutils.archive_viewer", argv)
 
+    def test_enrolled_experiment_cannot_be_a_pyz_import_or_outer_archive_entry(self):
+        clean = "Contents of 'PYZ.pyz' (PYZ):\n" + "\n".join(" " + name for name in NATIVE_MODULES)
+        malformed_bundles = (
+            clean + "\n mobile_enrolled_text",
+            clean + "\n mobile_native_enrolled_send",
+            "Contents of 'Dottttt.exe' (PKG/CArchive):\n _internal\\mobile_enrolled_pairing_listener.py\n" + clean,
+        )
+        for listing in malformed_bundles:
+            with self.subTest(listing=listing.splitlines()[-1]), self.assertRaisesRegex(
+                    RuntimeError, "Experimental enrolled mobile"):
+                verify_frozen_module_listing(listing)
+
+    def test_enrolled_experiment_python_or_static_file_cannot_be_loose_runtime_data(self):
+        for file in (self.contents / "mobile_enrolled_text_turn.mjs",
+                     self.application / "mobile_native_enrolled_send.py"):
+            file.touch()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Experimental enrolled mobile"):
+                    verify_static_phone_assets(self.application)
+            finally:
+                file.unlink()
+
     def test_only_exact_native_modules_inside_pyz_count(self):
         def lines(names):
             return "\n".join(" " + name for name in names)

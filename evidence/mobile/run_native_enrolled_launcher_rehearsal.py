@@ -207,24 +207,57 @@ def _paired_listener(stack, root):
     return pairing, host, handset, sessions._path
 
 
-def _enrolled_handshake(pairing, handset, owner):
-    # Known gap: the ordinary native pairing dialog cannot hold the enrolled
-    # transport owner. These two owner actions are an explicit local fixture
-    # driver, not a claim that the ordinary UI can pair this device.
-    check(owner.phone() is None and pairing.new_invitation(confirmed=False) is None,
-          "unapproved rehearsal already has a device or invite")
-    invite = pairing.new_invitation(confirmed=True)
-    check(invite is not None, "explicit Native Pairing owner invite failed")
-    claim = decode_complete(fresh_request(handset, CLAIM_ROUTE, {"invite": invite.secret}))
-    check(claim is not None and claim[0] == 200, "genuine local enrolled claim failed")
-    body = claim[1]
-    shown = pairing.pending_comparison()
-    check(shown is not None and shown.code == body["code"] and not pairing.approve(shown, body["code"], confirmed=False)
-          and pairing.approve(shown, body["code"], confirmed=True), "enrolled local owner comparison failed")
+def _enrolled_handshake(root, app, owner, handset, pairing_db):
+    controls = app._outbound_ui
+    _click_widget(root, app.mobile_button)
+    dialog = controls._pairing_view
+    check(dialog is not None and dialog.title() == "手机与设备" and dialog.winfo_viewable()
+          and dialog._state.get() == "尚未配对" and owner.phone() is None,
+          "ordinary Phone & Devices button did not open provisioned enrolled pairing")
+
+    def device_count():
+        with closing(sqlite3.connect(pairing_db.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            return db.execute("SELECT count(*) FROM mobile_device").fetchone()[0]
+
+    def claim():
+        _click_widget(root, dialog._make_invite)
+        invite = dialog._invite.get()
+        check(len(invite) == 43 and dialog._invite_frame.winfo_viewable(), "no actual one-time invite displayed")
+        receipt = decode_complete(fresh_request(handset, CLAIM_ROUTE, {"invite": invite}))
+        check(receipt is not None and receipt[0] == 200, "genuine local enrolled claim failed")
+        body = receipt[1]
+        _pump(root, lambda: dialog._comparison is not None)
+        check(dialog._desktop_code.get().endswith(body["code"]) and dialog._invite.get() == "",
+              "desktop did not display the exact user comparison")
+        return body
+
+    def enter(code):
+        dialog._code_entry.delete(0, "end")
+        dialog._code_entry.insert(0, code)
+        _click_widget(root, dialog._approve)
+
+    declined = claim()
+    enter(f"{(int(declined['code']) + 1) % 1000000:06d}")
+    check("号码不匹配" in dialog._notice.get() and device_count() == 0,
+          "native comparison accepted a mismatched code")
+    _click_widget(root, dialog._decline)
+    check(dialog._state.get() == "尚未配对" and "已拒绝" in dialog._notice.get(),
+          "native decline did not retire that exact comparison")
+    check(fresh_request(handset, REDEEM_ROUTE, {"claim": declined["claim"]}) == b"",
+          "declined pairing yielded a provisional session")
+
+    body = claim()
+    enter(body["code"])
+    check("请回到手机确认" in dialog._state.get() and not dialog._device.winfo_manager()
+          and not dialog._comparison_frame.winfo_manager() and not dialog._make_invite.instate(["!disabled"])
+          and device_count() == 0, "native code approval was misreported as a completed pair")
     pending = decode_complete(fresh_request(handset, REDEEM_ROUTE, {"claim": body["claim"]}))
     attempt = body["attempt"]
     check(pending is not None and pending[:2] == (200, {"state": "provisional", "attempt": attempt})
           and owner.phone() is None, "paired before explicit handset confirmation")
+    root.update()
+    check("尚未完成配对" in dialog._state.get() and not dialog._device.winfo_manager()
+          and device_count() == 0, "provisional receipt was shown as completed pairing")
     cookie = re.fullmatch(ENROLLED_COOKIE.encode("ascii")
                           + rb"=([A-Za-z0-9_-]{43}); Path=/; Secure; HttpOnly; SameSite=Strict",
                           pending[2].get(b"set-cookie", b""))
@@ -232,7 +265,21 @@ def _enrolled_handshake(pairing, handset, owner):
     secret = cookie[1].decode("ascii")
     answer = decode_complete(fresh_request(handset, CONFIRM_ROUTE, {"attempt": attempt}, cookie=secret))
     check(answer is not None and answer[:2] == (200, {"state": "paired", "attempt": attempt})
-          and owner.phone() is not None, "explicit handset confirmation did not activate this exact role")
+          and device_count() == 1, "explicit handset confirmation did not commit")
+    _pump(root, lambda: dialog._device.winfo_viewable())
+    check(owner.phone() is not None and dialog._paired_phone.get() == owner.phone().label
+          and "设备已配对" in dialog._state.get() and controls._grant is None,
+          "desktop did not recognize the exact durable device or auto-shared a conversation")
+    with closing(sqlite3.connect(pairing_db, isolation_level=None, timeout=0)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        _pump(root, lambda: not dialog._device.winfo_viewable())
+        check("暂时无法核对" in dialog._state.get() and dialog._paired_phone.get() == "",
+              "database busy retained falsely verified paired UI")
+        writer.rollback()
+    _pump(root, lambda: dialog._device.winfo_viewable())
+    _click_widget(root, dialog._leave)
+    check(dialog._closed and owner.phone() is not None and controls._grant is None,
+          "closing managed device view changed the pairing or sharing")
     return secret
 
 
@@ -312,18 +359,19 @@ def _pilot(work, db, thread):
         root = tk.Tk()
         app = None
         try:
-            app = open_enrolled_desktop_pilot(enabled=True, root=root, service=service, owner=owner, send_channel=channel)
+            app = open_enrolled_desktop_pilot(enabled=True, root=root, service=service, owner=owner,
+                                              send_channel=channel, pairing_listener=host)
             controls = app._outbound_ui
             _pump(root, lambda: len(app.thread_rows) == 1 and not app.active)
             check(row_id(app.thread_rows[0]) == thread, "same unopened original workspace was not restored")
             app.threads.selection_set(0)
             app.threads.event_generate("<<ListboxSelect>>")
             _pump(root, lambda: app.chat_id == thread and not app.active)
-            _click_widget(root, app.mobile_button)
+            _click_widget(root, controls._share_button)
             check(controls._review is None and "没有共享" in app.status.get(),
                   "ordinary app share button bypassed physical pairing")
 
-            cookie = _enrolled_handshake(pairing, handset, owner)
+            cookie = _enrolled_handshake(root, app, owner, handset, pairing_db)
 
             def boot():
                 return fresh_request(handset, ENROLLED_BOOTSTRAP_ROUTE, {}, cookie=cookie,
@@ -334,7 +382,7 @@ def _pilot(work, db, thread):
                 return fresh_request(handset, REPLY_ROUTE, {}, cookie=cookie, header=(TEXT_HEADER, "v1"))
 
             check(boot() == permission() == b"", "enrolled pairing itself opened a scope or SEND")
-            _click_widget(root, app.mobile_button)
+            _click_widget(root, controls._share_button)
             review = controls._review
             check(review is not None and review._thread_title.cget("text") == "当前会话：" + _TITLE,
                   "visible native review not bound to original workspace thread")
@@ -416,7 +464,7 @@ def verify():
                   "paired pilot mixed mobile state into the ordinary workspace")
     return {"source_first_run_cancel_no_data": True, "source_first_run_approved": True,
             "same_workspace_reopened": True, "existing_native_share_and_send_controls": True,
-            "enrolled_mtls_with_explicit_pair_confirmation": True, "enrolled_pairing_via_default_ui": False,
+            "enrolled_mtls_with_explicit_pair_confirmation": True, "enrolled_pairing_via_provisioned_native_devices": True, "ordinary_install_enables_pairing": False,
             "native_send_allow_and_revoke": True, "mobile_messages_sent": 0, "model_calls": 0,
             "credentials_installed": False, "production_entry_changed": False}
 

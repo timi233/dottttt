@@ -26,7 +26,8 @@ from mobile_enrolled_phone_identity import (
 )
 from mobile_enrolled_phone_joined import _pin, _same_bytes, _REFUSED, open_enrolled_phone_joined
 from mobile_enrolled_phone_request import (
-    ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestPhase as Phase,
+    ENROLLED_PAIRING_ASSET_ACTIONS, ENROLLED_TEXT_REQUEST_LIMIT,
+    PhoneRequestAction as Action, PhoneRequestPhase as Phase,
     open_enrolled_phone_request_gate,
 )
 from mobile_pairing_owner import OwnerComparison, OwnerInvitation, PairedPhone
@@ -254,6 +255,38 @@ class _EnrolledPairing:
                 return True
             return False
 
+    def abandon_provisional(self, shown, *, confirmed=False):
+        """Native only: clear this exact unactivated provisional pairing.
+
+        The preview object, not a browser token or device label, binds this
+        decision. It may refer to a still live or expired provisional row.
+        A committed CONFIRM wins; this is never a device revoke.
+        """
+        if os.getpid() != self._pid or confirmed is not True or type(shown) is not _Candidate:
+            return False
+        with self._lock:
+            if (self._closed or self._transport is None or shown is not self._candidate
+                    or self._activation is not None or self._paired is not None):
+                return False
+            try:
+                with self._tx() as (db, _):
+                    count = db.execute("""UPDATE main.mobile_enrolled_binding
+                        SET device_id=NULL,session_digest=NULL,pending_until=NULL,attempt_id=NULL,csrf_digest=NULL
+                        WHERE one=1 AND authority=? AND device_id=? AND session_digest=? AND pending_until=?
+                            AND attempt_id=? AND csrf_digest=?
+                            AND NOT EXISTS (SELECT 1 FROM main.mobile_device)""",
+                        (self._commitment, shown.device, shown.session, shown.pending_until,
+                         shown.attempt, shown.csrf)).rowcount
+                    if count != 1:
+                        raise _Decline
+                # Never report abandonment, discard the old candidate or
+                # allow a new invitation after an unconfirmed SQLite write.
+                self._candidate = None
+                self._reset()
+                return True
+            except _REFUSED:
+                return False
+
     @contextmanager
     def _take(self, connection, proof, phase):
         slot = []
@@ -270,7 +303,7 @@ class _EnrolledPairing:
                     raise _Decline
                 transaction = self._tx(app=self._scope_owner, read_fence=text_take and not relay_send)
             else:
-                transaction = self._tx(read_fence=True) if text_take else self._tx()
+                transaction = self._tx(read_fence=text_take or proof.action in ENROLLED_PAIRING_ASSET_ACTIONS)
             with transaction as (db, now):
                 if (witness.principal is not self._principal or witness.pin is not self._phone_pin
                         or not _same_bytes(witness.epoch, self._phone_epoch, 32)
