@@ -107,10 +107,15 @@ class _DesktopOutboundClient:
         self._active = share, route
         return True
 
+    def confirmed_route(self):
+        """Trusted runtime only: snapshot of the real post-confirmation route."""
+        active = self._active
+        return active[1] if active is not None and self._owner.share_snapshot_is_live(active[0]) else None
+
     def active_deadline(self):
         """Present the current deadline without competing for the delivery gate."""
-        active = self._active
-        return active[1].expires if active is not None and self._owner.share_snapshot_is_live(active[0]) else None
+        route = self.confirmed_route()
+        return route.expires if route is not None else None
 
     def close(self):
         """Permanent; a reconnect needs a new verified peer and owner review."""
@@ -165,7 +170,7 @@ class _DesktopOutboundClient:
 
 def open_desktop_outbound_client(*, enabled=False, workspace=None, assistant=None,
                                  workbench=None, local_model=None, peer=None,
-                                 thread_id=None, transport=None, _workspace_target=None):
+                                 thread_id=None, transport=None, _workspace_target=None, _staged_scope=None):
     """Prepare a review for one existing conversation, not a running worker."""
     if enabled is not True:
         return None
@@ -173,9 +178,12 @@ def open_desktop_outbound_client(*, enabled=False, workspace=None, assistant=Non
         raise ValueError("trusted verified outbound adapter required")
     from mobile_outbound_https import LoopbackDesktopHTTPS
     retirement = transport._store_retirement if isinstance(transport, LoopbackDesktopHTTPS) else None
+    if _staged_scope is not None and retirement is None:
+        raise ValueError("a staged coordinator requires the exact TLS adapter")
     owner = open_desktop_outbound_owner(enabled=True, workspace=workspace, assistant=assistant,
                                         workbench=workbench, local_model=local_model, _retirement=retirement,
-                                        _workspace_target=_workspace_target)
+                                        _workspace_target=_workspace_target, _staged_scope=_staged_scope,
+                                        _staged_deadline=transport.expires if _staged_scope is not None else None)
     pending = owner.propose_share(peer=peer, thread_id=thread_id)
     if pending is None:
         owner.close()

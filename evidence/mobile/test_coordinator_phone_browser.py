@@ -131,9 +131,10 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             scope = dict(deployment="fixture", desktop="desktop", device=paired.device_id, session="session",
                          workspace="workspace", thread_id=uuid4().hex, generation=uuid4().hex)
             desktop, phone = object(), object()
+            clock = [monotonic()]
             mailbox = stack.enter_context(closing(open_coordinator_mailbox(
-                enabled=True, scope=scope, desktop=desktop, phone=phone, expires=monotonic()+95,
-                authorize=lambda *_: active.is_set())))
+                enabled=True, scope=scope, desktop=desktop, phone=phone, expires=clock[0]+95,
+                clock=lambda: clock[0], authorize=lambda *_: active.is_set())))
             holder[paired.device_id] = (scope["thread_id"], scope["generation"], mailbox, phone)
             page.locator("#connection-action").tap()
             expect(box).to_be_enabled()
@@ -174,3 +175,85 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
                     self.assertEqual(set(payload), {"thread_id", "operation_id"})
             self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
             self.assertEqual(page.url, origin+CHAT)
+
+            send = page.get_by_role("button", name="发送", exact=True)
+            question = page.locator("[data-el=question]")
+            expired_text = "   未被电脑取走的合成原文。  "
+            box.fill(expired_text)
+            send.tap()
+            expect(check).to_be_visible()
+            expect(page.locator("#connection-detail")).to_contain_text("等待电脑取走")
+            before_expiry = len(events)
+            clock[0] += 31
+            check.focus()
+            check.press("Enter")
+            expect(page.locator("#connection-title")).to_have_text("未送达，等待超时")
+            expect(check).to_be_hidden()
+            revise = page.get_by_role("button", name="取回为草稿")
+            expect(revise).to_be_visible()
+            expect(revise).to_be_focused()
+            self.assertGreaterEqual(revise.bounding_box()["height"], 44)
+            revise.tap()
+            expect(box).to_have_value(expired_text)
+            expect(question).to_have_text("")
+            self.assertEqual([route for route, _ in events[before_expiry:]], [REPLY_ROUTE])
+
+            # Once a desktop took the slot, expiry is NOT proof of non-delivery.
+            box.fill("可能已由电脑收到的另一条合成问题。")
+            send.tap()
+            expect(check).to_be_visible()
+            taken = mailbox.desktop_exchange(desktop, "poll", {"scope": scope})
+            self.assertNotEqual(taken["operation_id"], events[before_expiry][1]["operation_id"])
+            check.tap()
+            expect(page.locator("#connection-detail")).to_contain_text("转发已开始，电脑尚未确认")
+            # A failed status read after the relay acknowledged the turn
+            # retains the same operation; it never offers to resend.
+            bridge.drop = True
+            check.tap()
+            expect(page.locator("[data-el=state]")).to_have_text("暂时无法查询")
+            expect(page.get_by_role("button", name="重试原请求")).to_be_hidden()
+            expect(question).to_have_text("可能已由电脑收到的另一条合成问题。")
+            before_unknown = len(events)
+            clock[0] += 31
+            check.tap()
+            expect(page.locator("#connection-title")).to_have_text("送达结果未知")
+            expect(check).to_be_hidden()
+            expect(revise).to_be_hidden()
+            expect(question).to_have_text("可能已由电脑收到的另一条合成问题。")
+            page.get_by_role("button", name="写一条新消息").tap()
+            expect(box).to_have_value("")
+            self.assertEqual([route for route, _ in events[before_unknown:]], [REPLY_ROUTE])
+
+            # An already acknowledged reply does not get a false 'unknown'
+            # or a second ACK from this page.
+            box.fill("由同一个手机会话处理过的回执。")
+            send.tap()
+            expect(check).to_be_visible()
+            task = mailbox.desktop_exchange(desktop, "poll", {"scope": scope})
+            original = {"scope": scope, "operation_id": task["operation_id"]}
+            self.assertEqual(mailbox.desktop_exchange(desktop, "ready", original)["state"], "ready")
+            self.assertEqual(mailbox.desktop_exchange(desktop, "publish", {**original, "reply": ANSWER})["state"],
+                             "accepted")
+            self.assertEqual(mailbox.read(phone, task["operation_id"]), ANSWER)
+            self.assertTrue(mailbox.acknowledge(phone, task["operation_id"]))
+            before_claimed = len(events)
+            check.tap()
+            expect(page.locator("#connection-title")).to_have_text("回复已被取回")
+            expect(reply).to_have_text("")
+            expect(check).to_be_hidden()
+            page.get_by_role("button", name="继续提问").tap()
+            expect(box).to_have_value("")
+            self.assertEqual([route for route, _ in events[before_claimed:]], [REPLY_ROUTE])
+
+            # A 403 has no authenticated reason. Do not keep text or label it
+            # a per-message refusal when it could be a revoked session.
+            box.fill("授权取消后必须清空的合成正文。")
+            send.tap()
+            expect(check).to_be_visible()
+            holder.clear()
+            check.tap()
+            expect(page.locator("[data-el=state]")).to_have_text("连接已断开")
+            expect(box).to_have_value("")
+            expect(question).to_have_text("")
+            self.assertNotIn("授权取消后必须清空", page.locator("body").inner_text())
+            self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))

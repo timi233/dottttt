@@ -37,6 +37,8 @@ class DesktopOutboundLaunch:
 
     The callback runs on the service startup thread and must return promptly.
     It may pass this opaque handle to the native main thread, not to the Web.
+    staged_scope is the optional exact separately confirmed LOCAL coordinator
+    owner grant. It cannot replace the transport's independent delivery verifier.
     """
 
     workspace: str
@@ -47,6 +49,7 @@ class DesktopOutboundLaunch:
     model_port: int
     on_owner_ready: object = None
     workspace_target: _LocalOutboundWorkspace | None = field(default=None, kw_only=True)
+    staged_scope: object = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -86,6 +89,16 @@ def _target_matches(launch, db):
             and target.matches_file(db, verify_private=True))
 
 
+def _staged_matches(launch):
+    stage, target = launch.staged_scope, launch.workspace_target
+    if stage is None:
+        return True
+    from mobile_coordinator_service import StagedCoordinatorScope
+    return (type(stage) is StagedCoordinatorScope and type(target) is _LocalOutboundWorkspace
+            and _concrete_https(launch.transport)
+            and stage.matches_scope(launch.workspace, launch.peer, launch.coordinator, target.thread_id))
+
+
 def prepare_desktop_outbound(launch, *, workspace_db=None):
     """Validate before service startup, without polling or contacting the model."""
     if (type(launch) is not DesktopOutboundLaunch or type(launch.peer) is not DesktopOutboundPeer
@@ -104,6 +117,8 @@ def prepare_desktop_outbound(launch, *, workspace_db=None):
             raise ValueError("出站连接和将要授权的范围不一致。")
     elif not _matches(_ORIGIN, launch.coordinator, 261):
         raise ValueError("需要明确指定且已验证的本机出站会话配置。")
+    if not _staged_matches(launch):
+        raise ValueError("尚未独立确认这个本地转发授权。")
     model = LoopbackMobileTextProvider(launch.model_name, launch.model_port, enabled=True, timeout_seconds=8)
     return model
 
@@ -122,7 +137,9 @@ class DesktopOutboundRuntime:
         self._gate, self._stopped = Lock(), Event()
         self._selection = None
         self._approved = False
-        self._target = launch.workspace_target
+        self._target, self._staged_scope = launch.workspace_target, launch.staged_scope
+        if not _staged_matches(launch):
+            raise ValueError("尚未独立确认这个本地转发授权。")
         if self._target is not None or _concrete_https(launch.transport):
             if not _target_matches(launch, workbench.db_path) or not self._store_matches_target():
                 raise ValueError("手机续聊的本机工作区不一致。")
@@ -147,6 +164,9 @@ class DesktopOutboundRuntime:
             if (launch is not pinned_launch or self._model is not pinned_provider
                     or review.model_name != launch.model_name or review.model_port != launch.model_port):
                 return False
+        stage = self._staged_scope
+        if stage is not launch.staged_scope or (stage is not None and not stage.live()):
+            return False
         if self._target is not launch.workspace_target or (self._target is not None
                 and (not self._target.matches_launch(launch)
                      or not self._target.matches_file(self._workbench.db_path, verify_private=False))):
@@ -159,6 +179,12 @@ class DesktopOutboundRuntime:
 
     def _retire_locked(self):
         selection, self._selection = self._selection, None
+        stage = self._staged_scope
+        if stage is not None and (selection is not None or self._stopped.is_set()):
+            # Only an in-memory cutoff under the desktop gate. The worker
+            # drains the exact coordinator grant outside it.
+            stage.signal_cancel()
+            self._stopped.set()
         if selection is not None:
             selection[1].close()
         if self._approved:
@@ -180,7 +206,9 @@ class DesktopOutboundRuntime:
             deadline = review.expires if monotonic() < review.expires else None
         else:
             deadline = selection[1].active_deadline()
-        transport = self._launch.transport
+        stage, transport = self._staged_scope, self._launch.transport
+        if deadline is not None and stage is not None:
+            deadline = min(deadline, float(stage.expires))
         if deadline is not None and _concrete_https(transport):
             deadline = min(deadline, transport.expires)
         if deadline is None or monotonic() >= deadline:
@@ -213,12 +241,17 @@ class DesktopOutboundRuntime:
             client = open_desktop_outbound_client(
                 enabled=True, workspace=opt.workspace, assistant=self._assistant, workbench=self._workbench,
                 local_model=self._model, peer=opt.peer, thread_id=thread_id, transport=opt.transport,
-                _workspace_target=self._target)
+                _workspace_target=self._target, _staged_scope=self._staged_scope)
             if client is None:
                 return None
             deadline = client.review.expires
             if _concrete_https(opt.transport):
                 deadline = min(deadline, opt.transport.expires)
+            if self._staged_scope is not None:
+                deadline = min(deadline, float(self._staged_scope.expires))
+            if monotonic() >= deadline:
+                client.close()
+                return None
             review = DesktopOutboundReview(opt.peer, opt.workspace, thread_id, title, uuid4().hex,
                                            deadline, opt.coordinator.removeprefix("https://"),
                                            opt.model_name, opt.model_port)
@@ -264,12 +297,46 @@ class DesktopOutboundRuntime:
             if self._deadline_locked(review) is None:
                 return False
             self._retire_locked()
-            return True
+        if self._staged_scope is not None:
+            self._staged_scope.cancel()
+        return True
+
+    def _activation_snapshot(self, review, client):
+        # Run the stronger filesystem preflight outside the runtime gate. The
+        # regular store/publication guards also independently recheck it.
+        if not self._target.matches_file(self._workbench.db_path, verify_private=True):
+            return None
+        with self._gate:
+            deadline = self._deadline_locked(review)
+            if deadline is None or not self._approved or self._selection[1] is not client:
+                return None
+            route = client.confirmed_route()
+            if route is None:
+                return None
+            return route, deadline
 
     def _run(self, review, client):
         # One worker and one turn at a time. No GUI/SQLite transaction is held
         # during adapter I/O, and application shutdown does not wait on it.
         try:
+            stage = self._staged_scope
+            if stage is not None:
+                snapshot = self._activation_snapshot(review, client)
+                if snapshot is None:
+                    return
+                route, deadline = snapshot
+                # Only the already-approved native route reaches this local
+                # control plane, never credentials, operation text or replies.
+                try:
+                    accepted = stage.activate(route, expires=deadline)
+                except Exception:
+                    # No admission on an unconfirmed local control outcome.
+                    return
+                if accepted is not True:
+                    return
+                after = self._activation_snapshot(review, client)
+                if after is None or after[0] is not route:
+                    return
             while self.state(review) == "active":
                 client.run_once()
                 if self._stopped.wait(_POLL_DELAY):
@@ -284,6 +351,8 @@ class DesktopOutboundRuntime:
             # is already inside the trusted transport it may return later,
             # but it cannot perform another store action under a stale grant.
             self._retire_locked()
+        if self._staged_scope is not None:
+            self._staged_scope.cancel()
         transport = self._launch.transport
         if _concrete_https(transport):
             transport.close()

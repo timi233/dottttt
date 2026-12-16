@@ -9,6 +9,7 @@ LAN, automatic registration, external relay, or app startup hook here. The
 coordinator sees plaintext. Only short-lived, one-generation state is held;
 durable operation deduplication stays with the desktop's own store.
 """
+from dataclasses import dataclass, field
 from email.utils import formatdate
 import json
 from pathlib import Path
@@ -21,14 +22,16 @@ from time import monotonic
 from types import MappingProxyType
 
 from mobile_coordinator_device_proof import open_desktop_verifier
-from mobile_coordinator_mailbox import open_coordinator_mailbox, _scope
+from mobile_coordinator_mailbox import open_coordinator_mailbox, _scope, _timestamp
 from mobile_first_party_host import (_asset_bundle, _bounded_recv, _LIMITS, _MAX_HEAD,
                                      _PHONE_ROOT, _Server, _tls_file)
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_loopback_text_provider import _non_json_number, _unique_object
+from mobile_outbound_client import _ApprovedRoute
 from mobile_outbound_identity import _ORIGIN
-from mobile_outbound_https import _MAX_BODY, _SECONDS
+from mobile_outbound_https import _MAX_BODY, _SECONDS, _scope as _route_scope
+from mobile_outbound_owner import DesktopOutboundPeer, _SHARE_SECONDS
 from mobile_readonly_protocol import MobileWireReply, _DENIED, _fields, _reply
 from mobile_sessions import MAX_DEVICES, SessionContext
 
@@ -36,6 +39,8 @@ from mobile_sessions import MAX_DEVICES, SessionContext
 _LOOPBACK = "127.0.0.1"
 _HEARTBEAT = 12.0  # Longer than one bounded native model turn; not instant disconnect detection.
 _DESKTOP_SCOPE = ("deployment", "desktop", "workspace")
+_STAGE_LABELS = ("deployment", "desktop", "device", "session", "workspace", "thread_id")
+_STAGE_FIELDS = frozenset(_STAGE_LABELS)
 _ACK = "/api/mobile/chat/ack"
 _LINE = re.compile(rb"POST /v1/desktop/(poll|ready|publish) HTTP/1\.1")
 _LENGTH = re.compile(r"[1-9][0-9]{0,5}")
@@ -201,6 +206,47 @@ class _PhoneMailbox:
         self._service.revoke()
 
 
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
+class StagedCoordinatorScope:
+    """One in-process operator permit, not a token or HTTP credential.
+
+    Only the actual stage object held by its local coordinator can perform an
+    action. The desktop runtime supplies the native, already approved route.
+    The stop signal is fast; cancel() also drains the local commit fence.
+    """
+
+    _service: object
+    _labels: tuple
+    _origin: str
+    _expires: float
+    _cancelled: Event = field(default_factory=Event, init=False)
+
+    @property
+    def expires(self):
+        return self._expires
+
+    def live(self):
+        """Cheap local stop signal and expiry; not a delivery authorization check."""
+        return not self._cancelled.is_set() and monotonic() < self._expires
+
+    def matches_scope(self, workspace, peer, coordinator, thread_id):
+        return (self.live()
+                and type(workspace) is str and type(peer) is DesktopOutboundPeer
+                and type(coordinator) is str and coordinator == self._origin
+                and type(thread_id) is str and self._labels == (
+                    peer.deployment, peer.desktop, peer.device, peer.session, workspace, thread_id))
+
+    def activate(self, route, *, expires=None):
+        return self._service._activate_stage(self, route, expires)
+
+    def signal_cancel(self):
+        self._cancelled.set()
+
+    def cancel(self):
+        self.signal_cancel()
+        self._service._cancel_stage(self)
+
+
 class LoopbackCoordinator:
     def __init__(self, pin, verifier):
         self._pin, self._proof = pin, verifier
@@ -212,6 +258,8 @@ class LoopbackCoordinator:
         self._scope = self._box = self._ref = self._seen = None
         self._spent = False
         self._generation_deadline = 0.0
+        self._stage = self._derive_authorize = None
+        self._stage_claimed = False
         self._phone_box = _PhoneMailbox(self)
 
     @property
@@ -276,19 +324,18 @@ class LoopbackCoordinator:
             if server is not self._phone_server:
                 server.server_close()
 
-    def approve_scope(self, scope, *, expires=None, authorize=None, confirmed=False):
-        """Register exactly one native owner-approved generation, not a wire action."""
-        with self._lock:
-            if (confirmed is not True or self._stop.is_set() or self._spent or not _scope(scope)
-                    or scope["device"] in self._retired_devices or not self._paired(scope["device"])
-                    or any(scope[field] != getattr(self._pin, field) for field in _DESKTOP_SCOPE)):
+    def _matches_desktop(self, scope):
+        return all(scope[field] == getattr(self._pin, field) for field in _DESKTOP_SCOPE)
+
+    def _set_box(self, scope, expires, authorize):
+        if not self._paired(scope["device"]):
+            return False
+        ref = object()
+        with self._proof.activity() as live:
+            if live is not True or (self._stage is not None and not self._stage_current(self._stage)):
                 return False
-            ref = object()
-            with self._proof.activity() as live:
-                if live is not True:
-                    return False
-                box = open_coordinator_mailbox(enabled=True, scope=scope, desktop=self._proof.handle,
-                                                phone=ref, expires=expires, authorize=authorize)
+            box = open_coordinator_mailbox(enabled=True, scope=scope, desktop=self._proof.handle,
+                                           phone=ref, expires=expires, authorize=authorize)
             if box is None:
                 return False
             self._spent = True
@@ -296,10 +343,90 @@ class LoopbackCoordinator:
             self._generation_deadline = expires
             return True
 
+    def approve_scope(self, scope, *, expires=None, authorize=None, confirmed=False):
+        """Register one already approved generation in trusted local code.
+
+        For an optional coordinated native desktop launch, use stage_scope.
+        This method is not reachable from either network listener.
+        """
+        with self._lock:
+            if (confirmed is not True or self._stop.is_set() or self._spent or not _scope(scope)
+                    or scope["device"] in self._retired_devices or not self._matches_desktop(scope)):
+                return False
+            return self._set_box(scope, expires, authorize)
+
+    def stage_scope(self, scope, *, expires=None, derive_authorize=None, confirmed=False):
+        """Prepare one existing paired phone and selected route, without granting SEND.
+
+        Trusted local operator code only; the six labels never come from a
+        request. The independent, bounded derive_authorize(full_scope) returns
+        a pure operation gate, not a blanket allow. It runs outside service
+        and enrollment locks. The actual native review supplies generation.
+        """
+        if (confirmed is not True or type(scope) is not dict or scope.keys() != _STAGE_FIELDS
+                or not all(type(k) is str for k in scope)
+                or not _scope(dict(scope, generation="0" * 32)) or not callable(derive_authorize)
+                or not _timestamp(expires)):
+            return None
+        scope = scope.copy()
+        with self._lock:
+            now = monotonic()
+            if (self._stop.is_set() or self._spent or not self._matches_desktop(scope)
+                    or scope["device"] in self._retired_devices or self._pairing is None
+                    or not now < expires <= now + _SHARE_SECONDS or not self._paired(scope["device"])):
+                return None
+            with self._proof.activity() as live:
+                now = monotonic()
+                if live is not True or not now < expires <= now + _SHARE_SECONDS:
+                    return None
+                stage = StagedCoordinatorScope(self, tuple(scope[field] for field in _STAGE_LABELS),
+                                               self.desktop_origin, expires)
+                self._stage, self._derive_authorize = stage, derive_authorize
+                self._spent = True
+                return stage
+
+    def _stage_current(self, stage):
+        return not self._stop.is_set() and stage is self._stage and stage.live()
+
+    def _activate_stage(self, stage, route, expires):
+        with self._lock:
+            if not self._stage_current(stage) or self._stage_claimed:
+                return False
+            self._stage_claimed = True
+            if (type(route) is not _ApprovedRoute
+                    or not stage.matches_scope(route.workspace, route.peer, self.desktop_origin, route.thread_id)
+                    or not _timestamp(route.expires) or (expires is not None and not _timestamp(expires))):
+                self._retire()
+                return False
+            scope = _route_scope(route)
+            deadline = min(stage._expires, route.expires, expires if expires is not None else route.expires)
+            if not _scope(scope) or monotonic() >= deadline:
+                self._retire()
+                return False
+            derive, self._derive_authorize = self._derive_authorize, None
+        try:
+            authorize = derive(scope.copy())
+        except Exception:
+            authorize = None
+        with self._lock:
+            if self._stage_current(stage) and callable(authorize) and self._set_box(scope, deadline, authorize):
+                return True
+            if self._stage is stage:
+                self._retire()
+            return False
+
+    def _cancel_stage(self, stage):
+        with self._lock:
+            if self._stage is stage:
+                self._retire()
+
     def _retire(self):
         if self._box is not None:
             self._box.close()
         self._spent = True
+        if self._stage is not None:
+            self._stage.signal_cancel()
+        self._stage = self._derive_authorize = None
         self._scope = self._box = self._ref = self._seen = None
 
     def revoke(self):
@@ -311,7 +438,8 @@ class LoopbackCoordinator:
         if type(device_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", device_id):
             return False
         with self._lock:
-            if self._scope is not None and self._scope["device"] == device_id:
+            if ((self._scope is not None and self._scope["device"] == device_id)
+                    or (self._stage is not None and self._stage._labels[2] == device_id)):
                 self._retire()
             elif len(self._retired_devices) >= MAX_DEVICES:
                 self._retire()
@@ -326,7 +454,9 @@ class LoopbackCoordinator:
             return False
 
     def _live(self):
-
+        if self._stage is not None and not self._stage_current(self._stage):
+            self._retire()
+            return False
         if self._stop.is_set() or self._box is None:
             return False
         now = monotonic()

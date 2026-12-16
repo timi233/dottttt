@@ -24,6 +24,14 @@ const NOTICE = {
   retrieving: ['电脑已收到消息', '正在取回回复，不用重发。'],
   waiting: ['电脑已收到消息', '回复还没就绪。稍后点「查看回复」，不用重发。'],
   retry: ['连接暂时中断', '还不能确定是否送达。请先点「查看回复」，不用另发一条。'],
+  relayQueued: ['尚未确认送达', '已交给转发服务，等待电脑取走。点「查看回复」只查这条消息。'],
+  relayUnconfirmed: ['尚未确认送达', '转发已开始，电脑尚未确认收到。无需重新发送。'],
+  relayExpired: ['未送达，等待超时', '电脑没有取走这条消息。原文可手动取回为草稿。'],
+  relayUnknown: ['送达结果未知', '先在电脑核对。本页不会重发原消息。'],
+  relayClaimed: ['回复已被取回', '这一条回复已结束，不会重复领取。'],
+  relayDraft: ['已取回为草稿', '留在本页，尚未发送。内容确认后可以手动发送。'],
+  relayBusy: ['本次没有发送', '这个会话还有请求未结束。草稿留在本页，稍后可手动发送。'],
+  relayFull: ['本次没有发送', '这次授权的发送次数已用完。草稿留在本页，请在电脑核对授权。'],
   readInterrupted: ['暂未取回回复', '稍后点「查看回复」，只查询这条消息，不会重新发送。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
@@ -39,7 +47,9 @@ const title = document.getElementById('connection-title');
 const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
 const pairLink = document.getElementById('connection-pair');
-const composer = mountMobileConversationComposer(root);
+const composer = mountMobileConversationComposer(root, {
+  onReturnToEditor: coordinated ? key => render(key === 'revise' ? 'relayDraft' : 'ready') : undefined,
+});
 const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
 
 let link = null, previous = null, probe = null, pendingRestore = null;
@@ -48,12 +58,11 @@ const offline = () => ({status: 'offline'});
 
 function render(state) {
   const [label, message] = NOTICE[state];
-  title.textContent = coordinated && state === 'waiting' ? '尚未确认送达' : label;
+  title.textContent = label;
   const coordinatorCopy = {
     ready: '本条消息与回复会经过转发服务，该服务可以读取。完整会话保存在电脑。',
-    unavailable: '请先配对，并在电脑确认续聊权限；电脑也必须在线。未配对时可打开配对页。',
+    unavailable: '已配对的话，请在电脑确认要续聊的会话并保持在线，再点「检查连接」。还没配对，可以先打开配对页。',
     offline: '暂时联系不到转发服务。检查此设备网络后再试，不会自动发送。',
-    waiting: '转发服务已接收，但尚不能确认电脑收到。请稍后查看回复。',
     retry: '无法确定电脑是否收到。可以查看本次操作的状态，不会自动发送。',
   };
   detail.textContent = coordinated ? coordinatorCopy[state] || message : message;
@@ -754,19 +763,23 @@ async function dispatch(route, requestData) {
     return offline();
   }
   const data = result.payload;
-  if (coordinated && exactFields(data, ['state'])) {
-    if (data.state === 'waiting' || data.state === 'unconfirmed') {
-      render('waiting');
-      return {state: 'queued'};
-    }
-    if (['unknown', 'expired', 'acknowledged'].includes(data.state)) {
-      render('retry');
-      return {state: 'relay_unknown'};
+  if (coordinated && exactFields(data, ['state']) && typeof data.state === 'string') {
+    const receipts = {
+      waiting: ['relayQueued', 'queued'],
+      unconfirmed: ['relayUnconfirmed', 'relay_unconfirmed'],
+      expired: ['relayExpired', 'relay_expired'],
+      unknown: ['relayUnknown', 'relay_unknown'],
+      acknowledged: ['relayClaimed', 'relay_claimed'],
+    };
+    if (Object.hasOwn(receipts, data.state)) {
+      const [notice, state] = receipts[data.state];
+      render(notice);
+      return {state};
     }
     if (sending && data.state === 'reply') return {state: 'complete'};
     if (sending && !replay && ['busy', 'full'].includes(data.state)) {
       current.operation = null;
-      render('unsent');
+      render(data.state === 'busy' ? 'relayBusy' : 'relayFull');
       return SEND_NOT_STARTED;
     }
   }

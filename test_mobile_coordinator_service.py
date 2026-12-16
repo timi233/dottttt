@@ -18,7 +18,7 @@ from uuid import uuid4
 from evidence.mobile.test_outbound_transport_acceptance import _certificates, _der, _HOST
 from mobile_coordinator_device_proof import DesktopCertificatePin, enroll_desktop_certificate, revoke_desktop_certificate
 from mobile_coordinator_phone import ACK_ROUTE, open_coordinator_phone_adapter
-from mobile_coordinator_service import open_loopback_coordinator
+from mobile_coordinator_service import StagedCoordinatorScope, open_loopback_coordinator
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
@@ -153,7 +153,7 @@ class RealLoopbackCoordinator(unittest.TestCase):
         self.assertIsNone(box.read(ref, self.op))
         self.assertFalse(self.approve())
 
-    def browser(self):
+    def pair_phone(self):
         sessions = MobileSessionStore(self.assets / (uuid4().hex + ".sqlite"), self.pin.workspace)
         self.assertTrue(self.service.open_phone(
             confirmed=True, certfile=self.assets / "primary.pem", keyfile=self.assets / "primary.key",
@@ -195,9 +195,12 @@ class RealLoopbackCoordinator(unittest.TestCase):
         self.device, = sessions.devices()
         self.context = SessionContext(self.device, self.pin.workspace)
         self.transport, self.route = self.desktop()
+        return post, cookie.partition(";")[0]
+
+    def browser(self):
+        post, cookie = self.pair_phone()
         self.assertTrue(self.approve())
         self.assertIsNone(self.transport.poll_verified(self.route))
-        cookie = cookie.partition(";")[0]
         status, boot, _ = post(BOOTSTRAP_ROUTE, {}, cookie=cookie)
         self.assertEqual(status, 200)
         op = {"thread_id": self.thread, "operation_id": self.op}
@@ -266,3 +269,98 @@ class RealLoopbackCoordinator(unittest.TestCase):
                 proceed.set()
             with self.assertRaises(RemoteDisconnected):
                 pending.result(timeout=3)
+
+
+    def stage(self, **changes):
+        six = _scope(self.route)
+        six.pop("generation")
+        return self.service.stage_scope(six, **{
+            "expires": monotonic() + 45, "derive_authorize": lambda _: self.allowed,
+            "confirmed": True, **changes,
+        })
+
+    def test_staged_route_remains_denied_until_native_approval_and_first_tls_poll(self):
+        self.assertIsNone(self.stage())  # a live enrolled desktop alone is not a paired handset
+        post, cookie = self.pair_phone()
+        built = Mock(side_effect=lambda scope: self.allowed)
+        self.assertIsNone(self.stage(confirmed=False))
+        stage = self.stage(derive_authorize=built)
+        self.assertIs(type(stage), StagedCoordinatorScope)
+        self.assertTrue(stage.live())
+        self.assertTrue(stage.matches_scope(self.route.workspace, self.route.peer, self.service.desktop_origin,
+                                            self.route.thread_id))
+        self.assertFalse(stage.matches_scope(self.route.workspace, self.route.peer, self.service.desktop_origin,
+                                             uuid4().hex))
+        self.assertIsNone(self.stage())
+        self.assertFalse(self.approve())  # no switching to the old direct scope primitive
+        self.assertEqual(post(BOOTSTRAP_ROUTE, {}, cookie=cookie)[0], 403)
+        with self.assertRaises(ConnectionError):
+            self.transport.poll_verified(self.route)
+        built.assert_not_called()
+        self.transport, self.route = self.desktop()
+        self.assertTrue(stage.activate(self.route, expires=monotonic() + 25))
+        self.assertFalse(stage.activate(self.route))
+        built.assert_called_once_with(_scope(self.route))
+        self.assertEqual(post(BOOTSTRAP_ROUTE, {}, cookie=cookie)[0], 403)
+        self.assertIsNone(self.transport.poll_verified(self.route))
+        self.assertEqual(post(BOOTSTRAP_ROUTE, {}, cookie=cookie)[0], 200)
+        box, ref = self.phone()
+        self.assertIsNone(box.submit(ref, self.op, "未获批准的不同正文"))
+        self.assertEqual(box.submit(ref, self.op, self.prompt), "waiting")
+        self.assertEqual(self.transport.poll_verified(self.route).operation_id, self.op)
+        stage.cancel()
+        self.assertFalse(stage.live())
+        self.assertIsNone(box.read(ref, self.op))
+
+    def test_mismatched_trusted_activation_consumes_permit_without_other_scope(self):
+        self.pair_phone()
+        stage = self.stage()
+        wrong = replace(self.route, thread_id=uuid4().hex)
+        self.assertFalse(stage.activate(wrong))
+        self.assertFalse(stage.activate(self.route))
+        self.assertFalse(stage.live())
+        self.assertIsNone(self.stage())
+        self.assertFalse(self.approve())
+
+    def test_staged_expiry_is_permanent_and_does_not_create_box(self):
+        self.pair_phone()
+        stage = self.stage()
+        with patch("mobile_coordinator_service.monotonic", return_value=stage.expires):
+            self.assertFalse(stage.live())
+            self.assertFalse(stage.activate(self.route))
+            self.service._tick()
+        self.assertFalse(stage.activate(self.route))
+        self.assertIsNone(self.stage())
+
+    def test_desktop_enrollment_revoked_between_staging_and_native_activation(self):
+        self.pair_phone()
+        stage = self.stage()
+        self.assertTrue(revoke_desktop_certificate(**self.registry))
+        self.assertFalse(stage.activate(self.route))
+        self.assertIsNone(self.service.resolve(self.context))
+        self.assertFalse(stage.live())
+
+    def test_operator_cancel_during_deferred_builder_does_not_commit(self):
+        self.pair_phone()
+        parked, proceed = Event(), Event()
+
+        def derive(scope):
+            parked.set()
+            if not proceed.wait(3):
+                raise TimeoutError("test did not resume staged owner")
+            self.assertEqual(scope, _scope(self.route))
+            return self.allowed
+
+        stage = self.stage(derive_authorize=derive)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(stage.activate, self.route)
+            try:
+                self.assertTrue(parked.wait(2))
+                stage.signal_cancel()
+                stage.cancel()
+                self.assertFalse(stage.live())
+            finally:
+                proceed.set()
+            self.assertFalse(pending.result(timeout=3))
+        self.assertIsNone(self.service.resolve(self.context))
+        self.assertIsNone(self.stage())

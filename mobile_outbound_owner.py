@@ -106,8 +106,10 @@ class _StoreRetirement:
 
 
 class _DesktopOutboundOwner:
-    def __init__(self, workspace, assistant, workbench, local_model, retirement, workspace_target):
+    def __init__(self, workspace, assistant, workbench, local_model, retirement, workspace_target,
+                 staged_scope, staged_deadline):
         self._workspace_target = workspace_target
+        self._staged_scope, self._staged_deadline = staged_scope, staged_deadline
         self._retirement = retirement
         self._workspace, self._assistant, self._workbench = workspace, assistant, workbench
         self._provider = local_model
@@ -139,7 +141,12 @@ class _DesktopOutboundOwner:
     def _expire_locked(self, now):
         # Polling may outlive an otherwise current review. Recheck here too,
         # before accepting a delivery, using the store or releasing a reply.
+        # A coordinator may revoke during inference without a desktop UI
+        # tick. Sample its exact in-process cutoff before each short SQLite
+        # admission and final take. The probe is only Event + clock.
+        stage = self._staged_scope
         if (self._workbench.stop.is_set() or self._retirement.retired.is_set()
+                or (stage is not None and (now >= self._staged_deadline or not stage.live()))
                 or not matches_outbound_model(self._provider, *self._target)):
             self._closed = True
         if self._closed:
@@ -331,7 +338,7 @@ class _DesktopOutboundOwner:
 
 def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None,
                                 workbench=None, local_model=None, _retirement=None,
-                                _workspace_target=None):
+                                _workspace_target=None, _staged_scope=None, _staged_deadline=None):
     """Called once by trusted native startup. Default construction is inert."""
     if enabled is not True:
         return None
@@ -344,4 +351,9 @@ def open_desktop_outbound_owner(*, enabled=False, workspace=None, assistant=None
     if _workspace_target is not None and (
             type(_workspace_target) is not _LocalOutboundWorkspace or _workspace_target.workspace != workspace):
         raise ValueError("invalid selected workspace")
-    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement, _workspace_target)
+    if _staged_scope is not None:
+        from mobile_coordinator_service import StagedCoordinatorScope
+        if type(_staged_scope) is not StagedCoordinatorScope or type(_staged_deadline) is not float:
+            raise ValueError("invalid selected coordinator scope")
+    return _DesktopOutboundOwner(workspace, assistant, workbench, local_model, _retirement,
+                                 _workspace_target, _staged_scope, _staged_deadline)

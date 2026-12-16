@@ -481,7 +481,7 @@ def _real_browser(context, origin, relay, desktop_for, db, thread, other, starte
     with handset.expect_response(origin + SEND_ROUTE) as sent:
         safe("[data-el=send]").tap()
     ensure(sent.value.status == 200 and len(operations) == 1, "browser send was not accepted")
-    expect(safe("[data-el=state]")).to_have_text("尚未确认送达")
+    expect(safe("[data-el=state]")).to_have_text("等待电脑接收")
     ensure(started.wait(4), "desktop did not call its isolated local model adapter")
     expect(safe("[data-el=reply]")).to_have_text("")
     ensure(captured() == [[{"role": "user", "content": PROMPT}]], "model received an unexpected context or count")
@@ -501,7 +501,7 @@ def _real_browser(context, origin, relay, desktop_for, db, thread, other, starte
     _desktop_snapshot(desktop_handle.ready["port"], thread, other)
     expect(safe("[data-el=check]")).to_be_visible()
     safe("[data-el=check]").tap()
-    expect(safe(".mc-shell")).to_have_attribute("data-phase", "offline")
+    expect(safe(".mc-shell")).to_have_attribute("data-phase", "relay_read_interrupted")
     expect(safe("[data-el=reply]")).to_have_text("")
     ensure(first_reply == [True], "the browser read interruption never happened")
     with handset.expect_response(origin + ACK) as receipt, handset.expect_response(origin + REPLY_ROUTE) as read:

@@ -46,6 +46,15 @@ _MATCH_ZH_END = re.compile(
 _MATCH_EN = re.compile(
     rf"which (?:of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??)?{_NAT_EN_FILES} "
     rf"list (?P<field>{_NAT_QUOTED.pattern}) as +", _FLAGS)
+_COVERAGE_HELP = ("请一次指定一个原文字段，例如：哪些附件缺少「负责人」字段？"
+                  "只核对字段是否存在，不筛选部分附件。")
+_COVERAGE_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:(?:这)? *(?P<count>{_CN_NUMBER}) *份(?:附件|文件)(?:里|中)[，, ]*)?"
+    rf"哪(?:些|一?份|几份)(?:附件|文件)(?:缺少|缺了|没有) *(?P<field>{_NAT_QUOTED.pattern}|"
+    rf"{'|'.join(sorted(_CN_PLAIN_FIELDS))}) *字段 *")
+_COVERAGE_EN = re.compile(
+    rf"which (?:of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??)?{_NAT_EN_FILES} "
+    rf"(?:are missing|lack|do not contain) (?:the )?(?P<field>{_NAT_QUOTED.pattern}) field *", _FLAGS)
 
 
 def _match_question(text):
@@ -63,6 +72,18 @@ def _match_question(text):
             except ValueError:
                 raise ValueError(_MATCH_HELP) from None
             return label, count, quoted[0][1:-1]
+    return None
+
+
+def _coverage_question(text):
+    for head, end in ((_COVERAGE_ZH, _MATCH_ZH_END), (_COVERAGE_EN, _EN_END)):
+        if matched := head.match(text):
+            if len(text) > 256 or _unsafe(text) or not end.fullmatch(text, matched.end()):
+                raise ValueError(_COVERAGE_HELP)
+            try:
+                return _natural_label(matched["field"], _CN_PLAIN_FIELDS), _source_count(matched["count"])
+            except ValueError:
+                raise ValueError(_COVERAGE_HELP) from None
     return None
 
 
@@ -188,6 +209,9 @@ class EvidencePacket:
     @classmethod
     def parse(cls, instruction):
         text = instruction.strip()
+        coverage = _coverage_question(text)
+        if coverage:
+            return FieldCoverage(*coverage)
         exact = _match_question(text)
         if exact:
             return cls(*exact)
@@ -263,3 +287,48 @@ class EvidencePacket:
                     "忽略字段和值两端的空格和制表符，区分大小写，按完整值匹配，不推断含义。")
         return "\n\n".join([summary, boundary, *(r.render(self.field) for r in matches),
                               *negatives, *unknowns])
+
+
+class FieldCoverage(EvidencePacket):
+    """Negative evidence is a full-file scan, not an imaginary source line."""
+    def report(self, *, expected):
+        try:
+            rows = self.rows(expected=expected)
+        except ValueError as exc:
+            return f"未给出缺项结论：{exc} 未调用模型。"
+        missing, present, bad_values, unresolved, details = [], [], [], [], []
+        for row, (_, raw, _) in zip(rows, self.admitted):
+            if row.witness is not None:
+                present.append(row)
+                # This question only asks about absence. Omit private values
+                # that need not be included in a readout or its export.
+                details.append(f"字段存在 · {row.witness.reference()}\nSHA-256：{row.sha256}")
+            elif (row.filename and row.filename.lower().endswith((".txt", ".log", ".md"))
+                  and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")):
+                unresolved.append(row)
+                details.append(f"无法判定 · 附件 {row.attachment} · {row.filename}：没有正文"
+                               f"\nSHA-256：{row.sha256}")
+            elif row.reason == "missing":
+                title = f"附件 {row.attachment} · {row.filename}"
+                missing.append(row)
+                details.append(f"缺少字段 · {title} · 已核对全文 UTF-8 字节 [0,{len(raw)})"
+                               f"\nSHA-256：{row.sha256}")
+            elif row.reason in ("conflict", "incomplete"):
+                bad_values.append(row)
+                details.append("字段存在，值需核对 · " + row.render(self.field))
+            else:
+                unresolved.append(row)
+                details.append("无法判定 · " + row.render(self.field))
+
+        if missing:
+            answer = f"缺少「{self.field}」字段：" + "、".join(f"附件 {r.attachment}" for r in missing) + "。"
+        elif present or bad_values:
+            answer = f"能判定的附件中，没有缺少「{self.field}」字段的。"
+        else:
+            answer = f"没有能判定「{self.field}」是否缺少的附件。"
+        summary = (f"{answer}\n{expected} 份中 {len(missing)} 份缺少，"
+                   f"{len(present)} 份有可核对的值，{len(bad_values)} 份有字段但值需核对，"
+                   f"{len(unresolved)} 份无法判定。")
+        boundary = ("核对依据 · 未调用模型\n仅核对逐行“字段：值”的 UTF-8 TXT、LOG 或 MD，"
+                    "字段名区分大小写。原件无正文、值无效或有冲突、格式不支持，不算缺少字段。")
+        return "\n\n".join([summary, boundary, *details])

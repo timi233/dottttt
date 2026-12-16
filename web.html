@@ -41,7 +41,8 @@
 <button type="button" id="useLiteral" class="secondary">插入字段查询格式</button>
 <h3>逐份比对原文字段</h3><p class="muted">至少两份附件，且每个非空行都是“字段：值”。逐份列出证据，标明缺项和冲突，不从多个值中代选。</p>
 <ul class="compare-examples"><li><code id="compareZh">这几份附件里的「负责人」和「截止日期」一致吗？哪份缺了？</code><button type="button" class="secondary" data-compare-example="compareZh">使用中文例句</button></li>
-<li><code id="compareEn" lang="en">Are "Owner" and "Due date" consistent across the attachments?</code><button type="button" class="secondary" data-compare-example="compareEn">使用英文例句</button></li></ul>
+<li><code id="compareEn" lang="en">Are "Owner" and "Due date" consistent across the attachments?</code><button type="button" class="secondary" data-compare-example="compareEn">使用英文例句</button></li>
+<li><code id="missingZh">哪些附件缺少「负责人」字段？</code><button type="button" class="secondary" data-compare-example="missingZh">查缺字段</button></li></ul>
 <p class="muted">想定位原文？直接问：哪些附件提到了「延期」？逐份列出命中行和出处，不调用模型。</p></details>
 <label for="prompt">任务要求</label><textarea id="prompt" rows="3" maxlength="8192" placeholder="例如：附件里的「负责人」和「截止日期」分别是什么？请注明出处。"></textarea>
 <div class="bar evidence-examples" role="group" aria-label="插入逐份核对例句" aria-describedby="evidenceHelp">
@@ -140,6 +141,9 @@ for(const button of document.querySelectorAll('[data-compare-example],[data-evid
  }
  prompt.setSelectionRange(example.length,example.length);
  if(ordering){notice('已填入例句。确认后创建任务，再选择至少两份附件。');return}
+ if(button.dataset.compareExample==='missingZh'){
+  notice('已填入例句。可换成原文字段名；字段缺失、空值或冲突会分开显示。');return
+ }
  notice(perFile?'已填入例句。可以把字段名换成原文中的名称，再创建任务。':'已填入例句。换成你要核对的字段名，添加至少两份附件。');
 };
 el('useSheet').onclick=()=>{
