@@ -35,6 +35,7 @@ MODULES = """
     attachment_numeric_comparison attachment_version_changes
     desktop desktop_local_model_settings feishu_intake file_watch file_watch_workbench inbox
     literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
+    mobile_coordinator_device_proof mobile_coordinator_mailbox mobile_coordinator_service
     mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments
     mobile_first_party_chat mobile_first_party_context mobile_first_party_host
     mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_loopback_text_provider

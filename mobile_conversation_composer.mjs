@@ -5,8 +5,10 @@ const MAX_REPLY = 16000;
 const MAX_UTF8 = 32768;
 const OP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CONTROLS = ['isPaired', 'subscribeRevocation', 'submit', 'readReply'];
-const RELAY_PENDING = new Set(['queued', 'relay_unconfirmed']);
-const RELAY_TERMINAL = new Set(['relay_expired', 'relay_unknown', 'relay_claimed']);
+const RELAY_PENDING = new Set(['relay_review', 'queued', 'relay_unconfirmed']);
+const RELAY_TERMINAL = new Set(['relay_declined', 'relay_expired', 'relay_review_expired', 'relay_unknown', 'relay_claimed']);
+const RELAY_RECOVER = new Set(['relay_declined', 'relay_expired', 'relay_review_expired']);
+const FINISHED = new Set(['done', 'relay_unknown', 'relay_claimed']);
 const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired',
   ...RELAY_PENDING, ...RELAY_TERMINAL]);
 // A local transport-only sentinel: JSON returned by the server must never
@@ -54,6 +56,10 @@ const COPY = Object.freeze({
   ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
   unsent: ['草稿未发送', '内容仍留在本页。确认可发送后，请手动点「发送」。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
+  relay_review: ['等待人工确认', '消息还没进入电脑上的对话。可以查看进展，不用重发。'],
+  relay_declined: ['本次未获批准', '消息没有进入电脑上的对话。本页可查看原文，不能再次提交。'],
+  relay_review_expired: ['等待超时', '此页不能确认电脑是否已处理。可查看原文，不能重新提交。'],
+  relay_draft_held: ['原文仅供查看', '这次请求已结束。原文只留在本页，离开或断开后会清除。'],
   queued: ['等待电脑接收', '转发服务已接收，电脑还没取走。点「查看回复」只查这条消息。'],
   relay_unconfirmed: ['尚未确认送达', '转发已开始，电脑尚未确认收到。点「查看回复」不会重新发送。'],
   relay_read_interrupted: ['暂时无法查询', '原消息仍留在此页。恢复连接后点「查看回复」，不用重发。'],
@@ -92,6 +98,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       phase, draft, question: operation?.text ?? '', reply: operation?.reply ?? '',
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
       canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
+      canStartAnother: FINISHED.has(phase) && canStartAnother(link),
     });
   }
 
@@ -113,6 +120,15 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   function paired(candidate) {
     try { return candidate.transport.isPaired(candidate.capability) === true; }
     catch { return false; }
+  }
+
+  function canStartAnother(candidate) {
+    if (!candidate) return false;
+    try {
+      const allowed = candidate.transport.canStartAnother;
+      return allowed === undefined || (typeof allowed === 'function'
+        && allowed(candidate.capability) === true);
+    } catch { return false; }
   }
 
   function connect(options) {
@@ -263,18 +279,19 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   function backToEditor(recover) {
-    const expected = recover ? phase === 'relay_expired'
-      : ['done', 'relay_unknown', 'relay_claimed'].includes(phase);
+    const expected = recover ? RELAY_RECOVER.has(phase)
+      : FINISHED.has(phase) && canStartAnother(link);
     if (!expected || inFlight || !link || !operation) return false;
     if (!paired(link)) {
       disconnect({ revoked: true });
       return false;
     }
-    // Only the explicit action for verified unclaimed expiry recovers the
-    // exact original draft. Unknown delivery may start only a blank draft.
+    // Do not let a completed review reuse its one-request authorization.
+    // A lost initial receipt gives no proof the old scope is reusable.
+    const reuse = phase === 'relay_expired';
     draft = recover ? operation.text : '';
     operation = null;
-    phase = recover ? 'unsent' : 'ready';
+    phase = !recover ? 'ready' : reuse ? 'unsent' : 'relay_draft_held';
     emit();
     return true;
   }
@@ -377,7 +394,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
   const draftAttributes = [...elements.draft.attributes].filter(({name}) => name !== 'disabled')
     .map(({name, value}) => [name, value]);
   const defaultHelp = elements.help.textContent;
-  let draftWritable = false;
+  let draftActive = false;
   let composing = false;
   let keyboardFocus = null;
   function clearKeyboardFocus() {
@@ -407,24 +424,26 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
       const {phase} = machine.getView();
       if (phase === 'unsent') elements.draft.focus();
       else if (CAN_CHECK.has(phase)) elements.check.focus();
-      else if (phase === 'relay_expired') elements.revise.focus();
-      else if (phase === 'relay_unknown' || phase === 'relay_claimed') elements.again.focus();
+      else if (RELAY_RECOVER.has(phase)) elements.revise.focus();
+      else if (phase === 'relay_unknown' || phase === 'relay_claimed') {
+        (machine.getView().canStartAnother ? elements.again : elements.status).focus();
+      }
       else if (phase === 'done') elements.replyTitle.focus();
       else if (phase === 'model_unavailable') elements.status.focus();
     } finally {
       if (keyboardFocus === ticket) clearKeyboardFocus();
     }
   }
-  function replaceDraft(writable) {
+  function replaceDraft(active) {
     const old = elements.draft;
     const next = doc.createElement('textarea');
     for (const [name, value] of draftAttributes) next.setAttribute(name, value);
-    next.disabled = !writable;
+    next.disabled = !active;
     composing = false;
     old.disabled = true;
     old.value = '';
     elements.draft = next;
-    draftWritable = writable;
+    draftActive = active;
     old.replaceWith(next);
   }
   replaceDraft(false);
@@ -451,8 +470,13 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
   function paint(view) {
     if (view.phase === 'locked' || view.phase === 'revoked') clearKeyboardFocus();
     const writable = WRITABLE.has(view.phase);
-    if (draftWritable !== writable) replaceDraft(writable);
-    const [title, help] = COPY[view.phase];
+    const held = view.phase === 'relay_draft_held';
+    const active = writable || held;
+    if (draftActive !== active) replaceDraft(active);
+    elements.draft.readOnly = held;
+    const [title, explanation] = COPY[view.phase];
+    const help = view.phase !== 'done' || view.canStartAnother ? explanation
+      : '回复只显示在本页。要发新消息，请先在电脑核对续聊权限。';
     content.dataset.phase = view.phase;
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
@@ -461,7 +485,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
       ? '电脑已收到消息'
-      : view.phase === 'relay_expired' ? '未送达的消息'
+      : view.phase === 'relay_review' ? '待确认的消息'
+      : view.phase === 'relay_review_expired' ? '等待超时的消息'
+      : RELAY_RECOVER.has(view.phase) ? '未送达的消息'
       : (RELAY_PENDING.has(view.phase) || ['offline', 'uncertain', 'relay_read_interrupted', 'relay_unknown'].includes(view.phase))
         ? '送达情况未确认' : '你的消息';
     if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
@@ -476,12 +502,16 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     if (changedQuestion) expandQuestion(false);
     elements.count.textContent = view.remaining + ' 字可用';
     elements.count.hidden = !writable || !view.draft;
-    const hint = view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
+    const hint = held ? '只能查看和选择原文，不能在本次审核下重新发送。'
+      : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
     if (elements.help.textContent !== hint) elements.help.textContent = hint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
     elements.retry.hidden = !CAN_RETRY.has(view.phase);
-    elements.revise.hidden = view.phase !== 'relay_expired';
-    elements.again.hidden = !['done', 'relay_unknown', 'relay_claimed'].includes(view.phase);
+    elements.shortcut.hidden = held;
+    elements.revise.hidden = !RELAY_RECOVER.has(view.phase);
+    const reviseText = view.phase === 'relay_expired' ? '取回为草稿' : '查看原文';
+    if (elements.revise.textContent !== reviseText) elements.revise.textContent = reviseText;
+    elements.again.hidden = !view.canStartAnother;
     const againText = view.phase === 'relay_unknown' ? '写一条新消息' : '继续提问';
     if (elements.again.textContent !== againText) elements.again.textContent = againText;
     elements.actions.hidden = elements.check.hidden && elements.retry.hidden && elements.revise.hidden && elements.again.hidden;
@@ -529,7 +559,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor} = {}) {
     elements[key].addEventListener('click', () => {
       if (act()) {
         elements.draft.focus();
-        onReturnToEditor?.(key);
+        onReturnToEditor?.(key, machine.getView().canSend);
       }
     });
   }

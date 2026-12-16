@@ -37,7 +37,8 @@ _EPOCH = re.compile(r"[a-f0-9]{32}")
 _PROOF = re.compile(r"[A-Za-z0-9_-]{66}")
 _ACTIONS = frozenset({SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE})
 _PAIR = frozenset({CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE})
-_SCOPE_STATES = frozenset({"waiting", "unconfirmed", "expired", "unknown", "acknowledged"})
+_SCOPE_STATES = frozenset({"waiting", "unconfirmed", "expired", "unknown", "acknowledged",
+                           "pending_review", "declined"})
 _SEND_STATES = _SCOPE_STATES | {"reply", "busy", "full"}
 _TTL = 50
 

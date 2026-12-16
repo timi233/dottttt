@@ -24,12 +24,17 @@ const NOTICE = {
   retrieving: ['电脑已收到消息', '正在取回回复，不用重发。'],
   waiting: ['电脑已收到消息', '回复还没就绪。稍后点「查看回复」，不用重发。'],
   retry: ['连接暂时中断', '还不能确定是否送达。请先点「查看回复」，不用另发一条。'],
+  relayReview: ['等待人工确认', '这条消息还没进入电脑上的对话。稍后点「查看回复」可核对进展。'],
+  relayDeclined: ['本次未获批准', '消息没有进入电脑上的对话。可以在本页查看原文。'],
   relayQueued: ['尚未确认送达', '已交给转发服务，等待电脑取走。点「查看回复」只查这条消息。'],
   relayUnconfirmed: ['尚未确认送达', '转发已开始，电脑尚未确认收到。无需重新发送。'],
-  relayExpired: ['未送达，等待超时', '电脑没有取走这条消息。原文可手动取回为草稿。'],
+  relayExpired: ['未送达，等待超时', '这条消息没有送达。你仍可查看原文。'],
+  relayReviewExpired: ['等待超时', '请到电脑核对处理结果。你仍可查看原文，不会自动重发。'],
   relayUnknown: ['送达结果未知', '先在电脑核对。本页不会重发原消息。'],
   relayClaimed: ['回复已被取回', '这一条回复已结束，不会重复领取。'],
+  relayComplete: ['本次回复已取回', '回复只留在本页。要发新消息，请先在电脑核对续聊权限。'],
   relayDraft: ['已取回为草稿', '留在本页，尚未发送。内容确认后可以手动发送。'],
+  relayDraftHeld: ['本次请求已结束', '原文仅供查看。要再次提交，请在电脑重新开启审核。'],
   relayBusy: ['本次没有发送', '这个会话还有请求未结束。草稿留在本页，稍后可手动发送。'],
   relayFull: ['本次没有发送', '这次授权的发送次数已用完。草稿留在本页，请在电脑核对授权。'],
   readInterrupted: ['暂未取回回复', '稍后点「查看回复」，只查询这条消息，不会重新发送。'],
@@ -48,7 +53,8 @@ const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
 const pairLink = document.getElementById('connection-pair');
 const composer = mountMobileConversationComposer(root, {
-  onReturnToEditor: coordinated ? key => render(key === 'revise' ? 'relayDraft' : 'ready') : undefined,
+  onReturnToEditor: coordinated ? (key, canSend) =>
+    render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld') : undefined,
 });
 const secure = location.protocol === 'https:' && isSecureContext && typeof globalThis.crypto?.randomUUID === 'function';
 
@@ -746,7 +752,7 @@ async function dispatch(route, requestData) {
     if (!sending) token = current.reply;
   }
   if (sending && !replay) {
-    current.operation = {id: requestData.operationId, token};
+    current.operation = {id: requestData.operationId, token, ordinaryRelay: false};
     render('submitting');
   }
   const selection = {thread_id: current.thread, operation_id: requestData.operationId};
@@ -764,10 +770,18 @@ async function dispatch(route, requestData) {
   }
   const data = result.payload;
   if (coordinated && exactFields(data, ['state']) && typeof data.state === 'string') {
+    // Only the original positive SEND receipt of 'waiting' identifies a
+    // normal mailbox. A quarantined phone first receives 'pending_review'.
+    // After lost SEND, READ cannot tell those paths apart. A review ending
+    // during approval is not itself evidence of non-delivery.
+    if (sending && !replay && data.state === 'waiting') current.operation.ordinaryRelay = true;
     const receipts = {
+      pending_review: ['relayReview', 'relay_review'],
+      declined: ['relayDeclined', 'relay_declined'],
       waiting: ['relayQueued', 'queued'],
       unconfirmed: ['relayUnconfirmed', 'relay_unconfirmed'],
-      expired: ['relayExpired', 'relay_expired'],
+      expired: current.operation?.ordinaryRelay
+        ? ['relayExpired', 'relay_expired'] : ['relayReviewExpired', 'relay_review_expired'],
       unknown: ['relayUnknown', 'relay_unknown'],
       acknowledged: ['relayClaimed', 'relay_claimed'],
     };
@@ -815,7 +829,7 @@ async function dispatch(route, requestData) {
       // On lost ACK, retain the complete READ we actually received. A retry
       // of SEND with a new ID is never performed in the background.
     }
-    render('ready');
+    render(coordinated && !current.operation?.ordinaryRelay ? 'relayComplete' : 'ready');
     return data;
   }
   render(sending ? 'retry' : 'readInterrupted');
@@ -860,6 +874,10 @@ async function connect(expectedThread = null) {
     },
     submit: req => dispatch(SEND, req),
     readReply: req => dispatch(REPLY, req),
+    // Unknown scope reuse (including a lost initial SEND receipt) must not
+    // offer a new operation that can fail and destroy the current reply.
+    canStartAnother: coordinated ? cap => cap === current.capability && current === link
+      && current.operation?.ordinaryRelay === true : undefined,
   }})) {
     reset('unavailable');
     return;
