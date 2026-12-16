@@ -38,6 +38,8 @@ const NOTICE = {
   recoveryNextChecking: ['正在核对能否继续', '只核对当前授权，没有发送新消息。'],
   recoveryNextOffline: ['暂时无法核对续聊权限', '已取回的回复仍留在本页。连接恢复后再试。'],
   recoveryNextHeld: ['还有回复没有取回', '上一条回复尚未结束，暂不能在本页发送新消息。'],
+  recoveryAckPending: ['回复已显示，取回状态待确认',
+    '转发服务还没确认本次取回。你可以在电脑的原对话继续，或刷新本页后再点「找回上一条」。不会重发原消息。'],
   relayComplete: ['本次回复已取回', '回复只留在本页。要发新消息，请先在电脑核对续聊权限。'],
   relayDraft: ['已取回为草稿', '留在本页，尚未发送。内容确认后可以手动发送。'],
   relayDraftHeld: ['本次请求已结束', '原文仅供查看。要再次提交，请在电脑重新开启审核。'],
@@ -889,7 +891,10 @@ async function recheckContinuation() {
     return false;
   }
   if (refreshed.recoverable !== null) {
-    render('recoveryNextHeld');
+    // The exact reply is already on this page, but the mailbox might not
+    // have recorded its ACK. This is not the same as an unread operation.
+    render(refreshed.recoverable.operation_id === current.recovering.operation_id
+      ? 'recoveryAckPending' : 'recoveryNextHeld');
     return false;
   }
   current.send = refreshed.send;

@@ -122,6 +122,12 @@ let trackedRows=[], trackedRevision=0, unacknowledgedTurn=null;
 const trackedPath=id=>'/threads/'+encodeURIComponent(id)+'/turns';
 const linkedTasksPath=id=>'/threads/'+encodeURIComponent(id)+'/task-links';
 const isTaskId=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
+const turnReceiptTimeout=8000;
+function matchesTurnReceipt(turn,thread,id,text){
+ const message=turn?.user_message;
+ return turn?.id===id&&turn.thread_id===thread&&message?.thread_id===thread&&
+  message.role==='user'&&isTaskId(message.id)&&message.text===text;
+}
 const linkedTaskState=Object.freeze({collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'未完成'});
 let linkedTaskRevision=0, linkedTaskRows=[], linkedTaskTimer=null;
 let linkedTaskDetails=new Map();
@@ -1219,10 +1225,11 @@ async function sendMessage(proposeFirst){
    workId=unacknowledgedTurn?.thread===id&&unacknowledgedTurn.text===text?unacknowledgedTurn.id:crypto.randomUUID();
    workThread=id;unacknowledgedTurn={thread:id,text,id:workId};
    reply=await api(trackedPath(id),{id:workId,text});
-   if(reply.turn?.user_message)unacknowledgedTurn=null;
+   if(!matchesTurnReceipt(reply?.turn,id,workId,text))throw Error('这条消息的保存回执未能核实。');
   }else reply=await api('/threads/'+encodeURIComponent(id),{text});
   if(active!==id)return;
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
+  if(workId)unacknowledgedTurn=null;
   msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';
   if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
   // The turn receipt is already visible. A failed or pending list read
@@ -1234,9 +1241,15 @@ async function sendMessage(proposeFirst){
    if(active)void loadProposals(active);
   }else if(workId&&active===workThread){
    say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
-   try{const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId));
-    if(active===workThread&&found.turn?.user_message){unacknowledgedTurn=null;if($('prompt').value===raw)$('prompt').value='';reopenHistory(workThread)}
-   }catch{/* If saving was not confirmed, preserve the unsent editor. */}
+   const receiptRead=new AbortController(),deadline=setTimeout(()=>receiptRead.abort(),turnReceiptTimeout);
+   try{
+    const found=await api(trackedPath(workThread)+'/'+encodeURIComponent(workId),undefined,receiptRead.signal);
+    if(!receiptRead.signal.aborted&&active===workThread&&matchesTurnReceipt(found?.turn,workThread,workId,text)){
+     unacknowledgedTurn=null;if($('prompt').value===raw)$('prompt').value='';
+     say('已核对：这条消息已经保存，无需重发。');reopenHistory(workThread);
+    }
+   }catch{/* A failed or stalled read does not confirm the write or replay it. */}
+   finally{clearTimeout(deadline)}
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
  }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }

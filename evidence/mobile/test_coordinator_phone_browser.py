@@ -41,9 +41,17 @@ class LostRead:
         self.chat = chat
         self.drop = False
         self.drop_bootstrap = False
+        self.lose_ack = None
 
     def reply(self, **kwargs):
+        mode = self.lose_ack if kwargs["raw_target"] == ACK_ROUTE else None
+        if mode is not None:
+            self.lose_ack = None
+        if mode == "before":
+            raise TimeoutError  # The mailbox has not committed the acknowledgement.
         response = self.chat.reply(**kwargs)
+        if mode == "after":
+            raise TimeoutError  # Only the acknowledgement response is lost.
         if self.drop_bootstrap and kwargs["raw_target"] == BOOTSTRAP_ROUTE:
             self.drop_bootstrap = False
             raise TimeoutError  # Lose the same-scope continuation check response.
@@ -65,6 +73,11 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
                                        (390, 844, "read-then-revoked")):
             with self.subTest(width=width, outcome=outcome):
                 self.exercise(width, height, outcome)
+
+    def test_cold_reply_distinguishes_pending_ack_from_lost_ack_response(self):
+        for width, height, mode in ((320, 568, "before"), (390, 844, "after")):
+            with self.subTest(width=width, height=height, mode=mode):
+                self.exercise(width, height, "ack-" + mode)
 
     def exercise(self, width=390, height=844, recovery=None):
         require_isolation()
@@ -360,6 +373,43 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(cold.locator("[data-el=retry]")).to_be_hidden()
             wanted += [REPLY_ROUTE]
             self.assertEqual(traffic(), wanted)
+        if outcome in ("ack-before", "ack-after"):
+            mode = outcome.removeprefix("ack-")
+            bridge.lose_ack = mode
+            restore.tap()
+            reply = cold.locator("[data-el=reply]")
+            expect(reply).to_have_text(ANSWER)
+            self.assertEqual(mailbox.status(phone, op), "reply" if mode == "before" else "acknowledged")
+            wanted += [REPLY_ROUTE, ACK_ROUTE]
+            self.assertEqual(traffic(), wanted)
+            cold.get_by_role("button", name="继续提问", exact=True).tap()
+            if mode == "before":
+                expect(cold.locator("#connection-title")).to_have_text("回复已显示，取回状态待确认")
+                expect(cold.locator("#connection-detail")).to_contain_text("在电脑的原对话继续")
+                expect(reply).to_have_text(ANSWER)
+                expect(cold.locator("[data-el=draft]")).to_be_disabled()
+                self.assertEqual(mailbox.status(phone, op), "reply")
+                self.assertEqual(traffic(), wanted)
+                # A normal reload is only BOOT. The next explicit recovery
+                # checks the same reply and can now receive an exact ACK.
+                cold.reload()
+                expect(restore).to_be_visible()
+                self.assertEqual(traffic(), wanted)
+                restore.tap()
+                expect(reply).to_have_text(ANSWER)
+                self.assertEqual(mailbox.status(phone, op), "acknowledged")
+                wanted += [REPLY_ROUTE, ACK_ROUTE]
+                cold.get_by_role("button", name="继续提问", exact=True).tap()
+            expect(cold.locator("[data-el=draft]")).to_be_enabled()
+            expect(cold.locator("[data-el=draft]")).to_have_value("")
+            self.assertEqual(traffic(), wanted)
+            for route, packet in events:
+                if route in {REPLY_ROUTE, ACK_ROUTE}:
+                    self.assertEqual(packet, {"thread_id": scope["thread_id"], "operation_id": op})
+            self.assertTrue(cold.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
+            context.close()
+            return
+
         restore.tap()
         if outcome in ("read", "read-then-revoked"):
             expect(cold.locator("[data-el=reply]")).to_have_text(ANSWER)

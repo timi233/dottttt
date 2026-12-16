@@ -167,6 +167,113 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual([a["text"] for a in attempts], [text])
         self.assertFalse(self.errors)
 
+    def test_unknown_turn_keeps_draft_on_mismatched_status_receipt(self):
+        page = self.page
+        thread = self.api.request(BASE + "/threads", {"title": "Receipt-bound chat"})["id"]
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#chatTitle")).to_have_text("Receipt-bound chat")
+        url = self.url + BASE + "/threads/" + thread + "/turns"
+        text = "Original text for this operation only"
+        attempts, lookups = [], []
+
+        def reject_write(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            attempts.append(route.request.post_data_json)
+            route.abort()
+
+        def unrelated_receipt(route):
+            lookups.append(route.request.url)
+            operation = attempts[0]["id"]
+            route.fulfill(json={"turn": {
+                "id": "a578cb97-c513-4a54-825a-6150817cee31",
+                "thread_id": thread,
+                "state": "complete",
+                "user_message": {"id": "0" * 32, "thread_id": thread, "role": "user", "text": text},
+            }})
+            self.assertTrue(route.request.url.endswith("/" + operation))
+
+        page.route(url, reject_write)
+        page.route(url + "/*", unrelated_receipt)
+        page.locator("#prompt").fill(text)
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#notice")).to_contain_text("不要重复发送")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#prompt")).to_have_value(text)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual(self.api.request(BASE + "/threads/" + thread)["messages"], [])
+        self.assertFalse(self.errors)
+
+    def test_status_lookup_deadline_releases_composer_without_resending(self):
+        page = self.page
+        thread = self.api.request(BASE + "/threads", {"title": "Slow status chat"})["id"]
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#chatTitle")).to_have_text("Slow status chat")
+        url = self.url + BASE + "/threads/" + thread + "/turns"
+        text = "Keep this draft even when the lookup hangs"
+        attempts, held = [], []
+
+        def reject_write(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            attempts.append(route.request.post_data_json)
+            route.abort()
+
+        page.route(url, reject_write)
+        page.route(url + "/*", lambda route: held.append(route))
+        page.locator("#prompt").fill(text)
+        try:
+            with page.expect_request(lambda r: r.method == "GET" and r.url.startswith(url + "/")):
+                page.keyboard.press("Control+Enter")
+            expect(page.locator("#notice")).to_contain_text("不要重复发送")
+            expect(page.locator("#send")).to_be_enabled(timeout=10500)
+            expect(page.locator("#prompt")).to_have_value(text)
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(len(held), 1)
+            self.assertEqual(self.api.request(BASE + "/threads/" + thread)["messages"], [])
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.abort()
+
+    def test_lost_post_response_recovers_exact_persisted_turn_once(self):
+        page = self.page
+        thread = self.api.request(BASE + "/threads", {"title": "Saved receipt chat"})["id"]
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#chatTitle")).to_have_text("Saved receipt chat")
+        url = self.url + BASE + "/threads/" + thread + "/turns"
+        text = "Exact durable message after its response was lost"
+        attempts, lookups = [], []
+
+        def lose_response_after_commit(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            attempts.append(route.request.post_data_json)
+            self.assertEqual(route.fetch().status, 200)
+            route.abort()
+
+        def read_status(route):
+            lookups.append(route.request.url)
+            route.continue_()
+
+        page.route(url, lose_response_after_commit)
+        page.route(url + "/*", read_status)
+        page.locator("#prompt").fill(text)
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#messages")).to_contain_text(text)
+        expect(page.locator("#prompt")).to_have_value("")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#notice")).to_have_text("已核对：这条消息已经保存，无需重发。")
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(lookups, [url + "/" + attempts[0]["id"]])
+        messages = self.api.request(BASE + "/threads/" + thread)["messages"]
+        self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [text])
+        self.assertFalse(self.errors)
+
     def test_manual_create_uses_its_receipt_and_preserves_draft_on_failure(self):
         page = self.page
         page.goto(self.url + "/assistant")

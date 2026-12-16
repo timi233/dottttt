@@ -23,6 +23,7 @@ TITLE = "合成原会话 · 原件核对"
 DECOY = "合成其他会话"
 WORD = "负责人：WORD-PARAGRAPH-SYNTHETIC"
 TEXT = "负责人：TEXT-ANSWER-SYNTHETIC\n备注：TEXT-ORIGINAL-ONLY\n"
+TEXT_SECOND = "备注：SECOND-SAME-NAME-SYNTHETIC\n"
 CASES = (
     ("word", "交接正文.docx", WORD_QUERY,
      document(*(f"说明 {i:02d}：合成段落" for i in range(1, 45)), WORD)),
@@ -42,7 +43,13 @@ class SavedConversationSourceActions(TestCase):
         for kind, filename, query, raw in CASES:
             path = home / filename
             path.write_bytes(raw)
-            batch = ChatAttachmentBatch(owner, query, uuid4().hex, read_chat_attachments([path], ()))
+            paths = [path]
+            if kind == "text":
+                second = home / "same-name" / filename
+                second.parent.mkdir()
+                second.write_text(TEXT_SECOND, encoding="utf-8")
+                paths.append(second)
+            batch = ChatAttachmentBatch(owner, query, uuid4().hex, read_chat_attachments(paths, ()))
             key, _ = submit_chat_attachments(api, batch, [])
             deadline = monotonic() + 7
             while (row := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
@@ -112,13 +119,61 @@ class SavedConversationSourceActions(TestCase):
     def check_text(self, page, filename):
         expect(page.locator("#wordCitationLinks")).to_be_hidden()
         page.locator("#hashes summary").click()
-        expect(page.locator("#sources button")).to_have_count(1)
-        expect(page.locator("#sources button")).to_have_text("查看原文")
-        page.get_by_role("button", name="查看原文：" + filename, exact=True).click()
+        expect(page.locator("#sources button")).to_have_count(2)
+        original = page.get_by_role("button", name="查看原文：附件 1 · " + filename, exact=True)
+        second = page.get_by_role("button", name="查看原文：附件 2 · " + filename, exact=True)
+        body, preview = page.locator("#sourceBody"), page.locator("#sourcePreview")
+        original.press("Enter")
         expect(page.locator("#sourceStatus")).to_have_text("已核对原始字节的 SHA-256。")
-        self.assertEqual(page.locator("#sourceBody").text_content(), TEXT)
-        expect(page.locator("#sourceBody mark")).to_have_count(0)
+        expect(body).to_be_focused()
+        self.assertEqual(body.text_content(), TEXT)
+        expect(body.locator("mark")).to_have_count(0)
         self.assertNotIn("TEXT-ORIGINAL-ONLY", page.locator("#result").text_content())
+
+        line_number = page.get_by_role("textbox", name="原文行号")
+        line_number.fill("2")
+        line_number.press("Enter")
+        mark = body.locator("mark")
+        expect(mark).to_be_focused()
+        expect(mark).to_have_text("备注：TEXT-ORIGINAL-ONLY")
+        mark.dispatch_event("keydown", {"key": "Escape", "isComposing": True, "bubbles": True})
+        expect(preview).to_be_visible()
+        expect(mark).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(preview).to_be_hidden()
+        expect(original).to_be_focused()
+        expect(original).to_have_attribute("aria-expanded", "false")
+        expect(body).to_be_empty()
+
+        second.press("Space")
+        expect(body).to_be_focused()
+        self.assertEqual(body.text_content(), TEXT_SECOND)
+        page.keyboard.press("Escape")
+        expect(preview).to_be_hidden()
+        expect(second).to_be_focused()
+        expect(original).not_to_be_focused()
+        expect(second).to_have_attribute("aria-expanded", "false")
+
+        # The same-origin response arrives after keyboard focus has moved away.
+        route_pattern = "**/sources/0"
+        anchor = page.locator("#downloadResult")
+        moved = []
+        def move_before_response(route):
+            anchor.focus()
+            moved.append(route.request.url)
+            route.fallback()
+        page.route(route_pattern, move_before_response)
+        try:
+            original.press("Enter")
+            expect(body).to_be_visible()
+            self.assertEqual(body.text_content(), TEXT)
+            self.assertEqual(len(moved), 1)
+            expect(anchor).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(preview).to_be_visible()
+            expect(anchor).to_be_focused()
+        finally:
+            page.unroute(route_pattern, move_before_response)
 
     def test_existing_receipts_preserve_supported_source_actions_after_cold_service_restart(self):
         pw = self.enterContext(sync_playwright())
