@@ -643,10 +643,32 @@ $('taskAttachConfirm').onclick=async()=>{
 };
 function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.active',id);else localStorage.removeItem('dottttt.assistant.active')}catch{}}
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
+// A failed history GET is independent of the attachment cards. Retry just
+// that read on a healthy snapshot, never select() again or change a draft.
+let failedHistory=null;
+const transientRead=e=>!e.status||e.status>=500;
+async function recoverHistory(){
+ const retry=failedHistory;
+ if(!retry||retry.reading||sending||threadBusy)return;
+ const {id,rev}=retry;
+ const current=()=>retry===failedHistory&&rev===historyVersion&&active===id&&!messageKey&&
+  state.threads.some(t=>idOf(t)===id);
+ if(!current())return;
+ retry.reading=true;
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),8000);
+ try{
+  const d=await api('/threads/'+id,undefined,controller.signal);
+  if(!current())return;
+  if(!Array.isArray(d?.messages)||!d.messages.every(m=>m?.thread_id===id))return;
+  failedHistory=null;msgList(d.messages,true);
+ }catch(e){
+  if(current()&&!transientRead(e))failedHistory=null;
+ }finally{clearTimeout(deadline);retry.reading=false}
+}
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
- const rev=++historyVersion;
+ const rev=++historyVersion;failedHistory=null;
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
@@ -659,7 +681,12 @@ async function select(id,focus=false,source=null){
   }
   say('已回到原对话。通知仍未读。');
  }else if(focus)$('prompt').focus();
- }catch(e){if(rev===historyVersion){$('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));say(e.message)}}
+ }catch(e){
+  if(rev!==historyVersion||active!==id)return;
+  $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
+  if(!source&&isTaskId(id)&&transientRead(e))failedHistory={id,rev};
+  else say(e.message);
+ }
 }
 function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
 function drawThreads(){
@@ -1081,7 +1108,7 @@ async function refresh(){
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
  if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
- if(!first&&active){if(!sending)void loadTracked(active);void loadLinkedTasks(active)}
+ if(!first&&active){if(!sending)void loadTracked(active);void loadLinkedTasks(active);void recoverHistory()}
  state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;

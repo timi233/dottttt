@@ -307,6 +307,26 @@ def row_text(row):
     return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
 
 
+def _alert_source(row, followups):
+    """Only link existing local records, never guess by caption or list order."""
+    if not row or row.get("state") != "unread":
+        return None
+    if "task_id" in row:
+        task = row["task_id"]
+        if isinstance(task, str) and re.fullmatch(r"[a-f0-9]{32}", task) and "reminder_id" not in row:
+            return "task", task
+        return None
+    reminder = row.get("reminder_id")
+    if not isinstance(reminder, str) or not re.fullmatch(r"[a-f0-9]{32}", reminder):
+        return None
+    matches = [i for i, item in enumerate(followups) if item.get("reminder_id") == reminder]
+    if len(matches) == 1:
+        item = followups[matches[0]]
+        if item.get("state") == "open" and row.get("due_at") and item.get("due_at") == row["due_at"]:
+            return "followup", matches[0]
+    return None
+
+
 class AssistantWindow:
     def __init__(self, root, api, *, mobile_pairing=None, mobile_thread_access=None):
         import tkinter as tk
@@ -424,7 +444,7 @@ class AssistantWindow:
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "提醒、任务结果和本机文件变更显示在这里。",
-                        [("打开任务", self.open_alert_task), ("标为已读", self.dismiss_alert),
+                        [("查看来源", self.open_alert_source), ("标为已读", self.dismiss_alert),
                          ("准备监视目录", self.prepare_file_watch), ("监视文件", self.arm_file_watch),
                          ("停止监视", self.stop_file_watch)])
         self.make_panel("actions", "文件写入", "先核对完整正文与绝对路径。仅在本机交付目录新建文件，不覆盖、不发送。",
@@ -469,6 +489,9 @@ class AssistantWindow:
             button = self.ttk.Button(bar, text=text, command=fn)
             button.pack(side="left", padx=(0, 6))
             buttons.append(button)
+        if key == "alerts":
+            self._open_alert_button = buttons[0]
+            self._open_alert_button.configure(state="disabled")
         if key == "actions":
             self._write_buttons = buttons
             for button in buttons:
@@ -1016,6 +1039,9 @@ class AssistantWindow:
             box.insert("end", label)
         if rows and choice is not None:
             box.selection_set(choice)
+            if key == "followups":
+                box.activate(choice)
+                box.see(choice)
         self.panel_detail(key)
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
         if key == "followups":
@@ -1030,6 +1056,9 @@ class AssistantWindow:
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
+            source = _alert_source(row, self.snapshot.get("followups", []))
+            label = {"task": "打开任务", "followup": "查看跟进"}[source[0]] if source else "查看来源"
+            self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
                 value = "请选择一条通知。"
@@ -1533,15 +1562,22 @@ class AssistantWindow:
                                parent=self.root):
             self.mutate("file-watch", {"action": "stop", "rule_id": active["rule_id"]})
 
-    def open_alert_task(self):
-        row = self.require_selection("alerts")
-        if not row:
+    def open_alert_source(self):
+        source = _alert_source(self.selected_record("alerts"), self.snapshot.get("followups", []))
+        if not source:
             return
-        task_id = row.get("task_id")
-        if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
-            self.status.set("这条通知没有可打开的任务结果。")
+        kind, target = source
+        if kind == "task":
+            self._open_workbench_task(target)
             return
-        self._open_workbench_task(task_id)
+        frame, _, box, _ = self.panels["followups"]
+        self.tabs.select(frame)
+        box.selection_clear(0, "end")
+        box.selection_set(target)
+        box.activate(target)
+        box.see(target)
+        self.panel_detail("followups")
+        box.focus_set()
 
     def _open_workbench_task(self, task_id):
         url = f"http://127.0.0.1:{self.api.port}/#task={task_id}"

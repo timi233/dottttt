@@ -29,7 +29,7 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _filename, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
-from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_field_intent,
+from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_chronology import Chronology, ChronologyFormatCue
@@ -112,7 +112,8 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison):
+    for question in (XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison,
+                     CountedComparison):
         answer = question.parse(instruction)
         if answer is not None:
             return answer
@@ -1137,7 +1138,8 @@ class Workbench:
             # No requested Office operation ran. Keep verified originals
             # available, but do not label help text as a field result.
             return withhold_attachment_draft(manifest), None
-        if isinstance(lookup, (GroundedFieldAnswer, EvidencePacket, Chronology, VersionChanges, XlsxQuery, DocxFields)):
+        if isinstance(lookup, (GroundedFieldAnswer, CountedComparison, EvidencePacket, Chronology,
+                               VersionChanges, XlsxQuery, DocxFields)):
             # A manually started batch is immutable once queued. Its full
             # manifest, not the proposal's citation count, fixes the scope.
             expected = task["expected"] if task["expected"] is not None else len(task["files"])

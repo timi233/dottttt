@@ -623,3 +623,41 @@ class _Comparison:
                     "同一字段的组号相同表示原文值相同；不判断语义或版本。", *evidence]
         sections.append("\n".join(f"{name} · SHA-256：{digest}" for name, digest, _ in self.sources))
         return "\n\n".join(sections)
+
+
+class CountedComparison(_Comparison):
+    """Desktop only: compare several quoted fields across an explicit file count."""
+
+    @classmethod
+    def parse(cls, instruction):
+        text = instruction.strip()
+        scope = _NAT_ZH_START.match(text)
+        if not scope or not scope["count"]:
+            return None
+        rest = text[scope.end():]
+        first = _NAT_QUOTED.match(rest)
+        # A lone label still belongs to the stricter common-value verifier.
+        # Never split conjunctions inside a label, or infer an unquoted field.
+        if not first or not _JOIN.match(rest[first.end():].lstrip(" ")) or not _COMPARE_ZH_END.search(rest):
+            return None
+        try:
+            fields = _quoted_fields(rest, _COMPARE_ZH_END)
+            count = _source_count(scope["count"])
+        except ValueError:
+            raise ValueError("请指定 2–32 份附件和 2–8 个不同的原文字段，例如："
+                             "这三份附件的「负责人」和「截止日期」一致吗？") from None
+        return cls(fields, count)
+
+    def __init__(self, fields, count):
+        super().__init__(fields)
+        self.source_count = count
+
+    def admit(self, filename, raw, digest, position):
+        if type(position) is not int or position != len(self.sources) + 1:
+            raise ValueError("附件顺序与任务清单不符。")
+        super().admit(filename, raw, digest, position)
+
+    def report(self, *, expected):
+        if type(expected) is not int or self.source_count != expected or len(self.sources) != expected:
+            return f"问题指定 {self.source_count} 份附件，与任务清单不符，未做比对；未调用模型。"
+        return super().report()

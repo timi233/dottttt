@@ -86,6 +86,104 @@ class ComparisonTests(TestCase):
                 self.assertIn(text, response.read().decode())
         self.model.assert_not_called()
 
+    def test_counted_multi_field_comparison_seal_restart_sources_and_export(self):
+        question = "这三份附件里的「负责人」和「截止日期」一致吗？哪份缺了？"
+        self.assertIsNone(requested(question))
+        files = [
+            self.write("a/单.txt", "\ufeff编号：甲\r\n负责人：松岭\r\n截止日期：UNKNOWN"),
+            self.write("b/单.txt", "负责人：松岭\n截止日期：NEVER-PRINT"),
+            self.write("c/单.md", "负责人：松岭\n原截止日期：OTHER-DATE"),
+        ]
+        with live(self.db, model="fake") as port:
+            api = LocalAPI(port)
+            for count in (0, 2, 4):
+                with self.subTest(count=count), self.assertRaises(ClientError):
+                    api.create(question, count)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, None)["batch_id"]
+            for file in files[:2]:
+                api.upload(task, file)
+            with self.assertRaisesRegex(ClientError, "问题指定 3 份附件"):
+                api.start(task)
+            self.assertEqual(api.task(task)["state"], "collecting")
+        with live(self.db, model="changed") as port:
+            api = LocalAPI(port)
+            self.assertEqual(api.upload(task, files[1])["ready"], 2)
+            api.upload(task, files[2])
+            api.start(task)
+            result = self.finish(api, task)["result"]
+            self.assertEqual(result["mode"], "literal-fields")
+            text = result["text"]
+            self.assertIn("负责人：3 份附件均有值且一致：松岭", text)
+            self.assertIn("截止日期：证据不全，不能判定一致", text)
+            self.assertIn("占位符", text)
+            self.assertIn("附件 3 · 单.md：缺少精确字段", text)
+            for withheld in ("UNKNOWN", "NEVER-PRINT", "OTHER-DATE"):
+                self.assertNotIn(withheld, text)
+            for i, file in enumerate(files, 1):
+                raw = file.read_bytes()
+                line = "负责人：松岭".encode()
+                start = raw.index(line)
+                self.assertIn(f"附件 {i} · {file.name} · 第 {2 if i == 1 else 1} 行"
+                              f" · UTF-8 字节 [{start},{start + len(line)})：值组 1", text)
+                self.assertIn(f"附件 {i} · {file.name} · SHA-256：{sha256(raw).hexdigest()}", text)
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            self.assertEqual(api.task(task)["result"], result)
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                conn.request("GET", api.path(task) + "/result.md")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn(text, response.read().decode())
+        self.model.assert_not_called()
+
+    def test_counted_comparison_auto_seal_conflicts_and_strict_scope(self):
+        question = "这 3 份文件中的「单号」、「负责人」和「总额」都一致吗？请注明出处。"
+        with live(self.db, model="fake") as port:
+            api = LocalAPI(port)
+            for invalid in (
+                question + "仅看最后两份。", question.replace("「总额」", "「单号」"),
+                question.replace("「总额」", "总额"), question.replace("「总额」", "「总额.*」"),
+                question.replace("「总额」", "、".join(f"「k{i}」" for i in range(7))),
+                question.replace(" 3 ", "一"), question.replace(" 3 ", "三十三"),
+                "这三份附件里最新版本的「负责人」和「日期」一致吗？",
+                "这三份附件的「负责人」和「日期」分别是什么？",
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(ClientError):
+                    api.create(invalid, 3)
+            self.assertEqual(api.tasks(), [])
+            task = api.create(question, 3)["batch_id"]
+            for i, value in enumerate(("ALPHA", "ALPHA", "alpha")):
+                content = f"单号：A-01\n负责人：{value}\n总额：193.24"
+                if i == 2:
+                    content += "\n总额：198.12"
+                api.upload(task, self.write(f"{i}.log", content))
+            text = self.finish(api, task)["result"]["text"]
+            self.assertIn("单号：3 份附件均有值且一致：A-01", text)
+            self.assertIn("负责人：原文值有冲突，不代选。", text)
+            self.assertIn("总额：原文值有冲突，不代选。", text)
+            self.assertIn("附件 3 · 2.log：文件内有冲突", text)
+            for withheld in ("ALPHA", "alpha", "193.24", "198.12"):
+                self.assertNotIn(withheld, text)
+        self.model.assert_not_called()
+
+    def test_counted_comparison_keeps_single_field_gate_and_requires_complete_manifest(self):
+        from attachment_answer_verifier import GroundedFieldAnswer
+        from server import desktop_lookup as operation
+
+        self.assertIsInstance(operation("这三份附件里的「甲和乙」一致吗？"), GroundedFieldAnswer)
+        check = operation("这三份附件里的「甲和乙」和「甲」一致吗？")
+        self.assertEqual(check.keys, ("甲和乙", "甲"))
+        raw = "甲和乙：OPAQUE\n甲：OPAQUE".encode()
+        source = ("同名.txt", raw, sha256(raw).hexdigest())
+        with self.assertRaisesRegex(ValueError, "顺序"):
+            check.admit(*source, 2)
+        check.admit(*source, 1)
+        check.admit(*source, 2)
+        for count in (2, 3):
+            self.assertIn("未做比对", check.report(expected=count))
+            self.assertNotIn("OPAQUE", check.report(expected=count))
+
     def test_conflict_after_initial_blank_overlong_row_and_duplicate_runs(self):
         text = "Key:\n" + "Key: ALMOND-71\n" * 2600 + "Key: TEAL-92\nKey: " + "Z" * 2100
         question = 'Is the value of "Key" consistent across all attachments? Cite the sources.'
