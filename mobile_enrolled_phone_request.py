@@ -39,6 +39,7 @@ _ATTEMPT_LOCK = Lock()
 class PhoneRequestAction(Enum):
     PAIR_CLAIM = CLAIM_ROUTE
     PAIR_REDEEM = REDEEM_ROUTE
+    PAIR_CONFIRM = "/api/mobile/pair/confirm"
     PAIR_CLEAR = CLEAR_INVALID_ROUTE
     BOOTSTRAP = BOOTSTRAP_ROUTE
     SEND = SEND_ROUTE

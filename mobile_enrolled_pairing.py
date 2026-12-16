@@ -9,10 +9,12 @@ one mounted by stock routes. No automatic recovery/reuse after process restart.
 """
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
 import json
 import os
+import re
 from secrets import token_bytes
 import sqlite3
 from threading import Lock
@@ -28,7 +30,7 @@ from mobile_enrolled_phone_request import (
 )
 from mobile_pairing_owner import OwnerComparison, OwnerInvitation, PairedPhone
 from mobile_readonly_protocol import (
-    TrustedMobileEndpoint, _DENIED, _fields, _fetch_fields, _same_origin_fetch, _pair_secret, _reply,
+    TrustedMobileEndpoint, _DENIED, _fields, _fetch_fields, _same_origin_fetch, _pair_secret, _reply, _unique_object,
 )
 from mobile_sessions import (
     MobileSessionStore, SessionSecrets, INVITE_TTL_S, ABSOLUTE_SESSION_TTL_S, IDLE_SESSION_TTL_S, _digest,
@@ -36,6 +38,30 @@ from mobile_sessions import (
 
 
 ENROLLED_COOKIE = "__Host-dot-mobile-enrolled"
+CONFIRM_ROUTE = Action.PAIR_CONFIRM.value
+_COOKIE = re.compile(ENROLLED_COOKIE + r"=([A-Za-z0-9_-]{43})")
+_ATTEMPT = re.compile(r"[a-f0-9]{32}")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Candidate:
+    device: str
+    attempt: str
+    session: bytes
+    csrf: bytes
+    pending_until: int
+    local_deadline: float
+
+
+def _attempt(body):
+    try:
+        value = json.loads(body.decode("ascii"), object_pairs_hook=_unique_object)
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    if type(value) is not dict or set(value) != {"attempt"}:
+        return None
+    token = value["attempt"]
+    return token if type(token) is str and _ATTEMPT.fullmatch(token) else None
 
 
 class _Decline(ValueError):
@@ -54,11 +80,16 @@ class _EnrolledPairing:
         self._phone_pin, self._desktop_pin = phone._pin, desktop._pin
         self._phone_epoch, self._desktop_epoch = phone._epoch, desktop._key
         self._principal = phone._handle
-        self._commitment = sha256(b"dot-enrolled-pair-v1:" + phone._epoch + desktop._key).digest()
+        p, d = self._phone_pin, self._desktop_pin
+        scope = json.dumps((p.deployment, p.desktop, p.workspace, p.handset, p.origin, p.client_sha256,
+                            p.issuer_sha256, d.client_sha256, listener._desktop_issuer_sha256),
+                           separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        self._commitment = sha256(b"dot-enrolled-pair-v2:" + phone._epoch + desktop._key + scope).digest()
         self._gate = open_enrolled_phone_request_gate(enabled=True, verifier=phone)
         self._invite = self._claim = self._shown = self._paired = self._joined = None
         self._approved = False
-        self._transport = None
+        self._transport = self._candidate = self._activation = None
+        self._last_wall = 0
         self._handles = None
 
     def _same_sources(self, active):
@@ -107,8 +138,10 @@ class _EnrolledPairing:
                 raise _Decline
             if active:
                 row = db.execute("SELECT workspace,last_time FROM main.mobile_meta WHERE one=1").fetchone()
-                if row is None or row[0] != self._sessions._scope or type(row[1]) is not int or row[1] > now:
+                if (row is None or row[0] != self._sessions._scope or type(row[1]) is not int
+                        or now < max(row[1], self._last_wall)):
                     raise _Decline
+                self._last_wall = now  # Once an expiry was observed, clock rollback cannot undo it.
                 if not self._active(db):
                     raise _Decline
             yield db, now
@@ -125,8 +158,9 @@ class _EnrolledPairing:
             # file, even when it holds no surviving cookie.
             db.execute("""CREATE TABLE main.mobile_enrolled_binding(
                 one INTEGER PRIMARY KEY CHECK(one=1), authority BLOB NOT NULL,
-                device_id TEXT, session_digest BLOB, pending_until INTEGER)""")
-            db.execute("INSERT INTO main.mobile_enrolled_binding VALUES (1, ?, NULL, NULL, NULL)",
+                device_id TEXT, session_digest BLOB, pending_until INTEGER,
+                attempt_id TEXT, csrf_digest BLOB)""")
+            db.execute("INSERT INTO main.mobile_enrolled_binding(one,authority) VALUES (1, ?)",
                        (self._commitment,))
 
     def _reset(self):
@@ -144,7 +178,7 @@ class _EnrolledPairing:
             return None
         with self._lock:
             try:
-                if self._paired is not None:
+                if self._paired is not None or self._candidate is not None:
                     return None
                 secret = _token()
                 with self._tx() as (db, now):
@@ -203,6 +237,15 @@ class _EnrolledPairing:
                     raise _Decline
                 slot.append((db, now, witness))
                 yield True
+                if (proof.action is Action.PAIR_CONFIRM and phase is Phase.MUTATION
+                        and self._activation is None and self._candidate is not None):
+                    # Check candidate lifetime again after its first SQL
+                    # writes but before commit. A stalled take cannot revive it.
+                    sampled = self._sessions._read_clock()
+                    self._last_wall = max(self._last_wall, sampled)
+                    if (sampled < now or sampled >= self._candidate.pending_until
+                            or monotonic() >= self._candidate.local_deadline):
+                        raise _Decline
                 if not witness.live_for(self._phone):
                     raise _Decline  # No DB commit when the phase expired/lost during its take.
 
@@ -220,8 +263,10 @@ class _EnrolledPairing:
         claim_secret = _token()
         code = f"{int.from_bytes(token_bytes(4), 'big') % 1_000_000:06d}"
         pair_id = token_bytes(16).hex()
-        result = _reply(200, json.dumps({"claim": claim_secret, "code": code},
-                                        separators=(",", ":")).encode("ascii"))
+        payload = {"claim": claim_secret, "code": code}
+        if release is not None:
+            payload["attempt"] = pair_id  # Correlation only; never a pairing or login secret.
+        result = _reply(200, json.dumps(payload, separators=(",", ":")).encode("ascii"))
         try:
             for phase in (Phase.MUTATION, Phase.FINALIZATION):
                 with self._take(connection, proof, phase) as (db, now, witness):
@@ -247,9 +292,10 @@ class _EnrolledPairing:
                 raise _Decline
         try:
             device, session, csrf = token_bytes(16).hex(), _token(), _token()
-            digest = _digest("session", session)
-            initial_state = b'{"state":"provisional"}' if release is not None else b'{"state":"paired"}'
-            result = _reply(200, initial_state,
+            digest, csrf_digest = _digest("session", session), _digest("csrf", csrf)
+            attempt = self._shown.pair_id if release is not None else None
+            payload = ({"state": "provisional", "attempt": attempt} if release is not None else {"state": "paired"})
+            result = _reply(200, json.dumps(payload, separators=(",", ":")).encode("ascii"),
                             f"{ENROLLED_COOKIE}={session}; Path=/; Secure; HttpOnly; SameSite=Strict")
             # The approved, still-live exact handoff is the only phase that
             # writes a device. Session+binding share one file/one commit.
@@ -260,24 +306,88 @@ class _EnrolledPairing:
                 db.execute("UPDATE main.mobile_meta SET last_time=? WHERE one=1", (now,))
                 if release is None:
                     db.execute("INSERT INTO main.mobile_device VALUES (?,?,?,?,?)", (
-                        device, digest, _digest("csrf", csrf), absolute, now + IDLE_SESSION_TTL_S,
+                        device, digest, csrf_digest, absolute, now + IDLE_SESSION_TTL_S,
                     ))
+                    pending = None
                 else:
-                    # A network candidate is not a SessionStore credential.
-                    # No active device row or joined grant exists. A future
-                    # fresh handset CONFIRM must separately activate it.
-                    absolute = min(now + 60, self._invite[1])
-                if db.execute("""UPDATE main.mobile_enrolled_binding SET device_id=?,session_digest=?,pending_until=?
+                    # This cookie alone is not a SessionStore credential. Store
+                    # only its digest+attempt until separate enrolled CONFIRM.
+                    pending = min(now + 60, self._invite[1])
+                    candidate = _Candidate(device, attempt, digest, csrf_digest, pending,
+                                           min(monotonic() + pending - now, self._invite[2]))
+                if db.execute("""UPDATE main.mobile_enrolled_binding
+                    SET device_id=?,session_digest=?,pending_until=?,attempt_id=?,csrf_digest=?
                     WHERE one=1 AND authority=? AND device_id IS NULL AND session_digest IS NULL""",
-                              (device, digest, None if release is None else absolute, self._commitment)).rowcount != 1:
+                              (device, digest, pending, attempt, csrf_digest if attempt else None,
+                               self._commitment)).rowcount != 1:
                     raise _Decline
                 if release is not None and not release.write_once(result, witness):
                     raise _Decline
-            self._paired = SessionSecrets(device, session, csrf, absolute)
+            if release is None:
+                self._paired = SessionSecrets(device, session, csrf, absolute)
+            else:
+                self._candidate = candidate
             return result
         finally:
             # Ambiguous finalization never re-arms the approved exchange.
             self._reset()
+
+    def _candidate_state(self, db, candidate):
+        row = db.execute("""SELECT pending_until FROM main.mobile_enrolled_binding
+            WHERE one=1 AND authority=? AND device_id=? AND attempt_id=? AND session_digest=? AND csrf_digest=?""",
+                         (self._commitment, candidate.device, candidate.attempt,
+                          candidate.session, candidate.csrf)).fetchone()
+        if row is None:
+            raise _Decline
+        return row[0]
+
+    def _confirmed(self, db, candidate, now):
+        if (self._activation is None or self._candidate_state(db, candidate) is not None
+                or monotonic() >= self._activation[2]):
+            return False
+        row = db.execute("""SELECT absolute_expires_at,idle_expires_at FROM main.mobile_device
+            WHERE device_id=? AND session_digest=? AND csrf_digest=?""",
+                         (candidate.device, candidate.session, candidate.csrf)).fetchone()
+        return row is not None and row == self._activation[:2] and now < min(row)
+
+    def _confirm_reply(self, connection, proof, attempt, cookie_digest, release):
+        candidate = self._candidate
+        if (candidate is None or not compare_digest(attempt, candidate.attempt)
+                or not _same_bytes(cookie_digest, candidate.session, 32)):
+            raise _Decline
+        activated = None
+        with self._take(connection, proof, Phase.MUTATION) as (db, now, _):
+            pending = self._candidate_state(db, candidate)
+            if pending is None:
+                if not self._confirmed(db, candidate, now):
+                    raise _Decline
+            else:
+                if (self._activation is not None or pending != candidate.pending_until or not now < pending
+                        or not monotonic() < candidate.local_deadline
+                        or db.execute("SELECT 1 FROM main.mobile_device LIMIT 1").fetchone() is not None):
+                    raise _Decline
+                absolute, idle = now + ABSOLUTE_SESSION_TTL_S, now + IDLE_SESSION_TTL_S
+                db.execute("UPDATE main.mobile_meta SET last_time=? WHERE one=1", (now,))
+                db.execute("INSERT INTO main.mobile_device VALUES (?,?,?,?,?)",
+                           (candidate.device, candidate.session, candidate.csrf, absolute, idle))
+                if db.execute("""UPDATE main.mobile_enrolled_binding SET pending_until=NULL
+                    WHERE one=1 AND authority=? AND device_id=? AND attempt_id=? AND session_digest=?
+                        AND csrf_digest=? AND pending_until=?""",
+                              (self._commitment, candidate.device, candidate.attempt, candidate.session,
+                               candidate.csrf, pending)).rowcount != 1:
+                    raise _Decline
+                activated = (absolute, idle, monotonic() + IDLE_SESSION_TTL_S)
+        # MUTATION really committed (or independently verified the existing
+        # exact active receipt). Do not make any paired bytes before this point.
+        if activated is not None:
+            self._activation = activated
+        release.pairing_committed = True
+        result = _reply(200, json.dumps({"state": "paired", "attempt": attempt},
+                                        separators=(",", ":")).encode("ascii"))
+        with self._take(connection, proof, Phase.FINALIZATION) as (db, now, witness):
+            if not self._confirmed(db, candidate, now) or not release.write_once(result, witness):
+                raise _Decline
+        return result
 
     def reply(self, *, received_on, connection, deadline, method, raw_target, headers, body=b""):
         """Consume one bounded local proof; not a live network send API."""
@@ -289,7 +399,8 @@ class _EnrolledPairing:
         if os.getpid() != self._pid or type(listener) is not _EnrolledPairingListener:
             return False
         with self._lock:
-            if self._closed or self._transport is not None or self._paired is not None or self._invite is not None:
+            if (self._closed or self._transport is not None or self._paired is not None
+                    or self._candidate is not None or self._invite is not None):
                 return False
             self._transport = listener
             return True
@@ -298,17 +409,26 @@ class _EnrolledPairing:
         if (os.getpid() != self._pid or received_on is not self.endpoint or method != "POST"
                 or type(raw_target) is not str or type(body) is not bytes or not 1 <= len(body) <= 128):
             return _DENIED
-        action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM) if a.value == raw_target), None)
+        action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM, Action.PAIR_CONFIRM)
+                       if a.value == raw_target), None)
         headers = _fields(headers)
         if (action is None or headers is None or headers.get("host") != self.endpoint.authority
                 or headers.get("origin") != self.endpoint.origin or headers.get("content-type") != "application/json"
-                or headers.get("content-length") != str(len(body)) or "cookie" in headers
+                or headers.get("content-length") != str(len(body))
                 or any(k.startswith("x-dot-") for k in headers)
                 or not _same_origin_fetch(headers, _fetch_fields(headers), allowed_modes=("same-origin",))):
             return _DENIED
-        secret = _pair_secret(body, "invite" if action is Action.PAIR_CLAIM else "claim")
-        if secret is None:
-            return _DENIED
+        if action is Action.PAIR_CONFIRM:
+            # Fresh mTLS and live bound activity, not a cookie-only status.
+            cookie = _COOKIE.fullmatch(headers.get("cookie", ""))
+            secret = _attempt(body)
+            if cookie is None or secret is None or release is None:
+                return _DENIED
+            cookie_digest = _digest("session", cookie[1])
+        else:
+            secret = _pair_secret(body, "invite" if action is Action.PAIR_CLAIM else "claim")
+            if secret is None or "cookie" in headers:
+                return _DENIED
         try:
             proof = self._gate.capture_request(connection, action=action, same_principal=self._principal,
                                                deadline=deadline)
@@ -322,6 +442,10 @@ class _EnrolledPairing:
                                 or release.owner is not self._transport or release.connection is not connection
                                 or release.deadline != deadline or release.target != raw_target):
                             return _DENIED
+                    if action is Action.PAIR_CONFIRM:
+                        return self._confirm_reply(connection, proof, secret, cookie_digest, release)
+                    if self._candidate is not None:
+                        return _DENIED
                     take = self._claim_reply if action is Action.PAIR_CLAIM else self._redeem_reply
                     return take(connection, proof, secret, release)
                 finally:
@@ -374,20 +498,25 @@ class _EnrolledPairing:
         if self._joined is not None:
             self._joined.close()
             self._joined = None
-        if self._paired is None:
+        target = self._candidate or self._paired
+        if target is None:
             return True
+        if self._candidate is not None:
+            device, cookie = target.device, target.session
+        else:
+            device, cookie = target.device_id, _digest("session", target.session_secret)
         # Revoke even after an enrollment was independently revoked. Retain
         # the inert file marker. No other device or pairing is touched.
         try:
             with self._tx(active=False) as (db, _):
-                cookie = _digest("session", self._paired.session_secret)
-                if db.execute("""UPDATE main.mobile_enrolled_binding SET device_id=NULL,session_digest=NULL,pending_until=NULL
+                if db.execute("""UPDATE main.mobile_enrolled_binding SET device_id=NULL,session_digest=NULL,
+                    pending_until=NULL,attempt_id=NULL,csrf_digest=NULL
                     WHERE one=1 AND authority=? AND device_id=? AND session_digest=?""",
-                              (self._commitment, self._paired.device_id, cookie)).rowcount != 1:
+                              (self._commitment, device, cookie)).rowcount != 1:
                     raise _Decline
                 db.execute("DELETE FROM main.mobile_device WHERE device_id=? AND session_digest=?",
-                           (self._paired.device_id, cookie))
-            self._paired = None
+                           (device, cookie))
+            self._candidate = self._paired = self._activation = None
             return True
         except _REFUSED:
             return False
@@ -398,7 +527,7 @@ class _EnrolledPairing:
             return False
         with self._lock:
             if self._closed:
-                return self._paired is None
+                return self._paired is None and self._candidate is None
             self._gate.close()
             result = self._retire()
             self._closed = True

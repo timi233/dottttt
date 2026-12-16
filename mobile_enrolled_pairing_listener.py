@@ -3,8 +3,9 @@
 Own an already listening, independently reviewed kernel loopback socket and
 dedicated TLS contexts. No DNS lookup, bind, credentials, app routes, browser
 assets, status endpoint, default wiring, or trust fallback. HTTP responses
-are local handoffs, not remote receipts; REDEEM never creates an active
-session. CONFIRM is deliberately absent. Use an isolated profile, exclusively
+are local handoffs, not remote receipts. REDEEM prepares only; a separate
+CONFIRM can commit the exact session but never grants a chat route or joined
+authority. Use an isolated profile, exclusively
 controlled context/socket and private rollback-protected native stores.
 """
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from time import monotonic
 from types import MappingProxyType
 
 from mobile_coordinator_service import _wire
-from mobile_enrolled_pairing import _EnrolledPairing
+from mobile_enrolled_pairing import CONFIRM_ROUTE, _EnrolledPairing
 from mobile_enrolled_phone_identity import _exact_phone_sni
 from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
 from mobile_enrolled_phone_request import PhoneRequestEpoch
@@ -26,7 +27,7 @@ from mobile_first_party_host import _read_request
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 
 
-_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128})
+_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128})
 _READ_SECONDS = 3.0
 _MAX_WIRE = 2048
 _LOOPBACK = "127.0.0.1"
@@ -38,12 +39,13 @@ class EnrolledPairingHandoff:
     target: str
     handoff: str  # not_attempted | unconfirmed | complete
     candidate_committed: bool
+    pairing_committed: bool = False  # historical exact activation, not remote delivery or liveness
 
 
 class _PairingRelease:
     def __init__(self, owner, connection, *, target, deadline):
         self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
-        self.attempted = self.complete = False
+        self.attempted = self.complete = self.pairing_committed = False
 
     def write_once(self, reply, witness):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
@@ -135,7 +137,8 @@ class _EnrolledPairingListener:
             located = "complete" if release.complete else "unconfirmed" if release.attempted else "not_attempted"
             with self._lock:
                 self._latest = EnrolledPairingHandoff(
-                    target, located, bool(release.complete and target == REDEEM_ROUTE and result.status == 200))
+                    target, located, bool(release.complete and target == REDEEM_ROUTE and result.status == 200),
+                    release.pairing_committed)
             # Never fall back to another response, including after failed SQL
             # commit following a full, already queued *provisional* packet.
         except (OSError, TypeError, ValueError, RuntimeError):

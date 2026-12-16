@@ -9,12 +9,13 @@ import ssl
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from time import monotonic, sleep, time
 from unittest.mock import patch
 from weakref import ref
 
 import mobile_coordinator_device_proof as desktop
 import mobile_enrolled_phone_identity as phone
-from mobile_enrolled_pairing import ENROLLED_COOKIE, open_enrolled_pairing
+from mobile_enrolled_pairing import CONFIRM_ROUTE, ENROLLED_COOKIE, open_enrolled_pairing
 from mobile_enrolled_pairing_listener import open_enrolled_pairing_listener
 from mobile_enrolled_phone_request import PhoneRequestPhase as Phase
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
@@ -51,7 +52,8 @@ class RealEnrolledPairing(unittest.TestCase):
             enabled=True, directory=self.phone_dir, listener=self.phone)
         self.desktop_verifier = desktop.open_desktop_verifier(
             enabled=True, directory=self.desktop_dir, expected=self.desktop_pin, tls_context=self.desk_tls)
-        self.sessions = MobileSessionStore(state / "pairing.sqlite", self.pin.workspace)
+        self.wall = [int(time())]
+        self.sessions = MobileSessionStore(state / "pairing.sqlite", self.pin.workspace, now=lambda: self.wall[0])
         self.pairer = open_enrolled_pairing(
             enabled=True, confirmed=True, endpoint=self.endpoint, phone_verifier=self.phone_verifier,
             phone_listener=self.phone, desktop_verifier=self.desktop_verifier, sessions=self.sessions)
@@ -86,7 +88,8 @@ class RealEnrolledPairing(unittest.TestCase):
             return client.wrap_socket(raw, server_hostname=name)
 
     def wire(self, action, secret, *, client=None, **overrides):
-        body = json.dumps({"invite" if action == CLAIM_ROUTE else "claim": secret}).encode("ascii")
+        key = {CLAIM_ROUTE: "invite", REDEEM_ROUTE: "claim", CONFIRM_ROUTE: "attempt"}.get(action, "unused")
+        body = json.dumps({key: secret}).encode("ascii")
         fields = ({"Host": self.endpoint.authority, "Origin": self.endpoint.origin,
                    "Content-Type": "application/json", "Content-Length": str(len(body)),
                    "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "same-origin",
@@ -97,7 +100,10 @@ class RealEnrolledPairing(unittest.TestCase):
         with closing(self.connection(client or self.client, self.host)) as conn:
             conn.sendall(request)
             while len(response) < 4096:
-                got = conn.recv(4096 - len(response))
+                try:
+                    got = conn.recv(4096 - len(response))
+                except (ConnectionResetError, ssl.SSLEOFError):
+                    break
                 if not got:
                     break
                 response += got
@@ -108,7 +114,10 @@ class RealEnrolledPairing(unittest.TestCase):
         self.assertIsNotNone(invite)
         response = self.wire(CLAIM_ROUTE, invite.secret)
         self.assertTrue(response.startswith(b"HTTP/1.1 200 OK\r\n"))
-        return json.loads(response.partition(b"\r\n\r\n")[2])
+        obj = json.loads(response.partition(b"\r\n\r\n")[2])
+        self.attempt = obj["attempt"]
+        self.assertRegex(self.attempt, r"^[a-f0-9]{32}$")
+        return obj
 
     def approved(self):
         req = self.challenge()
@@ -155,7 +164,7 @@ class RealEnrolledPairing(unittest.TestCase):
         head, sep, body = response.partition(b"\r\n\r\n")
         self.assertTrue(head.startswith(b"HTTP/1.1 200 OK\r\n"))
         self.assertTrue(sep)
-        self.assertEqual(json.loads(body), {"state": "provisional"})
+        self.assertEqual(json.loads(body), {"state": "provisional", "attempt": self.attempt})
         cookie = next(line for line in head.splitlines() if line.startswith(b"Set-Cookie:"))
         self.assertIn(f"{ENROLLED_COOKIE}=".encode(), cookie)
         secret = cookie.split(b"=", 1)[1].split(b";", 1)[0].decode("ascii")
@@ -229,7 +238,8 @@ class RealEnrolledPairing(unittest.TestCase):
         with patch.object(self.pairer, "_take", keep_reading):
             response = self.wire(REDEEM_ROUTE, claim)
         self.assertTrue(response.startswith(b"HTTP/1.1 200 OK\r\n"))
-        self.assertTrue(response.endswith(b'{"state":"provisional"}'))
+        self.assertEqual(json.loads(response.partition(b"\r\n\r\n")[2]),
+                         {"state": "provisional", "attempt": self.attempt})
         self.assertEqual(reads, [(None,)])
         self.receipt(handoff="complete", committed=False)
         self.assertEqual(self.candidate(), ((None, None, None), 0))
@@ -257,3 +267,183 @@ class RealEnrolledPairing(unittest.TestCase):
         self.receipt(handoff="unconfirmed", committed=False)
         self.assertEqual(self.candidate(), ((None, None, None), 0))
         self.assertEqual(self.wire(REDEEM_ROUTE, claim), b"")
+
+    def active_rows(self):
+        with closing(sqlite3.connect(self.sessions._path)) as db:
+            return db.execute("""SELECT device_id,session_digest,csrf_digest,absolute_expires_at,idle_expires_at
+                                 FROM mobile_device""").fetchall()
+
+    def provisional(self):
+        claim = self.approved()
+        head, sep, body = self.wire(REDEEM_ROUTE, claim).partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 200 OK\r\n"))
+        self.assertTrue(sep)
+        self.assertEqual(json.loads(body), {"state": "provisional", "attempt": self.attempt})
+        line = next(line for line in head.splitlines() if line.startswith(b"Set-Cookie: "))
+        cookie = line.removeprefix(b"Set-Cookie: ").split(b";", 1)[0].decode("ascii")
+        self.assertEqual(self.active_rows(), [])
+        return cookie, self.attempt
+
+    def assert_confirmed(self, wire, attempt):
+        head, sep, body = wire.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 200 OK\r\n"))
+        self.assertTrue(sep)
+        self.assertNotIn(b"Set-Cookie:", head)
+        self.assertEqual(json.loads(body), {"state": "paired", "attempt": attempt})
+        return self.listener_handle.latest()
+
+    def test_confirm_distinguishes_exact_attempt_cookie_handset_and_endpoint(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        stranger = "a" * 32 if attempt != "a" * 32 else "b" * 32
+        invalid = (
+            (stranger, {"Cookie": cookie}),
+            (attempt, {"Cookie": ENROLLED_COOKIE + "=" + "a" * 43}),
+            (attempt, {"Cookie": cookie + "; other=1"}),
+            (attempt, {"Cookie": cookie, "Origin": "https://other.invalid"}),
+            (attempt, {"Cookie": cookie, "Host": "other.invalid"}),
+            (attempt, {"Cookie": cookie, "client": self.probe}),  # certificate under same CA, wrong leaf
+            (attempt, {}),
+        )
+        for selected, kwargs in invalid:
+            self.assertEqual(self.wire(CONFIRM_ROUTE, selected, **kwargs), b"")
+        self.assertEqual(self.active_rows(), [])
+        result = self.assert_confirmed(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), attempt)
+        self.assertEqual((result.target, result.handoff, result.pairing_committed),
+                         (CONFIRM_ROUTE, "complete", True))
+        binding, count = self.candidate()
+        self.assertEqual(count, 1)
+        self.assertEqual(binding, (self.active_rows()[0][0], self.active_rows()[0][1], None))
+        before = self.active_rows()
+        self.wall[0] += 3
+        self.assert_confirmed(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), attempt)
+        self.assertEqual(self.active_rows(), before)
+        self.assertEqual(self.wire(CONFIRM_ROUTE, stranger, Cookie=cookie), b"")
+        self.assertEqual(self.wire("/api/mobile/chat/bootstrap", attempt, Cookie=cookie), b"")
+        self.assertIsNone(self.pairer.selected_phone())
+        self.assertIsNone(self.pairer.open_joined(confirmed=True))
+        self.assertTrue(self.sessions.revoke(before[0][0]))
+        self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(self.active_rows(), [])
+
+    def test_real_confirm_first_commit_busy_is_not_a_paired_response(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        original = self.pairer._take
+        reads = []
+
+        @contextmanager
+        def real_busy(connection, proof, phase):
+            if phase is not Phase.MUTATION:
+                with original(connection, proof, phase) as current:
+                    yield current
+                return
+            with closing(sqlite3.connect(self.sessions._path, isolation_level=None, timeout=0)) as reader:
+                self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+                reader.execute("BEGIN")
+                reads.append(reader.execute("SELECT count(*) FROM mobile_device").fetchone())
+                with original(connection, proof, phase) as current:
+                    yield current
+
+        with patch.object(self.pairer, "_take", real_busy):
+            self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(reads, [(0,)])
+        self.assertFalse(self.listener_handle.latest().pairing_committed)
+        self.assertEqual(self.active_rows(), [])
+        self.assertIsNotNone(self.candidate()[0][2])
+        self.assert_confirmed(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), attempt)
+
+    def test_confirm_reset_after_commit_is_recoverable_without_second_grant(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        original, durable = self.pairer._take, []
+
+        @contextmanager
+        def reset_after_commit(connection, proof, phase):
+            if phase is Phase.FINALIZATION:
+                durable.extend(self.active_rows())
+                connection.shutdown(socket.SHUT_RDWR)  # a real closed transport, not a fake wire reply
+            with original(connection, proof, phase) as current:
+                yield current
+
+        with patch.object(self.pairer, "_take", reset_after_commit):
+            self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(len(durable), 1)
+        self.assertEqual(durable, self.active_rows())
+        until = monotonic() + 2
+        while monotonic() < until:
+            released = self.listener_handle.latest()
+            if released.target == CONFIRM_ROUTE:
+                break
+            sleep(.002)
+        self.assertEqual(released.target, CONFIRM_ROUTE)
+        self.assertTrue(released.pairing_committed)
+        self.assert_confirmed(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), attempt)
+        self.assertEqual(durable, self.active_rows())
+
+    def test_confirm_short_write_after_commit_keeps_one_exact_receipt(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        real, calls = ssl.SSLSocket.send, []
+
+        def short(conn, data, *flags):
+            if conn.server_side:
+                calls.append((len(self.active_rows()), conn.gettimeout()))
+                return real(conn, data[:25], *flags)
+            return real(conn, data, *flags)
+
+        with patch.object(ssl.SSLSocket, "send", short):
+            self.assertEqual(len(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie)), 25)
+        self.assertEqual(calls, [(1, 0.)])
+        receipt = self.listener_handle.latest()
+        self.assertEqual((receipt.handoff, receipt.pairing_committed), ("unconfirmed", True))
+        row = self.active_rows()
+        self.assert_confirmed(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), attempt)
+        self.assertEqual(row, self.active_rows())
+
+    def test_confirm_refuses_replaced_handset_epoch_and_never_recovers_candidate_as_active(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        with closing(sqlite3.connect(self.phone_dir / "phone-enrollment.sqlite", isolation_level=None)) as enrolled:
+            enrolled.execute("UPDATE phone_enrollment SET epoch=? WHERE one=1", (b"Z" * 32,))
+        # Same TLS leaf and context are still accepted by OpenSSL, but the
+        # trusted handshake verifier remains pinned to the old native epoch.
+        newer = phone.open_enrolled_phone_verifier(enabled=True, directory=self.phone_dir, listener=self.phone)
+        self.assertIsNotNone(newer)
+        self.assertNotEqual(newer._epoch, self.phone_verifier._epoch)
+        self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(self.active_rows(), [])
+        self.assertTrue(self.listener_handle.close())
+        self.assertEqual(self.candidate(), ((None, None, None), 0))
+
+    def test_expired_candidate_stays_refused_after_wall_clock_rollback(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        before = self.wall[0]
+        self.wall[0] = self.candidate()[0][2]
+        self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.wall[0] = before
+        self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(self.active_rows(), [])
+
+    def test_committed_desktop_revoke_after_activation_withholds_positive_wire(self):
+        self.start()
+        cookie, attempt = self.provisional()
+        original, revoked = self.pairer._take, []
+
+        @contextmanager
+        def revoke_after_commit(connection, proof, phase):
+            if phase is Phase.FINALIZATION:
+                self.assertEqual(len(self.active_rows()), 1)
+                revoked.append(self.native_revoke("desktop"))
+            with original(connection, proof, phase) as current:
+                yield current
+
+        with patch.object(self.pairer, "_take", revoke_after_commit):
+            self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertEqual(revoked, [True])
+        result = self.listener_handle.latest()
+        self.assertEqual((result.handoff, result.pairing_committed), ("not_attempted", True))
+        self.assertEqual(self.wire(CONFIRM_ROUTE, attempt, Cookie=cookie), b"")
+        self.assertTrue(self.listener_handle.close())
+        self.assertEqual(self.active_rows(), [])

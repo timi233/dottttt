@@ -261,6 +261,9 @@ class PairFixture:
         check(invite is not None, "local owner could not create exact fixture invitation")
         posted = decode_complete(self.post(CLAIM_ROUTE, {"invite": invite.secret}))
         check(posted and posted[0] == 200, "genuine certified local claim did not return comparison")
+        self.attempt = posted[1]["attempt"]
+        check(type(self.attempt) is str and re.fullmatch(r"[a-f0-9]{32}", self.attempt),
+              "real claim did not supply the expected non-authorizing attempt")
         shown = self.pairing.pending_comparison()
         check(shown is not None and shown.code == posted[1]["code"]
               and self.pairing.approve(shown, shown.code, confirmed=True), "exact local comparison not approved")
@@ -291,7 +294,7 @@ def case(fixture):
     received_cookie = None
     if mode in {"success", "commit_busy"}:
         result = decode_complete(response)
-        check(result is not None and result[:2] == (200, {"state": "provisional"}) and len(response) == written,
+        check(result is not None and result[:2] == (200, {"state": "provisional", "attempt": fixture.attempt}) and len(response) == written,
               "client did not actually receive exactly the complete provisional response")
         raw_cookie = result[2].get(b"set-cookie", b"")
         match = re.fullmatch(ENROLLED_COOKIE.encode() + rb"=([A-Za-z0-9_-]{43}); Path=/; Secure; HttpOnly; SameSite=Strict",
