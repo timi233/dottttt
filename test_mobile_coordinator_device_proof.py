@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import ssl
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
@@ -212,6 +213,52 @@ class DeviceProofTests(unittest.TestCase):
         self.check(peer)
         self.assertTrue(proof.revoke_desktop_certificate(confirmed=True, **self.cfg))
 
+    def test_activity_is_only_registry_state_and_refuses_trust_changes(self):
+        with self.assertRaisesRegex(ValueError, "^caller$"):
+            with self.verifier.activity() as active:
+                self.assertIs(active, True)
+                raise ValueError("caller")
+        # A live registry alone never authenticates desktop traffic.
+        self.check(None)
+        with self.verifier.activity() as active:
+            self.assertIs(active, True)
+        self.server.verify_mode = ssl.CERT_OPTIONAL
+        with self.verifier.activity() as active:
+            self.assertIs(active, False)
+
+    def test_activity_fences_local_release_and_cross_process_revoke(self):
+        revoke = '''import sys
+from mobile_coordinator_device_proof import DesktopCertificatePin, revoke_desktop_certificate
+pin = DesktopCertificatePin(*sys.argv[2:])
+done = revoke_desktop_certificate(directory=sys.argv[1], expected=pin, confirmed=True)
+print("committed" if done else "not committed")
+'''
+
+        def revoke_in_another_process():
+            child = subprocess.run(
+                [sys.executable, "-BS", "-c", revoke, str(self.directory), self.pin.deployment,
+                 self.pin.desktop, self.pin.workspace, self.pin.client_sha256],
+                cwd=Path(proof.__file__).resolve().parent, check=True, timeout=5,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            return child.stdout.strip()
+
+        before_revoke = self.peers()[1]
+        reopened = self.open()
+        with self.verifier.activity() as active:
+            self.assertIs(active, True)
+            # Failed revocation must never be reported as committed; holds an
+            # actual SQLite write lock in another interpreter, not a mock.
+            self.assertEqual(revoke_in_another_process(), "not committed")
+        with reopened.activity() as active:
+            self.assertIs(active, True)
+        self.assertEqual(revoke_in_another_process(), "committed")
+        for prior_verifier in (self.verifier, reopened):
+            with prior_verifier.activity() as active:
+                self.assertIs(active, False)
+            self.check(before_revoke, verifier=prior_verifier)
+        self.assertIsNone(self.open())
+
     def test_damaged_or_replaced_registry_does_not_revive_old_verifier(self):
         db, = self.directory.iterdir()
         db.write_bytes(b"malformed")
@@ -222,4 +269,9 @@ class DeviceProofTests(unittest.TestCase):
         self.assertFalse(db.exists())
         self.assertTrue(proof.enroll_desktop_certificate(enabled=True, confirmed=True, **self.cfg))
         self.check(self.peers()[1])
-        self.check(self.peers()[1], allowed=True, verifier=self.open())
+        with self.verifier.activity() as active:
+            self.assertIs(active, False)
+        replacement = self.open()
+        with replacement.activity() as active:
+            self.assertIs(active, True)
+        self.check(self.peers()[1], allowed=True, verifier=replacement)

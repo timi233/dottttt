@@ -5,12 +5,12 @@ const MAX_REPLY = 16000;
 const MAX_UTF8 = 32768;
 const OP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CONTROLS = ['isPaired', 'subscribeRevocation', 'submit', 'readReply'];
-const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
+const STATES = new Set(['pending', 'running', 'queued', 'relay_unknown', 'complete', 'failed', 'unknown', 'superseded', 'expired']);
 // A local transport-only sentinel: JSON returned by the server must never
 // convert a potentially delivered message into an editable, fresh operation.
 export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
 const WRITABLE = new Set(['ready', 'unsent']);
-const CAN_CHECK = new Set(['waiting','uncertain','offline','read_interrupted']);
+const CAN_CHECK = new Set(['waiting','queued','relay_unknown','uncertain','offline','read_interrupted']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
 const encoder = new TextEncoder();
 let instance = 0;
@@ -51,6 +51,8 @@ const COPY = Object.freeze({
   ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
   unsent: ['草稿未发送', '连接恢复后，检查内容再点「发送」。本页不会自动发送。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
+  queued: ['尚未确认送达', '转发服务正在处理，电脑尚未确认收到。稍后点「查看回复」。'],
+  relay_unknown: ['结果尚未确认', '无法确定电脑是否已收到。这条消息不会自动重发。'],
   waiting: ['等待回复', '消息已接收，回复还没就绪。可以稍后点「查看回复」。'],
   read_interrupted: ['已送达，回复暂未取回', '连接恢复后，点「查看回复」即可。不用重新发送。'],
   checking: ['正在查看回复', '只查看这一条消息的回复。'],
@@ -202,6 +204,8 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       if (state === 'text') {
         item.reply = result;
         phase = 'done';
+      } else if (state === 'queued' || state === 'relay_unknown') {
+        phase = state;
       } else if (state === 'pending' || state === 'running') {
         item.received = true;
         phase = 'waiting';
@@ -435,7 +439,7 @@ export function mountMobileConversationComposer(root) {
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
       ? '电脑已收到消息'
-      : view.phase === 'offline' || view.phase === 'uncertain' ? '送达情况未确认' : '你的消息';
+      : ['offline', 'uncertain', 'queued', 'relay_unknown'].includes(view.phase) ? '送达情况未确认' : '你的消息';
     if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
     const changedQuestion = elements.question.textContent !== view.question;
     if (changedQuestion) elements.question.textContent = view.question;

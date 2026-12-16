@@ -295,7 +295,7 @@ class _Server(TCPServer):
                     adapter = self.chat
                 reply = adapter.reply(received_on=self.endpoint, method=method, raw_target=target,
                                       headers=headers, body=body)
-            _send(conn, reply if self.ready.is_set() else _DENIED)
+            self._emit(conn, target, reply if self.ready.is_set() else _DENIED, body)
         except Exception:
             # Fail closed; in particular don't echo TLS/body/parser errors.
             pass
@@ -303,6 +303,9 @@ class _Server(TCPServer):
             self.shutdown_request(conn)
             with self.lock:
                 self.workers.pop(owner, None)
+
+    def _emit(self, conn, target, reply, body):
+        _send(conn, reply)
 
     def refuse_and_disconnect(self):
         with self.lock:

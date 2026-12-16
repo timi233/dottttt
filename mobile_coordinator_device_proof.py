@@ -179,28 +179,45 @@ class _DesktopVerifier:
             return True
 
     @contextmanager
+    def _fence(self, check):
+        db = None
+        allowed = False
+        try:
+            try:
+                db = _connect(self._directory)
+                allowed = _active(db, self._pin) == self._key and check()
+            except _REFUSED + (KeyError, AttributeError, OverflowError):
+                pass
+            if not allowed and db is not None:
+                db.close()
+                db = None
+            yield allowed
+        finally:
+            if db is not None:
+                db.close()  # Release the short read-only admission transaction.
+
+    @contextmanager
     def admission(self, connection, *, deployment, desktop, workspace):
         """Yield handle or None. No network, waiting, reentry or model under this fence.
 
         Check the separate phone and operation grants inside the same local
         take. Never store this result for a later request or a queued send.
         """
-        db = handle = None
-        try:
-            try:
-                db = _connect(self._directory)
-                if (_active(db, self._pin) == self._key and
-                        self._accept(connection, deployment, desktop, workspace)):
-                    handle = self.handle
-            except _REFUSED + (KeyError, AttributeError, OverflowError):
-                pass
-            if handle is None and db is not None:
-                db.close()
-                db = None
-            yield handle
-        finally:
-            if db is not None:
-                db.close()  # Release the short read-only admission transaction.
+        with self._fence(lambda: self._accept(connection, deployment, desktop, workspace)) as active:
+            yield self.handle if active else None
+
+    @contextmanager
+    def activity(self):
+        """Fence a synchronous local release against a committed enrollment revoke.
+
+        This revalidates this verifier's exact active enrollment epoch and client
+        CA policy only. It does NOT authenticate a poll, phone or live desktop;
+        independently verify the phone, original route and rights under this
+        same short transaction. No network, waiting, nested fence or model here.
+        A committed revoke denies new local releases, not data already taken.
+        """
+        with self._fence(lambda: _issuer(self._tls) == self._issuer) as active:
+            yield active
 
 
 def open_desktop_verifier(*, enabled=False, directory=None, expected=None, tls_context=None):

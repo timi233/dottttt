@@ -1,0 +1,268 @@
+"""Disposable local certificates and exact production desktop codec."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
+from http.client import HTTPSConnection, RemoteDisconnected
+import json
+from pathlib import Path
+import os
+import shutil
+import ssl
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from evidence.mobile.test_outbound_transport_acceptance import _certificates, _der, _HOST
+from mobile_coordinator_device_proof import DesktopCertificatePin, enroll_desktop_certificate, revoke_desktop_certificate
+from mobile_coordinator_phone import ACK_ROUTE, open_coordinator_phone_adapter
+from mobile_coordinator_service import open_loopback_coordinator
+from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
+from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
+from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
+from mobile_outbound_client import _ApprovedRoute
+from mobile_outbound_https import open_loopback_desktop_https, _scope
+from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
+from mobile_outbound_owner import DesktopOutboundPeer
+from mobile_sessions import MobileSessionStore, SessionContext
+
+
+class InertCoordinator(unittest.TestCase):
+    def test_inert_without_two_explicit_local_switches(self):
+        with patch("mobile_coordinator_service._tls", side_effect=AssertionError("touched TLS")):
+            self.assertIsNone(open_loopback_coordinator())
+            self.assertIsNone(open_loopback_coordinator(enabled=True))
+            self.assertIsNone(open_loopback_coordinator(enabled=1, confirmed=True))
+
+
+@unittest.skipUnless(os.name == "posix" and ssl.HAS_TLSv1_3 and shutil.which("openssl"),
+                     "private disposable POSIX TLS test fixture required")
+class RealLoopbackCoordinator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).cert_store_stats()["x509"]:
+            raise unittest.SkipTest("dedicated trust without ambient CAs required")
+        cls.assets = Path(cls.enterClassContext(TemporaryDirectory())).resolve()
+        _certificates(cls.assets)
+        cls.server_der = _der(cls.assets / "primary.pem")
+        cls.pin = DesktopCertificatePin("test", "desktop", "workspace",
+                                        sha256(_der(cls.assets / "desktop.pem")).hexdigest())
+
+    def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.registry = dict(expected=self.pin, directory=directory, confirmed=True)
+        self.assertTrue(enroll_desktop_certificate(enabled=True, **self.registry))
+        self.service = self.enterContext(open_loopback_coordinator(
+            enabled=True, confirmed=True, desktop_pin=self.pin, enrollment_directory=directory,
+            server_name=_HOST, certfile=self.assets / "primary.pem", keyfile=self.assets / "primary.key",
+            client_ca_pem=(self.assets / "client.pem").read_text(encoding="ascii")))
+        self.assertEqual(self.service._desktop_server.server_address, ("127.0.0.1", self.service.port))
+        self.device, self.session = uuid4().hex, uuid4().hex
+        self.thread, self.generation = uuid4().hex, uuid4().hex
+        self.op, self.prompt, self.answer = str(uuid4()), "合成消息", "合成回复"
+        self.allowed = lambda op, text: (op, text) == (self.op, self.prompt)
+        self.context = SessionContext(self.device, self.pin.workspace)
+        self.transport, self.route = self.desktop()
+
+    def desktop(self, **attrs):
+        peer = replace(DesktopOutboundPeer(self.pin.deployment, self.pin.desktop, self.device, self.session),
+                       **attrs)
+        origin = "https://" + _HOST
+        pin = OutboundIdentityPin(peer, self.pin.workspace, origin, sha256(self.server_der).hexdigest(),
+                                  port=self.service.port)
+        channel = AuthenticatedChannel(peer, self.pin.workspace, origin, monotonic() + 90,
+                                       self.server_der, port=self.service.port)
+        identity = bind_outbound_identity(enabled=True, expected=pin, channel=channel)
+        transport = open_loopback_desktop_https(
+            enabled=True, identity=identity, channel=channel, port=self.service.port,
+            ca_pem=(self.assets / "server.pem").read_text(encoding="ascii"),
+            certfile=self.assets / "desktop.pem", keyfile=self.assets / "desktop.key",
+            verify_delivery=lambda route, op, text: self.allowed(op, text))
+        self.addCleanup(transport.close)
+        route = _ApprovedRoute(identity.peer, self.pin.workspace, self.thread,
+                               self.generation, monotonic() + 60)
+        return transport, route
+
+    def approve(self, route=None, **options):
+        return self.service.approve_scope(_scope(route or self.route), **{
+            "expires": monotonic() + 60, "authorize": self.allowed, "confirmed": True, **options,
+        })
+
+    def phone(self):
+        identity = self.service.resolve(self.context)
+        self.assertIsNotNone(identity)
+        thread, generation, box, ref = identity
+        self.assertEqual((thread, generation), (self.thread, self.generation))
+        return box, ref
+
+    def approved_delivery(self):
+        self.assertTrue(self.approve())
+        self.assertIsNone(self.service.resolve(self.context))
+        self.assertIsNone(self.transport.poll_verified(self.route))
+        box, ref = self.phone()
+        self.assertEqual(box.submit(ref, self.op, self.prompt), "waiting")
+        self.assertEqual(self.transport.poll_verified(self.route).operation_id, self.op)
+        return box, ref
+
+    def test_exact_codec_real_tls_and_same_scope_acknowledgement(self):
+        box, ref = self.approved_delivery()
+        self.assertIsNone(self.service.resolve(replace(self.context, device_id=uuid4().hex)))
+        self.assertIsNone(self.service.resolve(replace(self.context, workspace_scope="other")))
+        takes = Mock(return_value=self.answer)
+        self.assertTrue(self.transport.publish(self.route, self.op, takes))
+        takes.assert_called_once_with(self.route, self.op)
+        self.assertEqual(box.status(ref, self.op), "reply")
+        self.assertFalse(box.acknowledge(ref, self.op))  # A positive publish did not imply phone receipt.
+        self.assertEqual(box.read(ref, self.op), self.answer)
+        self.assertTrue(box.acknowledge(ref, self.op))
+        self.assertEqual(box.submit(ref, self.op, self.prompt), "acknowledged")
+        self.assertIsNone(self.transport.poll_verified(self.route))
+
+    def test_scope_is_not_learned_from_valid_certificate_or_first_poll(self):
+        self.assertFalse(self.approve(confirmed=False))
+        with self.assertRaises(ConnectionError):
+            self.transport.poll_verified(self.route)
+        self.assertTrue(self.approve())  # The unsolicited poll did not create/consume a grant.
+        wrong, route = self.desktop(device=uuid4().hex)
+        with self.assertRaises(ConnectionError):
+            wrong.poll_verified(route)
+        self.assertIsNone(self.service.resolve(self.context))
+        right, route = self.desktop()
+        self.assertIsNone(right.poll_verified(route))
+        self.assertIsNotNone(self.service.resolve(self.context))
+        self.assertFalse(self.approve())
+
+    def test_durable_desktop_revoke_blocks_already_retained_phone_capability_and_reply(self):
+        box, ref = self.approved_delivery()
+        self.assertTrue(self.transport.publish(self.route, self.op, lambda *_: self.answer))
+        self.assertEqual(box.status(ref, self.op), "reply")
+        self.assertTrue(revoke_desktop_certificate(**self.registry))
+        self.assertIsNone(box.read(ref, self.op))
+        self.assertIsNone(self.service.resolve(self.context))
+        self.assertFalse(self.approve())
+
+    def test_explicit_service_revoke_stops_before_desktop_take(self):
+        box, ref = self.approved_delivery()
+        self.service.revoke()
+        takes = Mock(return_value=self.answer)
+        with self.assertRaises(ConnectionError):
+            self.transport.publish(self.route, self.op, takes)
+        takes.assert_not_called()
+        self.assertIsNone(box.read(ref, self.op))
+        self.assertFalse(self.approve())
+
+    def browser(self):
+        sessions = MobileSessionStore(self.assets / (uuid4().hex + ".sqlite"), self.pin.workspace)
+        self.assertTrue(self.service.open_phone(
+            confirmed=True, certfile=self.assets / "primary.pem", keyfile=self.assets / "primary.key",
+            make_adapters=lambda endpoint, resolve: open_coordinator_phone_adapter(
+                enabled=True, endpoint=endpoint, sessions=sessions, resolve=resolve)))
+        origin = self.service.phone_origin
+        port = int(origin.rsplit(":", 1)[1])
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.load_verify_locations(cafile=self.assets / "server.pem")
+        # These disposable certificates have a DNS SAN for the desktop leg;
+        # the loopback-only phone fixture verifies the test CA instead of hostname.
+        tls.check_hostname = False
+
+        def post(target, body, *, cookie=None, proof=None):
+            headers = {"Origin": origin, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin",
+                       "Sec-Fetch-Mode": "same-origin", "Sec-Fetch-Dest": "empty"}
+            if cookie is not None:
+                headers["Cookie"] = cookie
+            if proof is not None:
+                headers["X-Dot-Mobile-Chat-CSRF"] = proof
+            if target == BOOTSTRAP_ROUTE:
+                headers["X-Dot-Mobile-Chat-Bootstrap"] = "v1"
+            conn = HTTPSConnection("127.0.0.1", port, context=tls, timeout=3)
+            try:
+                conn.request("POST", target, body=json.dumps(body).encode(), headers=headers)
+                with conn.getresponse() as response:
+                    return response.status, json.loads(response.read()), response.getheader("Set-Cookie")
+            finally:
+                conn.close()
+
+        invite = sessions.new_invite()
+        status, claim, _ = post(CLAIM_ROUTE, {"invite": invite})
+        self.assertEqual(status, 200)
+        pair = sessions.pending_pair()
+        self.assertEqual(claim["code"], pair.comparison_code)
+        self.assertTrue(sessions.approve_pair(pair.pair_id, pair.comparison_code))
+        status, _, cookie = post(REDEEM_ROUTE, {"claim": claim["claim"]})
+        self.assertEqual(status, 200)
+        self.device, = sessions.devices()
+        self.context = SessionContext(self.device, self.pin.workspace)
+        self.transport, self.route = self.desktop()
+        self.assertTrue(self.approve())
+        self.assertIsNone(self.transport.poll_verified(self.route))
+        cookie = cookie.partition(";")[0]
+        status, boot, _ = post(BOOTSTRAP_ROUTE, {}, cookie=cookie)
+        self.assertEqual(status, 200)
+        op = {"thread_id": self.thread, "operation_id": self.op}
+        status, body, _ = post(SEND_ROUTE, dict(op, prompt=self.prompt), cookie=cookie, proof=boot["send_csrf"])
+        self.assertEqual((status, body), (200, {"state": "waiting"}))
+        self.assertEqual(self.transport.poll_verified(self.route).operation_id, self.op)
+        self.assertTrue(self.transport.publish(self.route, self.op, lambda *_: self.answer))
+
+        def read():
+            return post(REPLY_ROUTE, op, cookie=cookie, proof=boot["reply_csrf"])
+
+        def ack():
+            return post(ACK_ROUTE, op, cookie=cookie, proof=boot["ack_csrf"])
+
+        return read, ack
+
+    def test_phone_mount_uses_real_pairing_reply_and_separate_ack_path(self):
+        read, ack = self.browser()
+        self.assertEqual(read()[:2], (200, {"text": self.answer}))
+        self.assertEqual(ack()[:2], (200, {"state": "acknowledged"}))
+        self.assertEqual(read()[:2], (200, {"state": "acknowledged"}))
+
+    def test_browser_text_built_before_revoke_never_leaves_on_wire(self):
+        read, _ = self.browser()
+        parked, proceed = Event(), Event()
+        release = self.service._release
+        blocked = []
+
+        def pause(conn, packet, *, phase, operation, deadline):
+            if phase == "reply" and operation == self.op:
+                blocked.append(json.dumps(self.answer).encode() in packet)
+                parked.set()
+                if not proceed.wait(3):
+                    raise TimeoutError("test did not resume egress")
+            return release(conn, packet, phase=phase, operation=operation, deadline=deadline)
+
+        with patch.object(self.service, "_release", side_effect=pause), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(read)
+            try:
+                self.assertTrue(parked.wait(2))
+                self.assertEqual(blocked, [True])
+                self.assertTrue(revoke_desktop_certificate(**self.registry))
+            finally:
+                proceed.set()
+            with self.assertRaises(RemoteDisconnected):
+                pending.result(timeout=3)
+
+    def test_prebuilt_reply_is_not_released_after_a_separate_ack(self):
+        read, ack = self.browser()
+        parked, proceed = Event(), Event()
+        release = self.service._release
+
+        def pause(conn, packet, *, phase, operation, deadline):
+            if phase == "reply" and operation == self.op:
+                parked.set()
+                if not proceed.wait(3):
+                    raise TimeoutError("test did not resume egress")
+            return release(conn, packet, phase=phase, operation=operation, deadline=deadline)
+
+        with patch.object(self.service, "_release", side_effect=pause), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(read)
+            try:
+                self.assertTrue(parked.wait(2))
+                self.assertEqual(ack()[:2], (200, {"state": "acknowledged"}))
+            finally:
+                proceed.set()
+            with self.assertRaises(RemoteDisconnected):
+                pending.result(timeout=3)

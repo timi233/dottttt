@@ -45,6 +45,25 @@ class MobileSessionsTests(unittest.TestCase):
         self.assertTrue(self.store.approve_pair(desktop.pair_id, desktop.comparison_code))
         return self.store.redeem_claim(claim.claim_secret)
 
+    def test_handoff_snapshot_does_not_refresh_and_busy_database_fails_closed(self):
+        from time import monotonic
+
+        paired = self.pair()
+        self.assertTrue(self.store.device_snapshot_is_live(paired.device_id))
+        self.time += 10
+        self.assertTrue(self.store.device_snapshot_is_live(paired.device_id))
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            self.assertEqual(db.execute("SELECT last_time FROM mobile_meta").fetchone(), (1000,))
+            db.execute("BEGIN EXCLUSIVE")
+            before = monotonic()
+            self.assertFalse(self.store.device_snapshot_is_live(paired.device_id))
+            self.assertLess(monotonic() - before, 1)
+        self.assertTrue(self.store.device_snapshot_is_live(paired.device_id))
+        self.time = 1000 + IDLE_SESSION_TTL_S
+        self.assertFalse(self.store.device_snapshot_is_live(paired.device_id))
+        self.assertTrue(self.store.revoke(paired.device_id))
+        self.assertFalse(self.store.device_snapshot_is_live(paired.device_id))
+
     def test_pair_is_an_owner_approved_atomic_exchange(self):
         invite, claim, desktop = self.pending()
         self.assertIsNone(self.store.claim_invite(invite))

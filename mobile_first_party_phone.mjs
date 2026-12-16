@@ -6,6 +6,7 @@ import {mountMobileConversationComposer, SEND_NOT_STARTED} from './mobile_conver
 const BOOT = '/api/mobile/chat/bootstrap';
 const SEND = '/api/mobile/chat/send';
 const REPLY = '/api/mobile/chat/reply';
+const ACK = '/api/mobile/chat/ack';
 const CSRF = 'x-dot-mobile-chat-csrf';
 const BOOT_MARKER = 'x-dot-mobile-chat-bootstrap';
 const THREAD = /^[a-f0-9]{32}$/;
@@ -31,6 +32,9 @@ const NOTICE = {
 };
 
 const root = document.getElementById('mobile-composer');
+// This marker comes from the pinned, explicitly configured listener's HTML.
+// Query/fragment, storage and server-selected values cannot enable the path.
+const coordinated = root.closest('main')?.dataset.chatMode === 'coordinator';
 const title = document.getElementById('connection-title');
 const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
@@ -44,8 +48,15 @@ const offline = () => ({status: 'offline'});
 
 function render(state) {
   const [label, message] = NOTICE[state];
-  title.textContent = label;
-  detail.textContent = message;
+  title.textContent = coordinated && state === 'waiting' ? '尚未确认送达' : label;
+  const coordinatorCopy = {
+    ready: '本条消息与回复会经过转发服务，该服务可以读取。完整会话保存在电脑。',
+    unavailable: '请先配对，并在电脑确认续聊权限；电脑也必须在线。未配对时可打开配对页。',
+    offline: '暂时联系不到转发服务。检查此设备网络后再试，不会自动发送。',
+    waiting: '转发服务已接收，但尚不能确认电脑收到。请稍后查看回复。',
+    retry: '无法确定电脑是否收到。可以查看本次操作的状态，不会自动发送。',
+  };
+  detail.textContent = coordinated ? coordinatorCopy[state] || message : message;
   button.textContent = link ? '断开此页' : '检查连接';
   button.disabled = !secure || state === 'checking';
   // A denial does not tell this page whether a pairing or a SEND grant lapsed.
@@ -64,6 +75,7 @@ function reset(state, revoked = false) {
   if (old) {
     old.send = null;
     old.reply = null;
+    old.ack = null;
     old.operation = null;
     old.onRevoke = null;
   }
@@ -110,11 +122,15 @@ async function bootstrap(signal) {
   const response = await request(BOOT, {}, {[BOOT_MARKER]: 'v1'}, signal, 8500);
   if (response.kind !== 'ok') return response;
   const data = response.payload;
-  if (!exactFields(data, BOOT_KEYS) || typeof data.thread_id !== 'string' || !THREAD.test(data.thread_id)
+  const keys = coordinated ? [...BOOT_KEYS, 'generation', 'ack_csrf'] : BOOT_KEYS;
+  if (!exactFields(data, keys) || typeof data.thread_id !== 'string' || !THREAD.test(data.thread_id)
       || !Number.isSafeInteger(data.expires_at) || data.expires_at <= 0
       || typeof data.send_csrf !== 'string' || !TOKEN.test(data.send_csrf)
       || typeof data.reply_csrf !== 'string' || !TOKEN.test(data.reply_csrf)
-      || data.send_csrf === data.reply_csrf) return {kind: 'denied'};
+      || data.send_csrf === data.reply_csrf
+      || coordinated && (typeof data.generation !== 'string' || !THREAD.test(data.generation)
+        || typeof data.ack_csrf !== 'string' || !TOKEN.test(data.ack_csrf)
+        || data.ack_csrf === data.send_csrf || data.ack_csrf === data.reply_csrf)) return {kind: 'denied'};
   // Bound retention to less than the wire's 60 seconds, and to the server's
   // advertised remaining window when the trusted listener supplies a Date.
   // The server remains authoritative if clocks disagree or the window closes.
@@ -122,7 +138,9 @@ async function bootstrap(signal) {
   const remaining = Number.isFinite(date) ? data.expires_at * 1000 - date - 1000 : 50000;
   const until = performance.now() + Math.max(0, Math.min(50000, remaining));
   return {kind: 'ok', thread: data.thread_id,
-    send: {value: data.send_csrf, until}, reply: {value: data.reply_csrf, until}};
+    send: {value: data.send_csrf, until}, reply: {value: data.reply_csrf, until},
+    generation: coordinated ? data.generation : null,
+    ack: coordinated ? {value: data.ack_csrf, until} : null};
 }
 
 function live(token) {
@@ -134,7 +152,7 @@ function live(token) {
  * chat. A fresh batch grant is needed before rendering any upload controls.
  * Files, event IDs, equality marker and proof live only in this page. */
 function mountAttachmentPanel() {
-  if (!secure || root.closest('main')?.dataset.attachmentPanel !== 'on') return null;
+  if (!secure || coordinated || root.closest('main')?.dataset.attachmentPanel !== 'on') return null;
   const ATTACH_BOOT = '/api/mobile/attachments/bootstrap';
   const ATTACH_UPLOAD = '/api/mobile/attachments/upload';
   const ATTACH_MARKER = 'x-dot-mobile-attachments-bootstrap';
@@ -708,22 +726,24 @@ async function dispatch(route, requestData) {
       render('readInterrupted');
       return offline();
     }
-    if (renewed.kind !== 'ok' || renewed.thread !== current.thread
+    if (renewed.kind !== 'ok' || renewed.thread !== current.thread || renewed.generation !== current.generation
         || !live(sending ? renewed.send : renewed.reply)) {
       reset(renewed.kind === 'ok' && renewed.thread !== current.thread ? 'changed' : 'refused', true);
       return notPaired();
     }
     if (sending) current.send = token = renewed.send;
     current.reply = renewed.reply;
+    current.ack = renewed.ack;
     if (!sending) token = current.reply;
   }
   if (sending && !replay) {
     current.operation = {id: requestData.operationId, token};
     render('submitting');
   }
-  const result = await request(route, {
-    thread_id: current.thread, operation_id: requestData.operationId, prompt: requestData.text,
-  }, {[CSRF]: token.value}, requestData.signal, route === SEND ? 65000 : 8500);
+  const selection = {thread_id: current.thread, operation_id: requestData.operationId};
+  const envelope = coordinated && !sending ? selection : {...selection, prompt: requestData.text};
+  const result = await request(route, envelope, {[CSRF]: token.value}, requestData.signal,
+    sending && !coordinated ? 65000 : 8500);
   if (link !== current || requestData.signal.aborted) return notPaired();
   if (result.kind === 'denied') {
     reset('refused', true);
@@ -734,11 +754,27 @@ async function dispatch(route, requestData) {
     return offline();
   }
   const data = result.payload;
-  if (route === REPLY && exactFields(data, ['state']) && data.state === 'running') {
+  if (coordinated && exactFields(data, ['state'])) {
+    if (data.state === 'waiting' || data.state === 'unconfirmed') {
+      render('waiting');
+      return {state: 'queued'};
+    }
+    if (['unknown', 'expired', 'acknowledged'].includes(data.state)) {
+      render('retry');
+      return {state: 'relay_unknown'};
+    }
+    if (sending && data.state === 'reply') return {state: 'complete'};
+    if (sending && !replay && ['busy', 'full'].includes(data.state)) {
+      current.operation = null;
+      render('unsent');
+      return SEND_NOT_STARTED;
+    }
+  }
+  if (!coordinated && route === REPLY && exactFields(data, ['state']) && data.state === 'running') {
     render('waiting');
     return data;
   }
-  if (route === SEND && exactFields(data, ['state']) && STATES.has(data.state)) {
+  if (!coordinated && route === SEND && exactFields(data, ['state']) && STATES.has(data.state)) {
     if (data.state === 'expired') {
       reset('refused', true);
       return notPaired();
@@ -750,12 +786,30 @@ async function dispatch(route, requestData) {
   }
   if (route === REPLY && exactFields(data, ['text']) && typeof data.text === 'string'
       && data.text.length > 0 && data.text.length <= 32000) {
+    if (coordinated) {
+      // Do not consume the server copy on a lost READ. Only a complete
+      // same-grant browser receipt may release the short-lived mailbox slot.
+      if (!live(current.ack)) {
+        render('readInterrupted');
+        return offline();
+      }
+      const ack = await request(ACK, selection, {[CSRF]: current.ack.value}, requestData.signal, 3500, 128);
+      if (link !== current || requestData.signal.aborted) return notPaired();
+      if (ack.kind === 'denied') {
+        reset('refused', true);
+        return notPaired();
+      }
+      // On lost ACK, retain the complete READ we actually received. A retry
+      // of SEND with a new ID is never performed in the background.
+    }
     render('ready');
     return data;
   }
   render(sending ? 'retry' : 'readInterrupted');
   return offline();
 }
+
+const scope = view => coordinated ? view.thread + ':' + view.generation : view.thread;
 
 async function connect(expectedThread = null) {
   if (!secure || probe) return;
@@ -770,18 +824,19 @@ async function connect(expectedThread = null) {
     render(result.kind === 'offline' ? 'offline' : 'unavailable');
     return;
   }
-  if (expectedThread !== null && expectedThread !== result.thread) {
+  if (expectedThread !== null && expectedThread !== scope(result)) {
     // Restore may recheck the old scope, not enter a different conversation.
     reset('changed', true);
     return;
   }
-  if (previous !== null && previous !== result.thread) {
+  if (previous !== null && previous !== scope(result)) {
     // No old draft, operation or token reaches a newly selected thread. A
     // manual check intentionally starts an empty composer for the new scope.
     composer.disconnect({revoked: true});
   }
-  previous = result.thread;
-  const current = {thread: result.thread, send: result.send, reply: result.reply,
+  previous = scope(result);
+  const current = {thread: result.thread, generation: result.generation, send: result.send,
+                   reply: result.reply, ack: result.ack,
                    capability: Object.freeze(Object.create(null)), operation: null, onRevoke: null};
   link = current;
   if (!composer.connect({enabled: true, capability: current.capability, transport: {
@@ -807,10 +862,10 @@ button.addEventListener('click', () => {
   void connect();
 });
 window.addEventListener('pagehide', event => {
-  // Preserve at most the bound thread identifier as a restore constraint.
+  // Preserve at most the bound thread and grant generation as a restore constraint.
   // An explicitly disconnected or idle refused page must not reconnect.
   pendingRestore = event.persisted && (link || probe)
-    ? {thread: link?.thread ?? previous} : null;
+    ? {thread: link ? scope(link) : previous} : null;
   attachmentPanel?.close();
   reset('closed');
   previous = null;
@@ -833,6 +888,13 @@ window.addEventListener('pageshow', event => {
   pendingRestore.shown = true;
   restoreVisiblePage();
 });
-document.addEventListener('visibilitychange', restoreVisiblePage);
+document.addEventListener('visibilitychange', () => {
+  if (coordinated && document.hidden && (link || probe)) {
+    pendingRestore = null;
+    reset('closed');
+    return;
+  }
+  restoreVisiblePage();
+});
 if (secure) void connect();
 else render('insecure');

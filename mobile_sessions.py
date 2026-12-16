@@ -8,7 +8,7 @@ persistence alone is not a gateway (re)start. Use a private local ACL directory.
 """
 
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
@@ -317,6 +317,27 @@ class MobileSessionStore:
 
     def authorize_write(self, session_secret, csrf_secret):
         return self._authorize(session_secret, csrf_secret, True)
+
+    def device_snapshot_is_live(self, device_id):
+        """Nonblocking decision before trusted coordinator handoff.
+
+        Never use this read-only snapshot to authenticate a browser, extend
+        idle time, consume a pairing, or omit the coordinator's explicit
+        retire-before-owner-revoke order. A busy store fails closed.
+        """
+        if not _valid(_PUBLIC_ID, device_id):
+            return False
+        try:
+            now = self._read_clock()
+            with closing(sqlite3.connect(self._path.as_uri() + "?mode=ro", uri=True, timeout=0,
+                                         isolation_level=None)) as db:
+                row = db.execute("""SELECT 1 FROM mobile_device CROSS JOIN mobile_meta
+                    WHERE device_id=? AND one=1 AND workspace=? AND last_time<=?
+                    AND absolute_expires_at>? AND idle_expires_at>?""",
+                    (device_id, self._scope, now, now, now)).fetchone()
+                return row == (1,)
+        except (ValueError, OSError, sqlite3.Error):
+            return False
 
     def devices(self):
         """Local owner only, only opaque IDs; not a public identity inventory."""
