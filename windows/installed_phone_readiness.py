@@ -13,6 +13,7 @@ be proven, a truthful unverified verdict passes, but a connected claim never
 does. Reproduces a close with the Native Tk idle scroll still pending.
 """
 import argparse
+import faulthandler
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import os
@@ -23,7 +24,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread, current_thread, get_native_id
+from threading import Event, current_thread, get_native_id
 from time import monotonic, sleep
 from traceback import extract_tb
 from types import SimpleNamespace
@@ -40,6 +41,9 @@ TITLE = "合成会话 · 手机设置检查"
 OTHER = "合成会话 · 不沿用检查结果"
 WORKER = "desktop-phone-setup-preview"
 _PREREQUISITES_TITLE = "手机续聊接入条件"
+# KillTimer cannot retract an already queued WM_TIMER. Keep its callback
+# address valid until this one disposable frozen worker exits.
+_NATIVE_PREREQUISITES_TIMER = None
 _UI_FAILURES = frozenset({
     "main_window_mapping_timeout", "main_window_action_label", "main_window_model_mode",
     "setup_panel_missing", "setup_panel_mapping_timeout", "setup_panel_title",
@@ -82,20 +86,28 @@ def _plain(path, kind):
           & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400), "unexpected fixture path type")
 
 
-def _dismiss_native_prerequisites(ui_thread, cancelled):
-    """Inspect and close only this fixture's own visible native OK dialog."""
+def _phase(label):
+    print("Installed phone readiness phase: " + label, flush=True)
+
+
+def _show_native_prerequisites(show, title_text, message, *, detail, parent):
+    """Use this thread's Win32 modal pump, never a blocking reader thread."""
     import ctypes as c
     from ctypes import wintypes as w
 
+    global _NATIVE_PREREQUISITES_TIMER
+    check(_NATIVE_PREREQUISITES_TIMER is None, "duplicate prerequisite modal in one worker")
     user32 = c.WinDLL("user32", use_last_error=True)
-    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    ui_thread, process = get_native_id(), os.getpid()
+    enum_proc = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    timer_proc = c.WINFUNCTYPE(None, w.HWND, w.UINT, c.c_size_t, w.DWORD)
 
     def native(name, result, *arguments):
         fn = getattr(user32, name)
         fn.restype, fn.argtypes = result, arguments
         return fn
 
-    enumerate_thread = native("EnumThreadWindows", w.BOOL, w.DWORD, callback, w.LPARAM)
+    enumerate_thread = native("EnumThreadWindows", w.BOOL, w.DWORD, enum_proc, w.LPARAM)
     owner = native("GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
     title = native("GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
     class_name = native("GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
@@ -105,40 +117,89 @@ def _dismiss_native_prerequisites(ui_thread, cancelled):
     read = native("SendMessageTimeoutW", c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
                   w.UINT, w.UINT, c.POINTER(c.c_size_t))
     post = native("PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+    start_timer = native("SetTimer", c.c_size_t, w.HWND, c.c_size_t, w.UINT, timer_proc)
+    stop_timer = native("KillTimer", w.BOOL, w.HWND, c.c_size_t)
 
     def own(window):
         pid = w.DWORD()
-        return owner(window, c.byref(pid)) == ui_thread and pid.value == os.getpid()
+        return owner(window, c.byref(pid)) == ui_thread and pid.value == process
 
     matches = []
+    deadline = monotonic() + 4
+    stage = "timer_armed"
+    diagnostic_close = False
+    active = False
 
-    @callback
+    @enum_proc
     def collect(window, _param):
         caption, kind = c.create_unicode_buffer(64), c.create_unicode_buffer(32)
-        if (visible(window) and own(window) and title(window, caption, len(caption))
-                and caption.value == _PREREQUISITES_TITLE and class_name(window, kind, len(kind))
-                and kind.value == "#32770"):
+        # GetWindowText can send WM_GETTEXT in-process. Only do it on this
+        # exact thread and on a native dialog, not arbitrary Tk windows.
+        if (visible(window) and own(window) and class_name(window, kind, len(kind))
+                and kind.value == "#32770" and title(window, caption, len(caption))
+                and caption.value == _PREREQUISITES_TITLE):
             matches.append(window)
         return True
 
-    deadline = monotonic() + 4
-    while not cancelled.is_set() and monotonic() < deadline:
-        matches.clear()
-        enumerate_thread(ui_thread, collect, 0)
-        if len(matches) == 1:
+    @timer_proc
+    def tick(_window, _message, _timer_id, _ticks):
+        nonlocal stage, diagnostic_close
+        if not active or diagnostic_close or stage == "observer_error":
+            return
+        try:
+            matches.clear()
+            enumerate_thread(ui_thread, collect, 0)
+            expired = monotonic() >= deadline
+            if len(matches) != 1:
+                if expired and stage != "missing_or_ambiguous":
+                    stage = "missing_or_ambiguous"
+                    _phase("first-run modal missing or ambiguous")
+                return
             window, = matches
+            if not own(window):
+                return
+            if expired:
+                # Never count recovery close as success. Never send any
+                # message to an unknown, ambiguous, or third-party HWND.
+                diagnostic_close = True
+                _phase("first-run modal diagnostic close: " + stage)
+                post(window, 0x0010, 0, 0)  # WM_CLOSE
+                return
+            if stage == "default_posted":
+                return
+            if stage != "matching_dialog":
+                stage = "matching_dialog"
+                _phase("first-run native dialog identified")
             button = child(window, 1)  # IDOK
-            if button and own(window) and own(button) and not cancelled.is_set():
+            if button and own(button) and visible(button) and enabled(button):
                 default_id = c.c_size_t()
-                default_ok = (read(window, 0x400, 0, 0, 0x0002, 400, c.byref(default_id))
-                              and default_id.value == 0x534B0001)  # DM_GETDEFID / DC_HASDEFID | IDOK
-                actionable = visible(button) and enabled(button) and default_ok
-                # Deliver only to that matching HWND, never OS-global input.
-                closed = post(window, 0x0111, 1, button)  # WM_COMMAND / IDOK
-                return bool(actionable and closed)
-        if cancelled.wait(.025):
-            break
-    return False
+                default_ok = (read(window, 0x400, 0, 0, 0x0002, 250, c.byref(default_id))
+                              and default_id.value == 0x534B0001)  # DM_GETDEFID, DC_HASDEFID | IDOK
+                if default_ok and post(window, 0x0111, 1, button):  # WM_COMMAND / IDOK
+                    stage = "default_posted"
+                    _phase("first-run native default OK posted")
+        except Exception:
+            stage = "observer_error"
+            _phase("first-run native observer error")
+
+    _NATIVE_PREREQUISITES_TIMER = tick
+    timer_id = 0
+    stopped = False
+    try:
+        timer_id = start_timer(None, 0, 25, tick)
+        check(bool(timer_id), "could not arm native prerequisite observer")
+        active = True
+        _phase("first-run entering native modal")
+        dismissed = show(title_text, message, detail=detail, parent=parent)
+    finally:
+        active = False
+        if timer_id:
+            stopped = bool(stop_timer(None, timer_id))
+    if not stopped:
+        _phase("first-run native timer did not cancel")
+    passed = stopped and stage == "default_posted" and not diagnostic_close
+    _phase("first-run native modal returned: " + ("default" if passed else stage))
+    return dismissed, passed
 
 
 def _run_product_ui(profile):
@@ -213,6 +274,7 @@ def _run_product_ui(profile):
         check(not web and set(kw) == {"phone_setup_context", "model_setup"},
               "ordinary CArchive entry did not pass the expected native preview")
         ordinary.append(True)
+        _phase("ordinary native GUI starting")
         return actual_run_gui(port, web, **kw)
 
     def record_error(exc, phase):
@@ -243,6 +305,7 @@ def _run_product_ui(profile):
                 _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
                 no_pairing_or_files(panel)
                 observed.append((panel, app, root))
+                _phase("selected local check starting")
                 panel._readiness.invoke()
                 root.after(8000, result_timeout)
             except Exception as exc:
@@ -281,7 +344,7 @@ def _run_product_ui(profile):
                     root.after(25, blank_stage)
                     return
                 _ui_check(not app.thread_rows and app.chat_id is None, "prerequisites_not_blank")
-                ui_thread = get_native_id()
+                _phase("first-run unselected native action visible")
                 modal_calls = []
 
                 def checked_info(title, message, *, detail, parent):
@@ -290,24 +353,9 @@ def _run_product_ui(profile):
                               and all(word in detail for word in ("新建会话", "检查本机工作区",
                                                                   "不需要证书或本机模型", "不会开通手机续聊")),
                               "prerequisites_copy")
-                    cancelled = Event()
-                    result = []
-
-                    def inspect():
-                        try:
-                            result.append(_dismiss_native_prerequisites(ui_thread, cancelled))
-                        except Exception:
-                            result.append(False)
-
-                    reader = Thread(target=inspect, daemon=True, name="installed-prerequisites-modal")
-                    reader.start()
-                    try:
-                        dismissed = native_info(title, message, detail=detail, parent=parent)
-                    finally:
-                        cancelled.set()
-                        reader.join(5)
-                    _ui_check(result == [True] and not reader.is_alive() and dismissed == messagebox.OK,
-                              "prerequisites_modal")
+                    dismissed, proved = _show_native_prerequisites(
+                        native_info, title, message, detail=detail, parent=parent)
+                    _ui_check(proved and dismissed == messagebox.OK, "prerequisites_modal")
                     modal_calls.append(True)
                     return dismissed
 
@@ -399,9 +447,18 @@ def _frozen_worker(executable):
     for target in (box, profile, executable.parent, executable.parent / "_internal"):
         _plain(target, stat.S_ISDIR)
     _plain(executable, stat.S_ISREG)
-    mount = FrozenProduct(executable, required=REQUIRED, installed_launcher=True)
-    sys.meta_path.insert(0, mount)
-    status = _run_product_ui(profile)
+    # A missing/different modal can block Tcl before any Tk after callback.
+    # In this disposable child, fail with an owning-thread stack well before
+    # the parent install timeout rather than closing any unproved window.
+    _phase("frozen worker mount starting")
+    faulthandler.dump_traceback_later(28, repeat=False, exit=True)
+    try:
+        mount = FrozenProduct(executable, required=REQUIRED, installed_launcher=True)
+        sys.meta_path.insert(0, mount)
+        _phase("frozen worker mounted")
+        status = _run_product_ui(profile)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     check(REQUIRED <= mount.loaded and all(getattr(sys.modules[name], "__loader__", None) is mount
               for name in mount.product & sys.modules.keys()), "ordinary Tk modules not loaded from installed code")
     print("Installed native first-run phone prerequisites: default dismissal; no conversation or service created.")

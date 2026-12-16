@@ -15,12 +15,43 @@ _CHILD = """
 from pathlib import Path
 import sys
 from threading import Thread
+from time import monotonic
 
-print("fixture: importing server", file=sys.stderr, flush=True)
-from server import serve
+began = monotonic()
+
+def stage(label):
+    print(f"fixture: +{monotonic() - began:.3f}s {label}", file=sys.stderr, flush=True)
+
+stage("importing server")
+import server
+stage("server imported")
+
+def instrument(cls, method, label):
+    original = getattr(cls, method)
+
+    def timed(*args, **kwargs):
+        stage(label + " begin")
+        try:
+            result = original(*args, **kwargs)
+        except Exception as exc:
+            stage(label + f" failed ({type(exc).__name__})")
+            raise
+        stage(label + " end")
+        return result
+
+    # Retain the actual classes and behavior. Only this fixture child prints
+    # stage boundaries for hosted startup failures.
+    setattr(cls, method, timed)
+
+instrument(server.ThreadingHTTPServer, "server_bind", "loopback bind")
+instrument(server.ThreadingHTTPServer, "server_activate", "loopback listen")
+instrument(server.Workbench, "__init__", "workbench and service lock")
+instrument(server.Inbox, "__init__", "inbox schema")
+instrument(server.AssistantStore, "__init__", "assistant schema")
+instrument(server.MarkdownActions, "__init__", "action schema")
 
 def publish(app):
-    print("fixture: server ready, publishing port marker", file=sys.stderr, flush=True)
+    stage("server ready, publishing port marker")
     # The parent closes the pipe on success, startup failure or test failure.
     def stop_on_eof():
         sys.stdin.buffer.read(1)
@@ -30,9 +61,11 @@ def publish(app):
     staged = ready.with_suffix(".tmp")
     staged.write_text(str(app.server_port), encoding="ascii")
     staged.replace(ready)
+    stage("port marker published")
 
-print("fixture: entering serve", file=sys.stderr, flush=True)
-serve(Path(sys.argv[1]), 0, on_ready=publish)
+stage("entering serve")
+server.serve(Path(sys.argv[1]), 0, on_ready=publish)
+stage("serve stopped")
 """
 
 
@@ -52,24 +85,41 @@ def local_app(db):
                 # Independent reader: do not move the child's output position.
                 try:
                     with log_path.open("rb") as snapshot:
+                        size = snapshot.seek(0, 2)
+                        snapshot.seek(max(0, size - 8192))
                         excerpt = snapshot.read(8192).decode("utf-8", errors="replace").strip()
                 except OSError as exc:
                     return f"startup log unavailable ({type(exc).__name__})"
                 return excerpt or "no child output"
 
-            completed = False
+            completed = timed_out = False
             try:
                 deadline = time.monotonic() + 8
-                while not ready.is_file():
+                while True:
+                    # A late marker is not success. Import, real server setup
+                    # and publication still share one original 8s budget.
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        raise TimeoutError(f"local server did not publish its loopback port: {diagnostics()}")
                     if child.poll() is not None:
                         raise RuntimeError(f"local server failed to start: {diagnostics()}")
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"local server did not publish its loopback port: {diagnostics()}")
+                    if ready.is_file():
+                        port = int(ready.read_text(encoding="ascii"))
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            raise TimeoutError(f"local server published too late: {diagnostics()}")
+                        break
                     time.sleep(0.025)
-                yield int(ready.read_text(encoding="ascii"))
+                yield port
                 completed = True
             finally:
                 child.stdin.close()
+                # Before publishing, the child might not have installed the
+                # stdin shutdown reader. A timed-out fixture is owned here:
+                # stop it exactly once without turning a startup failure into
+                # a second independent shutdown timeout.
+                if timed_out and child.poll() is None:
+                    child.kill()
                 try:
                     code = child.wait(timeout=8)
                 except subprocess.TimeoutExpired:
@@ -100,13 +150,25 @@ class TestProposalHttp(unittest.TestCase):
     def test_startup_error_is_reported_and_does_not_leave_a_service_running(self):
         with TemporaryDirectory() as name:
             db = Path(name).resolve() / "app.sqlite"
-            with closing(sqlite3.connect(f"{db}.service-lock")) as owner:
+            lock = db.with_name(db.name + ".service-lock")
+            with closing(sqlite3.connect(lock, timeout=0, isolation_level=None)) as owner:
+                # An already initialized fixture lock avoids generating a
+                # rollback journal merely to reserve a zero-byte SQLite file.
+                owner.execute("CREATE TABLE fixture_lock(v INTEGER)")
                 owner.execute("BEGIN IMMEDIATE")
                 with self.assertRaisesRegex(RuntimeError, "该数据库正被另一服务占用"):
                     with local_app(db):
                         self.fail("service must not open another owner's workspace")
-            with local_app(db) as port:
-                self.assertEqual(self.call(port, BASE)["reminders"], [])
+                self.assertTrue(owner.in_transaction)
+            # The refusal child has exited, never published a port and never
+            # initialized App state. Check release on a fresh connection, not
+            # by adding an unrelated cold App launch to this fault test. The
+            # following HTTP scenario still requires cold start and restart.
+            self.assertFalse(db.exists())
+            with closing(sqlite3.connect(lock.as_uri() + "?mode=rw", uri=True,
+                                         timeout=0, isolation_level=None)) as released:
+                released.execute("BEGIN IMMEDIATE")
+                released.rollback()
 
     def test_web_or_tk_can_resume_pending_and_decision_across_process_start(self):
         with TemporaryDirectory() as name:

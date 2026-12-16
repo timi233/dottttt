@@ -226,14 +226,15 @@ async function receiveWorkbook(response,sha){
  if(Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')!==sha)throw Error();
  return new Blob([file],{type:'application/octet-stream'});
 }
-function focusWordParagraph(body,text,citation){
+function focusWordParagraph(body,text,citation,takeFocus){
  const parts=text.split('\n\n'),index=citation.paragraph-1;
  const exact='正文第 '+citation.paragraph+' 段：'+citation.quote;
  if(parts[index]!==exact)return false;
  const offset=parts.slice(0,index).reduce((n,part)=>n+part.length+2,0);
  const mark=document.createElement('mark');mark.textContent=exact;mark.tabIndex=-1;
  body.replaceChildren(text.slice(0,offset),mark,text.slice(offset+exact.length));
- body.hidden=false;mark.focus({preventScroll:true});mark.scrollIntoView({block:'center'});
+ body.hidden=false;
+ if(takeFocus){mark.focus({preventScroll:true});mark.scrollIntoView({block:'center'});}
  return true;
 }
 async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null){
@@ -246,6 +247,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
  const current=()=>generation===previewGeneration&&selected===taskId&&sourceSet===key&&el('hashes').open
   &&(!xlsx||receiptKey===xlsxCitationKey);
  el('sourcePreview').hidden=false;el('sourceName').textContent=title;el('sourceStatus').textContent=xlsx?'正在核对原单元格…':workbook?'正在核对原始表格…':'正在核对本机原文…';
+ const focusAtRequest=document.activeElement;
  try{
   const response=await fetch('/api/tasks/'+taskId+'/sources/'+index+(xlsx?'/cell':workbook?'/download':''),{
    // The page's no-referrer default can make a non-CORS POST's Origin
@@ -281,7 +283,10 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   if(typeof result.text!=='string')throw Error();
   if(!current())return;
   if(citation){
-   if(result.kind!=='docx'||!focusWordParagraph(el('sourceBody'),result.text,citation)){
+   // A slow Word preview still marks the cited text, but must not take focus
+   // back from someone who navigated elsewhere while the read was in flight.
+   if(result.kind!=='docx'||!focusWordParagraph(el('sourceBody'),result.text,citation,
+                                               document.activeElement===focusAtRequest)){
     el('sourceStatus').textContent='无法核对结果所指的正文段落。可单独查看原文。';
     return;
    }
