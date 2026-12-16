@@ -79,6 +79,9 @@ jobs:
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_installed_seam.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_dated_decisions.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_bilingual_transcript.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_benchmark_export.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_commented_literal_order.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_snapshot_compare.py -v
       - name: Run real local HTTP and Tk on Ubuntu
         run: |
           grep -Fx 'ID=ubuntu' /etc/os-release

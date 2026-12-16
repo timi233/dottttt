@@ -92,6 +92,10 @@
 <label for="xlsxCitationCell">结果中的单元格</label><select id="xlsxCitationCell"></select>
 <button type="button" id="xlsxCitationOpen" class="secondary" aria-controls="sourcePreview" aria-expanded="false">核对原单元格</button>
 </div><pre id="result" hidden></pre>
+<section id="chronologyFormatHelp" aria-labelledby="chronologyFormatTitle" hidden>
+<p id="chronologyFormatTitle">按原件整理字段再核对</p>
+<p class="muted wrap">可另存为 UTF-8 TXT、LOG 或普通 MD，每个非空行写一个「字段：值」。说明可省略，不参与排序。示例不是附件里的值：</p>
+<pre id="chronologyFormatExample"></pre></section>
 <details id="hashes" hidden><summary id="sourceHeading">原始附件（留存 SHA-256）</summary>
 <p class="muted" id="textSourceHelp">清单显示处理时留存的 SHA-256。点「查看原文」会再核对文件。</p>
 <p class="muted" id="sheetSourceHelp" hidden>核对单元格、查看原文或下载表格前，都会重新核对原始文件的 SHA-256。表格下载后不会自动打开。</p><ul id="sources"></ul>
@@ -305,7 +309,7 @@ function drawSources(task,withheld){
  sourceSet=key;sourceOpeners=[];clearSourcePreview();el('sources').replaceChildren();
  const download=el('downloadResult');
  if(withheld&&hashes.nextElementSibling!==download)download.before(hashes);
- if(!withheld&&el('result').nextElementSibling!==hashes)el('result').after(hashes);
+ if(!withheld&&el('chronologyFormatHelp').nextElementSibling!==hashes)el('chronologyFormatHelp').after(hashes);
  hashes.classList.toggle('source-first',withheld);
  el('sourceHeading').textContent=withheld?'原始附件（'+files.length+' 份）':'原始附件（留存 SHA-256）';
  hashes.open=withheld&&files.length>0;
@@ -409,6 +413,18 @@ function drawTaskList(){
   }else if(document.activeElement!==focused)focused.focus({preventScroll:true});
  }
 }
+function chronologyFormatExample(task){
+ // Presentation only: recognize a fixed deterministic report shape, never the prompt.
+ const r=task?.result;
+ if(task?.state!=='complete'||r?.mode!=='literal-fields'||typeof r.text!=='string')return '';
+ const [heading,...parts]=r.text.split('\n\n');
+ if(heading!=='未排序：请先核对以下原件，不对部分附件排序。')return '';
+ const rule=parts.pop();
+ if(!parts.some(part=>/^附件 (?:[1-9]|[12][0-9]|3[0-2])(?: · [^\r\n]+)?：格式不支持，请使用逐行「字段：值」的 UTF-8 TXT、LOG 或 MD\nSHA-256：[0-9a-f]{64}$/.test(part)))return '';
+ if(rule==='仅比较「日期 / Date / date / DATE」的 YYYY-MM-DD 日历日期，不推断时刻或时区。未调用模型。')return '日期：2026-06-18';
+ if(rule==='仅比较「版本号 / 版本 / Version / version / VERSION」。按 2–4 段等段数的数字逐段比较，每段 1–9 位且无前导零；忽略可选的 v/V 前缀。未调用模型。')return '版本号：1.10';
+ return '';
+}
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
@@ -425,6 +441,9 @@ function draw(){
  drawSources(task,withheld);
  drawWordCitations(task,withheld);
  drawXlsxCitations(task,withheld);
+ const formExample=chronologyFormatExample(task);
+ el('chronologyFormatHelp').hidden=!formExample;
+ el('chronologyFormatExample').textContent=formExample?formExample+'\n说明：仅记录备注':'';
  // Keep originals first. Reuse the same optional guide, never the files.
  const guide=el('orderGuide'),anchor=withheld?download:el('evidenceHelp');
  if(anchor.nextElementSibling!==guide)anchor.after(guide);

@@ -34,6 +34,22 @@ def _short_title(value):
     return safe.strip() or "当前会话"
 
 
+def show_phone_setup_prerequisites(parent, *, has_conversations):
+    """Give first-run owners the supported next step without enabling anything."""
+    from tkinter import messagebox
+
+    selected = ("请选择一条已有的本机会话。" if has_conversations else
+                "如果想做检查，请先在左栏用「新建会话」建立一条本机会话。")
+    messagebox.showinfo(
+        "手机续聊接入条件",
+        "当前 Windows 安装版尚不能配对或连接真机。",
+        detail=(selected + " 然后打开「手机续聊设置检查」，点「检查本机工作区」。"
+                "这一步只核对当前会话和本机工作区，不需要证书或本机模型，也不会开通手机续聊。"
+                "\n\n以后验收真机，还需获准的私有连接、核对设备身份，并能明确授权和撤回会话。"),
+        parent=parent,
+    )
+
+
 def _launch(fn):
     Thread(target=fn, name="desktop-phone-setup-preview", daemon=True).start()
 

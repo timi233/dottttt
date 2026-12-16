@@ -466,7 +466,11 @@ class InstalledWindow(AssistantWindow):
                 return super().open_mobile_devices()
             target = self._current_phone_setup_target()
             if target is None:
+                from mobile_desktop_phone_setup_dialog import show_phone_setup_prerequisites
+
+                self.close_phone_setup()
                 self.status.set("请先选定一个已有会话，再检查手机续聊设置。")
+                show_phone_setup_prerequisites(self.root, has_conversations=bool(self.thread_rows))
                 return
             dialog = self._phone_setup_dialog
             if dialog is not None and not dialog.preview.closed and not dialog.preview.stale:

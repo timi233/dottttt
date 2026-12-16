@@ -187,7 +187,9 @@ class PreviewHeadlessTests(unittest.TestCase):
             window.chat_id = identifier
 
         with patch.object(dialog, "DesktopPhoneSetupDialog", side_effect=render_native) as opened,              patch.object(launcher.AssistantWindow, "activate", new=activate),              patch.object(launcher.AssistantWindow, "open_mobile_devices", side_effect=AssertionError("no pairing dialog")):
-            installed.open_mobile_devices()
+            with patch.object(dialog, "show_phone_setup_prerequisites") as prerequisites:
+                installed.open_mobile_devices()
+                prerequisites.assert_called_once_with(installed.root, has_conversations=True)
             installed.status.set.assert_called_once()
             opened.assert_not_called()
             installed.activate(_A)
@@ -483,11 +485,81 @@ class NativeSetupPreviewTk(unittest.TestCase):
                     self.assertTrue(panel.preview.closed)
                     self.window.close_phone_setup()
 
+    def test_blank_first_run_explains_phone_prerequisites_without_creating_chat(self):
+        original = self.app.threads()
+        self.window.chat_id = None
+        self.window.thread_rows = []  # first-run view with no available conversation
+        result, timers = [], []
+        root, widget = self.root, self.window.mobile_button
+        self.pump(widget.winfo_viewable)
+        widget.focus_force()  # owner activates the real keyboard-focused action
+        self.pump(lambda: root.focus_get() is widget)
+
+        def children(path):
+            # Do not create a recursive closure cycle which can retain Tk
+            # until a subsequent test's worker runs cyclic GC.
+            pending = list(root.tk.splitlist(root.tk.call("winfo", "children", path)))
+            while pending:
+                child = pending.pop()
+                yield child
+                pending.extend(root.tk.splitlist(root.tk.call("winfo", "children", child)))
+
+        def observe_modal():
+            matches = [w for w in children(".") if root.tk.call("winfo", "toplevel", w) == w
+                       and root.tk.call("wm", "title", w) == "手机续聊接入条件"]
+            if not matches:
+                result.append(("missing", False))
+                return
+            win, = matches
+            labels = [str(root.tk.call(w, "cget", "-text")) for w in children(win)
+                      if root.tk.call("winfo", "class", w) in ("Label", "TLabel")]
+            buttons = [w for w in children(win) if root.tk.call("winfo", "class", w) in ("Button", "TButton")]
+            focus = str(root.tk.call("focus"))
+            focused = focus in buttons
+            result.append(("\n".join(labels), focused))
+
+            def dismiss_if_regressed():
+                if str(root.tk.call("winfo", "exists", win)) == "1":
+                    result.append(("keyboard_not_dismissed", False))
+                    root.tk.call(buttons[0], "invoke")
+
+            timers.append(root.after(150, dismiss_if_regressed))
+            # The built-in native modal owns its focused default button.
+            if focused:
+                root.tk.call("event", "generate", focus, "<KeyPress-Return>", "-when", "tail")
+
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as pick, \
+             patch.object(dialog, "check_desktop_phone_readiness") as inspect, \
+             patch.object(dialog, "check_desktop_phone_setup") as cert, \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            timers.append(root.after(100, observe_modal))
+            try:
+                widget.invoke()
+            finally:
+                for timer in timers:
+                    root.after_cancel(timer)
+                timers.clear()
+            self.assertTrue(result, "no visible prerequisite help for a blank first run")
+            self.assertEqual(len(result), 1)
+            visible, focused = result[0]
+            self.assertTrue(focused)
+            for expected in ("安装版尚不能配对或连接真机", "新建会话", "检查本机工作区",
+                             "不需要证书或本机模型", "不会开通手机续聊"):
+                self.assertIn(expected, visible)
+            self.assertIsNone(self.window._phone_setup_dialog)
+            self.assertIsNone(self.window._mobile_dialog)
+            for action in (pick, inspect, cert, pairing):
+                action.assert_not_called()
+        self.assertEqual(self.app.threads(), original)
+        self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
+
     def test_no_selected_thread_or_cancelled_picker_never_validates(self):
         with self.offline(), patch("tkinter.filedialog.askopenfilename", side_effect=[""]) as pick, \
              patch.object(dialog, "check_desktop_phone_setup", side_effect=AssertionError("not asked")):
             self.window.chat_id = None
-            self.window.mobile_button.invoke()
+            with patch.object(dialog, "show_phone_setup_prerequisites") as prerequisites:
+                self.window.mobile_button.invoke()
+                prerequisites.assert_called_once_with(self.root, has_conversations=True)
             self.assertIsNone(self.window._phone_setup_dialog)
             self.assertIn("先选定一个已有会话", self.window.status.get())
             pick.assert_not_called()

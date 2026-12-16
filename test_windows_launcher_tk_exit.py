@@ -27,6 +27,7 @@ class WindowsLauncherTkExit(unittest.TestCase):
 
     def test_ordinary_hide_keeps_service_explicit_exit_releases_child_and_blocked_view(self):
         tk, root = self.make_root()
+        root_ref = ref(root)
         folder = self.enterContext(TemporaryDirectory(prefix="dot-windows-native-exit-"))
         service = launcher.Backend(Path(folder).resolve() / "only-synthetic.sqlite", 0)
         release, entered, returned = Event(), Event(), Event()
@@ -96,9 +97,11 @@ class WindowsLauncherTkExit(unittest.TestCase):
         try:
             port = service.start()
             self.assertIs(tk._default_root, root)
+            # Use plain interposers: recording Tk arguments in MagicMock
+            # call histories can retain a destroyed interpreter until GC.
             with (patch.object(launcher.AssistantAPI, "request", block_one_snapshot),
-                  patch.object(launcher, "InstalledWindow", side_effect=attach),
-                  patch.object(launcher, "Desktop", side_effect=attach_files)):
+                  patch.object(launcher, "InstalledWindow", new=attach),
+                  patch.object(launcher, "Desktop", new=attach_files)):
                 launcher.run_gui(port, root=root, phone_setup_context=service.phone_setup_context)
             if errors:
                 self.fail(errors[0])
@@ -121,6 +124,8 @@ class WindowsLauncherTkExit(unittest.TestCase):
             if tk._default_root is root:
                 root.destroy()
             service.close()
+        del root
+        self.assertIsNone(root_ref(), "Tk root escaped native test teardown")
 
     def test_trusted_timer_helper_leaves_child_command_owned_until_destroy(self):
         tk, root = self.make_root()
