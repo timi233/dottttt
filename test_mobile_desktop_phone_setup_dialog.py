@@ -513,70 +513,88 @@ class NativeSetupPreviewTk(unittest.TestCase):
     def test_blank_first_run_explains_phone_prerequisites_without_creating_chat(self):
         original = self.app.threads()
         self.window.chat_id = None
-        self.window.thread_rows = []  # first-run view with no available conversation
-        result, timers = [], []
+        self.window.thread_rows = []
         root, widget = self.root, self.window.mobile_button
         self.pump(widget.winfo_viewable)
-        widget.focus_force()  # owner activates the real keyboard-focused action
-        self.pump(lambda: root.focus_get() is widget)
+        native_calls = []
 
-        def children(path):
-            # Do not create a recursive closure cycle which can retain Tk
-            # until a subsequent test's worker runs cyclic GC.
-            pending = list(root.tk.splitlist(root.tk.call("winfo", "children", path)))
-            while pending:
-                child = pending.pop()
-                yield child
-                pending.extend(root.tk.splitlist(root.tk.call("winfo", "children", child)))
-
-        def observe_modal():
-            matches = [w for w in children(".") if root.tk.call("winfo", "toplevel", w) == w
-                       and root.tk.call("wm", "title", w) == "手机续聊接入条件"]
-            if not matches:
-                result.append(("missing", False))
-                return
-            win, = matches
-            labels = [str(root.tk.call(w, "cget", "-text")) for w in children(win)
-                      if root.tk.call("winfo", "class", w) in ("Label", "TLabel")]
-            buttons = [w for w in children(win) if root.tk.call("winfo", "class", w) in ("Button", "TButton")]
-            focus = str(root.tk.call("focus"))
-            focused = focus in buttons
-            result.append(("\n".join(labels), focused))
-
-            def dismiss_if_regressed():
-                if str(root.tk.call("winfo", "exists", win)) == "1":
-                    result.append(("keyboard_not_dismissed", False))
-                    root.tk.call(buttons[0], "invoke")
-
-            timers.append(root.after(150, dismiss_if_regressed))
-            # The built-in native modal owns its focused default button.
-            if focused:
-                root.tk.call("event", "generate", focus, "<KeyPress-Return>", "-when", "tail")
+        def block_native(*_args, **_kwargs):
+            # A regression must fail, not strand CI inside NSAlert/MessageBox.
+            native_calls.append("unexpected native modal")
+            return "ok"
 
         with self.offline(), patch("tkinter.filedialog.askopenfilename") as pick, \
              patch.object(dialog, "check_desktop_phone_readiness") as inspect, \
              patch.object(dialog, "check_desktop_phone_setup") as cert, \
-             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
-            timers.append(root.after(100, observe_modal))
-            try:
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing, \
+             patch("tkinter.messagebox.showinfo", new=block_native), \
+             patch.object(tk.Misc, "clipboard_clear") as clear, \
+             patch.object(tk.Misc, "clipboard_append") as append:
+            for key in ("<Return>", "<Escape>", "WM_DELETE_WINDOW"):
+                widget.focus_force()  # simulate activating the app, not the dialog
+                self.pump(lambda: root.focus_get() is widget)
                 widget.invoke()
-            finally:
-                for timer in timers:
-                    root.after_cancel(timer)
-                timers.clear()
-            self.assertTrue(result, "no visible prerequisite help for a blank first run")
-            self.assertEqual(len(result), 1)
-            visible, focused = result[0]
-            self.assertTrue(focused)
-            for expected in ("安装版尚不能配对或连接真机", "新建会话", "检查本机工作区",
-                             "不需要证书或本机模型", "不会开通手机续聊"):
-                self.assertIn(expected, visible)
+                self.assertFalse(native_calls)
+                win = root.children["phone_prerequisites"]
+                try:
+                    done = win.children["done"]
+                    self.pump(lambda: done.winfo_viewable() and root.focus_get() is done)
+                    self.assertIs(root.grab_current(), win)
+                    self.assertEqual(win.grab_status(), "local")
+                    self.assertEqual(win.title(), "手机续聊接入条件")
+                    self.assertEqual([w for w in win.winfo_children() if w.winfo_class() == "TButton"], [done])
+                    self.assertEqual(str(done.cget("default")), "active")
+                    self.assertEqual(done.cget("text"), "知道了")
+                    self.assertTrue(done.instate(["!disabled"]))
+                    labels = [w for w in win.winfo_children() if w.winfo_class() == "TLabel"]
+                    self.assertTrue(all(w.winfo_viewable() for w in labels))
+                    visible = "\n".join(w.cget("text") for w in labels)
+                    for expected in ("安装版尚不能配对或连接真机", "新建会话", "检查本机工作区",
+                                     "不需要证书或本机模型", "不会开通手机续聊", "撤回会话"):
+                        self.assertIn(expected, visible)
+                    widget.invoke()
+                    self.assertIs(root.children["phone_prerequisites"], win)
+                    if key == "WM_DELETE_WINDOW":
+                        win.tk.call(win.protocol(key))
+                    else:
+                        done.event_generate(key, when="tail")
+                    self.pump(lambda: not win.winfo_exists() and root.focus_get() is widget)
+                    self.assertIsNone(root.grab_current())
+                finally:
+                    if win.winfo_exists():
+                        win.destroy()  # only this fixture's own top-level
             self.assertIsNone(self.window._phone_setup_dialog)
             self.assertIsNone(self.window._mobile_dialog)
-            for action in (pick, inspect, cert, pairing):
+            for action in (pick, inspect, cert, pairing, clear, append):
                 action.assert_not_called()
         self.assertEqual(self.app.threads(), original)
         self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
+
+    def test_prerequisites_respect_another_dialog_and_existing_threads(self):
+        root = self.root
+        other = tk.Toplevel(root)
+        try:
+            self.pump(other.winfo_viewable)
+            other.grab_set()
+            with patch("tkinter.messagebox.showinfo", return_value="ok") as native:
+                dialog.show_phone_setup_prerequisites(root, has_conversations=True)
+                native.assert_not_called()
+            self.assertNotIn("phone_prerequisites", root.children)
+            self.assertIs(root.grab_current(), other)
+        finally:
+            other.destroy()
+        dialog.show_phone_setup_prerequisites(root, has_conversations=True)
+        win = root.children["phone_prerequisites"]
+        try:
+            self.pump(win.winfo_viewable)
+            instructions = win.children["instructions"].cget("text")
+            self.assertIn("请选择一条已有的本机会话", instructions)
+            self.assertNotIn("新建会话", instructions)
+            win.children["done"].invoke()
+            self.assertFalse(win.winfo_exists())
+        finally:
+            if win.winfo_exists():
+                win.destroy()
 
     def test_no_selected_thread_or_cancelled_picker_never_validates(self):
         with self.offline(), patch("tkinter.filedialog.askopenfilename", side_effect=[""]) as pick, \

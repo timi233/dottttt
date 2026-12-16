@@ -24,7 +24,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, current_thread, get_native_id
+from threading import Event, current_thread
 from time import monotonic, sleep
 from traceback import extract_tb
 from types import SimpleNamespace
@@ -41,9 +41,6 @@ TITLE = "合成会话 · 手机设置检查"
 OTHER = "合成会话 · 不沿用检查结果"
 WORKER = "desktop-phone-setup-preview"
 _PREREQUISITES_TITLE = "手机续聊接入条件"
-# KillTimer cannot retract an already queued WM_TIMER. Keep its callback
-# address valid until this one disposable frozen worker exits.
-_NATIVE_PREREQUISITES_TIMER = None
 _UI_FAILURES = frozenset({
     "main_window_mapping_timeout", "main_window_action_label", "main_window_model_mode",
     "setup_panel_missing", "setup_panel_mapping_timeout", "setup_panel_title",
@@ -54,7 +51,7 @@ _UI_FAILURES = frozenset({
     "readiness_attachments_limit_missing", "readiness_unexpected_private_info",
     "readiness_selection_retained", "readiness_preview_not_closed",
     "prerequisites_not_blank", "prerequisites_copy", "prerequisites_modal",
-    "prerequisites_side_effect",
+    "prerequisites_side_effect", "prerequisites_mapping_timeout", "prerequisites_dismissal_timeout",
 })
 
 
@@ -90,121 +87,9 @@ def _phase(label):
     print("Installed phone readiness phase: " + label, flush=True)
 
 
-def _show_native_prerequisites(show, title_text, message, *, detail, parent):
-    """Use this thread's Win32 modal pump, never a blocking reader thread."""
-    import ctypes as c
-    from ctypes import wintypes as w
-
-    global _NATIVE_PREREQUISITES_TIMER
-    check(_NATIVE_PREREQUISITES_TIMER is None, "duplicate prerequisite modal in one worker")
-    user32 = c.WinDLL("user32", use_last_error=True)
-    ui_thread, process = get_native_id(), os.getpid()
-    enum_proc = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    timer_proc = c.WINFUNCTYPE(None, w.HWND, w.UINT, c.c_size_t, w.DWORD)
-
-    def native(name, result, *arguments):
-        fn = getattr(user32, name)
-        fn.restype, fn.argtypes = result, arguments
-        return fn
-
-    enumerate_thread = native("EnumThreadWindows", w.BOOL, w.DWORD, enum_proc, w.LPARAM)
-    owner = native("GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
-    title = native("GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
-    class_name = native("GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
-    visible = native("IsWindowVisible", w.BOOL, w.HWND)
-    enabled = native("IsWindowEnabled", w.BOOL, w.HWND)
-    child = native("GetDlgItem", w.HWND, w.HWND, c.c_int)
-    read = native("SendMessageTimeoutW", c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
-                  w.UINT, w.UINT, c.POINTER(c.c_size_t))
-    post = native("PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
-    start_timer = native("SetTimer", c.c_size_t, w.HWND, c.c_size_t, w.UINT, timer_proc)
-    stop_timer = native("KillTimer", w.BOOL, w.HWND, c.c_size_t)
-
-    def own(window):
-        pid = w.DWORD()
-        return owner(window, c.byref(pid)) == ui_thread and pid.value == process
-
-    matches = []
-    deadline = monotonic() + 4
-    stage = "timer_armed"
-    diagnostic_close = False
-    active = False
-
-    @enum_proc
-    def collect(window, _param):
-        caption, kind = c.create_unicode_buffer(64), c.create_unicode_buffer(32)
-        # GetWindowText can send WM_GETTEXT in-process. Only do it on this
-        # exact thread and on a native dialog, not arbitrary Tk windows.
-        if (visible(window) and own(window) and class_name(window, kind, len(kind))
-                and kind.value == "#32770" and title(window, caption, len(caption))
-                and caption.value == _PREREQUISITES_TITLE):
-            matches.append(window)
-        return True
-
-    @timer_proc
-    def tick(_window, _message, _timer_id, _ticks):
-        nonlocal stage, diagnostic_close
-        if not active or diagnostic_close or stage == "observer_error":
-            return
-        try:
-            matches.clear()
-            enumerate_thread(ui_thread, collect, 0)
-            expired = monotonic() >= deadline
-            if len(matches) != 1:
-                if expired and stage != "missing_or_ambiguous":
-                    stage = "missing_or_ambiguous"
-                    _phase("first-run modal missing or ambiguous")
-                return
-            window, = matches
-            if not own(window):
-                return
-            if expired:
-                # Never count recovery close as success. Never send any
-                # message to an unknown, ambiguous, or third-party HWND.
-                diagnostic_close = True
-                _phase("first-run modal diagnostic close: " + stage)
-                post(window, 0x0010, 0, 0)  # WM_CLOSE
-                return
-            if stage == "default_posted":
-                return
-            if stage != "matching_dialog":
-                stage = "matching_dialog"
-                _phase("first-run native dialog identified")
-            button = child(window, 1)  # IDOK
-            if button and own(button) and visible(button) and enabled(button):
-                default_id = c.c_size_t()
-                default_ok = (read(window, 0x400, 0, 0, 0x0002, 250, c.byref(default_id))
-                              and default_id.value == 0x534B0001)  # DM_GETDEFID, DC_HASDEFID | IDOK
-                if default_ok and post(window, 0x0111, 1, button):  # WM_COMMAND / IDOK
-                    stage = "default_posted"
-                    _phase("first-run native default OK posted")
-        except Exception:
-            stage = "observer_error"
-            _phase("first-run native observer error")
-
-    _NATIVE_PREREQUISITES_TIMER = tick
-    timer_id = 0
-    stopped = False
-    try:
-        timer_id = start_timer(None, 0, 25, tick)
-        check(bool(timer_id), "could not arm native prerequisite observer")
-        active = True
-        _phase("first-run entering native modal")
-        dismissed = show(title_text, message, detail=detail, parent=parent)
-    finally:
-        active = False
-        if timer_id:
-            stopped = bool(stop_timer(None, timer_id))
-    if not stopped:
-        _phase("first-run native timer did not cancel")
-    passed = stopped and stage == "default_posted" and not diagnostic_close
-    _phase("first-run native modal returned: " + ("default" if passed else stage))
-    return dismissed, passed
-
-
 def _run_product_ui(profile):
     import tkinter as tk
-    from tkinter import filedialog, messagebox
+    from tkinter import filedialog, messagebox, ttk
     from assistant_store import AssistantStore
     import mobile_desktop_phone_setup_dialog as dialog
     import mobile_first_party_host
@@ -222,7 +107,6 @@ def _run_product_ui(profile):
     checking_prerequisites = Event()
     first_run = []
     real_connect = sqlite3.connect
-    native_info = messagebox.showinfo
     actual_readiness = dialog.check_desktop_phone_readiness
 
     def deny(*_a, **_k):
@@ -336,6 +220,79 @@ def _run_product_ui(profile):
             except Exception as exc:
                 record_error(exc, "main_window")
                 root.quit()
+
+        def close_failed_help(exc):
+            # The fixture can clean up only the app-owned, named Tk child.
+            # A diagnostic close is never a successful keyboard dismissal.
+            record_error(exc, "prerequisites")
+            checking_prerequisites.clear()
+            win = root.children.get("phone_prerequisites")
+            if isinstance(win, tk.Toplevel) and win.winfo_exists():
+                win.destroy()
+            root.quit()
+
+        def after_dismissal(win):
+            try:
+                _ui_check(monotonic() < deadline, "prerequisites_dismissal_timeout")
+                if win.winfo_exists() or root.focus_get() is not app.mobile_button:
+                    root.after(25, after_dismissal, win)
+                    return
+                _ui_check(root.grab_current() is None and "phone_prerequisites" not in root.children,
+                          "prerequisites_modal")
+                _ui_check(app.chat_id is None and not app.thread_rows and app._phone_setup_dialog is None
+                          and app._mobile_dialog is None and len(db_holder) == 1 and not attempted
+                          and db_holder[0].read_bytes() == baselines[0], "prerequisites_side_effect")
+                checking_prerequisites.clear()
+                _phase("first-run Return closed help and returned focus")
+                first_run.append(True)
+                reveal_threads.set()
+                app.refresh(True)
+                root.after(25, stage)
+            except Exception as exc:
+                close_failed_help(exc)
+
+        def inspect_help(win):
+            try:
+                _ui_check(monotonic() < deadline, "prerequisites_mapping_timeout")
+                _ui_check(win.master is root and win.title() == _PREREQUISITES_TITLE,
+                          "prerequisites_modal")
+                labels = [w for w in win.winfo_children() if isinstance(w, ttk.Label)]
+                buttons = [w for w in win.winfo_children() if isinstance(w, ttk.Button)]
+                _ui_check(len(buttons) == 1 and len(labels) == 4, "prerequisites_modal")
+                done, = buttons
+                if not (win.winfo_viewable() and done.winfo_viewable() and root.focus_get() is done
+                        and all(w.winfo_viewable() for w in labels)):
+                    root.after(25, inspect_help, win)
+                    return
+                _ui_check(root.grab_current() is win and win.grab_status() == "local"
+                          and str(done.cget("text")) == "知道了" and str(done.cget("default")) == "active"
+                          and done.instate(["!disabled"]), "prerequisites_modal")
+                words = "\n".join(str(w.cget("text")) for w in labels)
+                _ui_check(all(word in words for word in ("安装版尚不能配对或连接真机", "新建会话", "检查本机工作区",
+                                                         "不需要证书或本机模型", "不会开通手机续聊", "撤回会话")),
+                          "prerequisites_copy")
+                _phase("first-run app help mapped with focused default action")
+                done.event_generate("<KeyPress-Return>", when="tail")
+                root.after(25, after_dismissal, win)
+            except Exception as exc:
+                close_failed_help(exc)
+
+        def invoke_help():
+            try:
+                _ui_check(monotonic() < deadline, "main_window_mapping_timeout")
+                if root.focus_get() is not app.mobile_button:
+                    root.after(25, invoke_help)
+                    return
+                _ui_check(not app.thread_rows and app.chat_id is None, "prerequisites_not_blank")
+                _phase("first-run unselected native action visible")
+                checking_prerequisites.set()
+                app.mobile_button.invoke()
+                win = root.children.get("phone_prerequisites")
+                _ui_check(isinstance(win, tk.Toplevel), "prerequisites_modal")
+                root.after(25, inspect_help, win)
+            except Exception as exc:
+                close_failed_help(exc)
+
         def blank_stage():
             try:
                 _ui_check(monotonic() < deadline, "main_window_mapping_timeout")
@@ -343,39 +300,12 @@ def _run_product_ui(profile):
                         or app.active or not blank_projection.is_set()):
                     root.after(25, blank_stage)
                     return
-                _ui_check(not app.thread_rows and app.chat_id is None, "prerequisites_not_blank")
-                _phase("first-run unselected native action visible")
-                modal_calls = []
-
-                def checked_info(title, message, *, detail, parent):
-                    _ui_check(title == _PREREQUISITES_TITLE and parent is root
-                              and "安装版尚不能配对或连接真机" in message
-                              and all(word in detail for word in ("新建会话", "检查本机工作区",
-                                                                  "不需要证书或本机模型", "不会开通手机续聊")),
-                              "prerequisites_copy")
-                    dismissed, proved = _show_native_prerequisites(
-                        native_info, title, message, detail=detail, parent=parent)
-                    _ui_check(proved and dismissed == messagebox.OK, "prerequisites_modal")
-                    modal_calls.append(True)
-                    return dismissed
-
-                checking_prerequisites.set()
-                try:
-                    with patch.object(messagebox, "showinfo", checked_info):
-                        app.mobile_button.invoke()
-                finally:
-                    checking_prerequisites.clear()
-                _ui_check(modal_calls == [True], "prerequisites_modal")
-                _ui_check(app.chat_id is None and not app.thread_rows and app._phone_setup_dialog is None
-                          and app._mobile_dialog is None and len(db_holder) == 1 and not attempted
-                          and db_holder[0].read_bytes() == baselines[0], "prerequisites_side_effect")
-                first_run.append(True)
-                reveal_threads.set()
-                app.refresh(True)
-                root.after(25, stage)
+                # Activate the source button in the disposable Tk window;
+                # the app alone must establish the default button's focus.
+                app.mobile_button.focus_force()
+                root.after(25, invoke_help)
             except Exception as exc:
-                record_error(exc, "prerequisites")
-                root.quit()
+                close_failed_help(exc)
         root.after(25, blank_stage)
 
     def observe_result(panel):
@@ -420,6 +350,7 @@ def _run_product_ui(profile):
             (socket, "socket", deny), (socket, "getaddrinfo", deny),
             (sqlite3, "connect", guarded_connect),
             (filedialog, "askopenfilename", deny), (messagebox, "showerror", deny),
+            (messagebox, "showinfo", deny), (tk.Misc, "clipboard_clear", deny), (tk.Misc, "clipboard_append", deny),
             (dialog, "check_desktop_phone_setup", deny),
             (dialog, "check_desktop_phone_readiness", guarded_readiness),
             (dialog.DesktopPhoneSetupDialog, "_pump", observe_result),
