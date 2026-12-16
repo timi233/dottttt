@@ -43,6 +43,19 @@ Creation itself is outside the exchange deadline. The disposable CI step
 remains the outer watchdog. Production still needs bounded cancellable I/O
 and independently verified launcher, profile and application authority.
 
+## Portable replay cases
+
+The same entry point runs in-memory transcripts through the actual parent
+driver and scoped exchange, without querying a process or waiting for a
+Windows pipe. A prior successful DRAINED record cannot retire the same
+operation UUID in a new generation, even with the same digest and expiry.
+The exact current generation still refuses a different operation, digest
+or expiry. Missing, short, timed-out or wrong-phase INSTALL cannot send
+withdrawal or consume a drain record. An exact DRAINED record needs
+terminal EOF; trailing bytes, timeout, and INSTALL replay do not count.
+These prove record correlation and ordering, not authentication of a peer
+or Windows scheduling, cancellation, inherited-handle or exit behavior.
+
 ## What the native check observes
 
 - Four ordinary anonymous unidirectional pipe handles become the two exact

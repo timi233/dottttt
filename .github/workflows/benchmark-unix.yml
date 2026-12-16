@@ -69,6 +69,11 @@ jobs:
           )
           sudo apt-get "${apt_scope[@]}" -o APT::Update::Error-Mode=any -q update
           sudo apt-get "${apt_scope[@]}" install -y --no-install-recommends python3-tk openssl xvfb xauth
+      - name: Verify offline attachment coverage and claim provenance
+        timeout-minutes: 2
+        run: |
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_bounded_coverage_control.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_negative_verifier.py -v
       - name: Run real local HTTP and Tk on Ubuntu
         run: |
           grep -Fx 'ID=ubuntu' /etc/os-release

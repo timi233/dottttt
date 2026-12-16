@@ -332,6 +332,127 @@ class RecordSemantics(unittest.TestCase):
         self.assertEqual(_install_failure(_ObservedRead(b"", "timeout"), arm), "unexpected-install-timeout")
 
 
+class OfflineControlCorrelation(unittest.TestCase):
+    """Run the actual parent driver and role exchange without a kernel transport."""
+
+    def _transcript(self, gen, stamp, *, install=None, drain=None, terminal="eof"):
+        reads, writes, terminals, frames = [], [], [], []
+        deadline = monotonic() + 10
+        self_test = self
+
+        class Wire:
+            def read(self, role, size, end):
+                self_test.assertEqual(end, deadline)
+                index = len(reads)
+                self_test.assertLess(index, 3, "unexpected extra read")
+                reads.append((role, size))
+                if index == 0:
+                    self_test.assertEqual((role, size, writes), ("gen-in", _FRAME.size, []))
+                    frame = _FRAME.pack(_ACTIVATE, gen, stamp, _SCOPE)
+                else:
+                    self_test.assertEqual((role, size, len(writes)), ("op-in", _CTL.size, index + 1))
+                    arm = writes[1][1]
+                    check = install if index == 1 else drain
+                    phase = _INSTALL if index == 1 else _DRAINED
+                    frame = _CTL.pack(phase, _tag(arm)) if check is None else check(arm)
+                result = frame if type(frame) is _ObservedRead else _ObservedRead(frame, "frame")
+                frames.append(result)
+                return result
+
+            def write(self, role, packet, end):
+                self_test.assertEqual(end, deadline)
+                index = len(writes)
+                self_test.assertLess(index, 3, "unexpected extra write")
+                if index == 0:
+                    self_test.assertEqual((role, packet), ("gen-out", _FRAME.pack(_ACCEPT, gen, stamp, _SCOPE)))
+                elif index == 1:
+                    self_test.assertEqual(role, "op-out")
+                    self_test.assertTrue(_same_operation(packet, gen, stamp / _NS))
+                else:
+                    self_test.assertEqual(role, "op-out")
+                    self_test.assertTrue(_receipt(packet, _REVOKE, writes[1][1]))
+                writes.append((role, packet))
+
+            def terminal(self, role, end):
+                self_test.assertEqual((role, end), ("op-in", deadline))
+                terminals.append(role)
+                return terminal
+
+        pin = object()
+        lease = _Exchange(Wire(), ("gen-in", "gen-out", "op-out", "op-in"),
+                          pin, lambda selected: self.assertIs(selected, pin),
+                          lambda: self.fail("synthetic pending queried"),
+                          lambda end: self.fail("synthetic exit queried"), deadline)
+        try:
+            lease.resume(pin)
+            observed = _parent(lease)
+        finally:
+            lease._retire()
+        return observed, writes, frames, terminals, lease
+
+    def test_prior_completion_same_operation_different_generation_cannot_drain(self):
+        # Same expiry prevents incidental timing differences from disguising
+        # the single changed generation field.
+        stamp = int((monotonic() + 12) * _NS)
+        before, old_writes, old_frames, _, old = self._transcript(b"A" * 16, stamp)
+        self.assertEqual(before, Observed(True, True, True, "drain-frame+eof"))
+        previous_drained = old_frames[2].frame
+        after, new_writes, _, terminals, _ = self._transcript(
+            b"B" * 16, stamp, drain=lambda _: previous_drained)
+        self.assertEqual(after, Observed(True, True, False, "unexpected-drain-frame"))
+        older, newer = _ARM.unpack(old_writes[1][1]), _ARM.unpack(new_writes[1][1])
+        self.assertEqual(older[:2] + older[3:], newer[:2] + newer[3:])
+        self.assertNotEqual(older[2], newer[2])
+        self.assertEqual(terminals, [])
+        with self.assertRaisesRegex(AssertionError, "closed"):
+            old.withdraw(old_writes[2][1])
+
+    def test_current_generation_drain_must_name_exact_operation_digest_and_expiry(self):
+        def wrong(arm, change):
+            phase, scope, gen, operation, digest, stamp, rights = _ARM.unpack(arm)
+            if change == "operation":
+                operation = UUID(_OTHER).bytes
+            elif change == "digest":
+                digest = bytes(32)
+            else:
+                stamp -= 1
+            return _CTL.pack(_DRAINED, _tag(_ARM.pack(phase, scope, gen, operation, digest, stamp, rights)))
+
+        stamp = int((monotonic() + 12) * _NS)
+        for change in ("operation", "digest", "expiry"):
+            with self.subTest(change=change):
+                seen, writes, _, terminals, _ = self._transcript(
+                    b"C" * 16, stamp, drain=lambda arm: wrong(arm, change))
+                self.assertEqual(seen, Observed(True, True, False, "unexpected-drain-frame"))
+                self.assertEqual(len(writes), 3)
+                self.assertEqual(terminals, [])
+
+    def test_missing_exact_install_cannot_withdraw_or_accept_completion(self):
+        stamp = int((monotonic() + 12) * _NS)
+        for substitute in (lambda arm: _ObservedRead(b"", "eof"),
+                           lambda arm: _ObservedRead(b"", "timeout"),
+                           lambda arm: _ObservedRead(_CTL.pack(_INSTALL, _tag(arm))[:11], "eof"),
+                           lambda arm: _CTL.pack(_DRAINED, _tag(arm))):
+            with self.subTest(substitute=substitute):
+                seen, writes, frames, terminals, _ = self._transcript(
+                    b"D" * 16, stamp, install=substitute,
+                    drain=lambda arm: self.fail("drain was read without an exact INSTALL"))
+                self.assertEqual((seen.generation, seen.installed, seen.drained), (True, False, False))
+                self.assertEqual((len(writes), len(frames), terminals), (2, 2, []))
+
+    def test_exact_drain_still_needs_eof_not_timeout_trailing_bytes_or_install_replay(self):
+        stamp = int((monotonic() + 12) * _NS)
+        for terminal in ("eof", "timeout", "extra"):
+            with self.subTest(terminal=terminal):
+                seen, _, _, terminals, _ = self._transcript(b"E" * 16, stamp, terminal=terminal)
+                self.assertEqual(seen, Observed(True, True, terminal == "eof", "drain-frame+" + terminal))
+                self.assertEqual(terminals, ["op-in"])
+        seen, _, _, terminals, _ = self._transcript(
+            b"F" * 16, stamp, drain=lambda arm: _CTL.pack(_INSTALL, _tag(arm)))
+        self.assertEqual(seen, Observed(True, True, False, "unexpected-drain-frame"))
+        self.assertEqual(terminals, [])
+
+
 @unittest.skipUnless(_WINDOWS_CPYTHON, "Windows handle inheritance not exercised on this host")
 class WindowsHandleCustody(unittest.TestCase):
     def test_exact_owned_process_with_private_generation_and_operation_receipts(self):
