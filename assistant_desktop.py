@@ -486,6 +486,7 @@ class AssistantWindow:
         self.attachment_pending = {}
         self.attachment_links = {}
         self.attachment_link_version = 0
+        self._attachment_selection_revision = 0
         self.attachment_notices = {}
         self.attachment_resume_rows = {}
         self._attachment_resume_dialog = False
@@ -553,7 +554,8 @@ class AssistantWindow:
         frozen = identifier in self.attachment_pending
         link = self.attachment_links.get(identifier)
         if items:
-            summary = f"{len(items)} / {ATTACHMENT_LIMIT} 份附件"
+            label = "附件待确认" if frozen else "附件草稿"
+            summary = f"{label} · {len(items)} / {ATTACHMENT_LIMIT} 份"
         elif link:
             summary = "附件任务 · " + _ATTACH_STATES[link[1]]
         else:
@@ -567,7 +569,9 @@ class AssistantWindow:
             and bool(self.attachment_resume_rows.get(identifier))
         self._show_attachment_widget(self.attachment_resume, recoverable, side="right", padx=(5, 0))
         note = self.attachment_notices.get(identifier, "")
-        if not note and recoverable:
+        if not note and items and not frozen:
+            note = "尚未提交。草稿只留在当前会话，退出程序后需重选文件。"
+        elif not note and recoverable:
             note = "只需重选尚未收到的原件，核对后再续传；不会改动新草稿。"
         elif not note and link and link[1] == "collecting" and not frozen:
             note = "此任务仍在收件；还未确认可续传的清单。"
@@ -583,10 +587,16 @@ class AssistantWindow:
         if identifier not in self.attachment_drafts and len(self.attachment_drafts) >= ATTACHMENT_DRAFT_LIMIT:
             self.status.set("已有 8 个会话保留附件草稿，请先在原会话移除或提交。")
             return
+        selection = self._attachment_selection_revision
         paths = filedialog.askopenfilenames(
             parent=self.root, title="加入这条消息的原始文件",
             filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
         if not paths or self.chat_id != identifier:
+            return
+        # A native chooser runs nested Tk callbacks. Returning to the same
+        # conversation does not make an earlier picker selection current.
+        if selection != self._attachment_selection_revision:
+            self.status.set("打开文件选择器后切换过会话，请重新选择附件。")
             return
         existing = self.attachment_drafts.get(identifier, ())
         if isinstance(paths, str):
@@ -1090,6 +1100,8 @@ class AssistantWindow:
     def activate(self, identifier):
         if not identifier:
             return
+        if identifier != self.chat_id:
+            self._attachment_selection_revision += 1
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier
         self.compose.configure(state="normal")

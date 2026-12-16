@@ -26,6 +26,53 @@ BASE = "/api/assistant"
 
 
 class InstalledLocalAcceptance(InstallerTests):
+    def test_installed_bad_word_selection_preserves_active_mixed_draft_and_prior_task(self):
+        self.check(self.source("install"))
+        package = self.installed_version()
+        for name in ("assistant_desktop.py", "server.py", "docx_evidence.py"):
+            self.assertEqual((package / name).read_bytes(), (ROOT / name).read_bytes())
+        source_bytes = {
+            "previous": ("已有记录.txt", "负责人：原任务无改动\n".encode()),
+            "staged": ("已选.txt", "负责人：合成 TXT 一\n".encode()),
+            "word": ("兼容.docx", synthetic_docx("交接", "负责人：合成 Word 二")),
+            "text": ("另选.txt", "负责人：合成 TXT 三\n".encode()),
+        }
+        source_bytes["bad"] = ("损坏.docx", source_bytes["word"][1][:-5])
+        params = {"question": DOCX_QUERY}
+        for key, (filename, blob) in source_bytes.items():
+            path = self.work / filename
+            path.write_bytes(blob)
+            params[key] = str(path)
+
+        request = installed_chronology.request
+        with self.app(self.db) as port:
+            driver = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+                      "del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name='__main__')")
+            tested = command((sys.executable, "-IB", "-c", driver, package,
+                              ROOT / "evidence/desktop/installed_mixed_selection_driver.py",
+                              port, json.dumps(params)), self.home, timeout=55)
+            self.check(tested)
+            self.assertEqual(tested.stderr, "")
+            info = json.loads(tested.stdout)
+            task_path = "/api/tasks/" + info["task"]
+            row = request(port, task_path)
+            self.assertEqual((row["ready"], row["state"]), (3, "complete"))
+            seal = [dict(filename=source_bytes[k][0], sha256=sha256(source_bytes[k][1]).hexdigest())
+                    for k in ("staged", "word", "text")]
+            self.assertEqual(row["result"]["files"], seal)
+            self.assertIn("未给出 Word 字段结果", row["result"]["text"])
+            self.assertIn("不从混合格式里只挑一部分", row["result"]["text"])
+            self.assertNotIn("原文段落：", row["result"]["text"])
+            for i, phrase in enumerate(("负责人：合成 TXT 一", "负责人：合成 Word 二", "负责人：合成 TXT 三")):
+                self.assertIn(phrase, request(port, task_path + f"/sources/{i}", {})["text"])
+            self.assertEqual(len(request(port, BASE)["alerts"]), 2)
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT event_id, content FROM files WHERE batch_id=? ORDER BY seq",
+                                        (info["task"],)).fetchall(),
+                             [(f"{info['request']}:{i}", source_bytes[key][1])
+                              for i, key in enumerate(("staged", "word", "text"))])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM workbench_chat_batch_requests").fetchone(), (2,))
+
     def native_resume_driver(self, package, port, phase, params):
         driver = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); "
                   "del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name='__main__')")

@@ -39,6 +39,8 @@ from mobile_sessions import (
 
 ENROLLED_COOKIE = "__Host-dot-mobile-enrolled"
 CONFIRM_ROUTE = Action.PAIR_CONFIRM.value
+ENROLLED_BOOTSTRAP_ROUTE = Action.ENROLLED_BOOTSTRAP.value
+ENROLLED_BOOTSTRAP_HEADER = "x-dot-mobile-enrolled-bootstrap"
 _COOKIE = re.compile(ENROLLED_COOKIE + r"=([A-Za-z0-9_-]{43})")
 _ATTEMPT = re.compile(r"[a-f0-9]{32}")
 
@@ -88,7 +90,7 @@ class _EnrolledPairing:
         self._gate = open_enrolled_phone_request_gate(enabled=True, verifier=phone)
         self._invite = self._claim = self._shown = self._paired = self._joined = None
         self._approved = False
-        self._transport = self._candidate = self._activation = None
+        self._transport = self._candidate = self._activation = self._scope_owner = None
         self._last_wall = 0
         self._handles = None
 
@@ -118,10 +120,15 @@ class _EnrolledPairing:
                      self._desktop_epoch)).fetchall() == [(1,)])
 
     @contextmanager
-    def _tx(self, *, active=True):
-        # Sole database with writes: SessionStore main. Attached enrollment
-        # databases only reserve both authorities; never commit across files.
-        if self._closed or os.getpid() != self._pid or not self._same_sources(active):
+    def _tx(self, *, active=True, app=None):
+        # Sole database with writes: SessionStore main. Other databases
+        # only reserve the reviewed enrollment/selected app row at release.
+        if app is not None:
+            from mobile_enrolled_conversation_scope import _EnrolledConversationOwner
+            if type(app) is not _EnrolledConversationOwner:
+                raise _Decline
+        if (self._closed or os.getpid() != self._pid or not self._same_sources(active)
+                or app is not None and (not active or app is not self._scope_owner or not app._current())):
             raise _Decline
         now = self._sessions._read_clock() if active else None
         with closing(sqlite3.connect(self._sources[0].uri, uri=True, timeout=0, isolation_level=None)) as db:
@@ -131,10 +138,13 @@ class _EnrolledPairing:
                 db.execute("ATTACH DATABASE ? AS handset", (self._sources[1].uri,))
                 db.execute("ATTACH DATABASE ? AS desktop", (self._sources[2].uri,))
                 expected.update(handset=str(self._sources[1].path), desktop=str(self._sources[2].path))
+                if app is not None:
+                    db.execute("ATTACH DATABASE ? AS app", (app._source.uri,))
+                    expected["app"] = str(app._source.path)
             if {schema: file for _, schema, file in db.execute("PRAGMA database_list")} != expected:
                 raise _Decline
             db.execute("BEGIN IMMEDIATE")
-            if not self._same_sources(active):
+            if not self._same_sources(active) or app is not None and not app._current():
                 raise _Decline
             if active:
                 row = db.execute("SELECT workspace,last_time FROM main.mobile_meta WHERE one=1").fetchone()
@@ -145,7 +155,8 @@ class _EnrolledPairing:
                 if not self._active(db):
                     raise _Decline
             yield db, now
-            if not self._same_sources(active) or active and not self._active(db):
+            if (not self._same_sources(active) or active and not self._active(db)
+                    or app is not None and not app._current()):
                 raise _Decline
             db.commit()
 
@@ -162,6 +173,11 @@ class _EnrolledPairing:
                 attempt_id TEXT, csrf_digest BLOB)""")
             db.execute("INSERT INTO main.mobile_enrolled_binding(one,authority) VALUES (1, ?)",
                        (self._commitment,))
+            db.execute("""CREATE TABLE main.mobile_enrolled_chat_scope(
+                one INTEGER PRIMARY KEY CHECK(one=1), authority BLOB NOT NULL,
+                device_id TEXT NOT NULL, session_digest BLOB NOT NULL, attempt_id TEXT NOT NULL,
+                workspace BLOB NOT NULL, thread_id TEXT NOT NULL, thread_stamp BLOB NOT NULL,
+                generation BLOB NOT NULL, expires_at INTEGER NOT NULL)""")
 
     def _reset(self):
         self._invite = self._claim = self._shown = None
@@ -230,7 +246,13 @@ class _EnrolledPairing:
 
         @contextmanager
         def guard(witness):
-            with self._tx() as (db, now):
+            if proof.action is Action.ENROLLED_BOOTSTRAP:
+                if self._scope_owner is None:
+                    raise _Decline
+                transaction = self._tx(app=self._scope_owner)
+            else:
+                transaction = self._tx()
+            with transaction as (db, now):
                 if (witness.principal is not self._principal or witness.pin is not self._phone_pin
                         or not _same_bytes(witness.epoch, self._phone_epoch, 32)
                         or not witness.live_for(self._phone)):
@@ -389,6 +411,27 @@ class _EnrolledPairing:
                 raise _Decline
         return result
 
+    def _boot_reply(self, connection, proof, cookie_digest, release):
+        candidate, owner = self._candidate, self._scope_owner
+        if candidate is None or owner is None or not _same_bytes(cookie_digest, candidate.session, 32):
+            raise _Decline
+        original = None
+        for phase in (Phase.MUTATION, Phase.FINALIZATION):
+            with self._take(connection, proof, phase) as (db, now, witness):
+                scope = owner._ready(db, now, candidate)
+                if scope is None:
+                    raise _Decline
+                if phase is Phase.MUTATION:
+                    original = scope
+                    continue
+                if scope is not original:
+                    raise _Decline
+                obj = {"state": "scope_ready", "thread_id": scope.thread, "expires_at": scope.expires}
+                result = _reply(200, json.dumps(obj, separators=(",", ":")).encode("ascii"))
+                if not release.write_once(result, witness, scope=scope):
+                    raise _Decline
+        return result
+
     def reply(self, *, received_on, connection, deadline, method, raw_target, headers, body=b""):
         """Consume one bounded local proof; not a live network send API."""
         return self._reply(received_on=received_on, connection=connection, deadline=deadline, method=method,
@@ -409,22 +452,28 @@ class _EnrolledPairing:
         if (os.getpid() != self._pid or received_on is not self.endpoint or method != "POST"
                 or type(raw_target) is not str or type(body) is not bytes or not 1 <= len(body) <= 128):
             return _DENIED
-        action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM, Action.PAIR_CONFIRM)
-                       if a.value == raw_target), None)
+        action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM, Action.PAIR_CONFIRM,
+                                   Action.ENROLLED_BOOTSTRAP) if a.value == raw_target), None)
         headers = _fields(headers)
         if (action is None or headers is None or headers.get("host") != self.endpoint.authority
                 or headers.get("origin") != self.endpoint.origin or headers.get("content-type") != "application/json"
                 or headers.get("content-length") != str(len(body))
-                or any(k.startswith("x-dot-") for k in headers)
+                or {k for k in headers if k.startswith("x-dot-")} != (
+                    {ENROLLED_BOOTSTRAP_HEADER} if action is Action.ENROLLED_BOOTSTRAP else set())
                 or not _same_origin_fetch(headers, _fetch_fields(headers), allowed_modes=("same-origin",))):
             return _DENIED
-        if action is Action.PAIR_CONFIRM:
+        if action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP):
             # Fresh mTLS and live bound activity, not a cookie-only status.
             cookie = _COOKIE.fullmatch(headers.get("cookie", ""))
-            secret = _attempt(body)
-            if cookie is None or secret is None or release is None:
+            if cookie is None or release is None:
                 return _DENIED
             cookie_digest = _digest("session", cookie[1])
+            if action is Action.PAIR_CONFIRM:
+                secret = _attempt(body)
+                if secret is None:
+                    return _DENIED
+            elif body != b"{}" or headers.get(ENROLLED_BOOTSTRAP_HEADER) != "v1":
+                return _DENIED
         else:
             secret = _pair_secret(body, "invite" if action is Action.PAIR_CLAIM else "claim")
             if secret is None or "cookie" in headers:
@@ -442,6 +491,8 @@ class _EnrolledPairing:
                                 or release.owner is not self._transport or release.connection is not connection
                                 or release.deadline != deadline or release.target != raw_target):
                             return _DENIED
+                    if action is Action.ENROLLED_BOOTSTRAP:
+                        return self._boot_reply(connection, proof, cookie_digest, release)
                     if action is Action.PAIR_CONFIRM:
                         return self._confirm_reply(connection, proof, secret, cookie_digest, release)
                     if self._candidate is not None:
@@ -495,6 +546,8 @@ class _EnrolledPairing:
 
     def _retire(self):
         self._reset()
+        if self._scope_owner is not None:
+            self._scope_owner._stop_locked()
         if self._joined is not None:
             self._joined.close()
             self._joined = None
@@ -514,6 +567,8 @@ class _EnrolledPairing:
                     WHERE one=1 AND authority=? AND device_id=? AND session_digest=?""",
                               (self._commitment, device, cookie)).rowcount != 1:
                     raise _Decline
+                db.execute("DELETE FROM main.mobile_enrolled_chat_scope WHERE one=1 AND authority=? "
+                           "AND device_id=? AND session_digest=?", (self._commitment, device, cookie))
                 db.execute("DELETE FROM main.mobile_device WHERE device_id=? AND session_digest=?",
                            (device, cookie))
             self._candidate = self._paired = self._activation = None

@@ -42,6 +42,7 @@ class PhoneRequestAction(Enum):
     PAIR_CONFIRM = "/api/mobile/pair/confirm"
     PAIR_CLEAR = CLEAR_INVALID_ROUTE
     BOOTSTRAP = BOOTSTRAP_ROUTE
+    ENROLLED_BOOTSTRAP = "/api/mobile/enrolled/chat/bootstrap"
     SEND = SEND_ROUTE
     REPLY = REPLY_ROUTE
     ACK = "/api/mobile/chat/ack"

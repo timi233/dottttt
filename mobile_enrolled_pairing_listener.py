@@ -4,7 +4,8 @@ Own an already listening, independently reviewed kernel loopback socket and
 dedicated TLS contexts. No DNS lookup, bind, credentials, app routes, browser
 assets, status endpoint, default wiring, or trust fallback. HTTP responses
 are local handoffs, not remote receipts. REDEEM prepares only; a separate
-CONFIRM can commit the exact session but never grants a chat route or joined
+CONFIRM can commit an exact session. Optional native scope review permits
+metadata-only enrolled bootstrap, not history, SEND, model or joined
 authority. Use an isolated profile, exclusively
 controlled context/socket and private rollback-protected native stores.
 """
@@ -19,7 +20,7 @@ from time import monotonic
 from types import MappingProxyType
 
 from mobile_coordinator_service import _wire
-from mobile_enrolled_pairing import CONFIRM_ROUTE, _EnrolledPairing
+from mobile_enrolled_pairing import CONFIRM_ROUTE, ENROLLED_BOOTSTRAP_ROUTE, _EnrolledPairing
 from mobile_enrolled_phone_identity import _exact_phone_sni
 from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
 from mobile_enrolled_phone_request import PhoneRequestEpoch
@@ -27,7 +28,8 @@ from mobile_first_party_host import _read_request
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 
 
-_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128})
+_LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128,
+                            ENROLLED_BOOTSTRAP_ROUTE: 2})
 _READ_SECONDS = 3.0
 _MAX_WIRE = 2048
 _LOOPBACK = "127.0.0.1"
@@ -47,7 +49,7 @@ class _PairingRelease:
         self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
         self.attempted = self.complete = self.pairing_committed = False
 
-    def write_once(self, reply, witness):
+    def write_once(self, reply, witness, *, scope=None):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
             return False
         packet = _wire(reply)
@@ -60,6 +62,12 @@ class _PairingRelease:
                     or conn.getsockname() != (_LOOPBACK, self.owner._port) or monotonic() >= self.deadline
                     or type(witness) is not PhoneRequestEpoch or not witness.live_for(self.owner._pairing._phone)
                     or witness._proof.action.value != self.target):
+                return False
+            if self.target == ENROLLED_BOOTSTRAP_ROUTE:
+                native = self.owner._pairing._scope_owner
+                if native is None or not native._release_current(scope):
+                    return False
+            elif scope is not None:
                 return False
             self.attempted = True
             # Exactly one nonblocking call while the final enrollment and
