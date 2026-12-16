@@ -414,15 +414,10 @@ function drawTaskList(){
  }
 }
 function chronologyFormatExample(task){
- // Presentation only: recognize a fixed deterministic report shape, never the prompt.
- const r=task?.result;
- if(task?.state!=='complete'||r?.mode!=='literal-fields'||typeof r.text!=='string')return '';
- const [heading,...parts]=r.text.split('\n\n');
- if(heading!=='未排序：请先核对以下原件，不对部分附件排序。')return '';
- const rule=parts.pop();
- if(!parts.some(part=>/^附件 (?:[1-9]|[12][0-9]|3[0-2])(?: · [^\r\n]+)?：格式不支持，请使用逐行「字段：值」的 UTF-8 TXT、LOG 或 MD\nSHA-256：[0-9a-f]{64}$/.test(part)))return '';
- if(rule==='仅比较「日期 / Date / date / DATE」的 YYYY-MM-DD 日历日期，不推断时刻或时区。未调用模型。')return '日期：2026-06-18';
- if(rule==='仅比较「版本号 / 版本 / Version / version / VERSION」。按 2–4 段等段数的数字逐段比较，每段 1–9 位且无前导零；忽略可选的 v/V 前缀。未调用模型。')return '版本号：1.10';
+ // Only the exact Workbench task's validated presentation cue, never rendered prose.
+ if(task?.state!=='complete'||task.result?.mode!=='literal-fields')return '';
+ if(task.chronology_format_hint==='date')return '日期：2026-06-18';
+ if(task.chronology_format_hint==='version')return '版本号：1.10';
  return '';
 }
 function draw(){

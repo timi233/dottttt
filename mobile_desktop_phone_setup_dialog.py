@@ -50,6 +50,22 @@ def show_phone_setup_prerequisites(parent, *, has_conversations):
     )
 
 
+def _readiness_checklist(state, *, model_missing):
+    # Only fixed facts from the explicit local verdict. Never format the
+    # workspace path, thread identity/title, user content or TLS filenames.
+    if state == "local_scope_only":
+        workspace = "本机工作区：已核对选中的会话。"
+        next_step = "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。"
+    elif state == "unavailable":
+        workspace = "本机工作区：未能核对选中的会话。"
+        next_step = "下一步：重新选择已有本机会话再检查；若仍失败，不要改动或替换原工作区。"
+    else:
+        return None
+    model = "本机模型：未配置。" if model_missing else "本机模型：已配置，未验证可用性。"
+    return "\n".join(("本机核对清单（不代表手机已连接）", workspace, model,
+                      DesktopPhoneReadiness(state, "").detail, next_step))
+
+
 def _launch(fn):
     Thread(target=fn, name="desktop-phone-setup-preview", daemon=True).start()
 
@@ -66,7 +82,7 @@ class DesktopPhoneSetupPreview:
             raise TypeError("trusted native setup target required")
         self._target, self._current_target, self._choose_file = target, current_target, choose_file
         self._paths = {}
-        self._pending = None
+        self._pending = self.checklist = None
         self._model_missing = not target.context.model
         self.closed = self.stale = False
         self.notice = _NO_MODEL if self._model_missing else _START
@@ -92,6 +108,7 @@ class DesktopPhoneSetupPreview:
 
     def _discard(self):
         self._paths.clear()
+        self.checklist = None
         if self._pending is not None:
             self._pending[1].set()
         self._pending = None
@@ -115,9 +132,13 @@ class DesktopPhoneSetupPreview:
         self.notice = _STALE
         return False
 
+    def copyable_checklist(self):
+        return self.checklist if self.checklist is not None and self._scope_current() else None
+
     def pick(self, role):
         if role not in _ROLES or not self.can_choose or not self._scope_current():
             return False
+        self.checklist = None
         # Tk's native picker may run its own event loop; recheck the target
         # before retaining a path that came back after a selection or close.
         try:
@@ -148,6 +169,7 @@ class DesktopPhoneSetupPreview:
     def _start_check(self, target, files):
         result_box, cancelled = SimpleQueue(), Event()
         self._pending = (result_box, cancelled)
+        self.checklist = None
         self.notice = _CHECKING
 
         def check():
@@ -187,7 +209,8 @@ class DesktopPhoneSetupPreview:
         if view is None:
             self.notice = _FAILED
         elif type(view) is DesktopPhoneReadiness:
-            self.notice = (view.title, view.detail)
+            self.checklist = _readiness_checklist(view.workspace_state, model_missing=self._model_missing)
+            self.notice = (view.title, self.checklist or view.detail)
         elif view.state == "validated_local_only":
             self.notice = ("只完成检查 · 尚未配对", view.detail)
         else:
@@ -219,7 +242,10 @@ class DesktopPhoneSetupDialog:
         shell.pack(fill="both", expand=True)
         # Reserve the full action strip first. Long results or a larger system
         # font must not push the actions outside a resized window.
-        bar = ttk.Frame(shell)
+        self._action_bar = bar = ttk.Frame(shell)
+        self._copy_bar = ttk.Frame(shell)
+        self._copy_checklist = ttk.Button(self._copy_bar, text="复制核对清单", command=self._copy_readiness)
+        self._copy_checklist.pack(side="right")
         bar.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
         self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
@@ -281,6 +307,24 @@ class DesktopPhoneSetupDialog:
         self.preview.begin_readiness()
         self._render()
 
+    def _copy_readiness(self):
+        from tkinter import TclError
+
+        if self.preview.closed:
+            return False
+        text = self.preview.copyable_checklist()
+        if text is None:
+            self._render()
+            return False
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(text)
+        except TclError:
+            self._copy_checklist.configure(text="未能复制核对清单")
+            return False
+        self._copy_checklist.configure(text="已复制核对清单")
+        return True
+
     def _render(self):
         self._heading.set(self.preview.notice[0])
         self._detail.set(self.preview.notice[1])
@@ -289,6 +333,13 @@ class DesktopPhoneSetupDialog:
             button.configure(state="normal" if self.preview.can_choose else "disabled")
         self._check.configure(state="normal" if self.preview.can_check else "disabled")
         self._readiness.configure(state="normal" if self.preview.can_check_readiness else "disabled")
+        has_checklist = self.preview.checklist is not None
+        self._copy_checklist.configure(state="normal" if has_checklist else "disabled")
+        if has_checklist and not self._copy_bar.winfo_manager():
+            self._copy_checklist.configure(text="复制核对清单")
+            self._copy_bar.pack(side="bottom", fill="x", before=self._action_bar)
+        elif not has_checklist and self._copy_bar.winfo_manager():
+            self._copy_bar.pack_forget()
 
     def _pump(self):
         self._timer = None

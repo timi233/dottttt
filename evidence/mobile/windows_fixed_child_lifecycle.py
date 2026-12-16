@@ -21,7 +21,8 @@ _FIXTURE = Path(__file__).with_name("run_windows_inherited_control_acceptance.py
 _ROOT = _FIXTURE.parents[2]
 _WAIT = 7
 _MODES = frozenset(("exact", "wrong-scope", "wrong-receipt", "short-receipt",
-                    "lost-receipt", "no-drain", "extra-terminal"))
+                    "lost-receipt", "no-drain", "extra-terminal",
+                    "handoff-reviewed", "handoff-wrong-receipt"))
 _EOF = -1
 _CREATE_SUSPENDED = 0x00000004
 _ERROR_BROKEN_PIPE = 109

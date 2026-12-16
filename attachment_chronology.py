@@ -5,6 +5,7 @@ the whole order. Never use upload time, local clocks, other fields or a model.
 """
 from dataclasses import dataclass
 from datetime import date
+from enum import Enum
 from hashlib import sha256
 from itertools import groupby
 import re
@@ -117,14 +118,21 @@ def _read(kind, entry, position):
         lookup.admit(name, raw, digest, position, comparison=True)
     except UnicodeDecodeError:
         lookup.unsupported = True
-    problem = "格式不支持，请使用逐行「字段：值」的 UTF-8 TXT、LOG 或 MD" if lookup.unsupported else record.problem()
+    unsupported = lookup.unsupported
+    problem = "格式不支持，请使用逐行「字段：值」的 UTF-8 TXT、LOG 或 MD" if unsupported else record.problem()
     if problem:
         title = f"附件 {position}" if _unsafe(name) else f"附件 {position} · {name}"
-        return None, f"{title}：{problem}\nSHA-256：{digest}"
+        return None, f"{title}：{problem}\nSHA-256：{digest}", unsupported
     hit = record.first
     if raw[hit.left:hit.right] != hit.original.encode("utf-8"):
         raise ValueError(f"附件 {position} 引用范围与原件不符。")
-    return record, None
+    return record, None, False
+
+
+class ChronologyFormatCue(Enum):
+    """Internal UI cue only, never part of the saved or exported report."""
+    DATE = "date"
+    VERSION = "version"
 
 
 class Chronology:
@@ -160,26 +168,32 @@ class Chronology:
         self.admitted.append((filename, raw, digest))
 
     def report(self, *, expected):
+        return self.output(expected=expected)[0]
+
+    def output(self, *, expected):
         if type(expected) is not int or not 2 <= expected <= MAX_FILES or len(self.admitted) != expected:
-            return "未排序：至少需要 2 份附件，且数量须与完整任务清单相符。未调用模型。"
+            return "未排序：至少需要 2 份附件，且数量须与完整任务清单相符。未调用模型。", None
         if self.source_count is not None and self.source_count != expected:
-            return f"未排序：问题指定 {self.source_count} 份附件，任务收齐了 {expected} 份。请核对附件范围。未调用模型。"
+            return f"未排序：问题指定 {self.source_count} 份附件，任务收齐了 {expected} 份。请核对附件范围。未调用模型。", None
         records, problems = [], []
+        cue = None
         try:
             for i, entry in enumerate(self.admitted, 1):
-                record, problem = _read(self.kind, entry, i)
+                record, problem, unsupported = _read(self.kind, entry, i)
+                if unsupported:
+                    cue = ChronologyFormatCue(self.kind)
                 if problem:
                     problems.append(problem)
                 else:
                     records.append(record)
         except ValueError as exc:
-            return f"未排序：{exc} 未调用模型。"
+            return f"未排序：{exc} 未调用模型。", None
         rule = _RULES[self.kind] + "未调用模型。"
         if self.kind == "version" and len({len(r.key) for r in records}) > 1:
             counts = "、".join(f"附件 {r.first.position} 为 {len(r.key)} 段" for r in records)
             problems.append(f"版本格式的段数不一致，不自动补零：{counts}。")
         if problems:
-            return "\n\n".join(["未排序：请先核对以下原件，不对部分附件排序。", *problems, rule])
+            return "\n\n".join(["未排序：请先核对以下原件，不对部分附件排序。", *problems, rule]), cue
 
         heading, highest = (("日期顺序（从早到晚）", "最晚日期") if self.kind == "date"
                             else ("版本顺序（从低到高）", "最高版本"))
@@ -194,4 +208,4 @@ class Chronology:
             summary.append(line)
         summary.append(f"{highest} · {line}")
         boundary = rule + "仅按原文字段排序，不判断哪份有效或应以哪份为准。"
-        return "\n\n".join(["\n".join(summary), boundary, *(r.render() for r in records)])
+        return "\n\n".join(["\n".join(summary), boundary, *(r.render() for r in records)]), None

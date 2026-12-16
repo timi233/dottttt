@@ -6,7 +6,7 @@ from either pipe. It exchanges only synthetic copies of existing GEN/OP
 frames. Linux runs only the independent portable assertions.
 """
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hmac import compare_digest
 import os
 from pathlib import Path
@@ -24,7 +24,8 @@ _ROOT = _FIXTURE.parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from mobile_desktop_operation_permit import NativeOperationProjection
+from mobile_desktop_operation_permit import NativeOperationProjection, _exact_digest
+from mobile_native_operation_authority import open_native_operation_authority
 from mobile_local_operation_ipc import (
     _ARM, _CTL, _DRAINED, _INSTALL, _REVOKE, _decode, _encode, _tag,
 )
@@ -38,8 +39,10 @@ _EXISTING_WIN32_PIPE_TYPE = 3
 
 
 _NS = 10**9
-_SCOPE = _commitment(("fixture", "desktop", "device", "session", "workspace", "d" * 32),
-                     "https://fixtures.example:24777")
+_LABELS = ("fixture", "desktop", "device", "session", "workspace", "d" * 32)
+_ORIGIN = "https://fixtures.example:24777"
+_SCOPE = _commitment(_LABELS, _ORIGIN)
+_HANDOFF_TEXT = "合成预模型交接：只允许本次明确确认的原文"
 _EXACT = "d7db1029-cec5-4eb8-94e0-009a7ea2f326"
 _OTHER = "187907d0-b0f9-4fdc-9a44-76833255ef28"
 _DIGEST = b"R" * 32
@@ -60,11 +63,11 @@ def _projection(generation, deadline, *, operation=_EXACT):
     return encoded
 
 
-def _same_operation(frame, generation, deadline):
+def _same_operation(frame, generation, deadline, *, digest=_DIGEST):
     item = _decode(frame)
     return (type(item) is NativeOperationProjection and item.scope_commitment == _SCOPE
             and item.generation == generation.hex() and item.operation_id == _EXACT
-            and compare_digest(item.digest, _DIGEST) and monotonic() < item.expires <= deadline)
+            and compare_digest(item.digest, digest) and monotonic() < item.expires <= deadline)
 
 
 def _receipt(packet, kind, arm):
@@ -122,11 +125,14 @@ def _fixed_child(mode, handles):
         verified = native.read(g_read, _FRAME.size, end).frame
         _check(verified == _FRAME.pack(_ACCEPT, gen, stamp, _SCOPE), "child GEN receipt mismatch")
         arm = native.read(o_read, _ARM.size, end).frame
-        _check(_same_operation(arm, gen, stamp / _NS), "child OP did not match its independent fixture")
+        digest = (_exact_digest(_SCOPE, gen.hex(), _EXACT, _HANDOFF_TEXT)
+                  if mode in ("handoff-reviewed", "handoff-wrong-receipt") else _DIGEST)
+        _check(_same_operation(arm, gen, stamp / _NS, digest=digest),
+               "child OP did not match its independent fixture")
         if mode == "lost-receipt":
             return  # Actual exit closes its only OPI writer, not an ACK.
         tag = _tag(arm)
-        if mode == "wrong-receipt":
+        if mode in ("wrong-receipt", "handoff-wrong-receipt"):
             native.write(o_write, _CTL.pack(_INSTALL, _tag(_other_operation_arm(arm))), end)
             return  # Same exact child and user, wrong receipt still refused.
         installed = _CTL.pack(_INSTALL, tag)
@@ -143,7 +149,7 @@ def _fixed_child(mode, handles):
             native.write(o_write, b"x", end)
 
 
-def _prepare(owned):
+def _prepare(owned, *, project=_projection):
     incoming = owned.generation()
     sampled = monotonic()
     selected = _generation(incoming.frame, now=sampled)
@@ -156,7 +162,9 @@ def _prepare(owned):
         return None, Observed(False, False, False, reason)
     gen, stamp = selected
     owned.accept(_FRAME.pack(_ACCEPT, gen, stamp, _SCOPE))
-    arm = _projection(gen, stamp / _NS)
+    arm = project(gen, stamp / _NS)
+    if arm is None:
+        return None, Observed(True, False, False, "local-review-not-confirmed")
     installed = owned.install(arm)
     if not _receipt(installed.frame, _INSTALL, arm):
         return None, Observed(True, False, False, _install_failure(installed, arm))
@@ -219,15 +227,135 @@ class _RoleLease:
         return _Cancellation(True, result.drained, result.boundary)
 
 
-def _open_role(exchange):
+def _open_role(exchange, *, project=_projection):
     _check(type(exchange) is _Exchange, "exact fixture exchange required")
-    arm, failure = _prepare(exchange)
+    arm, failure = _prepare(exchange, project=project)
     if failure is not None or not exchange.role_live():
         return None
     return _RoleLease(exchange, arm)
 
 
+class _HandoffTrial:
+    """Point-in-time source-test verdict only. Not an egress permit or a dispatch."""
+
+    def __init__(self, exchange):
+        _check(type(exchange) is _Exchange, "exact fixture exchange required")
+        self._exchange = exchange
+        self._thread = current_thread()
+        self._owner = open_native_operation_authority(enabled=True)
+        self._grant = self.projection = self.lease = None
+        self._opened = self._taken = False
+
+    def install(self, *, confirmed=False, allow_send=False, allow_original_reply=False):
+        _check(current_thread() is self._thread and not self._opened, "one local handoff review")
+        self._opened = True
+
+        def project(generation, deadline):
+            keys = ("deployment", "desktop", "device", "session", "workspace", "thread_id")
+            scope = {**dict(zip(keys, _LABELS)), "generation": generation.hex()}
+            review = self._owner.propose(scope=scope, operation_id=_EXACT, prompt=_HANDOFF_TEXT)
+            self._grant = self._owner.confirm(review, confirmed=confirmed, allow_send=allow_send,
+                                              allow_original_reply=allow_original_reply)
+            if self._grant is None:
+                return None
+            self.projection = self._grant.export_exact_operation(
+                review, scope, origin=_ORIGIN, expires=min(monotonic() + 18, deadline))
+            return _encode(self.projection, deadline)
+
+        self.lease = _open_role(self._exchange, project=project)
+        return self.lease is not None
+
+    def take(self, exchange, projection, operation, prompt):
+        if (current_thread() is not self._thread or self._taken or exchange is not self._exchange
+                or projection is not self.projection or self.lease is None):
+            return False
+        with self._grant.activity() as active:
+            # Only a point observation. The retained Windows process HANDLE
+            # is sampled by the existing role and never leaves the exchange.
+            if (not active or not self._grant.projection_current(projection)
+                    or not self._grant.authorize(operation, prompt)
+                    or not self.lease.active_for(exchange, self.lease._arm)):
+                return False
+            self._taken = True
+            return True
+
+    def revoke(self):
+        self._owner.revoke()
+
+
 class RecordSemantics(unittest.TestCase):
+    def test_handoff_point_requires_local_review_exact_receipt_live_role_and_original_text(self):
+        gen, stamp = b"P" * 16, int((monotonic() + 12) * _NS)
+
+        def make(*, stale=False, unacknowledged=False):
+            writes, pins = [], object()
+            live = [True]
+
+            class Wire:
+                def read(self, role, length, end):
+                    if role == "gen-in":
+                        frame = _FRAME.pack(_ACTIVATE, gen, stamp, _SCOPE)
+                    else:
+                        if unacknowledged and len(writes) == 3:
+                            # The child lane ended without the DRAINED receipt.
+                            return _ObservedRead(b"", "eof")
+                        arm = writes[-1]
+                        if stale:
+                            arm = _other_operation_arm(arm)
+                        frame = _CTL.pack(_INSTALL, _tag(arm))
+                    return _ObservedRead(frame, "frame")
+
+                def write(self, role, packet, end):
+                    writes.append(packet)
+
+            pipe = _Exchange(Wire(), ("gen-in", "gen-out", "op-out", "op-in"),
+                             pins, lambda _: None, lambda: False, lambda _: None,
+                             monotonic() + 7, live=lambda: live[0])
+            pipe.resume(pins)
+            return pipe, live, writes
+
+        for scenario in ("good", "wrong-receipt", "no-reply-right", "owner-revoke", "owner-exit"):
+            with self.subTest(scenario=scenario):
+                pipe, live, writes = make(stale=scenario == "wrong-receipt")
+                trial = _HandoffTrial(pipe)
+                installed = trial.install(confirmed=True, allow_send=True,
+                                          allow_original_reply=scenario != "no-reply-right")
+                self.assertIs(installed, scenario not in ("wrong-receipt", "no-reply-right"))
+                if scenario == "owner-revoke":
+                    trial.revoke()
+                if scenario == "owner-exit":
+                    live[0] = False
+                self.assertFalse(trial.take(pipe, trial.projection, _OTHER, _HANDOFF_TEXT))
+                self.assertFalse(trial.take(pipe, trial.projection, _EXACT, _HANDOFF_TEXT + " "))
+                self.assertFalse(trial.take(object(), trial.projection, _EXACT, _HANDOFF_TEXT))
+                if installed:
+                    self.assertFalse(trial.take(pipe, replace(trial.projection), _EXACT, _HANDOFF_TEXT))
+                self.assertIs(trial.take(pipe, trial.projection, _EXACT, _HANDOFF_TEXT), scenario == "good")
+                self.assertFalse(trial.take(pipe, trial.projection, _EXACT, _HANDOFF_TEXT))
+                self.assertEqual(len(writes), 1 if scenario == "no-reply-right" else 2)
+                trial.revoke()
+                pipe._retire()
+
+        from unittest.mock import patch
+
+        # A separate live native grant, matching install and EOF without
+        # DRAINED must not turn cancellation into a model handoff.
+        pipe, _, writes = make(unacknowledged=True)
+        trial = _HandoffTrial(pipe)
+        try:
+            self.assertTrue(trial.install(confirmed=True, allow_send=True, allow_original_reply=True))
+            self.assertEqual(trial.lease.cancel(pipe, trial.lease._arm),
+                             _Cancellation(True, False, "empty-drain-eof"))
+            self.assertTrue(trial._grant.projection_current(trial.projection))
+            with patch("http.client.HTTPConnection", side_effect=AssertionError("model connection attempted")), \
+                    patch("socket.socket", side_effect=AssertionError("socket constructed")):
+                self.assertFalse(trial.take(pipe, trial.projection, _EXACT, _HANDOFF_TEXT))
+            self.assertEqual(len(writes), 3)
+            self.assertTrue(_receipt(writes[2], _REVOKE, trial.lease._arm))
+        finally:
+            trial.revoke()
+            pipe._retire()
+
     def test_role_cancel_is_spent_before_transport_and_cannot_claim_drain(self):
         calls = []
         pin = object()
@@ -595,6 +723,53 @@ class OfflineControlCorrelation(unittest.TestCase):
 
 @unittest.skipUnless(_WINDOWS_CPYTHON, "Windows handle inheritance not exercised on this host")
 class WindowsHandleCustody(unittest.TestCase):
+    def test_reviewed_handoff_point_denies_wrong_install_and_either_cutoff(self):
+        native = _Win(opt_in=True)
+        for case in ("exact", "wrong-install", "owner-revoke", "role-revoke"):
+            mode = "handoff-wrong-receipt" if case == "wrong-install" else "handoff-reviewed"
+            with self.subTest(case=case), native.suspended(mode) as exchange:
+                exchange.resume(exchange.pin)
+                trial = _HandoffTrial(exchange)
+                try:
+                    self.assertIs(trial.install(confirmed=True, allow_send=True, allow_original_reply=True),
+                                  case != "wrong-install")
+                    if case == "owner-revoke":
+                        trial.revoke()
+                    if case == "role-revoke":
+                        self.assertTrue(trial.lease.cancel(exchange, trial.lease._arm).drained)
+                    self.assertFalse(trial.take(exchange, trial.projection, _EXACT, _HANDOFF_TEXT + "!"))
+                    self.assertIs(trial.take(exchange, trial.projection, _EXACT, _HANDOFF_TEXT), case == "exact")
+                    self.assertFalse(trial.take(exchange, trial.projection, _EXACT, _HANDOFF_TEXT))
+                    if case in ("exact", "owner-revoke"):
+                        self.assertTrue(trial.lease.cancel(exchange, trial.lease._arm).drained)
+                    exchange.wait_clean_exit()
+                finally:
+                    trial.revoke()
+
+    def test_exiting_old_owned_process_cannot_handoff_on_replacement(self):
+        native = _Win(opt_in=True)
+        with native.suspended("handoff-reviewed") as prior:
+            prior.resume(prior.pin)
+            retired = _HandoffTrial(prior)
+            self.assertTrue(retired.install(confirmed=True, allow_send=True, allow_original_reply=True))
+            # The scope cleans up its exact child while it awaits withdrawal.
+        try:
+            self.assertFalse(retired.take(prior, retired.projection, _EXACT, _HANDOFF_TEXT))
+            with native.suspended("handoff-reviewed") as current:
+                current.resume(current.pin)
+                trial = _HandoffTrial(current)
+                try:
+                    self.assertTrue(trial.install(confirmed=True, allow_send=True, allow_original_reply=True))
+                    self.assertFalse(retired.take(current, retired.projection, _EXACT, _HANDOFF_TEXT))
+                    self.assertFalse(trial.take(current, retired.projection, _EXACT, _HANDOFF_TEXT))
+                    self.assertTrue(trial.take(current, trial.projection, _EXACT, _HANDOFF_TEXT))
+                    self.assertTrue(trial.lease.cancel(current, trial.lease._arm).drained)
+                    current.wait_clean_exit()
+                finally:
+                    trial.revoke()
+        finally:
+            retired.revoke()
+
     def test_role_can_be_cut_off_without_proving_drained_despite_clean_exit(self):
         native = _Win(opt_in=True)
         for mode, drained, boundary in (
@@ -730,6 +905,8 @@ if __name__ == "__main__":
             if not _WINDOWS_CPYTHON:
                 raise SystemExit("This acceptance gate requires native Windows CPython; not run.")
             sys.argv.remove("--require-native")
+            if any(flag not in ("-v", "--verbose", "-q", "--quiet") for flag in sys.argv[1:]):
+                raise SystemExit("Native Windows gate requires the complete default suite; no test selectors.")
         expected = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]).countTestCases()
         result = unittest.main(exit=False).result
         if require_native and (result.skipped or result.testsRun != expected):

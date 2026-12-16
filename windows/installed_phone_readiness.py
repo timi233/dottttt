@@ -23,7 +23,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, current_thread
+from threading import Event, Thread, current_thread, get_native_id
 from time import monotonic, sleep
 from traceback import extract_tb
 from types import SimpleNamespace
@@ -39,6 +39,7 @@ REQUIRED = {INSTALLED_LAUNCHER, "assistant_desktop", "assistant_store", "mobile_
 TITLE = "合成会话 · 手机设置检查"
 OTHER = "合成会话 · 不沿用检查结果"
 WORKER = "desktop-phone-setup-preview"
+_PREREQUISITES_TITLE = "手机续聊接入条件"
 _UI_FAILURES = frozenset({
     "main_window_mapping_timeout", "main_window_action_label", "main_window_model_mode",
     "setup_panel_missing", "setup_panel_mapping_timeout", "setup_panel_title",
@@ -48,6 +49,8 @@ _UI_FAILURES = frozenset({
     "readiness_pairing_status_missing", "readiness_phone_limit_missing",
     "readiness_attachments_limit_missing", "readiness_unexpected_private_info",
     "readiness_selection_retained", "readiness_preview_not_closed",
+    "prerequisites_not_blank", "prerequisites_copy", "prerequisites_modal",
+    "prerequisites_side_effect",
 })
 
 
@@ -79,6 +82,65 @@ def _plain(path, kind):
           & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400), "unexpected fixture path type")
 
 
+def _dismiss_native_prerequisites(ui_thread, cancelled):
+    """Inspect and close only this fixture's own visible native OK dialog."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    user32 = c.WinDLL("user32", use_last_error=True)
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+    def native(name, result, *arguments):
+        fn = getattr(user32, name)
+        fn.restype, fn.argtypes = result, arguments
+        return fn
+
+    enumerate_thread = native("EnumThreadWindows", w.BOOL, w.DWORD, callback, w.LPARAM)
+    owner = native("GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
+    title = native("GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
+    class_name = native("GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
+    visible = native("IsWindowVisible", w.BOOL, w.HWND)
+    enabled = native("IsWindowEnabled", w.BOOL, w.HWND)
+    child = native("GetDlgItem", w.HWND, w.HWND, c.c_int)
+    read = native("SendMessageTimeoutW", c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
+                  w.UINT, w.UINT, c.POINTER(c.c_size_t))
+    post = native("PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+
+    def own(window):
+        pid = w.DWORD()
+        return owner(window, c.byref(pid)) == ui_thread and pid.value == os.getpid()
+
+    matches = []
+
+    @callback
+    def collect(window, _param):
+        caption, kind = c.create_unicode_buffer(64), c.create_unicode_buffer(32)
+        if (visible(window) and own(window) and title(window, caption, len(caption))
+                and caption.value == _PREREQUISITES_TITLE and class_name(window, kind, len(kind))
+                and kind.value == "#32770"):
+            matches.append(window)
+        return True
+
+    deadline = monotonic() + 4
+    while not cancelled.is_set() and monotonic() < deadline:
+        matches.clear()
+        enumerate_thread(ui_thread, collect, 0)
+        if len(matches) == 1:
+            window, = matches
+            button = child(window, 1)  # IDOK
+            if button and own(window) and own(button) and not cancelled.is_set():
+                default_id = c.c_size_t()
+                default_ok = (read(window, 0x400, 0, 0, 0x0002, 400, c.byref(default_id))
+                              and default_id.value == 0x534B0001)  # DM_GETDEFID / DC_HASDEFID | IDOK
+                actionable = visible(button) and enabled(button) and default_ok
+                # Deliver only to that matching HWND, never OS-global input.
+                closed = post(window, 0x0111, 1, button)  # WM_COMMAND / IDOK
+                return bool(actionable and closed)
+        if cancelled.wait(.025):
+            break
+    return False
+
+
 def _run_product_ui(profile):
     import tkinter as tk
     from tkinter import filedialog, messagebox
@@ -94,16 +156,27 @@ def _run_product_ui(profile):
     db_holder = []
     ready = Event()
     stop = Event()
+    blank_projection = Event()
+    reveal_threads = Event()
+    checking_prerequisites = Event()
+    first_run = []
     real_connect = sqlite3.connect
+    native_info = messagebox.showinfo
+    actual_readiness = dialog.check_desktop_phone_readiness
 
     def deny(*_a, **_k):
         attempted.append(True)
         raise AssertionError("readiness attempted a forbidden effect")
 
     def guarded_connect(*args, **kwargs):
-        if current_thread().name == WORKER:
+        if current_thread().name == WORKER or checking_prerequisites.is_set():
             return deny(*args, **kwargs)
         return real_connect(*args, **kwargs)
+
+    def guarded_readiness(*args, **kwargs):
+        if not reveal_threads.is_set():
+            return deny(*args, **kwargs)
+        return actual_readiness(*args, **kwargs)
 
     def no_http_service(db, port, model, model_url, *, on_ready):
         # No opt-in kwargs. The product Backend/main must choose its ordinary
@@ -122,6 +195,9 @@ def _run_product_ui(profile):
     def read_only_projection(_api, path, body=None, **kw):
         check(ready.wait(3) and body is None and not kw, "unexpected non-read UI command")
         if path == "/api/assistant":
+            if not reveal_threads.is_set():
+                blank_projection.set()
+                return {"threads": [], "model_enabled": False}
             return {"threads": list(reversed(row_snapshot)), "model_enabled": False}
         # These views are only surrounding UI bookkeeping; the readiness
         # function still reads the genuine existing AssistantStore itself.
@@ -197,7 +273,62 @@ def _run_product_ui(profile):
             except Exception as exc:
                 record_error(exc, "main_window")
                 root.quit()
-        root.after(25, stage)
+        def blank_stage():
+            try:
+                _ui_check(monotonic() < deadline, "main_window_mapping_timeout")
+                if (not root.winfo_viewable() or not app.mobile_button.winfo_viewable()
+                        or app.active or not blank_projection.is_set()):
+                    root.after(25, blank_stage)
+                    return
+                _ui_check(not app.thread_rows and app.chat_id is None, "prerequisites_not_blank")
+                ui_thread = get_native_id()
+                modal_calls = []
+
+                def checked_info(title, message, *, detail, parent):
+                    _ui_check(title == _PREREQUISITES_TITLE and parent is root
+                              and "安装版尚不能配对或连接真机" in message
+                              and all(word in detail for word in ("新建会话", "检查本机工作区",
+                                                                  "不需要证书或本机模型", "不会开通手机续聊")),
+                              "prerequisites_copy")
+                    cancelled = Event()
+                    result = []
+
+                    def inspect():
+                        try:
+                            result.append(_dismiss_native_prerequisites(ui_thread, cancelled))
+                        except Exception:
+                            result.append(False)
+
+                    reader = Thread(target=inspect, daemon=True, name="installed-prerequisites-modal")
+                    reader.start()
+                    try:
+                        dismissed = native_info(title, message, detail=detail, parent=parent)
+                    finally:
+                        cancelled.set()
+                        reader.join(5)
+                    _ui_check(result == [True] and not reader.is_alive() and dismissed == messagebox.OK,
+                              "prerequisites_modal")
+                    modal_calls.append(True)
+                    return dismissed
+
+                checking_prerequisites.set()
+                try:
+                    with patch.object(messagebox, "showinfo", checked_info):
+                        app.mobile_button.invoke()
+                finally:
+                    checking_prerequisites.clear()
+                _ui_check(modal_calls == [True], "prerequisites_modal")
+                _ui_check(app.chat_id is None and not app.thread_rows and app._phone_setup_dialog is None
+                          and app._mobile_dialog is None and len(db_holder) == 1 and not attempted
+                          and db_holder[0].read_bytes() == baselines[0], "prerequisites_side_effect")
+                first_run.append(True)
+                reveal_threads.set()
+                app.refresh(True)
+                root.after(25, stage)
+            except Exception as exc:
+                record_error(exc, "prerequisites")
+                root.quit()
+        root.after(25, blank_stage)
 
     def observe_result(panel):
         actual_pump(panel)
@@ -242,6 +373,7 @@ def _run_product_ui(profile):
             (sqlite3, "connect", guarded_connect),
             (filedialog, "askopenfilename", deny), (messagebox, "showerror", deny),
             (dialog, "check_desktop_phone_setup", deny),
+            (dialog, "check_desktop_phone_readiness", guarded_readiness),
             (dialog.DesktopPhoneSetupDialog, "_pump", observe_result),
             (mobile_first_party_host, "open_first_party_mobile_host", deny),
             (mobile_pairing_dialog, "MobilePairingDialog", deny),
@@ -250,7 +382,8 @@ def _run_product_ui(profile):
             patches.enter_context(patch.object(obj, attr, fake))
         check(launcher.main([]) == 0, "ordinary launcher did not return")
     check(not errors, "native readiness checks failed: " + ",".join(errors))
-    check(len(outcomes) == len(ordinary) == 1 and not attempted and stop.is_set(), "readiness evidence incomplete")
+    check(first_run == [True] and len(outcomes) == len(ordinary) == len(db_holder) == 1
+          and not attempted and stop.is_set(), "readiness evidence incomplete")
     check(db_holder[0].read_bytes() == baselines[0]
           and not list(db_holder[0].parent.glob(".dot-mobile-*")), "readiness changed the local workspace")
     return outcomes[0]
@@ -271,6 +404,7 @@ def _frozen_worker(executable):
     status = _run_product_ui(profile)
     check(REQUIRED <= mount.loaded and all(getattr(sys.modules[name], "__loader__", None) is mount
               for name in mount.product & sys.modules.keys()), "ordinary Tk modules not loaded from installed code")
+    print("Installed native first-run phone prerequisites: default dismissal; no conversation or service created.")
     print(f"Installed native phone readiness: {status}; no pairing, TLS picker, sockets or new database.")
 
 

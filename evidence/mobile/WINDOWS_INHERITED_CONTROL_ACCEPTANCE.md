@@ -77,6 +77,28 @@ cutoff ordering and one-use behavior after simulated write timeout, and
 no withdrawal after simulated loss of liveness. They do not prove
 Windows I/O cancellation or OS isolation.
 
+## Model-handoff precondition (evidence only)
+
+This opt-in test composes the existing owned-child exchange with the actual
+local NativeOperationAuthority in memory. A fixture-selected synthetic
+scope, operation and prompt are separately reviewed with both rights.
+The same live child independently recomputes the digest from its own fixed
+prompt; only the exact OP installation receipt can complete the role. The
+fixture's point check consumes one local decision for the exact retained
+process scope, projected review, original operation and original prompt.
+It refuses another creation, reconstructed projection, changed text,
+replaced receipt and either authority or role cutoff. Even if withdrawal
+ends with EOF and no DRAINED receipt, a still-current review cannot hand
+off after that local cutoff. No caller connects
+this result to a model or transport. It is not a cached authorization or
+evidence that revocation can recall bytes already sent.
+
+The production seam would still need the separately authenticated native
+route/profile/selection and storage identity fence, then a fresh check
+inside the existing short egress handoff before the first write. SQLite
+readiness, thread/row stamps, peer claims and existing results never grant
+this role. Platform guards and release behavior are unchanged.
+
 ## What the native check observes
 
 - Four ordinary anonymous unidirectional pipe handles become the two exact

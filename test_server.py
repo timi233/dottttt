@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -78,6 +79,40 @@ class Tests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(config["mode"], "offline")
             lookup.assert_not_called()
+
+    def test_optional_chronology_cue_write_failure_keeps_result_and_alert(self):
+        with patch("server.ask_model", side_effect=AssertionError("no provider")) as model:
+            with live(self.db) as port:
+                def submit():
+                    code, row, _ = self.http(port, "POST", "/api/tasks",
+                                             {"instruction": "按日期排序", "expected": 2})
+                    self.assertEqual(code, 201)
+                    key = row["batch_id"]
+                    path = "/api/tasks/" + key
+                    self.assertEqual(self.file(port, path, 1, b"Date: 2025-01-01\n", "a.txt")[0], 200)
+                    self.assertEqual(self.file(port, path, 2, b"Date,Note\n2025-02-01,X\n", "b.csv")[0], 200)
+                    row = self.finish(port, path)
+                    self.assertEqual(row["state"], "complete", row.get("error"))
+                    status, export, _ = self.http(port, "GET", path + "/result.md")
+                    self.assertEqual(status, 200)
+                    return key, row, export
+
+                _, first, first_export = submit()
+                self.assertEqual(first["chronology_format_hint"], "date")
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute("""CREATE TRIGGER fixture_no_chronology_cue
+                        BEFORE INSERT ON workbench_chronology_format
+                        BEGIN SELECT RAISE(ABORT, 'synthetic cue write rejected'); END""")
+                key, second, second_export = submit()
+                self.assertNotIn("chronology_format_hint", second)
+                self.assertEqual(second["result"], first["result"])
+                self.assertEqual(second_export, first_export)
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_task_alerts WHERE task_id=?",
+                                                (key,)).fetchone()[0], 1)
+                    self.assertIsNone(db.execute("SELECT kind FROM workbench_chronology_format WHERE task_id=?",
+                                                 (key,)).fetchone())
+            model.assert_not_called()
 
     def test_three_files_isolated_duplicate_persistent(self):
         contents=[b'alpha',b'beta',b'gamma']

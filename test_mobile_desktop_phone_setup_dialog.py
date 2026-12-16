@@ -218,7 +218,8 @@ class PreviewHeadlessTests(unittest.TestCase):
         panel._detail, panel._heading = variable(), variable()
         panel._buttons = {role: Mock() for role in _ROLES}
         panel._choices = {role: variable() for role in _ROLES}
-        panel._check, panel._readiness = Mock(), Mock()
+        panel._check, panel._readiness, panel._copy_checklist, panel._copy_bar = (Mock() for _ in range(4))
+        panel._copy_bar.winfo_manager.return_value = ""
         self.state.pick("private_key")
         panel._render()
         panel._choices["private_key"].set.assert_called_once_with("已选择")
@@ -444,6 +445,8 @@ class NativeSetupPreviewTk(unittest.TestCase):
                      patch.object(dialog, "check_desktop_phone_readiness", return_value=local_outcome) as inspect, \
                      patch.object(dialog, "check_desktop_phone_setup") as certificates, \
                      patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append("synthetic clipboard marker")
                     self.window.mobile_button.invoke()
                     panel = self.window._phone_setup_dialog
                     self._watch_panel(panel)
@@ -468,6 +471,25 @@ class NativeSetupPreviewTk(unittest.TestCase):
                     self.assertIn("手机上传三份文件：尚不可用", panel._detail.get())
                     self.assertIsNone(self.window._mobile_dialog)
                     self.assertFalse(any(panel.preview.chosen(r) for r in _ROLES))
+                    self.assertEqual(self.root.clipboard_get(), "synthetic clipboard marker")
+                    self.assertIn("本机核对清单", panel._detail.get())
+                    self.assertIn("本机工作区：已核对" if configured else "本机工作区：未能核对", panel._detail.get())
+                    self.assertIn("已配置，未验证可用性" if configured else "本机模型：未配置", panel._detail.get())
+                    self.assertIn("下一步：", panel._detail.get())
+
+                    copy = panel._copy_checklist
+                    self.pump(copy.winfo_viewable)
+                    copy.focus_force()
+                    self.root.update()
+                    self.assertIs(panel.window.focus_get(), copy)
+                    self.assertEqual(self.root.clipboard_get(), "synthetic clipboard marker")
+                    copy.event_generate("<KeyPress-space>", when="tail")
+                    copy.event_generate("<KeyRelease-space>", when="tail")
+                    self.pump(lambda: self.root.clipboard_get().startswith("本机核对清单"))
+                    copied = self.root.clipboard_get()
+                    self.assertEqual(copied, panel._detail.get())
+                    for secret in (str(self.db), self.thread["id"], self.thread["title"], _MODEL, _MODEL_URL):
+                        self.assertNotIn(secret, copied)
 
                     # Revoking selection invalidates prior local readiness
                     # even if the owner navigates back to the same title.
@@ -476,6 +498,9 @@ class NativeSetupPreviewTk(unittest.TestCase):
                     self.assertEqual(panel._heading.get(), "当前会话已变化")
                     self.assertTrue(action.instate(["disabled"]))
                     self.assertNotIn(verdict, panel._detail.get())
+                    self.assertFalse(copy.winfo_viewable())
+                    self.assertFalse(panel._copy_readiness())
+                    self.assertEqual(self.root.clipboard_get(), copied)
                     for operation in (pick, certificates, pairing):
                         operation.assert_not_called()
                     panel.window.focus_force()

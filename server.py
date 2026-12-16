@@ -32,7 +32,7 @@ from result_export import render_markdown
 from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
-from attachment_chronology import Chronology
+from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
@@ -267,6 +267,13 @@ class _NativeAttachmentPort:
         self._take = take
 
 
+def _chronology_binding(key, kind, result):
+    # Bind the cue to the exact result bytes (including the ordered manifest)
+    # and task. This detects mismatched records, not arbitrary database rewrites.
+    return hashlib.sha256(
+        f"workbench-chronology-format-v1\0{key}\0{kind}\0{result}".encode("utf-8")).digest()
+
+
 class Workbench:
     def __init__(self, db, model=None, model_port=11434):
         self.model, self.model_port = model, model_port
@@ -323,6 +330,11 @@ class Workbench:
         self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_mobile_literal_results(
             task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id) ON DELETE CASCADE,
             projection BLOB NOT NULL CHECK(typeof(projection)='blob' AND length(projection) BETWEEN 2 AND 4096)
+        )""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_chronology_format(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_tasks(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK(kind IN ('date','version')),
+            binding BLOB NOT NULL CHECK(typeof(binding)='blob' AND length(binding)=32)
         )""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
@@ -412,6 +424,16 @@ class Workbench:
                             raise ValueError("saved XLSX citation scope mismatch")
                 except (ValueError, AttributeError, RecursionError):
                     state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
+            if (state == "complete" and error is None and row["feishu_scope"] is None
+                    and type(row["result"]) is str and result is not None
+                    and result["mode"] == "literal-fields"):
+                hint = self.db.execute("""SELECT kind, binding FROM workbench_chronology_format
+                    WHERE task_id=?""", (key,)).fetchone()
+                if (hint is not None and hint["kind"] in ("date", "version")
+                        and hint["binding"] == _chronology_binding(key, hint["kind"], row["result"])
+                        and result["files"] == [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
+                        and self.core._reservation_row(self.db, key) is None):
+                    v["chronology_format_hint"] = hint["kind"]
             v.update(state=state, result=result, error=error)
             return v
 
@@ -1122,6 +1144,9 @@ class Workbench:
                         "sheet": lookup.sheet, "cells": list(cells),
                     }
                 return sheet_result, None
+            if isinstance(lookup, Chronology):
+                text, cue = lookup.output(expected=expected)
+                return {"mode": "literal-fields", "text": text, "files": manifest}, cue
             return {"mode": "literal-fields", "text": lookup.report(expected=expected),
                     "files": manifest}, None
         if lookup is not None:
@@ -1180,6 +1205,12 @@ class Workbench:
             self.lock.release()
 
     def _settle_terminal(self, key, state, result, error, projection=None):
+        cue = None
+        if isinstance(projection, ChronologyFormatCue):
+            assert state == "complete" and type(result) is str and error is None
+            cue = (projection.value, _chronology_binding(key, projection.value, result))
+            projection = None
+
         def settle(db):
             # The existing transition and alert trigger also apply to
             # mobile results. A late worker can never overwrite a terminal
@@ -1191,6 +1222,8 @@ class Workbench:
             if count == 1:
                 if projection is not None:
                     db.execute("INSERT INTO workbench_mobile_literal_results VALUES(?,?)", (key, projection))
+                if cue is not None:
+                    db.execute("INSERT INTO workbench_chronology_format VALUES(?,?,?)", (key, *cue))
                 return True
             if count != 0:
                 raise sqlite3.DatabaseError("unexpected terminal transition row count")
@@ -1198,11 +1231,14 @@ class Workbench:
                 WHERE id=?""", (key,)).fetchone()
             saved = db.execute("""SELECT projection FROM workbench_mobile_literal_results
                 WHERE task_id=?""", (key,)).fetchone()
+            hint = db.execute("""SELECT kind,binding FROM workbench_chronology_format
+                WHERE task_id=?""", (key,)).fetchone()
             return (current is not None and tuple(current) == (state, result, error)
-                    and (saved[0] if saved else None) == projection)
+                    and (saved[0] if saved else None) == projection
+                    and (tuple(hint) if hint is not None else None) == cue)
 
         def store(db):
-            if projection is None:
+            if projection is None and cue is None:
                 return settle(db)  # Ordinary tasks retain the autocommit transition.
             # The terminal state, existing alert and safe projection become
             # visible together, or none are published.
@@ -1260,6 +1296,11 @@ class Workbench:
             try:
                 self._settle_terminal(key, state, result, err, projection)
             except sqlite3.IntegrityError:
+                if isinstance(projection, ChronologyFormatCue):
+                    # An optional UI cue must not discard the original report.
+                    # The first transaction, including its alert, rolled back.
+                    self._settle_terminal(key, state, result, err)
+                    continue
                 if projection is None:
                     raise
                 # Projection/write conflicts roll back the terminal success

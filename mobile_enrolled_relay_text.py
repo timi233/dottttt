@@ -9,6 +9,7 @@ and cross-host route authority are not introduced by this adapter.
 """
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
+import sys
 from threading import Event
 from time import monotonic
 
@@ -110,10 +111,14 @@ class _EnrolledMailboxText(_EnrolledText):
 
     def bind_inherited_operations(self, channels, custody, *, confirmed=False):
         """Native-only; exact parent-owned GEN and OP twins of the same child."""
+        # The existing supervisor is the Linux pidfd/anonymous-FD contract.
+        # Local readiness/evidence is not an installed Windows counterpart.
+        if confirmed is not True or sys.platform != "linux":
+            return False
         from mobile_native_child_supervisor import NativeChildChannels, OwnedNativeChild
         from mobile_local_operation_ipc import LocalOperationSupervisor
 
-        if (confirmed is not True or not self._split or not self._owner._local()
+        if (not self._split or not self._owner._local()
                 or type(channels) is not NativeChildChannels or type(custody) is not OwnedNativeChild
                 or channels._owned is not custody or not channels._claimed or not channels._started
                 or channels._closed.is_set() or custody._owner != self._owner._pid
@@ -323,7 +328,10 @@ class _EnrolledMailboxText(_EnrolledText):
 def open_enrolled_mailbox_text_channel(*, enabled=False, confirmed=False, owner=None, coordinator=None,
                                        peer=None, scope=None):
     """Alternative RELAY initialization; cannot overlap or fall back to LOCAL."""
-    if (enabled is not True or confirmed is not True or type(owner) is not _EnrolledConversationOwner
+    # The enrolled listener is Linux-only today; refuse before examining
+    # even a correctly typed owner or opening durable relay state.
+    if (enabled is not True or confirmed is not True or sys.platform != "linux"
+            or type(owner) is not _EnrolledConversationOwner
             or type(coordinator) is not LoopbackCoordinator or type(peer) is not DesktopOutboundPeer
             or type(scope) is not EnrolledConversationGrant or not owner._local()):
         return None
