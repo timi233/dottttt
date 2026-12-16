@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from assistant_store import AssistantStore, existing_thread_stamp
-from mobile_windows_app_preflight import _AppNative, _absent_app_sidecars, _local_shape, _reviewed_path
+from mobile_windows_app_preflight import _AppNative, _SIDECARS, _local_shape, _reviewed_path
 import server
 from server import Workbench
 import test_mobile_windows_owned_sqlite_scope as scope
@@ -26,11 +26,34 @@ _ROW = "SELECT rowid, created_at FROM main.assistant_threads WHERE id=? COLLATE 
 _ID = re.compile(r"[a-f0-9]{32}\Z")
 
 
+def _check_sidecars(root, native=None):
+    for name in (scope._APP, scope._LOCK):
+        for suffix in _SIDECARS:
+            path = root / (name + suffix)
+            try:
+                if native is None:
+                    path.lstat()
+                else:
+                    native.close(native.open(str(path)))
+            except FileNotFoundError as error:
+                if native is None or getattr(error, "winerror", None) == 2:
+                    continue
+                raise
+            # A fixed fixture basename, never a workspace path or file data.
+            raise scope._Changed(f"unexpected fixture sidecar: {name}{suffix}")
+
+
 @contextmanager
 def _held_paths(root):
     if os.name != "nt":
-        with scope._anchors(root) as (_, current):  # Not NTFS evidence.
+        with scope._anchors(root) as (_, paths):  # Not NTFS evidence.
+            def current():
+                paths()
+                _check_sidecars(root)
+
+            current()
             yield current
+            current()
         return
     native = _AppNative()
     drive, parts = _local_shape(str(root))
@@ -55,8 +78,7 @@ def _held_paths(root):
                 if native.identity(handle) != expected:
                     raise scope._Changed("ancestor identity changed")
             paths()
-            for path in ("assistant.sqlite", "assistant.sqlite.service-lock"):
-                _absent_app_sidecars(native, str(root / path))
+            _check_sidecars(root, native)
 
         current()
         yield current
@@ -188,6 +210,14 @@ class BorrowedWorkspaceObservation(unittest.TestCase):
             self.a, self.b = (store.new_thread("same fixture title")["id"] for _ in range(2))
             self.stamps = {key: existing_thread_stamp(key, *store._db.execute(_ROW, (key,)).fetchone())
                            for key in (self.a, self.b)}
+        # Seed one committed SQLite page in the new synthetic lease before
+        # capture. BEGIN IMMEDIATE on a zero-page SQLite file can otherwise
+        # create a rollback journal just to initialize page one. Workbench
+        # still opens its own connection and obtains the actual owner lock.
+        self.assertFalse(self.lock_path.exists())
+        with closing(sqlite3.connect(self.lock_path, isolation_level=None)) as lease:
+            lease.execute("PRAGMA user_version=1")
+            self.assertEqual(lease.execute("PRAGMA page_count").fetchone(), (1,))
         with closing(Workbench(self.path, model=None)):
             pass
         self._privatize(self.path)
