@@ -10,6 +10,7 @@ from pathlib import PurePath
 
 from inbox import MAX_FILES, _filename
 from literal_fields import _LIMIT, _unsafe
+from xlsx_query import MAX_CITATION_CELLS, valid_address
 
 
 ATTACHMENT_WITHHELD_MODE = "attachment-withheld"
@@ -73,6 +74,20 @@ def _check_word_citations(bundle, files):
         raise ValueError("Word citation receipt exceeds its size limit")
 
 
+def _check_xlsx_citations(bundle, files):
+    """One original workbook and only the cells of its exact filter result."""
+    if (type(bundle) is not dict or bundle.keys() != {"task_id", "attachment", "sha256", "sheet", "cells"}
+            or type(bundle["task_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}", bundle["task_id"])
+            or type(bundle["attachment"]) is not int or bundle["attachment"] != 1
+            or len(files) != 1 or PurePath(files[0]["filename"]).suffix.lower() != ".xlsx"
+            or bundle["sha256"] != files[0]["sha256"]
+            or type(bundle["sheet"]) is not str or not 1 <= len(bundle["sheet"]) <= 31 or _unsafe(bundle["sheet"])
+            or type(bundle["cells"]) is not list or not 1 <= len(bundle["cells"]) <= MAX_CITATION_CELLS
+            or not all(valid_address(cell) for cell in bundle["cells"])
+            or len(set(bundle["cells"])) != len(bundle["cells"])):
+        raise ValueError("invalid XLSX citation receipt")
+
+
 def project_attachment_result(result):
     """Sanitize both new and legacy results at public read/export boundaries.
 
@@ -90,6 +105,8 @@ def project_attachment_result(result):
     keys = {"mode", "text", "files"}
     if mode == "literal-fields" and "word_citations" in result:
         keys.add("word_citations")
+    if mode == "literal-fields" and "xlsx_citations" in result:
+        keys.add("xlsx_citations")
     if (mode not in {"local-model", "offline", "literal-fields"}
             or result.keys() != keys
             or type(result["text"]) is not str or not result["text"].strip()):
@@ -97,4 +114,6 @@ def project_attachment_result(result):
     files = _checked_manifest(manifest, require_files=mode == "literal-fields")
     if "word_citations" in keys:
         _check_word_citations(result["word_citations"], files)
+    if "xlsx_citations" in keys:
+        _check_xlsx_citations(result["xlsx_citations"], files)
     return result

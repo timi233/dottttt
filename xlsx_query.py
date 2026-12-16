@@ -17,6 +17,7 @@ _ZH = re.compile(
 _CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})\Z")
 _SHEET_SIMPLE = re.compile(r"[\w -]+\Z")
 _MAX_MATCHES = 64
+MAX_CITATION_CELLS = 2 * _MAX_MATCHES
 _MAX_RESULT_BYTES = 24 * 1024
 
 
@@ -25,6 +26,13 @@ def _column_number(column):
     for char in column:
         n = n * 26 + ord(char) - ord("A") + 1
     return n
+
+
+def valid_address(value):
+    if type(value) is not str:
+        return False
+    match = _CELL.fullmatch(value)
+    return bool(match and _column_number(match[1]) <= 16384 and int(match[2]) <= 1048576)
 
 
 def _quoted(value):
@@ -60,19 +68,23 @@ class XlsxQuery:
         self.sources.append((name, raw, digest, position))
 
     def report(self, *, expected):
+        return self.output(expected=expected)[1]
+
+    def output(self, *, expected):
+        """Return only the literal cells that are actually cited in the report."""
         if expected != 1 or len(self.sources) != 1:
-            return _stop("需核对一份完整的 .xlsx；多份或混合格式不会只取其中一份")
+            return {}, _stop("需核对一份完整的 .xlsx；多份或混合格式不会只取其中一份")
         name, raw, digest, position = self.sources[0]
         if type(name) is not str or PurePath(name).suffix.lower() != ".xlsx":
-            return _stop("此筛选只支持一份 .xlsx 原工作簿")
+            return {}, _stop("此筛选只支持一份 .xlsx 原工作簿")
         if position != 1 or type(raw) is not bytes or sha256(raw).hexdigest() != digest:
-            return _stop("原工作簿未通过完整性检查")
+            return {}, _stop("原工作簿未通过完整性检查")
         try:
             workbook = read_workbook(raw)
         except XlsxError:
-            return _stop("原工作簿格式不支持或超出安全范围")
+            return {}, _stop("原工作簿格式不支持或超出安全范围")
         if self.sheet not in workbook:
-            return _stop(f"未找到精确名称为 {_quoted(self.sheet)} 的可见工作表")
+            return {}, _stop(f"未找到精确名称为 {_quoted(self.sheet)} 的可见工作表")
         cells = workbook[self.sheet]
         cite_sheet = self.sheet if _SHEET_SIMPLE.fullmatch(self.sheet) else _quoted(self.sheet)
         formula = workbook.formula_cells.get(self.sheet, ())
@@ -86,17 +98,19 @@ class XlsxQuery:
         unresolved = sorted((a for a in nonliteral if _CELL.fullmatch(a)[1] == self.where),
                             key=address_order)
         if unresolved:
-            return _stop(f"筛选列含公式或错误，不能判断是否匹配：{cite_sheet}!{unresolved[0]}")
+            return {}, _stop(f"筛选列含公式或错误，不能判断是否匹配：{cite_sheet}!{unresolved[0]}")
         matches = sorted((a for a, value in cells.items() if value == self.value
                           and _CELL.fullmatch(a)[1] == self.where), key=address_order)
         if len(matches) > _MAX_MATCHES:
-            return _stop(f"符合条件的行超过 {_MAX_MATCHES} 行，未截取发布部分结果")
-        records = []
+            return {}, _stop(f"符合条件的行超过 {_MAX_MATCHES} 行，未截取发布部分结果")
+        records, cited = [], {}
         for index, where_cell in enumerate(matches, 1):
             show_cell = self.show + _CELL.fullmatch(where_cell)[2]
             if show_cell not in cells:
                 reason = "含公式或错误" if show_cell in nonliteral else "没有可核对的常量值"
-                return _stop(f"匹配行的输出单元格{reason}：{cite_sheet}!{show_cell}")
+                return {}, _stop(f"匹配行的输出单元格{reason}：{cite_sheet}!{show_cell}")
+            cited[show_cell] = cells[show_cell]
+            cited[where_cell] = cells[where_cell]
             records.append(
                 f"{index}. {cite_sheet}!{show_cell} 原值：{_quoted(cells[show_cell])}"
                 f"；筛选依据 {cite_sheet}!{where_cell} 原值：{_quoted(cells[where_cell])}"
@@ -109,5 +123,5 @@ class XlsxQuery:
         lines.append("只按可见工作表中的常量原文精确匹配，不计算公式、不填充合并单元格。未调用模型。")
         report = "\n".join(lines)
         if len(report.encode("utf-8")) > _MAX_RESULT_BYTES:
-            return _stop("结果超出可核对的大小，未截取发布部分结果")
-        return report
+            return {}, _stop("结果超出可核对的大小，未截取发布部分结果")
+        return cited, report

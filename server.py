@@ -38,7 +38,7 @@ from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
 from docx_evidence import DocxFields, DocxLimitError, is_docx, read_docx
-from xlsx_query import XlsxQuery
+from xlsx_query import XlsxQuery, valid_address
 from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_result,
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
@@ -54,7 +54,7 @@ PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
-SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(/download)?\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
@@ -388,7 +388,8 @@ class Workbench:
                 try:
                     saved = json.loads(row["result"])
                     word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
-                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt:
+                    xlsx_receipt = saved.get("mode") == "literal-fields" and "xlsx_citations" in saved
+                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt or xlsx_receipt:
                         # Binding the projection to the Inbox's scoped and
                         # ordered manifest also prevents a corrupt empty result
                         # manifest from disguising a historical attachment draft.
@@ -402,6 +403,13 @@ class Workbench:
                         if (proof["task_id"] != key or row["feishu_scope"] is not None or query is None
                                 or any(not query.matches_quote(item["quote"]) for item in proof["sources"])):
                             raise ValueError("saved Word citation scope mismatch")
+                    if xlsx_receipt:
+                        proof = result["xlsx_citations"]
+                        query = XlsxQuery.parse(v["instruction"])
+                        if (proof["task_id"] != key or query is None or proof["sheet"] != query.sheet
+                                or row["feishu_scope"] is not None
+                                or self.core._reservation_row(self.db, key) is not None):
+                            raise ValueError("saved XLSX citation scope mismatch")
                 except (ValueError, AttributeError, RecursionError):
                     state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
             v.update(state=state, result=result, error=error)
@@ -428,7 +436,7 @@ class Workbench:
             except (ValueError, RecursionError):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
-    def _checked_source(self, key, index, *, desktop_binary=False):
+    def _checked_source(self, key, index, *, desktop_binary=False, xlsx_address=None):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -441,7 +449,8 @@ class Workbench:
                 if row["outcome"] != "complete" or not row["result"] or row["error"] is not None:
                     raise Problem(409, "任务完成后才能查看原文。")
                 try:
-                    manifest = json.loads(row["result"])["files"]
+                    saved = json.loads(row["result"])
+                    manifest = saved["files"]
                     scope = json.dumps(self._task_scope(row), ensure_ascii=False, separators=(",", ":"))
                 except (ValueError, TypeError, KeyError, RecursionError):
                     raise Problem(409, inconsistent) from None
@@ -464,6 +473,25 @@ class Workbench:
                         raise Problem(415, "Office 原件仅在桌面工作台核对。")
                     if row["feishu_scope"] is not None or self.core._reservation_row(self.db, key) is not None:
                         raise Problem(403, "Office 原件不属于桌面附件任务。")
+                if xlsx_address is not None:
+                    if not desktop_binary or index != 0 or len(files) != 1 or not is_xlsx(picked["filename"]):
+                        raise Problem(404, "找不到这个结果引用的单元格。")
+                    batch = self.db.execute(
+                        "SELECT instruction, expected FROM batches WHERE id=? AND scope=? AND state='queued'",
+                        (key, scope)).fetchone()
+                    try:
+                        result = project_attachment_result(saved)
+                        proof = result.get("xlsx_citations") if result["mode"] == "literal-fields" else None
+                        query = XlsxQuery.parse(batch["instruction"])
+                    except (ValueError, RecursionError):
+                        raise Problem(409, inconsistent) from None
+                    if proof is None:
+                        raise Problem(404, "这个结果没有可核对的单元格引用。")
+                    if (proof["task_id"] != key or proof["attachment"] != index + 1 or query is None
+                            or proof["sheet"] != query.sheet or batch["expected"] not in (None, 1)):
+                        raise Problem(409, inconsistent)
+                    if xlsx_address not in proof["cells"]:
+                        raise Problem(404, "找不到这个结果引用的单元格。")
                 bounded = self.db.execute("""
                     SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
                            THEN content END AS raw FROM files
@@ -472,7 +500,8 @@ class Workbench:
                 raw = bounded["raw"] if bounded is not None else None
                 if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
                     raise Problem(409, inconsistent)
-                return picked["filename"], picked["digest"], raw
+                source = picked["filename"], picked["digest"], raw
+                return (*source, query, proof) if xlsx_address is not None else source
             finally:
                 self.db.rollback()
 
@@ -501,6 +530,18 @@ class Workbench:
             return self._source_text(name, raw)
         self._validate_original_xlsx(name, raw)
         return {"kind": "xlsx", "filename": name, "sha256": digest, "size": len(raw)}
+
+    def verify_desktop_xlsx_cell(self, key, index, address):
+        if not valid_address(address):
+            raise Problem(400, "需要一个有效的 Excel 单元格地址。")
+        name, digest, raw, query, proof = self._checked_source(
+            key, index, desktop_binary=True, xlsx_address=address)
+        query.admit(name, raw, digest, index + 1)
+        cells, _ = query.output(expected=1)
+        if list(cells) != proof["cells"]:
+            raise Problem(409, "原表与保存的单元格引用无法核对，未显示原值。")
+        return {"kind": "xlsx-cell", "task_id": key, "attachment": index + 1, "filename": name,
+                "sha256": digest, "sheet": query.sheet, "cell": address, "value": cells[address]}
 
     @staticmethod
     def _validate_original_xlsx(name, raw):
@@ -1072,6 +1113,15 @@ class Workbench:
                 if citations:
                     word_result["word_citations"] = {"task_id": key, "sources": citations}
                 return word_result, None
+            if isinstance(lookup, XlsxQuery):
+                cells, text = lookup.output(expected=expected)
+                sheet_result = {"mode": "literal-fields", "text": text, "files": manifest}
+                if cells:
+                    sheet_result["xlsx_citations"] = {
+                        "task_id": key, "attachment": 1, "sha256": manifest[0]["sha256"],
+                        "sheet": lookup.sheet, "cells": list(cells),
+                    }
+                return sheet_result, None
             return {"mode": "literal-fields", "text": lookup.report(expected=expected),
                     "files": manifest}, None
         if lookup is not None:
@@ -1351,7 +1401,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= BODY_LIMIT:
                     raise Problem(413, "请求过大或为空。")
                 data = self.rfile.read(size)
-                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch else None)
+                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch or source else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
                 if chat_links:
@@ -1365,10 +1415,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise Problem(400, str(exc)[:300] or "无效的工作台请求。") from None
                     return self.reply(200, res)
                 if source:
+                    key, index = source[1], int(source[2])
+                    if source[3] == "cell":
+                        if p.keys() != {"cell"}:
+                            raise Problem(400, "只需要一个单元格地址。")
+                        return self.reply(200, wb.verify_desktop_xlsx_cell(key, index, p["cell"]))
                     if p:
                         raise Problem(400, "预览请求不接受额外数据。")
-                    key, index = source[1], int(source[2])
-                    if source[3]:
+                    if source[3] == "download":
                         return self.download_xlsx(*wb.download_desktop_original(key, index))
                     return self.reply(200, wb.preview_desktop_source(key, index))
                 if self.path == "/api/tasks":

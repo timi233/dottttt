@@ -1,0 +1,180 @@
+"""Use a saved receipt to recheck one Excel cell in the real Workbench UI."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+from assistant_desktop import AssistantAPI, BASE, ChatAttachmentBatch, read_chat_attachments, submit_chat_attachments
+from evidence.browser.test_chat_attachment_batches_browser import service
+from evidence.browser.test_xlsx_filter_browser import QUERY, ordinary_sheet
+
+
+@skipUnless(os.environ.get("CHROME"), "requires an existing Chromium binary")
+class XlsxCitedCellBrowser(TestCase):
+    def test_saved_receipt_checks_one_cell_with_no_download_or_model_after_restart(self):
+        self.check_saved_receipt()
+
+    @skipUnless(sys.platform == "linux" and os.environ.get("DISPLAY"), "private native X11 required")
+    def test_stock_native_xlsx_submission_recovers_cited_cell_from_original_chat(self):
+        self.check_saved_receipt(use_native=True)
+
+    def submit_via_stock_app(self, database, source, title):
+        from evidence.desktop import test_ordinary_memory_native as native
+
+        fixture = native.OrdinaryMemoryNative()
+        step, owner, key = 0, None, None
+
+        def drive(app):
+            nonlocal step, owner, key
+            if not app.snapshot or app.active:
+                return False
+            self.assertFalse(app.snapshot["model_enabled"])
+            if step == 0:
+                with patch("tkinter.simpledialog.askstring", return_value=title):
+                    app.new_button.invoke()
+            elif step == 1:
+                owner = app.chat_id
+                self.assertTrue(app.attach_button.winfo_viewable())
+                with patch("tkinter.filedialog.askopenfilenames", return_value=(str(source),)) as picker:
+                    app.attach_button.invoke()
+                    self.assertIn("*.xlsx", str(picker.call_args.kwargs["filetypes"]))
+            elif step == 2:
+                self.assertEqual(app.attachment_list.size(), 1)
+                app.compose.insert("1.0", QUERY)
+                app.send_button.invoke()
+            else:
+                key, state = app.attachment_links.get(owner, (None, None))
+                if state != "complete":
+                    if "操作失败" in app.status.get():
+                        self.fail("stock native Excel upload failed before receiving its task")
+                    return False
+                self.assertEqual(app.attachment_list.size(), 0)
+                self.assertEqual([row["batch_id"] for row in app.api.tasks()], [key])
+                return True
+            step += 1
+            return False
+
+        with patch("server.ask_model", side_effect=AssertionError("model is forbidden")) as provider, \
+                patch("assistant_api.AssistantAPI._model_response",
+                      side_effect=AssertionError("chat model is forbidden")) as chat:
+            fixture.run_app(database, drive)
+            provider.assert_not_called()
+            chat.assert_not_called()
+        return key
+
+    def check_saved_receipt(self, *, use_native=False):
+        title, filename = "单元格核对合成会话", "项目清单.xlsx"
+        raw = ordinary_sheet()
+        pw = self.enterContext(sync_playwright())
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / filename
+            database = source.with_name("local.sqlite")
+            source.write_bytes(raw)
+            if use_native:
+                key = self.submit_via_stock_app(database, source, title)
+            browser = pw.chromium.launch(
+                executable_path=os.environ["CHROME"], args=["--no-sandbox", "--no-proxy-server",
+                    "--disable-background-networking", "--disable-component-update",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            self.addCleanup(browser.close)
+            pids = []
+            for fresh in (True, False):
+                with service(database, "") as (port, pid):
+                    pids.append(pid)
+                    api, origin = AssistantAPI(port), f"http://127.0.0.1:{port}"
+                    self.assertIs(api.request(BASE)["model_enabled"], False)
+                    if fresh and not use_native:
+                        owner = api.request(BASE + "/threads", {"title": title})["id"]
+                        batch = ChatAttachmentBatch(owner, QUERY, uuid4().hex, read_chat_attachments([source], ()))
+                        key, _ = submit_chat_attachments(api, batch, [])
+                        deadline = monotonic() + 7
+                        while (row := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
+                            sleep(.02)
+                        self.assertEqual(row["state"], "complete")
+                    self.assertEqual([row["batch_id"] for row in api.tasks()], [key])
+                    endpoint = f"/api/tasks/{key}/sources/0/cell"
+                    page = browser.new_page(accept_downloads=True,
+                                            viewport={"width": 320 if not fresh else 1280, "height": 780})
+                    unexpected, errors, calls, downloads = [], [], [], []
+                    strip_proof = wrong_coordinate = False
+
+                    def checked(route):
+                        request = route.request
+                        if not request.url.startswith(origin + "/"):
+                            unexpected.append(request.url)
+                            return route.abort()
+                        if strip_proof and request.url == origin + "/api/tasks":
+                            response = route.fetch()
+                            data = response.json()
+                            for row in data["tasks"]:
+                                if row.get("result"):
+                                    row["result"].pop("xlsx_citations", None)
+                            return route.fulfill(response=response, json=data)
+                        if request.method == "POST":
+                            calls.append((request.url.removeprefix(origin), request.post_data_json))
+                            if wrong_coordinate and request.url == origin + endpoint:
+                                response = route.fetch()
+                                data = response.json()
+                                data["cell"] = "A5"
+                                return route.fulfill(response=response, json=data)
+                        return route.continue_()
+
+                    page.route("**/*", checked)
+                    page.on("pageerror", lambda error: errors.append(str(error)))
+                    page.on("download", lambda item: downloads.append(item))
+                    try:
+                        page.goto(origin + "/assistant")
+                        page.locator("#threads").get_by_role("button", name=title, exact=True).click()
+                        card = page.locator(f'#linkedTaskList [data-inline-batch="{key}"]')
+                        card.get_by_role("link", name="原件与导出", exact=True).click()
+                        expect(page.locator("#state")).to_have_text("已完成")
+                        expect(page.locator("#result")).to_contain_text("项目!A3")
+                        picker = page.get_by_role("combobox", name="结果中的单元格")
+                        check = page.get_by_role("button", name="核对原单元格", exact=True)
+                        expect(picker.locator("option")).to_have_text(["项目!A3", "项目!B3", "项目!A4", "项目!B4"])
+                        picker.select_option("A4")
+                        expect(page.locator("#sourcePreview")).to_be_hidden()
+                        self.assertEqual(calls, [])
+                        check.press("Enter")
+                        value = page.get_by_label("单元格原值")
+                        expect(value).to_have_text("T02")
+                        expect(value).to_be_focused()
+                        expect(page.locator("#sourceStatus")).to_contain_text("仅显示 项目!A4 的常量原值")
+                        self.assertEqual(calls, [(endpoint, {"cell": "A4"})])
+                        self.assertEqual(downloads, [])
+                        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                        page.locator("#sourceClose").click()
+                        expect(check).to_be_focused()
+
+                        wrong_coordinate = True
+                        picker.select_option("B3")
+                        check.press("Enter")
+                        expect(page.locator("#sourceStatus")).to_have_text("无法核对该原单元格，未显示原值。")
+                        expect(page.locator("#sourceBody")).to_be_hidden()
+                        self.assertEqual(calls[-1], (endpoint, {"cell": "B3"}))
+                        self.assertEqual(downloads, [])
+
+                        strip_proof = True
+                        page.reload()
+                        expect(page.locator("#result")).to_contain_text("项目!A3")
+                        expect(check).to_be_hidden()
+                        page.locator("#hashes summary").click()
+                        original = page.get_by_role("button", name="下载原始表格：" + filename, exact=True)
+                        with page.expect_download() as event:
+                            original.click()
+                        self.assertEqual(sha256(Path(event.value.path()).read_bytes()).hexdigest(),
+                                         sha256(raw).hexdigest())
+                        expect(page.locator("#sourceStatus")).to_contain_text("未打开表格")
+                        expect(page.locator("#sourceBody")).to_be_hidden()
+                        self.assertEqual(calls[-1], (endpoint.replace("/cell", "/download"), {}))
+                        self.assertEqual((unexpected, errors, len(downloads)), ([], [], 1))
+                    finally:
+                        page.close()
+            self.assertNotEqual(*pids)

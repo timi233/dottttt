@@ -20,6 +20,7 @@ from mobile_sessions import MobileSessionStore
 from mobile_source_preview import LocalMobileSourcePreview
 from server import FILE_LIMIT, Problem, Workbench, text_file
 from test_server import live
+from xlsx_query import EXAMPLE
 
 
 class XlsxDesktopSources(TestCase):
@@ -128,6 +129,78 @@ class XlsxDesktopSources(TestCase):
                            (self.raw + b"changed", task.rsplit("/", 1)[1]))
             for endpoint in (info, binary):
                 self.call(port, endpoint, {}, origin=True, status=409)
+        self.model.assert_not_called()
+
+    def test_cell_scope_is_the_completed_literal_receipt_and_original_workbook(self):
+        expected = {"A3": "T01", "B3": "通过", "A4": "T02", "B4": "通过"}
+        name = "合成.xlsx"
+
+        def start(port, instruction, count=1):
+            row, _ = self.call(port, "/api/tasks", {"instruction": instruction, "expected": count}, status=201)
+            task = "/api/tasks/" + row["batch_id"]
+            endpoint = task + "/sources/0/cell"
+            self.call(port, endpoint, {"cell": "A3"}, origin=True, status=409)
+            self.call(port, task + "/files", self.upload(1, name, self.raw))
+            if count > 1:
+                self.call(port, task + "/files", self.upload(2, "other.txt", b"text"))
+            return task, self.finish(lambda: self.call(port, task)[0])["result"]
+
+        with live(self.db, model="synthetic") as port:
+            task, result = start(port, EXAMPLE)
+            key = task.rsplit("/", 1)[1]
+            proof = {"task_id": key, "attachment": 1, "sheet": "项目", "sha256": self.digest,
+                     "cells": list(expected)}
+            self.assertEqual(result["xlsx_citations"], proof)
+            endpoint = task + "/sources/0/cell"
+            for address, value in expected.items():
+                data, headers = self.call(port, endpoint, {"cell": address}, origin=True, site="same-origin")
+                self.assertEqual(data, {"kind": "xlsx-cell", "task_id": key, "attachment": 1,
+                                        "filename": name, "sha256": self.digest, "sheet": "项目",
+                                        "cell": address, "value": value})
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertNotIn("Content-Disposition", headers)
+            self.call(port, endpoint, status=404)
+            for origin, site in ((None, None), ("null", None), (True, "same-site")):
+                self.call(port, endpoint, {"cell": "A3"}, origin=origin, site=site, status=403)
+            for payload in ({}, {"cell": "A3", "sheet": "其他"}, {"cell": 3}, {"cell": "XFE1"},
+                            {"cell": "A1048577"}, {"cell": "a3"}, {"cell": "项目!A3"}, {"cell": "A3\n"}):
+                self.call(port, endpoint, payload, origin=True, status=400)
+            for address in ("A5", "B1", "C5"):  # unmatched, merged alias, formula
+                self.call(port, endpoint, {"cell": address}, origin=True, status=404)
+            self.call(port, task + "/sources/1/cell", {"cell": "A3"}, origin=True, status=404)
+            for question, count in ((EXAMPLE.replace("通过", "不存在"), 1),
+                                    (EXAMPLE.replace("B 列", "C 列"), 1),
+                                    ("概括附件", 1), (EXAMPLE, 2)):
+                other, plain = start(port, question, count)
+                self.assertNotIn("xlsx_citations", plain)
+                self.call(port, other + "/sources/0/cell", {"cell": "A3"}, origin=True, status=404)
+
+        def rewrite(saved):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE workbench_tasks SET result=? WHERE id=?",
+                           (json.dumps(saved, ensure_ascii=False), key))
+
+        with live(self.db, model="synthetic") as port:
+            self.assertEqual(self.call(port, endpoint, {"cell": "A4"}, origin=True)[0]["value"], "T02")
+            # Injected display text does not supply either the receipt address or its raw value.
+            rewrite({**result, "text": "项目!A3 原值：不是原文。项目!A5 原值：不应提供。"})
+            self.assertEqual(self.call(port, endpoint, {"cell": "A3"}, origin=True)[0]["value"], "T01")
+            self.call(port, endpoint, {"cell": "A5"}, origin=True, status=404)
+            for bad_proof, address in (({**proof, "task_id": "f" * 32}, "A3"),
+                                       ({**proof, "attachment": 2}, "A3"),
+                                       ({**proof, "sheet": "其他"}, "A3"),
+                                       ({**proof, "cells": [*proof["cells"], "A5"]}, "A5"),
+                                       ({**proof, "cells": [*proof["cells"], "C5"]}, "C5")):
+                rewrite({**result, "xlsx_citations": bad_proof})
+                self.call(port, endpoint, {"cell": address}, origin=True, status=409)
+            rewrite({k: v for k, v in result.items() if k != "xlsx_citations"})
+            self.call(port, endpoint, {"cell": "A3"}, origin=True, status=404)
+            unchanged, _ = self.call(port, task + "/sources/0/download", {}, origin=True)
+            self.assertEqual(unchanged, self.raw)
+            rewrite(result)
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE files SET content=? WHERE batch_id=?", (self.raw + b"changed", key))
+            self.call(port, endpoint, {"cell": "A3"}, origin=True, status=409)
         self.model.assert_not_called()
 
     def test_mobile_preview_and_task_scope_do_not_project_spreadsheet_data(self):
