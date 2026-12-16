@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import queue
 import re
+import socket
 import sqlite3
 import threading
 import webbrowser
@@ -16,6 +17,8 @@ from desktop_local_model_settings import LocalModelPreferences, choose_model_lau
 from server import DesktopMobileLoopback, LoopbackPortUnavailable, serve
 
 CONTROL_TITLE = "Dottttt · 本机服务"
+_OUTBOUND_PARKED = "手机续聊尚未授权。"
+_OUTBOUND_ENDED = "本次手机续聊已结束。若要继续，需要重新核对设备和会话。"
 
 
 class StartupFailure(RuntimeError):
@@ -112,12 +115,14 @@ class Backend:
 
     def close(self):
         outbound = self.desktop_outbound_owner
-        if outbound is not None:
-            outbound.close()
-        if self._server is not None and self._thread.is_alive():
-            self._server.shutdown()
-        if self._thread.ident is not None:
-            self._thread.join()
+        try:
+            if outbound is not None:
+                outbound.close()
+        finally:
+            if self._server is not None and self._thread.is_alive():
+                self._server.shutdown()
+            if self._thread.ident is not None:
+                self._thread.join()
 
 
 class _InstalledMobileOwner:
@@ -362,6 +367,8 @@ class InstalledWindow(AssistantWindow):
         if desktop_outbound_owner is not None:
             from mobile_outbound_desktop_controls import OutboundDesktopControls
             self._outbound_ui = OutboundDesktopControls(self, desktop_outbound_owner)
+            self.mobile_button.configure(command=self.open_outbound_controls)
+            self.status.set(_OUTBOUND_PARKED)
         if phone_setup_context is not None:
             self.mobile_button.configure(text="手机续聊设置检查")
         if self._model_setup is not None:
@@ -429,8 +436,26 @@ class InstalledWindow(AssistantWindow):
             dialog.close()
 
     def close_outbound_controls(self):
-        if self._outbound_ui is not None:
-            self._outbound_ui.close()
+        controls = self._outbound_ui
+        if controls is None:
+            return None
+        controls.close()
+        return _OUTBOUND_PARKED if controls.runtime.owns_local_view(self.api.port) else _OUTBOUND_ENDED
+
+    def show_outbound_ended(self):
+        # A granted (or independently retired) route is not a paused
+        # connection. Returning from the service window cannot reopen it.
+        self.mobile_button.configure(text="手机续聊（本次已结束）", state="disabled")
+        self.status.set(_OUTBOUND_ENDED)
+
+    def open_outbound_controls(self):
+        controls = self._outbound_ui
+        if controls is None:
+            return
+        if controls.runtime.owns_local_view(self.api.port):
+            controls.open()
+        if not controls.runtime.owns_local_view(self.api.port):
+            self.show_outbound_ended()
 
     def open_mobile_devices(self):
         owner = self._installed_mobile
@@ -491,75 +516,88 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk() if root is None else root
-    control = tk.Toplevel(root)
-    control.withdraw()
-    control.title(CONTROL_TITLE)
-    control.resizable(False, False)
-    app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
-                          phone_setup_context=phone_setup_context, model_setup=model_setup,
-                          desktop_outbound_owner=desktop_outbound_owner)
-    web_url = f"http://127.0.0.1:{port}/assistant"
-    box = ttk.Frame(control, padding=20)
-    box.pack(fill="both", expand=True)
-    ttk.Label(box, text="本机服务正在运行", font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
-    ttk.Label(box, text="关闭助手窗口后，提醒和 Web 仍可使用。").pack(anchor="w", pady=5)
-    ttk.Label(box, text=web_url).pack(anchor="w", pady=4)
-
-    def show_desktop():
-        control.withdraw()
-        root.deiconify()
-        root.lift()
-        root.after_idle(lambda: app.compose.focus_set())
-
-    def show_control():
-        app.close_outbound_controls()
-        app.close_model_setup()
-        app.close_phone_setup()
-        if app.files_window is not None and app.files_window.winfo_exists():
-            app.files_window.withdraw()
-        root.withdraw()
-        control.deiconify()
-        control.lift()
-
-    def open_web():
-        webbrowser.open(web_url, new=2)
-
-    def stop():
-        root.quit()
-
-    for text, fn in (("返回助手", show_desktop), ("打开 Web", open_web), ("退出本机服务", stop)):
-        ttk.Button(box, text=text, command=fn).pack(fill="x", pady=3)
-    menu = tk.Menu(root)
-    service = tk.Menu(menu, tearoff=False)
-    service.add_command(label="打开 Web", command=open_web)
-    service.add_command(label="收起到服务窗口", command=show_control)
-    service.add_separator()
-    service.add_command(label="退出本机服务", command=stop)
-    menu.add_cascade(label="本机服务", menu=service)
-    root.configure(menu=menu)
-    root.protocol("WM_DELETE_WINDOW", show_control)
-    control.protocol("WM_DELETE_WINDOW", stop)
-    if web:
-        show_control()
-        root.after_idle(open_web)
+    app = None
     try:
+        control = tk.Toplevel(root)
+        control.withdraw()
+        control.title(CONTROL_TITLE)
+        control.resizable(False, False)
+        app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
+                              phone_setup_context=phone_setup_context, model_setup=model_setup,
+                              desktop_outbound_owner=desktop_outbound_owner)
+        web_url = f"http://127.0.0.1:{port}/assistant"
+        box = ttk.Frame(control, padding=20)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="本机服务正在运行", font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
+        ttk.Label(box, text="关闭助手窗口后，提醒和 Web 仍可使用。").pack(anchor="w", pady=5)
+        ttk.Label(box, text=web_url).pack(anchor="w", pady=4)
+        mobile_status = None
+        if desktop_outbound_owner is not None:
+            mobile_status = ttk.Label(box, text=_OUTBOUND_PARKED, wraplength=330)
+            mobile_status.pack(anchor="w", pady=(2, 6))
+
+        def show_desktop():
+            control.withdraw()
+            root.deiconify()
+            root.lift()
+            root.after_idle(lambda: app.compose.focus_set())
+
+        def show_control():
+            outbound_status = app.close_outbound_controls()
+            if mobile_status is not None:
+                mobile_status.configure(text=outbound_status)
+                if outbound_status == _OUTBOUND_ENDED:
+                    app.show_outbound_ended()
+            app.close_model_setup()
+            app.close_phone_setup()
+            if app.files_window is not None and app.files_window.winfo_exists():
+                app.files_window.withdraw()
+            root.withdraw()
+            control.deiconify()
+            control.lift()
+
+        def open_web():
+            webbrowser.open(web_url, new=2)
+
+        def stop():
+            root.quit()
+
+        for text, fn in (("返回助手", show_desktop), ("打开 Web", open_web), ("退出本机服务", stop)):
+            ttk.Button(box, text=text, command=fn).pack(fill="x", pady=3)
+        menu = tk.Menu(root)
+        service = tk.Menu(menu, tearoff=False)
+        service.add_command(label="打开 Web", command=open_web)
+        service.add_command(label="收起到服务窗口", command=show_control)
+        service.add_separator()
+        service.add_command(label="退出本机服务", command=stop)
+        menu.add_cascade(label="本机服务", menu=service)
+        root.configure(menu=menu)
+        root.protocol("WM_DELETE_WINDOW", show_control)
+        control.protocol("WM_DELETE_WINDOW", stop)
+        if web:
+            show_control()
+            root.after_idle(open_web)
         root.mainloop()
     finally:
         try:
-            app.close_outbound_controls()
-            app.close_model_setup()
-            app.close_phone_setup()
+            if app is not None:
+                app.close_outbound_controls()
+                app.close_model_setup()
+                app.close_phone_setup()
             if mobile_owner is not None:
                 mobile_owner.close()
-                if app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
+                if app is not None and app._mobile_dialog is not None and app._mobile_dialog.winfo_exists():
                     app._mobile_dialog.destroy()
                     app._mobile_dialog = None
         finally:
             try:
                 _clear_owned_timers(root)
-                root.destroy()
             finally:
-                app._release_native_view()
+                try:
+                    root.destroy()
+                finally:
+                    if app is not None:
+                        app._release_native_view()
 
 
 def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web=False,
@@ -591,17 +629,93 @@ def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web
             backend.close()
 
 
-def run_trusted_outbound_desktop(db, *, desktop_outbound, port=8765):
-    """Native in-process entry only. No CLI/env/setup switch or phone endpoint."""
-    from mobile_outbound_runtime import DesktopOutboundLaunch
-    if (threading.current_thread() is not threading.main_thread()
-            or type(desktop_outbound) is not DesktopOutboundLaunch):
-        raise ValueError("续聊需要经过核对的出站配置与本机桌面。")
-    backend = Backend(db, port, desktop_outbound=desktop_outbound)
+def _parked_outbound_owner(backend, launch, port):
+    """Inspect the exact owned listener and selected store. No network probe."""
+    from assistant_store import AssistantStore
+    from mobile_outbound_runtime import DesktopOutboundRuntime, _target_matches
+    from server import ThreadingHTTPServer
+
+    server, target = backend._server, launch.workspace_target
+    runtime = backend.desktop_outbound_owner
+    assistant = getattr(server, "assistant", None)
+    if (type(server) is not ThreadingHTTPServer or type(runtime) is not DesktopOutboundRuntime
+            or backend._desktop_outbound is not launch or backend._mobile_loopback is not None
+            or type(port) is not int or not 1 <= port <= 65535
+            or port in (launch.transport._port, launch.model_port)
+            or server.server_address != ("127.0.0.1", port) or server.server_port != port
+            or runtime._launch is not launch or runtime._target is not target
+            or getattr(server, "workbench", None) is not runtime._workbench
+            or getattr(assistant, "store", None) is not runtime._assistant
+            or type(runtime._assistant) is not AssistantStore or getattr(assistant, "model", False) is not None):
+        return None
     try:
-        run_gui(backend.start(), desktop_outbound_owner=backend.desktop_outbound_owner)
+        sock = server.socket
+        if (sock.family != socket.AF_INET or sock.getsockname() != ("127.0.0.1", port)
+                or sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
+                or not _target_matches(launch, runtime._workbench.db_path)
+                or not runtime._store_matches_target()):
+            return None
+        # Existence only, no title, message, file, or memory disclosure. Do
+        # not hold the runtime gate during filesystem/SQLite work.
+        with runtime._assistant._tx():
+            if runtime._assistant._db.execute("SELECT 1 FROM assistant_threads WHERE id=?",
+                                             (target.thread_id,)).fetchone() is None:
+                return None
+    except (AttributeError, OSError, sqlite3.Error, ValueError):
+        return None
+    with runtime._gate:
+        if (backend.desktop_outbound_owner is not runtime or not runtime.owns_local_view(port)
+                or runtime._workbench.stop.is_set() or runtime._approved is not False
+                or runtime._selection is not None or not runtime._identity_current()):
+            return None
+    return runtime
+
+
+def run_trusted_outbound_desktop(db, *, desktop_outbound, port=8765):
+    """Open the exact owner-prepared Windows native view, initially parked.
+
+    Never reached from the normal launcher, CLI, environment or ordinary
+    setup preview. A ready local window is neither consent nor a live route.
+    """
+    import tkinter as tk
+    from mobile_outbound_https import LoopbackDesktopHTTPS
+    from mobile_outbound_runtime import DesktopOutboundLaunch, _target_matches
+    launch = desktop_outbound
+    if (threading.current_thread() is not threading.main_thread()
+            or type(launch) is not DesktopOutboundLaunch
+            or type(launch.transport) is not LoopbackDesktopHTTPS
+            # The Windows runner is the only recipient of the native owner
+            # handle. A startup callback could create a review before Tk.
+            or launch.on_owner_ready is not None or not _target_matches(launch, db)
+            or not launch.transport.matches_launch(launch)
+            or launch.transport._route is not None or launch.transport._pending is not None):
+        raise ValueError("续聊需要经过核对的出站配置与本机桌面。")
+    backend = Backend(db, port, desktop_outbound=launch)
+    root = None
+    try:
+        actual_port = backend.start()
+        owner = _parked_outbound_owner(backend, launch, actual_port)
+        if owner is None:
+            raise ValueError("无法核对已选会话的本机续聊服务；未打开续聊窗口。")
+        root = tk.Tk()
+        # Native display initialization can outlive a short pinned lease.
+        if _parked_outbound_owner(backend, launch, actual_port) is not owner:
+            raise ValueError("本机续聊核对已失效；未打开续聊窗口。")
+        run_gui(actual_port, root=root, desktop_outbound_owner=owner)
     finally:
-        backend.close()
+        try:
+            backend.close()
+        finally:
+            if root is not None:
+                # Covers an exception before the GUI takes ownership, too.
+                try:
+                    if root.winfo_exists():
+                        try:
+                            _clear_owned_timers(root)
+                        finally:
+                            root.destroy()
+                except tk.TclError:
+                    pass
 
 
 def main(argv=None):
