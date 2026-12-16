@@ -1,12 +1,14 @@
 """Installed Windows entry point. Own, never adopt, one loopback server."""
 import argparse
 from dataclasses import replace
+import errno
 from pathlib import Path
 import os
 import queue
 import re
 import socket
 import sqlite3
+import sys
 import threading
 import webbrowser
 from weakref import ref
@@ -629,6 +631,25 @@ def run_trusted_mobile_desktop(db, *, approved, model, model_url, port=8765, web
             backend.close()
 
 
+def _owns_listening_loopback(server, port):
+    sock = server.socket
+    if (type(sock) is not socket.socket or sock is not server._listening_socket
+            or sock.family != socket.AF_INET or sock.getsockname() != ("127.0.0.1", port)
+            or sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM):
+        return False
+    option = getattr(socket, "SO_ACCEPTCONN", None)
+    if option is not None:
+        try:
+            return sock.getsockopt(socket.SOL_SOCKET, option) != 0
+        except OSError as exc:
+            if sys.platform != "darwin" or exc.errno != errno.ENOPROTOOPT:
+                raise
+    # Darwin's kernel can track listen() internally without exposing a
+    # SO_ACCEPTCONN query. The exact still-open socket was activated by our
+    # own server above; a merely bound, replaced or closed socket is refused.
+    return sys.platform == "darwin"
+
+
 def _parked_outbound_owner(backend, launch, port):
     """Inspect the exact owned listener and selected store. No network probe."""
     from assistant_store import AssistantStore
@@ -649,9 +670,7 @@ def _parked_outbound_owner(backend, launch, port):
             or type(runtime._assistant) is not AssistantStore or getattr(assistant, "model", False) is not None):
         return None
     try:
-        sock = server.socket
-        if (sock.family != socket.AF_INET or sock.getsockname() != ("127.0.0.1", port)
-                or sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
+        if (not _owns_listening_loopback(server, port)
                 or not _target_matches(launch, runtime._workbench.db_path)
                 or not runtime._store_matches_target()):
             return None

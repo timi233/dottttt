@@ -72,6 +72,15 @@ class LoopbackPortUnavailable(OSError):
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
+    _listening_socket = None
+
+    def server_activate(self):
+        self._listening_socket = None
+        super().server_activate()
+        # Some platforms omit SO_ACCEPTCONN from getsockopt. Record only the
+        # exact socket on which this service completed its own listen().
+        self._listening_socket = self.socket
+
     def server_bind(self):
         # Windows SO_REUSEADDR can share an existing listener. Claim the
         # address exclusively rather than attaching to somebody else's port.

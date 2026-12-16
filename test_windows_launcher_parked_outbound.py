@@ -5,6 +5,7 @@ Windows executable. On Windows only the disposable paths need real NTFS ACLs.
 """
 from contextlib import closing
 from dataclasses import replace
+import errno
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic
 import traceback
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock, patch
 from uuid import uuid4
@@ -25,6 +27,7 @@ from mobile_outbound_https import LoopbackDesktopHTTPS, open_loopback_desktop_ht
 from mobile_outbound_identity import AuthenticatedChannel, OutboundIdentityPin, bind_outbound_identity
 from mobile_outbound_owner import DesktopOutboundPeer
 from mobile_outbound_runtime import DesktopOutboundLaunch, select_local_outbound_workspace
+from server import Handler, ThreadingHTTPServer
 from test_mobile_outbound_runtime import request
 import windows_launcher as launcher
 
@@ -168,8 +171,34 @@ class WindowsParkedOutboundTests(unittest.TestCase):
             with patch.object(tk, "Tk", side_effect=tk.TclError("synthetic display unavailable")):
                 with self.assertRaisesRegex(tk.TclError, "synthetic display unavailable"):
                     self.start()
-            self.assertEqual(independent.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN), 1)
-            self.assertGreaterEqual(independent.fileno(), 0)
+            # Actual acceptance, portable to Darwin where querying
+            # SO_ACCEPTCONN itself isn't supported.
+            independent.settimeout(3)
+            with closing(socket.create_connection(independent.getsockname(), timeout=3)):
+                accepted, address = independent.accept()
+                with closing(accepted):
+                    self.assertEqual(address[0], "127.0.0.1")
+        self.assert_released()
+        self.assertEqual(self.routes, [])
+
+    def test_darwin_kernel_option_unavailable_reaches_actual_desktop_entry(self):
+        import tkinter as tk
+        query = socket.socket.getsockopt
+        option = getattr(socket, "SO_ACCEPTCONN", 2)
+
+        def no_darwin_option(sock, level, name, *args):
+            server = getattr(self.backend, "_server", None)
+            if (sock is getattr(server, "socket", None)
+                    and (level, name) == (socket.SOL_SOCKET, option)):
+                raise OSError(errno.ENOPROTOOPT, "synthetic Darwin unsupported option")
+            return query(sock, level, name, *args)
+
+        with (patch.object(launcher, "sys", SimpleNamespace(platform="darwin"), create=True),
+              patch.object(socket, "SO_ACCEPTCONN", option, create=True),
+              patch.object(socket.socket, "getsockopt", no_darwin_option),
+              patch.object(tk, "Tk", side_effect=tk.TclError("actual entry passed listener proof"))):
+            with self.assertRaisesRegex(tk.TclError, "actual entry passed listener proof"):
+                self.start()
         self.assert_released()
         self.assertEqual(self.routes, [])
 
@@ -314,6 +343,52 @@ class WindowsParkedOutboundTests(unittest.TestCase):
         self.assertEqual(outcome, [True])
         self.assertIsNone(tk._default_root)
         self.assert_released()
+
+
+class OwnedListeningSocketTests(unittest.TestCase):
+    def test_kernel_option_is_boolean_and_only_darwin_unsupported_has_exact_fallback(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as owned:
+            self.assertTrue(launcher._owns_listening_loopback(owned, owned.server_port))
+            original = socket.socket.getsockopt
+            option = getattr(socket, "SO_ACCEPTCONN", 2)
+
+            def only_listener(result):
+                def query(sock, level, name, *args):
+                    if sock is owned.socket and (level, name) == (socket.SOL_SOCKET, option):
+                        if isinstance(result, OSError):
+                            raise result
+                        return result
+                    return original(sock, level, name, *args)
+                return query
+
+            for platform in ("darwin", "linux", "win32"):
+                with (patch.object(launcher, "sys", SimpleNamespace(platform=platform)),
+                      patch.object(socket, "SO_ACCEPTCONN", option, create=True)):
+                    for result in (0, 2, OSError(errno.ENOPROTOOPT, "unsupported"),
+                                   OSError(errno.EBADF, "closed descriptor")):
+                        with self.subTest(platform=platform, result=result), patch.object(
+                                socket.socket, "getsockopt", only_listener(result)):
+                            if isinstance(result, OSError) and (platform != "darwin" or result.errno != errno.ENOPROTOOPT):
+                                with self.assertRaises(OSError):
+                                    launcher._owns_listening_loopback(owned, owned.server_port)
+                            else:
+                                self.assertIs(launcher._owns_listening_loopback(owned, owned.server_port),
+                                              result != 0)
+
+    def test_absent_darwin_option_never_adopts_dormant_replaced_or_closed_socket(self):
+        with (ThreadingHTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False) as dormant,
+              ThreadingHTTPServer(("127.0.0.1", 0), Handler) as owned,
+              ThreadingHTTPServer(("127.0.0.1", 0), Handler) as foreign,
+              patch.object(launcher, "sys", SimpleNamespace(platform="darwin")),
+              patch.object(socket, "SO_ACCEPTCONN", None, create=True)):
+            dormant.server_bind()
+            self.assertFalse(launcher._owns_listening_loopback(dormant, dormant.server_port))
+            self.assertTrue(launcher._owns_listening_loopback(owned, owned.server_port))
+            with patch.object(owned, "socket", foreign.socket):
+                self.assertFalse(launcher._owns_listening_loopback(owned, foreign.server_port))
+            owned.server_close()
+            with self.assertRaises(OSError):
+                launcher._owns_listening_loopback(owned, owned.server_port)
 
 
 if __name__ == "__main__":
