@@ -82,6 +82,7 @@ class TestMobileBundle(unittest.TestCase):
 
     def test_only_exact_desktop_model_and_attachment_modules_inside_pyz_count(self):
         self.assertIn("attachment_chronology", ATTACHMENT_MODULES)
+        self.assertIn("attachment_numeric_comparison", ATTACHMENT_MODULES)
         self.assertIn("attachment_version_changes", ATTACHMENT_MODULES)
         self.assertTrue({"xlsx_intake", "xlsx_query"} <= set(ATTACHMENT_MODULES))
         for purpose, modules in (("model setting", LOCAL_MODEL_MODULES), ("attachment", ATTACHMENT_MODULES)):

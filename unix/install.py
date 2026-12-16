@@ -31,7 +31,8 @@ SYSTEM_STICKY_TEMP = {Path(p) for p in (
 # It includes the runtime dependency closure, not tests, models, configs, or data.
 MODULES = """
     approved_action assistant_api assistant_desktop assistant_proposal assistant_store
-    attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions attachment_version_changes
+    attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions
+    attachment_numeric_comparison attachment_version_changes
     desktop desktop_local_model_settings feishu_intake file_watch file_watch_workbench inbox
     literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
     mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments

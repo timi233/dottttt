@@ -34,6 +34,7 @@ from literal_fields import (Lookup, desktop_lookup as field_lookup, natural_fiel
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_chronology import Chronology
 from attachment_evidence_packet import EvidencePacket
+from attachment_numeric_comparison import NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
 from xlsx_query import GUIDE as XLSX_GUIDE, XlsxQuery
@@ -101,7 +102,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (XlsxQuery, VersionChanges, EvidencePacket, Chronology):
+    for question in (XlsxQuery, VersionChanges, EvidencePacket, Chronology, NumericComparison):
         answer = question.parse(instruction)
         if answer is not None:
             return answer

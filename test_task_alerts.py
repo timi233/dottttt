@@ -5,29 +5,68 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from queue import Queue
 import sqlite3
 import tempfile
 import threading
+from threading import Thread
 import time
+from traceback import format_exception
 import unittest
+from unittest.mock import patch
 
 from server import serve
 
 
+class _CancelledFixtureStart(Exception):
+    pass
+
+
 @contextmanager
-def running_service(db, **options):
-    ready = Queue()
-    worker = threading.Thread(target=serve, args=(db, 0), kwargs={
-        **options, "on_ready": ready.put,
-    }, daemon=True)
+def running_service(db, *, _startup_timeout=30, **options):
+    completed, gate = threading.Event(), threading.Lock()
+    server, failure, cancelled = None, None, False
+
+    def ready(app):
+        nonlocal server
+        with gate:
+            if cancelled:
+                # serve() has opened its resources, but hasn't entered its
+                # request loop yet. Let it unwind and close them on this thread.
+                raise _CancelledFixtureStart
+            server = app
+            completed.set()
+
+    def boot():
+        nonlocal failure
+        try:
+            serve(db, 0, on_ready=ready, **options)
+        except _CancelledFixtureStart:
+            pass
+        except Exception as exc:
+            # Preserve the startup diagnostic without retaining live SQLite
+            # objects through the worker's exception traceback.
+            failure = "".join(format_exception(exc))
+        finally:
+            completed.set()
+
+    worker = Thread(target=boot, daemon=True)
     worker.start()
-    server = ready.get(timeout=10)
     try:
+        if not completed.wait(_startup_timeout):
+            raise TimeoutError("Local service startup timed out")
+        if failure is not None:
+            raise RuntimeError(f"Local service failed:\n{failure}")
+        if server is None:
+            raise RuntimeError("Local service exited before readiness")
         yield server.server_port
     finally:
-        server.shutdown()
-        worker.join(timeout=10)
+        # Either ready() won and published a server we must shut down, or
+        # cancellation won and ready() cannot start the HTTP loop later.
+        with gate:
+            cancelled = True
+        if server is not None and worker.is_alive():
+            server.shutdown()
+        worker.join(timeout=30)
         if worker.is_alive():
             raise AssertionError("Local service did not shut down")
 
@@ -52,6 +91,67 @@ def failing_model():
         finally:
             server.shutdown()
             worker.join(timeout=5)
+
+
+class ServiceFixtureLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "fixture.sqlite"
+
+    def assert_usable_again(self):
+        with running_service(self.db) as port:
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+                connection.request("GET", "/api/assistant")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                response.read()
+        # Windows refuses removal with any remaining SQLite handle.
+        self.db.unlink()
+
+    def test_reports_startup_error_instead_of_unexplained_ready_timeout(self):
+        with patch("server.AssistantAPI", side_effect=OSError("synthetic initialization failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic initialization failure"):
+                with running_service(self.db):
+                    self.fail("failed startup is not a running service")
+        self.assert_usable_again()
+
+    def test_timed_out_start_joins_late_worker_before_reopening_workspace(self):
+        entered, release, exited = threading.Event(), threading.Event(), threading.Event()
+        servers = []
+
+        real_serve = serve
+
+        def delayed_service(db, port, *, on_ready, **options):
+            def delayed_ready(server):
+                servers.append(server)
+                entered.set()
+                if not release.wait(10):
+                    raise AssertionError("test did not release late startup")
+                on_ready(server)
+            try:
+                real_serve(db, port, on_ready=delayed_ready, **options)
+            finally:
+                exited.set()
+
+        class JoinReleasesStartup(threading.Thread):
+            def join(worker, timeout=None):
+                # The worker cannot announce ready until the caller reaches
+                # its timeout teardown. No sleep or scheduler ordering guess.
+                if not entered.wait(30):
+                    raise AssertionError("test service never reached readiness")
+                release.set()
+                return super().join(timeout)
+
+        # Keep the patch local to the helper; the real service still owns its
+        # scheduler, socket and SQLite connections.
+        with patch(f"{__name__}.serve", new=delayed_service), \
+             patch(f"{__name__}.Thread", new=JoinReleasesStartup):
+            with self.assertRaisesRegex(TimeoutError, "Local service startup timed out"):
+                with running_service(self.db, _startup_timeout=0):
+                    self.fail("late startup is not a running service")
+        self.assertTrue(exited.is_set())
+        [server] = servers
+        self.assertEqual(server.socket.fileno(), -1)
+        self.assert_usable_again()
 
 
 class TaskAlertsTests(unittest.TestCase):

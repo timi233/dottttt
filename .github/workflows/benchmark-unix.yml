@@ -147,8 +147,12 @@ jobs:
           python benchmark_smoke.py
           python -IB unix/install.py source-id
       - name: Verify offline outbound handoff with durable fixture state
-        run: >-
-          python -B -m unittest -v
-          evidence.mobile.test_outbound_desktop_handoff_fixture
-          evidence.mobile.test_coordinator_adapter_contract
-          evidence.mobile.real_pairing_acceptance_test
+        run: |
+          # A new Actions step does not inherit the preceding shell's PATH.
+          # Use the same OpenSSL 3 CLI for generating the isolated test CAs.
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version | grep -E "^OpenSSL 3\."
+          python -B -m unittest -v \
+            evidence.mobile.test_outbound_desktop_handoff_fixture \
+            evidence.mobile.test_coordinator_adapter_contract \
+            evidence.mobile.real_pairing_acceptance_test

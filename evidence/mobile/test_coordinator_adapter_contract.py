@@ -142,6 +142,8 @@ class CoordinatorAdapterContract(unittest.TestCase):
             revoke_desktop_certificate,
         )
 
+        self.assertEqual(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).cert_store_stats()["x509"], 0,
+                         "coordinator TLS runtime must not preload ambient trust")
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         _certificates(root)
         keys = root / "registry"
@@ -160,6 +162,11 @@ class CoordinatorAdapterContract(unittest.TestCase):
         server.verify_mode = ssl.CERT_REQUIRED
         server.load_verify_locations(root / "client.pem")
         server.load_cert_chain(root / "primary.pem", root / "primary.key")
+        self.assertTrue(server.cert_store_stats()["x509"] == 1
+                        and server.get_ca_certs(binary_form=True) == [_der(root / "client.pem")],
+                        "fixture must load exactly one dedicated client CA; use OpenSSL 3")
+        for item in ("socket.socket", "socket.getaddrinfo", "ssl.SSLContext.load_default_certs"):
+            self.enterContext(patch(item, side_effect=AssertionError("network or ambient trust")))
         verifier = open_desktop_verifier(enabled=True, directory=keys,
                                          expected=pin, tls_context=server)
         self.assertIsNotNone(verifier)
