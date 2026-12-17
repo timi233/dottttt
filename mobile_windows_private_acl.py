@@ -186,10 +186,10 @@ class _Native:
         finally:
             self._free(value)
 
-    def _access_entries(self, dacl):
+    def _access_entries(self, dacl, *, maximum=3):
         size = _AclSize()
         if (not self._acl_size(dacl, C.byref(size), C.sizeof(size), 2)
-                or not 1 <= size.count <= 3 or not 8 <= size.in_use <= 0xFFFF):
+                or not 1 <= size.count <= maximum or not 8 <= size.in_use <= 0xFFFF):
             return ()
         first, limit = dacl.value + 8, dacl.value + size.in_use  # ACL header is eight bytes
         entries = []
@@ -214,7 +214,7 @@ class _Native:
             entries.append((header.flags, rights, self._canonical_sid(sid)))
         return entries
 
-    def sddl(self, h):
+    def _security_parts(self, h, *, max_aces=3):
         info = 5  # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
         sid, dacl, descriptor = C.c_void_p(), C.c_void_p(), C.c_void_p()
         result = self._security(h, 1, info, C.byref(sid), None, C.byref(dacl), None,
@@ -223,16 +223,20 @@ class _Native:
             raise C.WinError(result)
         try:
             if not sid or not dacl or not descriptor:  # Null DACL is not private.
-                return ""
+                return None
             control, revision = W.WORD(), W.DWORD()
             if not self._descriptor_control(descriptor, C.byref(control), C.byref(revision)) or revision.value != 1:
-                return ""
-            # A string security descriptor can write machine-relative aliases
-            # such as LA. Compare actual binary owner/trustees, never aliases.
-            return _canonical_acl(self._canonical_sid(sid), control.value, self._access_entries(dacl))
+                return None
+            return (self._canonical_sid(sid), control.value,
+                    self._access_entries(dacl, maximum=max_aces))
         finally:
             if descriptor:
                 self._free(descriptor)
+
+    def sddl(self, h):
+        # Convert the checked binary identities, not machine-relative aliases.
+        parts = self._security_parts(h)
+        return _canonical_acl(*parts) if parts is not None else ""
 
 
 def _verify_windows(path, api):

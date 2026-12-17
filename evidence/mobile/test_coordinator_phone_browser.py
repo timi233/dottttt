@@ -384,15 +384,23 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
         self.assertEqual(mailbox.status(phone, operation), durable)
         offset = len(events)
         page.get_by_role("button", name="继续提问", exact=True).tap()
+        previous = page.locator("[data-el=previous]")
+        previous_reply = page.locator("[data-el=previousReply]")
         if mode == "before":
             expect(page.locator("#connection-title")).to_have_text("回复已显示，取回状态待确认")
             expect(page.locator("#connection-detail")).to_contain_text("在电脑的原对话继续")
             expect(reply).to_have_text(ANSWER)
+            expect(previous).to_be_hidden()
+            expect(previous_reply).to_have_text("")
             expect(draft).to_be_disabled()
             expect(page.locator("[data-el=send]")).to_be_disabled()
         else:
             expect(draft).to_be_enabled()
             expect(draft).to_have_value("")
+            expect(previous).to_be_visible()
+            expect(previous_reply).to_be_hidden()
+            previous.locator("summary").tap()
+            expect(previous_reply).to_have_text(ANSWER)
         self.assertEqual(mailbox.status(phone, operation), durable)
         self.assertEqual(events[offset:], [(BOOTSTRAP_ROUTE, None)])
         self.assertEqual([(route, packet) for route, packet in events if route in {REPLY_ROUTE, ACK_ROUTE}],

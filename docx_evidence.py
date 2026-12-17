@@ -326,15 +326,32 @@ _WORD_EN = re.compile(
     r"\?(?: (?:please )?cite (?:the )?sources?\.?)?", _FLAGS)
 
 
+_WORD_COMPARE_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:这些|这几份|所有|全部|(?:这)? *(?P<count>{_CN_NUMBER}) *份)"
+    r" *Word *(?:文档|文件|附件)?(?:里|中)?的 *(?P<field>.{1,66}?) *"
+    r"(?:都)?(?:(?P<doubt>是否|是不是)|是)?(?:一致|相同|一样)(?:的)?(?P<tail>吗|么)?(?P<punct>[？?])?"
+    r"(?:[，, ]*(?:请)?(?:注明|列出|给出?|标明|附上|引用)(?:原文|出处|来源|文件名和段号)[。.]?)?", _FLAGS)
+_WORD_COMPARE_EN = re.compile(
+    r"is (?:the )?(?P<field>.{1,66}?) (?:consistent|the same|identical) (?:across|in) "
+    rf"(?:all(?: the| {_NAT_EN_COUNT})?|these|the) Word (?:documents|files)"
+    r"\?(?: (?:please )?cite (?:the )?sources?\.?)?", _FLAGS)
+
+
 def _word_question(text):
     if len(text) > 256 or _unsafe(text):
         return None
-    zh = _WORD_ZH.fullmatch(text)
-    if zh and not (zh["each"] or zh["separate"]):
+    zh = _WORD_COMPARE_ZH.fullmatch(text)
+    if zh and not (zh["doubt"] or zh["tail"] or zh["punct"]):
         return None
-    match = zh or _WORD_EN.fullmatch(text)
-    if not match:
-        return None
+    match = zh or _WORD_COMPARE_EN.fullmatch(text)
+    compare = match is not None
+    if not compare:
+        zh = _WORD_ZH.fullmatch(text)
+        if zh and not (zh["each"] or zh["separate"]):
+            return None
+        match = zh or _WORD_EN.fullmatch(text)
+        if not match:
+            return None
     try:
         field = _natural_label(match["field"], _CN_PLAIN_FIELDS if zh else _EN_PLAIN_FIELDS)
     except ValueError:
@@ -342,7 +359,7 @@ def _word_question(text):
         # path. Do not infer a field name from prose or remove qualifiers.
         return None
     try:
-        return field, _source_count(match["count"])
+        return field, _source_count(match["count"]), compare
     except ValueError:
         raise ValueError("请核对 Word 份数；可直接问：每份 Word 文档的负责人是谁？") from None
 
@@ -370,8 +387,9 @@ class DocxFields:
         except ValueError:
             raise ValueError(GUIDE) from None
 
-    def __init__(self, field, source_count=None):
-        self.field, self.source_count, self.sources = field, source_count, []
+    def __init__(self, field, source_count=None, compare=False):
+        self.field, self.source_count, self.compare = field, source_count, compare
+        self.sources = []
 
     def admit(self, name, raw, digest, index):
         if index != len(self.sources) + 1 or index > MAX_FILES:
@@ -394,9 +412,11 @@ class DocxFields:
             return stop("附件清单不完整")
         if self.source_count is not None and self.source_count != expected:
             return stop("提问中的 Word 份数与实际附件清单不符")
+        if self.compare and expected < 2:
+            return stop("跨文档比对至少需要两份 Word 原件")
         if any(not is_docx(name) or _unsafe(name) for name, _, _ in self.sources):
             return stop("只核对完整 DOCX 批次，不从混合格式里只挑一部分")
-        reports, citations = [], []
+        reports, citations, values = [], [], []
         for index, (name, raw, digest) in enumerate(self.sources, 1):
             label = f"附件 {index} · {name}"
             try:
@@ -422,13 +442,23 @@ class DocxFields:
             elif any(_unresolved(value) or value != matches[0][2] for _, _, value in matches):
                 note = "存在空值、占位或冲突，未代选；核对正文第 " + "、".join(str(n) for n, _, _ in matches) + " 段"
             else:
-                n, paragraph, _ = matches[0]
+                n, paragraph, value = matches[0]
+                values.append(value)
                 note = f"word/document.xml · 正文第 {n} 段\n原文段落：{paragraph}"
                 citations.append({"attachment": index, "paragraph": n, "quote": paragraph, "sha256": digest})
                 if len(matches) > 1:
                     note += f"\n共 {len(matches)} 处同值，列首处。"
             reports.append(f"{label} · {note}\nSHA-256：{digest}")
-        text = "\n\n".join([f"逐份核对 Word 原文字段「{self.field}」 · {expected} 份",
-                             _HELP + " 段号按正文 XML 的段落顺序计算（含空段），不是页码。未调用模型。",
+        heading = f"逐份核对 Word 原文字段「{self.field}」 · {expected} 份"
+        if self.compare:
+            if len(values) != expected:
+                outcome = "暂不能判断这批文档是否一致"
+            elif len(set(values)) == 1:
+                outcome = "原文字段值一致"
+            else:
+                outcome = "原文字段值有差异"
+            heading = (f"Word 原文字段「{self.field}」：{outcome}。\n"
+                       f"{len(values)}/{expected} 份可核对。只比对原文字段值，不推断含义。")
+        text = "\n\n".join([heading, _HELP + " 段号按正文 XML 的段落顺序计算（含空段），不是页码。未调用模型。",
                              *reports])
         return (text, citations) if len(text.encode("utf-8")) <= _MAX_RESULT else stop("证据超出可展示上限，未截取部分结果")

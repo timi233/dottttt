@@ -64,6 +64,10 @@
 .mc-shell textarea::placeholder{color:#607366;opacity:1}
 .mc-shell textarea:disabled{color:#4f5d54;background:#edf2eb;opacity:1;resize:none}
 .mc-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:7px;margin-top:10px;min-width:0}
+.mc-previous{margin-top:.7rem;border-top:1px solid var(--mc-line);color:var(--mc-ink)}
+.mc-previous summary{cursor:pointer;min-height:44px;padding:.65rem .45rem;font-size:.87rem;font-weight:700;color:var(--mc-leaf)}
+.mc-previous p{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 .45rem .5rem;font-size:.9rem}
+.mc-previous .mc-previous-note{color:var(--mc-muted);font-size:.8rem}
 .mc-shortcut{margin-inline-end:auto;color:var(--mc-muted);font-size:.75rem}
 .mc-count{color:var(--mc-muted);font-size:.76rem;white-space:nowrap}
 .mc-button{

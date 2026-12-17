@@ -27,6 +27,7 @@ class AlertReceipts(TestCase):
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         ])
         self.addCleanup(browser.close)
+        self.browser = browser
         self.page, origin = self.enterContext(browser_tab(browser, self.port))
         self.feed = origin + BASE
         self.writes = []
@@ -298,6 +299,117 @@ class AlertReceipts(TestCase):
         expect(page.locator("#followStep")).to_have_value("")
         expect(page.locator("#followups li")).to_contain_text("查进度")
         self.assertEqual(AssistantAPI(self.port).request(BASE)["reminders"], [])
+
+
+    def seed_two_followups(self):
+        local = AssistantAPI(self.port)
+        rows = [local.request(BASE + "/followups", {
+            "text": "同名合成跟进", "next_step": "同样的下一步",
+            "due_at": f"2020-06-0{day}T10:00:00Z",
+        }) for day in (1, 2)]
+        self.page.evaluate("() => refresh()")
+        self.page.locator("#followupPanel summary").click()
+        cards = self.page.locator("#followups li")
+        expect(cards.get_by_role("button", name="标为完成")).to_have_count(2)
+        return local, rows, cards
+
+    def test_followup_completion_exact_receipt_survives_failed_dashboard_and_late_read(self):
+        local, (other, target), cards = self.seed_two_followups()
+        page, held, posts = self.page, [], []
+        page.set_viewport_size({"width": 390, "height": 760})
+
+        def intercept_dashboard(route):
+            if not held:
+                held.append((route, route.fetch(timeout=4000, max_redirects=0)))
+            else:
+                route.abort("aborted")
+
+        page.route(self.feed, intercept_dashboard)
+        page.on("request", lambda req: posts.append(req.post_data_json)
+                if req.url == self.feed + "/followups" and req.method == "POST" else None)
+        with page.expect_request(lambda req: req.url == self.feed):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_event("requestfailed", predicate=lambda req: req.url == self.feed, timeout=5000):
+            cards.nth(0).get_by_role("button", name="标为完成", exact=True).click()
+        with page.expect_request_finished(lambda req: req.url == self.feed):
+            held[0][0].fulfill(response=held[0][1])
+        self.assertEqual([r["state"] for r in held[0][1].json()["followups"]], ["open", "open"])
+        expect(cards.filter(has_text="已完成")).to_have_count(1, timeout=1500)
+        expect(cards.get_by_role("button", name="标为完成", exact=True)).to_have_count(1)
+        expect(page.locator("#notice")).to_contain_text("跟进已完成。")
+        expect(page.locator("#alertCount")).to_have_text("(3)")  # Two tasks + the other reminder.
+        snapshot = local.request(BASE)
+        self.assertEqual({r["id"]: r["state"] for r in snapshot["followups"]},
+                         {target["id"]: "done", other["id"]: "open"})
+        self.assertEqual([r["reminder_id"] for r in snapshot["alerts"] if "reminder_id" in r],
+                         [other["reminder_id"]])
+        self.assertEqual(posts, [{"id": target["id"], "complete": True}])
+
+    def test_followup_uncertain_receipt_only_offers_readback(self):
+        local, (other, target), cards = self.seed_two_followups()
+        page, posts = self.page, []
+
+        def wrong(route):
+            posts.append(route.request.post_data_json)
+            route.fulfill(json={**other, "state": "done", "completed_at": other["created_at"]})
+
+        page.route(self.feed + "/followups", wrong)
+        page.once("dialog", lambda dialog: dialog.accept())
+        cards.nth(0).get_by_role("button", name="标为完成", exact=True).click()
+        expect(page.locator("#notice")).to_contain_text("跟进完成未确认", timeout=1500)
+        check = cards.nth(0).get_by_role("button", name="核对完成状态", exact=True)
+        expect(check).to_be_visible()
+        expect(cards.nth(0).get_by_role("button", name="标为完成", exact=True)).to_have_count(0)
+        expect(page.locator("#alertCount")).to_have_text("(4)")
+        check.click()
+        expect(page.locator("#notice")).to_contain_text("这条跟进仍待完成")
+        self.assertEqual(posts, [{"id": target["id"], "complete": True}])
+        self.assertTrue(all(row["state"] == "open" for row in local.request(BASE)["followups"]))
+
+    def test_followup_lost_commit_receipt_reopens_without_reviving_notice(self):
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        database = folder / "restart.sqlite"
+        writes = []
+        with fixtures.running_service(database) as port, browser_tab(self.browser, port) as (page, origin):
+            local = AssistantAPI(port)
+            target = local.request(BASE + "/followups", {
+                "text": "合成下次跟进", "next_step": "检查回执",
+                "due_at": "2020-06-01T10:00:00Z",
+            })
+            [notice] = local.request(BASE)["alerts"]
+            self.assertEqual(notice["reminder_id"], target["reminder_id"])
+            page.goto(origin + "/assistant")
+            expect(page.locator("#alertCount")).to_have_text("(1)")
+            page.locator("#followupPanel summary").click()
+
+            def drop(route):
+                writes.append(route.request.post_data_json)
+                receipt = route.fetch(timeout=4000, max_redirects=0)
+                self.assertEqual(receipt.json()["state"], "done")
+                route.abort("connectionfailed")
+
+            page.route(origin + BASE + "/followups", drop)
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="标为完成", exact=True).click()
+            expect(page.locator("#notice")).to_contain_text("跟进完成未确认")
+            expect(page.locator("#alertCount")).to_have_text("(1)")
+            page.get_by_role("button", name="核对完成状态", exact=True).click()
+            expect(page.locator("#notice")).to_contain_text("已核对：跟进已完成。")
+            expect(page.locator("#alertCount")).to_have_text("(0)")
+            expect(page.get_by_role("button", name="标为完成", exact=True)).to_have_count(0)
+            [done] = local.request(BASE)["followups"]
+        with fixtures.running_service(database) as port, browser_tab(self.browser, port) as (page, origin):
+            page.on("request", lambda req: writes.append(req.post_data_json) if req.method == "POST" else None)
+            page.goto(origin + "/assistant")
+            page.locator("#followupPanel summary").click()
+            expect(page.locator("#followups li")).to_contain_text("已完成")
+            expect(page.locator("#alertCount")).to_have_text("(0)")
+            recovered = AssistantAPI(port).request(BASE)
+            self.assertEqual(recovered["followups"], [done])
+            self.assertEqual(recovered["alerts"], [])
+            self.assertEqual(writes, [{"id": target["id"], "complete": True}])
+
 
 
 if __name__ == "__main__":

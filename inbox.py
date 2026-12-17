@@ -1,6 +1,6 @@
 """Local, synthetic attachment batching; channel authentication belongs in an adapter."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -54,6 +54,15 @@ class Inbox:
         self._lock = RLock()
         self._db = sqlite3.connect(db_path, timeout=20, isolation_level=None,
                                    check_same_thread=False)
+        try:
+            self._initialize_schema()
+        except BaseException:
+            # The caller has no instance to close if construction failed.
+            with suppress(sqlite3.Error):
+                self._db.close()
+            raise
+
+    def _initialize_schema(self):
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript("""

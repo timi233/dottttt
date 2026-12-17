@@ -4,7 +4,7 @@ The SQLite workspace and its parent directory must be private to the local OS
 user. Hard-link support is required; unsupported filesystems fail closed rather
 than fall back to overwrite. No reads/writes in paths supplied by HTTP clients.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -70,6 +70,15 @@ class MarkdownActions:
         self.root = db.parent / (db.name + ".artifacts")
         self.lock = RLock()
         self.db = sqlite3.connect(str(db), timeout=20, isolation_level=None, check_same_thread=False)
+        try:
+            self._initialize_schema()
+        except BaseException:
+            # The caller has no instance to close if construction failed.
+            with suppress(sqlite3.Error):
+                self.db.close()
+            raise
+
+    def _initialize_schema(self):
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS local_markdown_actions (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL,

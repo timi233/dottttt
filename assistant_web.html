@@ -811,6 +811,62 @@ async function createPlan(form,area,payload,success){
   });
  }finally{form.removeEventListener('input',changed);submit.disabled=false;pending.delete(lock)}
 }
+const unverifiedFollowups=new Map();
+function sameFollowup(row,target){
+ return row?.id===target.id&&row.text===target.text&&row.next_step===target.next_step&&
+  row.created_at===target.created_at&&row.due_at===target.due_at&&row.reminder_id===target.reminder_id;
+}
+function isCompletedFollowup(row,target){
+ return sameFollowup(row,target)&&row.state==='done'&&typeof row.completed_at==='string'&&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(row.completed_at)&&
+  Number.isFinite(Date.parse(row.completed_at));
+}
+const unknownFollowup='跟进完成未确认。可先核对本机记录，不会重复提交。';
+const followupReceiptTimeout=8000;
+async function completeFollowup(target){
+ const id=target?.id,lock='followups:'+id;
+ if(!isTaskId(id)||pending.has(lock)||unverifiedFollowups.has(id)||
+    !state.followups.some(row=>sameFollowup(row,target)&&row.state==='open'))return;
+ if(!confirm('标为完成？该事项未响的提醒会撤回。'))return;
+ pending.add(lock);
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
+ try{
+  let receipt;
+  try{receipt=await api('/followups',{id,complete:true},controller.signal)}catch{/* Only verify by reading. */}
+  if(!isCompletedFollowup(receipt,target)){
+   unverifiedFollowups.set(id,target);draw();say(unknownFollowup);return;
+  }
+  state.followups=state.followups.map(row=>sameFollowup(row,target)?receipt:row);
+  // The same SQLite transaction cancels a future reminder or dismisses its
+  // fired notice. Do not guess whether the reminder had already fired.
+  if(isTaskId(receipt.reminder_id)){
+   state.alerts=state.alerts.filter(row=>row.reminder_id!==receipt.reminder_id||row.due_at!==receipt.due_at);
+  }
+  draw();say('跟进已完成。');
+  const update=refresh(),revision=version;
+  void update.catch(()=>{
+   if(revision===version&&$('notice').textContent==='跟进已完成。')say('跟进已完成。 其他变化暂未核对。');
+  });
+ }finally{clearTimeout(deadline);pending.delete(lock)}
+}
+async function checkFollowupCompletion(target){
+ const id=target.id,lock='followups:'+id;
+ if(pending.has(lock)||unverifiedFollowups.get(id)!==target)return;
+ pending.add(lock);
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
+ try{
+  const update=refresh(controller.signal),revision=version;
+  await update;
+  if(revision!==version)return;
+  const row=state.followups.find(row=>sameFollowup(row,target));
+  if(isCompletedFollowup(row,target)){
+   unverifiedFollowups.delete(id);draw();say('已核对：跟进已完成。');
+  }else if(row?.state==='open'&&row.completed_at===null){
+   unverifiedFollowups.delete(id);draw();say('已核对：这条跟进仍待完成。');
+  }else say(unknownFollowup);
+ }catch{say(unknownFollowup)}
+ finally{clearTimeout(deadline);pending.delete(lock)}
+}
 async function cancelReminder(target){
  const id=target?.id,lock='reminders:'+id;
  const same=row=>row?.id===id&&row.text===target.text&&row.due_at===target.due_at&&row.created_at===target.created_at;
@@ -1182,7 +1238,7 @@ function drawActions(rows,localId){
  }
 }
 function draw(){
- const key=JSON.stringify([state,active,sending,threadBusy]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
+ const key=JSON.stringify([state,active,sending,threadBusy,[...unverifiedFollowups.keys()]]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
  $('modeInfo').textContent=(state.model_enabled?'本机模型已配置，可在同一会话内继续追问。':'未配置推理模型。你仍可使用本机记忆、提醒、草稿及附件工作台。')+
    (state.chat_proposals_enabled?' 明确的提醒、跟进可先在对话中预览。':'');
@@ -1195,8 +1251,15 @@ function draw(){
  $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
  $('reminderCount').textContent='('+state.reminders.length+')';$('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
  drawAlerts(alerts,rule);
- records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open')row.append(btn('标为完成',()=>{if(confirm('标为完成？该事项未响的提醒会撤回。'))act('followups',{id:r.id,complete:true},'跟进已完成。')}));li.append(row)});
- records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('small',[dt(r.due_at),stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));if(decision(r)==='scheduled')row.append(btn('撤回提醒',()=>cancelReminder(r),'danger'));li.append(row)});
+ records('followups',state.followups,'暂无跟进事项。',(li,r)=>{li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open'){
+  const uncertain=unverifiedFollowups.get(r.id);
+  if(uncertain&&sameFollowup(r,uncertain))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(uncertain)));
+  else row.append(btn('标为完成',()=>void completeFollowup(r)));
+ }li.append(row)});
+ records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line'),scheduled=decision(r)==='scheduled';
+ const done=scheduled&&state.followups.some(f=>f.state==='done'&&f.reminder_id===r.id&&f.due_at===r.due_at);
+ row.append(tag('small',[dt(r.due_at),done?'跟进已完成 · 原提醒状态待核对':stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));
+ if(scheduled&&!done)row.append(btn('撤回提醒',()=>cancelReminder(r),'danger'));li.append(row)});
  records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{
   const old=textOf(r),id=r.id;
   li.append(tag('p',old));const row=tag('div',null,'line');
@@ -1216,10 +1279,10 @@ function draw(){
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintTurnReceipt();
 }
-async function refresh(){
+async function refresh(signal){
  const rev=++version,actionsAt=actionRevision;
  let d;
- try{d=await api()}catch(error){if(rev===version)throw error;return}
+ try{d=await api('',undefined,signal)}catch(error){if(rev===version)throw error;return}
  if(rev!==version)return;
  // A page can load while the first snapshot request is disconnected.
  // Restore the remembered conversation after the first successful read.

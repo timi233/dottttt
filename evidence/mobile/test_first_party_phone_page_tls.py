@@ -319,6 +319,78 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 3)
         self.assertEqual([row["text"] for row in self.app.history(self.other)], [host.PRIVATE])
 
+    def test_followup_can_reference_last_reply_without_sending_or_retrieving_it(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.set_viewport_size({"width": 320, "height": 568})
+            phone = self.allow(context, page, wire, workspace, controls)
+            original = "先答这一条。合成原问题不要带进新草稿。"
+            followup = "这是另外一条新问题。"
+            previous = page.locator("[data-el=previous]")
+            preview = page.locator("[data-el=previousReply]")
+            self.send(page, original)
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual(len(captured()), 1)
+            before, requested = selected.record(), tuple(attempts)
+            page.get_by_role("button", name="继续提问", exact=True).tap()
+            expect(self.box(page)).to_be_editable()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            expect(preview).to_be_hidden()
+            control = previous.locator("summary")
+            expect(control).to_have_text("对照上一条回复")
+            expect(control).to_be_visible()
+            self.assertGreaterEqual(control.bounding_box()["height"], 44)
+
+            self.box(page).fill(followup)
+            control.tap()
+            expect(preview).to_be_visible()
+            expect(preview).to_have_text(_ANSWER)
+            control.tap()
+            expect(preview).to_be_hidden()
+            expect(self.box(page)).to_have_value(followup)
+            self.assertEqual(selected.record(), before)
+            self.assertEqual(tuple(attempts), requested)
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            self.assertEqual(len(captured()), 1)
+
+            control.tap()
+            with page.expect_request(wire.chat.endpoint.origin + SEND_ROUTE) as sent:
+                page.get_by_role("button", name="发送", exact=True).tap()
+            self.assertEqual(sent.value.post_data_json["prompt"], followup)
+            expect(previous).to_be_hidden()
+            expect(preview).to_have_text("")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            after = selected.record()[len(before):]
+            self.assertEqual([(route, status) for route, status, _ in after],
+                             [(SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+            self.assertNotEqual(after[0][2], before[-1][2])
+            self.assertEqual(after[0][2], after[1][2])
+            self.assertEqual(len(captured()), 2)
+            _, payload = captured()[-1]
+            self.assertEqual(payload["messages"][1:], [{"role": "user", "content": followup}])
+
+            # Leaving the page erases the derived view and its plaintext.
+            page.get_by_role("button", name="继续提问", exact=True).tap()
+            control.tap()
+            expect(preview).to_have_text(_ANSWER)
+            self.signal_lifecycle(page, "pagehide", persisted=False)
+            expect(previous).to_be_hidden()
+            expect(preview).to_have_text("")
+            expect(self.box(page)).to_be_disabled()
+            self.assertNotIn(_ANSWER, page.locator("body").text_content())
+            self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(page.locator("#connection-title")).to_have_text("未获得续聊权限")
+            expect(preview).to_have_text("")
+            self.assertEqual(attempts.count(SEND_ROUTE), 2)
+            self.assertEqual(attempts.count(REPLY_ROUTE), 2)
+            self.no_leak(page, attempts)
+        self.assertEqual([(r["role"], r["text"]) for r in self.app.history(self.shared)],
+                         [("user", original), ("assistant", _ANSWER),
+                          ("user", followup), ("assistant", _ANSWER)])
+
     @staticmethod
     def signal_lifecycle(page, phase, persisted=True):
         # Deliberately dispatched, not proof the runner enables BFCache for

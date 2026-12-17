@@ -3,7 +3,7 @@ import argparse
 import base64
 import binascii
 from collections.abc import Callable
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -283,15 +283,24 @@ class Workbench:
         self.wake, self.stop = threading.Event(), threading.Event()
         # OS releases this separate database lock even if the server crashes. A
         # second process must not mark the first process's active jobs interrupted.
-        self.owner = sqlite3.connect(str(self.db_path) + ".service-lock", timeout=0)
-        try:
-            self.owner.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError:
-            self.owner.close()
-            raise ValueError("该数据库正被另一服务占用，或无法加锁。") from None
-        self.core = Inbox(str(self.db_path))
-        self._native_attachment_ports = WeakSet()
-        self.db = sqlite3.connect(str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)
+        # A partially initialized Workbench cannot be closed by serve().
+        # Never let traceback or cyclic GC determine the lease lifetime.
+        with ExitStack() as startup:
+            self.owner = startup.enter_context(closing(sqlite3.connect(str(self.db_path) + ".service-lock", timeout=0)))
+            try:
+                self.owner.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                raise ValueError("该数据库正被另一服务占用，或无法加锁。") from None
+            self.core = startup.enter_context(closing(Inbox(str(self.db_path))))
+            self._native_attachment_ports = WeakSet()
+            self.db = startup.enter_context(closing(sqlite3.connect(
+                str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)))
+            self._initialize_schema()
+            self.worker = threading.Thread(target=self._run, daemon=True, name="local-assistant")
+            self.worker.start()
+            startup.pop_all()
+
+    def _initialize_schema(self):
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         # Inbox batch identities are append-only. Fence all pre-boot rows
@@ -355,17 +364,20 @@ class Workbench:
             END""")
         self.db.execute("""UPDATE workbench_tasks SET outcome='failed',error='上次服务中断，未自动重试；请新建任务。'
                         WHERE outcome='running'""")
-        self.worker = threading.Thread(target=self._run, daemon=True, name="local-assistant")
-        self.worker.start()
 
-    def close(self):
+    def _close_runtime(self):
         self.stop.set()
         self.wake.set()
         self.worker.join()
         with self.lock:
-            self.db.close()
-            self.core.close()
-            self.owner.close()
+            try:
+                self.db.close()
+            finally:
+                self.core.close()
+
+    def close(self):
+        with closing(self.owner):
+            self._close_runtime()
 
     @staticmethod
     def scope(thread):
@@ -1816,23 +1828,29 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         except KeyboardInterrupt:
             pass
         finally:
-            if unix_chat is not None:
-                unix_chat.close()
-            stop.set()
-            if scheduler:
-                scheduler.join()
+            # LIFO: drain background work before its stores; release the
+            # service lock last, even if an earlier close reports an error.
+            with ExitStack() as shutdown:
+                shutdown.callback(wb.owner.close)
+                if store is not None and hasattr(store, "close"):
+                    shutdown.callback(store.close)
+                if actions is not None:
+                    shutdown.callback(actions.close)
+                shutdown.callback(wb._close_runtime)
+                if file_watch is not None:
+                    shutdown.callback(file_watch.close)
+                    file_watch = None
+                if scheduler is not None and scheduler.ident is not None:
+                    shutdown.callback(scheduler.join)
+                shutdown.callback(stop.set)
+                if unix_chat is not None:
+                    shutdown.callback(unix_chat.close)
+    finally:
+        try:
             if file_watch is not None:
                 file_watch.close()
-                file_watch = None
-            wb.close()
-            if actions is not None:
-                actions.close()
-            if store is not None and hasattr(store, "close"):
-                store.close()
-    finally:
-        if file_watch is not None:
-            file_watch.close()
-        httpd.server_close()
+        finally:
+            httpd.server_close()
 
 
 if __name__ == "__main__":

@@ -72,9 +72,16 @@ async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED})
     assert.equal(f.calls[0][1].capability, f.consent);
     assert.equal(Object.isFrozen(f.calls[0][1]), true);
     assert.equal(f.controller.getView().reply, ANSWER);
+    assert.equal(f.controller.getView().previousReply, '');
     assert.equal(f.controller.newMessage(), true);
     assert.equal(f.controller.getView().reply, '');
     assert.equal(f.controller.getView().question, '');
+    assert.equal(f.controller.getView().previousReply, ANSWER);
+    f.controller.writeDraft('新的合成问题');
+    f.controller.clearPreviousReply();
+    assert.equal(f.controller.getView().previousReply, '');
+    assert.equal(f.controller.getView().draft, '新的合成问题');
+    assert.equal(f.calls.length, 2);
   }
   {
     const f = fixture(create, {submit: () => ({state:'running'})});
@@ -266,6 +273,10 @@ async function stateCases({createMobileComposerState: create, SEND_NOT_STARTED})
       assert.equal(f.controller.getView().reply, ANSWER);
       assert.equal(f.controller.newMessage(), true);
       assert.equal(f.controller.getView().phase, 'ready');
+      assert.equal(f.controller.getView().previousReply, ANSWER);
+      f.revoke();
+      assert.equal(f.controller.getView().previousReply, '');
+      assert.equal(f.controller.getView().phase, 'revoked');
     }
   }
   console.log('Mobile composer: 14 state/lifecycle cases passed.');

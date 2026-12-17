@@ -94,12 +94,13 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   let inFlight = null;
   let phase = 'locked';
   let draft = '';
+  let previousReply = '';
   let draftIssue = null;
   let destroyed = false;
 
   function getView() {
     return Object.freeze({
-      phase, draft, draftIssue, question: operation?.text ?? '', reply: operation?.reply ?? '',
+      phase, draft, draftIssue, previousReply, question: operation?.text ?? '', reply: operation?.reply ?? '',
       recovering: operation?.recovery === true,
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
       canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
@@ -115,7 +116,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     const task = inFlight;
     inFlight = null;
     operation = null;
-    draft = '';
+    draft = previousReply = '';
     draftIssue = null;
     phase = revoked === true ? 'revoked' : 'locked';
     try { task?.abort(); } catch { /* Nothing retains results after detach. */ }
@@ -276,7 +277,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     catch { return Promise.resolve(false); }
     if (typeof id !== 'string' || id.length !== 36 || !OP_ID.test(id)) return Promise.resolve(false);
     operation = { id, text: draft, reply: '', received: false, relayAccepted: false };
-    draft = '';
+    draft = previousReply = '';
     return launch('submit');
   }
 
@@ -311,6 +312,9 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     // A lost initial receipt gives no proof the old scope is reusable.
     const reuse = phase === 'relay_expired';
     draft = recover ? operation.text : '';
+    // A local reading reference, never a request field. Keep only a reply
+    // that this view already displayed under the same attached capability.
+    previousReply = !recover && phase === 'done' ? operation.reply : '';
     operation = null;
     phase = !recover ? 'ready' : reuse ? 'unsent' : 'relay_draft_held';
     emit();
@@ -318,6 +322,11 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
   const newMessage = () => backToEditor(false);
   const recoverDraft = () => backToEditor(true);
+  function clearPreviousReply() {
+    if (!previousReply) return;
+    previousReply = '';
+    emit();
+  }
 
   function destroy() {
     if (destroyed) return;
@@ -326,7 +335,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   }
 
   return Object.freeze({ connect, disconnect, writeDraft, send, offerRecovery, checkReply, retry, newMessage,
-    recoverDraft, destroy, getView });
+    recoverDraft, clearPreviousReply, destroy, getView });
 }
 
 const MARKUP = `
@@ -381,6 +390,11 @@ const MARKUP = `
           <button type="submit" class="mc-button mc-primary" data-el="send"
             aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span>发送</span><span aria-hidden="true">↗</span></button>
         </div>
+        <details class="mc-previous" data-el="previous" hidden>
+          <summary>对照上一条回复</summary>
+          <p class="mc-previous-note">仅供对照，这条回复不会随新消息发送。</p>
+          <p data-el="previousReply"></p>
+        </details>
       </form>
     </div>
     <aside class="mc-aside">
@@ -535,6 +549,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const changedQuestion = elements.question.textContent !== view.question;
     if (changedQuestion) elements.question.textContent = view.question;
     if (elements.reply.textContent !== view.reply) elements.reply.textContent = view.reply;
+    if (elements.previousReply.textContent !== view.previousReply) {
+      elements.previous.open = false;
+      elements.previousReply.textContent = view.previousReply;
+    }
+    elements.previous.hidden = !view.previousReply;
     elements.send.disabled = !view.canSend;
     elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
     elements.questionBlock.hidden = !view.question;
@@ -627,13 +646,16 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     });
   });
   const leave = () => { clearKeyboardFocus(); machine.disconnect(); };
+  const hideReference = () => { if (doc.hidden) machine.clearPreviousReply(); };
   host.addEventListener('pagehide', leave);
+  doc.addEventListener('visibilitychange', hideReference);
   return Object.freeze({
     connect: machine.connect,
     offerRecovery: machine.offerRecovery,
     disconnect: machine.disconnect,
     destroy() {
       host.removeEventListener('pagehide', leave);
+      doc.removeEventListener('visibilitychange', hideReference);
       observer?.disconnect();
       machine.destroy();
       content.remove();

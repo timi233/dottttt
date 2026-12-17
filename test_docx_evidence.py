@@ -11,12 +11,15 @@ from unittest.mock import patch
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from desktop import ClientError, LocalAPI
 from docx_evidence import DocxError, DocxFields, DocxLimitError, read_docx
 from literal_fields import requested
 from openqa_publication import ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
 from server import Problem, Workbench, desktop_lookup
+from test_task_alerts import running_service
 
 QUERY = "逐份查 Word 原文字段：负责人"
+COMPARISON = "这三份 Word 文档的负责人是一致的吗？"
 LONG_PROSE = "交接说明。补充材料中提到「负责人：不应混入」。" + "".join(
     f"第{i:02}项：上午接收同楼层的设备台账，现场已让维护组确认设备位置、核对备用件、记录待改事项。"
     for i in range(1, 25)
@@ -194,7 +197,7 @@ class TestDocxEvidence(TestCase):
                 self.assertIsInstance(query, DocxFields)
                 self.assertEqual((query.field, query.source_count), (label, count))
                 self.assertIsNone(requested(prompt))
-        for other in ("这三份 Word 文档的负责人是一致的吗？", "这三份 Word 的负责人都是谁？",
+        for other in ("这三份 Word 的负责人都是谁？",
                       "这三份 Word 文档的负责人是谁？", "每份 Word 的负责人和电话分别是什么？",
                       "每份 Word 的最新负责人是谁？", "每份 Word 的负责人是谁？只看第二份",
                       "每份 Word 的主要观点是什么？", "Who is the current Owner in each Word file?",
@@ -208,6 +211,109 @@ class TestDocxEvidence(TestCase):
         self.assertIn("份数", text)
         self.assertEqual(references, [])
         self.assertNotIn("不可部分发布", text)
+
+    def test_compare_word_question_has_exact_scope_and_no_other_intent(self):
+        for question, field, count in (
+                (COMPARISON, "负责人", 3),
+                ("请问，这些 Word 文件的「项目负责人」相同吗？请给出处。", "项目负责人", None),
+                ("两份Word文档的状态是否一致", "状态", 2),
+                ('Is "Owner" consistent across all three Word documents? Cite the sources.', "Owner", 3),
+                ('Is the "Project ID" the same in these Word files?', "Project ID", None)):
+            with self.subTest(question=question):
+                query = DocxFields.parse(question)
+                self.assertEqual((query.field, query.source_count, query.compare), (field, count, True))
+                self.assertIsNone(requested(question))
+        for question in ("这些 Word 的负责人一致", "这些 Word 的观点一致吗？",
+                         "这三份 Word 的负责人和日期都一致吗？", "这三份 Word 的最新负责人一致吗？",
+                         "这三份 Word 的负责人一致吗？只看后一份", "Is the latest Owner the same in these Word files?",
+                         "Is the Owner the same in these Word files? Then sum the cost."):
+            with self.subTest(question=question):
+                self.assertIsNone(DocxFields.parse(question))
+        with self.assertRaisesRegex(ValueError, "份数"):
+            DocxFields.parse("这一份 Word 文档的负责人一致吗？")
+
+    def test_word_compare_needs_complete_valid_originals_before_batch_result(self):
+        cases = (
+            ((("甲",), ("甲", "甲"), ("甲",)), "原文字段值一致", (1, 2, 3)),
+            ((("Alpha",), ("alpha",), ("Alpha",)), "原文字段值有差异", (1, 2, 3)),
+            ((("Ａ",), ("A",), ("A",)), "原文字段值有差异", (1, 2, 3)),
+            ((("甲",), ("乙",), ()), "暂不能判断", (1, 2)),
+            ((("甲",), ("甲",), ("待核实",)), "暂不能判断", (1, 2)),
+            ((("甲",), ("甲",), ("",)), "暂不能判断", (1, 2)),
+            ((("甲",), ("甲",), ("不能代选甲", "不能代选乙")), "暂不能判断", (1, 2)),
+        )
+        for groups, outcome, slots in cases:
+            with self.subTest(groups=groups):
+                query = desktop_lookup(COMPARISON, expected=3)
+                expected = []
+                for pos, group in enumerate(groups, 1):
+                    lines = ["负责人：" + value for value in group]
+                    blob = document("说明", "", *lines)
+                    digest = sha256(blob).hexdigest()
+                    query.admit("同名.docx", blob, digest, pos)
+                    if pos in slots:
+                        expected.append({"attachment": pos, "paragraph": 3, "quote": lines[0], "sha256": digest})
+                text, citations = query.output(expected=3)
+                self.assertIn(outcome, text.splitlines()[0])
+                self.assertIn(f"{len(slots)}/3 份可核对", text)
+                self.assertEqual(citations, expected)
+                if len(slots) < 3:
+                    self.assertNotIn("原文字段值一致", text)
+                    self.assertNotIn("原文字段值有差异", text)
+                    self.assertNotIn("不能代选甲", text)
+                    self.assertNotIn("不能代选乙", text)
+        good = document("负责人：不可部分发布")
+        for name, raw, digest in (("其他.txt", b"a", sha256(b"a").hexdigest()),
+                                  ("坏.docx", b"not Word", sha256(b"not Word").hexdigest()),
+                                  ("损坏哈希.docx", good, "0" * 64)):
+            query = desktop_lookup("这些 Word 的负责人一致吗？")
+            query.admit("好.docx", good, sha256(good).hexdigest(), 1)
+            query.admit(name, raw, digest, 2)
+            text, citations = query.output(expected=2)
+            self.assertTrue(text.startswith("未给出 Word 字段结果："))
+            self.assertNotIn("不可部分发布", text)
+            self.assertEqual(citations, [])
+        one = desktop_lookup("这些 Word 的负责人一致吗？")
+        one.admit("一.docx", good, sha256(good).hexdigest(), 1)
+        text, citations = one.output(expected=1)
+        self.assertIn("至少需要两份", text)
+        self.assertEqual(citations, [])
+
+    def test_compare_word_http_counts_conflicting_values_and_restart_keeps_sources(self):
+        fields = ("负责人：甲", "负责人　：乙", "负责人：甲")
+        docs = tuple(document("说明", "", field) for field in fields)
+        with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as ask:
+            db = Path(folder) / "compare.sqlite"
+            with running_service(db, model="synthetic-not-used") as port:
+                api = LocalAPI(port)
+                with self.assertRaisesRegex(ClientError, "指定 3 份"):
+                    api.create(COMPARISON, 2)
+                key = api.create(COMPARISON, None)["batch_id"]
+                path = api.path(key)
+                for i, doc in enumerate(docs[:2], 1):
+                    api.request(path + "/files", item("同名.docx", doc, i))
+                with self.assertRaisesRegex(ClientError, "指定 3 份"):
+                    api.start(key)
+                self.assertEqual(api.task(key)["state"], "collecting")
+            with running_service(db, model="synthetic-not-used") as port:
+                api = LocalAPI(port)
+                api.request(path + "/files", item("同名.docx", docs[-1], 3))
+                api.start(key)
+                deadline = monotonic() + 6
+                while (row := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
+                    sleep(0.01)
+                self.assertEqual(row["state"], "complete", row["error"])
+                saved = row["result"]
+                self.assertIn("原文字段值有差异", saved["text"].splitlines()[0])
+                self.assertEqual(saved["word_citations"], {"task_id": key, "sources": [
+                    {"attachment": i, "paragraph": 3, "quote": field, "sha256": sha256(doc).hexdigest()}
+                    for i, (field, doc) in enumerate(zip(fields, docs, strict=True), 1)]})
+            with running_service(db, model="synthetic-not-used") as port:
+                api = LocalAPI(port)
+                self.assertEqual(api.task(key)["result"], saved)
+                for i, field in enumerate(fields):
+                    self.assertIn(f"正文第 3 段：{field}", api.preview_source(key, i))
+            ask.assert_not_called()
 
     def test_word_label_padding_cannot_mask_conflicts_or_rewrite_originals(self):
         for spacer in ("\u3000", "\u00a0", "\u202f"):

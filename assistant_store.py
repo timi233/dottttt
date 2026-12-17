@@ -1,6 +1,6 @@
 """Single-user local assistant state. No network, providers or executable actions."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -87,6 +87,15 @@ class AssistantStore:
         self._native_mobile = local()
         self._db = sqlite3.connect(db_path, timeout=20, isolation_level=None,
                                    check_same_thread=False)
+        try:
+            self._initialize_schema()
+        except BaseException:
+            # The caller has no instance to close if construction failed.
+            with suppress(sqlite3.Error):
+                self._db.close()
+            raise
+
+    def _initialize_schema(self):
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute(TASK_ALERT_SCHEMA)
