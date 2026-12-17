@@ -105,6 +105,39 @@ class Presenter(unittest.TestCase):
         expect(page.locator("#code")).to_have_text(CODE)
         self.assertEqual(wire.calls, [(P, {"invite":INVITE})])
 
+    def test_full_invitation_is_never_silently_truncated(self):
+        page, wire = self.fixture()
+        invite = page.get_by_label("电脑上的一次性邀请")
+        invite.fill(INVITE + "x")
+        page.locator("#start").tap()
+        expect(invite).to_have_value("")
+        expect(page.locator("#status")).to_contain_text("完整邀请", timeout=1200)
+        self.assertEqual(wire.calls, [])
+        # The clipboard may include whitespace surrounding the invitation.
+        invite.fill("  " + INVITE + "  ")
+        page.locator("#start").tap()
+        expect(page.locator("#code")).to_have_text(CODE)
+        self.assertEqual(wire.calls, [(P, {"invite": INVITE})])
+
+    def test_suspended_comparison_clears_without_redeem(self):
+        for wake in ("resume", "tap"):
+            with self.subTest(wake=wake):
+                page, wire = self.fixture()
+                page.clock.set_fixed_time("2026-01-01T01:00:00Z")
+                self.compare(page, wire)
+                # Device sleep: only wall time advances, not the active timer.
+                page.clock.set_fixed_time("2026-01-01T01:02:01Z")
+                if wake == "resume":
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                else:
+                    page.locator("#redeem").tap()
+                expect(page.locator("#code")).to_have_text("", timeout=1200)
+                expect(page.locator("#status")).to_contain_text("核对时限", timeout=1200)
+                expect(page.locator("#invitation")).to_be_enabled()
+                expect(page.locator("#invitation")).not_to_be_focused()
+                expect(page.locator("#confirm-again")).to_be_hidden()
+                self.assertEqual(wire.calls, [(P, {"invite": INVITE})])
+
     def test_unconfigured_is_inert(self):
         page, wire = self.fixture(configured=False)
         expect(page.get_by_role("status")).to_have_text("此配对入口未启用。")

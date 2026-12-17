@@ -31,7 +31,7 @@ const unavailable = !secureLink ? '配对只通过电脑提供的安全连接进
   : '当前浏览器不能续聊。请用手机的系统浏览器打开电脑提供的链接。没有提交邀请。';
 
 let claim = null;
-let expires = 0;
+let expires = 0, claimWall = 0;
 let expiryTimer = null;
 let current = null;
 let hidden = false;
@@ -41,7 +41,7 @@ function showInvite(message = '', focus = false, offerClear = false) {
   clearTimeout(expiryTimer);
   expiryTimer = null;
   claim = null;
-  expires = 0;
+  expires = claimWall = 0;
   invite.value = '';
   code.textContent = '';
   code.setAttribute('aria-label', '配对码');
@@ -54,14 +54,33 @@ function showInvite(message = '', focus = false, offerClear = false) {
   if (focus && !invite.disabled) invite.focus();
 }
 
-function showCompare(result, duration) {
+// Reconcile active time with time asleep. Never extend the previous
+// deadline or use it as authority; only the computer can approve pairing.
+function remaining() {
+  const wallElapsed = Date.now() - claimWall;
+  const now = performance.now();
+  if (wallElapsed < 0 || !Number.isFinite(wallElapsed)) return 0;
+  expires = Math.min(expires, now + MAX_HOLD_MS - wallElapsed);
+  return expires - now;
+}
+
+function expireComparison() {
+  // Don't race a redeem already issued before the local upper bound.
+  if (claim !== null && !current) showInvite('已超过核对时限，请在电脑上生成新邀请。');
+}
+
+function armComparison() {
+  if (claim === null || current) return;
+  clearTimeout(expiryTimer);
+  const left = remaining();
+  if (left <= 0) return expireComparison();
+  expiryTimer = setTimeout(expireComparison, Math.ceil(left));
+}
+
+function showCompare(result) {
   claim = result.claim;
-  expires = performance.now() + duration;
-  expiryTimer = setTimeout(() => {
-    // Don't race a valid redeem that was issued before the local upper bound.
-    // The server decides whether that request is still actually valid.
-    if (!current) showInvite('邀请已失效，请在电脑上生成新邀请。', true);
-  }, duration);
+  armComparison();
+  if (claim === null) return;
   invite.value = '';
   form.hidden = true;
   pane.hidden = false;
@@ -108,7 +127,8 @@ form.addEventListener('submit', async (event) => {
   }
   invite.disabled = claimButton.disabled = clearInvalid.disabled = true;
   say('正在向电脑核对邀请…');
-  const started = performance.now();
+  claimWall = Date.now();
+  expires = performance.now() + MAX_HOLD_MS;
   const waiting = request(CLAIM, {invite:value});
   value = '';
   const {state, result} = await waiting;
@@ -117,21 +137,17 @@ form.addEventListener('submit', async (event) => {
     showInvite('邀请无法使用。如果原配对已失效，可以先清除再试；已配对则可直接打开续聊。', true, true);
     return;
   }
-  const duration = MAX_HOLD_MS - (performance.now() - started);
   if (state !== 'ok' || !result || typeof result.claim !== 'string' || typeof result.code !== 'string' ||
-      !TOKEN.test(result.claim) || !CODE.test(result.code) || duration <= 0) {
+      !TOKEN.test(result.claim) || !CODE.test(result.code)) {
     showInvite('没能确认邀请是否有效。它可能已经用过，请生成新邀请再试。', true);
     return;
   }
-  showCompare(result, duration);
+  showCompare(result);
 });
 
 redeemButton.addEventListener('click', async () => {
   if (!secure || hidden || current || claim === null) return;
-  if (performance.now() >= expires) {
-    showInvite('邀请已失效，请在电脑上生成新邀请。', true);
-    return;
-  }
+  if (remaining() <= 0) return expireComparison();
   redeemButton.disabled = resetButton.disabled = true;
   say('正在查看电脑是否已确认…');
   const {state, result} = await request(REDEEM, {claim});
@@ -141,7 +157,9 @@ redeemButton.addEventListener('click', async () => {
     location.replace(CHAT);
     return;
   }
-  if (state === 'denied' && performance.now() < expires) {
+  if (state === 'denied') {
+    armComparison();
+    if (claim === null) return;
     // The server deliberately does not distinguish not-yet-approved from
     // expired/rejected/used. Keep only the exact claim for an explicit retry.
     redeemButton.disabled = resetButton.disabled = false;
@@ -169,6 +187,9 @@ clearInvalid.addEventListener('click', async () => {
   } else {
     showInvite('没能确认是否清除。请重新粘贴有效的邀请再试。', true);
   }
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !hidden) armComparison();
 });
 window.addEventListener('pagehide', () => {
   hidden = true;

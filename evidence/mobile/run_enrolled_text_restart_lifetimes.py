@@ -54,6 +54,9 @@ _MODULE = "evidence.mobile.run_enrolled_text_restart_lifetimes"
 _ANSWER = "合成回执 · 跨完整进程重启核对"
 _PENDING = "手机本轮尚未回复 · synthetic restart pending"
 _PENDING_OP = "fd7af81d-4fbe-4ddd-bc81-a818dffd3a60"
+_AFTER_RESTART = "重新配对后的新消息 · synthetic new turn"
+_AFTER_RESTART_OP = "dbd62bb8-59f4-48e0-a408-34e299fabb7a"
+_AFTER_RESTART_ANSWER = "合成回执 · 重新配对后新消息"
 _PROBE_MODEL = "synthetic-restart-deterministic-response"
 _HANDSET = "d32b12efd7174f81b53931e1838cb80a"
 
@@ -248,10 +251,10 @@ def _model_input_probe():
                 self.send_response(503)
                 result = b""
             else:
-                check(prompt == CURRENT_TEXT, "unexpected authorized current prompt")
+                check(prompt in (CURRENT_TEXT, _AFTER_RESTART), "unexpected authorized current prompt")
                 self.send_response(200)
                 result = json.dumps({"choices": [{"finish_reason": "stop", "message": {
-                    "role": "assistant", "content": _ANSWER,
+                    "role": "assistant", "content": (_ANSWER if prompt == CURRENT_TEXT else _AFTER_RESTART_ANSWER),
                 }}]}, ensure_ascii=False).encode("utf-8")
             try:
                 self.send_header("Content-Type", "application/json")
@@ -328,32 +331,32 @@ def _send(f, cookie, grant, operation, prompt, provider):
         verify_current_only_execution_input(payload)
     else:
         check(payload["messages"][-1] == {"role": "user", "content": prompt} and len(payload["messages"]) == 2
-              and payload["messages"][0]["role"] == "system", "pending input included unrelated history")
+              and payload["messages"][0]["role"] == "system", "new input included unrelated history")
 
 
 def _reply_for(f, cookie, operation):
     return _text(f, REPLY_ROUTE, {"operation_id": operation}, cookie)
 
 
-def _complete(f, cookie):
+def _complete(f, cookie, operation=CURRENT_MOBILE_OPERATION, expected=_ANSWER):
     until = monotonic() + 5
     while monotonic() < until:
-        received = decode_complete(_reply_for(f, cookie, CURRENT_MOBILE_OPERATION))
+        received = decode_complete(_reply_for(f, cookie, operation))
         if received is not None and received[1]["state"] == "complete":
-            check(received[:2] == (200, {"state": "complete", "operation_id": CURRENT_MOBILE_OPERATION, "text": _ANSWER}),
+            check(received[:2] == (200, {"state": "complete", "operation_id": operation, "text": expected}),
                   "wrong answer or wrong original exact turn")
-            return
+            return received[:2]
         sleep(.05)
     raise AssertionError("fixed original answer never reached real phone receiver")
 
 
-def _two_turns(db, thread):
+def _two_turns(db, thread, pending_state="running"):
     state = snapshot(db)
     ops = {row["id"]: row for row in state["assistant_turn_operations"]}
     messages = {row["id"]: row for row in state["assistant_messages"]}
     a, p = ops[CURRENT_MOBILE_OPERATION], ops[_PENDING_OP]
     check(a["thread_id"] == p["thread_id"] == thread and a["attempts"] == p["attempts"] == 1
-          and a["state"] == "complete" and p["state"] == "running" and p["assistant_message_id"] is None
+          and a["state"] == "complete" and p["state"] == pending_state and p["assistant_message_id"] is None
           and messages[a["assistant_message_id"]]["text"] == _ANSWER
           and messages[p["user_message_id"]]["text"] == _PENDING,
           "original completed/pending operations not both durable in selected conversation")
@@ -419,9 +422,38 @@ def verify():
             sleep(.35)
             check(len(demo.count) == 2 and demo.observed.empty()
                   and _two_turns(app_db, selected) == before, "desktop restart auto-executed old pending turn or changed history")
+            _send(b, fresh_cookie, latest, _AFTER_RESTART_OP, _AFTER_RESTART, demo)
+            new_reply = _complete(b, fresh_cookie, _AFTER_RESTART_OP, _AFTER_RESTART_ANSWER)
+            repeated = decode_complete(_reply_for(b, fresh_cookie, _AFTER_RESTART_OP))
+            check(repeated is not None and repeated[:2] == new_reply
+                  and _reply_for(b, previous_cookie, _AFTER_RESTART_OP) == b""
+                  and _reply_for(b, fresh_cookie, CURRENT_MOBILE_OPERATION) == b""
+                  and _reply_for(b, fresh_cookie, _PENDING_OP) == b"",
+                  "reconnect response was not confined to the exact operation and new pairing")
+            after = _two_turns(app_db, selected, "superseded")
+            for table, added in (("assistant_turn_operations", 1), ("assistant_messages", 2)):
+                prior = {row["id"]: row for row in before[table]}
+                now = {row["id"]: row for row in after[table]}
+                if table == "assistant_turn_operations":
+                    # The explicitly admitted newer message supersedes the
+                    # interrupted attempt; restarting alone did not.
+                    old = now[_PENDING_OP]
+                    check(old["lease_until"] is None and old["updated_at"] >= prior[_PENDING_OP]["updated_at"],
+                          "superseded operation retained an active lease")
+                    prior[_PENDING_OP] = {**prior[_PENDING_OP], "state": "superseded",
+                                          "lease_until": None, "updated_at": old["updated_at"]}
+                check(len(now) == len(prior) + added and all(now.get(key) == row for key, row in prior.items()),
+                      "new authorized turn altered prior persisted rows")
+            operation = next(row for row in after["assistant_turn_operations"] if row["id"] == _AFTER_RESTART_OP)
+            messages = {row["id"]: row for row in after["assistant_messages"]}
+            check(operation["thread_id"] == selected and operation["attempts"] == 1
+                  and operation["state"] == "complete"
+                  and messages[operation["user_message_id"]]["text"] == _AFTER_RESTART
+                  and messages[operation["assistant_message_id"]]["text"] == _AFTER_RESTART_ANSWER,
+                  "fresh turn did not persist exactly once in the original selected conversation")
             check(b.action("close") == {"stopped": True} and b.child.wait(timeout=5) == 0,
                   "second real desktop service did not exit cleanly")
-        check(len(demo.count) == 2 and _two_turns(app_db, selected) == before,
+        check(len(demo.count) == 3 and demo.observed.empty() and _two_turns(app_db, selected, "superseded") == after,
               "retirement changed original completed/pending rows")
         check(tuple(sha256(path.read_bytes()).digest() for path in registries) == registry_fingerprints,
               "second process changed the previously trusted synthetic enrollment instead of reopening it")
@@ -433,8 +465,10 @@ def verify():
             "retired_first_pair_store_has_no_active_session_or_scope": True,
             "old_reply_not_mobile_readable_in_new_pair": True,
             "unanswered_turn_persisted_without_reexecution": True,
-            "actual_provider_inputs_before_restart": 2, "new_provider_inputs_after_restart": 0,
-            "old_pending_stored_state": "running_without_result",
+            "actual_provider_inputs_before_restart": 2, "automatic_provider_inputs_after_restart": 0,
+            "new_explicit_turn_after_restart": True, "new_provider_inputs_after_explicit_repair": 1,
+            "old_pending_stored_state_before_new_turn": "running_without_result",
+            "old_pending_stored_state_after_new_turn": "superseded_without_result",
             "model_inference": False, "physical_phone_or_installer": False}), flush=True)
 
 

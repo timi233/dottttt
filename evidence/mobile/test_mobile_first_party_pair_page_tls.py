@@ -203,6 +203,42 @@ class ActualPairingPageTLS(unittest.TestCase):
             self.assertEqual(calls(), ())
             self.assertEqual(self.app.history(self.shared), [])
 
+    def test_suspended_comparison_clears_without_redeem_and_can_pair_again(self):
+        with _synthetic_provider(lambda _: 200) as (port, calls), self.open(port) as host:
+            browser = self.chromium()
+            context, page, visited, errors, requests, console = self.mobile(browser, host, 320, 568)
+            page.clock.set_fixed_time("2026-01-01T01:00:00Z")
+            invite = host.pairing.new_invitation(confirmed=True)
+            status, first = self.press_claim(page, host, invite.secret)
+            self.assertEqual(status, 200)
+            expect(page.locator("#comparison-code")).to_have_text(first["code"])
+            # The elapsed wall time simulates a sleeping phone without advancing
+            # JS timers. This is not evidence of actual device suspend behaviour.
+            page.clock.set_fixed_time("2026-01-01T01:02:01Z")
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(page.locator("#comparison-code")).to_have_text("", timeout=1200)
+            expect(page.locator("#compare-step")).to_be_hidden()
+            expect(page.locator("#invite")).to_be_enabled()
+            expect(page.locator("#invite")).not_to_be_focused()
+            expect(page.locator("#pair-status")).to_contain_text("核对时限")
+            self.assertEqual([r.url for r in requests if r.method == "POST"], [host.origin + CLAIM_ROUTE])
+            self.assertEqual(context.cookies(), [])
+            self.assertEqual(host.pairing.snapshot().phones, ())
+            fresh = host.pairing.new_invitation(confirmed=True)
+            status, second = self.press_claim(page, host, fresh.secret)
+            self.assertEqual(status, 200)
+            comparison = host.pairing.snapshot().comparison
+            expect(page.locator("#comparison-code")).to_have_text(comparison.code)
+            self.assertTrue(host.pairing.approve(comparison, comparison.code))
+            self.assertEqual(self.press_redeem(page, host), 200)
+            page.wait_for_url(host.origin + CHAT)
+            expect(page.locator("#connection-title")).to_have_text("未获得续聊权限")
+            self.assertEqual(len(host.pairing.snapshot().phones), 1)
+            self.assertEqual(len([r for r in requests if r.url == host.origin + REDEEM_ROUTE]), 1)
+            self.no_local_trace(page, context, host, visited, requests, console,
+                                (invite.secret, first["claim"], fresh.secret, second["claim"]))
+            self.assertEqual((errors, calls()), ([], ()))
+
     def test_real_approved_claim_expires_browser_clears_code_and_accepts_new_invite(self):
         with _synthetic_provider(lambda _: 200) as (port, calls), self.open(port) as host:
             browser = self.chromium()

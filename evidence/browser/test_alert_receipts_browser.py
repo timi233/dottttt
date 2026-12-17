@@ -163,6 +163,142 @@ class AlertReceipts(TestCase):
         self.assertEqual([row["state"] for row in client.request(BASE)["reminders"]], ["scheduled", "scheduled"])
         self.assertEqual(posts, [{"id": first["id"], "cancel": True}])
 
+    def check_create_with_new_draft(self, follow):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 760})
+        area = "followups" if follow else "reminders"
+        form = "#followupForm" if follow else "#remForm"
+        page.locator("#followupPanel summary" if follow else "#reminderPanel summary").click()
+        text = page.locator("#followText" if follow else "#remText")
+        due = page.locator("#followTime" if follow else "#remTime")
+        text.fill("首条合成事项")
+        if follow:
+            page.locator("#followStep").fill("合成下一步")
+        due.fill("2099-06-01T10:00")
+        posts, stale = [], []
+
+        def list_read(route):
+            if not stale:
+                stale.append((route, route.fetch(timeout=4000, max_redirects=0)))
+            else:
+                route.abort("aborted")
+
+        page.route(self.feed, list_read)
+        page.route(self.feed + "/" + area, lambda route: posts.append(route))
+        with page.expect_request(lambda req: req.url == self.feed):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        # Hold the receipt of a real database write. Editing the next
+        # draft must not change what was sent or erase its remaining fields.
+        with page.expect_request(lambda req: req.url == self.feed + "/" + area):
+            page.locator(form + " button").click()
+        self.assertEqual(len(posts), 1)
+        receipt = posts[0].fetch(timeout=4000, max_redirects=0)
+        self.assertEqual(receipt.json()["text"], "首条合成事项")
+        if follow:
+            page.locator("#followStep").fill("改过的合成下一步")
+        else:
+            text.fill("第二条合成事项")
+        with page.expect_event("requestfailed", predicate=lambda req: req.url == self.feed, timeout=5000):
+            posts[0].fulfill(response=receipt)
+        with page.expect_request_finished(lambda req: req.url == self.feed):
+            stale[0][0].fulfill(response=stale[0][1])
+        self.assertFalse(stale[0][1].json()[area])
+        self.assertEqual(text.input_value(), "首条合成事项" if follow else "第二条合成事项")
+        self.assertEqual(due.input_value(), "2099-06-01T10:00")
+        if follow:
+            self.assertEqual(page.locator("#followStep").input_value(), "改过的合成下一步")
+        expect(page.locator("#" + area + " li")).to_contain_text("首条合成事项", timeout=1500)
+        expect(page.locator("#notice")).to_contain_text("跟进已记录。" if follow else "提醒已设定。")
+        saved = AssistantAPI(self.port).request(BASE)
+        self.assertEqual([row["id"] for row in saved[area]], [receipt.json()["id"]])
+        self.assertEqual(len(saved["reminders"]), 1)
+        self.assertEqual(len(posts), 1)
+
+    def test_create_reminder_keeps_second_draft_if_receipt_is_late_and_refresh_fails(self):
+        self.check_create_with_new_draft(False)
+
+    def test_create_followup_keeps_edited_step_if_receipt_is_late_and_refresh_fails(self):
+        self.check_create_with_new_draft(True)
+
+    def test_followup_unrelated_receipt_preserves_draft_and_does_not_resend(self):
+        page = self.page
+        page.locator("#followupPanel summary").click()
+        page.locator("#followText").fill("合成事项")
+        page.locator("#followStep").fill("下一步")
+        posts = []
+
+        def wrong(route):
+            posts.append(route.request.post_data_json)
+            route.fulfill(json={"id": "f" * 32, "state": "open", "text": "合成事项",
+                                "next_step": "另一条", "reminder_id": None, "due_at": None,
+                                "created_at": "2026-01-01T00:00:00.000000+00:00", "completed_at": None})
+
+        page.route(self.feed + "/followups", wrong)
+        page.locator("#followupForm button").click()
+        expect(page.locator("#notice")).to_contain_text("跟进保存未确认", timeout=1500)
+        self.assertEqual(page.locator("#followStep").input_value(), "下一步")
+        self.assertEqual(posts, [{"text": "合成事项", "next_step": "下一步"}])
+        self.assertEqual(AssistantAPI(self.port).request(BASE)["followups"], [])
+
+    def test_reminder_draft_round_trip_and_late_receipt_do_not_undo_cancel(self):
+        page = self.page
+        page.locator("#reminderPanel summary").click()
+        text, due = page.locator("#remText"), page.locator("#remTime")
+        text.fill("合成待撤回提醒")
+        due.fill("2099-06-01T10:00")
+        posts = []
+        page.route(self.feed + "/reminders", lambda route: posts.append(route))
+        with page.expect_request(lambda req: req.url == self.feed + "/reminders"):
+            page.locator("#remForm button").click()
+        receipt = posts[0].fetch(timeout=4000, max_redirects=0)
+        text.fill("已修改")
+        text.fill("合成待撤回提醒")
+        client = AssistantAPI(self.port)
+        client.request(BASE + "/reminders", {"id": receipt.json()["id"], "cancel": True})
+        page.evaluate("() => refresh()")
+        page.route(self.feed, lambda route: route.abort("aborted"))
+        with page.expect_event("requestfailed", predicate=lambda req: req.url == self.feed, timeout=5000):
+            posts[0].fulfill(response=receipt)
+        expect(text).to_have_value("合成待撤回提醒")
+        expect(page.locator("#reminders li")).to_have_count(1)
+        expect(page.locator("#reminders li")).to_contain_text("已取消")
+        expect(page.locator("#notice")).not_to_contain_text("提醒已设定。")
+        self.assertEqual(len(posts), 1)
+
+    def test_reminder_saved_without_receipt_stays_unconfirmed_and_is_not_replayed(self):
+        page = self.page
+        page.locator("#reminderPanel summary").click()
+        page.locator("#remText").fill("未收到回执的提醒")
+        page.locator("#remTime").fill("2099-06-01T10:00")
+        writes = []
+
+        def drop(route):
+            writes.append(route.fetch(timeout=4000, max_redirects=0).json())
+            route.abort("connectionfailed")
+
+        page.route(self.feed + "/reminders", drop)
+        page.locator("#remForm button").click()
+        expect(page.locator("#notice")).to_contain_text("提醒保存未确认")
+        expect(page.locator("#remText")).to_have_value("未收到回执的提醒")
+        expect(page.locator("#remForm button")).to_be_enabled()
+        page.evaluate("() => refresh()")
+        expect(page.locator("#reminders li")).to_contain_text("未收到回执的提醒")
+        self.assertEqual(len(writes), 1)
+        self.assertEqual([r["id"] for r in AssistantAPI(self.port).request(BASE)["reminders"]],
+                         [writes[0]["id"]])
+
+    def test_valid_untimed_followup_clears_only_unchanged_form(self):
+        page = self.page
+        page.locator("#followupPanel summary").click()
+        page.locator("#followText").fill("无时间的合成事项")
+        page.locator("#followStep").fill("查进度")
+        page.locator("#followupForm button").click()
+        expect(page.locator("#notice")).to_contain_text("跟进已记录。")
+        expect(page.locator("#followText")).to_have_value("")
+        expect(page.locator("#followStep")).to_have_value("")
+        expect(page.locator("#followups li")).to_contain_text("查进度")
+        self.assertEqual(AssistantAPI(self.port).request(BASE)["reminders"], [])
+
 
 if __name__ == "__main__":
     main()

@@ -425,7 +425,76 @@ def linux_reinstall(binary, root, env, db, port, thread, messages):
         require(request(taken, "/fixture") == LISTENER_BODY, "reinstalled app affected the other listener")
 
 
-def exercise(binary, *, reinstall=False):
+def macos_reopen(binary, helper, root, env, db, port, thread, messages, previous):
+    """Observe the actual bundle process, not the LaunchServices client."""
+    bundle = binary.parents[2]
+    require(no_listener(port), "port already occupied before bundle launch")
+    with subprocess.Popen([str(helper), str(bundle), str(db), str(port)], env=env, cwd=root,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        try:
+            require(select.select([client.stdout], [], [], 30)[0], "LaunchServices did not report a PID")
+            raw = os.read(client.stdout.fileno(), 64)
+            require(re.fullmatch(rb"[1-9][0-9]{0,9}\n", raw), "no verified bundle identity")
+            pid = int(raw)
+            require(pid > 1 and pid not in (*previous, client.pid), "not a new .app process")
+
+            def bound():
+                require(client.poll() is None, "LaunchServices client stopped unexpectedly")
+                if not aqua_visible(pid):
+                    return False
+                owned = listeners(pid, env, allow_empty=True)
+                if not owned:
+                    return False
+                require(owned == [f"127.0.0.1:{port}"], "unexpected .app listener")
+                opened = run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-Fp", str(db)], env)
+                require(opened.returncode == 0 and f"p{pid}".encode() in opened.stdout.splitlines(),
+                        "bundle did not reopen the synthetic database")
+                return True
+
+            await_condition(bound, "LaunchServices Aqua window and owned local workspace", 42)
+            route = BASE + "/threads/" + thread
+            status = request(port, BASE)
+            require(status.get("model_enabled") is False
+                    and [entry["id"] for entry in status["threads"]] == [thread]
+                    and request(port, route)["messages"] == messages,
+                    "bundle launch failed to resume the same offline conversation")
+            third = "Synthetic continuation after launching the macOS application bundle."
+            request(port, route, {"text": third})
+            require(user_text(port, route) == [FIRST, SECOND, third], "bundle continuation not writable")
+        finally:
+            client.stdin.close()
+            require(finish(client) == 0, "LaunchServices launch or termination failed")
+            await_condition(lambda: no_listener(port), "bundle to release local port", 5)
+
+
+def hosted_macos_helper(binary, helper):
+    require(sys.platform == "darwin" and platform.machine() == "arm64"
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("DOT_RUNNER_KIND") == "github-hosted",
+            "bundle launch requires the disposable hosted arm64 Mac")
+    scratch = Path(os.environ["DOT_FROZEN_ROOT"]).resolve(strict=True)
+    require(scratch.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+            and scratch.name.startswith("dottttt-macos-frozen.")
+            and Path.home().resolve(strict=True) == scratch / "runtime-home"
+            and binary == scratch / "Applications/Dottttt.app/Contents/MacOS/Dottttt"
+            and sha256(binary.read_bytes()).hexdigest() == os.environ["DOT_INSTALLED_EXECUTABLE_SHA256"]
+            and helper.resolve(strict=True) == scratch / "macos-bundle-client"
+            and helper.is_file() and os.access(helper, os.X_OK),
+            "unexpected hosted bundle, helper or synthetic home")
+    # Even if the system discards BOTH argv and HOME, there must not be
+    # any fallback workspace to adopt. This metadata check is hosted-only:
+    # no account contents are opened or modified. A missing profile requires
+    # explicit confirmation; this driver never sends a key, click or approval.
+    import pwd
+    fallback = Path(pwd.getpwuid(os.geteuid()).pw_dir) / "Library/Application Support/Dottttt"
+    try:
+        fallback.lstat()
+    except FileNotFoundError:
+        return
+    raise RuntimeError("hosted runner already has a default profile")
+
+
+def exercise(binary, *, reinstall=False, macos_helper=None):
     with TemporaryDirectory(prefix="dottttt-frozen-unix-", dir=Path.home().resolve(strict=True)) as directory:
         root = Path(directory).resolve(strict=True)
         env = isolated_environment(root)
@@ -463,17 +532,21 @@ def exercise(binary, *, reinstall=False):
                     and user_text(port, route) == [FIRST], "frozen reopen did not restore the same conversation")
             request(port, route, {"text": SECOND})
             require(user_text(port, route) == [FIRST, SECOND], "second ordinary message was not appended")
-            if reinstall:
+            if reinstall or macos_helper:
                 messages = request(port, route)["messages"]
         if reinstall:
             linux_reinstall(binary, root, env, db, port, thread, messages)
+        if macos_helper:
+            macos_reopen(binary, macos_helper, root, env, db, port, thread, messages, (first_pid, second_pid))
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as verify:
             require(verify.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
                     "persisted workspace failed the integrity check")
+    lifetimes = 3 if reinstall or macos_helper else 2
     return {
         "architecture": platform.machine(),
         "window": "visible Aqua" if sys.platform == "darwin" else "visible private X11",
-        "offline_process_lifetimes": 3 if reinstall else 2, "same_conversation_messages": 3 if reinstall else 2,
+        "offline_process_lifetimes": lifetimes, "same_conversation_messages": lifetimes,
+        **({"launch_services_explicit_workspace": True} if macos_helper else {}),
         **({"remove_preserved_workspace": True, "same_package_reinstall_resumed": True} if reinstall else {}),
         "duplicate_rejected": True, "occupied_port_preserved": True,
     }
@@ -484,6 +557,8 @@ def main():
     parser.add_argument("executable", type=Path, help="absolute path to the built Dottttt executable")
     parser.add_argument("--linux-reinstall", action="store_true",
                         help="synchronize with the isolated Linux package manager via stdin/stdout")
+    parser.add_argument("--macos-launch-services", type=Path, metavar="HOSTED_CLIENT",
+                        help="additional macOS hosted .app URL replay with an explicit synthetic database")
     args = parser.parse_args()
     if args.linux_reinstall:
         require(sys.platform == "linux" and os.geteuid() != 0, "use an unprivileged Linux fixture")
@@ -495,7 +570,9 @@ def main():
     with binary.open("rb") as raw:
         require(raw.read(4) in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe",
                                 b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf"), "not a native packaged executable")
-    report = exercise(binary, reinstall=args.linux_reinstall)
+    if args.macos_launch_services:
+        hosted_macos_helper(binary, args.macos_launch_services)
+    report = exercise(binary, reinstall=args.linux_reinstall, macos_helper=args.macos_launch_services)
     print(json.dumps(report, sort_keys=True), file=sys.stderr if args.linux_reinstall else sys.stdout)
 
 

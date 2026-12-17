@@ -765,6 +765,52 @@ async function dismissAlert(id){
   }
  }finally{pending.delete(lock)}
 }
+// Saving one plan must not erase the next draft or depend on a dashboard GET.
+async function createPlan(form,area,payload,success){
+ const lock=area+':new',follow=area==='followups';
+ if(pending.has(lock))return;
+ const fields=Array.from(form.querySelectorAll('input,textarea')),draft=fields.map(field=>field.value);
+ const submit=form.querySelector('button'),known=new Set(state[area].map(row=>row.id));
+ let edited=false;
+ const changed=()=>{edited=true};
+ form.addEventListener('input',changed);submit.disabled=true;pending.add(lock);
+ const unknown=(follow?'跟进':'提醒')+'保存未确认。请先刷新核对，不要重复提交。';
+ try{
+  let receipt;
+  try{receipt=await api('/'+area,payload)}
+  catch(error){say(error.status===400?error.message:unknown);return}
+  // The local store returns UTC microseconds, including three zeros after
+  // the milliseconds sent by the form. Never match a different scheduled time.
+  const due=payload.due_at?.replace(/Z$/,'000+00:00')??null;
+  const matches=isTaskId(receipt?.id)&&!known.has(receipt.id)&&receipt.text===payload.text&&
+   typeof receipt.created_at==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(receipt.created_at)&&
+   Number.isFinite(Date.parse(receipt.created_at))&&
+   receipt.due_at===due&&(follow?
+    receipt.state==='open'&&receipt.completed_at===null&&receipt.next_step===payload.next_step&&
+     (due?isTaskId(receipt.reminder_id):receipt.reminder_id===null):
+    receipt.state==='scheduled');
+  if(!matches){say(unknown);return}
+  // A separate refresh may already have observed this row, including a
+  // subsequent cancellation or completion. Don't rewind a newer state.
+  const existing=state[area].find(row=>row.id===receipt.id);
+  if(existing&&(existing.created_at!==receipt.created_at||existing.due_at!==due||existing.text!==payload.text||
+     (follow&&(existing.next_step!==payload.next_step||existing.reminder_id!==receipt.reminder_id)))){
+   say(unknown);return;
+  }
+  if(existing&&existing.state!==receipt.state)success=follow?'已记录，这条跟进的状态已更新。':'已记录，这条提醒的状态已更新。';
+  if(!existing){
+   if(follow)state.followups=[receipt,...state.followups];
+   else state.reminders=[...state.reminders,receipt].sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
+  }
+  if(!edited&&fields.every((field,i)=>field.value===draft[i]))
+   for(const field of fields)field.value='';
+  draw();say(success);
+  const update=refresh(),revision=version;
+  void update.catch(()=>{
+   if(revision===version&&$('notice').textContent===success)say(success+' 其他变化暂未核对。');
+  });
+ }finally{form.removeEventListener('input',changed);submit.disabled=false;pending.delete(lock)}
+}
 async function cancelReminder(target){
  const id=target?.id,lock='reminders:'+id;
  const same=row=>row?.id===id&&row.text===target.text&&row.due_at===target.due_at&&row.created_at===target.created_at;
@@ -1388,10 +1434,10 @@ $('followupForm').onsubmit=e=>{e.preventDefault();const text=$('followText').val
  if(!text||!next_step){say('请填写事项和下一步。');return}
  const payload={text,next_step};
  if(time){const due=new Date(time);if(Number.isNaN(+due)||+due<=Date.now()){say('请选择未来的本地提醒时间。');return}payload.due_at=due.toISOString()}
- act('followups',payload,'跟进已记录。',()=>{for(const id of ['followText','followStep','followTime'])$(id).value=''})};
+ void createPlan(e.currentTarget,'followups',payload,'跟进已记录。')};
 $('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(),due=new Date($('remTime').value);
  if(!text||Number.isNaN(+due)||+due<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
- act('reminders',{text,due_at:due.toISOString()},'提醒已设定。',()=>{$('remText').value='';$('remTime').value=''})};
+ void createPlan(e.currentTarget,'reminders',{text,due_at:due.toISOString()},'提醒已设定。')};
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
 refresh().catch(()=>{if(!state.ready)say(initialReadUnavailable)});
 void prepareTaskAttach(initialAttach);

@@ -139,7 +139,7 @@ jobs:
           # The second container receives just the hashed artifact and test
           # tools; it never mounts the source checkout or build environment.
           replay="$DOT_PACKAGE_ROOT/replay"
-          install -m 0644 evidence/desktop/linux_package_acceptance.py \
+          install -m 0644 evidence/desktop/linux_package_acceptance.py evidence/desktop/linux_menu_acceptance.py \
             evidence/desktop/frozen_unix_acceptance.py evidence/desktop/linux_package_display.sh "$replay/"
           export DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)"
           export DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)"
@@ -241,6 +241,14 @@ jobs:
           test "$(package_inventory)" = "$installed"
           printf 'reinstalled\n' >&"${REPLAY[1]}"
           wait "$replay_pid"
+          test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          # Run the actual installed desktop ID after the native reinstall,
+          # in a separate private display. No shell menu or target-device claim.
+          cd "$home"
+          runuser -u dottttt-ci -- env -i \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+            bash /qa/linux_package_display.sh /usr/bin/python3 -IB /qa/linux_menu_acceptance.py </dev/null
           test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
           VERIFY
           test -z "$(git status --porcelain --untracked-files=all)"

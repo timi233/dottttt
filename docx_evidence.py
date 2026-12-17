@@ -12,7 +12,8 @@ from zipfile import BadZipFile
 from zlib import error as ZipError
 
 from inbox import MAX_FILES, _filename
-from literal_fields import _CN_PLAIN_FIELDS, _LIMIT, _natural_label, _unresolved, _unsafe
+from literal_fields import (_CN_NUMBER, _CN_PLAIN_FIELDS, _EN_PLAIN_FIELDS, _LIMIT,
+                            _NAT_EN_COUNT, _natural_label, _source_count, _unresolved, _unsafe)
 from xlsx_intake import XlsxError, _part, _relationships, _unpack, _xml
 
 
@@ -311,14 +312,56 @@ def is_docx(name):
 _QUERY = re.compile(r"逐份查 ?Word ?原文字段[：:] *(?P<field>[^。？?]+)[。？?]?", re.I | re.ASCII)
 
 
-class DocxFields:
-    source_count = None
+# The document type and per-file scope must both be explicit. Never drop
+# a filter, a second task, or a request for a single batch-wide answer.
+_FLAGS = re.I | re.ASCII
+_WORD_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:(?P<each>每一?份|各份)|这几份|(?:这)? *(?P<count>{_CN_NUMBER}) *份)"
+    r" *Word *(?:文档|文件|附件)?(?:里|中)?的 *(?P<field>.{1,66}?) *"
+    r"(?P<separate>分别|各自)?是(?:什么|多少|谁|哪位|哪个)[？?]?"
+    r"(?:[，, ]*(?:请)?(?:注明|列出|给出|标明|附上|引用)(?:原文|出处|来源|文件名和段号)[。.]?)?", _FLAGS)
+_WORD_EN = re.compile(
+    r"(?:what|who) is (?:the )?(?P<field>.{1,66}?) (?:in|for|of) each "
+    rf"(?:Word (?:document|file)|of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??Word (?:documents|files))"
+    r"\?(?: (?:please )?cite (?:the )?sources?\.?)?", _FLAGS)
 
+
+def _word_question(text):
+    if len(text) > 256 or _unsafe(text):
+        return None
+    zh = _WORD_ZH.fullmatch(text)
+    if zh and not (zh["each"] or zh["separate"]):
+        return None
+    match = zh or _WORD_EN.fullmatch(text)
+    if not match:
+        return None
+    try:
+        field = _natural_label(match["field"], _CN_PLAIN_FIELDS if zh else _EN_PLAIN_FIELDS)
+    except ValueError:
+        # Unsupported questions still take the ordinary Office abstention
+        # path. Do not infer a field name from prose or remove qualifiers.
+        return None
+    try:
+        return field, _source_count(match["count"])
+    except ValueError:
+        raise ValueError("请核对 Word 份数；可直接问：每份 Word 文档的负责人是谁？") from None
+
+
+def _word_field(paragraph, field):
+    # Word often pads labels with NBSP or ideographic spaces. Mismatched
+    # padding must not hide a second, conflicting occurrence. Leave the
+    # interior of the key, the cited paragraph and value semantics intact.
+    label, *values = re.split(r"[:：]", paragraph, maxsplit=1)
+    return values[0].strip(" ") if values and label.strip() == field else None
+
+
+class DocxFields:
     @classmethod
     def parse(cls, instruction):
         text = instruction.strip()
         if not re.match(r"逐份查 ?Word ?原文字段[：:]", text, re.I | re.ASCII):
-            return None
+            question = _word_question(text)
+            return cls(*question) if question else None
         matched = _QUERY.fullmatch(text) if len(text) <= 100 else None
         try:
             if not matched:
@@ -327,8 +370,8 @@ class DocxFields:
         except ValueError:
             raise ValueError(GUIDE) from None
 
-    def __init__(self, field):
-        self.field, self.sources = field, []
+    def __init__(self, field, source_count=None):
+        self.field, self.source_count, self.sources = field, source_count, []
 
     def admit(self, name, raw, digest, index):
         if index != len(self.sources) + 1 or index > MAX_FILES:
@@ -339,8 +382,8 @@ class DocxFields:
         return self.output(expected=expected)[0]
 
     def matches_quote(self, paragraph):
-        label, *value = re.split(r"[:：]", paragraph, maxsplit=1)
-        return bool(value and label.strip(" ") == self.field and not _unresolved(value[0].strip(" ")))
+        value = _word_field(paragraph, self.field)
+        return value is not None and not _unresolved(value)
 
     def output(self, *, expected):
         """Build the readable result and exact, ordered paragraph references together."""
@@ -349,6 +392,8 @@ class DocxFields:
 
         if type(expected) is not int or not 1 <= expected <= MAX_FILES or expected != len(self.sources):
             return stop("附件清单不完整")
+        if self.source_count is not None and self.source_count != expected:
+            return stop("提问中的 Word 份数与实际附件清单不符")
         if any(not is_docx(name) or _unsafe(name) for name, _, _ in self.sources):
             return stop("只核对完整 DOCX 批次，不从混合格式里只挑一部分")
         reports, citations = [], []
@@ -362,8 +407,8 @@ class DocxFields:
                 return stop(f"附件 {index} 原件无法核对，不给部分结果")
             matches = []
             for n, paragraph in enumerate(paragraphs, 1):
-                key, *value = re.split(r"[:：]", paragraph, maxsplit=1)
-                if key.strip(" ") == self.field and value:
+                content = _word_field(paragraph, self.field)
+                if content is not None:
                     # Scan long narrative paragraphs within the existing
                     # body budget, but never truncate an actual matching
                     # field. A later long match must block the entire batch.
@@ -371,7 +416,6 @@ class DocxFields:
                         text, _ = stop(f"{label} · word/document.xml · 正文第 {n} 段"
                                        f"命中字段，但原文超过 {_LIMIT // 1024} KiB，不截断或给部分结果")
                         return text + f"\nSHA-256：{digest}", []
-                    content = value[0].strip(" ")
                     matches.append((n, paragraph, content))
             if not matches:
                 note = "正文段落未找到该精确字段，不推断全文缺失"

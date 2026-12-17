@@ -106,11 +106,16 @@ jobs:
 
       - name: Require installed no-source runtime replay on native Aqua Tk
         env:
+          DOT_RUNNER_KIND: ${{ runner.environment }}
           DOT_INSTALLED_EXECUTABLE_SHA256: ${{ steps.image.outputs.executable_sha256 }}
         run: |
           set -euo pipefail
           installed_app="$DOT_FROZEN_ROOT/Applications/Dottttt.app"
           installed_exe="$installed_app/Contents/MacOS/Dottttt"
+          test "$DOT_RUNNER_KIND" = github-hosted
+          client="$DOT_FROZEN_ROOT/macos-bundle-client"
+          xcrun clang -fobjc-arc -fblocks -framework AppKit -o "$client" \
+            "$GITHUB_WORKSPACE/evidence/desktop/macos_launch_services.m"
           run_home="$DOT_FROZEN_ROOT/runtime-home"
           mkdir "$run_home" "$DOT_FROZEN_ROOT/runtime-cwd"
           export HOME="$run_home" XDG_CONFIG_HOME="$run_home/config" XDG_DATA_HOME="$run_home/data"
@@ -119,7 +124,7 @@ jobs:
           # The replay drives the app's bundled runtime; do not substitute a
           # source launcher, a headless display, or an external model/service.
           "$DOT_FROZEN_ROOT/venv/bin/python" -IB \
-            "$GITHUB_WORKSPACE/evidence/desktop/frozen_unix_acceptance.py" "$installed_exe"
+            "$GITHUB_WORKSPACE/evidence/desktop/frozen_unix_acceptance.py" "$installed_exe" --macos-launch-services "$client"
           test "$(shasum -a 256 "$installed_exe" | awk '{print $1}')" = "$DOT_INSTALLED_EXECUTABLE_SHA256"
           codesign --verify --deep --strict "$installed_app"
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)"

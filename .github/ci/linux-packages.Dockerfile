@@ -11,7 +11,7 @@ RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=/tmp/ubuntu-package-d
         test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg; \
         sh /tmp/ubuntu-package-deps.sh \
           ca-certificates python3 xvfb xauth x11-utils openssl lsof \
-          fontconfig fonts-dejavu-core fonts-wqy-zenhei util-linux zstd \
+          fontconfig fonts-dejavu-core fonts-wqy-zenhei util-linux zstd libglib2.0-0t64 \
           libfontconfig1 libx11-6 libxext6 libxft2 libxrender1 libxss1 zlib1g \
         ;; \
       arch) \
@@ -19,7 +19,7 @@ RUN --mount=type=bind,source=ubuntu-package-deps.sh,target=/tmp/ubuntu-package-d
         pacman -Syu --noconfirm --needed \
           ca-certificates python xorg-server-xvfb xorg-xauth xorg-xdpyinfo \
           xorg-xwininfo xorg-xprop openssl lsof ttf-dejavu wqy-zenhei shadow \
-          util-linux zstd libarchive libx11 libxext libxft libxrender libxss fontconfig zlib \
+          util-linux zstd glib2 libarchive libx11 libxext libxft libxrender libxss fontconfig zlib \
         ;; \
       *) exit 2 ;; \
     esac; \

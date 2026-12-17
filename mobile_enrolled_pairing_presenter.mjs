@@ -32,7 +32,7 @@ async function receipt(command, signal) {
 function mount(pairing) {
   const $ = (id) => document.getElementById(id);
   const invitation = $('invitation'), status = $('status'), code = $('code');
-  let active = null, compareTimer = 0, compareEnd = 0, note = '';
+  let active = null, compareTimer = 0, compareEnd = 0, compareWall = 0, note = '';
   const text = Object.freeze({
     invite: '请先在电脑上生成新的邀请。',
     claiming: '正在核对这次邀请…',
@@ -62,16 +62,32 @@ function mount(pairing) {
 
   function clearComparison() {
     clearTimeout(compareTimer);
-    compareTimer = compareEnd = 0;
+    compareTimer = compareEnd = compareWall = 0;
+  }
+
+  // Some phones pause the monotonic clock during sleep. Wall time may
+  // shorten, never extend the local limit; the server may refuse sooner.
+  function remaining() {
+    const wallElapsed = Date.now() - compareWall;
+    const now = performance.now();
+    if (wallElapsed < 0 || !Number.isFinite(wallElapsed)) return 0;
+    compareEnd = Math.min(compareEnd, now + MAX_COMPARE_MS - wallElapsed);
+    return compareEnd - now;
+  }
+
+  function armComparison() {
+    clearTimeout(compareTimer);
+    const left = remaining();
+    if (left <= 0) return expireComparison();
+    compareTimer = setTimeout(expireComparison, Math.ceil(left));
   }
 
   function expireComparison() {
     if (!pairing.view().canRedeem) return;
     clearComparison();
     pairing.discard();
-    note = '这次邀请码已超过核对时限，请在电脑上生成新的邀请。';
-    paint();
-    if (!document.hidden) invitation.focus();
+    note = '已超过核对时限，请在电脑上生成新邀请。';
+    paint(); // A timeout should not pop up the keyboard on wake.
   }
 
   function run(command, finishFocus = null) {
@@ -86,8 +102,8 @@ function mount(pairing) {
       if (next) return run(next);
       const view = pairing.view();
       if (view.canRedeem) {
-        if (performance.now() >= compareEnd) return expireComparison();
-        compareTimer = setTimeout(expireComparison, Math.ceil(compareEnd - performance.now()));
+        armComparison();
+        if (!pairing.view().canRedeem) return;
       } else if (view.state === 'invite') clearComparison();
       paint();
       if (document.hidden) return;
@@ -116,6 +132,7 @@ function mount(pairing) {
       return;
     }
     note = '';
+    compareWall = Date.now();
     compareEnd = performance.now() + MAX_COMPARE_MS;
     run(command, invitation);
   }
@@ -127,7 +144,7 @@ function mount(pairing) {
   });
   $('redeem').addEventListener('click', (event) => {
     if (active || document.hidden || !event.isTrusted || !pairing.view().canRedeem) return;
-    if (performance.now() >= compareEnd) return expireComparison();
+    if (remaining() <= 0) return expireComparison();
     clearComparison();
     run(pairing.redeem());
   });
@@ -158,7 +175,7 @@ function mount(pairing) {
   window.addEventListener('pagehide', end);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
-      if (pairing.view().canRedeem && performance.now() >= compareEnd) expireComparison();
+      if (pairing.view().canRedeem) armComparison();
       else paint();
       return;
     }

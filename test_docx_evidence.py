@@ -182,6 +182,87 @@ class TestDocxEvidence(TestCase):
             self.assertNotIn(exact_fit, text)
             self.assertNotIn("短值", text)
 
+    def test_each_word_question_requires_the_exact_field_and_full_scope(self):
+        for prompt, label, count in (
+                ("这三份 Word 文档的负责人分别是谁？", "负责人", 3),
+                ("请问，每份 Word 里的「项目负责人」是谁？请给出出处。", "项目负责人", None),
+                ("这几份Word文件的金额各自是多少？", "金额", None),
+                ("Who is the Owner in each Word document?", "Owner", None),
+                ('What is "Project ID" in each of these three Word files? Cite sources.', "Project ID", 3)):
+            with self.subTest(prompt=prompt):
+                query = desktop_lookup(prompt)
+                self.assertIsInstance(query, DocxFields)
+                self.assertEqual((query.field, query.source_count), (label, count))
+                self.assertIsNone(requested(prompt))
+        for other in ("这三份 Word 文档的负责人是一致的吗？", "这三份 Word 的负责人都是谁？",
+                      "这三份 Word 文档的负责人是谁？", "每份 Word 的负责人和电话分别是什么？",
+                      "每份 Word 的最新负责人是谁？", "每份 Word 的负责人是谁？只看第二份",
+                      "每份 Word 的主要观点是什么？", "Who is the current Owner in each Word file?",
+                      "Who is the Owner in each Word file? Summarize the rest."):
+            with self.subTest(other=other):
+                self.assertIsNone(DocxFields.parse(other))
+        query = desktop_lookup("这三份 Word 文档的负责人分别是谁？")
+        raw = document("负责人：不可部分发布")
+        query.admit("合成.docx", raw, sha256(raw).hexdigest(), 1)
+        text, references = query.output(expected=1)
+        self.assertIn("份数", text)
+        self.assertEqual(references, [])
+        self.assertNotIn("不可部分发布", text)
+
+    def test_word_label_padding_cannot_mask_conflicts_or_rewrite_originals(self):
+        for spacer in ("\u3000", "\u00a0", "\u202f"):
+            padded = f"{spacer}负责人{spacer}：乙"
+            for paragraphs in ((padded,), ("负责人：甲", padded), (padded, "负责人：甲")):
+                with self.subTest(spacer=ord(spacer), paragraphs=paragraphs):
+                    query = desktop_lookup(QUERY)
+                    raw = document("负责 人：不属于该字段", *paragraphs)
+                    query.admit("合成.docx", raw, sha256(raw).hexdigest(), 1)
+                    text, references = query.output(expected=1)
+                    if len(paragraphs) == 1:
+                        self.assertEqual(references, [{"attachment": 1, "paragraph": 2, "quote": padded,
+                                                      "sha256": sha256(raw).hexdigest()}])
+                        self.assertTrue(query.matches_quote(padded))
+                        self.assertIn("原文段落：" + padded, text)
+                    else:
+                        self.assertEqual(references, [])
+                        self.assertNotIn("原文段落：", text)
+                        self.assertIn("核对正文第 2、3 段", text)
+
+    def test_natural_word_count_manual_seal_restart_and_citations(self):
+        question = "这三份 Word 文档的负责人分别是谁？"
+        docs = (document("说明", "负责人：青松"), document("负责人：松原", "负责人\u3000：晴川"),
+                document("备注：负责人：不作答"))
+        with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as ask:
+            db = Path(folder) / "word.sqlite"
+            with closing(Workbench(db, model="unused")) as wb:
+                with self.assertRaises(Problem):
+                    wb.new({"instruction": question, "expected": 2})
+                key = wb.new({"instruction": question, "expected": None})["batch_id"]
+                for n, doc in enumerate(docs[:2], 1):
+                    wb.upload(key, item("同名.docx", doc, n))
+                with self.assertRaises(Problem):
+                    wb.start(key)
+                self.assertEqual(wb.status(key)["state"], "collecting")
+            with closing(Workbench(db, model="unused")) as wb:
+                wb.upload(key, item("同名.docx", docs[2], 3))
+                wb.start(key)
+                result = finish(wb, key)["result"]
+                self.assertEqual(result["mode"], "literal-fields")
+                self.assertEqual(result["word_citations"], {"task_id": key, "sources": [{
+                    "attachment": 1, "paragraph": 2, "quote": "负责人：青松", "sha256": sha256(docs[0]).hexdigest()}]})
+                self.assertIn("核对正文第 1、2 段", result["text"])
+                self.assertIn("未找到该精确字段", result["text"])
+                for withheld in ("松原", "晴川", "不作答"):
+                    self.assertNotIn(withheld, result["text"])
+                exported = wb.export_result(key)
+                self.assertIn(result["text"].encode(), exported)
+            with closing(Workbench(db, model="unused")) as wb:
+                self.assertEqual(wb.status(key)["result"], result)
+                self.assertEqual(wb.export_result(key), exported)
+                self.assertIn("正文第 2 段：负责人：青松", wb.preview_desktop_source(key, 0)["text"])
+                self.assertEqual(wb.db.execute("SELECT count(*) FROM assistant_task_alerts").fetchone()[0], 1)
+            ask.assert_not_called()
+
     def test_existing_body_budget_and_precise_upload_error(self):
         at_limit = "字" * 5461 + "a"
         self.assertEqual(len(at_limit.encode()), 16 * 1024)
