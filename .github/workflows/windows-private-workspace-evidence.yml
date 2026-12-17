@@ -1,0 +1,47 @@
+name: Disposable Windows private workspace evidence
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - .github/workflows/windows-private-workspace-evidence.yml
+      - evidence/desktop/test_private_workspace_native_first_open.py
+      - evidence/desktop/test_windows_private_workspace_restart_observation.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-private-workspace-evidence-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/feat/dot-benchmark'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Original handles through first offline open
+            suite: evidence.desktop.test_private_workspace_native_first_open.NativePublishFirstOpen
+          - name: Separate process read-only external fixture witness
+            suite: evidence.desktop.test_windows_private_workspace_restart_observation.NativeRestartObservation
+    name: ${{ matrix.name }}
+    env:
+      EVIDENCE_SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Exercise three native cases without product or user workspace
+        timeout-minutes: 3
+        run: |
+          $head = git log -1 --format=%H
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw "Wrong evidence checkout" }
+          Write-Output $head
+          $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
+          $env:TMP = $env:TEMP
+          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; suite = unittest.defaultTestLoader.loadTestsFromName(os.environ['EVIDENCE_SUITE']); result = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 3 and not result.skipped else 1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
