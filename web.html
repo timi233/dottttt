@@ -119,7 +119,7 @@
 <h3 id="sourceName"></h3><button id="sourceClose" class="secondary" type="button">关闭原文</button></div>
 <p id="sourceStatus" class="muted wrap" role="status"></p>
 <form id="sourceLineForm" class="bar" novalidate hidden>
-<label for="sourceLineNumber">原文行号</label><input id="sourceLineNumber" type="text" inputmode="numeric" maxlength="6" autocomplete="off" size="6">
+<label for="sourceLineNumber" id="sourceLineLabel">原文行号</label><input id="sourceLineNumber" type="text" inputmode="numeric" maxlength="6" autocomplete="off" size="6">
 <button class="secondary" type="submit" aria-controls="sourceBody">定位</button>
 <span id="sourceLineStatus" class="muted" role="status"></span>
 </form>
@@ -250,22 +250,40 @@ function textLineRange(text,number){
  const end=lf<0?text.length:lf;
  return [start,lf>=0&&end>start&&text[end-1]==='\r'?end-1:end];
 }
-function showTextLineNavigator(text,current){
+function wordParagraphRanges(text,count){
+ // Only the sequential projection supplied by the checked Word parser.
+ // Visual wrapping and words in the document cannot define paragraph IDs.
+ if(!Number.isInteger(count)||count<0||count>512)return null;
+ if(!count)return text===''?[]:null;
+ const blocks=text.split('\n\n');
+ if(blocks.length!==count)return null;
+ let offset=0;
+ const ranges=[];
+ for(let i=0;i<blocks.length;i++){
+  const block=blocks[i],prefix='正文第 '+(i+1)+' 段：';
+  if(!block.startsWith(prefix)||/[\r\n]/.test(block))return null;
+  ranges.push([offset,offset+block.length]);offset+=block.length+2;
+ }
+ return ranges;
+}
+function showSourceNavigator(text,current,paragraphs=null){
  const form=el('sourceLineForm'),number=el('sourceLineNumber'),status=el('sourceLineStatus'),body=el('sourceBody');
+ const unit=paragraphs?'段':'行';
+ el('sourceLineLabel').textContent=paragraphs?'Word 正文段号':'原文行号';
  form.onsubmit=event=>{
   event.preventDefault();
   if(form.hidden||!current())return;
   const input=number.value.trim();
-  if(!/^[1-9][0-9]{0,5}$/.test(input)){status.textContent='请输入正整数行号。';return;}
-  const range=textLineRange(text,Number(input));
-  if(!range){status.textContent='这份原文没有第 '+input+' 行。';return;}
+  if(!/^[1-9][0-9]{0,5}$/.test(input)){status.textContent='请输入正整数'+unit+'号。';return;}
+  const range=paragraphs?paragraphs[Number(input)-1]:textLineRange(text,Number(input));
+  if(!range){status.textContent=paragraphs?'这份 Word 正文没有第 '+input+' 段。':'这份原文没有第 '+input+' 行。';return;}
   const [start,end]=range,mark=document.createElement('mark');
   mark.textContent=text.slice(start,end);mark.tabIndex=-1;
   body.replaceChildren(text.slice(0,start),mark,text.slice(end));
   mark.focus({preventScroll:true});
   const target=mark.getClientRects()[0];
   if(target)body.scrollTop+=target.top-body.getBoundingClientRect().top-body.clientHeight/3;
-  status.textContent='已定位到原文第 '+input+' 行。';
+  status.textContent=(paragraphs?'已定位到 Word 正文第 ':'已定位到原文第 ')+input+' '+unit+'。';
  };
  form.hidden=false;
 }
@@ -274,6 +292,7 @@ function clearSourcePreview(){
  sourceReturn=null;
  const lineForm=el('sourceLineForm');
  lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
+ el('sourceLineLabel').textContent='原文行号';
  el('xlsxCitationOpen').setAttribute('aria-expanded','false');
  el('xlsxCitationOpenAll').setAttribute('aria-expanded','false');
  el('xlsxVerifiedCells').hidden=true;el('xlsxVerifiedRows').replaceChildren();
@@ -392,10 +411,19 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    el('sourceStatus').textContent='已核对 SHA-256，并定位到 Word 正文第 '+citation.paragraph+' 段。';
    return;
   }
+  let wordParagraphs=null;
+  if(result.kind==='docx'&&Object.hasOwn(result,'word_locator')){
+   const locator=result.word_locator;
+   if(locator?.task_id!==taskId||locator.attachment!==index+1||locator.sha256!==file.sha256
+      ||(wordParagraphs=wordParagraphRanges(result.text,locator.paragraph_count))===null){
+    el('sourceStatus').textContent='无法核对当前 Word 原件的段号信息，未显示原文。';return;
+   }
+  }
   el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   const body=el('sourceBody');body.textContent=result.text;body.hidden=!result.text;
-  if(result.text&&!result.kind&&/\.(txt|log|md)$/i.test(file.filename))showTextLineNavigator(result.text,current);
+  if(wordParagraphs?.length)showSourceNavigator(result.text,current,wordParagraphs);
+  else if(result.text&&!result.kind&&/\.(txt|log|md)$/i.test(file.filename))showSourceNavigator(result.text,current);
   // Focus the opened original only if the reader has not moved on.
   if(result.text&&focusAtRequest===button&&document.activeElement===button)body.focus();
  }catch(error){

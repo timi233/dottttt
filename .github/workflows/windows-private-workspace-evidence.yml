@@ -11,6 +11,10 @@ on:
       - test_windows_private_first_open_storage.py
       - private_offline_session.py
       - test_private_offline_session.py
+      - windows_current_private_inspection.py
+      - test_windows_current_private_inspection.py
+      - evidence/desktop/windows_private_offline_command_trial.py
+      - evidence/desktop/test_windows_private_offline_native_tk.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,6 +44,12 @@ jobs:
             count: 4
           - name: Exercise owner-thread offline commands without a listener
             suite: test_private_offline_session.NativeCommands
+            count: 2
+          - name: Inspect current Windows workspace without writing or inheriting grants
+            suite: test_windows_current_private_inspection.NativeCurrentInspection
+            count: 6
+          - name: Verify native Windows Tk over exact private command scope
+            suite: evidence.desktop.test_windows_private_offline_native_tk.NativeWindowsDirectTk
             count: 2
     name: ${{ matrix.name }}
     env:

@@ -325,6 +325,8 @@ def mobile_attachment_browser_flow(browser, port, task_id):
     target = f"/#task={task_id}"
     preview_url = f"{home}/api/tasks/{task_id}/sources/0"
     name, body = WORKBENCH_FILES[0]
+    unread = task_alerts(port, task_id)
+    assert len(unread) == 1 and unread[0]["state"] == "unread" and unread[0]["outcome"] == "complete"
 
     def touch_target(locator):
         expect(locator).to_be_visible()
@@ -333,7 +335,7 @@ def mobile_attachment_browser_flow(browser, port, task_id):
             f"{width}px viewport: {locator} should offer a 44 by 44 CSS px touch target: {box}"
         )
 
-    def no_horizontal_overflow():
+    def no_horizontal_overflow(page):
         layout_width, scroll_width = page.evaluate(
             "() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]"
         )
@@ -408,45 +410,57 @@ def mobile_attachment_browser_flow(browser, port, task_id):
             viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True
         )
         try:
+            errors, writes = [], []
+            context.on("weberror", lambda error: errors.append(str(error.error)))
+            context.on("request", lambda req: writes.append(req.url) if req.method == "POST" else None)
             page = context.new_page()
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(home + "/assistant")
             nav = page.locator(".inline-nav a")
             expect(nav).to_have_count(3)
             for link in nav.all():
                 touch_target(link)
             touch_target(page.locator("#send"))
-            no_horizontal_overflow()
+            expect(page.locator("#send")).to_be_enabled()
+            draft = f"Synthetic unsent installation draft {width}"
+            page.locator("#prompt").fill(draft)
+            no_horizontal_overflow(page)
             page.locator('.inline-nav a[href="#desk"]').tap()
             expect(page).to_have_url(home + "/assistant#desk")
 
             notification = page.locator(f'#alerts a[href="{target}"]')
             expect(notification).to_have_count(1)
+            expect(notification).to_have_accessible_name("查看结果（新标签页）")
             touch_target(notification)
-            notification.tap()
-            expect(page).to_have_url(home + target)
-            expect(page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
-            expect(page.locator("#state")).to_have_text("已完成")
-            expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
-            no_horizontal_overflow()
+            with page.expect_popup(timeout=5000) as opened:
+                notification.tap()
+            result_page = opened.value
+            expect(result_page).to_have_url(home + target)
+            assert result_page.evaluate("window.opener === null")
+            assert not writes and task_alerts(port, task_id) == unread
+            expect(result_page.locator("#instruction")).to_have_text(WORKBENCH_TASK)
+            expect(result_page.locator("#state")).to_have_text("已完成")
+            expect(result_page.locator("#counts")).to_have_text("已就绪 3 / 3")
+            no_horizontal_overflow(result_page)
 
             for selector in ("#downloadResult", "#hashes summary", "#mobileAssistantLink"):
-                touch_target(page.locator(selector))
-            page.locator("#hashes summary").tap()
-            expect(page.locator("#hashes")).to_have_js_property("open", True)
-            source = page.get_by_role("button", name="查看原文：" + name, exact=True)
+                touch_target(result_page.locator(selector))
+            result_page.locator("#hashes summary").tap()
+            expect(result_page.locator("#hashes")).to_have_js_property("open", True)
+            source = result_page.get_by_role("button", name="查看原文：" + name, exact=True)
             touch_target(source)
-            verify_tapped_source(page, source, width)
-            no_horizontal_overflow()
-            close_source = page.locator("#sourceClose")
+            verify_tapped_source(result_page, source, width)
+            no_horizontal_overflow(result_page)
+            close_source = result_page.locator("#sourceClose")
             touch_target(close_source)
             close_source.tap()
-            expect(page.locator("#sourcePreview")).to_be_hidden()
-            page.locator("#mobileAssistantLink").tap()
-            expect(page).to_have_url(home + "/assistant")
-            expect(page.locator("#prompt")).to_be_visible()
-            no_horizontal_overflow()
+            expect(result_page.locator("#sourcePreview")).to_be_hidden()
+            result_page.locator("#mobileAssistantLink").tap()
+            expect(result_page).to_have_url(home + "/assistant")
+            expect(result_page.locator("#prompt")).to_be_visible()
+            no_horizontal_overflow(result_page)
+            expect(page).to_have_url(home + "/assistant#desk")
+            expect(page.locator("#prompt")).to_have_value(draft)
+            assert writes == [preview_url] and task_alerts(port, task_id) == unread
             assert not errors, errors
         finally:
             context.close()

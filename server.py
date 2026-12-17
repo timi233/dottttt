@@ -761,7 +761,9 @@ class Workbench:
                 paragraphs = docx_file(name, raw)
             except Problem:
                 raise Problem(409, "保存的 Word 正文无法核对，未显示原文。") from None
-            return {"kind": "docx", "text": "\n\n".join(f"正文第 {i} 段：{text}" for i, text in enumerate(paragraphs, 1))}
+            return {"kind": "docx", "text": "\n\n".join(f"正文第 {i} 段：{text}" for i, text in enumerate(paragraphs, 1)),
+                    "word_locator": {"task_id": key, "attachment": index + 1, "sha256": digest,
+                                     "paragraph_count": len(paragraphs)}}
         if not is_xlsx(name):
             return self._source_text(name, raw)
         self._validate_original_xlsx(name, raw)
