@@ -171,7 +171,7 @@ class PreviewHeadlessTests(unittest.TestCase):
         missing = replace(self.target, context=replace(self.target.context, model=None))
         model_required = dialog.DesktopPhoneSetupPreview(missing, lambda: missing, self.pick)
         self.assertFalse(model_required.can_choose)
-        self.assertEqual(model_required.notice[0], "需要现有的本机模型")
+        self.assertEqual(model_required.notice, dialog._START)
         self.choose_all()
         with patch.object(dialog, "_launch", side_effect=lambda fn: fn()), \
              patch.object(dialog, "check_desktop_phone_setup", side_effect=ValueError(_PRIVATE)):
@@ -233,10 +233,21 @@ class PreviewHeadlessTests(unittest.TestCase):
         panel._buttons = {role: Mock() for role in _ROLES}
         panel._choices = {role: variable() for role in _ROLES}
         panel._check, panel._readiness, panel._copy_checklist, panel._copy_bar = (Mock() for _ in range(4))
+        panel._advanced_panel, panel._advanced_toggle, panel._heading_label = (Mock() for _ in range(3))
         panel._copy_bar.winfo_manager.return_value = ""
+        panel._advanced_panel.winfo_manager.return_value = ""
+        panel._advanced_visible = False
+        panel._pick("certificate")
+        self.assertEqual(self.picks, [], "a collapsed picker must not start native file selection")
+        with patch.object(self.state, "begin") as ensure_not_started:
+            panel._begin()
+            ensure_not_started.assert_not_called()
+        panel._toggle_advanced()
+        self.assertTrue(panel._advanced_visible)
+        self.assertEqual(self.picks, [])
         self.state.pick("private_key")
         panel._render()
-        panel._choices["private_key"].set.assert_called_once_with("已选择")
+        panel._choices["private_key"].set.assert_called_with("已选择")
         panel._check.configure.assert_called_with(state="disabled")
         with patch.object(dialog, "_launch", side_effect=lambda fn: fn()),              patch.object(dialog, "check_desktop_phone_setup", return_value=SafeOnlyResult()):
             self.choose_all()
@@ -372,8 +383,13 @@ class NativeSetupPreviewTk(unittest.TestCase):
             panel = self.window._phone_setup_dialog
             self._watch_panel(panel)
             self.assertIsNone(self.window._mobile_dialog)
-            self.assertEqual(panel._heading.get(), "尚未检查")
+            self.assertEqual(panel._heading.get(), "手机尚未连接")
+            self.assertIn("无需准备证书或模型", panel._intro.cget("text"))
+            self.assertFalse(panel._advanced_panel.winfo_manager())
+            self.assertFalse(panel._check.winfo_viewable())
             self.assertIn("disabled", panel._check.state())
+            panel._advanced_toggle.invoke()
+            self.pump(panel._check.winfo_viewable)
             pick.assert_not_called()
             for role in _ROLES:
                 panel._buttons[role].invoke()
@@ -417,7 +433,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             width, height = panel.window.minsize()
             panel.window.geometry(f"{width}x{height}")
             self.root.update()
-            for control in (panel._readiness, panel._check):
+            for control in (panel._readiness, panel._back, panel._advanced_toggle):
                 self.assertTrue(control.winfo_viewable())
                 self.assertGreaterEqual(control.winfo_height(), control.winfo_reqheight())
                 self.assertLessEqual(control.winfo_rooty() + control.winfo_height(),
@@ -468,8 +484,23 @@ class NativeSetupPreviewTk(unittest.TestCase):
                     self.assertEqual(panel._readiness.cget("text"), "检查本机工作区")
                     self.assertFalse(panel.preview.can_check)
                     self.assertEqual(panel.preview.can_choose, configured)
-                    self.assertIn("模型", panel._detail.get())
-                    self.assertIn("未验证" if configured else "不会验证", panel._detail.get())
+                    self.assertIn("无需准备证书或模型", panel._intro.cget("text"))
+                    self.assertEqual(panel._heading.get(), "手机尚未连接")
+                    self.assertFalse(panel._check.winfo_viewable())
+                    advanced = panel._advanced_toggle
+                    advanced.focus_force()
+                    self.root.update()
+                    advanced.event_generate("<KeyPress-space>", when="tail")
+                    advanced.event_generate("<KeyRelease-space>", when="tail")
+                    self.pump(panel._check.winfo_viewable)
+                    self.assertEqual(panel._buttons["certificate"].instate(["!disabled"]), configured)
+                    self.assertTrue(panel._check.instate(["disabled"]))
+                    advanced.event_generate("<KeyPress-space>", when="tail")
+                    advanced.event_generate("<KeyRelease-space>", when="tail")
+                    self.pump(lambda: not panel._check.winfo_viewable())
+                    for operation in (pick, inspect, certificates, pairing):
+                        operation.assert_not_called()
+                    self.assertEqual(self.root.clipboard_get(), "synthetic clipboard marker")
                     action = panel._readiness
                     action.focus_force()
                     self.root.update()
@@ -624,6 +655,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             self.window.mobile_button.invoke()
             panel = self.window._phone_setup_dialog
             self._watch_panel(panel)
+            panel._advanced_toggle.invoke()
             panel._buttons["private_key"].invoke()
             self.assertEqual(panel._heading.get(), "未选择文件")
             self.assertEqual(panel._choices["private_key"].get(), "未选择")

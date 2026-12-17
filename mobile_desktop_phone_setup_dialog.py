@@ -13,11 +13,12 @@ from mobile_desktop_phone_setup import (
 
 _FIELDS = (("certificate", "服务证书"), ("private_key", "私钥文件"), ("trust_bundle", "信任文件"))
 _ROLES = frozenset(name for name, _ in _FIELDS)
-_START = ("尚未检查", "本机模型的可用性未验证。选择三个已有文件后可做离线证书检查；自签证书可同时作为信任文件。")
+_START = ("手机尚未连接", "可以检查当前会话的本机工作区，也可以直接返回桌面。")
+_TLS_HELP = "可选的离线证书检查。它不会开通手机续聊；自签证书可同时作为信任文件。"
 _CHECKING = ("正在进行本机检查", "不会连接手机或模型。关闭窗口会丢弃本次结果。")
 _STALE = ("当前会话已变化", "本次选择及结果已丢弃。关闭后，在新会话中重新打开设置检查。")
 _FAILED = ("未能完成检查", "请稍后再试。没有启动服务，也没有配对。")
-_NO_MODEL = ("需要现有的本机模型", "当前桌面服务未配置模型。仍可检查本机工作区；这里不会连接手机，也不会验证模型可用性。")
+_NO_MODEL = "未配置本机模型，暂不能做离线证书检查。检查本机工作区不受影响。"
 
 
 @dataclass(frozen=True, repr=False)
@@ -134,7 +135,7 @@ class DesktopPhoneSetupPreview:
         self._pending = self.checklist = None
         self._model_missing = not target.context.model
         self.closed = self.stale = False
-        self.notice = _NO_MODEL if self._model_missing else _START
+        self.notice = _START
 
     @property
     def busy(self):
@@ -201,7 +202,7 @@ class DesktopPhoneSetupPreview:
             self.notice = ("未选择文件", "没有保留这一项。可继续选择，也可以直接关闭。")
             return False
         self._paths[role] = selected
-        self.notice = _START
+        self.notice = ("文件已选择", "可手动检查已有证书，也可以直接返回桌面。")
         return True
 
     def begin(self):
@@ -287,6 +288,7 @@ class DesktopPhoneSetupDialog:
                 filetypes=(("PEM / CRT / KEY", "*.pem *.crt *.key *.cer"), ("所有文件", "*")))
 
         self.preview = DesktopPhoneSetupPreview(target, current_target, choose_file)
+        self._advanced_visible = False
         shell = ttk.Frame(win, padding=(16, 12))
         shell.pack(fill="both", expand=True)
         # Reserve the full action strip first. Long results or a larger system
@@ -296,11 +298,11 @@ class DesktopPhoneSetupDialog:
         self._copy_checklist = ttk.Button(self._copy_bar, text="复制核对清单", command=self._copy_readiness)
         self._copy_checklist.pack(side="right")
         bar.pack(side="bottom", fill="x", pady=(10, 0))
-        ttk.Button(bar, text="关闭", command=self.close).pack(side="right")
-        self._check = ttk.Button(bar, text="仅检查此会话", command=self._begin)
-        self._check.pack(side="right", padx=(0, 8))
-        self._readiness = ttk.Button(bar, text="检查本机工作区", command=self._begin_readiness)
+        self._readiness = ttk.Button(bar, text="检查本机工作区", command=self._begin_readiness,
+                                     default="active")
         self._readiness.pack(side="left")
+        self._back = ttk.Button(bar, text="返回桌面", command=self.close)
+        self._back.pack(side="right")
         region = ttk.Frame(shell)
         region.pack(fill="both", expand=True)
         canvas = self._scroll = tk.Canvas(region, width=410, height=400, borderwidth=0,
@@ -322,9 +324,15 @@ class DesktopPhoneSetupDialog:
         ttk.Label(body, text="手机续聊设置检查", font=("TkDefaultFont", 15, "bold")).pack(anchor="w", pady=(3, 5))
         ttk.Label(body, text="当前会话：" + _short_title(target.title), wraplength=410,
                   justify="left").pack(anchor="w")
-        ttk.Label(body, text="只核对现有会话和证书，不验证手机连接或模型可用性。不会启动服务、导入信任或配对设备。",
-                  wraplength=410, justify="left").pack(anchor="w", pady=(4, 10))
-        files = ttk.LabelFrame(body, text="已有 TLS 文件", padding=(9, 6))
+        self._intro = ttk.Label(body, text="此界面不能配对手机。检查本机工作区无需准备证书或模型。",
+                                wraplength=390, justify="left")
+        self._intro.pack(anchor="w", pady=(4, 10))
+        self._advanced_toggle = ttk.Button(body, command=self._toggle_advanced)
+        self._advanced_toggle.pack(anchor="w")
+        self._advanced_panel = ttk.Frame(body)
+        ttk.Label(self._advanced_panel, text=_TLS_HELP if self.preview.can_choose else _NO_MODEL,
+                  wraplength=390, justify="left").pack(anchor="w", pady=(4, 6))
+        files = ttk.LabelFrame(self._advanced_panel, text="已有 TLS 文件", padding=(9, 6))
         files.pack(fill="x")
         files.columnconfigure(1, weight=1)
         self._choices, self._buttons = {}, {}
@@ -334,23 +342,34 @@ class DesktopPhoneSetupDialog:
             ttk.Label(files, textvariable=variable).grid(row=index, column=1, sticky="w", pady=3)
             button = self._buttons[role] = ttk.Button(files, text="选取…", command=lambda r=role: self._pick(r))
             button.grid(row=index, column=2, sticky="e", pady=3)
-        ttk.Label(body, text="连接目标：本机 127.0.0.1 · 端口尚未分配").pack(anchor="w", pady=(8, 1))
-        ttk.Label(body, text="设备状态：尚未配对").pack(anchor="w")
+        self._check = ttk.Button(self._advanced_panel, text="检查已有证书", command=self._begin)
+        self._check.pack(anchor="e", pady=(6, 0))
         self._heading, self._detail = tk.StringVar(master=win), tk.StringVar(master=win)
-        ttk.Label(body, textvariable=self._heading, font=("TkDefaultFont", 10, "bold")).pack(anchor="w", pady=(8, 1))
+        self._heading_label = ttk.Label(body, textvariable=self._heading, font=("TkDefaultFont", 10, "bold"))
+        self._heading_label.pack(anchor="w", pady=(8, 1))
         self._detail_label = ttk.Label(body, textvariable=self._detail, wraplength=390, justify="left")
         self._detail_label.pack(anchor="w")
         self._render()
+        self._readiness.focus_set()
         self._timer = win.after(100, self._pump)
 
+    def _toggle_advanced(self):
+        if self.preview.closed or self.preview.stale or self.preview.busy:
+            return
+        self._advanced_visible = not self._advanced_visible
+        self._render()
+        self._advanced_toggle.focus_set()
+
     def _pick(self, role):
-        self.preview.pick(role)
-        if not self.preview.closed:
-            self._render()
+        if self._advanced_visible:
+            self.preview.pick(role)
+            if not self.preview.closed:
+                self._render()
 
     def _begin(self):
-        self.preview.begin()
-        self._render()
+        if self._advanced_visible:
+            self.preview.begin()
+            self._render()
 
     def _begin_readiness(self):
         self.preview.begin_readiness()
@@ -377,10 +396,19 @@ class DesktopPhoneSetupDialog:
     def _render(self):
         self._heading.set(self.preview.notice[0])
         self._detail.set(self.preview.notice[1])
+        if self.preview.stale:
+            self._advanced_visible = False
+        self._advanced_toggle.configure(
+            text="收起离线证书检查" if self._advanced_visible else "展开离线证书检查（可选）",
+            state="normal" if self.preview.can_check_readiness else "disabled")
+        if self._advanced_visible and not self._advanced_panel.winfo_manager():
+            self._advanced_panel.pack(fill="x", before=self._heading_label)
+        elif not self._advanced_visible and self._advanced_panel.winfo_manager():
+            self._advanced_panel.pack_forget()
         for role, button in self._buttons.items():
             self._choices[role].set("已选择" if self.preview.chosen(role) else "未选择")
-            button.configure(state="normal" if self.preview.can_choose else "disabled")
-        self._check.configure(state="normal" if self.preview.can_check else "disabled")
+            button.configure(state="normal" if self._advanced_visible and self.preview.can_choose else "disabled")
+        self._check.configure(state="normal" if self._advanced_visible and self.preview.can_check else "disabled")
         self._readiness.configure(state="normal" if self.preview.can_check_readiness else "disabled")
         has_checklist = self.preview.checklist is not None
         self._copy_checklist.configure(state="normal" if has_checklist else "disabled")

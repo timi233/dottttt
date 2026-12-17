@@ -227,13 +227,14 @@ def _run_product_ui(profile):
             try:
                 _ui_check(monotonic() < deadline, "setup_panel_mapping_timeout")
                 if not (panel.window.winfo_viewable() and panel._readiness.winfo_viewable()
-                        and panel._check.winfo_viewable()):
+                        and panel._advanced_toggle.winfo_viewable() and panel._back.winfo_viewable()):
                     root.after(25, panel_mapped, panel)
                     return
                 _ui_check(str(panel.window.title()) == "手机续聊设置检查", "setup_panel_title")
                 _ui_check(str(panel._readiness.cget("text")) == "检查本机工作区", "readiness_action_label")
                 _ui_check(panel._readiness.instate(["!disabled"]), "readiness_action_disabled")
-                _ui_check(panel._check.instate(["disabled"]), "certificate_action_enabled")
+                _ui_check(not panel._advanced_panel.winfo_manager() and not panel._check.winfo_viewable()
+                          and panel._check.instate(["disabled"]), "certificate_action_enabled")
                 no_pairing_or_files(panel)
                 clipboard_untouched()
                 _ui_check(panel._copy_checklist.instate(["disabled"]) and not panel._copy_bar.winfo_manager(),
