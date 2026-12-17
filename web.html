@@ -481,6 +481,17 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   const result=await response.json();
   if(typeof result.text!=='string')throw Error();
   if(!current())return;
+  let wordParagraphs=null;
+  if(citation||(result.kind==='docx'&&Object.hasOwn(result,'word_locator'))){
+   const locator=result.word_locator;
+   // Same-name originals can contain identical quoted paragraphs. Match the
+   // service's checked source receipt before revealing any surrounding text.
+   if(result.kind!=='docx'||locator?.task_id!==taskId||locator.attachment!==index+1
+      ||locator.sha256!==file.sha256
+      ||(wordParagraphs=wordParagraphRanges(result.text,locator.paragraph_count))===null){
+    el('sourceStatus').textContent='无法核对当前 Word 原件的段号信息，未显示原文。';return;
+   }
+  }
   if(citation){
    // A slow Word preview still marks the cited text, but must not take focus
    // back from someone who navigated elsewhere while the read was in flight.
@@ -491,14 +502,6 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    }
    el('sourceStatus').textContent='已核对 SHA-256，并定位到 Word 正文第 '+citation.paragraph+' 段。';
    return;
-  }
-  let wordParagraphs=null;
-  if(result.kind==='docx'&&Object.hasOwn(result,'word_locator')){
-   const locator=result.word_locator;
-   if(locator?.task_id!==taskId||locator.attachment!==index+1||locator.sha256!==file.sha256
-      ||(wordParagraphs=wordParagraphRanges(result.text,locator.paragraph_count))===null){
-    el('sourceStatus').textContent='无法核对当前 Word 原件的段号信息，未显示原文。';return;
-   }
   }
   el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';

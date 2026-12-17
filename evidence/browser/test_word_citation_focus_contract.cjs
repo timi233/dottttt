@@ -72,14 +72,16 @@ function fixture() {
     isWorkbook: name => name.endsWith('.xlsx'),
     fetch: (url, options) => new Promise(resolve => calls.push({ url, options, resolve })),
   });
-  vm.runInContext(web.slice(start, end), ctx, { filename: 'web.html/source-handlers' });
+  const ranges=web.slice(web.indexOf('function wordParagraphRanges('),web.indexOf('function sourceFindHits('));
+  vm.runInContext(ranges+web.slice(start, end), ctx, { filename: 'web.html/source-handlers' });
   return {
     el, calls, document,
     show(task) { ctx.selected = task.batch_id; ctx.drawSources(task, false); ctx.drawWordCitations(task, false); },
     citations() { return el('wordCitationLinks').children; },
-    async send(index, text) {
+    async send(index, text, locator={task_id: 'a'.repeat(32), attachment: 2,
+                                      sha256: 'e'.repeat(64), paragraph_count: 3}) {
       // Deliver even if aborted, to check the task/generation fence too.
-      calls[index].resolve({ ok: true, json: async () => ({ kind: 'docx', text }) });
+      calls[index].resolve({ ok: true, json: async () => ({ kind: 'docx', text, ...(locator ? {word_locator: locator} : {}) }) });
       await new Promise(resolve => setImmediate(resolve));
     },
   };
@@ -166,4 +168,34 @@ test('same-file proof changes cancel the old request and retire its button even 
   assert.equal(h.el('sourcePreview').hidden, true);
   assert.equal(h.el('sourceBody').textContent, '');
   assert.equal(h.citations().length, 2);
+});
+
+
+test('citation reveals only the requested Word original even when three same-name files share a quote', async () => {
+  const h=fixture(), t=task('a'), shared='负责人：南组', sha='f'.repeat(64);
+  t.result.files.push({filename:'交接.docx',sha256:sha});
+  t.result.word_citations.sources.forEach(source=>{source.quote=shared;source.paragraph=3;});
+  t.result.word_citations.sources.push({attachment:3,paragraph:3,quote:shared,sha256:sha});
+  h.show(t);
+  const open=h.citations()[2], valid={task_id:t.batch_id,attachment:3,sha256:sha,paragraph_count:3};
+  const original=second.replace('南组交接','三号原件的说明');
+  const unrelated=second.replace('南组交接','其他原件的说明');
+  let n=0;
+  for(const [locator, text] of [
+    [null,unrelated], [{...valid,task_id:'b'.repeat(32)},unrelated],
+    [{...valid,attachment:2},unrelated], [{...valid,sha256:t.result.files[1].sha256},unrelated],
+    [{...valid,paragraph_count:4},original], [valid,original.replace('正文第 2 段','正文第 1 段')],
+  ]){
+    open.focus();open.onclick();await h.send(n++,text,locator);
+    assert.equal(h.el('sourceBody').hidden,true);
+    assert.equal(h.el('sourceBody').textContent,'');
+    assert.equal(mark(h),undefined);
+    assert.doesNotMatch(h.el('sourceStatus').textContent,/已核对/);
+  }
+  open.focus();open.onclick();await h.send(n++,original,valid);
+  assert.equal(h.el('sourceBody').textContent,original);
+  assert.equal(mark(h).textContent,'正文第 3 段：'+shared);
+  assert.equal(h.document.activeElement,mark(h));
+  assert.equal(h.calls.length,n);
+  assert.ok(h.calls.every(call=>call.url==='/api/tasks/'+t.batch_id+'/sources/2'));
 });

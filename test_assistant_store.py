@@ -1,7 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from assistant_store import AssistantStore
 
@@ -139,6 +142,79 @@ class AssistantStoreTests(unittest.TestCase):
         for key, choice in [(one["id"], False), (two["id"], True), (one["id"], 1), ("bad", True)]:
             with self.assertRaises(ValueError):
                 self.store.decide(key, choice)
+
+
+class AssistantSchemaInitializationTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.path = root / "private.db"
+
+    def test_interrupted_wal_schema_rolls_back_new_tables_and_preserves_existing_rows(self):
+        connect = sqlite3.connect
+        record = {"id": "saved", "text": "legacy preference", "created_at": "2030-01-01T00:00:00Z"}
+        schema_query = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name"
+        with closing(connect(self.path, isolation_level=None)) as previous:
+            self.assertEqual(previous.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            previous.execute(
+                "CREATE TABLE assistant_memory("
+                "id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL)"
+            )
+            previous.execute("INSERT INTO assistant_memory VALUES (:id,:text,:created_at)", record)
+            original_schema = previous.execute(schema_query).fetchall()
+            attempted, opened = [], []
+
+            def authorize(action, target, *_):
+                if action == sqlite3.SQLITE_CREATE_TABLE:
+                    attempted.append(target)
+                    if target == "assistant_reminders":
+                        return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            def faulted_connect(*args, **kwargs):
+                connection = connect(*args, **kwargs)
+                opened.append(connection)
+                connection.set_authorizer(authorize)
+                return connection
+
+            with patch("assistant_store.sqlite3.connect", new=faulted_connect):
+                with self.assertRaises(sqlite3.DatabaseError) as denied:
+                    AssistantStore(self.path)
+            self.assertEqual(denied.exception.sqlite_errorcode, sqlite3.SQLITE_AUTH)
+            self.assertIn("assistant_threads", attempted)
+            self.assertIn("assistant_reminders", attempted)
+            [failed_connection] = opened
+            with self.assertRaises(sqlite3.ProgrammingError):
+                failed_connection.execute("SELECT 1")
+            self.assertEqual(previous.execute(schema_query).fetchall(), original_schema)
+            self.assertEqual(previous.execute("SELECT * FROM assistant_memory").fetchall(),
+                             [tuple(record.values())])
+
+            with closing(AssistantStore(self.path)) as recovered:
+                self.assertEqual(recovered.memory(), [record])
+                thread_id = recovered.new_thread("recovered")["id"]
+                recovered.append(thread_id, "user", "the new schema is usable")
+                self.assertEqual(recovered.history(thread_id)[0]["text"], "the new schema is usable")
+
+    def test_warm_wal_schema_does_not_reserve_writer_and_keeps_saved_data(self):
+        connect = sqlite3.connect
+        with closing(connect(self.path, isolation_level=None)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            with closing(AssistantStore(self.path)) as original:
+                record = original.save_memory("before the other writer commits")
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE assistant_memory SET text=? WHERE id=?", ("committed later", record["id"]))
+
+            def connect_without_waiting(*args, **kwargs):
+                return connect(*args, **{**kwargs, "timeout": 0})
+
+            try:
+                with patch("assistant_store.sqlite3.connect", new=connect_without_waiting):
+                    with closing(AssistantStore(self.path)) as warm:
+                        self.assertEqual(warm.memory(), [record])
+                        writer.commit()
+                        self.assertEqual(warm.memory(), [{**record, "text": "committed later"}])
+            finally:
+                writer.rollback()
 
 
 if __name__ == "__main__":

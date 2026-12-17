@@ -98,8 +98,9 @@ class AssistantStore:
     def _initialize_schema(self):
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
-        self._db.execute(TASK_ALERT_SCHEMA)
-        self._db.executescript("""
+        # Keep fresh/upgrade DDL atomic. A deferred transaction allows a
+        # warm workspace to initialize without reserving the writer lock.
+        self._db.executescript("BEGIN;\n" + TASK_ALERT_SCHEMA + ";\n" + """
             CREATE TABLE IF NOT EXISTS assistant_threads(
               id TEXT PRIMARY KEY,title TEXT NOT NULL,created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS assistant_messages(
@@ -173,6 +174,7 @@ class AssistantStore:
             CREATE TABLE IF NOT EXISTS assistant_drafts(
               id TEXT PRIMARY KEY,text TEXT NOT NULL,created_at TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected')));
+            COMMIT;
         """)
 
     def close(self):
