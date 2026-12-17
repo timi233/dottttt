@@ -1255,16 +1255,21 @@ class Workbench:
         return registered
 
     def _claim(self):
-        with self.lock:
-            row = self.db.execute("""SELECT w.id,w.thread,f.scope AS feishu_scope
+        def claim(db):
+            row = db.execute("""SELECT w.id,w.thread,f.scope AS feishu_scope
                    FROM workbench_tasks w JOIN batches b ON b.id=w.id
                    LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
                    WHERE w.outcome IS NULL AND b.state='queued' ORDER BY w.rowid LIMIT 1""").fetchone()
             if not row:
                 return None
             scope = self._task_scope(row)
-            self.db.execute("UPDATE workbench_tasks SET outcome='running' WHERE id=?", (row["id"],))
+            db.execute("UPDATE workbench_tasks SET outcome='running' WHERE id=?", (row["id"],))
             return row["id"], scope
+
+        # Only the pre-execution claim is repeatable: no job is handed to
+        # _process unless its running transition committed. The normal queue
+        # scan will revisit an unclaimed row after contention clears.
+        return self._short_worker_db_access(claim)
 
     def _batch_in_this_lifetime(self, key, scope):
         # This only fences off pre-boot batches from the existing model
@@ -1420,9 +1425,9 @@ class Workbench:
                    boundary + "\n\n".join(excerpts))
         return {"mode": "local-model" if model is not None else "offline", "text": out, "files": manifest}, None
 
-    def _short_terminal_write(self, run, deadline=None):
-        # Poll the owner lock as well as the database writer, so stopping
-        # settlement never waits for a busy SQLite connection or HTTP reader.
+    def _short_worker_db_access(self, run, deadline=None):
+        # Bound background lock acquisition during both claim and settlement.
+        # Foreground callers retain their configured SQLite timeout.
         interval = _TERMINAL_WRITE_POLL_S
         if deadline is not None:
             interval = min(interval, deadline - monotonic())
@@ -1499,7 +1504,7 @@ class Workbench:
 
         deadline = monotonic() + _TERMINAL_WRITE_BUDGET_S
         while not self.stop.is_set() and monotonic() < deadline:
-            settled = self._short_terminal_write(store, deadline)
+            settled = self._short_worker_db_access(store, deadline)
             if settled is not None:
                 return settled
             self.stop.wait(max(0, min(_TERMINAL_WRITE_POLL_S, deadline - monotonic())))
@@ -1520,7 +1525,7 @@ class Workbench:
                     db.rollback()
 
         while not self.stop.is_set():
-            if self._short_terminal_write(writable) is True:
+            if self._short_worker_db_access(writable) is True:
                 break
             self.stop.wait(_TERMINAL_WRITE_POLL_S)
         return False
@@ -1582,8 +1587,14 @@ class Handler(BaseHTTPRequestHandler):
                 digest = base64.b64encode(hashlib.sha256(resource).digest()).decode()
                 policy += f"; {tag}-src 'sha256-{digest}'"
         self.send_header("Content-Security-Policy", policy)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            # The handler may already have committed. Closing the peer's
+            # connection is not a store error and must not emit a second status.
+            # A missing receipt remains unconfirmed for the client.
+            self.close_connection = True
 
     def download_markdown(self, body, name):
         # Names are fixed server constants, never taken from task data.

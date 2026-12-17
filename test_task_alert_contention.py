@@ -347,7 +347,7 @@ class TaskAlertContentionTests(unittest.TestCase):
                 raise error
 
             with self.assertRaisesRegex(sqlite3.OperationalError, "non-contention failure"):
-                owner._short_terminal_write(storage_failure)
+                owner._short_worker_db_access(storage_failure)
             self.assertEqual(seen, [0])
             self.assertEqual(owner.db.execute("PRAGMA busy_timeout").fetchone()[0], 123)
 
