@@ -46,6 +46,15 @@ jobs:
       - name: Verify offline ordinary backend startup ordering on disposable NTFS (no grant)
         timeout-minutes: 2
         run: python -S -B -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_offline_backend_prebinding.OfflineBackendPrebinding')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 5 and not result.skipped else 1)"
+      - name: Verify fresh private workspace and SQLite lease on disposable NTFS (no grant)
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          # Use the runner's disposable temp, not a desktop profile or installed app.
+          $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
+          $env:TMP = $env:TEMP
+          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_fresh_private_workspace_probe.FreshWorkspace')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 11 and not result.skipped else 1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify post-start owner readiness on a disposable NTFS workspace (no grant)
         timeout-minutes: 2
         run: python -S -B -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_offline_owner_readiness.OfflineOwnerReadiness')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 6 and not result.skipped else 1)"
