@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-private-workspace-evidence.yml
       - evidence/desktop/test_private_workspace_native_first_open.py
+      - evidence/desktop/test_private_same_call_final_guard.py
       - evidence/desktop/test_windows_private_workspace_restart_observation.py
   workflow_dispatch:
 permissions:
@@ -23,6 +24,8 @@ jobs:
         include:
           - name: Original handles through first offline open
             suite: evidence.desktop.test_private_workspace_native_first_open.NativePublishFirstOpen
+          - name: Verified final handles in the same creation call
+            suite: evidence.desktop.test_private_same_call_final_guard.SameCallFinalGuard
           - name: Separate process read-only external fixture witness
             suite: evidence.desktop.test_windows_private_workspace_restart_observation.NativeRestartObservation
     name: ${{ matrix.name }}

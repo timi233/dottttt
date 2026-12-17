@@ -26,6 +26,21 @@ import test_mobile_windows_owned_sqlite_scope as scope
 import test_windows_private_workspace_creation as provision_fixture
 
 
+@contextmanager
+def _phase(events, name):
+    """Record only a fixed operation label and numeric error, not OS paths."""
+    events.append((name, "entered"))
+    try:
+        yield
+    except (OSError, ValueError, sqlite3.Error) as error:
+        values = (getattr(error, "winerror", None), getattr(error, "errno", None),
+                  getattr(error, "sqlite_errorcode", None))
+        events.append((name, type(error).__name__, *(n if type(n) is int else None for n in values)))
+        raise
+    else:
+        events.append((name, "returned"))
+
+
 class _FirstOpen:
     """Internal witness, not authorization on disk or a transport credential."""
 
@@ -171,6 +186,20 @@ class PortableFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
 
 
 class FirstOpenScope(unittest.TestCase):
+    def test_diagnostics_record_only_phase_and_codes_and_preserve_failure(self):
+        events = []
+        sentinel = OSError(13, "synthetic potentially sensitive path")
+        sentinel.winerror = 5
+        with self.assertRaises(OSError) as error:
+            with _phase(events, "MoveFileExW_no_replace"):
+                raise sentinel
+        self.assertIs(error.exception, sentinel)
+        with _phase(events, "verify_pair"):
+            pass
+        self.assertEqual(events, [("MoveFileExW_no_replace", "entered"),
+                                  ("MoveFileExW_no_replace", "PermissionError", 5, 13, None),
+                                  ("verify_pair", "entered"), ("verify_pair", "returned")])
+
     def setUp(self):
         self.app = Path("this-path-is-never-opened")
         self.epoch = 0
@@ -239,7 +268,7 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
     def setUp(self):
         provision_fixture.NativeWindowsFreshCreation.setUp(self)
         self.root, self.app, self.lease = self.slot, self.slot / creation._APP, self.slot / creation._LEASE
-        self.effects, self.events = [], []
+        self.effects, self.events, self.diagnostics = [], [], []
         for target, member in ((socket, "getaddrinfo"), (socket, "create_connection"),
                                (ssl, "SSLContext"), (server, "ask_model")):
             self.enterContext(patch.object(target, member, side_effect=self._deny))
@@ -257,6 +286,13 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
     def capture(self, custody, real_paths):
         _, volume, parent_current = custody.enter_context(creation._held_vendor(self.api, self.vendor))
         init, verify = creation._initialize_pair, creation._verify_published
+        native_publish = creation._NativeCreation.publish
+
+        def traced(name, run):
+            def observe(*args, **opts):
+                with _phase(self.diagnostics, name):
+                    return run(*args, **opts)
+            return observe
         with ExitStack() as bridge:
             carried, result = [], []
 
@@ -269,7 +305,7 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
                     _reviewed_path(self.api, h, str(path), directory=i == 0)
                     carried.append((h, self.api.identity(h)))
                 self.events.append("bridge acquired under staging guard")
-                return init(app, lease, current)
+                return traced("initialize_pair", init)(app, lease, current)
 
             def published(api, slot, expected, marker, sid, published_volume, parent):
                 self.assertEqual(slot, self.root)
@@ -279,12 +315,14 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
                 # published directory and two files, not just read back a
                 # possibly copied marker. Then pin the no-delete final paths.
                 for i, (path, (h, identity)) in enumerate(zip((slot, self.app, self.lease), carried)):
-                    _reviewed_path(self.api, h, str(path), directory=i == 0)
-                    self.assertEqual(self.api.identity(h), identity)
-                    self.assertTrue(_private_sddl(self.api.sddl(h), sid, directory=i == 0))
-                checked = custody.enter_context(real_paths(slot))
-                _, matches = custody.enter_context(scope._anchors(slot, scope._Expected(slot, expected)))
-                verify(api, slot, expected, marker, sid, published_volume, parent)
+                    with _phase(self.diagnostics, ("bridge_final_dir", "bridge_final_app", "bridge_final_lease")[i]):
+                        _reviewed_path(self.api, h, str(path), directory=i == 0)
+                        self.assertEqual(self.api.identity(h), identity)
+                        self.assertTrue(_private_sddl(self.api.sddl(h), sid, directory=i == 0))
+                with _phase(self.diagnostics, "pin_final"):
+                    checked = custody.enter_context(real_paths(slot))
+                    _, matches = custody.enter_context(scope._anchors(slot, scope._Expected(slot, expected)))
+                traced("verify_published_unchanged", verify)(api, slot, expected, marker, sid, published_volume, parent)
 
                 def current():
                     parent_current()
@@ -294,9 +332,15 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
                 result.append(_FirstOpen(self.app, current))
                 self.events.append("final no-delete guards bound to originals")
 
-            with patch.object(creation, "_initialize_pair", initialized), \
-                    patch.object(creation, "_verify_published", published), \
-                    patch.object(sqlite3, "connect", self.real_connect):
+            with ExitStack() as traced_calls:
+                for owner, name, wrapper in (
+                        (creation, "_initialize_pair", initialized),
+                        (creation, "_verify_published", traced("enter_final_verify", published)),
+                        (creation, "_verify_headers", traced("verify_headers", creation._verify_headers)),
+                        (creation, "_verify_pair", traced("verify_pair", creation._verify_pair)),
+                        (creation._NativeCreation, "publish", traced("MoveFileExW_no_replace", native_publish)),
+                        (sqlite3, "connect", self.real_connect)):
+                    traced_calls.enter_context(patch.object(owner, name, wrapper))
                 status = creation.create_windows_private_workspace(confirmed=True)
             self.events.append(status)
         # Outcome is not sufficient. The actual callback must have delivered
@@ -305,14 +349,15 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
         return result[0] if len(result) == 1 and status == "created_local_only" else None
 
     def test_original_objects_bridge_publish_and_start_same_real_backend(self):
-        self.assertEqual(self._serve_new(self.capture)[0], 8765, self.events)
+        self.assertEqual(self._serve_new(self.capture)[0], 8765, (self.events, self.diagnostics))
         self.assertEqual(self.events, ["bridge acquired under staging guard",
                                        "final no-delete guards bound to originals", "created_local_only"])
         self.assertEqual(self._serve_new(self.capture), (None, ["capture attempted", "capture denied"]))
 
     def test_actual_constructor_fault_releases_native_owner_before_exit(self):
         self.assertIsNone(self._serve_new(self.capture, fail_workbench=True)[0])
-        self.assertEqual(self.events[-2:], ["final no-delete guards bound to originals", "created_local_only"])
+        self.assertEqual(self.events[-2:], ["final no-delete guards bound to originals", "created_local_only"],
+                         self.diagnostics)
         self.assertEqual(self._serve_new(self.capture), (None, ["capture attempted", "capture denied"]))
 
     def test_forged_status_cannot_start_even_if_published_files_look_valid(self):
