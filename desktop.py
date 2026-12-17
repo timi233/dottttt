@@ -423,11 +423,14 @@ class Desktop:
             return
         epoch = self._source_epoch
 
+        def still_selected():
+            return (self._source_epoch == epoch and self._source_set == bound
+                    and self.source_selection.current() == index)
+
         def show(text):
             # The picker remains usable while reading an original. If the
             # owner changes their mind, do not open a stale source popup.
-            if (self._source_epoch != epoch or self._source_set != bound
-                    or self.source_selection.current() != index):
+            if not still_selected():
                 self.status.set("已切换附件或任务，未打开上一份原文。")
                 self.paint()
                 return
@@ -439,6 +442,48 @@ class Desktop:
                       wraplength=560).pack(anchor="w", padx=10, pady=6)
             ttk.Label(popup, text="已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
             view = ScrolledText(popup, wrap="word", padx=6, pady=6)
+            line_entry = None
+            if text and Path(name).suffix.lower() in (".txt", ".log", ".md"):
+                # These are LF-delimited original records, not wrapped display
+                # rows. Do not count the Text widget's implicit final newline.
+                separators = text.count("\n")
+                count = separators + (not text.endswith("\n"))
+                controls = ttk.Frame(popup)
+                controls.pack(fill="x", padx=10, pady=(6, 0))
+                ttk.Label(controls, text="原文行号").pack(side="left")
+                line_entry = ttk.Entry(controls, width=7)
+                line_entry.pack(side="left", padx=6)
+                message = self.tk.StringVar(master=popup)
+                ttk.Label(popup, textvariable=message, wraplength=560).pack(anchor="w", padx=10)
+                view.tag_configure("source_line", background="#d3e9da", foreground="#172a1e")
+
+                def jump(_event=None):
+                    view.tag_remove("source_line", "1.0", "end")
+                    if not still_selected():
+                        message.set("已切换附件或任务，请重新打开原文。")
+                        return "break"
+                    raw = line_entry.get().strip()
+                    if re.fullmatch(r"[1-9][0-9]{0,5}", raw) is None:
+                        message.set("请输入有效的原文行号。")
+                        return "break"
+                    number = int(raw)
+                    if number > count:
+                        message.set(f"原文只有 {count} 行。")
+                        return "break"
+                    start, end = f"{number}.0", f"{number}.end"
+                    if number <= separators and view.compare(start, "<", end):
+                        before_lf = f"{end} -1c"
+                        if view.get(before_lf, end) == "\r":
+                            end = before_lf
+                    if view.compare(start, "==", end):
+                        end = f"{start} +1c"
+                    view.tag_add("source_line", start, end)
+                    view.see(start)
+                    message.set(f"已定位到原文第 {number} 行。")
+                    return "break"
+
+                ttk.Button(controls, text="跳到行", command=jump).pack(side="left")
+                line_entry.bind("<Return>", jump)
             view.pack(fill="both", expand=True, padx=10, pady=6)
             view.insert("1.0", text if text else "这是空文件。")
             view.configure(state="disabled")
@@ -447,7 +492,7 @@ class Desktop:
             popup.bind("<Escape>", lambda _event: popup.destroy())
             self.status.set("已打开本机原文。")
             self.paint()
-            btn.focus_set()
+            (line_entry or btn).focus_set()
 
         self.async_call("正在核对原文…", lambda: self.api.preview_source(task_id, index), show)
 

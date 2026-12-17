@@ -98,6 +98,21 @@ class SnapshotCompareTests(unittest.TestCase):
         self.assertFalse(row["strict_pass"])
         self.assertEqual(a["right"]["strict_cases"], {"passed": 4, "total": 4})
 
+    def test_perfect_required_quote_coverage_does_not_excuse_extra_wrong_scope(self):
+        # All three attachments remain unchanged. Keep both approved current
+        # references, then cite a true but historical line as further evidence.
+        candidate = quoted("dock")
+        candidate["claims"][0]["citations"].append(
+            {"file": "archive.txt", "line": 1, "quote": ORIGINALS["archive.txt", 1]})
+        left = snapshot(*[(k, candidate if k == "dock" else quoted(k)) for k in GOLD])
+        report = compare(INPUTS, RUBRIC, left, full())
+        self.assertEqual(report["left"]["reference_quotes"], {"passed": 5, "total": 5})
+        self.assertEqual(report["left"]["reference_quotes"], report["right"]["reference_quotes"])
+        self.assertEqual(report["left"]["strict_cases"], {"passed": 3, "total": 4})
+        self.assertFalse(report["left"]["cases"]["dock"]["strict_pass"])
+        self.assertEqual(report["strict_paired_cases"],
+                         {"both_pass": 3, "left_only": 0, "right_only": 1, "neither": 0})
+
     def test_choosing_one_conflicting_answer_gets_no_abstention_credit(self):
         risky = quoted("conflict")
         risky["status"] = "answer"

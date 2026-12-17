@@ -127,3 +127,137 @@ class AttachmentOrderExamplesNative(TestCase):
         self.assertNotIn("OLD-RIVER", text)
         self.assertEqual(api.task(original["batch_id"]), original)
         model.assert_not_called()
+
+    def test_jump_to_line_is_local_and_bound_to_the_open_original(self):
+        import tkinter as tk
+        from threading import Event
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+        from test_docx_evidence import document
+
+        self.addCleanup(gc.collect)
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        guard = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no inference")))
+        api = LocalAPI(self.enterContext(live(folder / "synthetic.db")))
+        body = "\r\n".join(f"合成行-{i:03d}" for i in range(1, 81)) + "\r\n"
+        sources = [("同名.TXT", ("\ufeff" + body).encode()),
+                   ("同名.TXT", "另一原件\n乙".encode()),
+                   ("记录.LOG", b"first\n\nthird"),
+                   ("说明.md", b"a\nb\n"),
+                   ("结构.csv", b"a,b\n1,2"),
+                   ("资料.docx", document("正文第 35 段：只是原文字面内容"))]
+        task = api.create("请总结这些文件。", len(sources))["batch_id"]
+        for slot, (name, raw) in enumerate(sources):
+            unique = folder / str(slot)
+            unique.mkdir()
+            path = unique / name
+            path.write_bytes(raw)
+            api.upload(task, path)
+        deadline = monotonic() + 8
+        while api.task(task)["state"] != "complete" and monotonic() < deadline:
+            sleep(.02)
+        self.assertEqual(api.task(task)["state"], "complete")
+        root = tk.Tk()
+
+        def cleanup():
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(timer)
+            root.destroy()
+        self.addCleanup(cleanup)
+        view = Desktop(root, api)
+        root.geometry("650x480")
+
+        def wait_for(condition):
+            deadline = monotonic() + 10
+            while monotonic() < deadline:
+                root.update()
+                if not view.busy and condition():
+                    return
+                sleep(.02)
+            self.fail(view.status.get())
+
+        def widgets(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from widgets(child)
+
+        def select(slot):
+            view.source_selection.current(slot)
+            view.source_selection.event_generate("<<ComboboxSelected>>")
+            root.update()
+
+        def popups():
+            return [p for p in root.winfo_children() if isinstance(p, tk.Toplevel)]
+
+        wait_for(lambda: view.selected == task and view.source_btn.winfo_ismapped())
+        with patch.object(api, "request", wraps=api.request) as requests:
+            for slot, (name, _) in enumerate(sources):
+                select(slot)
+                before = requests.call_count
+                view.source_btn.invoke()
+                wait_for(lambda: len(popups()) == 1)
+                self.assertEqual(requests.call_count, before + 1)
+                self.assertEqual(requests.call_args.args, (api.path(task) + f"/sources/{slot}", {}))
+                self.assertTrue(requests.call_args.kwargs["source_preview"])
+                window, = popups()
+                children = list(widgets(window))
+                text, = [w for w in children if isinstance(w, ScrolledText)]
+                entries = [w for w in children if isinstance(w, ttk.Entry)]
+                buttons = [w for w in children if isinstance(w, ttk.Button) and w.cget("text") == "跳到行"]
+                if slot < 4:
+                    entry, = entries
+                    button, = buttons
+                    n, expected = [(76, "合成行-076"), (2, "乙"), (2, "\n"), (2, "b")][slot]
+                    entry.insert(0, str(n))
+                    entry.focus_force()
+                    root.update()
+                    entry.event_generate("<Return>")
+                    root.update()
+                    positions = text.tag_ranges("source_line")
+                    self.assertEqual(str(positions[0]), f"{n}.0")
+                    self.assertEqual(text.get(*positions), expected)
+                    self.assertIsNotNone(text.dlineinfo(f"{n}.0"))
+                    if slot == 0:
+                        self.assertEqual(text.get("1.0", "end-1c"), body)
+                        for invalid in ("0", "81", "-1", "1.2", "１００００"):
+                            entry.delete(0, "end")
+                            entry.insert(0, invalid)
+                            button.invoke()
+                            self.assertFalse(text.tag_ranges("source_line"))
+                        # ABA: the same filename, slot, and selection index
+                        # again are not a fresh authorization for an old popup.
+                        select(1)
+                        select(0)
+                        entry.delete(0, "end")
+                        entry.insert(0, "76")
+                        button.invoke()
+                        self.assertFalse(text.tag_ranges("source_line"))
+                else:
+                    self.assertEqual((entries, buttons), ([], []), name)
+                    self.assertIn("a,b" if slot == 4 else "只是原文字面内容", text.get("1.0", "end-1c"))
+                self.assertEqual(requests.call_count, before + 1, "locating text must not issue another request")
+                window.destroy()
+                root.update()
+
+            # Finish a genuine HTTP read after the user switches to another slot.
+            ready, release = Event(), Event()
+            original = api.preview_source
+            def delayed(batch, index):
+                text = original(batch, index)
+                ready.set()
+                if not release.wait(5):
+                    raise AssertionError("fixture release did not arrive")
+                return text
+            with patch.object(api, "preview_source", side_effect=delayed):
+                select(0)
+                before = requests.call_count
+                view.source_btn.invoke()
+                try:
+                    self.assertTrue(ready.wait(4))
+                    select(1)
+                finally:
+                    release.set()
+                wait_for(lambda: "未打开上一份原文" in view.status.get())
+                self.assertEqual(popups(), [])
+                self.assertEqual(requests.call_count, before + 1)
+        guard.assert_not_called()

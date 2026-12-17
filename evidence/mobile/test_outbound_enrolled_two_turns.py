@@ -2,13 +2,17 @@
 from base64 import b64encode
 from contextlib import closing
 from hashlib import sha256
+import json
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
+
+from playwright.sync_api import Error as BrowserError
 
 from assistant_store import AssistantStore
 from evidence.mobile import test_outbound_enrolled_durable_browser as joint
 from evidence.mobile.outbound_desktop_handoff_fixture import _database
-from evidence.mobile.outbound_enrollment_fixture import isolated_enrollment
+from evidence.mobile.outbound_enrollment_fixture import SEND_ROUTE, _IdentityHandler, isolated_enrollment
 from mobile_first_party_chat import REPLY_ROUTE
 from mobile_first_party_send_bootstrap import BROWSER_CSRF_HEADER
 from mobile_model_context import MobileModelContext, SelectedPriorUserText
@@ -233,6 +237,45 @@ class TwoTurns(joint.DurableHarness, unittest.TestCase):
         self.denied(self.read_exact(spectator, proof, followup, SECOND))
         self.assertEqual(self.db_answers((first, followup)), [
             ("complete", 1, FIRST, FIRST_REPLY), ("running", 1, SECOND, None)])
+
+    def test_second_send_lost_after_acceptance_gets_exact_reply_without_resend(self):
+        # Drop the HTTP response after the real, isolated adapter accepts SEND.
+        # Recover over a new TLS connection using REPLY, not a new SEND.
+        side = self.enrolled_first()
+        handset, spectator, _phone, _other, _old, first, _context = side
+        followup = str(uuid4())
+        first_worker = self.first_turn(side, followup)
+        proof, selected = self.next_turn(side, first_worker, followup)
+        worker = self.start(SECOND, SECOND_REPLY, selected=selected)
+        index = len(self.observed)
+        accepted = []
+        original = _IdentityHandler._write
+
+        def lose_send_receipt(handler, replay):
+            if handler.server is self.phone and handler.path == SEND_ROUTE and replay.status == 200:
+                accepted.append(replay.body)
+                handler.close_connection = True
+                return
+            return original(handler, replay)
+
+        with patch.object(_IdentityHandler, "_write", lose_send_receipt):
+            with self.assertRaises(BrowserError):
+                self.send(handset, proof, operation=followup, body=SECOND)
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(json.loads(accepted[0]), {"state": "waiting", "desktop_online": True})
+        self.assertEqual(self.db_answers((first,)), [("complete", 1, FIRST, FIRST_REPLY)])
+        worker.poll.set()
+        self.assertEqual(worker.events.get(timeout=8), "provider-held")
+        worker.continue_provider.set()
+        self.assertEqual(worker.events.get(timeout=8), ("finished", "complete", 200, True))
+        self.assertEqual(self.read_exact(handset, proof, followup, SECOND),
+                         (200, {"state": "reply", "text": SECOND_REPLY}))
+        self.assertEqual(self.observed[index:], [
+            ("POST", self.phone.origin + SEND_ROUTE), ("POST", self.phone.origin + REPLY_ROUTE)])
+        self.denied(self.read_exact(spectator, proof, followup, SECOND))
+        self.assertEqual(self.db_answers((first, followup)), [
+            ("complete", 1, FIRST, FIRST_REPLY), ("complete", 1, SECOND, SECOND_REPLY)])
+        self.assertEqual((first_worker.calls, worker.calls), (1, 1))
 
     def test_bad_prior_from_another_thread_never_reaches_provider_or_browser(self):
         self.seed_private()

@@ -159,6 +159,36 @@ class InstalledMobileDefaultTest(TestCase):
             self.assertEqual(captured(), ())
 
 
+class InstalledMobileFixtureCleanupTest(TestCase):
+    def test_failed_panel_cleanup_still_destroys_only_its_own_tk_root(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display unavailable")
+
+        def last_resort():
+            try:
+                if root.winfo_exists():
+                    root.destroy()
+            except tk.TclError:
+                pass
+        self.addCleanup(last_resort)
+
+        def broken():
+            raise RuntimeError("synthetic close failure")
+        panel = SimpleNamespace(winfo_exists=lambda: True, destroy=broken)
+        window = SimpleNamespace(active=set(), _mobile_dialog=panel)
+        fixture = SimpleNamespace(root=root, window=window, panel=panel,
+                                  pump=lambda pred: self.assertTrue(pred()))
+        with self.assertRaisesRegex(RuntimeError, "synthetic close failure"):
+            InstalledMobileOwnerTest._close_root(fixture)
+        self.assertIsNot(tk._default_root, root)
+        with self.assertRaises(tk.TclError):
+            root.winfo_exists()
+        self.assertIsNone(fixture.window)
+        self.assertIsNone(fixture.root)
+
+
 class InstalledMobileOwnerTest(TestCase):
     post = wire.NativeHistoryHostTest.post
     proof = wire.NativeHistoryHostTest.proof
@@ -190,23 +220,27 @@ class InstalledMobileOwnerTest(TestCase):
         self.workers = self.enterContext(ThreadPoolExecutor(max_workers=2))
 
     def _close_root(self):
+        window = getattr(self, "window", None)
         try:
-            window = getattr(self, "window", None)
-            if window is not None:
-                self.pump(lambda: not window.active)
-                panel = window._mobile_dialog
-                if panel is not None and panel.winfo_exists():
-                    panel.destroy()
-                window._mobile_dialog = None
-                self.window = self.panel = window = panel = None
-            launcher._clear_owned_timers(self.root)
-            self.root.destroy()
+            try:
+                if window is not None:
+                    panel = window._mobile_dialog
+                    if panel is not None and panel.winfo_exists():
+                        panel.destroy()
+            finally:
+                if window is not None:
+                    window._mobile_dialog = None
+                self.window = self.panel = None
+                try:
+                    launcher._clear_owned_timers(self.root)
+                finally:
+                    self.root.destroy()
         except tk.TclError:
             pass
         finally:
             # Test process creates several independent Tcl interpreters;
             # collect destroyed widget cycles while still on their Tk thread.
-            self.root = None
+            self.root = window = panel = None
             gc.collect()
 
     def approved(self):
@@ -247,9 +281,16 @@ class InstalledMobileOwnerTest(TestCase):
             self.panel = self.window._mobile_dialog
             yield self.host, service
         finally:
-            self.owner.close()
-            service.close()
-            self.pump(lambda: self.owner._history is None or self.owner._history._timer is None)
+            # Close approval first; drain pending renderer reads with their own
+            # backend still available. Pumping after shutdown could start a
+            # passive refresh against a retired test port. Do not hide a timeout.
+            try:
+                self.owner.close()
+                window = getattr(self, "window", None)
+                self.pump(lambda: (window is None or not window.active)
+                          and (self.owner._history is None or self.owner._history._timer is None))
+            finally:
+                service.close()
 
     def pair_using_panel(self):
         before = {p.device_id for p in self.host.pairing.snapshot().phones}
@@ -289,6 +330,35 @@ class InstalledMobileOwnerTest(TestCase):
         with patch("mobile_model_consent_dialog.messagebox.askyesno", return_value=True):
             self.panel._thread_dialog._revoke_button.invoke()
         self.assertEqual(self.host.owner_controls.snapshot(phone, self.thread).state, "available")
+
+    def test_fixture_drains_pending_view_work_while_its_backend_is_still_running(self):
+        observations = []
+        with self.installed(1) as (_host, service):
+            # A queued Tk callback and an outstanding synthetic view key: no
+            # clock race or network delay is needed to distinguish the order.
+            self.window.active.add("fixture-probe")
+            def complete_probe():
+                observations.append(service._thread.is_alive())
+                self.window.active.remove("fixture-probe")
+            self.root.after_idle(complete_probe)
+        self.assertEqual(observations, [True])
+        self.assertFalse(service._thread.is_alive())
+
+    def test_fixture_failed_drain_does_not_leave_backend_or_owned_tk_root(self):
+        scope = self.installed(1)
+        _host, service = scope.__enter__()
+        root = self.root
+        with patch.object(self, "pump", side_effect=AssertionError("forced view drain timeout")):
+            with self.assertRaisesRegex(AssertionError, "^forced view drain timeout$"):
+                scope.__exit__(None, None, None)
+            self.assertFalse(service._thread.is_alive())
+            # Run the actual registered cleanups now (not a mocked destroy).
+            # A second attempt to pump against the stopped backend is a failure.
+            self.assertTrue(self.doCleanups())
+        self.assertIsNone(self.root)
+        self.assertIsNot(tk._default_root, root)
+        with self.assertRaises(tk.TclError):
+            root.winfo_exists()
 
     def test_pair_share_and_send_are_separate_and_wrong_selection_is_refused(self):
         with wire._synthetic_provider(lambda _: 200) as (port, captured):
