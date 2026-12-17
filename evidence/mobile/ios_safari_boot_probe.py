@@ -278,13 +278,19 @@ def certificates(folder):
 
 
 def select(inventory):
-    for name, version in (("iPhone 17", "26.2"), ("iPhone 16e", "18.6")):
-        kind = next((d for d in inventory["devicetypes"] if d["name"] == name), None)
-        runtime = next((x for x in inventory["runtimes"] if x["isAvailable"]
-                        and x["name"] == f"iOS {version}"), None)
-        if kind and runtime:
-            return kind["identifier"], runtime["identifier"], name, version
-    raise RuntimeError("Neither pinned iOS simulator/runtimes pair is available")
+    # The stock image advertises “iOS 26.4” (26.4.1). Never fall back to
+    # an earlier runtime, a simulator of another type, or an existing device.
+    name, runtime_name = "iPhone 17", "iOS 26.4"
+    kind_id = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+    runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-26-4"
+    kinds = [d for d in inventory["devicetypes"]
+             if (d.get("name"), d.get("identifier")) == (name, kind_id)]
+    runtimes = [r for r in inventory["runtimes"]
+                if r.get("isAvailable") is True and r.get("name") == runtime_name
+                and r.get("identifier") == runtime_id and r.get("version") == "26.4.1"]
+    if len(kinds) != 1 or len(runtimes) != 1:
+        raise RuntimeError("The pinned iPhone 17 and iOS 26.4.1 runtime are not uniquely available")
+    return kind_id, runtime_id, name, runtimes[0]["version"]
 
 
 def project(folder, port):

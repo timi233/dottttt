@@ -10,22 +10,39 @@ permissions:
   contents: read
 jobs:
   safari_simulator:
-    if: github.repository == 'timi233/dottttt' && github.event.repository.private == false
-    runs-on: macos-15
+    # One deliberately labelled, non-forced successor of the reviewed base.
+    # Reapplying this workflow or rerunning a failed attempt cannot launch it.
+    if: >-
+      github.repository == 'timi233/dottttt' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/feat/dot-benchmark' && github.event.forced == false &&
+      github.event.before == '10a644c8f3aa7eb181328ad0c9f3d82095c486e5' && github.run_attempt == '1' &&
+      github.event.head_commit.message == 'Probe one stock iOS 26.4 Safari simulator'
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Bind the probe to the single reviewed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          # cat-file sees all raw parents even in a shallow checkout. Stop on
+          # a merge or a multi-commit push before touching any simulator.
+          [[ "$(git cat-file -p HEAD | sed '/^$/,$d; /^parent /!d; s/^parent //')" == 10a644c8f3aa7eb181328ad0c9f3d82095c486e5 ]]
+          [[ "$(git log -1 --format=%B)" == 'Probe one stock iOS 26.4 Safari simulator' ]]
       - name: Check preinstalled tools and exercise the real Safari address bar
         shell: bash
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+          DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
         run: |
           set -euo pipefail
           test -d "$DEVELOPER_DIR"
-          xcodebuild -version
-          xcrun --sdk iphonesimulator --show-sdk-version
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 26.* ]]
+          [[ "$(xcodebuild -version)" == $'Xcode 26.4.1\nBuild version 17E202' ]]
+          [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 26.4 ]]
+          printf '%s\n' 'Pinned macOS 26 arm64 / Xcode 26.4.1 (17E202) / SDK 26.4 verified'
           export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
           openssl version | grep '^OpenSSL 3'
           python3 --version

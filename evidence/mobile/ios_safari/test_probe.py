@@ -13,6 +13,40 @@ import xml.etree.ElementTree as ET
 from evidence.mobile import ios_safari_boot_probe as probe
 
 
+def pinned_inventory():
+    return {"devicetypes": [{"name": "iPhone 17", "identifier":
+                             "com.apple.CoreSimulator.SimDeviceType.iPhone-17"}],
+            "runtimes": [{"isAvailable": True, "name": "iOS 26.4", "version": "26.4.1",
+                          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-4"}]}
+
+
+class StockInventoryTests(unittest.TestCase):
+    def test_exact_stock_pair_does_not_consume_existing_devices(self):
+        inventory = pinned_inventory()
+        inventory["devices"] = {"unrelated": [{"name": "iPhone 17", "state": "Booted"}]}
+        self.assertEqual(probe.select(inventory), ("com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+                         "com.apple.CoreSimulator.SimRuntime.iOS-26-4", "iPhone 17", "26.4.1"))
+
+    def test_no_fallback_or_ambiguous_selection(self):
+        for field, key, changed in (
+                ("runtimes", "isAvailable", False), ("runtimes", "name", "iOS 26.2"),
+                ("runtimes", "identifier", "com.apple.CoreSimulator.SimRuntime.iOS-26-2"),
+                ("runtimes", "version", "26.4"), ("devicetypes", "name", "iPhone 17 Pro"),
+                ("devicetypes", "identifier", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")):
+            with self.subTest(field=field, key=key, changed=changed):
+                inventory = pinned_inventory()
+                inventory[field][0][key] = changed
+                with self.assertRaises(RuntimeError):
+                    probe.select(inventory)
+        for field in ("devicetypes", "runtimes"):
+            for records in ([], pinned_inventory()[field] * 2):
+                with self.subTest(field=field, count=len(records)):
+                    inventory = pinned_inventory()
+                    inventory[field] = records
+                    with self.assertRaises(RuntimeError):
+                        probe.select(inventory)
+
+
 class ProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,8 +79,7 @@ class ProbeTests(unittest.TestCase):
         env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "timi233/dottttt",
                "GITHUB_REF": "refs/heads/feat/dot-benchmark", "GITHUB_SHA": "a" * 40}
-        machine = {"devicetypes": [{"name": "iPhone 17", "identifier": "fixture_type"}],
-                   "runtimes": [{"isAvailable": True, "name": "iOS 26.2", "identifier": "fixture"}]}
+        machine = pinned_inventory()
         ordered = []
         bound = None
         workspace = probe.project
