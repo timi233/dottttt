@@ -206,7 +206,8 @@ class ProbeTests(unittest.TestCase):
 
     def test_order_and_completeness(self):
         obs = probe.Observations()
-        events = ["launch", "foreground", "address", "entered", "submitted", "http", "https", "denied"]
+        events = ["entry", "safariinit", "launch", "foreground", "address", "entered",
+                  "submitted", "http", "https", "denied"]
         log = "\n".join(f"PA_SAFARI_UI:{event}:{index}.125" for index, event in enumerate(events))
         ui = probe.ui_evidence(log)
         self.assertEqual(ui, events)
@@ -298,3 +299,93 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(obs.bad)
         self.assertEqual(obs.host, [])
         self.assertEqual(obs.assets, set())
+
+
+class ProbeControllerEvidenceTests(unittest.TestCase):
+    """Pure reporting and acceptance checks; no trust, socket or simulator setup."""
+
+    def test_xcode_timeout_records_separate_sanitized_controller_milestones(self):
+        private = "simulator-private-path-or-identifier"
+
+        def xcode_subprocess(_args, *, stdout, **_kwargs):
+            stdout.write(f"Testing started {private}\n"
+                         "Test Suite 'SafariUITests.xctest' started at 2026-12-17 10:30:00.000.\n"
+                         "Test Case '-[SafariUITests.SafariUITests testDeniedBootstrap]' started.\n"
+                         f"    t = 0.10s Open {private}\n"
+                         "Test Case '-[SafariUITests.SafariUITests testHTTPPreflight]' started.\n"
+                         "    t = 0.20s Open com.apple.mobilesafari\n"
+                         "PA_SAFARI_UI:entry:10.002\n")
+            process = unittest.mock.Mock(returncode=-9, pid=123)
+            process.poll.side_effect = [None]
+            process.wait.side_effect = [subprocess.TimeoutExpired(private, 120), -9]
+            return process
+
+        with TemporaryDirectory() as tmp, patch.object(probe.subprocess, "Popen", xcode_subprocess), \
+                patch.object(probe.os, "killpg") as kill, patch.object(probe, "log") as logger:
+            folder = Path(tmp)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                probe.xcode(folder, folder / "Probe.xcodeproj", "fixture", "test-without-building",
+                            120, test="testHTTPPreflight")
+        kill.assert_called_once_with(123, probe.signal.SIGKILL)
+        logger.assert_any_call("xcode.test.spawned", selection="testHTTPPreflight")
+        logger.assert_any_call("xcode.test.controller", selection="testHTTPPreflight",
+                               observed=["bundle-start", "case-start", "safari-activity"],
+                               forced_stop=True)
+        logger.assert_any_call("xcui.entry", ui_elapsed_s=0.0, since_previous_s=0.0)
+        self.assertNotIn(private, repr(logger.call_args_list))
+        self.assertNotIn("testDeniedBootstrap", repr(logger.call_args_list))
+
+    def test_controller_milestones_are_not_safari_or_host_proof(self):
+        obs = probe.Observations()
+        controller = probe.xcode_controller_evidence(
+            "Test Suite 'SafariUITests.xctest' started at 2026-12-17 10:30:00.000.\n"
+            "Test Case '-[SafariUITests.SafariUITests testHTTPPreflight]' started.\n"
+            "    t = 0.20s Launch com.apple.mobilesafari\n", "testHTTPPreflight")
+        self.assertEqual(controller, ["bundle-start", "case-start", "safari-activity"])
+        self.assertEqual(probe.xcode_controller_evidence(
+            "Testing started\n"
+            "Test Case '-[SafariUITests.SafariUITests testDeniedBootstrap]' started.\n"
+            "    t = 0.20s Launch com.apple.mobilesafari\n", "testHTTPPreflight"), [])
+        for ui in (controller, ["entry", "safariinit"], probe.UI_PREFLIGHT):
+            with self.assertRaises(RuntimeError):
+                obs.verify_preflight(ui)
+        self.assertEqual(obs.host, [])
+        self.assertFalse(obs.tls)
+
+    def test_swift_marker_order_before_any_safari_controller_access(self):
+        source = (Path(probe.__file__).with_name("ios_safari") / "SafariUITests.swift").read_text()
+        for test in ("testHTTPPreflight", "testDeniedBootstrap"):
+            self.assertIn(f'func {test}() throws {{\n        mark("entry")', source)
+        self.assertEqual(source.count('mark("entry")'), 2)
+        self.assertIn('mark("safariinit")\n        let safari = XCUIApplication', source)
+        self.assertIn('mark("launch")\n        safari.launch()', source)
+
+    def test_complete_evidence_requires_both_streams_and_only_exact_events(self):
+        # Deliberate synthetic transcripts to test the acceptance rule only.
+        # This constructs no TLS context, process, device or network fixture.
+        with patch.object(probe, "log"):
+            app_only = probe.Observations()
+            with self.assertRaises(RuntimeError):
+                app_only.verify_preflight(probe.UI_PREFLIGHT)
+            with self.assertRaises(RuntimeError):
+                app_only.verify(probe.UI_PHASES)
+            for extra in (None, "unexpected", "denied_bootstrap"):
+                observations = probe.Observations()
+                observations.observe("http_preflight")
+                with self.assertRaises(RuntimeError):
+                    observations.verify_preflight(["entry", "safariinit", "launch"])
+                observations.verify_preflight(probe.UI_PREFLIGHT)
+                observations.observe("tls")
+                for phase in probe.HOST_PHASES[1:]:
+                    observations.observe(phase)
+                for route in probe.ASSETS:
+                    observations.observe(route)
+                if extra is not None:
+                    observations.observe(extra)
+                with self.assertRaises(RuntimeError):
+                    observations.verify(["entry", "safariinit", "launch", "foreground"])
+                if extra is None:
+                    observations.verify(probe.UI_PHASES)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        observations.verify(probe.UI_PHASES)

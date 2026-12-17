@@ -43,6 +43,7 @@ final class SafariUITests: XCTestCase {
               url == "http://127.0.0.1:\(port)/" + path else {
             throw NSError(domain: "Invalid fixture URL", code: 2)
         }
+        mark("safariinit")
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         mark("launch")
         safari.launch()
@@ -71,6 +72,7 @@ final class SafariUITests: XCTestCase {
 
     @MainActor
     func testHTTPPreflight() throws {
+        mark("entry")
         continueAfterFailure = false
         let safari = try openLoopback(path: "preflight")
         let marker = safari.webViews.staticTexts["Probe HTTP preflight ready"]
@@ -81,6 +83,7 @@ final class SafariUITests: XCTestCase {
 
     @MainActor
     func testDeniedBootstrap() throws {
+        mark("entry")
         continueAfterFailure = false
         let safari = try openLoopback(path: "")
 

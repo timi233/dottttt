@@ -33,7 +33,7 @@ ASSETS = {
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'"
 
 
-UI_NAVIGATION = ["launch", "foreground", "address", "entered", "submitted"]
+UI_NAVIGATION = ["entry", "safariinit", "launch", "foreground", "address", "entered", "submitted"]
 UI_PREFLIGHT = [*UI_NAVIGATION, "preflight"]
 UI_PHASES = [*UI_NAVIGATION, "http", "https", "denied"]
 HOST_PHASES = ["http_preflight", "http_marker", "https_marker", "product", "denied_bootstrap"]
@@ -316,6 +316,35 @@ def ui_evidence(output):
     return phases
 
 
+_SAFARI_ACTIVITY = re.compile(r"^[ \t]*t[ \t]*=[ \t]*[0-9]{1,5}(?:\.[0-9]{1,4})?s[ \t]+"
+                              r"(?:Open|Launch) com\.apple\.mobilesafari[ \t]*$")
+
+
+def xcode_controller_evidence(output, selected_test):
+    """Optional Xcode progress, never a substitute for Swift and network receipts."""
+    if selected_test not in ("testHTTPPreflight", "testDeniedBootstrap"):
+        return []
+    case_prefixes = (
+        f"Test Case '-[SafariUITests.SafariUITests {selected_test}]' started.",
+        f"Test Case '-[SafariUITests {selected_test}]' started.",
+    )
+    stages = []
+    for line in output.splitlines():
+        if line.startswith("Test Suite 'SafariUITests.xctest' started at "):
+            stage = "bundle-start"
+        elif line in case_prefixes:
+            stage = "case-start"
+        elif "case-start" in stages and _SAFARI_ACTIVITY.fullmatch(line):
+            # An unrelated test's display activity cannot be assigned to
+            # the intended case before Xcode reports its exact entry.
+            stage = "safari-activity"
+        else:
+            continue
+        if stage not in stages:
+            stages.append(stage)
+    return stages
+
+
 def xcode(folder, target, udid, action, timeout, *, test=None):
     args = ["xcodebuild", "-project", str(target), "-scheme", "SafariProbe",
             "-destination", "platform=iOS Simulator,id=" + udid,
@@ -329,14 +358,21 @@ def xcode(folder, target, udid, action, timeout, *, test=None):
     with step(test or action), (folder / "xcode.log").open("w+", encoding="utf-8", errors="replace") as output:
         proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
                                 start_new_session=True, cwd=target.parent)
+        if test is not None:
+            log("xcode.test.spawned", selection=test)
+        forced_stop = False
         try:
             proc.wait(timeout=timeout)
         finally:
             if proc.poll() is None:
+                forced_stop = True
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=10)
             output.seek(0)
             contents = output.read()
+            if test is not None:
+                log("xcode.test.controller", selection=test, forced_stop=forced_stop,
+                    observed=xcode_controller_evidence(contents, test))
             phases = ui_evidence(contents)
             if proc.returncode != 0:
                 # Show only reviewed build/test diagnostics, never the runner's environment.
