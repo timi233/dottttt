@@ -24,7 +24,7 @@ import unittest
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from assistant_store import AssistantStore
-from mobile_first_party_chat import SEND_ROUTE
+from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_host import (
     MAX_WORKERS, READ_BUDGET_SECONDS, open_first_party_mobile_host,
 )
@@ -212,6 +212,68 @@ class FirstPartyListenerTLS(unittest.TestCase):
         page.get_by_role("textbox", name="想接着说点什么？").fill(message)
         page.get_by_role("button", name="发送", exact=True).tap()
 
+    def expect_original_browser_turn(self, host, page, message, called):
+        # Arm both observers before the single click: SEND can finish and
+        # cause its one guarded REPLY read before Python regains control.
+        routes = {host.origin + SEND_ROUTE: "send", host.origin + REPLY_ROUTE: "reply"}
+        started = {"send": 0, "reply": 0}
+        status = {"send": None, "reply": None}
+        stage = "send-receipt"
+
+        def route_of(request):
+            return routes.get(request.url) if request.method == "POST" else None
+
+        def on_request(request):
+            if (route := route_of(request)) is not None:
+                started[route] += 1
+
+        def on_response(response):
+            if (route := route_of(response.request)) is not None:
+                status[route] = response.status
+
+        # The provider in open() has 12 s to respond; the listener has a
+        # separate bounded read and a 2 s write. The browser gives REPLY
+        # 8.5 s. The ordinary 5 s DOM assertion still governs rendering.
+        send_ms = 12_000 + int(READ_BUDGET_SECONDS * 1000) + 2_000
+        page.on("request", on_request)
+        page.on("response", on_response)
+        try:
+            with page.expect_response(lambda r: route_of(r.request) == "reply",
+                                      timeout=send_ms + 8500) as received:
+                with page.expect_response(lambda r: route_of(r.request) == "send",
+                                          timeout=send_ms) as sent:
+                    self.send(page, message)
+                self.assertEqual(sent.value.status, 200)
+                stage = "reply-receipt"
+            self.assertEqual(received.value.status, 200)
+            stage = "operation-binding"
+            # Request metadata stays test-local. Never include an operation,
+            # prompt, cookie, token, headers or reply in failure diagnostics.
+            sent_data = sent.value.request.post_data_json
+            read_data = received.value.request.post_data_json
+            self.assertTrue(isinstance(sent_data, dict) and isinstance(read_data, dict))
+            send_op = sent_data.get("operation_id")
+            self.assertTrue(isinstance(send_op, str) and len(send_op) == 36
+                            and send_op == read_data.get("operation_id"))
+            stage = "render"
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual(started, {"send": 1, "reply": 1})
+        except (AssertionError, BrowserError, ValueError):
+            try:
+                phase = page.locator("[data-el=reply]").evaluate(
+                    "e => e.closest('[data-phase]')?.dataset.phase", timeout=300)
+            except BrowserError:
+                phase = "unreadable"
+            if phase not in {"ready", "sending", "checking", "waiting", "done", "uncertain",
+                             "unsent", "offline", "model_unavailable", "read_interrupted", "revoked",
+                             "locked", "unreadable"}:
+                phase = "unknown"
+            raise AssertionError(f"phone turn stage={stage}; phase={phase}; started={started}; "
+                                 f"status={status}; provider_calls={len(called())}") from None
+        finally:
+            page.remove_listener("request", on_request)
+            page.remove_listener("response", on_response)
+
     def raw(self, host, method, target, headers=(), data=None):
         with closing(HTTPSConnection("127.0.0.1", self.port(host), context=self.trust, timeout=5)) as client:
             client.putrequest(method, target, skip_accept_encoding=False)
@@ -235,8 +297,7 @@ class FirstPartyListenerTLS(unittest.TestCase):
                 self.assertEqual(doc, (ROOT / "mobile_first_party_phone.html").read_bytes())
                 context, page = self.browser(host, 390)
                 self.pair(host, page, context)
-                self.send(page, PROMPT)
-                expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                self.expect_original_browser_turn(host, page, PROMPT, called)
                 self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                 route, request = called()[0]
