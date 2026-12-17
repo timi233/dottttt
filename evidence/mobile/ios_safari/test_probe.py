@@ -133,6 +133,42 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual("http_preflight_observed" in notes, "keychain" in expected)
         self.assertNotIn("verified", notes)
 
+    def test_cli_failure_reports_stage_and_class_without_paths_or_command(self):
+        private = "/tmp/disposable-simulator/722131d0-8174-4ea4-8382-d4d562b63200"
+        cases = (
+            (subprocess.TimeoutExpired(["simctl", "keychain", private], 40), "deadline"),
+            (subprocess.CalledProcessError(1, ["xcodebuild", private], stderr=private), "child-exit"),
+            (OSError(private), "os-error"),
+            (RuntimeError(private), "invariant"),
+        )
+
+        def simulated_runner(exc):
+            with probe.step("testHTTPPreflight"):
+                raise exc
+
+        for exc, kind in cases:
+            with self.subTest(kind=kind), patch.object(probe, "log") as logger, \
+                    patch.object(probe, "main", side_effect=lambda: simulated_runner(exc)):
+                self.assertEqual(probe.cli(), 1)
+                rows = logger.call_args_list
+                self.assertEqual([row.args[0] for row in rows], ["testHTTPPreflight", "testHTTPPreflight", "probe.failed"])
+                self.assertEqual(rows[1].kwargs["error"], kind)
+                self.assertEqual(rows[1].kwargs["status"], "failed")
+                self.assertEqual(rows[2].kwargs, {"reason": kind})
+                self.assertNotIn(private, repr(rows))
+
+    def test_failed_verification_is_named_and_reports_only_first_missing_proof(self):
+        observations = probe.Observations()
+        with patch.object(probe, "log") as logger:
+            with self.assertRaises(RuntimeError):
+                observations.verify_preflight(["launch", "wrong-untrusted-marker"])
+            logger.assert_called_once_with("fixture.verify", scope="http-preflight", first_failure="safari-ui")
+        observations.observe("http_preflight")
+        with patch.object(probe, "log") as logger:
+            with self.assertRaises(RuntimeError):
+                observations.verify(probe.UI_PHASES)
+            logger.assert_called_once_with("fixture.verify", scope="https-denial", first_failure="tls")
+
     def test_build_diagnostic_reports_only_final_allowlisted_marker(self):
         private = "fixture private path"
 

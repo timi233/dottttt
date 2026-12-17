@@ -1,7 +1,9 @@
 """Explicit Windows-only creation of an empty local workspace.
 
 This is not launch, migration, ownership of a live Workbench, or phone
-authorization. Never inspect the ordinary data directory. An unfinished
+authorization. The internal same-call scope only keeps storage identity
+while a trusted in-process owner uses the new files. No HTTP or model.
+Never inspect the ordinary data directory. An unfinished
 stage has no product entry; the final name appears only after publication.
 """
 from contextlib import ExitStack, closing, contextmanager
@@ -10,6 +12,8 @@ from ctypes import wintypes as W
 import os
 from pathlib import Path
 import sqlite3
+from threading import current_thread
+from time import monotonic_ns
 import uuid
 
 from mobile_windows_app_preflight import _AppNative, _absent_app_sidecars, _clean_header, _reviewed_path
@@ -104,8 +108,13 @@ def _parent_acl(parts, sid):
                     for flags, rights, who in entries))
 
 
+def _checked_close(api, handle):
+    if not api.close(handle):
+        raise C.WinError(C.get_last_error())
+
+
 @contextmanager
-def _held_vendor(api, parent):
+def _held_vendor(api, parent, *, checked_close=False):
     drive, parts = _local_shape(str(parent))
     if parts[-1] != "Dottttt" or not api.fixed_ntfs(drive):
         raise ValueError("invalid vendor directory")
@@ -113,7 +122,10 @@ def _held_vendor(api, parent):
         opened, name, sid = [], drive, api.user_sid()
         for i in range(len(parts) + 1):
             handle = api.open_directory(name, read_acl=i == len(parts))
-            stack.callback(api.close, handle)
+            if checked_close:
+                stack.callback(_checked_close, api, handle)
+            else:
+                stack.callback(api.close, handle)
             _reviewed_path(api, handle, name, directory=True)
             opened.append((handle, name, api.identity(handle)))
             if i != len(parts):
@@ -131,7 +143,7 @@ def _held_vendor(api, parent):
         yield sid, opened[-1][2][0], recheck
 
 
-def _native_slot_entries(api, slot, opened, sid, volume, parent_recheck):
+def _native_slot_entries(api, slot, opened, sid, volume, parent_recheck, *, clean=True):
     parent_recheck()
     identities = []
     for index, (path, handle, expected) in enumerate(opened):
@@ -144,7 +156,7 @@ def _native_slot_entries(api, slot, opened, sid, volume, parent_recheck):
         identities.append(identity)
     if len(set(identities)) != len(identities):
         raise ValueError("ambiguous private slot identity")
-    if len(opened) == 3:
+    if clean and len(opened) == 3:
         # Includes SQLite super-journal leftovers, not only known sidecars.
         if {entry.name for entry in slot.iterdir()} != {_APP, _LEASE}:
             raise ValueError("unexpected private slot file")
@@ -221,16 +233,27 @@ def _verify_headers(api, opened):
 
 
 def _verify_published(api, slot, expected, marker, sid, volume, parent_recheck):
+    with _hold_published(api, slot, expected, marker, sid, volume, parent_recheck):
+        pass
+
+
+@contextmanager
+def _hold_published(api, slot, expected, marker, sid, volume, parent_recheck, *, checked_close=False):
     # We never adopt an arbitrary directory that happens to have two similar
     # database files. Only this invocation's exact staging identities match.
     # Assumes no arbitrary same-user code (owner's own process principal).
     with ExitStack() as stack:
         parent_recheck()
         paths = (slot, slot / _APP, slot / _LEASE)
+        if len(expected) != len(paths):
+            raise ValueError("incomplete creation identities")
         opened = []
         for index, (path, identity) in enumerate(zip(paths, expected)):
             handle = api.open_directory(str(path), read_acl=True) if index == 0 else api.open_app(str(path))
-            stack.callback(api.close, handle)
+            if checked_close:
+                stack.callback(_checked_close, api, handle)
+            else:
+                stack.callback(api.close, handle)
             _reviewed_path(api, handle, str(path), directory=index == 0)
             if api.identity(handle) != identity:
                 raise ValueError("published workspace identity changed")
@@ -242,6 +265,13 @@ def _verify_published(api, slot, expected, marker, sid, volume, parent_recheck):
         recheck()
         _verify_headers(api, opened)
         _verify_pair(paths[1], paths[2], marker, recheck)
+
+        def review_owned():
+            # The running app can create legitimate rollback journals or
+            # its own artifacts. Do not rerun pristine-preopen checks or SQL.
+            _native_slot_entries(api, slot, opened, sid, volume, parent_recheck, clean=False)
+
+        yield recheck, review_owned
 
 
 def _slot_absent(api, final):
@@ -255,10 +285,12 @@ def _slot_absent(api, final):
     return False
 
 
-def _provision(parent, api):
+def _provision(parent, api, *, retain=None):
     final = parent / _SLOT
     _local_shape(str(final / _LEASE))  # Preserve safe app/lease separator and length bounds.
-    with _held_vendor(api, parent) as (sid, volume, parent_recheck):
+    with ExitStack() as guards:
+        sid, volume, parent_recheck = guards.enter_context(
+            _held_vendor(api, parent, checked_close=retain is not None))
         if not _slot_absent(api, final):
             return "slot_exists"
         # Same directory/volume. A failed or abandoned stage is never found
@@ -302,10 +334,87 @@ def _provision(parent, api):
                 # Some Windows versions map an occupied destination to
                 # ACCESS_DENIED instead of ALREADY_EXISTS. Never delete.
                 return "creation_incomplete" if _slot_absent(api, final) else "slot_exists"
-            _verify_published(api, final, expected, marker, sid, volume, parent_recheck)
+            if retain is None:
+                _verify_published(api, final, expected, marker, sid, volume, parent_recheck)
+            else:
+                # No bridge across MoveFileEx. The earlier phase preserves
+                # same-call native IDs; keep the original verified final handles
+                # together with the protected parent through Backend teardown.
+                preopen, review = guards.enter_context(
+                    _hold_published(api, final, expected, marker, sid, volume, parent_recheck, checked_close=True))
+                owner = _PrivateWorkspaceFirstOpen(final / _APP, preopen, review)
+                retain.enter_context(guards.pop_all())
+                return owner
         except (OSError, ValueError, sqlite3.Error):
             return "creation_incomplete"
     return "created_local_only"
+
+
+class _PrivateWorkspaceFirstOpen:
+    """Owner-thread witness for the new slot, never stored or returned to UI."""
+
+    def __init__(self, app, preopen, review):
+        self._binding = (os.getpid(), current_thread())
+        self._deadline = monotonic_ns() + 1_000_000_000
+        self._pending = (app, preopen, review)
+        self._active = False
+
+    def _is_owner(self):
+        return self._binding == (os.getpid(), current_thread())
+
+    def retire(self):
+        self._pending = None
+        self._active = False
+
+    @contextmanager
+    def open(self):
+        pending = self._pending
+        if not self._is_owner() or pending is None:
+            raise ValueError("independent workspace opening no longer available")
+        self._pending = None  # A failed attempt must also consume it.
+        app, preopen, review = pending
+        if monotonic_ns() >= self._deadline:
+            raise ValueError("independent workspace opening expired")
+        preopen()
+        if monotonic_ns() >= self._deadline:
+            raise ValueError("independent workspace opening expired")
+
+        self._active = True
+
+        def current():
+            if not self._active or not self._is_owner():
+                raise ValueError("independent workspace owner retired")
+            review()
+
+        try:
+            yield app, current
+        finally:
+            try:
+                current()
+            finally:
+                self.retire()
+
+
+def _local_vendor():
+    folder = _known_local_data()
+    _local_shape(folder)
+    if folder != os.environ.get("LOCALAPPDATA"):
+        # Avoid using a different Windows profile than the ordinary launcher.
+        raise ValueError("unexpected LocalAppData")
+    return Path(folder) / "Dottttt"
+
+
+@contextmanager
+def _new_private_workspace_owner(*, confirmed=False):
+    if confirmed is not True or os.name != "nt":
+        raise ValueError("explicit Windows workspace creation required")
+    with ExitStack() as lifetime:
+        claim = _provision(_local_vendor(), _NativeCreation(), retain=lifetime)
+        if type(claim) is not _PrivateWorkspaceFirstOpen:
+            # Status text, preexisting layout and markers are not permission.
+            raise ValueError("independent workspace could not be created for first open")
+        lifetime.callback(claim.retire)
+        yield claim
 
 
 def create_windows_private_workspace(*, confirmed=False):
@@ -315,11 +424,6 @@ def create_windows_private_workspace(*, confirmed=False):
     if os.name != "nt":
         return "unsupported_platform"
     try:
-        folder = _known_local_data()
-        _local_shape(folder)
-        if folder != os.environ.get("LOCALAPPDATA"):
-            # Avoid using a different Windows profile than the ordinary launcher.
-            return "workspace_unavailable"
-        return _provision(Path(folder) / "Dottttt", _NativeCreation())
+        return _provision(_local_vendor(), _NativeCreation())
     except (OSError, ValueError, sqlite3.Error):
         return "workspace_unavailable"

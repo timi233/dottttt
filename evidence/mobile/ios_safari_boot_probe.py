@@ -45,14 +45,34 @@ def log(stage, **fields):
                       **fields}, sort_keys=True), flush=True)
 
 
+class XcodeExitError(RuntimeError):
+    """A nonzero Xcode status distinct from a failed evidence assertion."""
+
+
+def failure_kind(exc):
+    # Never echo subprocess argv, stdout/stderr, simulator IDs or temp paths.
+    if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+        return "deadline"
+    if isinstance(exc, (subprocess.CalledProcessError, XcodeExitError)):
+        return "child-exit"
+    if isinstance(exc, OSError):
+        return "os-error"
+    if isinstance(exc, KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(exc, (RuntimeError, ValueError, AssertionError)):
+        return "invariant"
+    return "unexpected"
+
+
 @contextmanager
 def step(name):
     start = time.monotonic()
     log(name, status="start")
     try:
         yield
-    except BaseException:
-        log(name, status="failed", duration_s=round(time.monotonic() - start, 3))
+    except BaseException as exc:
+        log(name, status="failed", error=failure_kind(exc),
+            duration_s=round(time.monotonic() - start, 3))
         raise
     log(name, status="ok", duration_s=round(time.monotonic() - start, 3))
 
@@ -90,17 +110,32 @@ class Observations:
                 log("fixture." + phase, since_previous_s=round(now - self.previous, 3))
                 self.previous = now
 
+    @staticmethod
+    def _verify(scope, checks):
+        first = next((name for name, passed in checks if not passed), None)
+        if first is not None:
+            # The name describes a failed assertion, not a guessed root cause.
+            log("fixture.verify", scope=scope, first_failure=first)
+            raise RuntimeError("Missing, out-of-order or unexpected Safari evidence")
+
     def verify_preflight(self, ui):
         with self.lock:
-            if (ui != UI_PREFLIGHT or self.tls or self.bad or self.assets
-                    or self.host != ["http_preflight"]):
-                raise RuntimeError("Missing/incorrect HTTP-only Safari preflight evidence")
+            self._verify("http-preflight", (
+                ("safari-ui", ui == UI_PREFLIGHT),
+                ("unexpected-request", not self.bad),
+                ("https-must-be-closed", not self.tls and not self.assets),
+                ("host-sequence", self.host == ["http_preflight"]),
+            ))
 
     def verify(self, ui):
         with self.lock:
-            if (ui != UI_PHASES or not self.tls or self.bad or self.host != HOST_PHASES
-                    or self.assets != set(ASSETS)):
-                raise RuntimeError("Missing, out-of-order or unexpected Safari evidence")
+            self._verify("https-denial", (
+                ("safari-ui", ui == UI_PHASES),
+                ("unexpected-request", not self.bad),
+                ("tls", self.tls),
+                ("host-sequence", self.host == HOST_PHASES),
+                ("asset-set", self.assets == set(ASSETS)),
+            ))
 
 
 class TLSProbeServer(ThreadingHTTPServer):
@@ -317,19 +352,20 @@ def xcode(folder, target, udid, action, timeout, *, test=None):
                     if message in contents:
                         log("xcode.diagnostic", found=message)
         if proc.returncode != 0:
-            raise RuntimeError(f"{action} exited {proc.returncode}")
+            raise XcodeExitError(f"{action} exited {proc.returncode}")
         return phases
 
 
 def main():
-    commit = run("git", "rev-parse", "--verify", "HEAD")
-    if (platform.system() != "Darwin" or os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or os.environ.get("GITHUB_REPOSITORY") != "timi233/dottttt"
-            or os.environ.get("GITHUB_EVENT_NAME") != "push"
-            or os.environ.get("GITHUB_REF") != "refs/heads/feat/dot-benchmark"
-            or os.environ.get("GITHUB_SHA") != commit):
-        raise RuntimeError("Only the exact standard hosted feature-branch checkout can run this probe")
+    with step("eligibility"):
+        commit = run("git", "rev-parse", "--verify", "HEAD")
+        if (platform.system() != "Darwin" or os.environ.get("GITHUB_ACTIONS") != "true"
+                or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+                or os.environ.get("GITHUB_REPOSITORY") != "timi233/dottttt"
+                or os.environ.get("GITHUB_EVENT_NAME") != "push"
+                or os.environ.get("GITHUB_REF") != "refs/heads/feat/dot-benchmark"
+                or os.environ.get("GITHUB_SHA") != commit):
+            raise RuntimeError("Only the exact standard hosted feature-branch checkout can run this probe")
     with step("inventory"):
         kind, runtime, name, version = select(json.loads(sim("list", "-j", timeout=120)))
         log("selected", commit=commit, simulator=name, ios=version,
@@ -355,7 +391,8 @@ def main():
                     http.preflight_open = True
                     preflight = xcode(folder, target, udid, "test-without-building", 120,
                                       test="testHTTPPreflight")
-                    evidence.verify_preflight(preflight)
+                    with step("verify-http-preflight"):
+                        evidence.verify_preflight(preflight)
                     http.preflight_open = False
                     log("http_preflight_observed",
                         scope="Simulator Safari HTTP only; HTTPS and product not yet tested")
@@ -366,7 +403,8 @@ def main():
                     with trusted_fixture(http, tls):
                         ui = xcode(folder, target, udid, "test-without-building", 220,
                                    test="testDeniedBootstrap")
-                    evidence.verify(ui)
+                    with step("verify-https-denial"):
+                        evidence.verify(ui)
                 finally:
                     log("fixture.summary", host=evidence.host, tls=evidence.tls,
                         unexpected=evidence.bad, assets=len(evidence.assets))
@@ -384,5 +422,14 @@ def main():
         denied_bootstraps=evidence.host.count("denied_bootstrap"))
 
 
+def cli():
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:
+        log("probe.failed", reason=failure_kind(exc))
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(cli())

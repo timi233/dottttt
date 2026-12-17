@@ -7,6 +7,8 @@ on:
       - evidence/desktop/test_private_workspace_native_first_open.py
       - evidence/desktop/test_private_same_call_final_guard.py
       - evidence/desktop/test_windows_private_workspace_restart_observation.py
+      - mobile_windows_private_workspace.py
+      - test_windows_private_first_open_storage.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,15 +24,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Original handles through first offline open
+          - name: Reject open child handles during atomic rename
             suite: evidence.desktop.test_private_workspace_native_first_open.NativePublishFirstOpen
+            count: 3
           - name: Verified final handles in the same creation call
             suite: evidence.desktop.test_private_same_call_final_guard.SameCallFinalGuard
+            count: 3
           - name: Separate process read-only external fixture witness
             suite: evidence.desktop.test_windows_private_workspace_restart_observation.NativeRestartObservation
+            count: 3
+          - name: Keep native storage custody through all offline stores
+            suite: test_windows_private_first_open_storage.NativeSameCallStorage
+            count: 4
     name: ${{ matrix.name }}
     env:
       EVIDENCE_SUITE: ${{ matrix.suite }}
+      EVIDENCE_COUNT: ${{ matrix.count }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,7 +47,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Exercise three native cases without product or user workspace
+      - name: Exercise native cases without a product entry or user workspace
         timeout-minutes: 3
         run: |
           $head = git log -1 --format=%H
@@ -46,5 +55,5 @@ jobs:
           Write-Output $head
           $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
           $env:TMP = $env:TEMP
-          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; suite = unittest.defaultTestLoader.loadTestsFromName(os.environ['EVIDENCE_SUITE']); result = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 3 and not result.skipped else 1)"
+          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; suite = unittest.defaultTestLoader.loadTestsFromName(os.environ['EVIDENCE_SUITE']); result = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == int(os.environ['EVIDENCE_COUNT']) and not result.skipped else 1)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

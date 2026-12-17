@@ -1,8 +1,9 @@
-"""Withheld first-open experiment: only a temporary workspace on the real Backend.
+"""Disposable first-open guards and the rejected through-rename alternative.
 
-No launch flag, new product API, usable phone grant or retained restart
-identity. NTFS must support opening three reference handles through the
-creator's existing no-replace rename. No fallback if the native probe fails.
+Exact hosted Windows evidence showed MoveFileExW error 5 while the staged
+directory's children remained open. Verify the rejection explicitly; the
+distinct same-call final guard does not carry references through rename.
+No launch flag, product route, phone grant or durable restart identity.
 """
 from contextlib import ExitStack, closing, contextmanager
 import os
@@ -348,17 +349,29 @@ class NativePublishFirstOpen(_OfflineNewWorkspace, unittest.TestCase):
         # have failed after callback returns.
         return result[0] if len(result) == 1 and status == "created_local_only" else None
 
-    def test_original_objects_bridge_publish_and_start_same_real_backend(self):
-        self.assertEqual(self._serve_new(self.capture)[0], 8765, (self.events, self.diagnostics))
-        self.assertEqual(self.events, ["bridge acquired under staging guard",
-                                       "final no-delete guards bound to originals", "created_local_only"])
-        self.assertEqual(self._serve_new(self.capture), (None, ["capture attempted", "capture denied"]))
+    def _expect_rejected_child_handles(self):
+        self.assertEqual(self._serve_new(self.capture), (None, ["capture attempted", "capture denied"]),
+                         (self.events, self.diagnostics))
+        self.assertEqual(self.events, ["bridge acquired under staging guard", "creation_incomplete"])
+        self.assertEqual([entry for entry in self.diagnostics if entry[1] == "returned"],
+                         [("initialize_pair", "returned"), ("verify_headers", "returned"),
+                          ("verify_pair", "returned")])
+        self.assertEqual(self.diagnostics[-2:], [("MoveFileExW_no_replace", "entered"),
+                                                ("MoveFileExW_no_replace", "PermissionError", 5, 13, None)])
+        self.assertFalse(self.slot.exists(), "failed rename must not publish or start a workspace")
 
-    def test_actual_constructor_fault_releases_native_owner_before_exit(self):
-        self.assertIsNone(self._serve_new(self.capture, fail_workbench=True)[0])
-        self.assertEqual(self.events[-2:], ["final no-delete guards bound to originals", "created_local_only"],
-                         self.diagnostics)
-        self.assertEqual(self._serve_new(self.capture), (None, ["capture attempted", "capture denied"]))
+    def test_child_references_prevent_rename_and_do_not_start_backend(self):
+        self._expect_rejected_child_handles()
+
+    def test_explicit_fresh_create_after_rejection_does_not_adopt_staging(self):
+        self._expect_rejected_child_handles()
+        abandoned, = self.vendor.glob(".private-unpublished-*")
+        before = {item.name: item.read_bytes() for item in abandoned.iterdir()}
+        self.assertEqual(set(before), {creation._APP, creation._LEASE})
+        # This is a separate explicit call, not fallback within the failure.
+        self.assertEqual(creation.create_windows_private_workspace(confirmed=True), "created_local_only")
+        self.assertEqual({item.name: item.read_bytes() for item in abandoned.iterdir()}, before)
+        self.assertTrue(self.slot.is_dir())
 
     def test_forged_status_cannot_start_even_if_published_files_look_valid(self):
         self.assertEqual(creation.create_windows_private_workspace(confirmed=True), "created_local_only")

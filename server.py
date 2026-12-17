@@ -53,6 +53,7 @@ TYPES = {".txt", ".md", ".csv", ".json", ".tsv", ".log"}
 PAGE = Path(__file__).with_name("web.html")
 ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
+WORD_CHECK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/word-check\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
@@ -346,6 +347,11 @@ class Workbench:
             kind TEXT NOT NULL CHECK(kind IN ('date','version')),
             binding BLOB NOT NULL CHECK(typeof(binding)='blob' AND length(binding)=32)
         )""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_word_checks(
+            task_id TEXT PRIMARY KEY REFERENCES workbench_tasks(id),
+            source_task_id TEXT NOT NULL REFERENCES workbench_tasks(id),
+            instruction TEXT NOT NULL,
+            UNIQUE(source_task_id,instruction))""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -409,9 +415,11 @@ class Workbench:
                 for attachment in v["files"]:
                     attachment.pop("event_id")
             state, result, error = row["outcome"] or v["state"], None, row["error"]
+            saved_mode = None
             if row["result"]:
                 try:
                     saved = json.loads(row["result"])
+                    saved_mode = saved.get("mode")
                     word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
                     xlsx_receipt = saved.get("mode") == "literal-fields" and "xlsx_citations" in saved
                     if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt or xlsx_receipt:
@@ -447,8 +455,99 @@ class Workbench:
                         and result["files"] == [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
                         and self.core._reservation_row(self.db, key) is None):
                     v["chronology_format_hint"] = hint["kind"]
+            if (state == "complete" and result is not None
+                    and self._word_check_allowed(key, row, saved_mode, result["files"])):
+                v["word_check_available"] = True
+            parent = self.db.execute("""SELECT followup.source_task_id FROM workbench_word_checks followup
+                LEFT JOIN workbench_feishu_jobs foreign_source ON foreign_source.id=followup.source_task_id
+                WHERE followup.task_id=? AND followup.instruction=? AND foreign_source.id IS NULL
+                AND followup.source_task_id<>followup.task_id""", (key, v["instruction"])).fetchone()
+            if (parent is not None and row["feishu_scope"] is None
+                    and type(parent[0]) is str and TASK_ID.fullmatch(parent[0])):
+                v["word_check_source"] = parent[0]
             v.update(state=state, result=result, error=error)
             return v
+
+    def _word_check_allowed(self, key, row, saved_mode, manifest):
+        return (row["feishu_scope"] is None and row["outcome"] == "complete"
+                and row["error"] is None and saved_mode == ATTACHMENT_WITHHELD_MODE
+                and type(manifest) is list and 1 <= len(manifest) <= MAX_FILES
+                and all(type(file) is dict and is_docx(file.get("filename")) for file in manifest)
+                and self.core._reservation_row(self.db, key) is None)
+
+    def word_check(self, key, payload):
+        """Create a separate exact field check from this sealed local Word task."""
+        if (type(payload) is not dict or payload.keys() != {"field", "files"} or type(payload["field"]) is not str
+                or not 1 <= len(payload["field"]) <= 64 or type(payload["files"]) is not list
+                or not 1 <= len(payload["files"]) <= MAX_FILES):
+            raise Problem(400, "请提供一个准确的原文字段名和当前任务的完整附件清单。")
+        field = payload["field"]
+        instruction = f"逐份查 Word 原文字段：「{field}」"
+        try:
+            if DocxFields.parse(instruction).field != field:
+                raise ValueError()
+        except ValueError:
+            raise Problem(400, "请只填写一个准确的原文字段名，不加引号或其他要求。") from None
+        manifest = _inline_manifest(payload["files"], len(payload["files"]))
+        inconsistent = "原任务与附件清单不一致，未创建核对。"
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.row(key)
+                saved = json.loads(row["result"]) if row["result"] else {}
+                if type(saved) is not dict or not self._word_check_allowed(key, row, saved.get("mode"), saved.get("files")):
+                    raise Problem(409, "仅支持已完成的本机 Word 原件任务，且原问题未给出结论。")
+                scope = _scope_key(self.scope(row["thread"]))
+                batch = self.db.execute("""SELECT expected FROM batches
+                    WHERE id=? AND scope=? AND state='queued'""", (key, scope)).fetchone()
+                if saved["files"] != manifest or batch is None or batch["expected"] not in (None, len(manifest)):
+                    raise Problem(409, inconsistent)
+                if self.db.execute("SELECT count(*) FROM files WHERE batch_id=?", (key,)).fetchone()[0] != len(manifest):
+                    raise Problem(409, inconsistent)
+                stored = self.db.execute("""SELECT scope,filename,digest,
+                    CASE WHEN typeof(content)='blob' AND length(content)<=? THEN content END AS raw
+                    FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""",
+                    (FILE_LIMIT, key, len(manifest))).fetchall()
+                # The client's manifest witnesses which selection it saw,
+                # not which bytes are trusted. Rehash every original in
+                # that exact order and snapshot before any task write.
+                if (len(stored) != len(manifest)
+                        or any(file["scope"] != scope or file["filename"] != entry["filename"]
+                               or file["digest"] != entry["sha256"] or type(file["raw"]) is not bytes
+                               or hashlib.sha256(file["raw"]).hexdigest() != entry["sha256"]
+                               for file, entry in zip(stored, manifest))
+                        or sum(len(file["raw"]) for file in stored) > MAX_FILES * FILE_LIMIT):
+                    raise Problem(409, inconsistent)
+                found = self.db.execute("""SELECT task_id FROM workbench_word_checks
+                    WHERE source_task_id=? AND instruction=?""", (key, instruction)).fetchone()
+                if found is not None:
+                    child = found[0]
+                else:
+                    thread = uuid4().hex
+                    new_scope = self.scope(thread)
+                    child = Inbox._begin_collecting(self.db, new_scope, instruction, len(manifest))
+                    # Allocate no provisional task outside this transaction.
+                    # Local immutable bytes only; no path or model grant is copied.
+                    files = []
+                    stored_scope = _scope_key(new_scope)
+                    for index, (original, entry) in enumerate(zip(stored, manifest, strict=True), 1):
+                        event_id = f"word-check:{index}"
+                        files.append({**entry, "event_id": event_id})
+                        self.db.execute("""INSERT INTO files(scope,event_id,batch_id,filename,digest,content)
+                            VALUES(?,?,?,?,?,?)""", (stored_scope, event_id, child,
+                                                     entry["filename"], entry["sha256"], original["raw"]))
+                    ready = {"batch_id": child, "instruction": instruction, "files": files}
+                    self.db.execute("INSERT INTO outbox(batch_id,payload) VALUES(?,?)",
+                                    (child, json.dumps(ready, ensure_ascii=False)))
+                    self.db.execute("UPDATE batches SET state='queued' WHERE id=?", (child,))
+                    self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (child, thread))
+                    self.db.execute("INSERT INTO workbench_word_checks VALUES(?,?,?)", (child, key, instruction))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+            self.wake.set()
+            return self.status(child)
 
     def export_result(self, key):
         with self.lock:
@@ -1452,6 +1551,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.download_markdown(wb.export_result(match[1]), "workbench-result.md")
             elif self.command == "POST":
                 source = SOURCE_ROUTE.fullmatch(self.path)
+                word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
+                if word_check:
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if origins != ["http://" + host] or (site and site != ["same-origin"]):
+                        raise Problem(403, "请从本机原任务页面确认这次字段核对。")
                 if source:
                     # A same-origin POST fetch supplies Origin, unlike the
                     # Markdown GET. Never allow unbound/cross-site previews.
@@ -1470,7 +1574,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= BODY_LIMIT:
                     raise Problem(413, "请求过大或为空。")
                 data = self.rfile.read(size)
-                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch or source else None)
+                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch or source or word_check else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
                 if chat_links:
@@ -1483,6 +1587,8 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         raise Problem(400, str(exc)[:300] or "无效的工作台请求。") from None
                     return self.reply(200, res)
+                if word_check:
+                    return self.reply(200, wb.word_check(word_check[1], p))
                 if source:
                     key, index = source[1], int(source[2])
                     if source[3] == "cell":

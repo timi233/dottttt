@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 from assistant_api import AssistantAPI as ServiceAPI
 from assistant_desktop import AssistantAPI, BASE
 import test_task_alerts as fixtures
+from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace
 
 
 def tab_to(page, locator, limit=30):
@@ -138,6 +139,8 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.errors = []
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.fixture = fixtures.TaskAlertsTests()
+        seed_trace = self.enterContext(WorkbenchSeedTrace().observe())
+        self.fixture.new_task = seed_trace.create
 
     def poll(self, path, mutate=None):
         with self.page.expect_request_finished(lambda r: r.url == self.url + path and r.method == "GET", timeout=16000) as result:
@@ -235,6 +238,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [text])
         self.assertFalse(self.errors)
 
+    @trace_first_turn
     def test_unconfirmed_first_turn_keeps_draft_without_replay(self):
         page = self.page
         page.goto(self.url + "/assistant")
@@ -257,6 +261,96 @@ class OrdinaryKeyboardBrowser(TestCase):
         thread, = self.api.request(BASE)["threads"]
         self.assertEqual(self.api.request(BASE + "/threads/" + thread["id"])["messages"], [])
         self.assertEqual([a["text"] for a in attempts], [text])
+        self.assertFalse(self.errors)
+
+    @trace_first_turn
+    def test_uncertain_turn_warning_stays_on_its_own_composer_until_exact_readback(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        base = self.url + BASE + "/threads/"
+        preview = re.compile(re.escape(base) + r"[a-f0-9]{32}/proposals$")
+        turn = re.compile(re.escape(base) + r"([a-f0-9]{32})/turns$")
+        status = re.compile(turn.pattern[:-1] + r"/[a-f0-9-]{36}$")
+        first, second = "First receipt-scoped draft", "Other receipt-scoped draft"
+        held, writes, reads = [], [], {}
+        row, warning = page.locator("#checkTurnReceiptRow"), page.locator("#turnReceiptStatus")
+
+        def commit_and_lose(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            thread = turn.fullmatch(route.request.url)[1]
+            writes.append((thread, route.request.post_data_json))
+            self.assertEqual(route.fetch(max_redirects=0, timeout=5000).status, 200)
+            route.abort()
+
+        def stale_first_read(route):
+            url = route.request.url
+            reads[url] = reads.get(url, 0) + 1
+            if reads[url] == 1:
+                route.fulfill(json={"turn": None})
+            else:
+                route.continue_()
+
+        page.route(preview, lambda route: held.append(route), times=1)
+        page.route(turn, commit_and_lose)
+        page.route(status, stale_first_read)
+        text = page.locator("#prompt")
+        text.fill(first)
+        with page.expect_request(lambda req: req.method == "POST" and preview.fullmatch(req.url), timeout=5000):
+            page.keyboard.press("Control+Enter")
+        self.assertEqual(writes, [])
+        try:
+            expect(page.locator("#sendStatus")).to_contain_text("请勿重复发送")
+            expect(row).to_be_hidden()
+            expect(page.locator("#notice")).not_to_contain_text("请先核对已存消息")
+        finally:
+            with page.expect_event("requestfailed", predicate=lambda req: turn.fullmatch(req.url), timeout=5000):
+                held[0].continue_()
+
+        expect(page.locator("#notice")).to_contain_text("不要重复发送")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(text).to_have_value(first)
+        original = writes[0][0]
+
+        # A real notification can own the global live region without erasing
+        # the unresolved send state attached to this composer.
+        self.api.request(BASE + "/reminders", {"text": "Synthetic unrelated alert",
+                                               "due_at": "2020-06-01T10:00:00Z"})
+        page.evaluate("() => refresh()")
+        expect(page.locator("#notice")).to_contain_text("有新通知")
+        expect(warning).to_contain_text("不要重复发送", timeout=1500)
+
+        other = self.api.request(BASE + "/threads", {"title": "Independent conversation"})["id"]
+        page.evaluate("() => refresh()")
+        page.locator(f"#threads button[data-thread-id='{other}']").click()
+        expect(row).to_be_hidden()
+        expect(text).to_have_value("")
+        text.fill(second)
+        with page.expect_event("requestfailed", predicate=lambda req: turn.fullmatch(req.url), timeout=5000):
+            page.keyboard.press("Control+Enter")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(warning).to_contain_text("不要重复发送")
+        expect(text).to_have_value(second)
+
+        page.locator(f"#threads button[data-thread-id='{original}']").click()
+        expect(warning).to_contain_text("不要重复发送")
+        expect(text).to_have_value(first)
+        page.get_by_role("button", name="核对上一条消息是否已保存").click()
+        expect(page.locator("#notice")).to_contain_text("已核对：这条消息已经保存")
+        expect(row).to_be_hidden()
+        expect(text).to_have_value("")
+        page.locator(f"#threads button[data-thread-id='{other}']").click()
+        expect(warning).to_contain_text("不要重复发送")
+        expect(text).to_have_value(second)
+        self.assertEqual([(thread, row["text"]) for thread, row in writes],
+                         [(original, first), (other, second)])
+        self.assertEqual(reads, {base + original + "/turns/" + writes[0][1]["id"]: 2,
+                                 base + other + "/turns/" + writes[1][1]["id"]: 1})
+        for thread, expected in ((original, first), (other, second)):
+            messages = self.api.request(BASE + "/threads/" + thread)["messages"]
+            self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [expected])
         self.assertFalse(self.errors)
 
     def test_unknown_turn_keeps_draft_on_mismatched_status_receipt(self):

@@ -92,6 +92,7 @@
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
 <section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
+<p><a id="wordCheckOrigin" hidden>查看原任务</a></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
 <p class="muted">支持 UTF-8 文本（TXT、MD、CSV、TSV、JSON、LOG）<span id="canPickWorkbook" hidden>、.xlsx 原始表格</span><span id="canPickWord" hidden>、.docx 普通正文</span>，每份最多 256 KiB。</p>
@@ -126,7 +127,15 @@
 <div id="xlsxVerifiedCells" role="region" aria-label="已核对的单元格与原值" tabindex="0" hidden>
 <table><thead><tr><th scope="col">单元格</th><th scope="col">原值</th></tr></thead><tbody id="xlsxVerifiedRows"></tbody></table>
 </div>
-</section></details></div></section>
+</section></details>
+<section id="wordCheck" aria-labelledby="wordCheckTitle" hidden>
+<h3 id="wordCheckTitle">用这批 Word 原件核对一个字段</h3>
+<p class="muted wrap" id="wordCheckExplanation">保留原问题与结果。只核对一个原文字段，不调用模型，无需重传。</p>
+<label for="wordCheckField">原文字段名</label>
+<input id="wordCheckField" maxlength="64" autocomplete="off" placeholder="例如：负责人" aria-describedby="wordCheckExplanation wordCheckPreview">
+<p id="wordCheckPreview" class="muted wrap"></p>
+<button type="button" id="wordCheckSubmit">确认新建核对</button>
+</section></div></section>
 <p id="createReceiptStatus" class="msg" role="status" aria-live="polite"></p>
 <button type="button" id="reviewTaskRecords" class="secondary" aria-controls="list" hidden>查看任务记录</button>
 <p id="notice" class="msg" role="status" aria-live="polite"></p></article></main>
@@ -137,7 +146,7 @@ const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
-let passiveRefreshPending=false;
+let passiveRefreshPending=false,wordCheckDraftTask=null;
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
@@ -536,6 +545,33 @@ function drawResult(task,withheld){
  // poll, but retire it if the task, source set, mode or visible text changes.
  if(key!==resultKey||panel.textContent!==text){panel.textContent=text;resultKey=key;}
 }
+const wordCheckPrompt=field=>'逐份查 Word 原文字段：「'+field+'」';
+function updateWordCheckPrompt(){
+ const field=el('wordCheckField').value.trim();
+ el('wordCheckPreview').textContent=field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。';
+ el('wordCheckSubmit').disabled=busy||!field;
+}
+el('wordCheckField').oninput=updateWordCheckPrompt;
+el('wordCheckOrigin').onclick=event=>{
+ event.preventDefault();
+ const target=el('wordCheckOrigin').getAttribute('href');
+ if(!target)return;
+ location.hash=target.slice(1);location.reload();
+};
+function drawWordCheck(task,withheld){
+ const canUse=withheld&&task?.word_check_available===true;
+ el('wordCheck').hidden=!canUse;
+ const current=canUse?task.batch_id:null;
+ if(current!==wordCheckDraftTask){
+  el('wordCheckField').value='';wordCheckDraftTask=current;
+ }
+ el('wordCheckField').disabled=busy;
+ updateWordCheckPrompt();
+ const origin=task?.word_check_source;
+ const open=el('wordCheckOrigin'),valid=typeof origin==='string'&&/^[a-f0-9]{32}$/.test(origin);
+ open.hidden=!valid;
+ if(valid)open.href='#task='+origin;else open.removeAttribute('href');
+}
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
@@ -553,6 +589,7 @@ function draw(){
  const r=task?.result,withheld=task?.state==='complete'&&
   (r?.mode==='attachment-withheld'||(r?.mode==='local-model'&&Array.isArray(r.files)&&r.files.length>0));
  drawSources(task,withheld);
+ drawWordCheck(task,withheld);
  drawWordCitations(task,withheld);
  drawXlsxCitations(task,withheld);
  drawResult(task,withheld);
@@ -660,6 +697,29 @@ el('create').onclick=()=>action(async()=>{
   return;
  }
  selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
+});
+el('wordCheckSubmit').onclick=()=>action(async()=>{
+ const source=items.find(item=>item.batch_id===selected),field=el('wordCheckField').value.trim();
+ if(source?.state!=='complete'||source?.word_check_available!==true||!field)
+  throw Error('请返回原任务，并填写一个准确的字段名。');
+ const files=source.result.files.map(({filename,sha256})=>({filename,sha256}));
+ let receipt;
+ try{
+  receipt=await api('/'+source.batch_id+'/word-check',{field,files},200);
+  const tied=Array.isArray(receipt?.files)&&receipt.files.length===files.length
+   &&receipt.files.every((file,i)=>file?.filename===files[i].filename&&file?.sha256===files[i].sha256&&file.status==='ready');
+  if(typeof receipt?.batch_id!=='string'||!/^[a-f0-9]{32}$/.test(receipt.batch_id)||receipt.batch_id===source.batch_id
+     ||receipt.word_check_source!==source.batch_id||receipt.instruction!==wordCheckPrompt(field)
+     ||!['queued','running','complete','failed'].includes(receipt.state)||receipt.ready!==files.length
+     ||receipt.expected!==files.length||!tied)throw Error('没有收到匹配的核对回执。');
+ }catch(error){
+  if(error.status>=400&&error.status<500&&error.status!==408)throw error;
+  throw new TaskReceiptMismatch('核对回执未确认。请先查看任务记录，未自动重复提交。');
+ }
+ items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selected=receipt.batch_id;
+ notice('已打开对这批原件的核对任务。原任务未改动。');
+ requestAnimationFrame(()=>{if(selected===receipt.batch_id&&!el('wordCheckOrigin').hidden)el('wordCheckOrigin').focus()});
+ return true;
 });
 el('upload').onclick=()=>action(async()=>{
  const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);

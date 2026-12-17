@@ -81,7 +81,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
 <button type="button" id="applyOffset" class="quiet">使用此偏移</button><button type="button" id="resetOffset" class="quiet" hidden>恢复设备时区</button></div>
 <p id="zoneHint" class="meta" role="status"></p></details>
-<div class="line" id="checkTurnReceiptRow" hidden><button type="button" id="checkTurnReceipt" class="quiet">核对上一条消息是否已保存</button></div>
+<div class="proposal-help" id="checkTurnReceiptRow" hidden><p id="turnReceiptStatus" role="status"></p>
+<button type="button" id="checkTurnReceipt" class="quiet" aria-describedby="turnReceiptStatus">核对上一条消息是否已保存</button></div>
 <div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
@@ -1359,10 +1360,15 @@ async function makeThread(title){
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  try{await makeThread($('title').value.trim()||'新会话');$('title').value='';say('已新建会话。');$('prompt').focus()}catch(e){say(e.message)}finally{threadBusy=false;draw()}};
 function paintTurnReceipt(){
- const check=$('checkTurnReceipt');
- $('checkTurnReceiptRow').hidden=!unacknowledgedTurns.has(active)||!state.turn_resume_enabled;
+ const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
+ const uncertain=unacknowledgedTurns.get(active)?.unverified===true&&state.turn_resume_enabled;
+ const checking=checkingTurnReceipt?.thread===active;
+ $('checkTurnReceiptRow').hidden=!uncertain;
+ const text=!uncertain?'':checking?'正在核对上一条消息，不会重新发送。':
+  '还不能确认上一条消息是否已保存。请先核对，不要重复发送。';
+ if(status.textContent!==text)status.textContent=text;
  check.disabled=sending||threadBusy;
- check.setAttribute('aria-disabled',String(check.disabled||checkingTurnReceipt?.thread===active));
+ check.setAttribute('aria-disabled',String(check.disabled||checking));
 }
 function cancelTurnReceipt(){
  const check=checkingTurnReceipt;checkingTurnReceipt=null;check?.control.abort();
@@ -1385,7 +1391,7 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
 }
 $('checkTurnReceipt').onclick=async()=>{
  const thread=active,pending=unacknowledgedTurns.get(thread),rev=historyVersion;
- if(!pending||!state.turn_resume_enabled||sending||threadBusy||checkingTurnReceipt?.thread===thread)return;
+ if(pending?.unverified!==true||!state.turn_resume_enabled||sending||threadBusy||checkingTurnReceipt?.thread===thread)return;
  cancelTurnReceipt();const request={thread,control:new AbortController()};checkingTurnReceipt=request;
  const current=()=>checkingTurnReceipt===request&&active===thread&&historyVersion===rev&&!sending&&!threadBusy;
  paintTurnReceipt();say('正在核对上一条消息是否已保存，不会重新发送。');
@@ -1429,6 +1435,7 @@ async function sendMessage(proposeFirst){
    const previous=unacknowledgedTurns.get(id);
    workId=previous?.text===text?previous.id:crypto.randomUUID();
    workThread=id;unacknowledgedTurns.set(id,{text,raw,id:workId});
+   paintTurnReceipt();
    reply=await api(trackedPath(id),{id:workId,text});
    if(!matchesTurnReceipt(reply?.turn,id,workId,text))throw Error('这条消息的保存回执未能核实。');
   }else reply=await api('/threads/'+encodeURIComponent(id),{text});
@@ -1445,8 +1452,12 @@ async function sendMessage(proposeFirst){
    proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);
    if(active)void loadProposals(active);
   }else if(workId&&active===workThread){
-   say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
-   await readTurnReceipt(workThread,unacknowledgedTurns.get(workThread),()=>active===workThread);
+   const pending=unacknowledgedTurns.get(workThread);
+   if(pending?.id===workId)pending.unverified=true;
+   // Keep this warning with its composer even if a passive dashboard read
+   // updates the global notice. A pending preflight is not a receipt error.
+   paintTurnReceipt();say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
+   await readTurnReceipt(workThread,pending,()=>active===workThread);
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
  }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }
