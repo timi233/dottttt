@@ -9,6 +9,8 @@ on:
       - evidence/desktop/test_windows_private_workspace_restart_observation.py
       - mobile_windows_private_workspace.py
       - test_windows_private_first_open_storage.py
+      - private_offline_session.py
+      - test_private_offline_session.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +38,9 @@ jobs:
           - name: Keep native storage custody through all offline stores
             suite: test_windows_private_first_open_storage.NativeSameCallStorage
             count: 4
+          - name: Exercise owner-thread offline commands without a listener
+            suite: test_private_offline_session.NativeCommands
+            count: 2
     name: ${{ matrix.name }}
     env:
       EVIDENCE_SUITE: ${{ matrix.suite }}

@@ -135,6 +135,11 @@
 <input id="wordCheckField" maxlength="64" autocomplete="off" placeholder="例如：负责人" aria-describedby="wordCheckExplanation wordCheckPreview">
 <p id="wordCheckPreview" class="muted wrap"></p>
 <button type="button" id="wordCheckSubmit">确认新建核对</button>
+<div id="wordCheckRecovery" hidden>
+<p class="muted wrap">刚才的核对未收到回执。可在当前页面只读查找，不会重复提交。</p>
+<button type="button" id="wordCheckFind">查找刚才的核对</button>
+<button type="button" id="wordCheckForget" class="secondary">不再找回这个回执</button>
+</div>
 </section></div></section>
 <p id="createReceiptStatus" class="msg" role="status" aria-live="polite"></p>
 <button type="button" id="reviewTaskRecords" class="secondary" aria-controls="list" hidden>查看任务记录</button>
@@ -147,6 +152,7 @@ const names={collecting:'收集中',queued:'已排队',running:'处理中',compl
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
 let passiveRefreshPending=false,wordCheckDraftTask=null;
+const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
@@ -549,7 +555,7 @@ const wordCheckPrompt=field=>'逐份查 Word 原文字段：「'+field+'」';
 function updateWordCheckPrompt(){
  const field=el('wordCheckField').value.trim();
  el('wordCheckPreview').textContent=field?'新任务将核对：'+wordCheckPrompt(field):'请输入原文上写的字段名。';
- el('wordCheckSubmit').disabled=busy||!field;
+ el('wordCheckSubmit').disabled=busy||!field||wordCheckPending.has(selected);
 }
 el('wordCheckField').oninput=updateWordCheckPrompt;
 el('wordCheckOrigin').onclick=event=>{
@@ -565,7 +571,10 @@ function drawWordCheck(task,withheld){
  if(current!==wordCheckDraftTask){
   el('wordCheckField').value='';wordCheckDraftTask=current;
  }
- el('wordCheckField').disabled=busy;
+ const pending=canUse?wordCheckPending.get(current):null;
+ el('wordCheckField').disabled=busy||!!pending;
+ el('wordCheckRecovery').hidden=!pending;
+ el('wordCheckFind').disabled=busy;el('wordCheckForget').disabled=busy;
  updateWordCheckPrompt();
  const origin=task?.word_check_source;
  const open=el('wordCheckOrigin'),valid=typeof origin==='string'&&/^[a-f0-9]{32}$/.test(origin);
@@ -698,27 +707,76 @@ el('create').onclick=()=>action(async()=>{
  }
  selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
 });
+const wordCheckTaskId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+const wordCheckFiles=source=>source.result.files.map(({filename,sha256})=>({filename,sha256}));
+async function wordCheckTag(source,instruction,files){
+ const exact=['word-check/1',source,instruction,files.map(file=>[file.filename,file.sha256])];
+ const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(exact)));
+ return Array.from(new Uint8Array(bytes),value=>value.toString(16).padStart(2,'0')).join('');
+}
+function wordCheckMatches(source,files,receipt){
+ return wordCheckTaskId(receipt?.batch_id)&&receipt.batch_id!==source.batch_id
+  &&receipt.word_check_source===source.batch_id&&['queued','running','complete','failed'].includes(receipt.state)
+  &&receipt.ready===files.length&&receipt.expected===files.length&&Array.isArray(receipt.files)
+  &&receipt.files.length===files.length&&receipt.files.every((file,i)=>
+    file?.filename===files[i].filename&&file?.sha256===files[i].sha256&&file.status==='ready');
+}
+function showWordCheck(source,receipt){
+ wordCheckPending.delete(source.batch_id);
+ items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selected=receipt.batch_id;
+ notice('已打开对这批原件的核对任务。原任务未改动。');
+ requestAnimationFrame(()=>{if(selected===receipt.batch_id&&!el('wordCheckOrigin').hidden)el('wordCheckOrigin').focus()});
+}
+const wordCheckUnconfirmed='尚未能确认这次核对已保存。没有重新提交。';
+async function readWordCheck(source,pending){
+ const deadline=new AbortController(),timeout=setTimeout(()=>deadline.abort(),6000);
+ try{
+  const response=await fetch('/api/tasks/'+source+'/word-check',{
+   mode:'same-origin',redirect:'error',cache:'no-store',signal:deadline.signal,
+   headers:{'X-Word-Check-Receipt':pending.tag}
+  });
+  if(response.status!==200)throw Error(wordCheckUnconfirmed);
+  const reply=await response.json();
+  if(selected!==source||wordCheckPending.get(source)!==pending)throw Error(wordCheckUnconfirmed);
+  return reply;
+ }finally{clearTimeout(timeout)}
+}
+el('wordCheckFind').onclick=()=>action(async()=>{
+ const source=items.find(item=>item.batch_id===selected),pending=wordCheckPending.get(selected);
+ if(!source||!pending)return true;
+ try{
+  const receipt=await readWordCheck(source.batch_id,pending),files=wordCheckFiles(source);
+  if(!wordCheckMatches(source,files,receipt)||typeof receipt.instruction!=='string'
+     ||await wordCheckTag(source.batch_id,receipt.instruction,files)!==pending.tag
+     ||selected!==source.batch_id||wordCheckPending.get(selected)!==pending)
+   throw Error(wordCheckUnconfirmed);
+  showWordCheck(source,receipt);
+ }catch{if(selected===source.batch_id)notice(wordCheckUnconfirmed);}
+ return true;  // Never follow the receipt with another request or fetch a task list.
+});
+el('wordCheckForget').onclick=()=>{
+ if(busy||!wordCheckPending.delete(selected))return;
+ notice('已放下本页的回执提示。任务记录未改动。');draw();el('wordCheckField').focus();
+};
 el('wordCheckSubmit').onclick=()=>action(async()=>{
  const source=items.find(item=>item.batch_id===selected),field=el('wordCheckField').value.trim();
  if(source?.state!=='complete'||source?.word_check_available!==true||!field)
   throw Error('请返回原任务，并填写一个准确的字段名。');
- const files=source.result.files.map(({filename,sha256})=>({filename,sha256}));
+ if(wordCheckPending.has(source.batch_id))return true;
+ const files=wordCheckFiles(source),tag=await wordCheckTag(source.batch_id,wordCheckPrompt(field),files);
  let receipt;
  try{
   receipt=await api('/'+source.batch_id+'/word-check',{field,files},200);
-  const tied=Array.isArray(receipt?.files)&&receipt.files.length===files.length
-   &&receipt.files.every((file,i)=>file?.filename===files[i].filename&&file?.sha256===files[i].sha256&&file.status==='ready');
-  if(typeof receipt?.batch_id!=='string'||!/^[a-f0-9]{32}$/.test(receipt.batch_id)||receipt.batch_id===source.batch_id
-     ||receipt.word_check_source!==source.batch_id||receipt.instruction!==wordCheckPrompt(field)
-     ||!['queued','running','complete','failed'].includes(receipt.state)||receipt.ready!==files.length
-     ||receipt.expected!==files.length||!tied)throw Error('没有收到匹配的核对回执。');
+  if(!wordCheckMatches(source,files,receipt)||receipt.instruction!==wordCheckPrompt(field))
+   throw Error('没有收到匹配的核对回执。');
  }catch(error){
   if(error.status>=400&&error.status<500&&error.status!==408)throw error;
-  throw new TaskReceiptMismatch('核对回执未确认。请先查看任务记录，未自动重复提交。');
+  wordCheckPending.set(source.batch_id,{tag});
+  notice('核对回执未确认。可只读查找刚才的核对，没有重新提交。');
+  requestAnimationFrame(()=>{if(selected===source.batch_id)el('wordCheckFind').focus()});
+  return true;
  }
- items=[receipt,...items.filter(item=>item.batch_id!==receipt.batch_id)];selected=receipt.batch_id;
- notice('已打开对这批原件的核对任务。原任务未改动。');
- requestAnimationFrame(()=>{if(selected===receipt.batch_id&&!el('wordCheckOrigin').hidden)el('wordCheckOrigin').focus()});
+ showWordCheck(source,receipt);
  return true;
 });
 el('upload').onclick=()=>action(async()=>{

@@ -946,7 +946,12 @@ function drawAlerts(rows,rule){
   if(!li){
    li=tag('li',null,'record');
    li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)));
-   if(isTaskId(r.task_id)){const link=tag('a',r.outcome==='complete'?'查看结果':'查看任务');link.href='/#task='+r.task_id;row.append(link)}
+   if(isTaskId(r.task_id)){
+    // This composer keeps drafts in memory. Opening a result must not
+    // navigate it away, and the destination does not need an opener.
+    const link=tag('a',r.outcome==='complete'?'查看结果（新标签页）':'查看任务（新标签页）');
+    link.href='/#task='+r.task_id;link.target='_blank';link.rel='noopener';row.append(link);
+   }
    if(hasAlertSource(r))row.append(btn('回到原对话',()=>openAlertConversation(r)));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>dismissAlert(r.id)));li.append(row);

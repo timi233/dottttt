@@ -167,6 +167,12 @@ def desktop_lookup(instruction, *, expected=None):
     return field_lookup(instruction, expected=expected)
 
 
+def _word_check_tag(source, instruction, manifest):
+    # A deterministic correlation hint, never a bearer grant or content proof.
+    exact = ["word-check/1", source, instruction, [[f["filename"], f["sha256"]] for f in manifest]]
+    return hashlib.sha256(json.dumps(exact, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def endpoint(url):
     p = urlsplit(url)
     if not (p.scheme == "http" and p.hostname == "127.0.0.1" and not p.username
@@ -352,6 +358,11 @@ class Workbench:
             source_task_id TEXT NOT NULL REFERENCES workbench_tasks(id),
             instruction TEXT NOT NULL,
             UNIQUE(source_task_id,instruction))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workbench_word_check_receipts(
+            source_task_id TEXT NOT NULL REFERENCES workbench_tasks(id),
+            tag TEXT NOT NULL CHECK(length(tag)=64),
+            task_id TEXT NOT NULL UNIQUE REFERENCES workbench_word_checks(task_id),
+            PRIMARY KEY (source_task_id,tag))""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -406,67 +417,72 @@ class Workbench:
         with self.lock:
             row = self.row(key)
             v = self.core.status(self._task_scope(row), key)
-            if v["state"] == "collecting" and self.db.execute(
-                    "SELECT 1 FROM workbench_chat_batch_requests WHERE batch_id=?", (key,)).fetchone():
-                v["inline_collecting"] = True
-            if row["feishu_scope"] is not None:
-                v["source"] = "feishu"
-                # The local user needs names/checksums, not remote message IDs.
-                for attachment in v["files"]:
-                    attachment.pop("event_id")
-            state, result, error = row["outcome"] or v["state"], None, row["error"]
-            saved_mode = None
-            if row["result"]:
-                try:
-                    saved = json.loads(row["result"])
-                    saved_mode = saved.get("mode")
-                    word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
-                    xlsx_receipt = saved.get("mode") == "literal-fields" and "xlsx_citations" in saved
-                    if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt or xlsx_receipt:
-                        # Binding the projection to the Inbox's scoped and
-                        # ordered manifest also prevents a corrupt empty result
-                        # manifest from disguising a historical attachment draft.
-                        manifest = [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
-                        if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
-                            raise ValueError("saved manifest mismatch")
-                    result = project_attachment_result(saved)
-                    if word_receipt:
-                        proof = result["word_citations"]
-                        query = DocxFields.parse(v["instruction"])
-                        if (proof["task_id"] != key or row["feishu_scope"] is not None or query is None
-                                or any(not query.matches_quote(item["quote"]) for item in proof["sources"])):
-                            raise ValueError("saved Word citation scope mismatch")
-                    if xlsx_receipt:
-                        proof = result["xlsx_citations"]
-                        query = XlsxQuery.parse(v["instruction"])
-                        if (proof["task_id"] != key or query is None or proof["sheet"] != query.sheet
-                                or row["feishu_scope"] is not None
-                                or self.core._reservation_row(self.db, key) is not None):
-                            raise ValueError("saved XLSX citation scope mismatch")
-                except (ValueError, AttributeError, RecursionError):
-                    state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
-            if (state == "complete" and error is None and row["feishu_scope"] is None
-                    and type(row["result"]) is str and result is not None
-                    and result["mode"] == "literal-fields"):
-                hint = self.db.execute("""SELECT kind, binding FROM workbench_chronology_format
-                    WHERE task_id=?""", (key,)).fetchone()
-                if (hint is not None and hint["kind"] in ("date", "version")
-                        and hint["binding"] == _chronology_binding(key, hint["kind"], row["result"])
-                        and result["files"] == [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
-                        and self.core._reservation_row(self.db, key) is None):
-                    v["chronology_format_hint"] = hint["kind"]
-            if (state == "complete" and result is not None
-                    and self._word_check_allowed(key, row, saved_mode, result["files"])):
-                v["word_check_available"] = True
-            parent = self.db.execute("""SELECT followup.source_task_id FROM workbench_word_checks followup
-                LEFT JOIN workbench_feishu_jobs foreign_source ON foreign_source.id=followup.source_task_id
-                WHERE followup.task_id=? AND followup.instruction=? AND foreign_source.id IS NULL
-                AND followup.source_task_id<>followup.task_id""", (key, v["instruction"])).fetchone()
-            if (parent is not None and row["feishu_scope"] is None
-                    and type(parent[0]) is str and TASK_ID.fullmatch(parent[0])):
-                v["word_check_source"] = parent[0]
-            v.update(state=state, result=result, error=error)
-            return v
+            return self._task_status(row, v)
+
+    def _task_status(self, row, v):
+        """Apply the ordinary result policy to a local task read."""
+        key = row["id"]
+        if v["state"] == "collecting" and self.db.execute(
+                "SELECT 1 FROM workbench_chat_batch_requests WHERE batch_id=?", (key,)).fetchone():
+            v["inline_collecting"] = True
+        if row["feishu_scope"] is not None:
+            v["source"] = "feishu"
+            # The local user needs names/checksums, not remote message IDs.
+            for attachment in v["files"]:
+                attachment.pop("event_id")
+        state, result, error = row["outcome"] or v["state"], None, row["error"]
+        saved_mode = None
+        if row["result"]:
+            try:
+                saved = json.loads(row["result"])
+                saved_mode = saved.get("mode")
+                word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
+                xlsx_receipt = saved.get("mode") == "literal-fields" and "xlsx_citations" in saved
+                if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt or xlsx_receipt:
+                    # Binding the projection to the Inbox's scoped and
+                    # ordered manifest also prevents a corrupt empty result
+                    # manifest from disguising a historical attachment draft.
+                    manifest = [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
+                    if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
+                        raise ValueError("saved manifest mismatch")
+                result = project_attachment_result(saved)
+                if word_receipt:
+                    proof = result["word_citations"]
+                    query = DocxFields.parse(v["instruction"])
+                    if (proof["task_id"] != key or row["feishu_scope"] is not None or query is None
+                            or any(not query.matches_quote(item["quote"]) for item in proof["sources"])):
+                        raise ValueError("saved Word citation scope mismatch")
+                if xlsx_receipt:
+                    proof = result["xlsx_citations"]
+                    query = XlsxQuery.parse(v["instruction"])
+                    if (proof["task_id"] != key or query is None or proof["sheet"] != query.sheet
+                            or row["feishu_scope"] is not None
+                            or self.core._reservation_row(self.db, key) is not None):
+                        raise ValueError("saved XLSX citation scope mismatch")
+            except (ValueError, AttributeError, RecursionError):
+                state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
+        if (state == "complete" and error is None and row["feishu_scope"] is None
+                and type(row["result"]) is str and result is not None
+                and result["mode"] == "literal-fields"):
+            hint = self.db.execute("""SELECT kind, binding FROM workbench_chronology_format
+                WHERE task_id=?""", (key,)).fetchone()
+            if (hint is not None and hint["kind"] in ("date", "version")
+                    and hint["binding"] == _chronology_binding(key, hint["kind"], row["result"])
+                    and result["files"] == [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
+                    and self.core._reservation_row(self.db, key) is None):
+                v["chronology_format_hint"] = hint["kind"]
+        if (state == "complete" and result is not None
+                and self._word_check_allowed(key, row, saved_mode, result["files"])):
+            v["word_check_available"] = True
+        parent = self.db.execute("""SELECT followup.source_task_id FROM workbench_word_checks followup
+            LEFT JOIN workbench_feishu_jobs foreign_source ON foreign_source.id=followup.source_task_id
+            WHERE followup.task_id=? AND followup.instruction=? AND foreign_source.id IS NULL
+            AND followup.source_task_id<>followup.task_id""", (key, v["instruction"])).fetchone()
+        if (parent is not None and row["feishu_scope"] is None
+                and type(parent[0]) is str and TASK_ID.fullmatch(parent[0])):
+            v["word_check_source"] = parent[0]
+        v.update(state=state, result=result, error=error)
+        return v
 
     def _word_check_allowed(self, key, row, saved_mode, manifest):
         return (row["feishu_scope"] is None and row["outcome"] == "complete"
@@ -542,12 +558,96 @@ class Workbench:
                     self.db.execute("UPDATE batches SET state='queued' WHERE id=?", (child,))
                     self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (child, thread))
                     self.db.execute("INSERT INTO workbench_word_checks VALUES(?,?,?)", (child, key, instruction))
+                self.db.execute("""INSERT INTO workbench_word_check_receipts VALUES(?,?,?)
+                    ON CONFLICT(source_task_id,tag) DO NOTHING""",
+                                (key, _word_check_tag(key, instruction, manifest), child))
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
                 raise
             self.wake.set()
             return self.status(child)
+
+    def _sealed_word_check_manifest(self, key, scope):
+        entry = self.db.execute("""SELECT instruction,expected FROM batches
+            WHERE id=? AND scope=? AND state='queued'""", (key, scope)).fetchone()
+        if entry is None:
+            return None
+        rows = self.db.execute("""SELECT scope,filename,digest,event_id,
+            typeof(content)='blob' AND length(content)<=? AS ready
+            FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (FILE_LIMIT, key, MAX_FILES + 1)).fetchall()
+        if (not 1 <= len(rows) <= MAX_FILES or entry["expected"] not in (None, len(rows))
+                or any(row["scope"] != scope or row["ready"] != 1 for row in rows)):
+            return None
+        manifest = [{"filename": row["filename"], "sha256": row["digest"]} for row in rows]
+        return entry, manifest, [row["event_id"] for row in rows]
+
+    def _word_receipt_bytes_match(self, key, scope, manifest):
+        # Called only for an already-bound completed reply, in the exact
+        # read snapshot. Never deserialize a DOCX or select another task.
+        rows = self.db.execute("""SELECT CASE WHEN typeof(content)='blob' AND length(content)<=?
+            THEN content END AS raw FROM files WHERE batch_id=? AND scope=? ORDER BY seq LIMIT ?""",
+            (FILE_LIMIT, key, scope, len(manifest))).fetchall()
+        return (len(rows) == len(manifest)
+                and all(type(row["raw"]) is bytes and hashlib.sha256(row["raw"]).hexdigest() == file["sha256"]
+                        for row, file in zip(rows, manifest, strict=True)))
+
+    def word_check_receipt(self, source, tag):
+        """Read just one verified saved check, in one local SQLite snapshot."""
+        if type(tag) is not str or _SHA256_HEX.fullmatch(tag) is None:
+            raise Problem(400, "需要当前页面记录的核对凭据。")
+        unconfirmed = Problem(404, "尚未能确认这次核对已保存。")
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                binding = self.db.execute("""SELECT f.task_id,f.instruction FROM workbench_word_check_receipts r
+                    JOIN workbench_word_checks f ON f.task_id=r.task_id AND f.source_task_id=r.source_task_id
+                    WHERE r.source_task_id=? AND r.tag=?""", (source, tag)).fetchone()
+                if (binding is None or type(binding["task_id"]) is not str
+                        or not TASK_ID.fullmatch(binding["task_id"]) or binding["task_id"] == source):
+                    raise unconfirmed
+                child, instruction = binding["task_id"], binding["instruction"]
+                parsed = DocxFields.parse(instruction) if type(instruction) is str else None
+                if parsed is None or instruction != f"逐份查 Word 原文字段：「{parsed.field}」":
+                    raise unconfirmed
+                root, target = self.row(source), self.row(child)
+                saved = json.loads(root["result"]) if root["result"] else {}
+                if (type(saved) is not dict or not self._word_check_allowed(
+                        source, root, saved.get("mode"), saved.get("files"))
+                        or target["feishu_scope"] is not None
+                        or self.core._reservation_row(self.db, child) is not None):
+                    raise unconfirmed
+                root_scope, target_scope = (_scope_key(self.scope(row["thread"])) for row in (root, target))
+                original = self._sealed_word_check_manifest(source, root_scope)
+                derived = self._sealed_word_check_manifest(child, target_scope)
+                if (original is None or derived is None or derived[0]["expected"] != len(original[1])
+                        or derived[0]["instruction"] != instruction
+                        or saved["files"] != original[1] or original[1] != derived[1]
+                        or _word_check_tag(source, instruction, original[1]) != tag):
+                    raise unconfirmed
+                events = [f"word-check:{i}" for i in range(1, len(derived[1]) + 1)]
+                if derived[2] != events:
+                    raise unconfirmed
+                if (target["outcome"] == "complete"
+                        and (not self._word_receipt_bytes_match(source, root_scope, original[1])
+                             or not self._word_receipt_bytes_match(child, target_scope, derived[1]))):
+                    raise unconfirmed
+                files = [{**file, "event_id": event, "status": "ready"}
+                         for file, event in zip(derived[1], events, strict=True)]
+                view = self._task_status(target, {"batch_id": child, "instruction": instruction,
+                    "state": "queued", "files": files, "expected": len(files), "ready": len(files)})
+                if (view.get("word_check_source") != source
+                        or view["state"] not in {"queued", "running", "complete", "failed"}
+                        or (view["state"] != "complete" and view["result"] is not None)
+                        or (view["state"] == "complete" and (
+                            view["result"] is None or view["result"]["mode"] != "literal-fields"
+                            or view["result"]["files"] != derived[1]))):
+                    raise unconfirmed
+                return view
+            except (ValueError, TypeError, RecursionError, Problem):
+                raise unconfirmed from None
+            finally:
+                self.db.rollback()
 
     def export_result(self, key):
         with self.lock:
@@ -1510,7 +1610,14 @@ class Handler(BaseHTTPRequestHandler):
             match = TASK_ROUTE.fullmatch(self.path)
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
             chat_batch = CHAT_ATTACHMENT_BATCH_ROUTE.fullmatch(self.path)
+            word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
             if self.command == "GET":
+                if word_check:
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    tags = self.headers.get_all("X-Word-Check-Receipt", [])
+                    if (site and site != ["same-origin"]) or len(tags) != 1:
+                        raise Problem(403, "请从本机原任务页面查看核对回执。")
+                    return self.reply(200, wb.word_check_receipt(word_check[1], tags[0]))
                 if self.path == "/":
                     return self.reply(200, PAGE.read_text("utf-8").encode(), html=True)
                 if self.path == "/assistant":
@@ -1551,7 +1658,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.download_markdown(wb.export_result(match[1]), "workbench-result.md")
             elif self.command == "POST":
                 source = SOURCE_ROUTE.fullmatch(self.path)
-                word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
                 if word_check:
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):

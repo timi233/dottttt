@@ -1,0 +1,406 @@
+"""Bounded internal command tests on real, isolated SQLite owner threads."""
+from contextlib import closing, contextmanager
+import os
+from pathlib import Path
+from queue import Queue
+import socket
+import sqlite3
+import ssl
+from tempfile import TemporaryDirectory
+from threading import Event, Thread, current_thread
+from time import monotonic, monotonic_ns, sleep
+import unittest
+from unittest.mock import patch
+
+import mobile_windows_private_workspace as creation
+import private_offline_session as m
+import server
+import test_mobile_windows_owned_sqlite_scope as storage
+import test_windows_private_first_open_storage as first
+import test_windows_private_workspace_creation as provision
+
+
+def _wait(call, timeout=6):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        value = call()
+        if value:
+            return value
+        sleep(.005)
+    raise AssertionError("no exact owner receipt within fixture deadline")
+
+
+class _Cases:
+    def _deny_outside(self):
+        for target, name in ((socket, "socket"), (socket, "getaddrinfo"), (socket, "create_connection"),
+                             (ssl, "SSLContext"), (server, "ask_model"), (server, "serve"),
+                             (server, "ThreadingHTTPServer"), (server, "MarkdownActions")):
+            self.enterContext(patch.object(target, name, side_effect=AssertionError("outside lane")))
+
+    def _retire(self, session):
+        session.close()
+        _wait(lambda: session.status() in
+              (m.SessionState.CLOSED, m.SessionState.UNAVAILABLE, m.SessionState.UNCERTAIN))
+        session._thread.join(2)
+        self.assertFalse(session._thread.is_alive())
+
+    def _start(self):
+        session = self._new_session()
+        self.addCleanup(self._retire, session)
+        observed = _wait(lambda: session.status() if session.status() is not m.SessionState.STARTING else None)
+        self.assertIs(observed, m.SessionState.READY)
+        self.assertIsNot(session._thread, current_thread())
+        return session
+
+    def _command(self, session, issued, expected):
+        self.assertIs(type(issued), m.Ticket)
+        result = _wait(lambda: session.poll(issued))
+        self.assertIs(result.ticket, issued)
+        self.assertIs(result.outcome, expected)
+        self.assertIsNone(session.poll(issued))
+        return result.value
+
+    def _round_trip(self):
+        session = self._start()
+        first = self._command(session, session.create_conversation("同名"), m.ReplyOutcome.CREATED)
+        other = self._command(session, session.create_conversation("同名"), m.ReplyOutcome.CREATED)
+        self.assertNotEqual(first.id, other.id)
+        raw = "  前后空格\r\n    内容\t  "
+        seen = self._command(session, session.save_message(first.id, raw), m.ReplyOutcome.SAVED)
+        self.assertEqual((seen.conversation_id, seen.text), (first.id, raw))
+        recap = self._command(session, session.read_conversation(first.id), m.ReplyOutcome.READ)
+        self.assertEqual((recap.id, recap.title, recap.messages), (first.id, first.title, (seen,)))
+        recap = self._command(session, session.read_conversation(other.id), m.ReplyOutcome.READ)
+        self.assertEqual(recap.messages, ())
+        self.assertIsNone(self._command(session, session.read_conversation("f" * 32), m.ReplyOutcome.REJECTED))
+        self.assertIsNone(self._command(session, session.save_message("f" * 32, raw), m.ReplyOutcome.REJECTED))
+        self.assertNotIn(raw.strip(), repr(seen))
+        self._retire(session)
+        self.assertIs(session.status(), m.SessionState.CLOSED)
+        self.assertIsNone(session.save_message(first.id, "禁止重发"))
+        return first, seen
+
+
+class CommandContract(unittest.TestCase):
+    def test_literal_opt_in_and_fixed_target_only(self):
+        with patch.object(m, "_PrivateOfflineSession", side_effect=AssertionError("started")):
+            for token in (False, None, 1, "created_local_only"):
+                with self.assertRaises(ValueError):
+                    m.start_private_offline(confirmed=token)
+            with self.assertRaises(TypeError):
+                m.start_private_offline(confirmed=True, path=Path("untrusted"))
+            if os.name != "nt":
+                with self.assertRaises(ValueError):
+                    m.start_private_offline(confirmed=True)
+
+    def test_payload_validation_preserves_exact_text_and_rejects_wrong_boundary(self):
+        raw = "\t 前后\r\n "
+        self.assertIs(m._text(raw), raw)
+        for value in ("", " \n", "a\0b", "\ud800", "汉" * 2731, b"bytes"):
+            with self.assertRaises(ValueError):
+                m._text(value)
+        for value in ("a\nb", "x\u2028y", "a" * 161):
+            with self.assertRaises(ValueError):
+                m._text(value, title=True)
+        for value in ("../../db", "A" * 32, Path("anything")):
+            with self.assertRaises(ValueError):
+                m._id(value)
+
+
+@unittest.skipUnless(os.name == "posix", "portable no-socket owner/storage fixture")
+class PortableCommands(_Cases, unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(TemporaryDirectory(prefix="private-cmd-"))).resolve()
+        self.slot = home / creation._SLOT
+        self.app = self.slot / creation._APP
+        self.lease = self.slot / creation._LEASE
+        self.events = []
+        self.before_scope = self.during_review = lambda: None
+        ordinary = home / "data"
+        ordinary.mkdir()
+        old = ordinary / creation._APP
+        old.write_bytes(b"regular profile is not read or written")
+        self.addCleanup(lambda: self.assertEqual(old.read_bytes(), b"regular profile is not read or written"))
+        self.enterContext(patch.object(m, "_new_private_workspace_owner", self._posix_scope))
+        self._deny_outside()
+
+    @contextmanager
+    def _posix_scope(self, *, confirmed):
+        self.assertIs(confirmed, True)
+        self.before_scope()
+        self.slot.mkdir(mode=0o700)
+        for file in (self.app, self.lease):
+            with file.open("xb"):
+                pass
+        with storage._anchors(self.slot) as (_, review):
+            creation._initialize_pair(self.app, self.lease, review)
+            owner = current_thread()
+
+            def current():
+                self.assertIs(current_thread(), owner)
+                self.during_review()
+                review()
+
+            claim = creation._PrivateWorkspaceFirstOpen(self.app, review, current)
+            self.events.append("pinned")
+            try:
+                yield claim
+            finally:
+                claim.retire()
+                with closing(sqlite3.connect(self.lease.as_uri() + "?mode=rw", uri=True, timeout=0)) as lease:
+                    lease.execute("BEGIN IMMEDIATE")
+                    lease.rollback()
+                self.events.append("released")
+
+    def _new_session(self):
+        # Only Windows discovery/creation is replaced. Same actual worker,
+        # Workbench lease, AssistantStore SQLite and command lifecycle.
+        return m._PrivateOfflineSession(confirmed=True)
+
+    def test_offline_create_and_exact_scope_readback(self):
+        first, seen = self._round_trip()
+        self.assertEqual(self.events, ["pinned", "released"])
+        with closing(sqlite3.connect(self.app.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            self.assertEqual(db.execute("SELECT id,thread_id,role,text FROM assistant_messages").fetchall(),
+                             [(seen.id, first.id, "user", seen.text)])
+
+    def test_cancel_during_creation_not_ready_or_opened_and_retirement_waits(self):
+        inside, release = Event(), Event()
+
+        def held():
+            inside.set()
+            self.assertTrue(release.wait(5))
+
+        self.before_scope = held
+        with patch.object(m, "Workbench") as work:
+            session = self._new_session()
+            self.addCleanup(self._retire, session)
+            try:
+                self.assertTrue(inside.wait(3))
+                self.assertIs(session.status(), m.SessionState.STARTING)
+                self.assertIsNone(session.create_conversation("尚未准备"))
+                session.close()
+                self.assertIs(session.status(), m.SessionState.RETIRING)
+            finally:
+                release.set()
+            self._retire(session)
+            self.assertIs(session.status(), m.SessionState.CLOSED)
+            work.assert_not_called()
+
+    def test_late_mutation_is_never_replayed_write_lane_retires_and_readback_available(self):
+        session = self._start()
+        first = self._command(session, session.create_conversation("提交"), m.ReplyOutcome.CREATED)
+        original = m.AssistantStore.append
+        committed, release = Event(), Event()
+        calls = []
+
+        def stall_after_commit(store, key, role, text):
+            row = original(store, key, role, text)
+            calls.append(row["id"])
+            committed.set()
+            self.assertTrue(release.wait(5))
+            return row
+
+        clock = [monotonic_ns()]
+        with patch.object(m.AssistantStore, "append", stall_after_commit), \
+                patch.object(m, "monotonic_ns", side_effect=lambda: clock[0]):
+            ticket = session.save_message(first.id, "这是唯一一次落盘")
+            try:
+                self.assertTrue(committed.wait(3))
+                self.assertIsNone(session.save_message(first.id, "队列溢出"))
+                self.assertIsNone(session.poll(m.Ticket()))
+                clock[0] += m._COMMAND_NS
+                verdict = _wait(lambda: session.poll(ticket))
+                self.assertIs(verdict.outcome, m.ReplyOutcome.UNCERTAIN)
+                self.assertIsNone(verdict.value)
+            finally:
+                release.set()
+            read_ticket = _wait(lambda: session.read_conversation(first.id))
+            actual = self._command(session, read_ticket, m.ReplyOutcome.READ)
+        self.assertEqual([item.text for item in actual.messages], ["这是唯一一次落盘"])
+        self.assertEqual(calls, [actual.messages[0].id])
+        self.assertIsNone(session.poll(ticket))
+        self.assertIsNone(session.save_message(first.id, "禁止重试"))
+        self.assertIsNone(session.create_conversation("不能在不确定后继续写"))
+
+    def test_expiry_while_definitely_queued_never_reaches_workbench(self):
+        session = self._start()
+        clock = [monotonic_ns()]
+        with patch.object(m, "monotonic_ns", side_effect=lambda: clock[0]):
+            # Keep the worker from taking the mailbox until the controller
+            # observes expiry. The same condition guards both transitions.
+            with session._cv, patch.object(m.AssistantStore, "new_thread") as create:
+                ticket = session.create_conversation("过期排队")
+                clock[0] += m._COMMAND_NS
+                self.assertIsNone(self._command(session, ticket, m.ReplyOutcome.EXPIRED))
+                self.assertIsNone(session._pending)
+                create.assert_not_called()
+            valid = self._command(session, session.create_conversation("之后可正常新建"), m.ReplyOutcome.CREATED)
+            self.assertEqual(valid.title, "之后可正常新建")
+
+    def test_poll_during_stalled_pre_admission_expires_without_sealing_writes(self):
+        session = self._start()
+        first = self._command(session, session.create_conversation("到期"), m.ReplyOutcome.CREATED)
+        entered, release = Event(), Event()
+        clock = [monotonic_ns()]
+
+        def stall_before_admission():
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(5))
+
+        self.during_review = stall_before_admission
+        with patch.object(m, "monotonic_ns", side_effect=lambda: clock[0]), \
+                patch.object(m.AssistantStore, "append") as append:
+            ticket = session.save_message(first.id, "不能过期后写入")
+            try:
+                self.assertTrue(entered.wait(2))
+                clock[0] += m._COMMAND_NS
+                self.assertIsNone(self._command(session, ticket, m.ReplyOutcome.EXPIRED))
+            finally:
+                release.set()
+            _wait(lambda: session._active is None)
+            append.assert_not_called()
+        saved = self._command(session, session.save_message(first.id, "新请求可以正常保存"), m.ReplyOutcome.SAVED)
+        self.assertEqual(saved.text, "新请求可以正常保存")
+
+    def test_close_after_admission_hides_receipt_but_does_not_cancel_commit(self):
+        session = self._start()
+        thread = self._command(session, session.create_conversation("关闭"), m.ReplyOutcome.CREATED)
+        admitted, release = Event(), Event()
+        original = m.AssistantStore.append
+        close_work, close_assistant = m.Workbench.close, m.AssistantStore.close
+        writes, closed = [], []
+
+        def wait_to_commit(store, key, role, text):
+            admitted.set()
+            self.assertTrue(release.wait(5))
+            row = original(store, key, role, text)
+            writes.append(row["id"])
+            return row
+
+        def work_close(work):
+            owned = (work.owner, work.db, work.core._db)
+            close_work(work)
+            for db in owned:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    _ = db.in_transaction
+            closed.append("workbench and lease")
+
+        def store_close(store):
+            close_assistant(store)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                _ = store._db.in_transaction
+            closed.append("assistant")
+
+        with patch.object(m.AssistantStore, "append", wait_to_commit), \
+                patch.object(m.AssistantStore, "close", store_close), patch.object(m.Workbench, "close", work_close):
+            ticket = session.save_message(thread.id, "退出后只提交一次")
+            try:
+                self.assertTrue(admitted.wait(3))
+                self.assertIsNone(session.poll(ticket))
+                session.close()
+                self.assertIs(session.status(), m.SessionState.RETIRING)
+                self.assertIsNone(session.poll(ticket))
+            finally:
+                release.set()
+            self._retire(session)
+        self.assertIs(session.status(), m.SessionState.CLOSED)
+        self.assertIsNone(session.poll(ticket))
+        self.assertIsNone(session._reply)
+        self.assertEqual(closed, ["assistant", "workbench and lease"])
+        self.assertEqual(self.events, ["pinned", "released"])
+        self.assertEqual(len(writes), 1)
+        with closing(sqlite3.connect(self.app.as_uri() + "?mode=ro", uri=True, timeout=0)) as app:
+            self.assertEqual(app.execute("SELECT id,thread_id,role,text FROM assistant_messages").fetchall(),
+                             [(writes[0], thread.id, "user", "退出后只提交一次")])
+
+    def test_session_bounds_records_and_prohibits_history_outside_this_generation(self):
+        session = self._start()
+        with patch.object(m, "_MAX_THREADS", 1), patch.object(m, "_MAX_MESSAGES", 1):
+            first = self._command(session, session.create_conversation("有界"), m.ReplyOutcome.CREATED)
+            self.assertIsNone(self._command(session, session.create_conversation("不创建"), m.ReplyOutcome.REJECTED))
+            saved = self._command(session, session.save_message(first.id, "一次"), m.ReplyOutcome.SAVED)
+            self.assertIsNone(self._command(session, session.save_message(first.id, "不写"), m.ReplyOutcome.REJECTED))
+            self.assertEqual(self._command(session, session.read_conversation(first.id),
+                                            m.ReplyOutcome.READ).messages, (saved,))
+
+    def test_controller_is_unique_and_cancel_before_admission_does_not_execute(self):
+        first = self._start()
+        conversation = self._command(first, first.create_conversation("取消"), m.ReplyOutcome.CREATED)
+        blocked, release = Event(), Event()
+        entered = False
+
+        def barrier():
+            nonlocal entered
+            if not entered:
+                entered = True
+                blocked.set()
+                self.assertTrue(release.wait(5))
+
+        self.during_review = barrier
+        refused = Queue()
+
+        def other():
+            try:
+                first.status()
+            except RuntimeError:
+                refused.put(True)
+
+        stranger = Thread(target=other, daemon=True)
+        stranger.start()
+        stranger.join(2)
+        self.assertEqual(refused.get_nowait(), True)
+        with patch.object(m.AssistantStore, "append") as append:
+            ticket = first.save_message(conversation.id, "执行前关闭")
+            try:
+                self.assertTrue(blocked.wait(3))
+                first.close()
+                self.assertIsNone(first.poll(ticket))
+                self.assertIs(first.status(), m.SessionState.RETIRING)
+            finally:
+                release.set()
+            self._retire(first)
+            self.assertIs(first.status(), m.SessionState.CLOSED)
+            append.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "nt", "requires actual fixed NTFS")
+class NativeCommands(_Cases, unittest.TestCase):
+    _no_delete = first.NativeSameCallStorage._no_delete
+
+    def setUp(self):
+        provision.NativeWindowsFreshCreation.setUp(self)
+        self.app, self.lease = self.slot / creation._APP, self.slot / creation._LEASE
+        self._deny_outside()
+
+    def _new_session(self):
+        return m.start_private_offline(confirmed=True)
+
+    def test_real_no_network_api_first_success_and_exact_reopen_denial(self):
+        self._round_trip()
+        self._no_delete(False)
+        old = {p.name: p.read_bytes() for p in self.slot.iterdir()}
+        repeat = self._new_session()
+        self.addCleanup(self._retire, repeat)
+        _wait(lambda: repeat.status() is m.SessionState.UNAVAILABLE)
+        self.assertIsNone(repeat.create_conversation("不会接管"))
+        self.assertEqual({p.name: p.read_bytes() for p in self.slot.iterdir()}, old)
+
+    def test_actual_native_holds_linger_through_assistant_close_and_cleanup_fault_is_not_clean(self):
+        prior = m.AssistantStore.close
+        guards = []
+
+        def close(store):
+            self._no_delete(True)
+            guards.append(current_thread())
+            prior(store)
+            raise RuntimeError("synthetic post-close unwind")
+
+        with patch.object(m.AssistantStore, "close", close):
+            session = self._start()
+            self._command(session, session.create_conversation("会退役"), m.ReplyOutcome.CREATED)
+            self._retire(session)
+        self.assertIs(session.status(), m.SessionState.UNCERTAIN)
+        self.assertEqual(guards, [session._thread])
+        self._no_delete(False)

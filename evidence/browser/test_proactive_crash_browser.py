@@ -170,8 +170,8 @@ def browser_tab(browser, port):
             route.continue_()
 
     context.route("**/*", only_origin)
+    context.on("weberror", lambda _error: errors.append(True))
     page = context.new_page()
-    page.on("pageerror", lambda _error: errors.append(True))
     try:
         yield page, origin
         assert not violations and not errors, "unexpected browser page request or JavaScript error"
@@ -215,9 +215,32 @@ def alert_link(page, label, task, completed):
     expect(card).to_have_count(1)
     prefix = "任务结果已就绪" if completed else "任务未完成"
     expect(card.locator("p")).to_have_text(f"{prefix} · {label}")
-    link = card.get_by_role("link", name="查看结果" if completed else "查看任务", exact=True)
+    link = card.get_by_role("link", name="查看结果（新标签页）" if completed else "查看任务（新标签页）", exact=True)
     expect(link).to_have_attribute("href", "/#task=" + task)
     return card, link
+
+
+@contextmanager
+def open_notice_task(page, link):
+    current = page.url
+    link.focus()
+    with page.expect_popup() as created:
+        page.keyboard.press("Enter")
+    task_page = created.value
+    try:
+        assert task_page.evaluate("window.opener === null")
+        assert page.url == current
+        yield task_page
+    finally:
+        task_page.close()
+    expect(link).to_be_focused()
+
+
+def select_draft_thread(page, thread):
+    selector = page.locator(f"#threads button[data-thread-id='{thread}']")
+    selector.click()
+    expect(selector).to_have_attribute("aria-current", "true")
+    expect(page.locator("#prompt")).to_be_focused()
 
 
 def download_result(page):
@@ -310,30 +333,46 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
         new_alerts = old_alerts | {(fresh, "complete")}
         assert_cards(alert_rows(native), new_alerts)
 
+        # These drafts are UI-only; opening an alert must leave both the
+        # current editor and another conversation's parked draft intact.
+        first, second = [native.request(BASE + "/threads", {"title": "合成通知草稿 " + name})["id"]
+                         for name in ("甲", "乙")]
         with browser_tab(browser, port) as (page, origin):
-            for label, key, error in ((FIRST, interrupted, "上次服务中断"), (SECOND, queued, "未发送给模型")):
-                page.goto(origin + "/assistant")
-                expect(page.locator("#alertCount")).to_have_text("(3)")
-                _, failure_link = alert_link(page, label, key, False)
-                failure_link.click()
-                expect(page.locator("#instruction")).to_have_text(label)
-                expect(page.locator("#state")).to_have_text("失败")
-                expect(page.locator("#hint")).to_contain_text(error)
-                expect(page.locator("#result")).to_be_hidden()
-                expect(page.locator("#downloadResult")).to_be_hidden()
-
+            writes = []
+            page.context.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
             page.goto(origin + "/assistant")
+            expect(page.locator("#alertCount")).to_have_text("(3)")
+            prompt = page.locator("#prompt")
+            select_draft_thread(page, first)
+            prompt.fill("甲会话尚未发送")
+            select_draft_thread(page, second)
+            prompt.fill("乙会话尚未发送")
+            for label, key, error in ((FIRST, interrupted, "上次服务中断"), (SECOND, queued, "未发送给模型")):
+                _, failure_link = alert_link(page, label, key, False)
+                with open_notice_task(page, failure_link) as task_page:
+                    expect(task_page.locator("#instruction")).to_have_text(label)
+                    expect(task_page.locator("#state")).to_have_text("失败")
+                    expect(task_page.locator("#hint")).to_contain_text(error)
+                    expect(task_page.locator("#result")).to_be_hidden()
+                    expect(task_page.locator("#downloadResult")).to_be_hidden()
+
             _, result_link = alert_link(page, THIRD, fresh, True)
-            result_link.click()
-            expect(page.locator("#instruction")).to_have_text(THIRD)
-            expect(page.locator("#state")).to_have_text("已完成")
-            expect(page.locator("#result")).to_have_text(RESULT)
-            markdown = download_result(page)
+            with open_notice_task(page, result_link) as task_page:
+                expect(task_page.locator("#instruction")).to_have_text(THIRD)
+                expect(task_page.locator("#state")).to_have_text("已完成")
+                expect(task_page.locator("#result")).to_have_text(RESULT)
+                markdown = download_result(task_page)
             export = markdown.decode("utf-8")
             assert export.count(RESULT) == 1 and "本机模型结果" in export
             assert "无附件：这是一项纯文本任务。" in export and LATE not in export
+            expect(prompt).to_have_value("乙会话尚未发送")
+            select_draft_thread(page, first)
+            expect(prompt).to_have_value("甲会话尚未发送")
+            select_draft_thread(page, second)
+            expect(prompt).to_have_value("乙会话尚未发送")
+            assert not writes
+            assert_cards(alert_rows(native), new_alerts)
 
-            page.goto(origin + "/assistant")
             failure, _ = alert_link(page, FIRST, interrupted, False)
             read = {"id": "task:" + interrupted, "dismiss": True}
             committed = []
@@ -368,6 +407,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
 
     with application(folder, model_url, 3) as (port, _child), browser_tab(browser, port) as (page, origin):
         native = DesktopClient(port)
+        page.set_viewport_size({"width": 390, "height": 760})
         page.goto(origin + "/assistant")
         expect(page.locator("#alertCount")).to_have_text("(2)")
         expect(page.locator("#alerts")).not_to_contain_text(FIRST)
@@ -380,19 +420,27 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
 
         # Click the persistent notification, not a memorized task ID or a list
         # row. The browser must resolve that one missing record through HTTP.
-        with page.expect_response(lambda r: r.request.method == "GET"
-                                  and r.url == origin + native.path(fresh)) as loaded:
-            old_result.click()
-        assert loaded.value.status == 200 and loaded.value.json() == complete
-        check_old_result(page, origin, fresh, markdown)
+        expect(page.locator("#send")).to_be_enabled()
+        page.locator("#prompt").fill("重启后新写的草稿")
+        writes = []
+        page.context.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
+        with page.context.expect_event("response", predicate=lambda r: r.request.method == "GET"
+                                       and r.url == origin + native.path(fresh)) as loaded:
+            with open_notice_task(page, old_result) as task_page:
+                check_old_result(task_page, origin, fresh, markdown)
+                assert loaded.value.status == 200 and loaded.value.json() == complete
+        expect(page.locator("#prompt")).to_have_value("重启后新写的草稿")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not writes
+        assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
 
-        page.goto(origin + "/assistant")
         card, _ = alert_link(page, THIRD, fresh, True)
         read = {"id": "task:" + fresh, "dismiss": True}
         with page.expect_response(lambda r: r.request.method == "POST" and r.url == origin + ALERTS) as ack:
             card.get_by_role("button", name="标为已读", exact=True).click()
         assert ack.value.request.post_data_json == read
         assert ack.value.status == 200 and ack.value.json() == {"ok": True}
+        assert writes == ["POST"]
         expect(page.locator("#alertCount")).to_have_text("(1)")
         expect(page.locator("#alerts")).not_to_contain_text(THIRD)
         assert native.task(fresh) == complete
@@ -424,6 +472,6 @@ if __name__ == "__main__":
             print(f"PASS: Chromium {browser.version}; real crash, one interrupted failure and one withheld queue, "
                   "zero provider calls for the old queued task, one fresh completion and download, "
                   "lost mark-read response, duplicate denied, exact older result beyond the recent 100, "
-                  "byte-identical download after successful mark-read and another service restart.")
+                  "separate result tabs preserved unsent drafts; byte-identical download after explicit mark-read and restart.")
         finally:
             browser.close()

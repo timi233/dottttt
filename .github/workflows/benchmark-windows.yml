@@ -170,11 +170,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/mobile/test_mobile_first_party_pair_reset_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify explicit Word field recheck reuses saved originals with Edge
+      - name: Verify explicit Word recheck and lost-receipt lookup with Edge
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
-          python -B -c "import unittest; suite=unittest.defaultTestLoader.loadTestsFromName('evidence.browser.test_word_check_reuse_browser.WordCheckReuseBrowser'); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 1 and not result.skipped else 1)"
+          python -B -c "import unittest; suite=unittest.defaultTestLoader.loadTestsFromNames(['evidence.browser.test_word_check_reuse_browser.WordCheckReuseBrowser','evidence.browser.test_word_check_receipt_browser.WordCheckReceiptBrowser']); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Web memory, durable task notices and keyboard focus with Edge
         shell: pwsh
