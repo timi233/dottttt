@@ -72,7 +72,7 @@ class _ObserveWorkerLock:
 
 
 @contextmanager
-def _service(db, model_port, blocked=None, *, lose_commit_receipt=False, _startup_timeout=8):
+def _service(db, model_port, blocked=None, *, lose_commit_receipt=False, **fixture_options):
     probe = None
 
     def prepare(httpd):
@@ -83,7 +83,9 @@ def _service(db, model_port, blocked=None, *, lose_commit_receipt=False, _startu
                 probe = _ObserveWorkerLock(httpd.workbench, real, blocked, lose_commit_receipt)
                 httpd.workbench.db = probe
 
-    with running_service(db, _startup_timeout=_startup_timeout, _prepare=prepare,
+    # Ordinary startup uses the shared fixture watchdog. The lock/wake
+    # assertions time their own events after the fixture has published.
+    with running_service(db, _prepare=prepare, **fixture_options,
                          model="isolated-fixture",
                          model_url=f"http://127.0.0.1:{model_port}/v1/chat/completions") as port:
         yield port, probe
@@ -174,23 +176,18 @@ class TaskAlertContentionTests(unittest.TestCase):
             # The real Workbench owns its DB and service lease already,
             # but serve() has not yet reached its pre-ready stdout marker.
             entered.set()
-            if not release.wait(8):
+            if not release.wait(30):
                 raise AssertionError("test did not release startup")
             return AssistantStore(*args, **kwargs)
 
-        class ReleaseOnJoin(Thread):
-            def join(worker, timeout=None):
-                if not entered.wait(8):
-                    raise AssertionError("test never reached the narrow startup block")
-                release.set()
-                return super().join(timeout)
-
         with (patch("server.AssistantStore", new=delayed_store),
-              patch("test_task_alerts.Thread", new=ReleaseOnJoin),
               patch(f"{__name__}._ObserveWorkerLock") as probe):
             with self.assertRaisesRegex(TimeoutError, "startup timed out; worker stack:"):
-                with _service(self.db, 1234, Event(), _startup_timeout=0):
+                with _service(self.db, 1234, Event(), _startup_timeout=0,
+                              _startup_barrier=(entered, release)):
                     self.fail("timed-out startup was published")
+            self.assertTrue(entered.is_set())
+            self.assertTrue(release.is_set())
             probe.assert_not_called()
 
         # No model POST. Verify a fresh start on the same DB and its actual

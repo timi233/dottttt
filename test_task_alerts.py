@@ -23,7 +23,8 @@ class _CancelledFixtureStart(Exception):
 
 
 @contextmanager
-def running_httpd(db, *, _startup_timeout=30, _shutdown_timeout=30, _prepare=None, **options):
+def running_httpd(db, *, _startup_timeout=30, _shutdown_timeout=30, _prepare=None,
+                  _startup_barrier=None, **options):
     completed, gate = threading.Event(), threading.Lock()
     server, failure, cancelled = None, None, False
 
@@ -58,6 +59,10 @@ def running_httpd(db, *, _startup_timeout=30, _shutdown_timeout=30, _prepare=Non
     worker = Thread(target=boot, daemon=True)
     worker.start()
     try:
+        if _startup_barrier is not None:
+            entered, _ = _startup_barrier
+            if not entered.wait(_shutdown_timeout):
+                raise AssertionError("Test service did not reach its startup barrier")
         if not completed.wait(_startup_timeout):
             with gate:
                 cancelled = True
@@ -78,6 +83,9 @@ def running_httpd(db, *, _startup_timeout=30, _shutdown_timeout=30, _prepare=Non
         # cancellation won and ready() cannot start the HTTP loop later.
         with gate:
             cancelled = True
+        if _startup_barrier is not None:
+            _, release = _startup_barrier
+            release.set()
         if server is not None and worker.is_alive():
             server.shutdown()
         worker.join(timeout=_shutdown_timeout)
@@ -154,26 +162,36 @@ class ServiceFixtureLifecycleTests(unittest.TestCase):
             finally:
                 exited.set()
 
-        class JoinReleasesStartup(threading.Thread):
-            def join(worker, timeout=None):
-                # The worker cannot announce ready until the caller reaches
-                # its timeout teardown. No sleep or scheduler ordering guess.
-                if not entered.wait(30):
-                    raise AssertionError("test service never reached readiness")
-                release.set()
-                return super().join(timeout)
-
-        # Keep the patch local to the helper; the real service still owns its
-        # scheduler, socket and SQLite connections.
-        with patch(f"{__name__}.serve", new=delayed_service), \
-             patch(f"{__name__}.Thread", new=JoinReleasesStartup):
+        # The zero deadline is checked only after the real server owns
+        # its socket and stores; teardown releases the held readiness call.
+        with patch(f"{__name__}.serve", new=delayed_service):
             with self.assertRaisesRegex(TimeoutError, "Local service startup timed out"):
-                with running_service(self.db, _startup_timeout=0):
+                with running_service(self.db, _startup_timeout=0,
+                                     _startup_barrier=(entered, release)):
                     self.fail("late startup is not a running service")
         self.assertTrue(exited.is_set())
         [server] = servers
         self.assertEqual(server.socket.fileno(), -1)
         self.assert_usable_again()
+
+
+    def test_failed_barrier_releases_and_joins_worker(self):
+        release, exited = threading.Event(), threading.Event()
+
+        class MissingBarrier:
+            def wait(self, _):
+                return False
+
+        def delayed_service(_db, _port, *, on_ready, **options):
+            if release.wait(5):
+                exited.set()
+
+        with patch(f"{__name__}.serve", new=delayed_service):
+            with self.assertRaisesRegex(AssertionError, "did not reach its startup barrier"):
+                with running_service(self.db, _startup_timeout=0,
+                                     _startup_barrier=(MissingBarrier(), release)):
+                    self.fail("missing barrier did not prevent publication")
+        self.assertTrue(exited.is_set())
 
 
 class TaskAlertsTests(unittest.TestCase):
