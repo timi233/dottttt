@@ -74,14 +74,15 @@
 </div>
 <p class="muted" id="evidenceHelp">逐份查一个字段，不调用模型。TXT、LOG 或 MD 须按“字段：值”逐行书写。缺项、冲突或格式不符会单独标明。</p>
 <details id="orderGuide"><summary>按日期、版本排序或比较变化</summary>
-<p class="muted">至少两份 TXT、LOG 或 MD，每行一个“字段：值”。只按原文排序，不判断哪份文件有效。</p>
+<p class="muted">按日期或版本号排序：至少两份 TXT、LOG 或 MD，每个非空行写成「字段：值」。只按原文排序，不判断哪份文件有效。</p>
 <p class="muted">日期如「日期：2026-06-18」。版本如「版本号：1.10」，各份版本号的段数要相同。</p>
 <div class="bar" role="group" aria-label="填入日期与版本例句" aria-describedby="orderHelp">
 <button type="button" class="secondary" data-order-example="date">按日期排序</button>
 <button type="button" class="secondary" data-order-example="version">按版本号排序</button>
-<button type="button" class="secondary" data-order-example="changes" data-prompt-id="versionChangeSample" aria-describedby="versionChangeHelp">比较版本变化</button>
+<button type="button" class="secondary" data-order-example="changes" data-prompt-id="versionChangeSample" aria-describedby="versionChangeHelp versionChangeFormats">比较版本变化</button>
 </div>
 <p class="muted" id="versionChangeHelp">例句：<span id="versionChangeSample">按版本比较这些附件的「负责人」</span>。可将「负责人」换成原文字段名；每份附件都需有版本号和这个字段。只比较该字段，不找全文差异。</p>
+<p class="muted" id="versionChangeFormats">比较字段的版本变化：需要 2–32 份附件。可混选 TXT、LOG、MD，也可把普通 Word（.docx）和至少一份文本一起比较。文本每个非空行、Word 正文每个非空段都须写成「字段：值」。不支持只交 Word，也不支持 Excel。</p>
 <p class="muted" id="orderHelp">只填入例句。确认创建任务后，请重新选择附件。</p></details>
 <details id="sheetGuide" hidden><summary>从 Excel 表格筛选行</summary>
 <p class="muted">选一份 .xlsx，按工作表名、列字母和单元格原值匹配。不自动识别表头，不计算公式。</p>

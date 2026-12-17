@@ -83,14 +83,14 @@ class _Record:
         elif key != self.key:
             self.conflict = self.conflict or hit.line
 
-    def problem(self):
+    def problem(self, *, unit="行"):
         if not self.count:
             return "字段缺失"
         notes = []
         if self.invalid:
-            notes.append(f"第 {self.invalid} 行的值为空或格式无效")
+            notes.append(f"第 {self.invalid} {unit}的值为空或格式无效")
         if self.conflict:
-            notes.append(f"第 {self.first.line} 行和第 {self.conflict} 行的值冲突")
+            notes.append(f"第 {self.first.line} {unit}和第 {self.conflict} {unit}的值冲突")
         return "；".join(notes)
 
     def render(self):

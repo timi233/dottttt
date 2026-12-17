@@ -448,6 +448,27 @@ class _Matches:
             self.incomplete = hit
 
 
+def _record_parts(line, *, question, markdown=False):
+    if _unsafe(line):
+        raise ValueError()
+    parts = re.split(r"[:：]", line, maxsplit=1)
+    field = parts[0].strip(" \t")
+    # Reject markup or prose which could change the scope of a competing
+    # field. A strict question must scan every physical line or paragraph.
+    if (question and line.strip(" \t") and len(parts) != 2
+            or (markdown or question) and (
+                re.match(r"^(?: {4}| {0,3}(?:\t|[-*+]\s|[0-9]+[.)]\s))", line)
+                or any(x in line for x in ("<", ">", "|", "```", "~~~"))
+                or (len(parts) == 2 and not _KEY.fullmatch(field)))):
+        raise ValueError()
+    return field, parts[1] if len(parts) == 2 else None
+
+
+def _literal_value(text, complete, *, comparison):
+    value = (text.strip(" \t") or None) if complete else None
+    return None if comparison and value and _unresolved(value) else value
+
+
 class Lookup:
     """Only accepts the selected task's already digest-checked original bytes."""
     def __init__(self, keys, *, desktop=False, question=False):
@@ -472,31 +493,14 @@ class Lookup:
             final = end == len(raw)
             data = chunk[:-1] if not final and chunk.endswith(b"\r") else chunk
             line = data.decode("utf-8")
-            if _unsafe(line):
+            try:
+                field, content = _record_parts(line, question=self.question, markdown=markdown)
+            except ValueError:
                 self.unsupported = True
                 return
-            parts = re.split(r"[:：]", line, maxsplit=1)
-            field = parts[0].strip(" \t")
-            # This is not a Markdown parser. Reject markup that could hide or
-            # change the scope of a competing field, rather than silently using
-            # a value in a quoted block, example, table, comment or list.
-            # For a question, require flat records in *every* file, even TXT.
-            # Don't ignore headings, examples, table rows or prose that could
-            # change the scope of a hit, or mistake them for absent fields.
-            if self.question and line.strip(" \t") and len(parts) != 2:
-                self.unsupported = True
-                return
-            if (markdown or self.question) and (
-                    re.match(r"^(?: {4}| {0,3}(?:\t|[-*+]\s|[0-9]+[.)]\s))", line)
-                    or any(x in line for x in ("<", ">", "|", "```", "~~~"))
-                    or (len(parts) == 2 and not _KEY.fullmatch(field))):
-                self.unsupported = True
-                return
-            if len(parts) == 2 and field in self.hits:
+            if content is not None and field in self.hits:
                 complete = len(data) <= _LIMIT
-                value = (parts[1].strip(" \t") or None) if complete else None
-                if comparison and value and _unresolved(value):
-                    value = None
+                value = _literal_value(content, complete, comparison=comparison)
                 self.hits[field].record(_Hit(position, filename, n, start, start + len(data), digest,
                                              line if complete else None, value))
             start = end + 1
