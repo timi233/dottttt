@@ -23,6 +23,12 @@ SECOND = (
     ("编号：不引用己\r\n负责人：不引用庚", "字段存在"),
 )
 
+BLANK_SOURCE = (
+    ("旧负责人：不引用辛", "缺少字段"),
+    ("\ufeff  \r\n\t", "没有正文，请补传有正文的原件"),
+    ("负责人：不引用癸", "字段存在"),
+)
+
 
 @skipUnless(os.environ.get("CHROME"), "requires an existing Chromium binary")
 class FieldCoverageBrowser(TestCase):
@@ -56,7 +62,7 @@ class FieldCoverageBrowser(TestCase):
 
             with live(db, model="unused") as port:
                 origin = f"http://127.0.0.1:{port}"
-                for size, fixtures in ((320, FIXTURES), (1280, SECOND)):
+                for size, fixtures in ((320, FIXTURES), (1280, SECOND), (390, BLANK_SOURCE)):
                     page.set_viewport_size({"width": size, "height": 780})
                     page.goto(origin + "/")
                     expect(page.locator("#modeBadge")).to_have_text("本机模型 · unused")

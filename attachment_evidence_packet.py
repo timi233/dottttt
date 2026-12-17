@@ -153,7 +153,7 @@ class EvidenceRow:
             # literal as an answer. The full evidence always follows.
             label = value if len(value) <= 64 else "值较长，见下方原文"
         else:
-            label = {"unsupported": "格式不支持", "missing": "缺少精确字段",
+            label = {"unsupported": "格式不支持", "empty_source": "没有正文", "missing": "缺少精确字段",
                      "conflict": "文件内有冲突", "incomplete": "空值、占位或过长"}[self.reason]
         return f"附件 {self.attachment}：{label}"
 
@@ -168,6 +168,8 @@ class EvidenceRow:
             notes = []
             if self.reason == "unsupported":
                 notes.append("格式不支持，无法核对")
+            if self.reason == "empty_source":
+                notes.append("没有正文，请补传有正文的原件")
             if self.reason == "missing":
                 notes.append("缺少精确字段")
             if self.conflict_lines:
@@ -191,6 +193,11 @@ def _row(field, entry, position):
         raise ValueError(f"附件 {position} 原件或校验值无效，请重新核对原文件。") from None
     name, raw, digest = entry
     source = position, None if _unsafe(name) else name, digest
+    # Integrity and name validation already ran. A blank *supported* text
+    # original cannot establish that a particular field is missing.
+    if (source[1] and name.lower().endswith((".txt", ".log", ".md"))
+            and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")):
+        return EvidenceRow(*source, "empty_source")
     if hits is None:
         return EvidenceRow(*source, "unsupported")
     if not hits.count:
@@ -303,11 +310,9 @@ class FieldCoverage(EvidencePacket):
                 # This question only asks about absence. Omit private values
                 # that need not be included in a readout or its export.
                 details.append(f"字段存在 · {row.witness.reference()}\nSHA-256：{row.sha256}")
-            elif (row.filename and row.filename.lower().endswith((".txt", ".log", ".md"))
-                  and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")):
+            elif row.reason == "empty_source":
                 unresolved.append(row)
-                details.append(f"无法判定 · 附件 {row.attachment} · {row.filename}：没有正文"
-                               f"\nSHA-256：{row.sha256}")
+                details.append("无法判定 · " + row.render(self.field))
             elif row.reason == "missing":
                 title = f"附件 {row.attachment} · {row.filename}"
                 missing.append(row)

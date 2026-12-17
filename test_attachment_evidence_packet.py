@@ -17,6 +17,31 @@ def packet(*examples, question="Who is the Owner in each file?"):
 
 
 class AttachmentEvidencePacket(TestCase):
+    def test_blank_originals_are_unknown_not_missing_across_evidence_questions(self):
+        for name, raw in (("same.txt", b""), ("same.LOG", b"\n"),
+                          ("same.md", b"\xef\xbb\xbf  \r\n\t")):
+            questions = ("Who is the Owner in each file?",
+                         'Which files list "Owner" as "A"?',
+                         'Which files lack the "Owner" field?')
+            for question in questions:
+                with self.subTest(name=name, raw=raw, question=question):
+                    p = packet(("first.txt", "Owner: A"), (name, raw),
+                               ("third.txt", "Other: A"), question=question)
+                    rows = p.rows(expected=3)
+                    self.assertEqual([row.reason for row in rows],
+                                     ["verified", "empty_source", "missing"])
+                    self.assertIsNone(rows[1].witness)
+                    output = p.report(expected=3)
+                    self.assertIn(f"附件 2 · {name}：没有正文，请补传有正文的原件", output)
+                    self.assertIn(sha256(raw).hexdigest(), output)
+                    self.assertNotIn(f"附件 2 · {name}：缺少", output)
+        # An empty unsupported format or corrupted digest still fails closed.
+        self.assertEqual(packet(("empty.csv", b"")).rows(expected=1)[0].reason, "unsupported")
+        wrong = packet(("blank.txt", b""))
+        wrong.admitted[0] = ("blank.txt", b"", "0" * 64)
+        self.assertIn("原件或校验值无效", wrong.report(expected=1))
+        self.assertNotIn("没有正文", wrong.report(expected=1))
+
     def test_exact_per_file_queries_preserve_scope_and_case_and_never_grant_phone_access(self):
         for question, field, count in (
             ("这三份附件的负责人分别是谁？", "负责人", 3),
