@@ -224,6 +224,68 @@ def replay_attachment(page, task_id, file, fixture):
     assert status == 200, f"same-event attachment replay status {status}"
 
 
+def complete_last_attachment(page, port, task_id, upload):
+    """Measure the final upload and the user's terminal display separately, without replay."""
+    from playwright.sync_api import Error, expect
+
+    origin = f"http://127.0.0.1:{port}"
+    endpoint = "/api/tasks/" + task_id
+    route = origin + endpoint + "/files"
+    task_list = origin + "/api/tasks"
+    posts = polls = 0
+    upload_status = poll_status = None
+    stage = "upload"
+
+    def count(request):
+        nonlocal posts, polls
+        if request.method == "POST" and request.url == route:
+            posts += 1
+        elif request.method == "GET" and request.url == task_list:
+            polls += 1
+
+    def observe(response):
+        nonlocal upload_status, poll_status
+        if response.request.method == "POST" and response.url == route:
+            upload_status = response.status
+        elif response.request.method == "GET" and response.url == task_list:
+            poll_status = response.status
+
+    page.on("request", count)
+    page.on("response", observe)
+    try:
+        # Listening is passive. Only upload() may issue the final file POST.
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url == route,
+                                  timeout=5000) as uploaded:
+            upload()
+        assert uploaded.value.status == 200
+        stage = "render"
+        expect(page.locator("#state")).to_have_text("已完成")
+        assert posts == 1
+    except (AssertionError, Error):
+        # One bounded, exact task read only AFTER the assertion failed. The worker
+        # can advance between these samples, so they do not establish causality.
+        states = {"collecting", "queued", "running", "complete", "failed"}
+        try:
+            row = api(port, endpoint)
+        except (OSError, ValueError, http.client.HTTPException):
+            row = None
+        bound = isinstance(row, dict) and row.get("batch_id") == task_id and row.get("expected") == 3
+        stored = row["state"] if bound and isinstance(row.get("state"), str) and row["state"] in states else "unknown"
+        ready = row["ready"] if bound and type(row.get("ready")) is int and 0 <= row["ready"] <= 3 else None
+        try:
+            display = {"收集中": "collecting", "已排队": "queued", "处理中": "running",
+                       "已完成": "complete", "失败": "failed"}.get(
+                page.locator("#state").text_content(timeout=300), "unknown")
+        except Error:
+            display = "unknown"
+        raise AssertionError(f"final attachment stage={stage}; posts={posts}/{upload_status}; "
+                             f"polls={polls}/{poll_status}; after_deadline_store={stored}/{ready}; "
+                             f"after_deadline_display={display}") from None
+    finally:
+        page.remove_listener("request", count)
+        page.remove_listener("response", observe)
+
+
 def attachment_browser_flow(page, port, first, task_id=None):
     """Use the packaged Edge workflow across two actual installations."""
     from playwright.sync_api import expect
@@ -259,8 +321,7 @@ def attachment_browser_flow(page, port, first, task_id=None):
     assert collecting["state"] == "collecting" and collecting["result"] is None and not task_alerts(port, task_id)
     replay_attachment(page, task_id, collecting["files"][0], WORKBENCH_FILES[0])
     assert api(port, endpoint) == collecting and not task_alerts(port, task_id), "replay consumed a third file slot"
-    add_files(WORKBENCH_FILES[2:])
-    expect(page.locator("#state")).to_have_text("已完成")
+    complete_last_attachment(page, port, task_id, lambda: add_files(WORKBENCH_FILES[2:]))
     expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
     alerts = task_alerts(port, task_id)
     assert len(alerts) == 1 and alerts[0]["state"] == "unread" and alerts[0]["outcome"] == "complete"
@@ -577,6 +638,11 @@ def browser_flow(port, marker, phase, evidence=None):
                 browser_task_link(page, port, marker, evidence.task_id, verify_after_restart=True)
                 continued_attachment_flow(page, port, evidence, dismiss=phase == "dismiss")
                 result = evidence
+                if phase == "verify-dismissed":
+                    # Reuse the final Edge and the ordinary installed EXE, not test_server.live.
+                    from evidence.browser.word_identity_flow import exercise_same_name_identity
+                    exercise_same_name_identity(page, port)
+                    print("Installed Edge: same-name Word substitution withheld; genuine paragraph verified.")
             else:
                 raise AssertionError("unknown Windows fixture lifetime")
             assert not errors, errors

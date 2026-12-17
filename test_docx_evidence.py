@@ -2,53 +2,26 @@
 from base64 import b64encode
 from contextlib import closing
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
-from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from desktop import ClientError, LocalAPI
 from docx_evidence import DocxError, DocxFields, DocxLimitError, read_docx
+from evidence.office.docx_fixture import MAIN_MIME, ML, OR, PR, QUERY, document, para
 from literal_fields import requested
 from openqa_publication import ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
 from server import Problem, Workbench, desktop_lookup
 from test_task_alerts import running_service
 
-QUERY = "逐份查 Word 原文字段：负责人"
 COMPARISON = "这三份 Word 文档的负责人是一致的吗？"
 COVERAGE = "这三份 Word 文档中，哪些正文缺少「负责人」字段？"
 LONG_PROSE = "交接说明。补充材料中提到「负责人：不应混入」。" + "".join(
     f"第{i:02}项：上午接收同楼层的设备台账，现场已让维护组确认设备位置、核对备用件、记录待改事项。"
     for i in range(1, 25)
 )
-ML = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-PR = "http://schemas.openxmlformats.org/package/2006/relationships"
-OR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-MAIN_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-
-
-def para(text):
-    return f'<w:p><w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
-
-
-def document(*paragraphs, body=None, extra=(), overrides="", rels=None, mime=MAIN_MIME):
-    body = "".join(para(text) for text in paragraphs) if body is None else body
-    xml = f'<w:document xmlns:w="{ML}" xmlns:r="{OR}"><w:body>{body}</w:body></w:document>'
-    types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' \
-            f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' \
-            f'<Override PartName="/word/document.xml" ContentType="{mime}"/>{overrides}</Types>'
-    relationships = f'<Relationships xmlns="{PR}"><Relationship Id="main" Type="{OR}/officeDocument" ' \
-                    'Target="word/document.xml"/></Relationships>'
-    entries = [("[Content_Types].xml", types), ("_rels/.rels", rels or relationships), ("word/document.xml", xml), *extra]
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        for name, payload in entries:
-            archive.writestr(name, payload)
-    return output.getvalue()
 
 
 def item(name, blob, index):

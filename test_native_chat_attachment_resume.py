@@ -1,7 +1,9 @@
 """Native Tk resume of an exact original attachment task after restart."""
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Lock
 from unittest import TestCase
 from unittest.mock import patch
 import base64
@@ -253,6 +255,49 @@ class NativeChatResume(TestCase):
             with self.subTest(resume=resume):
                 self._drop_last_reply(resume)
 
+    @contextmanager
+    def slow_prior_link_read(self, root, app, api, owner):
+        # Delay only delivery of one real passive GET, outside the listener.
+        # Receipt recovery's subsequent GETs and all POSTs remain unmodified.
+        entered, release, one = Event(), Event(), Lock()
+        original = api.request
+        links = thread_path(owner) + "/task-links"
+
+        def read(path, data=None, *, source_preview=False):
+            result = original(path, data, source_preview=source_preview)
+            if data is None and path == links and one.acquire(blocking=False):
+                entered.set()
+                if not release.wait(30):
+                    raise AssertionError("passive read gate was not released")
+            return result
+
+        with patch.object(api, "request", new=read):
+            try:
+                app.load_chat_attachment_links(owner)
+                self.pump(root, entered.is_set)
+                yield
+                self.assertFalse(release.is_set())
+                self.assertIn(("attachment-links", owner), app.active)
+            finally:
+                release.set()
+                # Teardown is a separate check; do not abandon a live worker.
+                self.pump(root, lambda: not app.active)
+
+    def wait_for_received_batch(self, root, app, api, owner):
+        # A successful foreground receipt starts new passive reads. Waiting
+        # for global idleness can fail after the draft and controls are ready.
+        try:
+            self.pump(root, lambda: api.lose_file is None and not {"send", "attach-read"} & app.active
+                      and owner not in app.attachment_pending and owner not in app.attachment_notices
+                      and app.attachment_link.winfo_manager())
+        except AssertionError:
+            # Never log a thread/task ID, path, filename, instruction or byte.
+            self.fail("lost reply check: injected=%s writes=%d send_busy=%s read_busy=%s "
+                      "pending=%s notice=%s linked=%s" %
+                      (api.lose_file is None, len(api.writes), "send" in app.active,
+                       "attach-read" in app.active, owner in app.attachment_pending,
+                       owner in app.attachment_notices, bool(app.attachment_link.winfo_manager())))
+
     def _drop_last_reply(self, resume):
         root, app = self.root(), None
         try:
@@ -275,12 +320,17 @@ class NativeChatResume(TestCase):
                     with patch("tkinter.filedialog.askopenfilenames", return_value=(str(c),)), \
                             patch("tkinter.messagebox.askyesno", return_value=True):
                         app.attachment_resume.invoke()
-                        self.pump(root, lambda: not app.active)
+                        self.wait_for_received_batch(root, app, api, owner)
                 else:
                     app.compose.insert("1.0", instruction)
                     self.pick(root, app, a, b, c)
-                    app.send_button.invoke()
-                    self.pump(root, lambda: not app.active)
+                    with self.slow_prior_link_read(root, app, api, owner):
+                        app.send_button.invoke()
+                        self.wait_for_received_batch(root, app, api, owner)
+                        self.assertTrue(app.send_button.instate(["!disabled"]))
+                        self.assertEqual(str(app.compose.cget("state")), "normal")
+                self.assertTrue(app.send_button.instate(["!disabled"]))
+                self.assertEqual(str(app.compose.cget("state")), "normal")
                 self.assertIsNone(api.lose_file)
                 task, = control.tasks()
                 self.assertEqual(task["ready"], 3)
@@ -296,6 +346,8 @@ class NativeChatResume(TestCase):
                 self.assertEqual([payload["event_id"] for path, payload, _ in api.writes if path.endswith("/files")],
                                  [f"{request}:{i}" for i in range(2 if resume else 0, 3)])
                 self.assertTrue(all(preview is True for _, _, preview in api.writes))
+                if resume:
+                    self.pump(root, lambda: not app.active)
         finally:
             self.close(root, app)
             app = root = None
