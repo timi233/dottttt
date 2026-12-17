@@ -3,11 +3,13 @@
 Run with CHROME set to an existing Chromium executable in an isolated network.
 Only a disposable offline loopback service and synthetic records are used.
 """
+from contextlib import ExitStack
 import os
 import re
 from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import get_ident, local
 from time import monotonic
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -16,8 +18,10 @@ from playwright.sync_api import expect, sync_playwright
 
 from assistant_api import AssistantAPI as ServiceAPI
 from assistant_desktop import AssistantAPI, BASE
+from assistant_store import AssistantStore
 import test_task_alerts as fixtures
-from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace
+from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
+from server import Handler
 
 
 def tab_to(page, locator, limit=30):
@@ -84,12 +88,64 @@ def trace_first_turn(test):
                 observe("handled", method, path)
             return result
 
-        with patch.object(ServiceAPI, "handle", dispatched):
+        # Keep server-side detail limited to this fixture's ordinary tracked
+        # POST. Initial snapshots, scheduler reads and direct verification
+        # clients must not get attributed to the browser's write.
+        exact_turn = re.compile(re.escape(BASE) + r"/threads/[a-f0-9]{32}/turns")
+        wire = local()
+        handler_ident = None
+        receive, reply = Handler.do_POST, Handler.reply
+
+        def post(handler):
+            nonlocal handler_ident
+            if handler.server.server_port != self.port or not exact_turn.fullmatch(handler.path):
+                return receive(handler)
+            handler_ident = get_ident()
+            wire.turn = True
+            note("turn-wire-enter")
+            try:
+                return receive(handler)
+            finally:
+                note("turn-wire-exit")
+                handler_ident = None
+                wire.turn = False
+
+        def phase(label, call, *args, **kwargs):
+            if not getattr(wire, "turn", False):
+                return call(*args, **kwargs)
+            note(label + "-enter")
+            try:
+                result = call(*args, **kwargs)
+            except Exception:
+                note(label + "-error")
+                raise
+            note(label + "-return")
+            return result
+
+        def responded(handler, status, body, *args, **kwargs):
+            return phase(f"turn-reply-{status}", reply, handler, status, body, *args, **kwargs)
+
+        def store_checkpoint(operation):
+            original = getattr(AssistantStore, operation)
+
+            @wraps(original)
+            def checkpoint(*args, **kwargs):
+                return phase("turn-store-" + operation, original, *args, **kwargs)
+
+            return checkpoint
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ServiceAPI, "handle", dispatched))
+            stack.enter_context(patch.object(Handler, "do_POST", post))
+            stack.enter_context(patch.object(Handler, "reply", responded))
+            for operation in ("begin_turn", "claim_turn", "complete_turn", "history"):
+                stack.enter_context(patch.object(AssistantStore, operation, store_checkpoint(operation)))
             try:
                 return test(self)
             except Exception as error:
                 note("test-failed")
-                error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}")
+                error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "
+                               f"tracked POST worker at failure: {_stack(handler_ident)}")
                 raise
     return exercise
 

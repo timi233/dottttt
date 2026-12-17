@@ -257,9 +257,73 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         self.assertTrue(workspace.replace_status_scope(phone.device_id,
                         thread_ids=frozenset({thread}), confirmed=True))
         self.assertEqual(controls.allow(phone, thread, confirmed=True).state, "allowed")
-        page.get_by_role("button", name="检查连接", exact=True).tap()
-        expect(self.box(page)).to_be_enabled()
+        self._expect_approved_editor(page, wire)
         return phone
+
+    def _expect_approved_editor(self, page, wire):
+        target = wire.chat.endpoint.origin + BOOTSTRAP_ROUTE
+        start = len(wire.chat.record())
+        events = []
+        script_error = False
+
+        def matches(request):
+            return request.url == target and request.method == "POST"
+
+        def note(stage):
+            if len(events) < 8:
+                events.append(stage)
+            elif len(events) == 8:
+                events.append("more-events")
+
+        def on_request(request):
+            if matches(request):
+                note("started")
+
+        def on_response(response):
+            if matches(response.request):
+                note(response.status)
+
+        def on_finished(request):
+            if matches(request):
+                note("finished")
+
+        def on_failed(request):
+            if matches(request):
+                reason = request.failure or ""
+                note(reason if bootstrap_fixture._NET_ERROR.fullmatch(reason) else "request-failed")
+
+        def on_script_error(_error):
+            nonlocal script_error
+            script_error = True
+
+        listeners = (("request", on_request), ("response", on_response),
+                     ("requestfinished", on_finished), ("requestfailed", on_failed),
+                     ("pageerror", on_script_error))
+        for event, handler in listeners:
+            page.on(event, handler)
+        try:
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_enabled()
+        except (AssertionError, BrowserError):
+            # Never fetch again or print credentials, request/response bodies,
+            # exception text, origins or arbitrary page content on failure.
+            try:
+                label = page.locator("#connection-title").text_content(timeout=300)
+            except BrowserError:
+                label = None
+            phase = {"等待连接电脑": "document-only", "正在检查连接": "checking",
+                     "未获得续聊权限": "unavailable", "暂时联系不上电脑": "offline",
+                     "已核对当前会话": "ready", "本页已断开": "closed",
+                     "需要电脑提供的私有链接": "insecure"}.get(label, "unknown")
+            adapter = tuple(status for path, status, _ in wire.chat.record()[start:]
+                            if path == BOOTSTRAP_ROUTE)[:8]
+            width = (page.viewport_size or {}).get("width", "unknown")
+            raise AssertionError(f"post-approval bootstrap: width={width}; phase={phase}; "
+                                 f"script_error={script_error}; browser={tuple(events)}; "
+                                 f"adapter={adapter}") from None
+        finally:
+            for event, handler in listeners:
+                page.remove_listener(event, handler)
 
     def send(self, page, prompt):
         self.box(page).fill(prompt)
@@ -838,6 +902,32 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     self.assertEqual(len(captured()), calls + 1)
                     self.no_leak(page, attempts)
                     context.close()
+
+    def test_approved_bootstrap_reply_loss_reports_adapter_not_editor_success(self):
+        class LoseApprovedBootstrap(Handler):
+            def _write_response(self, status, headers, body):
+                if self.path == BOOTSTRAP_ROUTE and status == 200:
+                    # Cut this disposable TLS stream after the real adapter
+                    # prepared a 200 but before any response bytes.
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return None
+                return super()._write_response(status, headers, body)
+
+        with self.service() as (wire, workspace, controls, selected, captured):
+            wire.RequestHandlerClass = LoseApprovedBootstrap
+            context, page, attempts = self.page(wire, 430)
+            with self.assertRaisesRegex(
+                    AssertionError, r"post-approval bootstrap: width=430; phase=offline; "
+                    r"script_error=False; browser=\('started', 'net::ERR_[A-Z0-9_]+'\); adapter=\(200,\)"):
+                self.allow(context, page, wire, workspace, controls)
+            expect(self.box(page)).to_be_disabled()
+            self.assertEqual(attempts.count(BOOTSTRAP_ROUTE), 2)  # pre-grant and one explicit check
+            self.assertEqual(selected.record(), ((BOOTSTRAP_ROUTE, 403, None),
+                                                  (BOOTSTRAP_ROUTE, 200, None)))
+            self.assertNotIn(SEND_ROUTE, attempts)
+            self.assertEqual(captured(), ())
+            self.no_leak(page, attempts)
 
     def test_long_question_keeps_receipt_and_reply_in_view_without_resending(self):
         with self.service() as (wire, workspace, controls, selected, captured):
