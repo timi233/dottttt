@@ -283,7 +283,7 @@ def _chronology_binding(key, kind, result):
 
 
 class Workbench:
-    def __init__(self, db, model=None, model_port=11434):
+    def __init__(self, db, model=None, model_port=11434, *, _defer_worker=False):
         self.model, self.model_port = model, model_port
         self.db_path = Path(db).resolve()
         self.lock = threading.RLock()
@@ -304,7 +304,8 @@ class Workbench:
                 str(self.db_path), timeout=20, isolation_level=None, check_same_thread=False)))
             self._initialize_schema()
             self.worker = threading.Thread(target=self._run, daemon=True, name="local-assistant")
-            self.worker.start()
+            if not _defer_worker:
+                self.worker.start()
             startup.pop_all()
 
     def _initialize_schema(self):
@@ -385,7 +386,8 @@ class Workbench:
     def _close_runtime(self):
         self.stop.set()
         self.wake.set()
-        self.worker.join()
+        if self.worker.ident is not None:
+            self.worker.join()
         with self.lock:
             try:
                 self.db.close()
@@ -2012,7 +2014,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 file_watch = WorkbenchFileWatch(db)
             except WatchUnavailable:
                 raise ValueError("文件跟进需要已存在的私有本机工作区数据库（目录 0700、数据库 0600）。") from None
-        wb = Workbench(db, model, model_port)
+        wb = Workbench(db, model, model_port, _defer_worker=True)
         httpd.workbench = wb
         store = None
         actions = None
@@ -2022,6 +2024,8 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         try:
             store = AssistantStore(str(db))
             actions = MarkdownActions(db)
+            # Do not let a task claim race the other workspace schema initializers.
+            wb.worker.start()
             if slot is not None:
                 unix_chat = _UnixChatSession(unix_chat_model, slot, wb, store, httpd.server_port)
                 httpd.unix_chat_model = unix_chat

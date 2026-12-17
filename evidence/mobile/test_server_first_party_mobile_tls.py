@@ -17,6 +17,7 @@ from shutil import rmtree
 import socket
 import sqlite3
 import ssl
+import sys
 from tempfile import mkdtemp
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
@@ -28,7 +29,7 @@ from playwright.sync_api import expect
 from assistant_api import OFFLINE
 from assistant_store import AssistantStore
 from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE
-from server import DesktopMobileLoopback, Workbench, serve
+from server import DesktopMobileLoopback, MarkdownActions, ThreadingHTTPServer, Workbench, serve
 import test_mobile_first_party_host_tls as phone_evidence
 from test_mobile_browser_origin_contract import _make_tls_assets, _openssl
 from test_mobile_local_provider_composed import _ANSWER, _synthetic_provider
@@ -43,6 +44,36 @@ PRIVATE = "另一个会话的合成内容。"
 # Keep a bounded readiness budget, but treat expiry as an owned shutdown.
 STARTUP_SECONDS = 25
 EXIT_SECONDS = 30
+
+
+# Capture only an allowlisted Python code location in the fixture service.
+# A sample locates a wait; it does not identify its cause or expose locals.
+_SERVICE_STAGES = {
+    ThreadingHTTPServer.server_bind.__code__: "desktop-bind",
+    ThreadingHTTPServer.server_activate.__code__: "desktop-listen",
+    Workbench._initialize_schema.__code__: "workbench-schema",
+    Workbench.__init__.__code__: "workbench-open",
+    AssistantStore._initialize_schema.__code__: "assistant-schema",
+    AssistantStore.__init__.__code__: "assistant-open",
+    MarkdownActions.__init__.__code__: "actions-open",
+    ThreadingHTTPServer.serve_forever.__code__: "desktop-serving",
+    Workbench._close_runtime.__code__: "workbench-close",
+    serve.__code__: "desktop-serve-other",
+}
+
+
+def _fixture_stage(thread):
+    if not thread.is_alive():
+        return "ended"
+    try:
+        frame = sys._current_frames().get(thread.ident)
+    except (AttributeError, RuntimeError, PermissionError):
+        return "unavailable"
+    while frame is not None:
+        if frame.f_code in _SERVICE_STAGES:
+            return _SERVICE_STAGES[frame.f_code]
+        frame = frame.f_back
+    return "unclassified"
 
 
 class _AbandonedStartup(Exception):
@@ -109,6 +140,7 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
         started, errors, cancelled, handoff = Queue(), [], Event(), Lock()
         model_url = f"http://127.0.0.1:{model_port or 11434}/v1/chat/completions"
         published = None
+        deadline_sample = None
 
         def on_ready(httpd):
             nonlocal published
@@ -139,7 +171,9 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
             try:
                 httpd = started.get(timeout=startup_seconds)
             except Empty:
-                raise AssertionError("ordinary desktop fixture did not announce readiness before deadline") from None
+                deadline_sample = _fixture_stage(desktop_thread)
+                raise AssertionError("ordinary desktop fixture did not announce readiness before deadline; "
+                                     f"readiness_sample={deadline_sample}") from None
             if httpd is None:
                 if errors:
                     raise errors[0]
@@ -156,7 +190,11 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
                 stopper = Thread(target=owned.shutdown, name="fixture-desktop-shutdown", daemon=True)
                 stopper.start()
             desktop_thread.join(EXIT_SECONDS)
-            self.assertFalse(desktop_thread.is_alive(), "ordinary desktop service did not exit; SQLite fixture retained")
+            if desktop_thread.is_alive():
+                self.fail("ordinary desktop service did not exit; SQLite fixture retained; "
+                          f"readiness_sample={deadline_sample or 'not-timed-out'}; "
+                          f"exit_sample={_fixture_stage(desktop_thread)}; "
+                          f"published={'yes' if owned is not None else 'no'}")
             if stopper is not None:
                 stopper.join(1)
                 self.assertFalse(stopper.is_alive(), "ordinary desktop fixture shutdown was not acknowledged")
@@ -430,6 +468,39 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
             self.assertEqual(calls(), ())
         with self.running() as restarted:
             self.assertEqual(self.thread_history(restarted, self.shared), [])
+
+
+class FixtureDiagnosticTests(unittest.TestCase):
+    def test_exit_failure_names_both_samples_without_disclosing_private_values(self):
+        # No TLS, sockets, database, model, or long deadline for this control.
+        entered, release = Event(), Event()
+        fixture = DesktopFirstPartyMobileTLS()
+        fixture._desktop_workers = []
+        fixture.db = "PRIVATE synthetic workspace name"
+        test = self
+
+        class ExpireAfterEntry(Queue):
+            def get(self, *args, **kwargs):
+                test.assertTrue(entered.wait(5))
+                raise Empty
+
+        def hold(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+
+        try:
+            with patch(f"{__name__}.serve", new=hold), patch(f"{__name__}.Queue", new=ExpireAfterEntry), \
+                    patch(f"{__name__}.EXIT_SECONDS", new=0):
+                with self.assertRaises(AssertionError) as caught, fixture.running():
+                    self.fail("the blocked owner must not publish")
+            self.assertEqual(str(caught.exception), "ordinary desktop service did not exit; SQLite fixture retained; "
+                             "readiness_sample=unclassified; exit_sample=unclassified; published=no")
+            self.assertIn("readiness before deadline", str(caught.exception.__context__))
+        finally:
+            release.set()
+            for worker, _ in fixture._desktop_workers:
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
 
 
 if __name__ == "__main__":
