@@ -10,14 +10,15 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from queue import Queue
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, RLock, Thread
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
-from server import Workbench, serve
+from server import AssistantStore, Workbench
+from test_task_alerts import running_service
 
 
 class _ObserveWorkerLock:
@@ -71,38 +72,21 @@ class _ObserveWorkerLock:
 
 
 @contextmanager
-def _service(db, model_port, blocked=None, *, lose_commit_receipt=False):
-    handoff = Queue()
+def _service(db, model_port, blocked=None, *, lose_commit_receipt=False, _startup_timeout=8):
+    probe = None
 
-    def ready(httpd):
-        probe = None
+    def prepare(httpd):
+        nonlocal probe
         if blocked is not None:
             with httpd.workbench.lock:
                 real = httpd.workbench.db
                 probe = _ObserveWorkerLock(httpd.workbench, real, blocked, lose_commit_receipt)
                 httpd.workbench.db = probe
-        handoff.put((httpd, probe))
 
-    def run():
-        try:
-            serve(db, 0, model="isolated-fixture",
-                  model_url=f"http://127.0.0.1:{model_port}/v1/chat/completions", on_ready=ready)
-        except Exception as error:
-            handoff.put((error, None))
-
-    worker = Thread(target=run, daemon=True)
-    worker.start()
-    httpd, probe = handoff.get(timeout=8)
-    if isinstance(httpd, Exception):
-        worker.join(2)
-        raise httpd
-    try:
-        yield httpd.server_port, probe
-    finally:
-        httpd.shutdown()
-        worker.join(8)
-        if worker.is_alive():
-            raise AssertionError("isolated service did not shut down")
+    with running_service(db, _startup_timeout=_startup_timeout, _prepare=prepare,
+                         model="isolated-fixture",
+                         model_url=f"http://127.0.0.1:{model_port}/v1/chat/completions") as port:
+        yield port, probe
 
 
 @contextmanager
@@ -182,6 +166,38 @@ class TaskAlertContentionTests(unittest.TestCase):
 
     def _alerts(self, port):
         return self.request(port, "/api/assistant")["alerts"]
+
+    def test_timed_out_service_closes_owned_sqlite_before_fixture_returns(self):
+        entered, release = Event(), Event()
+
+        def delayed_store(*args, **kwargs):
+            # The real Workbench owns its DB and service lease already,
+            # but serve() has not yet reached its pre-ready stdout marker.
+            entered.set()
+            if not release.wait(8):
+                raise AssertionError("test did not release startup")
+            return AssistantStore(*args, **kwargs)
+
+        class ReleaseOnJoin(Thread):
+            def join(worker, timeout=None):
+                if not entered.wait(8):
+                    raise AssertionError("test never reached the narrow startup block")
+                release.set()
+                return super().join(timeout)
+
+        with (patch("server.AssistantStore", new=delayed_store),
+              patch("test_task_alerts.Thread", new=ReleaseOnJoin),
+              patch(f"{__name__}._ObserveWorkerLock") as probe):
+            with self.assertRaisesRegex(TimeoutError, "startup timed out; worker stack:"):
+                with _service(self.db, 1234, Event(), _startup_timeout=0):
+                    self.fail("timed-out startup was published")
+            probe.assert_not_called()
+
+        # No model POST. Verify a fresh start on the same DB and its actual
+        # HTTP status, then delete it; Windows rejects unlink of any open DB.
+        with _service(self.db, 1234) as (port, _):
+            self.assertEqual(self._alerts(port), [])
+        self.db.unlink()
 
     def test_transient_writer_does_not_lose_once_only_alert_or_stop_worker(self):
         first_entered, release_first, write_blocked = Event(), Event(), Event()

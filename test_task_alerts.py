@@ -6,11 +6,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import threading
 from threading import Thread
 import time
-from traceback import format_exception
+from traceback import extract_stack, format_exception
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +23,7 @@ class _CancelledFixtureStart(Exception):
 
 
 @contextmanager
-def running_service(db, *, _startup_timeout=30, **options):
+def running_service(db, *, _startup_timeout=30, _prepare=None, **options):
     completed, gate = threading.Event(), threading.Lock()
     server, failure, cancelled = None, None, False
 
@@ -32,6 +33,11 @@ def running_service(db, *, _startup_timeout=30, **options):
             if cancelled:
                 # serve() has opened its resources, but hasn't entered its
                 # request loop yet. Let it unwind and close them on this thread.
+                raise _CancelledFixtureStart
+        if _prepare is not None:
+            _prepare(app)  # Test-only instrumentation; never hold the lifecycle gate here.
+        with gate:
+            if cancelled:
                 raise _CancelledFixtureStart
             server = app
             completed.set()
@@ -53,7 +59,13 @@ def running_service(db, *, _startup_timeout=30, **options):
     worker.start()
     try:
         if not completed.wait(_startup_timeout):
-            raise TimeoutError("Local service startup timed out")
+            frame = sys._current_frames().get(worker.ident)
+            # Test fixture only. No local variables, absolute paths or SQLite
+            # connection objects escape into the diagnostic.
+            stack = " → ".join(f"{Path(item.filename).name}:{item.lineno} {item.name}"
+                               for item in extract_stack(frame)[-8:]) if frame is not None else "worker exited"
+            del frame
+            raise TimeoutError(f"Local service startup timed out; worker stack: {stack}")
         if failure is not None:
             raise RuntimeError(f"Local service failed:\n{failure}")
         if server is None:
