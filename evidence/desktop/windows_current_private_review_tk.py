@@ -78,33 +78,39 @@ class CurrentReviewTrial:
         self._timer = self._request = self._worker = self._choice = None
         self._rows = ()
         self._catalog_deadline = 0
+        self._client_size = (0, 0)
 
         self.window = win = tk.Toplevel(parent, name=_NAME)
         win.title("当前工作区 · 只读验收")
         win.transient(parent)
-        box = self.box = ttk.Frame(win, padding=18)
+        self._compact = parent.winfo_screenheight() <= 420
+        box = self.box = ttk.Frame(win, padding=8 if self._compact else 18)
         box.pack(fill="both", expand=True)
+        # Reserve the bottom action row before allocating the scrollable
+        # body. A low screen may shrink the body, not the exit controls.
+        buttons = ttk.Frame(box)
+        buttons.pack(side="bottom", anchor="e", pady=(4, 0))
         wrap = min(450, max(220, parent.winfo_screenwidth() - 96))
         self.heading = ttk.Label(box, font="TkHeadingFont", wraplength=wrap)
         self.heading.pack(anchor="w")
         self.note = ttk.Label(box, wraplength=wrap, justify="left")
-        self.note.pack(anchor="w", pady=(6, 8))
-        ttk.Label(box, wraplength=wrap, justify="left",
-                  text="仅查看此刻的本机独立工作区。不写入、不连接手机或模型，也不能核实它是否和以前是同一份。"
-                  ).pack(anchor="w", pady=(0, 10))
+        self.note.pack(anchor="w", pady=(3, 4) if self._compact else (6, 8))
+        self.scope = ttk.Label(box, wraplength=wrap, justify="left",
+                               text="仅查看此刻的本机独立工作区。不写入、不连接手机或模型，也不能核实它是否和以前是同一份。")
+        self.scope.pack(anchor="w", pady=(0, 4) if self._compact else (0, 10))
         self.catalog = ttk.Treeview(box, columns=("number", "title"), show="headings", selectmode="browse", height=6)
         self.catalog.heading("number", text="序号")
         self.catalog.heading("title", text="当前目录中的会话")
         self.catalog.column("number", width=46, stretch=False)
         self.catalog.column("title", width=300)
+        self.catalog.bind("<space>", self._select_cursor)
         self.result = ttk.Frame(box)
         scroll = ttk.Scrollbar(self.result, orient="vertical")
-        self.text = tk.Text(self.result, height=8, width=42, wrap="word", state="disabled", yscrollcommand=scroll.set)
+        self.text = tk.Text(self.result, height=8, width=42, wrap="word", state="disabled",
+                            takefocus=True, yscrollcommand=scroll.set)
         scroll.configure(command=self.text.yview)
         scroll.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
-        buttons = ttk.Frame(box)
-        buttons.pack(anchor="e")
         self.back = ttk.Button(buttons, default="active", command=self._back)
         self.back.pack(side="left")
         self.go = ttk.Button(buttons, command=self._advance)
@@ -126,8 +132,17 @@ class CurrentReviewTrial:
         return key
 
     def _copy(self, heading, note, back, go=None):
+        focus = self.window.focus_get()
+        owns_focus = focus is not None and focus.winfo_toplevel() is self.window
+        if owns_focus:
+            # Transfer before unmapping the button that fired the action.
+            self.back.focus_set()
         self.heading.configure(text=heading)
         self.note.configure(text=note)
+        if self._compact and self.stage in ("catalog", "shown"):
+            self.scope.pack_forget()
+        elif not self.scope.winfo_manager():
+            self.scope.pack(anchor="w", pady=(0, 4) if self._compact else (0, 10))
         self.back.configure(text=back)
         if go is None:
             self.go.pack_forget()
@@ -135,9 +150,29 @@ class CurrentReviewTrial:
             self.go.configure(text=go)
             if not self.go.winfo_manager():
                 self.go.pack(side="left", padx=(8, 0))
-        focus = self.window.focus_get()
-        if focus is None or focus.winfo_toplevel() is self.window:
-            self.back.focus_set()
+        self._fit_content()
+        if owns_focus and self.window.focus_get() is None:
+            # Some window managers drop a focus which was being unmapped
+            # during this synchronous resize. Restore within this dialog.
+            self.back.focus_force()
+
+    def _fit_content(self):
+        win = self.window
+        # A WM size hint alone does not constrain a mapped Tk window on
+        # every surface. Limit the client area explicitly when it overflows.
+        # The footer is already reserved and the text owns its viewport.
+        win.update_idletasks()
+        max_width = max(1, win.winfo_screenwidth() - 28)
+        max_height = max(1, win.winfo_screenheight() - 38)
+        old_width, old_height = self._client_size
+        # Do not jump to a smaller window when the active button is
+        # replaced; changing size in that gap can drop keyboard focus.
+        width = min(max_width, max(old_width, win.winfo_reqwidth(), 400))
+        height = min(max_height, max(old_height, win.winfo_reqheight(), 290))
+        size = width, height
+        if self._client_size != size:
+            self._client_size = size
+            win.geometry(f"{width}x{height}")
 
     def _cancel_timer(self):
         if self._timer is not None:
@@ -181,6 +216,15 @@ class CurrentReviewTrial:
             self._ask_catalog()
         else:
             self.window.destroy()
+
+    def _select_cursor(self, _event):
+        if self.stage == "catalog":
+            item = self.catalog.focus()
+            if item:
+                # Space marks the visually focused row only. It performs
+                # no read and cannot confirm the later request.
+                self.catalog.selection_set(item)
+        return "break"
 
     def _advance(self):
         if self.stage == "ask_catalog":
@@ -257,11 +301,11 @@ class CurrentReviewTrial:
                             for msg in messages)
                     and len({msg.id for msg in messages}) == len(messages)):
                 self.stage = "shown"
-                self._copy("本次只读结果", "仅显示这次读到的本机记录。不证明会话与先前相同。", "返回")
                 self.text.configure(state="normal")
                 self.text.insert("1.0", "\n\n".join(msg.text for msg in messages) or "当前没有已保存的记录")
                 self.text.configure(state="disabled")
-                self.result.pack(fill="both", expand=True, before=self.back.master)
+                self.result.pack(fill="both", expand=True)
+                self._copy("本次只读结果", "不证明与以前相同。Tab 进正文，PgDn 翻页。", "返回")
                 return
         self._finish_failed()
 
@@ -271,9 +315,15 @@ class CurrentReviewTrial:
         self._catalog_expiry()
         if self.stage != "catalog":
             return
-        self.catalog.pack(fill="both", expand=True, before=self.back.master)
-        self._copy("本次读取到的目录", "请选择会话再单独确认读取。" if self._rows else "当前没有可查看的会话。",
+        self.catalog.pack(fill="both", expand=True)
+        self._copy("本次读取到的目录",
+                   "方向键移动，空格选中。读取正文前仍须单独确认。" if self._rows else "当前没有可查看的会话。",
                    "关闭", "核对选中的会话" if self._rows else None)
+        if self._rows and not self.catalog.focus():
+            # Put the keyboard cursor on the first item, not a selection
+            # and not permission. Space/arrows are still user actions.
+            self.catalog.focus("0")
+            self.catalog.see("0")
 
     def _finish_failed(self):
         if self._request is not None:

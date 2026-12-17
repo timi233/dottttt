@@ -80,6 +80,92 @@ class ReviewWindowFixture:
         self.assertFalse(self.trial.result.winfo_ismapped())
 
 
+    def _keyboard_journey(self, exact):
+        trial = self.trial
+
+        def key(sequence):
+            target = self.root.focus_get()
+            self.assertIsNotNone(target, "lost keyboard focus")
+            target.event_generate(sequence, when="tail")
+            self.root.update()
+
+        def to(widget):
+            for _ in range(10):
+                if self.root.focus_get() is widget:
+                    return
+                key("<Tab>")
+            self.fail("cannot reach native control with Tab")
+
+        # Only activate the Toplevel, as a window manager would. All
+        # controls are subsequently reached/operated by real Tk key events.
+        trial.window.focus_force()
+        self.root.update()
+        to(trial.go)
+        key("<Return>")
+        self._pump(lambda: trial.stage == "catalog")
+        self.assertEqual(trial.catalog.focus(), "0")
+        self.assertEqual(trial.catalog.selection(), ())
+        to(trial.catalog)
+        key("<space>")
+        self.assertEqual(trial.catalog.selection(), ("0",))
+        self.assertEqual(trial.stage, "catalog")  # selection is not consent
+        self.assertFalse(trial.result.winfo_ismapped())
+        to(trial.go)
+        key("<Return>")
+        self.assertEqual(trial.stage, "ask_thread")
+        self.assertFalse(trial.result.winfo_ismapped())
+        to(trial.go)
+        key("<Return>")
+        self._pump(lambda: trial.stage == "shown" and trial.text.winfo_ismapped())
+        self.assertEqual(trial.text.get("1.0", "end-1c"), exact)
+        self.assertEqual(trial.text["state"], "disabled")
+        self.assertTrue(trial.back.winfo_ismapped())
+        self.assertLessEqual(trial.back.winfo_rooty() + trial.back.winfo_height(), self.root.winfo_screenheight())
+        to(trial.text)
+        before = trial.text.yview()
+        key("<Next>")
+        self.assertGreater(trial.text.yview()[0], before[0])
+        key("<Control-Home>")
+        key("<Shift-Down>")
+        picked = trial.text.tag_ranges("sel")
+        self.assertTrue(picked, "native Shift+Down didn't select")
+        selected_text = trial.text.get(*picked)
+        key("<Control-c>")
+        # The operating system may normalize clipboard line endings.
+        self.assertEqual(trial.text.clipboard_get().replace("\r\n", "\n"),
+                         selected_text.replace("\r\n", "\n"))
+        key("<KeyPress-x>")
+        self.assertEqual(trial.text.get("1.0", "end-1c"), exact)
+        key("<Escape>")
+        self.assertEqual(trial.stage, "ask_catalog")
+        self.assertEqual(trial.text.get("1.0", "end-1c"), "")
+        key("<Escape>")
+        self.assertEqual(trial.stage, "closed")
+        self.assertFalse(trial.window.winfo_exists())
+
+
+class PortableKeyboardReview(ReviewWindowFixture, unittest.TestCase):
+    def test_keyboard_scroll_copy_and_cancel_on_a_true_display(self):
+        exact = "  首行\t保留空格  \n" + "".join(f"   合成行 {i:02d}\t\n" for i in range(48)) + "末行  "
+        item = reader.CurrentThread("a" * 32, "合成只读目录")
+        calls = []
+
+        def inspect(*, confirmed, conversation_id):
+            self.assertTrue(confirmed is True)
+            self.assertIsNot(current_thread(), main_thread())
+            calls.append(conversation_id)
+            if conversation_id is None:
+                return reader.CurrentCatalog((item,))
+            self.assertEqual(conversation_id, item.id)
+            return reader.CurrentConversation(item, (reader.CurrentMessage("b" * 32, exact),))
+
+        self.enterContext(patch.object(reader, "inspect_current_windows_private_workspace", inspect))
+        self._window()
+        self._keyboard_journey(exact)
+        self.assertEqual(calls, [None, item.id])
+
+
+
 class PortableReview(ReviewWindowFixture, unittest.TestCase):
     def setUp(self):
         inspections.PortableInspection.setUp(self)
@@ -309,3 +395,13 @@ class NativeCurrentReviewTk(ReviewWindowFixture, unittest.TestCase):
         self.assertEqual(self.trial.text.get("1.0", "end-1c"), "")
         self.assertFalse(self.trial.result.winfo_ismapped())
         self.assertEqual(_manifest(self.slot), changed)
+
+    def test_native_keyboard_only_independent_view_scroll_select_and_copy(self):
+        exact = "  首行\t保留空格  \r\n" + "".join(f"   合成行 {i:02d}\t\n" for i in range(48)) + "末行  "
+        with closing(self.native_sql(self.app, isolation_level=None, timeout=0)) as db:
+            db.execute("INSERT INTO assistant_messages(id,thread_id,role,text,created_at) VALUES(?,?,?,?,?)",
+                       ("f" * 32, self.selected, "user", exact, "2026-12-17T00:00:00Z"))
+        physical = _manifest(self.slot)
+        self._keyboard_journey(self.note["text"] + "\n\n" + exact)
+        self.assertEqual(len(self.catalog_reads), 2)
+        self.assertEqual(_manifest(self.slot), physical)

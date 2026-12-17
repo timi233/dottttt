@@ -51,9 +51,13 @@ const service = createServer(async (req,res) => {
       const row=ledger[id].find(item=>item.id===payload.id);
       if(!row||row.state!=='pending')return send(res,{error:'不可决定此提议'},400);
       approvals.push({thread:id,...payload});
-      if(payload.decision==='approve'){
-        row.state='approved';row.receipt={id:'receipt-fixture',state:'created',target_id:'local-fixture'};
-      }else row.state='rejected';
+      const approved=payload.decision==='approve';
+      const target=approved?createHash('sha256').update('target:'+row.id).digest('hex').slice(0,32):null;
+      row.state=approved?'approved':'rejected';
+      row.receipt={id:createHash('sha256').update('receipt:'+row.id).digest('base64url'),
+        state:row.state,decided_at:'2027-01-12T04:00:00+00:00',
+        target_kind:approved?row.kind:null,target_id:target,
+        reminder_id:approved&&row.kind==='reminder'?target:null};
       return send(res,{status:'decided',proposal:row});
     }
     probes.push({id,...payload});
@@ -66,6 +70,8 @@ const service = createServer(async (req,res) => {
     if(!payload.text.includes(A)&&!payload.text.includes(B))return send(res,{status:'abstain'});
     const follow=payload.text.includes(B);
     const item={id:'fixture-'+ ++serial, state:'pending',kind:follow?'followup':'reminder',
+      thread_id:id,message_id:serial.toString(16).padStart(32,'0'),
+      created_at:'2027-01-12T03:00:00+00:00',expires_at:'2027-01-12T07:00:00+00:00',receipt:null,
       payload:follow?{text:'个人助理验收',next_step:B}:{text:A,due_at:'2027-01-12T07:00:00+00:00'},
       preview_local_time:follow?null:'2027-01-12T15:00:00+08:00'};
     conversations[id].push({role:'user',text:payload.text});

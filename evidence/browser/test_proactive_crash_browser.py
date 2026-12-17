@@ -221,13 +221,20 @@ def alert_link(page, label, task, completed):
 
 
 @contextmanager
-def open_notice_task(page, link):
+def open_notice_task(page, link, expected_url):
     current = page.url
     link.focus()
-    with page.expect_popup() as created:
+    deadline = monotonic() + 5
+    with page.expect_popup(timeout=5000) as created:
         page.keyboard.press("Enter")
     task_page = created.value
     try:
+        # Popup creation can precede the target document's execution context.
+        # Wait for this exact task's real document, not its initial empty document.
+        remaining = (deadline - monotonic()) * 1000
+        assert remaining > 0, "task popup did not load within the 5-second budget"
+        task_page.wait_for_url(expected_url, wait_until="domcontentloaded", timeout=remaining)
+        assert task_page.url == expected_url
         assert task_page.evaluate("window.opener === null")
         assert page.url == current
         yield task_page
@@ -349,7 +356,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             prompt.fill("乙会话尚未发送")
             for label, key, error in ((FIRST, interrupted, "上次服务中断"), (SECOND, queued, "未发送给模型")):
                 _, failure_link = alert_link(page, label, key, False)
-                with open_notice_task(page, failure_link) as task_page:
+                with open_notice_task(page, failure_link, origin + "/#task=" + key) as task_page:
                     expect(task_page.locator("#instruction")).to_have_text(label)
                     expect(task_page.locator("#state")).to_have_text("失败")
                     expect(task_page.locator("#hint")).to_contain_text(error)
@@ -357,7 +364,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
                     expect(task_page.locator("#downloadResult")).to_be_hidden()
 
             _, result_link = alert_link(page, THIRD, fresh, True)
-            with open_notice_task(page, result_link) as task_page:
+            with open_notice_task(page, result_link, origin + "/#task=" + fresh) as task_page:
                 expect(task_page.locator("#instruction")).to_have_text(THIRD)
                 expect(task_page.locator("#state")).to_have_text("已完成")
                 expect(task_page.locator("#result")).to_have_text(RESULT)
@@ -426,7 +433,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
         page.context.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
         with page.context.expect_event("response", predicate=lambda r: r.request.method == "GET"
                                        and r.url == origin + native.path(fresh)) as loaded:
-            with open_notice_task(page, old_result) as task_page:
+            with open_notice_task(page, old_result, origin + "/#task=" + fresh) as task_page:
                 check_old_result(task_page, origin, fresh, markdown)
                 assert loaded.value.status == 200 and loaded.value.json() == complete
         expect(page.locator("#prompt")).to_have_value("重启后新写的草稿")

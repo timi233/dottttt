@@ -1,0 +1,210 @@
+{
+  "version": 1,
+  "repository": "timi233/dottttt",
+  "event": "push",
+  "commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+  "tree": "507e3458f3e1d051988d333ff95cc8ca0a177ebc",
+  "workflows": [
+    {
+      "id": 50039238249,
+      "name": "macOS Apple silicon frozen desktop acceptance",
+      "status": "completed",
+      "conclusion": "success",
+      "queried_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+      "jobs": [
+        {
+          "id": 154269871305,
+          "name": "Build and exercise the native arm64 .app",
+          "run_id": 50039238249,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Verify the exact Apple silicon checkout and isolate build dependencies",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Require installed no-source runtime replay on native Aqua Tk",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 50039238357,
+      "name": "Native Ubuntu and Arch Linux package acceptance",
+      "status": "completed",
+      "conclusion": "success",
+      "queried_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+      "jobs": [
+        {
+          "id": 154256781094,
+          "name": "Arch Linux x86_64 .pkg.tar.zst",
+          "run_id": 50039238357,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Inspect, install and replay the exact native package in a second private container",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 154256780869,
+          "name": "Ubuntu 24.04 amd64 .deb",
+          "run_id": 50039238357,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Inspect, install and replay the exact native package in a second private container",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 50039238265,
+      "name": "Windows local assistant regression",
+      "status": "completed",
+      "conclusion": "success",
+      "queried_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+      "jobs": [
+        {
+          "id": 154269889147,
+          "name": "installed_app",
+          "run_id": 50039238265,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Stage only the versioned Windows test installer (no upload)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify install, native window, Web handoff, restart and uninstall",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify Web memory, durable task notices and keyboard focus with Edge",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify installed phone readiness stays local and closes cleanly",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Recheck the exact staged installer and manifest after all installation tests",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 154269885844,
+          "name": "verify",
+          "run_id": 50039238265,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Verify post-start owner readiness on a disposable NTFS workspace (no grant)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run regression tests",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run real HTTP smoke",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Initialize native Tk",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 50039238208,
+      "name": "macOS, Ubuntu and Arch local assistant regression",
+      "status": "completed",
+      "conclusion": "success",
+      "queried_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+      "jobs": [
+        {
+          "id": 154256779562,
+          "name": "ubuntu",
+          "run_id": 50039238208,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Run real local HTTP and Tk on Ubuntu",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 154256780083,
+          "name": "macOS native runner (Apple silicon)",
+          "run_id": 50039238208,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Run real local HTTP and native Aqua Tk on macOS",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 154256780746,
+          "name": "Arch Linux userland (x86_64 container)",
+          "run_id": 50039238208,
+          "status": "completed",
+          "conclusion": "success",
+          "checkout_commit": "7d6b60d38d1242ff59b881e9882a4ddee3e9a541",
+          "steps": [
+            {
+              "name": "Run real local HTTP and Tk inside Arch Linux userland",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

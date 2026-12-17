@@ -65,7 +65,11 @@ class XlsxWorkbenchUI(TestCase):
             count.fill("1")
             node("#create").click()
             expect(node("#counts")).to_have_text("已就绪 0 / 1")
-            expect(picker).to_have_attribute("accept", ".txt,.md,.csv,.tsv,.json,.log,.xlsx")
+            expect(node("#canPickWorkbook")).to_be_visible()
+            expect(node("#canPickWord")).to_be_visible()
+            # Match the supported suffixes exactly, independent of the accept attribute order.
+            self.assertCountEqual((picker.get_attribute("accept") or "").split(","),
+                                  (".txt", ".md", ".csv", ".tsv", ".json", ".log", ".xlsx", ".docx"))
             self.assertEqual(picker.evaluate("e => e.files.length"), 0)
             if use_picker:
                 picker.set_input_files(dict(name=NAME, mimeType="application/octet-stream", buffer=data))
@@ -95,16 +99,28 @@ class XlsxWorkbenchUI(TestCase):
         self.assertEqual(prompt.evaluate("e => e.value.slice(e.selectionStart,e.selectionEnd)"), "项目")
         expect(node("#textOnly")).not_to_be_checked()
         self.assertEqual(posts, [])
+        page.set_viewport_size({"width": 320, "height": 568})
         build(EXAMPLE)
         expect(node("#result")).to_contain_text("项目!A3")
+        cells = page.get_by_role("combobox", name="结果中的单元格")
+        expect(cells.locator("option")).to_have_text(["项目!A3", "项目!B3", "项目!A4", "项目!B4"])
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         key = api.tasks()[0]["batch_id"]
         orig = f"{origin}/api/tasks/{key}/sources/0"
         self.assertNotIn(orig, posts)
         self.assertNotIn(orig + "/download", posts)
         node("#hashes summary").click()
         button = page.get_by_role("button", name="下载原始表格：" + NAME, exact=True)
-        page.set_viewport_size({"width": 320, "height": 568})
         self.assertGreaterEqual(button.bounding_box()["height"], 44)
+
+        cells.select_option("A4")
+        with page.expect_request(orig + "/cell") as check:
+            page.get_by_role("button", name="核对原单元格", exact=True).click()
+        self.assertEqual(check.value.post_data_json, {"cell": "A4"})
+        expect(page.get_by_label("单元格原值")).to_have_text("T02")
+        expect(node("#sourceStatus")).to_contain_text("仅显示 项目!A4 的常量原值")
+        self.assertEqual(downloads, [])
+        node("#sourceClose").click()
 
         for problem in ("tamper", "oversize"):
             state = problem
@@ -137,7 +153,15 @@ class XlsxWorkbenchUI(TestCase):
         state = "real"
         prompt.fill("总结这份表格并给出建议。")
         build("总结这份表格并给出建议。")
-        expect(node("#result")).to_contain_text("精确列筛选")
+        # An open-ended request must not present an unsupported Excel answer
+        # or citations. The original and the optional, user-triggered example remain.
+        expect(node("#hint")).to_have_text("附件问答 · 未给出结论")
+        expect(node("#withheldNote")).to_contain_text("尚不能核实附件能否支持这个问题")
+        expect(node("#result")).to_be_hidden()
+        expect(node("#result")).to_be_empty()
+        expect(node("#xlsxCitationLinks")).to_be_hidden()
+        expect(button).to_be_visible()
+        self.assertIn(sha256(data).hexdigest(), node("#sources").text_content())
         expect(node("#sheetGuide")).to_be_visible()
         self.assertTrue(node("#hashes").evaluate(
             "el => !!(el.compareDocumentPosition(document.querySelector('#sheetGuide')) & 4)"))

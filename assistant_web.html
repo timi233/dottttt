@@ -148,6 +148,7 @@ const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
 let attachCandidate=initialAttach, attachTask=null, attachBusy=false;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
+const uncheckedProposals=new Map();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
 const initialReadUnavailable='暂时无法读取本机记录；连接恢复后会打开上次的会话。';
@@ -1074,7 +1075,9 @@ function proposalHint(message='',allowChat=false){
  $('chatOnly').hidden=!allowChat;
 }
 function resetProposals(thread){
- ++proposalRevision;proposalThread=thread;proposalRows=[];proposalHint();paintProposals();
+ ++proposalRevision;proposalThread=thread;
+ proposalRows=[...uncheckedProposals.values()].filter(check=>check.thread===thread).map(check=>check.row);
+ proposalHint();paintProposals();
 }
 function proposalValid(row){
  if(!row||typeof row.id!=='string'||!(/^[a-zA-Z0-9_-]{1,128}$/).test(row.id)||
@@ -1085,6 +1088,23 @@ function proposalValid(row){
  if(row.kind==='reminder'||p.due_at!=null)
   return typeof p.due_at==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+]00:00)$/.test(p.due_at)&&Number.isFinite(Date.parse(p.due_at));
  return true;
+}
+function sameProposal(saved,shown){
+ return proposalValid(saved)&&['id','thread_id','message_id','kind','created_at','expires_at','preview_local_time']
+  .every(key=>saved[key]===shown[key])&&['text','next_step','due_at'].every(key=>saved.payload[key]===shown.payload[key]);
+}
+function checkedProposal(row,shown,thread){
+ if(!sameProposal(row,shown)||row.thread_id!==thread||!isTaskId(row.message_id))return false;
+ const receipt=row.receipt;
+ if(row.state==='pending'||(row.state==='expired'&&receipt===null))return receipt===null;
+ if(!receipt||typeof receipt.id!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(receipt.id)||
+    receipt.state!==row.state||typeof receipt.decided_at!=='string'||!Number.isFinite(Date.parse(receipt.decided_at)))return false;
+ if(row.state==='approved'){
+  return receipt.target_kind===row.kind&&isTaskId(receipt.target_id)&&
+   (row.kind==='reminder'?receipt.reminder_id===receipt.target_id:
+    row.payload.due_at==null?receipt.reminder_id===null:isTaskId(receipt.reminder_id));
+ }
+ return receipt.target_kind===null&&receipt.target_id===null&&receipt.reminder_id===null;
 }
 function putProposal(thread,row){
  if(active!==thread||proposalThread!==thread)return;
@@ -1099,9 +1119,10 @@ async function loadProposals(thread){
   const result=await api(proposalPath(thread));
   if(rev!==proposalRevision||active!==thread||proposalThread!==thread)return;
   if(!Array.isArray(result.proposals))throw Error('未能读取当前会话的提议。');
-  const restored=result.proposals.filter(proposalValid);
-  // A completed response can be displayed even when GET lists pending only.
-  proposalRows=[...restored,...proposalRows.filter(p=>p.state!=='pending'&&!restored.some(r=>r.id===p.id))];
+  const guarded=[...uncheckedProposals.values()].filter(check=>check.thread===thread).map(check=>check.row);
+  // Passive refresh or a new selection must not unblock an uncertain write.
+  const restored=result.proposals.filter(row=>proposalValid(row)&&!guarded.some(p=>p.id===row.id));
+  proposalRows=[...guarded,...restored,...proposalRows.filter(p=>p.state!=='pending'&&!restored.some(r=>r.id===p.id))];
   paintProposals();
  }catch(e){if(rev===proposalRevision&&active===thread&&proposalThread===thread)say(e.message)}
 }
@@ -1112,8 +1133,9 @@ function paintProposals(){
  $('proposalTray').hidden=!rows.length;list.replaceChildren();
  for(const row of rows){
   const owner=proposalThread,p=row.payload,follow=row.kind==='followup',pendingRow=row.state==='pending';
+  const lock=proposalKey(owner,row.id),unchecked=uncheckedProposals.get(lock);
   const card=tag('li',null,'proposal-card'),heading=tag('div',null,'line between');
-  heading.append(tag('h4',follow?'本机跟进':'本机提醒'),tag('small',proposalLabels[row.state],'pill'));
+  heading.append(tag('h4',follow?'本机跟进':'本机提醒'),tag('small',unchecked?'待核对':proposalLabels[row.state],'pill'));
   const detail=tag('dl'),field=(name,value)=>{const wrap=tag('dd');wrap.append(value instanceof Node?value:document.createTextNode(value));detail.append(tag('dt',name),wrap)};
   field(follow?'事项':'内容',p.text);
   if(follow)field('下一步',p.next_step);
@@ -1125,9 +1147,14 @@ function paintProposals(){
    const utc=tag('time',exactUTC(p.due_at));utc.dateTime=p.due_at;stamps.append(utc);field('提醒时间',stamps);
   }else field('提醒时间','不设置提醒');
   card.append(heading,detail);
-  if(pendingRow){
+  if(unchecked){
+   card.append(tag('p','提议决定未确认。核对只读取本机记录，不会重新提交。','meta'));
+   const bar=tag('div',null,'line'),busy=deciding.has(lock);
+   const check=btn(busy?'正在核对…':'核对提议决定',()=>void checkProposalDecision(owner,row.id));
+   check.disabled=busy;bar.append(check);card.append(bar);
+  }else if(pendingRow){
    card.append(tag('p','确认后才会写入本机。','meta'));
-   const bar=tag('div',null,'line'),busy=deciding.has(proposalKey(owner,row.id));
+   const bar=tag('div',null,'line'),busy=deciding.has(lock);
    const approve=btn(follow?'确认记录跟进':'确认创建提醒',()=>decideProposal(owner,row.id,'approve'),'');
    const reject=btn('拒绝提议',()=>decideProposal(owner,row.id,'reject'),'quiet');
    approve.disabled=reject.disabled=busy;bar.append(approve,reject);card.append(bar);
@@ -1138,20 +1165,48 @@ function paintProposals(){
   list.append(card);
  }
 }
+async function checkProposalDecision(thread,id){
+ const lock=proposalKey(thread,id),check=uncheckedProposals.get(lock);
+ if(!check||active!==thread||proposalThread!==thread||deciding.has(lock))return;
+ const current=()=>active===thread&&proposalThread===thread&&uncheckedProposals.get(lock)===check;
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),8000);
+ ++proposalRevision;deciding.add(lock);paintProposals();
+ try{
+  const result=await api(proposalPath(thread),undefined,controller.signal);
+  if(!current())return;
+  const matching=Array.isArray(result?.proposals)?result.proposals.filter(row=>row?.id===id):[];
+  if(controller.signal.aborted||matching.length!==1||!checkedProposal(matching[0],check.row,thread))
+   throw Error('无法核对原提议。');
+  const saved=matching[0];
+  ++proposalRevision;uncheckedProposals.delete(lock);putProposal(thread,saved);
+  if(saved.state==='pending')say('已核对：这条提议仍待确认，没有重新提交决定。');
+  else if(saved.state==='expired')say('已核对：这条提议已过期。');
+  else if(saved.state!==(check.choice==='approve'?'approved':'rejected'))
+   say('已核对：本机保存的是不同决定（'+proposalLabels[saved.state]+'）。没有重新提交。');
+  else say('已核对：本机保存的决定为'+proposalLabels[saved.state]+'。');
+ }catch{if(current())say('仍未能核对原提议。没有重新提交决定。')}
+ finally{clearTimeout(deadline);deciding.delete(lock);if(active===thread&&proposalThread===thread)paintProposals()}
+}
 async function decideProposal(thread,id,choice){
- if(!state.chat_proposals_enabled||active!==thread||proposalThread!==thread||
-    !proposalRows.some(row=>row.id===id&&row.state==='pending'))return;
- const lock=proposalKey(thread,id);if(deciding.has(lock))return;
+ if(!state.chat_proposals_enabled||active!==thread||proposalThread!==thread)return;
+ const row=proposalRows.find(row=>row.id===id&&row.state==='pending'),lock=proposalKey(thread,id);
+ if(!row||deciding.has(lock)||uncheckedProposals.has(lock))return;
  ++proposalRevision;deciding.add(lock);paintProposals();
  try{
   const reply=await api(proposalPath(thread),{id,decision:choice});
+  const expected=choice==='approve'?'approved':'rejected';
+  if(reply.status!=='decided'||!checkedProposal(reply.proposal,row,thread)||!reply.proposal.receipt||
+     ![expected,'expired'].includes(reply.proposal.state))
+    throw Error('未收到匹配的提议决定。');
   if(active!==thread||proposalThread!==thread)return;
-  if(reply.status!=='decided'||reply.proposal?.id!==id||reply.proposal.state==='pending')
-    throw Error('未收到决定结果。请先核对当前状态。');
   putProposal(thread,reply.proposal);
   try{await refresh()}catch{if(active===thread)say('已收到决定；暂时无法刷新本机列表。')}
- }catch(e){
-  if(active===thread&&proposalThread===thread){say(e.message);void loadProposals(thread)}
+ }catch{
+  uncheckedProposals.set(lock,{thread,row,choice});
+  if(active===thread&&proposalThread===thread){
+   proposalRows=[row,...proposalRows.filter(item=>item.id!==id)];
+   say('提议决定未确认。请先核对，不要重复提交。');
+  }
  }finally{deciding.delete(lock);if(active===thread&&proposalThread===thread)paintProposals()}
 }
 function showSavedTurn(thread,saved){

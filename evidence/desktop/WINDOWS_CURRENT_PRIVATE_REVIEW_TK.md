@@ -24,7 +24,9 @@ on disposable synthetic data, with native Windows custody substituted.
 The separately named native job uses the same UI and public reader with
 real fixed NTFS and Win32 Tk, in RUNNER_TEMP; only synthetic KnownFolder
 resolution is substituted. Its second case changes a synthetic title between
-two consents to test failed matching. Neither suite is an installation,
+two consents to test failed matching. Its keyboard case uses standard Tab,
+Space, Enter, Page Down, Shift-selection, Ctrl+C and Escape; copying does
+not move the selection to another workspace or uncover a write path. Neither suite is an installation,
 user-device, restart-identity, writer, pairing, or release claim.
 
 Windows runner command (do not run on a normal user profile):
@@ -32,6 +34,6 @@ Windows runner command (do not run on a normal user profile):
 ```powershell
 $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
 $env:TMP = $env:TEMP
-python -E -S -B -Werror::ResourceWarning -c "import unittest; s=unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_current_private_review_tk.NativeCurrentReviewTk'); r=unittest.TextTestRunner(verbosity=2).run(s); raise SystemExit(0 if r.wasSuccessful() and r.testsRun == 2 and not r.skipped else 1)"
+python -E -S -B -Werror::ResourceWarning -c "import unittest; s=unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_current_private_review_tk.NativeCurrentReviewTk'); r=unittest.TextTestRunner(verbosity=2).run(s); raise SystemExit(0 if r.wasSuccessful() and r.testsRun == 3 and not r.skipped else 1)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```

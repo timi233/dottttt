@@ -52,7 +52,7 @@ jobs:
             count: 6
           - name: Verify current-only, two-consent review in native Windows Tk
             suite: evidence.desktop.test_windows_current_private_review_tk.NativeCurrentReviewTk
-            count: 2
+            count: 3
           - name: Verify native Windows Tk over exact private command scope
             suite: evidence.desktop.test_windows_private_offline_native_tk.NativeWindowsDirectTk
             count: 2
