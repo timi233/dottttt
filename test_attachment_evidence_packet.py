@@ -142,6 +142,27 @@ class AttachmentEvidencePacket(TestCase):
         self.assertIn("原文：Owner: " + long_id, details)
         self.assertNotIn("HIDDEN", text)
 
+    def test_only_ideographic_full_stop_after_established_chinese_placeholder_is_special(self):
+        for value, unresolved in (
+            ("待确认", True), ("待确认。", True), ("待核实。", True), ("（待确认。）", True),
+            ("晴岚。", False), ("待确认小组。", False), ("待确认。后补", False),
+            ("待确认。。", False), ("待确认｡", False), ("待确认.", False), ("N/A。", False),
+        ):
+            with self.subTest(value=value):
+                raw = f"负责人：{value}"
+                p = packet(raw, question="每份附件的负责人是谁？")
+                row = p.rows(expected=1)[0]
+                self.assertEqual(row.reason, "incomplete" if unresolved else "verified")
+                output = p.report(expected=1)
+                if unresolved:
+                    self.assertIsNone(row.witness)
+                    self.assertIn("空值、占位或过长", output)
+                    self.assertNotIn("原文：" + raw, output)
+                else:
+                    self.assertEqual((row.witness.value, row.witness.original), (value, raw))
+                    self.assertIn("原文：" + raw, output)
+                self.assertIn(sha256(raw.encode()).hexdigest(), output)
+
     def test_late_conflict_and_placeholder_never_let_the_majority_choose(self):
         p = packet("Owner: HIDE-A\n"*2000 + "Owner: HIDE-B\nOwner: TBD", "Owner: Pearl")
         row = p.rows(expected=2)[0]

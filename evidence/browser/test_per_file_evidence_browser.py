@@ -81,6 +81,11 @@ CASES = (
         Source("乙.md", "旧负责人：NUT-346", "缺少精确字段"),
         Source("丙.log", "负责人：BAY-107\n负责人：COVE-701", "文件内有冲突"),
     ), "evidenceZh"),
+    (ZH_COUNT, "负责人", (
+        Source("交接.txt", "负责人：待确认", "空值、占位或过长"),
+        Source("交接.txt", "负责人：待确认。", "空值、占位或过长"),
+        Source("交接.txt", "负责人：晴岚。", "晴岚。", 1),
+    ), None),
     ("这三份附件的负责人都是谁？", "common-conflict", DISTINCT, None),
     ("What is the Owner across all three attachments?", "common", SAME, None),
     (OPEN_QA, "withheld", SAME, None),

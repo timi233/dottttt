@@ -571,7 +571,14 @@ def _unresolved(value):
     text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
     if text.startswith("(") and text.endswith(")"):
         text = text[1:-1].strip()
-    return text in _UNRESOLVED
+    if text in _UNRESOLVED:
+        return True
+    # A Chinese placeholder can end with one ideographic full stop. Match
+    # only an established whole placeholder, never strip punctuation from
+    # a value that will be returned or accept a normalized halfwidth stop.
+    base = text[:-1]
+    return ("。" in value and text.endswith("。") and base in _UNRESOLVED
+            and any("\u4e00" <= char <= "\u9fff" for char in base))
 
 
 class _Comparison:
