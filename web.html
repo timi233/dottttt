@@ -24,6 +24,10 @@
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
 #sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:6rem;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
 #sourceLineForm button{min-height:44px}#sourceLineStatus:empty{display:none}
+#sourceFindForm{margin:8px 0}#sourceFindForm label{margin:0;font-size:.87rem}
+#sourceFindText{flex:1 1 10rem;min-width:0;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
+#sourceFindStatus{flex-basis:100%}#sourceFindStatus:empty{display:none}
+
 #sourceBody mark:empty{display:inline-block;width:.35em;height:1em;vertical-align:middle}
 #hashes.source-first{margin:10px 0;padding:8px 10px;border-radius:8px;background:#f3f6f3}
 #hashes.source-first summary{cursor:pointer;font-weight:650}
@@ -122,6 +126,16 @@
 <label for="sourceLineNumber" id="sourceLineLabel">原文行号</label><input id="sourceLineNumber" type="text" inputmode="numeric" maxlength="6" autocomplete="off" size="6">
 <button class="secondary" type="submit" aria-controls="sourceBody">定位</button>
 <span id="sourceLineStatus" class="muted" role="status"></span>
+</form>
+<form id="sourceFindForm" class="bar" novalidate hidden>
+<label for="sourceFindText">在当前原文中查找</label>
+<input id="sourceFindText" type="text" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="sourceFindHelp">
+<button type="submit" class="secondary">查找</button>
+<button type="button" id="sourceFindPrev" class="secondary" disabled>上一处</button>
+<button type="button" id="sourceFindNext" class="secondary" disabled>下一处</button>
+<button type="button" id="sourceFindClear" class="secondary" disabled>清除查找</button>
+<small id="sourceFindHelp">只查当前原文，按输入逐字匹配，区分大小写，不生成引用。</small>
+<span id="sourceFindStatus" class="muted" role="status"></span>
 </form>
 <pre id="sourceBody" aria-label="附件原文" tabindex="0" hidden></pre>
 <div id="xlsxVerifiedCells" role="region" aria-label="已核对的单元格与原值" tabindex="0" hidden>
@@ -266,7 +280,68 @@ function wordParagraphRanges(text,count){
  }
  return ranges;
 }
-function showSourceNavigator(text,current,paragraphs=null){
+function sourceFindHits(text,term,paragraphs){
+ const hits=[],limit=100;
+ if(paragraphs){
+  for(let i=0;i<paragraphs.length&&hits.length<=limit;i++){
+   // Skip the generated paragraph prefix: it is not carried by the original.
+   const [left,right]=paragraphs[i],start=left+('正文第 '+(i+1)+' 段：').length;
+   const original=text.slice(start,right);
+   for(let pos=original.indexOf(term);pos>=0&&hits.length<=limit;pos=original.indexOf(term,pos+term.length))
+    hits.push([start+pos,i+1]);
+  }
+ }else{
+  let line=1,lf=text.indexOf('\n');
+  for(let pos=text.indexOf(term);pos>=0&&hits.length<=limit;pos=text.indexOf(term,pos+term.length)){
+   while(lf>=0&&lf<pos){line++;lf=text.indexOf('\n',lf+1);}
+   hits.push([pos,line]);
+  }
+ }
+ return {hits:hits.slice(0,limit),truncated:hits.length>limit};
+}
+function showSourceFind(text,current,paragraphs){
+ const form=el('sourceFindForm'),input=el('sourceFindText'),status=el('sourceFindStatus'),body=el('sourceBody');
+ const prev=el('sourceFindPrev'),next=el('sourceFindNext'),clear=el('sourceFindClear');
+ let hits=[],index=-1,term='',truncated=false;
+ function buttons(){
+  prev.disabled=index<=0;next.disabled=index<0||index+1>=hits.length;clear.disabled=!input.value;
+ }
+ function reset(restore){
+  if(restore&&body.querySelector('mark[data-original-find]')){
+   const scroll=body.scrollTop;body.textContent=text;body.scrollTop=scroll;
+  }
+  hits=[];index=-1;term='';truncated=false;status.textContent='';buttons();
+ }
+ function show(position){
+  if(form.hidden||!current()||position<0||position>=hits.length)return;
+  index=position;
+  const [start,number]=hits[index],end=start+term.length,mark=document.createElement('mark');
+  mark.dataset.originalFind='';mark.textContent=text.slice(start,end);
+  body.replaceChildren(text.slice(0,start),mark,text.slice(end));
+  const target=mark.getClientRects()[0];
+  if(target)body.scrollTop+=target.top-body.getBoundingClientRect().top-body.clientHeight/3;
+  status.textContent='第 '+(index+1)+' 处 · '+(paragraphs?'Word 正文第 '+number+' 段':'原文第 '+number+' 行')+' · '
+   +(truncated?'只显示前 100 处，可缩小查找范围。':'共 '+hits.length+' 处。');
+  buttons();
+ }
+ form.onsubmit=event=>{
+  event.preventDefault();
+  if(form.hidden||!current())return;
+  reset(true);term=input.value;
+  if(!term.trim()||term.length>64||/[\r\n]/.test(term)){
+   status.textContent='请输入 1–64 个字符的非空查找词。';return;
+  }
+  ({hits,truncated}=sourceFindHits(text,term,paragraphs));
+  if(!hits.length){status.textContent='当前原文中没有匹配。';return;}
+  show(0);
+ };
+ input.oninput=()=>{if(current())reset(true);};
+ prev.onclick=()=>show(index-1);next.onclick=()=>show(index+1);
+ clear.onclick=()=>{if(current()){input.value='';reset(true);input.focus();}};
+ form.hidden=false;buttons();
+ return ()=>reset(false);  // Numerical location supersedes the find highlight.
+}
+function showSourceNavigator(text,current,paragraphs=null,resetFind=null){
  const form=el('sourceLineForm'),number=el('sourceLineNumber'),status=el('sourceLineStatus'),body=el('sourceBody');
  const unit=paragraphs?'段':'行';
  el('sourceLineLabel').textContent=paragraphs?'Word 正文段号':'原文行号';
@@ -277,6 +352,7 @@ function showSourceNavigator(text,current,paragraphs=null){
   if(!/^[1-9][0-9]{0,5}$/.test(input)){status.textContent='请输入正整数'+unit+'号。';return;}
   const range=paragraphs?paragraphs[Number(input)-1]:textLineRange(text,Number(input));
   if(!range){status.textContent=paragraphs?'这份 Word 正文没有第 '+input+' 段。':'这份原文没有第 '+input+' 行。';return;}
+  resetFind?.();
   const [start,end]=range,mark=document.createElement('mark');
   mark.textContent=text.slice(start,end);mark.tabIndex=-1;
   body.replaceChildren(text.slice(0,start),mark,text.slice(end));
@@ -293,6 +369,10 @@ function clearSourcePreview(){
  const lineForm=el('sourceLineForm');
  lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
  el('sourceLineLabel').textContent='原文行号';
+ const findForm=el('sourceFindForm'),findInput=el('sourceFindText');
+ findForm.onsubmit=null;findForm.hidden=true;findInput.oninput=null;findInput.value='';
+ for(const id of ['sourceFindPrev','sourceFindNext','sourceFindClear']){el(id).onclick=null;el(id).disabled=true;}
+ el('sourceFindStatus').textContent='';
  el('xlsxCitationOpen').setAttribute('aria-expanded','false');
  el('xlsxCitationOpenAll').setAttribute('aria-expanded','false');
  el('xlsxVerifiedCells').hidden=true;el('xlsxVerifiedRows').replaceChildren();
@@ -422,8 +502,10 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   el('sourceStatus').textContent=result.kind==='docx'?'已核对 SHA-256。以下是 Word 主正文的原始段落，不是排版预览。':
    result.text?'已核对原始字节的 SHA-256。':'已核对 SHA-256。这是空文件。';
   const body=el('sourceBody');body.textContent=result.text;body.hidden=!result.text;
-  if(wordParagraphs?.length)showSourceNavigator(result.text,current,wordParagraphs);
-  else if(result.text&&!result.kind&&/\.(txt|log|md)$/i.test(file.filename))showSourceNavigator(result.text,current);
+  if(wordParagraphs?.length||result.text&&!result.kind&&/\.(txt|log|md)$/i.test(file.filename)){
+   const resetFind=showSourceFind(result.text,current,wordParagraphs);
+   showSourceNavigator(result.text,current,wordParagraphs,resetFind);
+  }
   // Focus the opened original only if the reader has not moved on.
   if(result.text&&focusAtRequest===button&&document.activeElement===button)body.focus();
  }catch(error){

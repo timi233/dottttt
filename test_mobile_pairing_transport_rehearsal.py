@@ -17,6 +17,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from mobile_gateway_core import MobileStatusBackend
@@ -73,21 +74,23 @@ def _pairing_handler(sessions, grants, backend):
             target = pieces[1] if len(pieces) == 3 and pieces[0] == "POST" else ""
             expected = _ALLOWED.get(target)
             lengths = self.headers.get_all("Content-Length", [])
-            if (expected is None or self.client_address[0] != "127.0.0.1"
-                    or self.headers.get_all("Host", []) != [host]
-                    or self.headers.get_all("Origin", []) != [f"https://{host}"]
-                    or self.headers.get_all("Transfer-Encoding", [])
-                    or self.headers.get_all("Cookie", [])
-                    or self.headers.get_all("Content-Type", []) != ["application/json"]
-                    or len(lengths) != 1 or not _LEN.fullmatch(lengths[0])
-                    or int(lengths[0]) > _MAX_REQUEST):
+            if (self.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1
+                    or not _LEN.fullmatch(lengths[0]) or int(lengths[0]) > _MAX_REQUEST):
                 self._reply(HTTPStatus.FORBIDDEN)
                 return
             try:
+                # Drain only fixed, bounded frames before the fixture closes
+                # TLS. The client may have sent the headers and payload in
+                # separate records; closing with unread body bytes can race
+                # delivery of the generic denial. Never parse a denied body.
                 size = int(lengths[0])
                 raw = self.rfile.read(size)
-                if len(raw) != size:
-                    raise ValueError("incomplete request")
+                if (len(raw) != size or expected is None or self.client_address[0] != "127.0.0.1"
+                        or self.headers.get_all("Host", []) != [host]
+                        or self.headers.get_all("Origin", []) != [f"https://{host}"]
+                        or self.headers.get_all("Cookie", [])
+                        or self.headers.get_all("Content-Type", []) != ["application/json"]):
+                    raise ValueError("invalid fixture request")
                 fields = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
                 if (type(fields) is not dict or set(fields) != {expected}
                         or type(fields[expected]) is not str
@@ -292,6 +295,49 @@ class MobilePairingTransportRehearsalTests(unittest.TestCase):
             self.assertIsNone(self.owner.snapshot().comparison)
             self.assertEqual(self.sessions.devices(), ())
             self._claim(origin, invite)  # generic denials left the real invite untouched
+
+    def test_other_flow_cookie_denial_finishes_framed_tls_body_before_close(self):
+        events = []
+
+        class ObserveBody:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def read(self, size):
+                data = self.stream.read(size)
+                events.append(("read", len(data)))
+                return data
+
+        original_handler = _pairing_handler
+
+        def observed_handler(sessions, grants, backend):
+            base = original_handler(sessions, grants, backend)
+
+            class ObservedHandler(base):
+                def setup(self):
+                    super().setup()
+                    self.rfile = ObserveBody(self.rfile)
+
+                def _reply(self, status, *args):
+                    events.append(("reply", status))
+                    return super()._reply(status, *args)
+
+            return ObservedHandler
+
+        with patch(__name__ + "._pairing_handler", observed_handler), self._fixture() as origin:
+            invite = self.owner.new_invitation(confirmed=True).secret
+            body = json.dumps({"invite": invite}).encode("ascii")
+            with patch(__name__ + "._unique") as parse:
+                self.assertEqual(self.fetch(origin, "/fixture/pair/claim", raw=body,
+                                            cookie="from_unrelated_flow=1"), (_DENIED, None))
+                parse.assert_not_called()
+            self.assertEqual(events, [("read", len(body)), ("reply", HTTPStatus.FORBIDDEN)])
+            self.assertIsNone(self.owner.snapshot().comparison)
+            self.assertEqual(self.sessions.devices(), ())
+            self._claim(origin, invite)
 
     def test_expired_claim_cannot_redeem_even_after_local_approval(self):
         with self._fixture() as origin:
