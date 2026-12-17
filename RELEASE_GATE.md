@@ -6,6 +6,8 @@
 
 ## 12 月 17 日托管安装记录
 
+最新已核实的候选为 [`b06b099`](evidence/desktop/HOSTED_B06B099.md)：同一提交的四平台源码及安装回归通过，记录与 [JSON 验收清单](evidence/desktop/HOSTED_B06B099.json)均绑定该提交与树。Windows 普通安装的手机检查仍未通过真机配对条件；这不是可下载、已签名或已通过目标设备验收的版本。
+
 [开发提交 `7d93962`](https://github.com/timi233/dottttt/commit/7d93962c89642f6cb7de5f47c9649a8b0c0b2852) 的[当期托管记录](evidence/desktop/HOSTED_7D93962.json)绑定提交、树、运行和作业编号。Windows 用户级安装与 Edge 续办、macOS Apple silicon 的临时应用与原生 Aqua 窗口、Ubuntu 24.04 amd64 与 Arch x86_64 的原生包管理器安装分别通过。三平台 Linux/macOS 窗口回放证明两次启动复用原会话，并拒绝重复进程和占用端口。Windows 普通安装的手机检查仍返回 `workspace_not_proved`；隔离的协调和本地所有者夹具不能当作产品手机入口。
 
 可离线检查该记录的一致性，不启动应用、不联网：
