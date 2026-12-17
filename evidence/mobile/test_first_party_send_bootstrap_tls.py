@@ -14,11 +14,12 @@ from threading import Event
 from time import time
 import json
 import os
+import re
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import (
@@ -67,6 +68,49 @@ MOUNT = """async ({source, boot, marker, version, csrf, send, read}) => {
     }
   });
 }"""
+
+
+_NET_ERROR = re.compile(r"net::ERR_[A-Z0-9_]{1,48}")
+
+
+def _pair_post(test, page, wire, phase, route, body):
+    """Observe one browser POST. A transport failure is never a denial or a retry."""
+    target = wire.chat.endpoint.origin + route
+    observed = {"started": 0, "status": None, "network": "none"}
+    fixture_snapshot = getattr(wire, "pair_response_stages", None)
+    before = len(fixture_snapshot()) if fixture_snapshot is not None else 0
+
+    def matches(request):
+        return request.url == target and request.method == "POST"
+
+    def started(request):
+        if matches(request):
+            observed["started"] += 1
+
+    def response(item):
+        if matches(item.request):
+            observed["status"] = item.status
+
+    def failed(request):
+        if matches(request):
+            reason = request.failure or ""
+            observed["network"] = reason if _NET_ERROR.fullmatch(reason) else "request-failed"
+
+    listeners = (("request", started), ("response", response), ("requestfailed", failed))
+    for event, listener in listeners:
+        page.on(event, listener)
+    try:
+        return test.post(page, route, body)
+    except BrowserError:
+        # Fixed phase, status, bounded browser code and fixture enums only.
+        # Playwright/HTTP objects can expose cookie, port or request material.
+        fixture = ()
+        if fixture_snapshot is not None:
+            fixture = tuple(row[1:] for row in fixture_snapshot()[before:] if row[0] == route)
+        raise AssertionError(f"browser pairing {phase}: {observed}; fixture={fixture}") from None
+    finally:
+        for event, listener in listeners:
+            page.remove_listener(event, listener)
 
 
 class BrowserSendBootstrapTLS(unittest.TestCase):
@@ -144,11 +188,13 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
     def pair(self, ctx, page, wire, workspace):
         invite = workspace.pairing.new_invitation(confirmed=True)
         before = set(workspace.pairing.snapshot().phones)
-        status, claim = self.post(page, CLAIM_ROUTE, {"invite": invite.secret})
+        status, claim = _pair_post(self, page, wire, "claim", CLAIM_ROUTE, {"invite": invite.secret})
         self.assertEqual(status, 200)
-        self.assert_denied(self.post(page, REDEEM_ROUTE, {"claim": claim["claim"]}))
+        self.assert_denied(_pair_post(self, page, wire, "redeem-before-owner", REDEEM_ROUTE,
+                                      {"claim": claim["claim"]}))
         self.assertTrue(workspace.pairing.approve(workspace.pairing.snapshot().comparison, claim["code"]))
-        redeem_status, redeemed = self.post(page, REDEEM_ROUTE, {"claim": claim["claim"]})
+        redeem_status, redeemed = _pair_post(self, page, wire, "redeem-after-owner", REDEEM_ROUTE,
+                                             {"claim": claim["claim"]})
         self.assertEqual(redeem_status, 200)
         self.assertEqual(set(redeemed), {"state"})
         self.assertEqual(redeemed["state"], "paired")

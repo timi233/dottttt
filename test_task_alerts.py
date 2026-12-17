@@ -23,7 +23,7 @@ class _CancelledFixtureStart(Exception):
 
 
 @contextmanager
-def running_service(db, *, _startup_timeout=30, _prepare=None, **options):
+def running_httpd(db, *, _startup_timeout=30, _shutdown_timeout=30, _prepare=None, **options):
     completed, gate = threading.Event(), threading.Lock()
     server, failure, cancelled = None, None, False
 
@@ -59,6 +59,8 @@ def running_service(db, *, _startup_timeout=30, _prepare=None, **options):
     worker.start()
     try:
         if not completed.wait(_startup_timeout):
+            with gate:
+                cancelled = True
             frame = sys._current_frames().get(worker.ident)
             # Test fixture only. No local variables, absolute paths or SQLite
             # connection objects escape into the diagnostic.
@@ -70,7 +72,7 @@ def running_service(db, *, _startup_timeout=30, _prepare=None, **options):
             raise RuntimeError(f"Local service failed:\n{failure}")
         if server is None:
             raise RuntimeError("Local service exited before readiness")
-        yield server.server_port
+        yield server
     finally:
         # Either ready() won and published a server we must shut down, or
         # cancellation won and ready() cannot start the HTTP loop later.
@@ -78,9 +80,17 @@ def running_service(db, *, _startup_timeout=30, _prepare=None, **options):
             cancelled = True
         if server is not None and worker.is_alive():
             server.shutdown()
-        worker.join(timeout=30)
+        worker.join(timeout=_shutdown_timeout)
         if worker.is_alive():
             raise AssertionError("Local service did not shut down")
+        if server is not None and failure is not None:
+            raise RuntimeError(f"Local service failed after readiness:\n{failure}")
+
+
+@contextmanager
+def running_service(db, **options):
+    with running_httpd(db, **options) as app:
+        yield app.server_port
 
 
 @contextmanager

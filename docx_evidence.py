@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import PurePath
 import re
 from struct import error as StructError
+from unicodedata import normalize
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 from zlib import error as ZipError
@@ -337,21 +338,38 @@ _WORD_COMPARE_EN = re.compile(
     r"\?(?: (?:please )?cite (?:the )?sources?\.?)?", _FLAGS)
 
 
+_WORD_COVERAGE_ZH = re.compile(
+    rf"(?:请问[，, ]*)?(?:(?:这)? *(?P<count>{_CN_NUMBER}) *份"
+    r" *Word *(?:文档|文件|附件)?(?:里|中)[，, ]*哪(?:些|几份|份)(?:的)?正文"
+    r"|哪(?:些|几份|份) *Word *(?:文档|文件|附件)?的正文) *"
+    r"(?:缺少|没有) *(?P<field>.{1,66}?) *字段[？?]?"
+    r"(?:[，, ]*(?:请)?(?:注明|列出|给出?|标明)(?:出处|来源|文件名和段号)[。.]?)?", _FLAGS)
+_WORD_COVERAGE_EN = re.compile(
+    rf"which (?:of (?:(?:the|these) )?(?:{_NAT_EN_COUNT} )??)?Word (?:documents|files) "
+    r"(?:lack|are missing) (?:the )?(?P<field>.{1,66}?) field in (?:the |their )?(?:main )?body"
+    r"\?(?: (?:please )?cite (?:the )?sources?\.?)?", _FLAGS)
+
+
 def _word_question(text):
     if len(text) > 256 or _unsafe(text):
         return None
-    zh = _WORD_COMPARE_ZH.fullmatch(text)
-    if zh and not (zh["doubt"] or zh["tail"] or zh["punct"]):
-        return None
-    match = zh or _WORD_COMPARE_EN.fullmatch(text)
-    compare = match is not None
-    if not compare:
-        zh = _WORD_ZH.fullmatch(text)
-        if zh and not (zh["each"] or zh["separate"]):
+    zh = _WORD_COVERAGE_ZH.fullmatch(text)
+    match = zh or _WORD_COVERAGE_EN.fullmatch(text)
+    coverage = match is not None
+    compare = False
+    if not coverage:
+        zh = _WORD_COMPARE_ZH.fullmatch(text)
+        if zh and not (zh["doubt"] or zh["tail"] or zh["punct"]):
             return None
-        match = zh or _WORD_EN.fullmatch(text)
-        if not match:
-            return None
+        match = zh or _WORD_COMPARE_EN.fullmatch(text)
+        compare = match is not None
+        if not compare:
+            zh = _WORD_ZH.fullmatch(text)
+            if zh and not (zh["each"] or zh["separate"]):
+                return None
+            match = zh or _WORD_EN.fullmatch(text)
+            if not match:
+                return None
     try:
         field = _natural_label(match["field"], _CN_PLAIN_FIELDS if zh else _EN_PLAIN_FIELDS)
     except ValueError:
@@ -359,7 +377,7 @@ def _word_question(text):
         # path. Do not infer a field name from prose or remove qualifiers.
         return None
     try:
-        return field, _source_count(match["count"]), compare
+        return field, _source_count(match["count"]), compare, coverage
     except ValueError:
         raise ValueError("请核对 Word 份数；可直接问：每份 Word 文档的负责人是谁？") from None
 
@@ -370,6 +388,37 @@ def _word_field(paragraph, field):
     # interior of the key, the cited paragraph and value semantics intact.
     label, *values = re.split(r"[:：]", paragraph, maxsplit=1)
     return values[0].strip(" ") if values and label.strip() == field else None
+
+
+def _coverage_observation(field, paragraphs, matches):
+    """Classify text that was completely parsed from one verified Word body."""
+    if matches:
+        positions = "、".join(str(n) for n, _, _ in matches)
+        origin = f"word/document.xml · 正文第 {positions} 段"
+        known = {value for _, _, value in matches if not _unresolved(value)}
+        conditions = []
+        if any(_unresolved(value) for _, _, value in matches):
+            conditions.append("有空值或占位")
+        if len(known) > 1:
+            conditions.append("值有冲突")
+        if conditions:
+            return "check", f"字段存在，值需核对（{'、'.join(conditions)}） · {origin}"
+        return "found", f"字段存在 · {origin}"
+    if not any(paragraph.strip() for paragraph in paragraphs):
+        return "unknown", "无法判定：未找到可核对的正文内容"
+
+    # Textual or differently formatted mentions may be relevant. Fold only
+    # to conservatively withhold a negative claim, never to verify a field.
+    term = normalize("NFKC", field).casefold()
+    mentions = [str(n) for n, paragraph in enumerate(paragraphs, 1)
+                if term in normalize("NFKC", paragraph).casefold()]
+    if mentions:
+        return "unknown", ("无法判定：正文提及字段名或相似写法，但没有独立的「字段：值」段落"
+                           f" · word/document.xml · 正文第 {'、'.join(mentions)} 段")
+
+    span = "1" if len(paragraphs) == 1 else f"1–{len(paragraphs)}"
+    return "missing", ("在可核对的 Word 正文中未找到明确字段"
+                       f" · word/document.xml · 已扫描正文第 {span} 段（含空段）")
 
 
 class DocxFields:
@@ -387,8 +436,8 @@ class DocxFields:
         except ValueError:
             raise ValueError(GUIDE) from None
 
-    def __init__(self, field, source_count=None, compare=False):
-        self.field, self.source_count, self.compare = field, source_count, compare
+    def __init__(self, field, source_count=None, compare=False, coverage=False):
+        self.field, self.source_count, self.compare, self.coverage = field, source_count, compare, coverage
         self.sources = []
 
     def admit(self, name, raw, digest, index):
@@ -401,7 +450,7 @@ class DocxFields:
 
     def matches_quote(self, paragraph):
         value = _word_field(paragraph, self.field)
-        return value is not None and not _unresolved(value)
+        return not self.coverage and value is not None and not _unresolved(value)
 
     def output(self, *, expected):
         """Build the readable result and exact, ordered paragraph references together."""
@@ -416,7 +465,7 @@ class DocxFields:
             return stop("跨文档比对至少需要两份 Word 原件")
         if any(not is_docx(name) or _unsafe(name) for name, _, _ in self.sources):
             return stop("只核对完整 DOCX 批次，不从混合格式里只挑一部分")
-        reports, citations, values = [], [], []
+        reports, citations, values, coverage = [], [], [], []
         for index, (name, raw, digest) in enumerate(self.sources, 1):
             label = f"附件 {index} · {name}"
             try:
@@ -437,7 +486,10 @@ class DocxFields:
                                        f"命中字段，但原文超过 {_LIMIT // 1024} KiB，不截断或给部分结果")
                         return text + f"\nSHA-256：{digest}", []
                     matches.append((n, paragraph, content))
-            if not matches:
+            if self.coverage:
+                state, note = _coverage_observation(self.field, paragraphs, matches)
+                coverage.append(state)
+            elif not matches:
                 note = "正文段落未找到该精确字段，不推断全文缺失"
             elif any(_unresolved(value) or value != matches[0][2] for _, _, value in matches):
                 note = "存在空值、占位或冲突，未代选；核对正文第 " + "、".join(str(n) for n, _, _ in matches) + " 段"
@@ -459,6 +511,19 @@ class DocxFields:
                 outcome = "原文字段值有差异"
             heading = (f"Word 原文字段「{self.field}」：{outcome}。\n"
                        f"{len(values)}/{expected} 份可核对。只比对原文字段值，不推断含义。")
+        if self.coverage:
+            absent = coverage.count("missing")
+            if absent:
+                slots = "、".join(f"附件 {n}" for n, state in enumerate(coverage, 1) if state == "missing")
+                headline = f"在可核对的 Word 正文中未找到明确字段：{slots}。"
+            elif coverage.count("unknown") == expected:
+                headline = "没有能判定是否有明确字段的 Word 正文。"
+            else:
+                headline = "可判定的 Word 正文均有该字段。"
+            heading = (f"Word 正文字段「{self.field}」 · {expected} 份\n{headline}\n"
+                       f"{absent} 份未找到，{coverage.count('found')} 份字段存在，"
+                       f"{coverage.count('check')} 份字段存在但值需核对，{coverage.count('unknown')} 份无法判定。\n"
+                       "仅核对普通正文的精确「字段：值」格式，不推断全文缺项；结果不显示字段值。")
         text = "\n\n".join([heading, _HELP + " 段号按正文 XML 的段落顺序计算（含空段），不是页码。未调用模型。",
                              *reports])
         return (text, citations) if len(text.encode("utf-8")) <= _MAX_RESULT else stop("证据超出可展示上限，未截取部分结果")

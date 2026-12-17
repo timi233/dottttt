@@ -21,6 +21,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE, open_first_party_browser_send
+from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
 from server import Workbench
 import test_first_party_host_text_tls as host
 import test_first_party_send_bootstrap_tls as bootstrap_fixture
@@ -42,6 +43,19 @@ CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors
 class Fixture(host._Fixture):
     # Chromium opens concurrent TLS sockets for scripts/styles. Do not block
     # the accept loop on a browser connection that has not handshaken yet.
+    def __init__(self, tls):
+        self._pair_guard = Lock()
+        self._pair_stages = []
+        super().__init__(tls)
+
+    def note_pair_response(self, target, status, phase):
+        with self._pair_guard:
+            self._pair_stages.append((target, status, phase))
+
+    def pair_response_stages(self):
+        with self._pair_guard:
+            return tuple(self._pair_stages)
+
     def get_request(self):
         return ThreadingHTTPServer.get_request(self)
 
@@ -71,7 +85,7 @@ class Handler(host.Handler):
             ), data)
         return super()._request()
 
-    def _respond(self, status, headers, body):
+    def _write_response(self, status, headers, body):
         drop = {SEND_ROUTE: self.server.drop_send_ack, REPLY_ROUTE: self.server.drop_reply_ack}.get(self.path)
         if status == 200 and self.command == "POST" and drop and drop.is_set():
             # Simulate a lost response only after (and independent of) the
@@ -81,6 +95,18 @@ class Handler(host.Handler):
             self.connection.shutdown(socket.SHUT_RDWR)
             return None
         return super()._respond(status, headers, body)
+
+    def _respond(self, status, headers, body):
+        if self.path not in (CLAIM_ROUTE, REDEEM_ROUTE) or self.command != "POST":
+            return self._write_response(status, headers, body)
+        self.server.note_pair_response(self.path, status, "prepared")
+        try:
+            result = self._write_response(status, headers, body)
+        except OSError:
+            self.server.note_pair_response(self.path, status, "write-error")
+            raise
+        self.server.note_pair_response(self.path, status, "written")
+        return result
 
     do_GET = do_POST = do_OPTIONS = _request
 
@@ -926,6 +952,34 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                              [(SEND_ROUTE, 200), (BOOTSTRAP_ROUTE, 200), (REPLY_ROUTE, 200)])
             self.assertEqual(rows[0][2], rows[-1][2])
             self.assertEqual(len(captured()), 1)
+            self.no_leak(page, attempts)
+
+    def test_preapproval_redeem_wire_loss_is_reported_without_retry_or_approval(self):
+        class LosePreapprovalResponse(Handler):
+            def _write_response(self, status, headers, body):
+                if self.path == REDEEM_ROUTE and status == 403:
+                    # Cut TLS after the real adapter's negative result, before
+                    # any response bytes; do not fabricate a browser result.
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    raise ConnectionError("synthetic response loss")
+                return super()._write_response(status, headers, body)
+
+        with self.service() as (wire, workspace, controls, selected, captured):
+            wire.RequestHandlerClass = LosePreapprovalResponse
+            context, page, attempts = self.page(wire, 320)
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r"browser pairing redeem-before-owner: .*'started': 1, 'status': None, "
+                    r"'network': 'net::ERR_[A-Z0-9_]+'\}; "
+                    r"fixture=\(\(403, 'prepared'\), \(403, 'write-error'\)\)"):
+                self.allow(context, page, wire, workspace, controls)
+            self.assertEqual(attempts.count(CLAIM_ROUTE), 1)
+            self.assertEqual(attempts.count(REDEEM_ROUTE), 1)
+            self.assertEqual(context.cookies(), [])
+            self.assertEqual(workspace.pairing.snapshot().state, "comparison")
+            self.assertEqual(workspace.pairing.snapshot().phones, ())
+            self.assertEqual(selected.record(), ((BOOTSTRAP_ROUTE, 403, None),))
+            self.assertEqual(captured(), ())
             self.no_leak(page, attempts)
 
     def test_interrupted_send_can_check_while_running_without_resend_or_disconnect(self):

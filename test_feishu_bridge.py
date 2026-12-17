@@ -7,7 +7,6 @@ from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from pathlib import Path
-from queue import Queue
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -17,7 +16,8 @@ from unittest.mock import patch
 
 from feishu_intake import FeishuIntake, OwnerRoute
 from openqa_publication import ATTACHMENT_WITHHELD_MODE, ATTACHMENT_WITHHELD_TEXT
-from server import Workbench, serve
+from server import AssistantStore, Workbench
+from test_task_alerts import running_httpd
 
 
 ROUTE = OwnerRoute("cli_bridge_fixture", "tenant_bridge_fixture", "oc_bridge_fixture", "ou_bridge_fixture")
@@ -49,29 +49,9 @@ def fetch_fixture(resource, limit):
 
 
 @contextmanager
-def service(db, **kwargs):
-    ready = Queue()
-
-    def run():
-        try:
-            serve(db, 0, **kwargs, on_ready=ready.put)
-        except Exception as exc:
-            ready.put(exc)
-
-    thread = Thread(target=run, daemon=True)
-    thread.start()
-    httpd = ready.get(timeout=10)
-    if isinstance(httpd, Exception):
-        raise httpd
-    try:
+def service(db, *, _startup_timeout=10, **kwargs):
+    with running_httpd(db, _startup_timeout=_startup_timeout, _shutdown_timeout=10, **kwargs) as httpd:
         yield httpd, httpd.workbench
-    finally:
-        httpd.shutdown()
-        thread.join(10)
-        if thread.is_alive():
-            raise AssertionError("workbench did not shut down")
-        if not ready.empty():
-            raise ready.get_nowait()
 
 
 @contextmanager
@@ -95,6 +75,37 @@ class FeishuBridgeTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "workspace.sqlite3"
+
+    def test_late_start_cannot_keep_workspace_open_after_timeout(self):
+        entered, release = Event(), Event()
+
+        def delayed_store(path):
+            # A real Workbench already owns the synthetic SQLite service lease.
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("test did not release the late startup")
+            return AssistantStore(path)
+
+        class ReleaseWhenJoining(Thread):
+            def join(worker, timeout=None):
+                if not entered.wait(5):
+                    raise AssertionError("test did not reach the startup boundary")
+                release.set()
+                return super().join(timeout)
+
+        with FeishuIntake(self.db, ROUTE, fetch_fixture), \
+                patch("server.AssistantStore", side_effect=delayed_store), \
+                patch("test_task_alerts.Thread", new=ReleaseWhenJoining):
+            with self.assertRaisesRegex(TimeoutError, "startup timed out; worker stack:"):
+                with service(self.db, _startup_timeout=0):
+                    self.fail("late service cannot be published")
+
+        # No retries inside the failed fixture. This is a separate, real HTTP
+        # lifetime on the same DB; Windows additionally refuses unlink if a
+        # startup-owned SQLite handle was left behind.
+        with FeishuIntake(self.db, ROUTE, fetch_fixture), service(self.db) as (app, _):
+            self.assertEqual(self.request(app, "/api/tasks")["tasks"], [])
+        self.db.unlink()
 
     def request(self, httpd, path, data=None, expected=200):
         with closing(HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)) as conn:

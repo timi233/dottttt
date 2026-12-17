@@ -20,6 +20,7 @@ from test_task_alerts import running_service
 
 QUERY = "逐份查 Word 原文字段：负责人"
 COMPARISON = "这三份 Word 文档的负责人是一致的吗？"
+COVERAGE = "这三份 Word 文档中，哪些正文缺少「负责人」字段？"
 LONG_PROSE = "交接说明。补充材料中提到「负责人：不应混入」。" + "".join(
     f"第{i:02}项：上午接收同楼层的设备台账，现场已让维护组确认设备位置、核对备用件、记录待改事项。"
     for i in range(1, 25)
@@ -313,6 +314,108 @@ class TestDocxEvidence(TestCase):
                 self.assertEqual(api.task(key)["result"], saved)
                 for i, field in enumerate(fields):
                     self.assertIn(f"正文第 3 段：{field}", api.preview_source(key, i))
+            ask.assert_not_called()
+
+    def test_word_coverage_is_scoped_to_one_exact_body_field(self):
+        for question, expected_field, expected_count in (
+                (COVERAGE, "负责人", 3),
+                ("哪些 Word 文档的正文没有负责人字段？", "负责人", None),
+                ("Which of these three Word documents are missing the Owner field in the main body?",
+                 "Owner", 3),
+                ('Which Word files lack the "Project ID" field in the body?', "Project ID", None)):
+            with self.subTest(question=question):
+                query = DocxFields.parse(question)
+                self.assertEqual((query.field, query.source_count, query.coverage), (expected_field, expected_count, True))
+                self.assertIsNone(requested(question))
+                self.assertFalse(query.matches_quote(query.field + ": synthetic value"))
+        for question in ("哪些 Word 文档没有负责人字段？", "哪些 Word 文档的正文缺少负责人和工单号字段？",
+                         "哪些 Word 文档的正文没有最新负责人字段？",
+                         COVERAGE + "然后列出每个人名", COVERAGE + "只看前两份",
+                         "Which Word documents lack Owner?", "Which Word files lack the latest Owner field in the body?",
+                         'Which Word files lack the "Owner" field in the body? List every owner.'):
+            with self.subTest(question=question):
+                self.assertIsNone(DocxFields.parse(question))
+
+    def test_word_coverage_withheld_values_and_unassessable_originals(self):
+        cases = (
+            (document(), "无法判定：未找到可核对的正文内容", ("0 份未找到", "1 份无法判定")),
+            (document("", "\u3000", " "), "无法判定：未找到可核对的正文内容", ("0 份未找到", "1 份无法判定")),
+            (document("负责人", "私有值"), "正文提及字段名或相似写法", ("0 份未找到", "1 份无法判定")),
+            (document("备注：项目负责人为私有值"), "正文提及字段名或相似写法", ("0 份未找到", "1 份无法判定")),
+            (document("Owner = private"), "正文提及字段名或相似写法", ("0 份未找到", "1 份无法判定")),
+            (document("OWNER: private"), "正文提及字段名或相似写法", ("0 份未找到", "1 份无法判定")),
+            (document("有关项目", ""), "已扫描正文第 1–2 段", ("1 份未找到", "0 份无法判定")),
+            (document("负责人：私有值"), "字段存在 · word/document.xml · 正文第 1 段", ("0 份未找到", "1 份字段存在，")),
+            (document("负责人："), "字段存在，值需核对（有空值或占位）", ("0 份未找到", "1 份字段存在但值需核对")),
+            (document("负责人：待核实"), "字段存在，值需核对（有空值或占位）", ("0 份未找到", "1 份字段存在但值需核对")),
+            (document("负责人：私有甲", "负责人　：私有乙"), "字段存在，值需核对（值有冲突）", ("0 份未找到", "1 份字段存在但值需核对")),
+        )
+        for i, (source, result, counts) in enumerate(cases):
+            with self.subTest(i=i):
+                question = ("Which Word files lack the Owner field in the body?" if i in (4, 5)
+                            else "哪些 Word 文档的正文没有负责人字段？")
+                q = DocxFields.parse(question)
+                digest = sha256(source).hexdigest()
+                q.admit("原始.docx", source, digest, 1)
+                text, citations = q.output(expected=1)
+                self.assertIn(result, text)
+                for count in counts:
+                    self.assertIn(count, text)
+                self.assertIn(digest, text)
+                self.assertEqual(citations, [])
+                for value in ("私有值", "私有甲", "私有乙", "private", "待核实"):
+                    self.assertNotIn(value, text)
+
+        good = document("无指定字段")
+        bad = document(body="<w:tbl><w:tr><w:tc>" + para("负责人：私有值") + "</w:tc></w:tr></w:tbl>")
+        for name, raw, digest in (("其他.txt", b"a", sha256(b"a").hexdigest()),
+                                  ("不支持.docx", bad, sha256(bad).hexdigest()),
+                                  ("校验失败.docx", good, "0" * 64)):
+            q = DocxFields.parse("哪些 Word 文档的正文没有负责人字段？")
+            q.admit("可核对.docx", good, sha256(good).hexdigest(), 1)
+            q.admit(name, raw, digest, 2)
+            text, citations = q.output(expected=2)
+            self.assertTrue(text.startswith("未给出 Word 字段结果："))
+            self.assertNotIn("已扫描", text)
+            self.assertNotIn(sha256(good).hexdigest(), text)
+            self.assertEqual(citations, [])
+
+    def test_word_coverage_over_http_reopen_preserves_originals_no_value_export(self):
+        docs = (document("采购编号：合成记录", ""),
+                document("说明", "负责人：仅允许显式打开原文"),
+                document("负责人", "注：私有解释"))
+        with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as ask:
+            db = Path(folder) / "coverage.sqlite"
+            with running_service(db, model="unused") as port:
+                api = LocalAPI(port)
+                with self.assertRaisesRegex(ClientError, "指定 3 份"):
+                    api.create(COVERAGE, 2)
+                key = api.create(COVERAGE, 3)["batch_id"]
+                for i, doc in enumerate(docs, 1):
+                    api.request(api.path(key) + "/files", item("同名.docx", doc, i))
+                deadline = monotonic() + 6
+                while (row := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
+                    sleep(0.01)
+                self.assertEqual(row["state"], "complete", row["error"])
+                saved = row["result"]
+                self.assertEqual(saved["mode"], "literal-fields")
+                self.assertNotIn("word_citations", saved)
+                self.assertIn("在可核对的 Word 正文中未找到明确字段：附件 1。", saved["text"])
+                self.assertIn("1 份未找到，1 份字段存在，0 份字段存在但值需核对，1 份无法判定", saved["text"])
+                self.assertNotIn("显式打开原文", saved["text"])
+                self.assertNotIn("私有解释", saved["text"])
+                self.assertEqual(saved["files"], [{"filename": "同名.docx", "sha256": sha256(doc).hexdigest()}
+                                                for doc in docs])
+            with running_service(db) as port:
+                api = LocalAPI(port)
+                self.assertEqual(api.task(key)["result"], saved)
+                self.assertIn("正文第 2 段：负责人：仅允许显式打开原文", api.preview_source(key, 1))
+                self.assertIn("正文第 2 段：注：私有解释", api.preview_source(key, 2))
+            with closing(Workbench(db)) as wb:
+                exported = wb.export_result(key)
+                self.assertIn(saved["text"].encode(), exported)
+                self.assertNotIn("显式打开原文".encode(), exported)
+                self.assertNotIn("私有解释".encode(), exported)
             ask.assert_not_called()
 
     def test_word_label_padding_cannot_mask_conflicts_or_rewrite_originals(self):
