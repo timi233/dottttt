@@ -88,17 +88,28 @@ class TestDocxEvidence(TestCase):
                         'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>')
         relation = (f'<Relationships xmlns="{PR}"><Relationship Id="styles" '
                     f'Type="{OR}/styles" Target="styles.xml"/></Relationships>')
-        for marker in ("<w:rPr><w:b/></w:rPr>", "<w:rPr><w:vanish/></w:rPr>"):
-            styles = (f'<w:styles xmlns:w="{ML}"><w:style w:styleId="Base" w:type="paragraph">{marker}</w:style>'
-                      '<w:style w:styleId="Normal" w:type="paragraph" w:default="1">'
-                      '<w:basedOn w:val="Base"/></w:style></w:styles>')
-            data = document("负责人：青松", overrides=content_type,
-                            extra=(("word/_rels/document.xml.rels", relation), ("word/styles.xml", styles)))
-            if "vanish" in marker:
-                with self.assertRaises(DocxError):
-                    read_docx(data)
-            else:
-                self.assertEqual(read_docx(data), ("负责人：青松",))
+        for flag in ("1", "true", "on", "0", "false", "off"):
+            for marker in ("<w:rPr><w:b/></w:rPr>", "<w:rPr><w:vanish/></w:rPr>"):
+                with self.subTest(flag=flag, marker=marker):
+                    styles = (f'<w:styles xmlns:w="{ML}"><w:style w:styleId="Base" w:type="paragraph">{marker}</w:style>'
+                              f'<w:style w:styleId="Normal" w:type="paragraph" w:default="{flag}">'
+                              '<w:basedOn w:val="Base"/></w:style></w:styles>')
+                    data = document("负责人：青松", overrides=content_type,
+                                    extra=(("word/_rels/document.xml.rels", relation), ("word/styles.xml", styles)))
+                    query = desktop_lookup(COMPARISON, expected=3)
+                    for i, blob in enumerate((document("负责人：青松"), data, document("负责人：青松")), 1):
+                        query.admit("同名.docx", blob, sha256(blob).hexdigest(), i)
+                    text, citations = query.output(expected=3)
+                    if flag in ("1", "true", "on") and "vanish" in marker:
+                        self.assertIn("附件 2 原件无法核对", text)
+                        self.assertNotIn("青松", text)
+                        self.assertEqual(citations, [])
+                        with self.assertRaises(DocxError):
+                            read_docx(data)
+                    else:
+                        self.assertIn("原文字段值一致", text)
+                        self.assertEqual(len(citations), 3)
+                        self.assertEqual(read_docx(data), ("负责人：青松",))
 
     def test_one_batch_three_word_originals_reopen_workbench_sources_and_export(self):
         docs = (document(LONG_PROSE, "负责人：甲"), document("旧负责人：丙", "备注：负责人：丁"),

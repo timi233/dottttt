@@ -215,7 +215,7 @@ def _styles(roots, used):
                 ident = node.get(_W + "styleId", "")
                 _require(bool(_STYLE.fullmatch(ident)) and ident not in styles)
                 styles[ident] = node
-                if node.get(_W + "default") in {"1", "true"} and node.get(_W + "type") in {"paragraph", "character"}:
+                if node.get(_W + "default") in {"1", "true", "on"} and node.get(_W + "type") in {"paragraph", "character"}:
                     names.add(ident)
         checked = set()
         for name in sorted(names):
