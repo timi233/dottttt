@@ -256,3 +256,55 @@ class TwoTurns(joint.DurableHarness, unittest.TestCase):
         self.denied(self.read_exact(handset, proof, followup, SECOND))
         self.assertEqual(self.db_answers((first, followup)), [
             ("complete", 1, FIRST, FIRST_REPLY), ("running", 1, SECOND, None)])
+
+    def test_second_approved_turn_without_history_sees_only_current_prompt(self):
+        self.seed_private()
+        side = self.enrolled_first()
+        handset, spectator, _phone, _other, _old, first, _context = side
+        followup = str(uuid4())
+        first_worker = self.first_turn(side, followup)
+        proof, _not_approved_for_model = self.next_turn(side, first_worker, followup)
+        no_history_reply = "未提供上一条消息，无法核对合成标记。"
+        observed = []
+
+        def provider(context):
+            self.assertIs(type(context), MobileModelContext)
+            observed.append((tuple(dict(item) for item in context.history), context.memory))
+            return no_history_reply
+
+        worker = self.start(SECOND, no_history_reply, provider, selected=())
+        self.assertEqual(self.send(handset, proof, operation=followup, body=SECOND),
+                         (200, {"state": "waiting", "desktop_online": True}))
+        worker.poll.set()
+        self.assertEqual(worker.events.get(timeout=8), "provider-held")
+        worker.continue_provider.set()
+        self.assertEqual(worker.events.get(timeout=8), ("finished", "complete", 200, True))
+        self.assertEqual(observed, [(({"role": "user", "text": SECOND},), ())])
+        self.assertEqual(self.read_exact(handset, proof, followup, SECOND),
+                         (200, {"state": "reply", "text": no_history_reply}))
+        self.denied(self.read_exact(spectator, proof, followup, SECOND))
+        self.assertEqual(self.db_answers((first, followup)), [
+            ("complete", 1, FIRST, FIRST_REPLY), ("complete", 1, SECOND, no_history_reply)])
+        self.assertEqual(worker.calls, 1)
+
+    def test_stale_text_confirmation_refuses_even_with_right_prior_message_id(self):
+        side = self.enrolled_first()
+        handset, spectator, _phone, _other, _old, first, _context = side
+        followup = str(uuid4())
+        first_worker = self.first_turn(side, followup)
+        proof, (selected,) = self.next_turn(side, first_worker, followup)
+        stale = (SelectedPriorUserText(selected.message_id, sha256((FIRST + "！").encode()).hexdigest()),)
+
+        def never(_context):
+            self.fail("stale approval reached the provider")
+
+        worker = self.start(SECOND, SECOND_REPLY, never, selected=stale)
+        self.assertEqual(self.send(handset, proof, operation=followup, body=SECOND),
+                         (200, {"state": "waiting", "desktop_online": True}))
+        worker.poll.set()
+        self.assertEqual(worker.events.get(timeout=8), ("finished", None, 200, False))
+        self.assertEqual(worker.calls, 0)
+        self.denied(self.read_exact(handset, proof, followup, SECOND))
+        self.denied(self.read_exact(spectator, proof, followup, SECOND))
+        self.assertEqual(self.db_answers((first, followup)), [
+            ("complete", 1, FIRST, FIRST_REPLY), ("running", 1, SECOND, None)])
