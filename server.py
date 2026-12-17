@@ -992,6 +992,7 @@ class Workbench:
         with self.lock:
             thread = uuid4().hex
             expected, instruction = payload.get("expected"), payload.get("instruction")
+            text_draft = None
             if type(expected) is int and expected == 0:
                 if isinstance(instruction, str):
                     try:
@@ -1002,7 +1003,7 @@ class Workbench:
                         raise Problem(400, "核对这个字段需要添加附件，不能按纯文本任务处理。")
                 if not self.model:
                     raise Problem(400, "纯文本任务需要启动本机模型；离线模式只核对附件。")
-                key = self.core.begin_text(self.scope(thread), instruction)
+                text_draft = Inbox._prepare_text(self.scope(thread), instruction)
             else:
                 # Reject malformed field questions before asking for any files.
                 if isinstance(instruction, str):
@@ -1010,8 +1011,20 @@ class Workbench:
                         desktop_lookup(instruction, expected=expected)
                     except ValueError as exc:
                         raise Problem(400, str(exc)) from None
-                key = self.core.begin(self.scope(thread), instruction, expected)
-            self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (key, thread))
+
+            # The inbox batch, optional text outbox and Workbench ownership
+            # become visible together, or none may survive an index failure.
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                if text_draft is None:
+                    key = Inbox._begin_collecting(self.db, self.scope(thread), instruction, expected)
+                else:
+                    key = Inbox._begin_text(self.db, text_draft)
+                self.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (key, thread))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
             self.wake.set()
             return self.status(key)
 

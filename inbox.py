@@ -127,19 +127,31 @@ class Inbox:
         with self._transaction(write=True):
             return self._begin_collecting(self._db, scope, instruction, expected)
 
-    def begin_text(self, scope, instruction):
-        """Explicit text-only path; does not weaken required-attachment checks."""
+    @staticmethod
+    def _prepare_text(scope, instruction):
+        """Validate a text task before acquiring the write lock."""
         key = _scope_key(scope)
         if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 8192:
             raise ValueError("instruction must be non-empty and at most 8192 characters")
-        batch_id = uuid4().hex
-        with self._transaction(write=True):
-            self._db.execute("INSERT INTO batches VALUES (?,?,?,?, 'queued')",
-                             (batch_id, key, instruction, 0))
-            payload = {"batch_id": batch_id, "instruction": instruction, "files": []}
-            self._db.execute("INSERT INTO outbox(batch_id,payload) VALUES(?,?)",
-                             (batch_id, json.dumps(payload, ensure_ascii=False)))
+        return uuid4().hex, key, instruction
+
+    @staticmethod
+    def _begin_text(db, draft):
+        """Insert one prepared text task in the caller's active transaction."""
+        if not db.in_transaction:
+            raise ValueError("text writer transaction required")
+        batch_id, key, instruction = draft
+        db.execute("INSERT INTO batches VALUES (?,?,?,?, 'queued')", (batch_id, key, instruction, 0))
+        payload = {"batch_id": batch_id, "instruction": instruction, "files": []}
+        db.execute("INSERT INTO outbox(batch_id,payload) VALUES(?,?)",
+                   (batch_id, json.dumps(payload, ensure_ascii=False)))
         return batch_id
+
+    def begin_text(self, scope, instruction):
+        """Explicit text-only path; does not weaken required-attachment checks."""
+        draft = self._prepare_text(scope, instruction)
+        with self._transaction(write=True):
+            return self._begin_text(self._db, draft)
 
     def _batch(self, key, batch_id):
         row = self._db.execute("SELECT * FROM batches WHERE id=? AND scope=?",
