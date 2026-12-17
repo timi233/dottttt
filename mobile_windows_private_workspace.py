@@ -92,17 +92,17 @@ class _NativeCreation(_AppNative):
             raise C.WinError(C.get_last_error())
 
 
-def _parent_acl(parts, sid):
+def _parent_acl(parts, sid, *, create_right=0x2):
     # Different check from the private leaf ACL (which remains unchanged).
     # The user's existing vendor folder may inherit read-only ACEs. Do not
     # permit any foreign principal to write, rename, alter permissions or
     # become an owner through it. Always reject ambiguous/non-simple ACLs.
     trusted = (sid, "S-1-5-18", "S-1-5-32-544")
-    if parts is None:
+    if parts is None or create_right not in (0x2, 0x4):
         return False
     owner, control, entries = parts
     return (owner in trusted and bool(control & 0x4) and not control & 0x0100
-            and bool(entries) and any(who == sid and rights & 0x2 and not flags & 0x8
+            and bool(entries) and any(who == sid and rights & create_right and not flags & 0x8
                                       for flags, rights, who in entries)
             and all(not flags & ~0x1F and (who in trusted or not rights & ~_READ_EXECUTE)
                     for flags, rights, who in entries))
@@ -114,7 +114,7 @@ def _checked_close(api, handle):
 
 
 @contextmanager
-def _held_vendor(api, parent, *, checked_close=False):
+def _held_vendor(api, parent, *, checked_close=False, include_parent_handle=False, create_right=0x2):
     drive, parts = _local_shape(str(parent))
     if parts[-1] != "Dottttt" or not api.fixed_ntfs(drive):
         raise ValueError("invalid vendor directory")
@@ -136,11 +136,12 @@ def _held_vendor(api, parent, *, checked_close=False):
                 _reviewed_path(api, handle, path, directory=True)
                 if api.identity(handle) != identity:
                     raise ValueError("vendor identity changed")
-            if not _parent_acl(api._security_parts(opened[-1][0], max_aces=24), sid):
+            if not _parent_acl(api._security_parts(opened[-1][0], max_aces=24), sid, create_right=create_right):
                 raise ValueError("ambiguous vendor permissions")
 
         recheck()
-        yield sid, opened[-1][2][0], recheck
+        context = sid, opened[-1][2][0], recheck
+        yield (*context, opened[-1][0]) if include_parent_handle else context
 
 
 def _native_slot_entries(api, slot, opened, sid, volume, parent_recheck, *, clean=True):

@@ -1,0 +1,131 @@
+name: One-shot ordinary data candidate on disposable Windows NTFS
+on:
+  push:
+    branches: [feat/dot-benchmark]
+permissions:
+  contents: read
+jobs:
+  native_source_probe:
+    if: >-
+      github.repository == 'timi233/dottttt' &&
+      github.event.before == 'b7e4be4d0c2f9213644e432980f57dd189907aae' &&
+      github.event.after == github.sha &&
+      github.ref == 'refs/heads/feat/dot-benchmark' &&
+      github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check exact candidate and its single parent
+        timeout-minutes: 1
+        shell: python
+        run: |
+          import os, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          sha = git("rev-parse", "HEAD")
+          parent = "b7e4be4d0c2f9213644e432980f57dd189907aae"
+          if sha != os.environ["GITHUB_SHA"] or git("show", "-s", "--format=%P", "HEAD") != parent:
+              raise SystemExit("Unexpected head or parent")
+          blobs = {
+              "mobile_windows_ordinary_data_candidate.py": "2db7a199b6136673a1cd447fb65070342d7e4bfb",
+              "mobile_windows_private_workspace.py": "254902febb3c3188b9a3e1c5fcf34113de76a327",
+              "test_windows_ordinary_data_candidate.py": "992fb3eb36bceba588958288a6844ab6a686cf83",
+          }
+          expected = {*blobs, ".github/workflows/ordinary-data-native-once.yml"}
+          if set(git("diff", "--name-only", "--no-renames", parent, sha).splitlines()) != expected:
+              raise SystemExit("Unexpected changed paths")
+          for path, expected_blob in blobs.items():
+              if git("rev-parse", f"{sha}:{path}") != expected_blob:
+                  raise SystemExit("Unexpected candidate blob")
+          print("Exact source candidate", sha, "tree", git("rev-parse", "HEAD^{tree}"), "parent", parent)
+      - name: Observe hosted token class
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+            $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            Write-Output "host_token_admin=$admin; source fixture only"
+          } finally { $identity.Dispose() }
+      - name: Create fresh slot and exercise collision only in fixed runner temp
+        timeout-minutes: 2
+        shell: python -I -S -B {0}
+        env:
+          DOT_TEST_NATIVE_ORDINARY_DATA: "1"
+        run: |
+          import os, platform, re, stat, sys, tempfile, unittest
+          from pathlib import Path
+          if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
+              raise SystemExit("Windows x64 required")
+          v = sys.getwindowsversion()
+          if v.build < 26100 or v.product_type != 3:
+              raise SystemExit("Native Server 2025 fixture unavailable")
+          def guestpath(key):
+              raw = os.environ[key]
+              if not re.fullmatch(r"[A-Za-z]:\\[^:]+", raw):
+                  raise SystemExit("Unexpected hosted root shape")
+              p = Path(raw)
+              if ".." in p.parts or p == Path(p.anchor):
+                  raise SystemExit("Unexpected hosted root shape")
+              if any(n.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT for n in [*reversed(p.parents), p]):
+                  raise SystemExit("Unreviewed hosted root")
+              return p.resolve(strict=True)
+          root = guestpath("RUNNER_TEMP")
+          checkout = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+          if Path.cwd().resolve(strict=True) != checkout:
+              raise SystemExit("Checkout mismatch")
+          sys.path.insert(0, str(checkout))
+          import mobile_windows_ordinary_data_candidate as module
+          if not root.is_dir() or not module._OrdinaryDataNative().fixed_ntfs(root.anchor):
+              raise SystemExit("Expected fixed NTFS runner temp and native export")
+          tempfile.tempdir = str(root)
+          print(f"windows_build={v.build}; temp=fixed-NTFS; arch=x64; no known-folder use", flush=True)
+          suite_name = "test_windows_ordinary_data_candidate.NativeOrdinaryDataFixture."
+          method_names = (
+              "test_native_same_slot_collision_and_inheriting_private_file",
+              "test_native_only_one_concurrent_creator",
+          )
+          suite = unittest.TestSuite()
+          for method in method_names:
+              requested = suite_name + method
+              entry, = unittest.defaultTestLoader.loadTestsFromName(requested)
+              if entry.id() != requested:
+                  raise SystemExit("Missing exact native case")
+              suite.addTest(entry)
+          def case_line(trace):
+              line = None
+              while trace is not None:
+                  code = trace.tb_frame.f_code
+                  if (Path(code.co_filename).name == "test_windows_ordinary_data_candidate.py"
+                      and code.co_name in method_names):
+                      line = trace.tb_lineno
+                  trace = trace.tb_next
+              return line
+          class Observations(unittest.TestResult):
+              def stopTest(self, test):
+                  super().stopTest(test)
+                  print(test.id().split(".")[-1], "finished", flush=True)
+              def addFailure(self, test, err):
+                  super().addFailure(test, err)
+                  labels = ("confirmation_required", "native_create_unsupported", "created_private_candidate",
+                            "data_exists", "guard_cleanup_unproved", "creation_incomplete", "workspace_unavailable")
+                  seen = [s for s in labels if s in str(err[1])]
+                  print("assertion", test.id().split(".")[-1], "case_line", case_line(err[2]), "referenced_labels", seen, flush=True)
+              def addError(self, test, err):
+                  super().addError(test, err)
+                  print("error", test.id().split(".")[-1], err[0].__name__, "case_line", case_line(err[2]), "winerror", getattr(err[1], "winerror", None), flush=True)
+          result = suite.run(Observations())
+          if not (result.testsRun == 2 and result.wasSuccessful() and not result.skipped
+                  and not result.expectedFailures and not result.unexpectedSuccesses):
+              raise SystemExit("Native ordinary data fixture failed; no scope proved")
+          print("2/2 exact native source cases passed; target install and actual first launch not proved")
