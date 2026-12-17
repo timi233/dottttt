@@ -1,0 +1,62 @@
+name: Disposable iOS system URL resource probe (HTTP only)
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths: [.github/workflows/ios-system-url-once.yml]
+permissions:
+  contents: read
+jobs:
+  resource_pair:
+    # No dispatch, retries, alternate device, or repeat on subsequent commits.
+    if: >-
+      github.repository == 'timi233/dottttt' && github.event.repository.private == false &&
+      github.event_name == 'push' && github.ref == 'refs/heads/feat/dot-benchmark' &&
+      github.event.forced == false && github.event.before == '742a9be4f59e633984394a65c6cbc1c1a88a7ff9' &&
+      github.run_attempt == '1' && github.event.head_commit.message == 'Probe one disposable iOS system URL resource pair'
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify one reviewed successor and exact diagnostic files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git cat-file -p HEAD | sed '/^$/,$d; /^parent /!d; s/^parent //')" == '742a9be4f59e633984394a65c6cbc1c1a88a7ff9' ]]
+          [[ "$(git log -1 --format=%B)" == 'Probe one disposable iOS system URL resource pair' ]]
+          diff -u <(cat <<'EOF'
+          .github/workflows/ios-system-url-once.yml
+          evidence/mobile/ios_disposable_http_lifecycle.py
+          evidence/mobile/ios_system_link_probe.py
+          evidence/mobile/test_ios_disposable_http_lifecycle.py
+          evidence/mobile/test_ios_system_link_probe.py
+          EOF
+          ) <(git diff-tree --no-commit-id --name-only -r HEAD | LC_ALL=C sort)
+          shasum -a 256 -c <<'EOF'
+          d8c8fa87f57eeb5cd1bf530a589cf87521a641a53a849a5108506dd09370bcfc  evidence/mobile/ios_disposable_http_lifecycle.py
+          543a5cfcb68ec0b38aa4340de6ce50ff6e24809a01c5b06256fdaca47ad306cd  evidence/mobile/ios_system_link_probe.py
+          96e04055e8693e95c066643c938f9dc978aa5b9b8f599f0a86fcd6aaef062b9f  evidence/mobile/test_ios_disposable_http_lifecycle.py
+          bfa2154fb33bd1ea6646ea5632d2d5172bf5cc145ad3378e8c1c9b2f77a631a8  evidence/mobile/test_ios_system_link_probe.py
+          EOF
+      - name: Exercise synthetic loopback resource only on a fresh simulator
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+          PYTHONPATH: evidence/mobile
+        run: |
+          set -euo pipefail
+          python3 -B -c 'import sys; assert sys.version_info >= (3, 11)'
+          python3 -B -m unittest test_ios_system_link_probe evidence.mobile.test_ios_disposable_http_lifecycle
+          # HEAD here is the single reviewed successor validated in the preceding step.
+          python3 -BI - "$(git rev-parse HEAD)" <<'PY'
+          import json, sys
+          sys.path.insert(0, ".")
+          from evidence.mobile.ios_disposable_http_lifecycle import run
+          result = run(sys.argv[1])
+          print(json.dumps(result, sort_keys=True))
+          if not result.get("verified_resource_pair"):
+              raise SystemExit("Synthetic HTML and CSS pair not verified")
+          PY
