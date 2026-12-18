@@ -113,6 +113,33 @@ class GroundedAttachmentAnswer(TestCase):
                         self.assertNotIn(value, export)
         self.model.assert_not_called()
 
+    def test_bracketed_template_values_are_not_people_but_real_labels_survive(self):
+        cases = (
+            (("[TBD]",) * 3, False),
+            (("［ 未提供 ］",) * 3, False),
+            (("CEDAR-503", "CEDAR-503", "[not specified]"), False),
+            (("[TEAM-7]",) * 3, True),
+            (("[TBD]-Labs",) * 3, True),
+        )
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            for values, valid in cases:
+                with self.subTest(values=values):
+                    task = api.create(EN, 3)["batch_id"]
+                    for i, value in enumerate(values, 1):
+                        self.upload(api, task, i, f"Owner: {value}")
+                    result = self.finish(api, task)["result"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    for content in (result["text"], self.download(port, task).decode()):
+                        if valid:
+                            self.assertIn(f"Owner：{values[0]}", content)
+                        else:
+                            self.assertIn("为空、占位或过长", content)
+                            self.assertNotIn("的值不同", content)
+                            for value in values:
+                                self.assertNotIn(value, content)
+        self.model.assert_not_called()
+
     def test_returning_one_wrong_citation_or_forged_value_cannot_publish(self):
         spoof = {"value": "CONFIDENT-11", "citations": [
             {"attachment": 1, "line": 1}, {"attachment": 2, "line": 1}, {"attachment": 3, "line": 1}]}

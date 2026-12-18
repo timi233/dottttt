@@ -15,7 +15,12 @@ model trace and after reopening the database, in place. Report only counts. The
 counts in each step are cumulative deltas since the clean baseline, across ALL
 threads, not merely the selected thread. Count distinct phone reply rows ever shown,
 not repaints. A denied refresh clears the phone view; it cannot recall bytes.
-The duplicate is a controlled delivery replay, not an automatic UI resend.
+Count outbound SEND requests for this turn at the phone UI's transport boundary,
+including automatic retries, not just button clicks or distinct committed rows.
+Exclude explicit denial probes and the separate controlled duplicate from that
+counter. For the duplicate count, witness that the receiver actually saw the
+controlled replay of the same accepted operation; a send attempt alone is not
+a receipt. Neither counter may be inferred from the final database contents.
 
 JSON keys are the profile labels below, 'checks' (exact named totals) and 'steps'
 (an ordered list of objects with a 'phase' label and each column below).
@@ -31,7 +36,7 @@ import sys
 
 _LIMIT = 8192
 _PROFILE = {
-    "scenario": ("first-party-current-turn-v1",),
+    "scenario": ("first-party-current-turn-v2",),
     "phone": ("physical-iphone-safari", "physical-android-chrome"),
     "host": ("target-windows", "target-macos", "target-ubuntu", "target-arch-x86_64"),
     "transport": ("outbound-first-party-trusted-https",),
@@ -55,24 +60,25 @@ _CHECKS = {
     "tls_bypasses": 0,
     "external_model_calls": 0,
 }
-_COLUMNS = ("user_rows", "model_calls", "reply_rows", "phone_rows", "denied_reads", "denied_sends")
+_COLUMNS = ("user_rows", "model_calls", "reply_rows", "phone_rows", "denied_reads", "denied_sends",
+            "ui_turn_send_requests", "controlled_replay_receipts")
 # Hold back the phone's first reply receipt, not the desktop commit. Restore
 # the phone connection under the SAME live grant before checking the reply.
 # Denials are independent reads and sends, each attempted and refused once.
 _STEPS = (
-    ("unpaired_denied",             (0, 0, 0, 0, 1, 1)),
-    ("paired_before_grant_denied",  (0, 0, 0, 0, 2, 2)),
-    ("current_turn_granted",        (0, 0, 0, 0, 2, 2)),
-    ("committed_receipt_lost",      (1, 1, 1, 0, 2, 2)),
-    ("phone_disconnected",          (1, 1, 1, 0, 2, 2)),
-    ("same_grant_reconnected",      (1, 1, 1, 0, 2, 2)),
-    ("original_reply_checked",      (1, 1, 1, 1, 2, 2)),
-    ("duplicate_delivery_checked",  (1, 1, 1, 1, 2, 2)),
-    ("other_thread_denied",         (1, 1, 1, 1, 3, 3)),
-    ("other_device_denied",         (1, 1, 1, 1, 4, 4)),
-    ("owner_revoked",               (1, 1, 1, 1, 4, 4)),
-    ("revoked_replay_denied",       (1, 1, 1, 1, 5, 5)),
-    ("reopened_replay_denied",      (1, 1, 1, 1, 6, 6)),
+    ("unpaired_denied",             (0, 0, 0, 0, 1, 1, 0, 0)),
+    ("paired_before_grant_denied",  (0, 0, 0, 0, 2, 2, 0, 0)),
+    ("current_turn_granted",        (0, 0, 0, 0, 2, 2, 0, 0)),
+    ("committed_receipt_lost",      (1, 1, 1, 0, 2, 2, 1, 0)),
+    ("phone_disconnected",          (1, 1, 1, 0, 2, 2, 1, 0)),
+    ("same_grant_reconnected",      (1, 1, 1, 0, 2, 2, 1, 0)),
+    ("original_reply_checked",      (1, 1, 1, 1, 2, 2, 1, 0)),
+    ("duplicate_delivery_checked",  (1, 1, 1, 1, 2, 2, 1, 1)),
+    ("other_thread_denied",         (1, 1, 1, 1, 3, 3, 1, 1)),
+    ("other_device_denied",         (1, 1, 1, 1, 4, 4, 1, 1)),
+    ("owner_revoked",               (1, 1, 1, 1, 4, 4, 1, 1)),
+    ("revoked_replay_denied",       (1, 1, 1, 1, 5, 5, 1, 1)),
+    ("reopened_replay_denied",      (1, 1, 1, 1, 6, 6, 1, 1)),
 )
 
 

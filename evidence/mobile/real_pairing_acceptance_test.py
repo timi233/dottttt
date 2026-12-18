@@ -26,8 +26,9 @@ def _invented():
         refusals += int(phase.endswith("_denied"))
         saved = int(i >= 3)
         steps.append(dict(phase=phase, user_rows=saved, model_calls=saved, reply_rows=saved,
-                          phone_rows=int(i >= 6), denied_reads=refusals, denied_sends=refusals))
-    return dict(scenario="first-party-current-turn-v1", phone="physical-iphone-safari",
+                          phone_rows=int(i >= 6), denied_reads=refusals, denied_sends=refusals,
+                          ui_turn_send_requests=saved, controlled_replay_receipts=int(i >= 7)))
+    return dict(scenario="first-party-current-turn-v2", phone="physical-iphone-safari",
                 host="target-windows", transport="outbound-first-party-trusted-https",
                 provider="real-desktop-local-model", data="synthetic-current-message",
                 checks=dict(owner_confirmed_pairs=1, owner_granted_scopes=1,
@@ -70,6 +71,27 @@ class TracePreflight(unittest.TestCase):
         for host in ("target-windows", "target-macos", "target-ubuntu", "target-arch-x86_64"):
             for phone in ("physical-iphone-safari", "physical-android-chrome"):
                 self.assertEqual(inspect_trace(_encode(dict(_invented(), host=host, phone=phone))), _PENDING)
+
+    def test_deduped_ui_resend_and_missing_controlled_replay_are_not_valid_evidence(self):
+        # Neither case changes user rows, model executions or the reply. The two
+        # observation points, not a phase label, distinguish them from success.
+        for key, at, delta in (("ui_turn_send_requests", "same_grant_reconnected", 1),
+                               ("controlled_replay_receipts", "duplicate_delivery_checked", -1)):
+            with self.subTest(key=key):
+                record = _invented()
+                start = next(i for i, row in enumerate(record["steps"]) if row["phase"] == at)
+                for row in record["steps"][start:]:
+                    row[key] += delta
+                self.assertEqual(inspect_trace(_encode(record)), "counter_mismatch")
+
+    def test_v1_cannot_upgrade_without_new_observations(self):
+        trace = _invented()
+        trace["scenario"] = "first-party-current-turn-v1"
+        for row in trace["steps"]:
+            del row["ui_turn_send_requests"], row["controlled_replay_receipts"]
+        self.assertEqual(inspect_trace(_encode(trace)), "unsupported_profile")
+        trace["scenario"] = "first-party-current-turn-v2"
+        self.assertEqual(inspect_trace(_encode(trace)), "counter_mismatch")
 
     def test_missing_extra_duplicate_bad_encoding_and_limits(self):
         raw = _encode(_invented())

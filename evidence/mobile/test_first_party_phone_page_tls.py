@@ -336,6 +336,49 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                                 "/api/mobile/pair/claim", "/api/mobile/pair/redeem"}
         self.assertTrue(set(attempts) <= expected)
 
+    def test_keyboard_connection_retry_survives_network_failure(self):
+        with self.service() as (wire, _, _, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            page.set_viewport_size({"width": 320, "height": 568})
+            button = page.get_by_role("button", name="检查连接", exact=True)
+            label = page.locator("#connection-title")
+            target = wire.chat.endpoint.origin + BOOTSTRAP_ROUTE
+            pending = []
+            page.route(target, lambda route: pending.append(route))
+            button.focus()
+            with page.expect_request(lambda req: req.url == target):
+                page.keyboard.press("Enter")
+            expect(label).to_have_text("正在检查连接")
+            self.assertTrue(button.evaluate("el => el === document.activeElement"),
+                            "the pending retry dropped keyboard focus")
+            expect(button).to_be_disabled()
+            page.keyboard.press("Enter")
+            page.keyboard.press("Space")
+            self.assertEqual(len(pending), 1)
+            pending.pop().abort("failed")
+            expect(label).to_have_text("暂时联系不上电脑")
+            expect(button).to_be_focused()
+            expect(button).to_be_enabled()
+
+            # A second explicit attempt reaches the server. If the user tabs
+            # away before the receipt, finishing must not steal focus back.
+            with page.expect_request(lambda req: req.url == target):
+                page.keyboard.press("Enter")
+            expect(label).to_have_text("正在检查连接")
+            self.assertEqual(len(pending), 1)
+            page.keyboard.press("Tab")
+            expect(button).not_to_be_focused()
+            pending.pop().continue_()
+            expect(label).to_have_text("未获得续聊权限")
+            expect(button).not_to_be_focused()
+            expect(self.box(page)).to_be_disabled()
+            self.assertEqual(tuple(p for p in attempts if p not in ASSETS),
+                             (BOOTSTRAP_ROUTE,) * 3)
+            self.assertEqual(selected.record(), ((BOOTSTRAP_ROUTE, 403, None),) * 2)
+            self.assertFalse(captured())
+            self.no_leak(page, attempts)
+            context.close()
+
     def test_phone_first_use_guide_after_denial_does_not_expose_or_create_scope(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 320)

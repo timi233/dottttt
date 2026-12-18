@@ -53,6 +53,31 @@ class HostedInstallEvidence(unittest.TestCase):
                 mutate(packet)
                 self.assertFalse(self.check(packet)["hosted_checks_passed"])
 
+    def test_green_installed_smoke_does_not_replace_build_and_staging_records(self):
+        archive = Path(__file__).resolve().with_name("evidence") / "desktop" / "HOSTED_B06B099.json"
+        good = json.loads(archive.read_text(encoding="utf-8"))
+        bindings = {"expected_commit": good["commit"], "expected_tree": good["tree"]}
+        self.assertTrue(host.assess(good, **bindings)["hosted_checks_passed"])
+        for name in ("Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)",
+                     "Stage only the versioned Windows test installer (no upload)"):
+            for conclusion in (None, "skipped", "failure"):
+                with self.subTest(step=name, conclusion=conclusion):
+                    packet = deepcopy(good)
+                    windows = next(run for run in packet["workflows"]
+                                   if run["name"] == "Windows local assistant regression")
+                    steps = next(job["steps"] for job in windows["jobs"] if job["name"] == "installed_app")
+                    target = next(step for step in steps if step["name"] == name)
+                    if conclusion is None:
+                        steps.remove(target)
+                    else:
+                        target["conclusion"] = conclusion
+                    report = host.assess(packet, **bindings)
+                    self.assertFalse(report["hosted_checks_passed"])
+                    app = report["checks"][windows["name"]]["jobs"]["installed_app"]
+                    self.assertEqual(app["unverified_steps"], [name])
+                    self.assertFalse(app["hosted_check_passed"])
+                    self.assertFalse(report["release_ready"])
+
     def test_cannot_combine_old_commit_swapped_runs_or_duplicate_proofs(self):
         for mutate in (
             lambda p: p.update(commit="c" * 40),

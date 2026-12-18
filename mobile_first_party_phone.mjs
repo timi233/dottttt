@@ -91,7 +91,12 @@ function render(state) {
   };
   detail.textContent = coordinated ? coordinatorCopy[state] || message : message;
   button.textContent = link ? '断开此页' : '检查连接';
-  button.disabled = !secure || state === 'checking';
+  // Natively disabling a focused retry moves keyboard focus to the document.
+  // Keep that control in place while the probe owns it; never call focus().
+  const checking = state === 'checking';
+  button.disabled = !secure || (checking && document.activeElement !== button);
+  if (checking) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
   // A denial does not identify the pairing, grant, or workspace state.
   // Show both conditional next steps, never a claim about the computer.
   guide.hidden = !secure || state !== 'unavailable';
@@ -962,6 +967,7 @@ async function connect(expectedThread = null) {
 
 const attachmentPanel = mountAttachmentPanel();
 button.addEventListener('click', () => {
+  if (!secure || probe) return;
   pendingRestore = null;
   if (link) attachmentPanel?.close();
   else void attachmentPanel?.check();

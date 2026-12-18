@@ -89,6 +89,16 @@
           "checkout_commit": "7d93962c89642f6cb7de5f47c9649a8b0c0b2852",
           "steps": [
             {
+              "name": "Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Stage only the versioned Windows test installer (no upload)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
               "name": "Verify install, native window, Web handoff, restart and uninstall",
               "status": "completed",
               "conclusion": "success"

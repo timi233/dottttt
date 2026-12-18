@@ -17,7 +17,7 @@ body{margin:0}
 .fp-connection-guide dd{margin:1px 0 6px}
 .fp-connection-guide dd:last-child{margin-bottom:0}
 .fp-connection button:focus-visible,.fp-connection a:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
-.fp-connection button:disabled{color:#4f6457;background:#eef1ec}
+.fp-connection button:disabled,.fp-connection button[aria-disabled="true"]{color:#4f6457;background:#eef1ec}
 @media(min-width:720px){.fp-connection{padding-inline:20px}.fp-phone{padding-top:18px}}
 
 /* The loopback attachment card uses the existing phone palette and assets. */

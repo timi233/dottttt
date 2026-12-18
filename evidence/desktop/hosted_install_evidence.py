@@ -19,6 +19,8 @@ ROLE_STEPS = {
     "Windows local assistant regression": {
         "verify": ("Run regression tests", "Run real HTTP smoke", "Initialize native Tk"),
         "installed_app": (
+            "Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)",
+            "Stage only the versioned Windows test installer (no upload)",
             "Verify install, native window, Web handoff, restart and uninstall",
             "Verify Web memory, durable task notices and keyboard focus with Edge",
             "Recheck the exact staged installer and manifest after all installation tests",

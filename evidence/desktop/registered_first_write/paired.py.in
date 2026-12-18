@@ -1,0 +1,253 @@
+"""Private source-only NTFS composition, not a launcher, product gate or phone test.
+
+Exact base 404edc2ad73fd40e1f14994ceffec0c3b6033852, with the reviewed private
+registered-connection and retained-lease patches applied. Put this outside
+the repository and use PYTHONPATH pointing at that isolated patched checkout.
+The negative and positive cases use separate fresh roots; neither publishes a workspace.
+No automatic workflow or app entry imports it. It requires native NTFS and
+accepts no caller paths, existing workspaces, network, model or credentials.
+"""
+from contextlib import ExitStack, closing
+import os
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory, gettempdir
+from threading import Thread, current_thread
+from unittest.mock import patch
+
+# Refuse before importing any product or fixture module, even on an unpatched checkout.
+if __name__ == "__main__" and os.name != "nt":
+    raise SystemExit("NOT RUN: native Windows fixed NTFS required")
+
+from evidence.desktop.test_fresh_private_workspace_probe import (
+    _claim, _fixture_home, _same_sqlite_name,
+)
+from evidence.mobile.test_windows_borrowed_workspace_observation import _held_paths
+from mobile_windows_app_preflight import _AppNative
+from mobile_windows_ordinary_connection_candidate import _initialize_registered_connection
+import server
+import test_mobile_windows_owned_sqlite_scope as scope
+
+
+def require(condition, label):
+    # Deliberately not assert: optimization must not remove this gate.
+    if not condition:
+        raise AssertionError(label)
+
+
+def lease_result(connection):
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as error:
+        return error.sqlite_errorcode
+    connection.rollback()
+    return sqlite3.SQLITE_OK
+
+
+def closed(connection):
+    try:
+        _ = connection.in_transaction
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+def forbidden(*args, **kwargs):
+    raise AssertionError("network, worker and model are disabled")
+
+
+def first_registered_open(*, deny_first=False):
+    if os.name != "nt":
+        raise RuntimeError("native Windows fixed NTFS required; no portable pass")
+    sqlite_open = sqlite3.connect
+    owner_thread = current_thread()
+    parent = Path(gettempdir()).resolve(strict=True)
+    with TemporaryDirectory(prefix="new-slot-", dir=parent) as name, ExitStack() as held:
+        allocated = Path(name)
+        home = allocated.resolve(strict=True)
+        require(home == allocated and not home.is_symlink()
+                and home.parent == parent, "unreviewed disposable home")
+        parent_current = held.enter_context(_fixture_home(home))
+        # This is the already proven scratch directory path, not known-folder
+        # ordinary directory creation or a test of CreateDirectory2W.
+        root = home / "private-slot"
+        app_path, lease_path = root / scope._APP, root / scope._LOCK
+        api = _AppNative()
+        ids = tuple(_claim(api, held, p, directory=i == 0)
+                    for i, p in enumerate((root, app_path, lease_path)))
+        # _claim's own CREATE_NEW file handles remain held through final close.
+        expected = scope._Expected(root, ids)
+        observed, current = held.enter_context(scope._anchors(root, expected))
+        require(observed == expected, "fresh file identity not retained")
+        pristine = held.enter_context(_held_paths(root))
+        opened, ddls, failures, lease_sql = [], [], [], []
+        entered, negative = [], []
+        first_table = "assistant_task_alerts"  # exact base's first DDL; independent expected literal
+        bound = False
+
+        def boundary(*, clean):
+            require(current_thread() is owner_thread, "creation/writer thread changed")
+            parent_current()
+            current()
+            if clean:
+                pristine()
+
+        with ExitStack() as runtime:
+            # Final recheck executes after closing every registered/current
+            # connection and before any anchor/creation handle is released.
+            runtime.callback(boundary, clean=True)
+            boundary(clean=True)
+            rival = runtime.enter_context(closing(sqlite_open(
+                lease_path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=0)))
+            registered = sqlite_open(app_path.as_uri() + "?mode=rw", uri=True,
+                                     isolation_level=None, timeout=0, check_same_thread=True)
+
+            def release_unbound():
+                if not bound:
+                    registered.close()
+
+            runtime.callback(release_unbound)
+            # Check the reported VFS name for configuration mistakes only.
+            # This does not observe the VFS OS handle or grant authority.
+            rows = registered.execute("PRAGMA database_list").fetchall()
+            require(len(rows) == 1 and rows[0][:2] == (0, "main")
+                    and _same_sqlite_name(rows[0][2], app_path), "unexpected SQLite configuration")
+            require(registered.execute("PRAGMA journal_mode").fetchone() == ("delete",),
+                    "unexpected journal mode")
+            require(registered.execute("PRAGMA page_count").fetchone() == (0,), "not an empty scratch App")
+            boundary(clean=True)
+
+            class OfflineOwned(server.Workbench):
+                def _initialize_owned_runtime(self, startup, defer_worker):
+                    nonlocal bound
+                    entered.append(self)
+                    require(defer_worker and len(opened) == 1
+                            and self.owner is opened[0][1] and self.owner.in_transaction,
+                            "first DDL was not under the exact ordinary owner")
+                    boundary(clean=True)
+                    require(lease_result(rival) == sqlite3.SQLITE_BUSY, "lease unavailable before DDL")
+
+                    if deny_first:
+                        # Registered-first-open leaves the connection caller-owned on failure.
+                        # This startup callback runs before the older owner-close callback.
+                        def close_denied_writer():
+                            try:
+                                require(self.owner is opened[0][1] and self.owner.in_transaction
+                                        and lease_result(rival) == sqlite3.SQLITE_BUSY,
+                                        "owner released before denied connection cleanup")
+                                require(not closed(registered) and not registered.in_transaction,
+                                        "denied writer was not rolled back")
+                                negative.append("rolled-back/busy")
+                            finally:
+                                registered.close()
+                            require(closed(registered) and self.owner.in_transaction
+                                    and lease_result(rival) == sqlite3.SQLITE_BUSY,
+                                    "owner released during denied writer close")
+                            negative.append("closed/busy")
+                        startup.callback(close_denied_writer)
+
+                    def before_authorize(action, name, column, schema, trigger):
+                        if action != sqlite3.SQLITE_CREATE_TABLE:
+                            return sqlite3.SQLITE_OK
+                        try:
+                            require(schema == "main" and trigger is None and isinstance(name, str),
+                                    "unexpected target")
+                            # A legal rollback journal may exist now.
+                            # Never require pristine sidecars inside the transaction.
+                            boundary(clean=False)
+                            require(registered.in_transaction and self.owner is opened[0][1]
+                                    and self.owner.in_transaction
+                                    and lease_result(rival) == sqlite3.SQLITE_BUSY,
+                                    "owner no longer continuously holds the lease")
+                            ddls.append(name)
+                            if deny_first:
+                                require(ddls == [first_table], "unexpected first table authorization")
+                                negative.append("chosen-first-create/busy")
+                                return sqlite3.SQLITE_DENY
+                            return sqlite3.SQLITE_OK
+                        except Exception as exc:
+                            failures.append(exc)
+                            return sqlite3.SQLITE_DENY
+
+                    registered.set_authorizer(before_authorize)
+                    try:
+                        self.assistant = startup.enter_context(closing(
+                            _initialize_registered_connection(registered, confirmed=True)))
+                        bound = True
+                    finally:
+                        if not closed(registered):
+                            registered.set_authorizer(None)
+                    require(not failures and self.assistant._db is registered
+                            and {"assistant_threads", "assistant_messages"} <= set(ddls),
+                            "first Assistant DDL not observed on registered connection")
+                    with closing(registered.execute(
+                            "SELECT name FROM main.sqlite_schema WHERE type='table'")) as rows:
+                        require({"assistant_threads", "assistant_messages"} <= {row[0] for row in rows},
+                                "Assistant schema not committed on registered connection")
+                    boundary(clean=True)
+                    super()._initialize_owned_runtime(startup, defer_worker)
+
+                def _close_runtime(self):
+                    with closing(self.assistant):
+                        super()._close_runtime()
+
+            def only_scratch_connect(name, *args, **kwargs):
+                expected_path = (lease_path, app_path, app_path)[min(len(opened), 2)]
+                boundary(clean=True)
+                require(len(opened) < 3 and os.fspath(name) == str(expected_path),
+                        "unexpected data-store open")
+                connection = sqlite_open(name, *args, **kwargs)
+                if not opened:
+                    connection.set_trace_callback(lease_sql.append)
+                opened.append((expected_path, connection))
+                return connection
+
+            with patch.object(sqlite3, "connect", side_effect=only_scratch_connect):
+                try:
+                    with closing(OfflineOwned(app_path, _defer_worker=True)) as work:
+                        require(len(entered) == 1 and entered[0] is work and len(opened) == 3
+                                and work.assistant._db is registered and work.owner is opened[0][1]
+                                and work.core._db is opened[1][1] and work.db is opened[2][1]
+                                and work.worker.ident is None, "registered/owner/store handoff mismatch")
+                        require(lease_sql == ["BEGIN IMMEDIATE"], "owner lease was released or reacquired")
+                        boundary(clean=True)
+                except sqlite3.DatabaseError as exc:
+                    if failures:
+                        raise AssertionError("unexpected guard failure") from failures[0]
+                    if not deny_first or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_AUTH:
+                        raise
+                    require(ddls == [first_table] and negative == [
+                        "chosen-first-create/busy", "rolled-back/busy", "closed/busy"
+                    ], "unrelated error or incomplete close sequence")
+                    require(not bound and len(entered) == 1 and len(opened) == 1
+                            and entered[0].owner is opened[0][1]
+                            and lease_sql == ["BEGIN IMMEDIATE"], "another runtime opened or rebound")
+                else:
+                    require(not deny_first, "injected denial returned a usable workbench")
+            require(closed(registered) and all(closed(c) for _, c in opened),
+                    "a writer outlived its scratch identity guard")
+            boundary(clean=True)
+            if deny_first:
+                # A new read-only connection sees the persisted outcome after both
+                # product connections closed, not an empty snapshot reused from before.
+                with closing(sqlite_open(app_path.as_uri() + "?mode=ro", uri=True,
+                                         isolation_level=None, timeout=0)) as audit:
+                    dbs = audit.execute("PRAGMA database_list").fetchall()
+                    require(len(dbs) == 1 and dbs[0][:2] == (0, "main")
+                            and _same_sqlite_name(dbs[0][2], app_path),
+                            "fresh reader did not open the expected database")
+                    require(not audit.execute("SELECT 1 FROM main.sqlite_schema LIMIT 1").fetchall(),
+                            "uncommitted or unexpected schema survived the denied first write")
+                boundary(clean=True)
+            require(lease_result(rival) == sqlite3.SQLITE_OK, "lease failed to release after final store close")
+
+
+if __name__ == "__main__":
+    with ExitStack() as restrictions:
+        for target in ("socket.socket", "socket.getaddrinfo", "socket.create_connection",
+                       "ssl.SSLContext", "server.ask_model"):
+            restrictions.enter_context(patch(target, side_effect=forbidden))
+        restrictions.enter_context(patch.object(Thread, "start", side_effect=forbidden))
+        first_registered_open(deny_first=True)
+        first_registered_open()
+    print("PASS: rejected first DDL with empty fresh read; separate granted workspace retained its lease")

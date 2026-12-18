@@ -418,9 +418,11 @@ class InstalledWindow(AssistantWindow):
         if self._installed_mobile is not None and pairing is not None and pairing.winfo_exists():
             pairing.refresh_attachment_scope()
 
+    def _has_selected_phone_thread(self):
+        return bool(self.chat_id and any(row.get("id") == self.chat_id for row in self.thread_rows))
+
     def _current_phone_setup_target(self):
-        if self._phone_setup_context is None or not self.chat_id or not any(
-                row.get("id") == self.chat_id for row in self.thread_rows):
+        if self._phone_setup_context is None or not self._has_selected_phone_thread():
             return None
         from mobile_desktop_phone_setup import DesktopPhoneContext
         from mobile_desktop_phone_setup_dialog import DesktopPhoneSetupTarget
@@ -466,9 +468,12 @@ class InstalledWindow(AssistantWindow):
                 return super().open_mobile_devices()
             target = self._current_phone_setup_target()
             if target is None:
+                self.close_phone_setup()
+                if self._has_selected_phone_thread():
+                    self.status.set("暂时无法核对本机会话。请稍后再打开手机续聊设置；本次未发起配对。")
+                    return
                 from mobile_desktop_phone_setup_dialog import show_phone_setup_prerequisites
 
-                self.close_phone_setup()
                 self.status.set("请先选定一个已有会话，再检查手机续聊设置。")
                 show_phone_setup_prerequisites(self.root, has_conversations=bool(self.thread_rows))
                 return

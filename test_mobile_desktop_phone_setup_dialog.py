@@ -223,6 +223,42 @@ class PreviewHeadlessTests(unittest.TestCase):
             installed.close_phone_setup()
             self.assertIsNone(installed._phone_setup_dialog)
 
+    def test_selected_thread_with_unavailable_scope_preserves_selection_until_explicit_retry(self):
+        installed = object.__new__(launcher.InstalledWindow)
+        installed._installed_mobile = None
+        installed._phone_setup_generation = 7
+        installed.root = object()
+        installed.chat_id = _A
+        installed.chat_title = SimpleNamespace(get=lambda: "Visible fixture title")
+        installed.thread_rows = [{"id": _A}, {"id": _B}]
+        installed.status = Mock()
+        good = replace(self.target.context, selected_thread_id=_A)
+        wrong = replace(good, selected_thread_id=_B)
+
+        for invalid in (None, RuntimeError(_PRIVATE), wrong):
+            with self.subTest(reason=type(invalid).__name__), ExitStack() as stack:
+                provider = installed._phone_setup_context = Mock(side_effect=[invalid, good])
+                old_preview = installed._phone_setup_dialog = Mock()
+                installed.status.reset_mock()
+                prerequisites = stack.enter_context(patch.object(dialog, "show_phone_setup_prerequisites"))
+                opened = stack.enter_context(patch.object(dialog, "DesktopPhoneSetupDialog"))
+                installed.open_mobile_devices()
+                provider.assert_called_once_with(_A)
+                old_preview.close.assert_called_once_with()
+                self.assertIsNone(installed._phone_setup_dialog)
+                self.assertEqual(installed.chat_id, _A)
+                self.assertEqual(installed._phone_setup_generation, 7)
+                installed.status.set.assert_called_once_with(
+                    "暂时无法核对本机会话。请稍后再打开手机续聊设置；本次未发起配对。")
+                prerequisites.assert_not_called()
+                opened.assert_not_called()
+                # The next user click rechecks the same selected thread, without reselecting it.
+                installed.open_mobile_devices()
+                self.assertEqual(provider.call_count, 2)
+                opened.assert_called_once()
+                self.assertEqual(opened.call_args.args[1].context.selected_thread_id, _A)
+                prerequisites.assert_not_called()
+
     def test_exact_tk_projection_never_renders_credential_input_or_arms_setup(self):
         def variable():
             return SimpleNamespace(set=Mock())
