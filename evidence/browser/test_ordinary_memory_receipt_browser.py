@@ -182,6 +182,42 @@ def concurrent_owner_update(browser, work):
         assert writes == [{"id": key, "delete": True, "if_match": memory_match(key, UNSURE)}]
 
 
+def late_save_preserves_next_draft(browser, work):
+    with ordinary_app(work, 1) as port, ordinary_web(browser, port, 1280) as (page, origin, writes):
+        field = page.get_by_label("要记住的内容")
+        save = page.get_by_role("button", name="保存记忆", exact=True)
+        local = DesktopClient(port)
+        held = []
+
+        def hold_receipt(route):
+            response = route.fetch()  # Real write to the actual offline service.
+            assert response.ok and response.json()["text"] == OLD
+            held.append((route, response))
+
+        page.route(origin + NOTES, hold_receipt, times=1)
+        field.fill(OLD)
+        with page.expect_request(origin + NOTES):
+            save.click()
+        # Keep typing while the first acknowledged write is still in flight.
+        field.fill(EDIT)
+        disabled_during_save = save.is_disabled()
+        assert [row["text"] for row in local.request(BASE)["memory"]] == [OLD]
+        assert len(held) == 1
+        held[0][0].fulfill(response=held[0][1])
+        memory_rows(page, [OLD])
+        expect(field).to_have_value(EDIT)
+        expect(page.locator("#notice")).to_have_text("上一条记忆已保存。输入框里的内容尚未保存。")
+        assert disabled_during_save
+        expect(save).to_be_enabled()
+        assert writes == [{"text": OLD}], "typing must not enqueue the next draft"
+        save.click()
+        memory_rows(page, [EDIT, OLD])
+        expect(field).to_have_value("")
+        assert writes == [{"text": OLD}, {"text": EDIT}]
+    with ordinary_app(work, 2) as port:
+        assert [row["text"] for row in DesktopClient(port).request(BASE)["memory"]] == [EDIT, OLD]
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="dot-ordinary-web-memory-") as path, sync_playwright() as pw:
         expect.set_options(timeout=6000)
@@ -191,14 +227,15 @@ if __name__ == "__main__":
         ])
         try:
             work = Path(path)
-            destinations = [work / name for name in ("narrow", "wide", "unknown", "conflict")]
+            destinations = [work / name for name in ("narrow", "wide", "unknown", "conflict", "late-create")]
             for candidate in destinations:
                 candidate.mkdir()
             committed_delete_when_list_response_lost(browser, destinations[0], 320)
             committed_delete_when_list_response_lost(browser, destinations[1], 1440)
             unknown_delete_response_never_claims_success_or_repeats(browser, destinations[2])
             concurrent_owner_update(browser, destinations[3])
+            late_save_preserves_next_draft(browser, destinations[4])
             print(f"PASS: Chromium {browser.version}; committed edit/delete and failed reconciliation at 320/1440, "
-                  "stale edit/delete rejected, fresh retry persisted, lost receipt stays unknown; offline.")
+                  "stale edit/delete rejected, fresh retry persisted, lost receipt stays unknown, next draft preserved; offline.")
         finally:
             browser.close()

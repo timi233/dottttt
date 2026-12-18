@@ -1447,7 +1447,7 @@ async function act(path,payload,success,after){
   const receipt=await api('/'+path,payload);
   if(path==='memory'){
    // The mutation receipt, not the next best-effort GET, confirms the change.
-   applyMemoryReceipt(payload,receipt);if(after)after();say(success);
+   applyMemoryReceipt(payload,receipt);success=after?.()??success;say(success);
    const rev=++memoryReceipt;
    void refresh().catch(()=>{
     if(rev===memoryReceipt&&$('notice').textContent===success)say(success+' 其他变化暂未核对，请稍后刷新。');
@@ -1602,7 +1602,20 @@ $('memLookupLabel').oninput=()=>clearMemoryLookup();
 $('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
 $('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};
 window.addEventListener('pagehide',()=>clearMemoryLookup());
-$('memForm').onsubmit=e=>{e.preventDefault();const text=$('memText').value.trim();if(text)act('memory',{text},'记忆已保存。',()=>{$('memText').value=''})};
+$('memForm').onsubmit=async e=>{
+ e.preventDefault();
+ const field=$('memText'),submit=e.currentTarget.querySelector('button[type="submit"]'),draft=field.value,text=draft.trim();
+ if(!text||submit.disabled)return;
+ let edited=false;
+ const changed=()=>{edited=true};
+ field.addEventListener('input',changed);submit.disabled=true;
+ try{
+  await act('memory',{text},'记忆已保存。',()=>{
+   if(!edited&&field.value===draft)field.value='';
+   else if(field.value.trim())return '上一条记忆已保存。输入框里的内容尚未保存。';
+  });
+ }finally{field.removeEventListener('input',changed);submit.disabled=false}
+};
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
  if(title.trim()&&text.trim())act('actions',{title,text},'仅生成了预览，未写入文件。',()=>{$('actionTitle').value='';$('actionText').value=''})};
 $('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();if(text)act('drafts',{text},'草稿已进入审批队列。',()=>{$('draftText').value=''})};
