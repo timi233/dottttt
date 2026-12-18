@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 from desktop import LocalAPI
 from test_docx_evidence import item
@@ -41,7 +41,7 @@ class WordCheckReceiptBrowser(TestCase):
                 self.assertEqual(code, 200)
                 other_result = wait_complete(api, existing["batch_id"])
                 origin = f"http://127.0.0.1:{port}"
-                writes, reads, outside, exact = [], [], [], []
+                writes, reads, outside, forwarded = [], [], [], []
                 forged = True
 
                 def route(gate):
@@ -54,9 +54,10 @@ class WordCheckReceiptBrowser(TestCase):
                     if r.method == "POST":
                         writes.append(route_key)
                         if route_key == api.path(source) + "/word-check":
-                            result = gate.fetch()
-                            self.assertEqual(result.status, 200)
-                            exact.append(result.json()["batch_id"])
+                            try:
+                                forwarded.append(gate.fetch(timeout=5000, max_redirects=0))
+                            except PlaywrightError as error:
+                                forwarded.append(error)
                         return gate.abort()
                     reads.append(route_key)
                     if route_key == api.path(source) + "/word-check":
@@ -69,18 +70,41 @@ class WordCheckReceiptBrowser(TestCase):
                 page.route("**/*", route)
 
                 def submit_unknown(key):
+                    current = page.locator(f'li[data-task-id="{key}"] button')
                     if page.url == "about:blank":
                         page.goto(origin + "/#task=" + key)
                     else:
-                        page.locator(f'li[data-task-id="{key}"] button').click()
+                        current.click()
+                    expect(current).to_have_attribute("aria-current", "true")
                     field = page.get_by_role("textbox", name="原文字段名")
                     field.fill("负责人")
-                    page.get_by_role("button", name="确认新建核对").press("Enter")
+                    submit = page.get_by_role("button", name="确认新建核对")
+                    expect(submit).to_be_enabled()
+                    path = api.path(key) + "/word-check"
+                    # A lost receipt is a transport event, not the Enter key. The
+                    # test proxy must finish forwarding (or deliberately dropping)
+                    # this exact POST before the 5 s UI expectation begins.
+                    with page.expect_event("requestfailed", timeout=5000, predicate=lambda r:
+                                           r.method == "POST" and r.url == origin + path) as lost:
+                        submit.press("Enter")
+                    self.assertEqual(lost.value.post_data_json, REQUEST)
+                    self.assertEqual(writes.count(path), 1)
+                    if key == source:
+                        self.assertEqual(len(forwarded), 1)
+                        response = forwarded[0]
+                        self.assertNotIsInstance(response, PlaywrightError, str(response))
+                        self.assertEqual(response.status, 200, "the forwarded Word POST did not commit")
                     expect(page.locator("#notice")).to_contain_text("核对回执未确认")
                     expect(page.get_by_role("button", name="查找刚才的核对")).to_be_focused()
                     expect(page.locator("#instruction")).to_have_text(BLUR)
                     expect(field).to_be_disabled()
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                    if key == source:
+                        child = response.json()["batch_id"]
+                        saved = api.task(child)
+                        self.assertEqual((saved["word_check_source"], saved["instruction"]),
+                                         (source, INSTRUCTION))
+                        return child
 
                 def neutral():
                     page.get_by_role("button", name="查找刚才的核对").press("Enter")
@@ -93,7 +117,7 @@ class WordCheckReceiptBrowser(TestCase):
                 self.assertEqual(reads.count(api.path(missing) + "/word-check"), 1)
                 self.assertEqual(writes.count(api.path(missing) + "/word-check"), 1)
 
-                submit_unknown(source)
+                child = submit_unknown(source)
                 self.assertNotIn(api.path(source) + "/word-check", reads)
                 neutral()  # A forged response points to a real task from the wrong original.
                 self.assertEqual(reads.count(api.path(source) + "/word-check"), 1)
@@ -110,8 +134,7 @@ class WordCheckReceiptBrowser(TestCase):
                 expect(page.locator("#result")).to_contain_text(VALUES[1])
                 expect(page.locator("#wordCheckOrigin")).to_have_attribute("href", "#task=" + source)
                 self.assertEqual(reads.count(api.path(source) + "/word-check"), 2)
-                self.assertEqual(len(exact), 1)
-                self.assertNotIn(api.path(exact[0]), reads)  # No auto-follow request.
+                self.assertNotIn(api.path(child), reads)  # No auto-follow request.
                 self.assertEqual(writes, [api.path(missing) + "/word-check", api.path(source) + "/word-check"])
                 self.assertEqual(len(api.tasks()), 5)
 

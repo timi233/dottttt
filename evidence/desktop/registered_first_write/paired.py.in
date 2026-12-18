@@ -4,7 +4,9 @@ Exact base 404edc2ad73fd40e1f14994ceffec0c3b6033852, with the reviewed private
 registered-connection and retained-lease patches applied. Put this outside
 the repository and use PYTHONPATH pointing at that isolated patched checkout.
 The negative and positive cases use separate fresh roots; neither publishes a workspace.
-No automatic workflow or app entry imports it. It requires native NTFS and
+Only the disposable lease is preformatted to one schema-free SQLite page. The app
+database is still zero bytes at its first open. This is NOT the unmodified
+zero-byte lease startup. No automatic workflow or app entry imports it. It requires native NTFS and
 accepts no caller paths, existing workspaces, network, model or credentials.
 """
 from contextlib import ExitStack, closing
@@ -91,14 +93,55 @@ def first_registered_open(*, deny_first=False):
             current()
             if clean:
                 pristine()
+            else:
+                # During Assistant DDL only the APP rollback journal may be
+                # live. The lease was preformatted; none of its sidecars
+                # and neither database's WAL/SHM belong in this test.
+                for database, suffixes in ((lease_path, ("-journal", "-wal", "-shm")),
+                                           (app_path, ("-wal", "-shm"))):
+                    for suffix in suffixes:
+                        try:
+                            handle = api.open(str(database) + suffix)
+                        except FileNotFoundError as exc:
+                            if getattr(exc, "winerror", None) != 2:
+                                raise
+                        else:
+                            api.close(handle)
+                            raise AssertionError("unexpected sidecar during first DDL")
+
+        def check_lease(db, pages):
+            rows = db.execute("PRAGMA database_list").fetchall()
+            require(len(rows) == 1 and rows[0][:2] == (0, "main")
+                    and _same_sqlite_name(rows[0][2], lease_path),
+                    "not the newly claimed scratch lease")
+            require(not db.in_transaction
+                    and db.execute("PRAGMA main.journal_mode").fetchone() == ("delete",)
+                    and db.execute("PRAGMA main.user_version").fetchone() == (0,)
+                    and db.execute("PRAGMA main.page_count").fetchone() == (pages,)
+                    and not db.execute("SELECT 1 FROM main.sqlite_schema LIMIT 1").fetchall(),
+                    "unexpected scratch lease contents")
+            require(lease_path.stat().st_size == pages * db.execute(
+                    "PRAGMA main.page_size").fetchone()[0], "unexpected scratch lease size")
 
         with ExitStack() as runtime:
             # Final recheck executes after closing every registered/current
             # connection and before any anchor/creation handle is released.
             runtime.callback(boundary, clean=True)
             boundary(clean=True)
+            # BEGIN IMMEDIATE can materialize a journal for a zero-byte
+            # lease even before the app's first DDL. Format ONLY our new
+            # fixture lease, independently of the production owner. Keep
+            # its default DELETE journal mode and its schema empty.
+            with closing(sqlite_open(lease_path.as_uri() + "?mode=rw", uri=True,
+                                     isolation_level=None, timeout=0)) as setup:
+                check_lease(setup, 0)
+                boundary(clean=True)
+                setup.execute("PRAGMA main.user_version=0").close()
+            boundary(clean=True)
             rival = runtime.enter_context(closing(sqlite_open(
                 lease_path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=0)))
+            check_lease(rival, 1)  # Fresh connection sees a committed, schema-free page.
+            boundary(clean=True)
             registered = sqlite_open(app_path.as_uri() + "?mode=rw", uri=True,
                                      isolation_level=None, timeout=0, check_same_thread=True)
 
@@ -250,4 +293,4 @@ if __name__ == "__main__":
         restrictions.enter_context(patch.object(Thread, "start", side_effect=forbidden))
         first_registered_open(deny_first=True)
         first_registered_open()
-    print("PASS: rejected first DDL with empty fresh read; separate granted workspace retained its lease")
+    print("PASS: empty app, preformatted schema-free lease; denied first DDL and separate granted case")

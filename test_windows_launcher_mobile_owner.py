@@ -11,7 +11,7 @@ from shutil import which
 import ssl
 from subprocess import run
 from tempfile import TemporaryDirectory
-from threading import current_thread, main_thread
+from threading import Event, current_thread, main_thread
 from time import monotonic, sleep
 import tkinter as tk
 from types import SimpleNamespace
@@ -93,11 +93,21 @@ def _fixture_startup(test):
 class InstalledMobileDefaultTest(TestCase):
     def test_plain_launcher_backend_does_not_pass_mobile_configuration(self):
         seen = object()
-        with patch("windows_launcher.serve", side_effect=lambda *_a, on_ready: on_ready(
-                SimpleNamespace(server_port=12321, witness=seen))) as serve:
+        stopped = Event()
+
+        def local_only(*_args, on_ready):
+            on_ready(SimpleNamespace(server_port=12321, witness=seen, shutdown=stopped.set))
+            if not stopped.wait(8):
+                raise AssertionError("plain launcher did not stop its server")
+
+        with patch("windows_launcher.serve", side_effect=local_only) as serve:
             backend = Backend(Path("not-opened-in-this-test.sqlite"), 0)
-            self.assertEqual(backend.start(), 12321)
-            backend.close()
+            try:
+                self.assertEqual(backend.start(), 12321)
+            finally:
+                backend.close()
+        self.assertTrue(stopped.is_set())
+        self.assertIsNone(backend._error)
         self.assertEqual(set(serve.call_args.kwargs), {"on_ready"})
         self.assertIs(backend._server.witness, seen)
 

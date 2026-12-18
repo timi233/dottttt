@@ -54,7 +54,7 @@ def stage(overlay):
         (overlay / name).write_bytes(data)
     for source, name, digest in (
         ("seams.patch", "seams.patch", "0704c81f274428b161ac84057e6f6165d6cf7b7dfbc1e8b8ddd22d3c0587141a"),
-        ("paired.py.in", "paired.py", "5a0969e12c54cdb1ebc5e61ab34fd542e7e990f3c9a70babd6a504cf544dd5bd"),
+        ("paired.py.in", "paired.py", "ea6fb993eafe9dcf7c1259b5225627923a9df7d75283228fbc060a7fdc3dddd8"),
     ):
         data = normalized(HERE / source)
         require(sha256(data).hexdigest() == digest, "candidate input changed: " + source)

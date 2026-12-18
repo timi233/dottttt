@@ -45,16 +45,20 @@ class OrdinaryReadinessOwner(unittest.TestCase):
             self.enterContext(patch(name, new=self._deny))
         self.checked = self.enterContext(patch.object(setup, "_check_workspace",
                                                       wraps=setup._check_workspace))
-        self.window = SimpleNamespace(chat_id=self.selected, thread_rows=[{"id": self.selected}],
-                                      chat_title=SimpleNamespace(get=lambda: self.title),
-                                      _phone_setup_generation=1, _phone_setup_context=None)
+        # Exercise real selection/target methods without constructing Tk widgets.
+        self.window = object.__new__(launcher.InstalledWindow)
+        self.window.chat_id = self.selected
+        self.window.thread_rows = [{"id": self.selected}]
+        self.window.chat_title = SimpleNamespace(get=lambda: self.title)
+        self.window._phone_setup_generation = 1
+        self.window._phone_setup_context = None
 
     def _deny(self, *_args, **_kw):
         self.forbidden.append("unexpected effect")
         raise AssertionError("unexpected setup effect")
 
     def _current(self):
-        return launcher.InstalledWindow._current_phone_setup_target(self.window)
+        return self.window._current_phone_setup_target()
 
     @contextmanager
     def _ordinary(self):
