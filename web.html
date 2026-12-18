@@ -899,8 +899,9 @@ el('upload').onclick=()=>action(async()=>{
  if(!files.length)throw Error('请先选择文件。');
  const fresh=files.filter(f=>!t.files.some(item=>item.event_id===eventIds.get(f)));
  if(fresh.length+t.ready>(t.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
+ const oversized=files.find(f=>f.size>WORKBENCH_FILE_LIMIT);
+ if(oversized)throw Error(oversized.name+' 超过 256 KiB。');
  for(const f of files){
-  if(f.size>WORKBENCH_FILE_LIMIT)throw Error(f.name+' 超过 256 KiB。');
   if(!eventIds.has(f))eventIds.set(f,crypto.randomUUID());
   const event=eventIds.get(f),bytes=new Uint8Array(await f.arrayBuffer());let binary='';
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));

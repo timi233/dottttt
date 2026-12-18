@@ -7,6 +7,7 @@ from contextlib import ExitStack
 import os
 import re
 from functools import wraps
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import get_ident, local
@@ -810,6 +811,38 @@ class OrdinaryKeyboardBrowser(TestCase):
         finally:
             for route in held:
                 route.abort()
+
+    def test_invalid_later_file_does_not_consume_batch_slots_before_correction(self):
+        page = self.page
+        key = self.fixture.new_task(self.port, "这三份附件的负责人分别是谁？", expected=3)
+        page.goto(self.url + "/#task=" + key)
+        expect(page.locator("#instruction")).to_have_text("这三份附件的负责人分别是谁？")
+        picker, upload = page.locator("#picker"), page.locator("#upload")
+        url = self.url + "/api/tasks/" + key + "/files"
+        writes = []
+        page.on("request", lambda req: writes.append(req.url)
+                if req.method == "POST" and req.url == url else None)
+        originals = [dict(name="同名.txt", mimeType="text/plain", buffer=("负责人：" + name).encode())
+                     for name in ("甲", "乙", "丙")]
+        for wrong in (1, 2):
+            selection = [dict(file) for file in originals]
+            selection[wrong]["buffer"] = b"x" * (256 * 1024 + 1)
+            picker.set_input_files(selection)
+            upload.click()
+            expect(page.locator("#notice")).to_contain_text("超过 256 KiB")
+            expect(upload).to_be_enabled()
+            self.assertEqual(writes, [])
+            self.assertEqual(self.fixture.request(self.port, "/api/tasks/" + key)["files"], [])
+            self.assertEqual(picker.evaluate("(e) => e.files.length"), 3)
+        picker.set_input_files(originals)
+        upload.click()
+        expect(page.locator("#notice")).to_have_text("附件已添加。")
+        self.assertEqual(writes, [url] * 3)
+        row = self.fixture.request(self.port, "/api/tasks/" + key)
+        self.assertEqual(row["ready"], 3)
+        self.assertEqual([file["sha256"] for file in row["files"]],
+                         [sha256(file["buffer"]).hexdigest() for file in originals])
+        self.assertFalse(self.errors)
 
     def test_workbench_upload_mismatched_receipt_keeps_picker_without_replay(self):
         page = self.page
