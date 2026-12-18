@@ -91,7 +91,11 @@ class ArchPackageTests(unittest.TestCase):
             self.assertIn("arch = x86_64\n", pkginfo)
             self.assertIn("xdata = pkgtype=pkg\n", pkginfo)
             self.assertNotIn("depend = python\n", pkginfo)
-            sums = decompress(archive.extractfile(".MTREE").read()).decode("ascii")
+            gzip_mtree = archive.extractfile(".MTREE").read()
+            # No filename, zero time, explicit level 9, OS unknown (255):
+            # the package identity must not depend on the Python gzip header.
+            self.assertEqual(gzip_mtree[:10], bytes.fromhex("1f8b08000000000002ff"))
+            sums = decompress(gzip_mtree).decode("ascii")
             self.assertTrue(sums.startswith("#mtree\n"))
             self.assertIn("./opt/dottttt/_internal/libfixture.so type=link uid=0 gid=0 mode=777 ", sums)
             self.assertIn("link=libfixture.so.1", sums)

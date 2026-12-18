@@ -227,7 +227,7 @@ def docx_file(name, raw):
         raise Problem(413, f"此 Word 文件超出正文核对上限：{exc}请拆分后重新添加。") from None
     except ValueError:
         raise Problem(400, "无法安全读取此 DOCX。请选择 256 KiB 内的普通正文 Word 文件；"
-                           "表格、嵌入对象、隐藏文本、修订和外部链接当前不支持。") from None
+                           "表格、嵌入对象、隐藏文本、删除线、修订和外部链接当前不支持。") from None
 
 
 def ask_model(port, model, instruction, docs):

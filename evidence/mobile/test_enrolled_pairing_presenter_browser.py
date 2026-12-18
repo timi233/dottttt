@@ -178,6 +178,46 @@ class Presenter(unittest.TestCase):
         self.assertEqual(wire.calls, [(P,{"invite":INVITE}),(R,{"claim":CLAIM}),
                                       (C,{"attempt":ATTEMPT}),(C,{"attempt":ATTEMPT})])
 
+    def test_uncertain_pair_can_switch_to_new_invite_without_replay(self):
+        # An uncertain REDEEM or CONFIRM may already have changed the desktop.
+        # Dropping the local attempt must neither undo it nor send anything.
+        for failure, width in (("redeem", 320), ("confirm", 390)):
+            with self.subTest(failure=failure):
+                page, wire = self.fixture(width, failure=failure)
+                self.compare(page, wire)
+                page.locator("#redeem").tap()
+                expect(page.locator("#confirm-again")).to_be_focused()
+                before = [(P, {"invite": INVITE}), (R, {"claim": CLAIM})]
+                if failure == "confirm":
+                    before.append((C, {"attempt": ATTEMPT}))
+                self.assertEqual(wire.calls, before)
+                cookies = page.context.cookies()
+                replace = page.get_by_role("button", name="使用新邀请")
+                expect(replace).to_be_visible(timeout=1000)
+                replace.tap()
+                invite = page.get_by_label("电脑上的一次性邀请")
+                expect(invite).to_be_focused()
+                expect(invite).to_have_value("")
+                expect(page.locator("#status")).to_contain_text("不会撤销电脑端")
+                expect(page.locator("#confirm-again")).to_be_hidden()
+                expect(page.locator("#code")).to_have_text("")
+                expect(page.locator("#paired")).to_be_hidden()
+                self.assertEqual(page.context.cookies(), cookies)
+                self.assertEqual(wire.calls, before)
+                # No automatic retry even after leaving an entirely new invite
+                # in the field; the next request requires another explicit tap.
+                new = "n" * 43
+                invite.fill(new)
+                self.assertEqual(wire.calls, before)
+                def refuse_new(route):
+                    self.assertEqual(route.request.post_data_json, {"invite": new})
+                    wire.calls.append((P, route.request.post_data_json))
+                    route.abort()
+                page.route(ORIGIN + P, refuse_new, times=1)
+                page.locator("#start").tap()
+                expect(page.locator("#status")).to_contain_text("没能核对")
+                self.assertEqual(wire.calls, before + [(P, {"invite": new})])
+
     def test_unknown_redeem_and_real_back_never_resume_or_redeem(self):
         page, wire = self.fixture(failure="redeem")
         self.compare(page, wire)

@@ -39,7 +39,7 @@ function mount(pairing) {
     compare: '配对码已生成，还没有完成配对。',
     redeeming: '手机正在提交这次确认…',
     confirming: '手机正在确认结果，还没有完成配对。',
-    uncertain: '还不能确认结果。可继续确认同一次配对，本页不会重新兑换邀请。',
+    uncertain: '还不能确认结果。可继续确认这次配对。如果电脑已核对旧配对并给了新邀请，也可以使用新邀请。',
     paired: '手机已收到这次配对的确认。',
     closed: '本页已结束，不会恢复或重发先前的请求。',
   });
@@ -49,7 +49,8 @@ function mount(pairing) {
     $('invite-step').hidden = !['invite', 'claiming'].includes(view.state);
     invitation.disabled = $('start').disabled = !view.canClaim;
     $('compare').hidden = !view.canRedeem;
-    $('redeem').disabled = $('replace').disabled = !view.canRedeem;
+    $('redeem').disabled = !view.canRedeem;
+    $('replace').hidden = $('replace').disabled = !(view.canRedeem || view.canConfirmAgain);
     code.textContent = view.code ?? '';
     code.setAttribute('aria-label', view.code ? '配对码：' + [...view.code].join(' ') : '配对码');
     $('confirm-again').hidden = $('confirm-again').disabled = !view.canConfirmAgain;
@@ -151,11 +152,12 @@ function mount(pairing) {
   $('confirm-again').addEventListener('click', (event) => {
     if (!active && !document.hidden && event.isTrusted) run(pairing.confirmAgain());
   });
-  $('replace').addEventListener('click', () => {
-    if (active || !pairing.view().canRedeem) return;
+  $('replace').addEventListener('click', (event) => {
+    const view = pairing.view();
+    if (active || document.hidden || !event.isTrusted || !(view.canRedeem || view.canConfirmAgain)) return;
     clearComparison();
-    pairing.discard(); // Before REDEEM only. No blanket cookie deletion.
-    note = '';
+    pairing.discard(); // Only local state. Never cancel the desktop attempt or delete its cookie.
+    note = view.canConfirmAgain ? '已停止在本页确认旧配对，不会撤销电脑端的配对。请粘贴电脑新生成的邀请。' : '';
     paint();
     invitation.focus();
   });

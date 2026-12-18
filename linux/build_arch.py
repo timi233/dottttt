@@ -5,7 +5,7 @@ installation, execution of the payload, signatures, or publishing.
 """
 import argparse
 from contextlib import ExitStack
-from gzip import compress
+from gzip import GzipFile
 from hashlib import sha256
 from io import BytesIO
 import os
@@ -197,7 +197,12 @@ def _write_tar(pipe, stage, inventory, epoch):
                  _add_metadata(arch, ".BUILDINFO", _buildinfo(epoch), epoch)]
         for entry in inventory:
             lines.append(_pack_member(arch, root_fd, entry, epoch))
-        _add_metadata(arch, ".MTREE", compress("".join(lines).encode("ascii"), mtime=0), epoch)
+        # gzip.compress(mtime=0) leaked zlib's platform byte on Python 3.11/3.12.
+        # Emit a nameless, zero-time gzip header with the same OS byte on both.
+        compressed = BytesIO()
+        with GzipFile(filename="", fileobj=compressed, mode="wb", mtime=0, compresslevel=9) as stream:
+            stream.write("".join(lines).encode("ascii"))
+        _add_metadata(arch, ".MTREE", compressed.getvalue(), epoch)
 
 
 def _compress(stage, inventory, epoch, destination, compressor):

@@ -200,6 +200,14 @@ def _properties(node, allowed):
 
 def _styles(roots, used):
     blocked = {_W + tag for tag in _UNSAFE_STYLE}
+    struck = {_W + "strike", _W + "dstrike"}
+
+    def supported(node):
+        # A plain citation cannot preserve a crossed-out field. Follow
+        # the used/default style chains, not every style in a template.
+        return not any(n.tag in blocked or (n.tag in struck and n.get(_W + "val") not in {"0", "off", "false"})
+                       for n in node.iter())
+
     had_styles = False
     for path in ("word/styles.xml", "word/stylesWithEffects.xml"):
         root = roots.get(path)
@@ -210,7 +218,7 @@ def _styles(roots, used):
         names = set(used)
         for node in root:
             if node.tag == _W + "docDefaults":
-                _require(not any(n.tag in blocked for n in node.iter()))
+                _require(supported(node))
             if node.tag == _W + "style":
                 ident = node.get(_W + "styleId", "")
                 _require(bool(_STYLE.fullmatch(ident)) and ident not in styles)
@@ -224,7 +232,7 @@ def _styles(roots, used):
                 _require(name in styles and name not in chain)
                 chain.add(name)
                 node = styles[name]
-                _require(not any(n.tag in blocked for n in node.iter()))
+                _require(supported(node))
                 bases = node.findall(_W + "basedOn")
                 _require(len(bases) <= 1)
                 if not bases:

@@ -26,9 +26,13 @@ data is read into the response. There is no legacy or public route fallback.
 Loading or pasting does not issue a pairing POST. After the desktop compares
 and approves, the user explicitly confirms on the phone. A valid provisional
 response triggers one matching confirmation, but does not display success.
-A lost or uncertain response only offers deliberate confirmation of the same
-attempt; it does not replay REDEEM or start a new invitation. Only the exact,
-committed paired receipt displays “这次配对已确认”. There is no chat entry.
+After a lost response, the user can explicitly confirm that same attempt.
+If the desktop has checked the old pairing and issued another invitation,
+“使用新邀请” instead discards the old attempt **on this page only**. It does
+not revoke the desktop pairing, clear cookies, replay REDEEM or submit the
+new invitation. A fresh claim still requires a separate tap and may be
+refused by the desktop. Only the exact committed paired receipt displays
+“这次配对已确认”. There is no chat entry.
 
 The kernel/TLS tests and intercepted Chromium presenter checks are separate.
 A full direct-browser check needs working lawful loopback routing, trust for

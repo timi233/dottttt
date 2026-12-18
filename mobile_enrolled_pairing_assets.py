@@ -18,9 +18,9 @@ _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 's
 _META = frozenset(("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
 _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
-     "41b5e735eb8a180395e352fb37637878feb7615a027d33d359d260a771b7a071", "navigate", "document"),
+     "bc6661459de57987d9547b54fddd80b3b097f5d527a1f38d8beaa961e9ac46f1", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "f22a719c60cc8c30bf65bdbdbbdb2c3c97da00b09a3350074112324f1cc75f95", "cors", "script"),
+     "8e940ad8cae25cea79478c8fd824ae6324c373586a4ce2873187ca041ec8a379", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
      "6fb1a67bb9ce4282b1be6ea0d6dab2c37394c06a5f1a773aef4b7a6c32d4f64e", "cors", "script"),
     (Action.ENROLLED_PAIR_STYLE, "mobile_first_party_pair.css", "text/css",

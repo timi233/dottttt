@@ -2,6 +2,7 @@
 from base64 import b64encode
 from contextlib import closing
 from hashlib import sha256
+from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -110,6 +111,69 @@ class TestDocxEvidence(TestCase):
                         self.assertIn("原文字段值一致", text)
                         self.assertEqual(len(citations), 3)
                         self.assertEqual(read_docx(data), ("负责人：青松",))
+
+    def test_style_struck_word_field_not_published_or_exported_as_agreement(self):
+        field = "负责人：合成演练人"
+        overrides = ('<Override PartName="/word/styles.xml" '
+                     'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>')
+        rels = (f'<Relationships xmlns="{PR}"><Relationship Id="styles" '
+                f'Type="{OR}/styles" Target="styles.xml"/></Relationships>')
+
+        def styled(marker, applied=True):
+            body = ('<w:p><w:pPr><w:pStyle w:val="Chosen"/></w:pPr>'
+                    f'<w:r><w:t>{field}</w:t></w:r></w:p>') if applied else para(field)
+            styles = (f'<w:styles xmlns:w="{ML}"><w:style w:styleId="Base" w:type="paragraph">'
+                      f'<w:rPr>{marker}</w:rPr></w:style><w:style w:styleId="Chosen" w:type="paragraph">'
+                      '<w:basedOn w:val="Base"/></w:style></w:styles>')
+            return document(body=body, overrides=overrides, extra=(("word/_rels/document.xml.rels", rels),
+                                                                    ("word/styles.xml", styles)))
+
+        # An unused template style or a disabled mark is not evidence of a deletion.
+        for tag in ("strike", "dstrike"):
+            self.assertEqual(read_docx(styled(f"<w:{tag}/>", False)), (field,))
+            self.assertEqual(read_docx(styled(f'<w:{tag} w:val="0"/>')), (field,))
+        bad = styled("<w:dstrike/>")
+        docs = (document("记录一", field), document("记录二", field), document("记录三", field))
+
+        def download(port, path):
+            with closing(HTTPConnection("127.0.0.1", port, timeout=6)) as http:
+                http.request("GET", path + "/result.md")
+                reply = http.getresponse()
+                return reply.status, reply.read()
+
+        with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as ask:
+            db = Path(folder) / "word.sqlite"
+            with running_service(db) as port:
+                api = LocalAPI(port)
+                key = api.create(COMPARISON, 3)["batch_id"]
+                path = api.path(key)
+                for i, doc in enumerate(docs[:2], 1):
+                    api.request(path + "/files", item(f"{i}.docx", doc, i))
+                with self.assertRaisesRegex(ClientError, "删除线"):
+                    api.request(path + "/files", item("3.docx", bad, 3))
+                self.assertEqual(download(port, path)[0], 409)
+            with running_service(db) as port:
+                api = LocalAPI(port)
+                row = api.task(key)
+                self.assertEqual((row["ready"], row["state"], row["result"]), (2, "collecting", None))
+                self.assertEqual(download(port, path)[0], 409)
+                api.request(path + "/files", item("3.docx", docs[-1], 3))
+                deadline = monotonic() + 6
+                while (row := api.task(key))["state"] not in {"complete", "failed"} and monotonic() < deadline:
+                    sleep(.01)
+                self.assertEqual(row["state"], "complete", row["error"])
+                self.assertIn("原文字段值一致", row["result"]["text"])
+                self.assertEqual([s["sha256"] for s in row["result"]["word_citations"]["sources"]],
+                                 [sha256(doc).hexdigest() for doc in docs])
+                status, export = download(port, path)
+                self.assertEqual(status, 200)
+                self.assertIn(row["result"]["text"].encode(), export)
+                self.assertNotIn(sha256(bad).hexdigest().encode(), export)
+            with running_service(db) as port:
+                self.assertEqual(download(port, path), (200, export))
+            ask.assert_not_called()
+        with self.assertRaises(DocxError):
+            read_docx(styled("<w:strike/>"))
 
     def test_one_batch_three_word_originals_reopen_workbench_sources_and_export(self):
         docs = (document(LONG_PROSE, "负责人：甲"), document("旧负责人：丙", "备注：负责人：丁"),
