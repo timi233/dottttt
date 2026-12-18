@@ -1,8 +1,6 @@
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
-// Source-only enrolled single-turn pilot. A trusted adapter owns dispatch,
-// cancels each request on retirement and passes the actual response URL,
-// status and parsed body, or null. Never mount on the stock phone surface.
+// Non-stock pilot. Trusted adapter dispatches, cancels on retirement and supplies observed receipts or null.
 const SEND = '/api/mobile/enrolled/chat/send';
 const REPLY = '/api/mobile/enrolled/chat/reply';
 const GRANT = /^[a-f0-9]{32}$/;
@@ -118,8 +116,7 @@ export function createEnrolledTextTurn(config = {}, {
       canProbe, canSend:phase === 'open' && hasText(draft),
       canRead,
       readLabel: '查看这条消息',
-      // Keep the same-operation expiry repaint even if losing focus cleared
-      // our separate scope receipt. This is never a network refresh.
+      // Local expiry repaint survives a cleared scope receipt.
       validForMs: phase === 'open' ? Math.min(lifetime(permit), scopeView.validForMs) :
         showOperation && now && operation && !operation.retired ? lifetime(operation) : 0,
     });
@@ -152,7 +149,7 @@ export function createEnrolledTextTurn(config = {}, {
     if (requested !== true || !view().canSend) return null;
     let id;
     try { id = newId(); } catch { return null; }
-    const now = current(); // injected ID generator isn't trusted to preserve the current context
+    const now = current(); // Recheck after newId().
     if (!exact(UUID, id) || phase !== 'open' || !before(permit, now) || !hasText(draft)) return null;
     const packet = {operation_id:id, text:draft, grant:permit.grant};
     operation = {id, w:permit.w, m:permit.m};
@@ -183,7 +180,7 @@ export function createEnrolledTextTurn(config = {}, {
         permit = {grant:body.grant, w, m:now.m + w - now.w};
         phase = 'open';
       } else if (turnAck) {
-        phase = 'occupied'; // never take over another tab's task
+        phase = 'occupied';
       } else unknown(kind);
       return;
     }
@@ -193,13 +190,12 @@ export function createEnrolledTextTurn(config = {}, {
       reply = body.text;
       phase = 'received';
     } else if (turnAck && body.operation_id === operation?.id) {
-      if (body.state === 'complete') phase = kind === 'send' ? 'result_waiting' : 'unavailable'; // no reply body
+      if (body.state === 'complete') phase = kind === 'send' ? 'result_waiting' : 'unavailable';
       else phase = body.state;
     } else unknown(kind);
   }
 
-  // A temporary network loss, same-page background or new scope check clears
-  // plaintext and old callbacks but preserves the exact ID until its TTL.
+  // Clear plaintext and callbacks, retain the unexpired operation ID.
   function clearTextView() {
     if (phase === 'closed' || phase === 'revoked') return;
     const kind = pending?.kind;
