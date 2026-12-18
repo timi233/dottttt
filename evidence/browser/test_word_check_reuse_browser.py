@@ -47,6 +47,12 @@ class WordCheckReuseBrowser(TestCase):
                                           and response.request.method == "POST") as created:
                     page.locator("#create").click()
                 source = created.value.json()["batch_id"]
+                # A 201 reaches Playwright before the page consumes it and clears
+                # the picker. A hidden file input is still enabled and settable.
+                current = page.locator(f'li[data-task-id="{source}"] button')
+                expect(current).to_have_attribute("aria-current", "true")
+                expect(page.locator("#counts")).to_have_text("已就绪 0 / 3")
+                expect(page.locator("#picker")).to_be_visible()
                 expect(page.locator("#picker")).to_be_enabled()
                 page.locator("#picker").set_input_files(files)
                 page.locator("#upload").click()
