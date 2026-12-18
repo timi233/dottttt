@@ -1084,6 +1084,16 @@ class AssistantWindow:
         frame, title, box, detail = self.panels[key]
         rows = self.snapshot.get(key) or []
         previous = getattr(box, "_focus_id", None)
+        alert_top, selected_visible = None, False
+        if key == "alerts":
+            # Rebuilding a Tk Listbox resets both its viewport and its active
+            # keyboard row, even when the selection is restored separately.
+            ids = getattr(box, "_alert_ids", ())
+            if ids:
+                alert_top = ids[box.nearest(0)]
+                selected = box.curselection()
+                selected_visible = bool(selected and box.bbox(selected[0]))
+            box._alert_ids = [row_id(r) for r in rows]
         box.delete(0, "end")
         # A disappeared alert must not transfer a second click to its neighbor.
         choice = None if key == "alerts" and previous is not None else 0
@@ -1094,8 +1104,15 @@ class AssistantWindow:
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
+        if key == "alerts" and alert_top in box._alert_ids:
+            box.yview(box._alert_ids.index(alert_top))
         if rows and choice is not None:
             box.selection_set(choice)
+            if key == "alerts":
+                box.activate(choice)
+                box.selection_anchor(choice)
+                if selected_visible:
+                    box.see(choice)
             if key == "followups":
                 box.activate(choice)
                 box.see(choice)

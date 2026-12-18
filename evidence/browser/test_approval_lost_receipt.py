@@ -30,13 +30,40 @@ OWNER_FILE = b"Synthetic owner file; never overwrite.\n"
 OWNER_REPLACEMENT = b"Synthetic later owner replacement; never overwrite.\n"
 READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]+)/  \[offline\]\r?$", re.M)
 
+DRAFT_STILL_UNCERTAIN = "本机当前仍显示待审批，但上一次决定可能尚在处理。请稍后核对，不要重复提交。"
+PAUSE_DRAFT_COMMIT = """
+import sys
+from pathlib import Path
+from time import monotonic, sleep
+
+sys.path.insert(0, sys.argv[2])
+from assistant_store import AssistantStore
+from server import serve
+
+workspace = Path(sys.argv[1])
+original = AssistantStore.decide
+
+def decide(self, key, approve):
+    (workspace / 'decision-arrived').write_text(key, encoding='ascii')
+    deadline = monotonic() + 25
+    while not (workspace / 'decision-release').exists():
+        if monotonic() >= deadline:
+            raise AssertionError('test did not release the received decision')
+        sleep(.01)
+    return original(self, key, approve)
+
+AssistantStore.decide = decide
+serve(str(workspace / 'assistant.sqlite'), port=0)
+"""
+
 
 @contextmanager
-def application(folder, lifetime):
+def application(folder, lifetime, *, hold_draft=False):
     logfile = folder / f"instance-{lifetime}.log"
     with logfile.open("wb") as stream:
-        app = subprocess.Popen([sys.executable, "-B", "-u", str(ROOT / "server.py"),
-                                "--db", str(folder / "assistant.sqlite"), "--port", "0"],
+        cli = (["-c", PAUSE_DRAFT_COMMIT, str(folder), str(ROOT)] if hold_draft else
+               [str(ROOT / "server.py"), "--db", str(folder / "assistant.sqlite"), "--port", "0"])
+        app = subprocess.Popen([sys.executable, "-B", "-u", *cli],
                                stdout=stream, stderr=subprocess.STDOUT, cwd=folder,
                                env={**os.environ, "HOME": str(folder), "USERPROFILE": str(folder),
                                     "PYTHONUTF8": "1"})
@@ -344,6 +371,154 @@ def verify_interrupted_decisions(browser, folder):
         assert action_records(native)["已有文件"]["written_at"] is None
 
 
+
+def verify_draft_decision_recovery(browser, folder):
+    """A committed draft decision survives a lost receipt without posting it again."""
+    with application(folder, 1) as (port, _app):
+        native = DesktopClient(port)
+        first, second, third = [native.request(BASE + "/drafts", {"text": text})
+                                for text in ("合成一号", "合成二号", "合成三号")]
+        with action_page(browser, port) as (page, origin, _action_writes):
+            page.locator("#draftCount").click()
+            decisions, reads = [], []
+            path = origin + BASE + "/drafts"
+            page.on("request", lambda r: decisions.append(r.post_data_json)
+                    if r.url == path and r.method == "POST" else None)
+            card = lambda row: page.locator("#drafts li").filter(has=page.get_by_text(row["text"], exact=True))
+            def lose_commit(route):
+                response = route.fetch(timeout=6000, max_redirects=0)
+                try:
+                    assert response.ok and response.json()["state"] == "rejected"
+                finally:
+                    response.dispose()
+                route.abort("aborted")
+            def read_unavailable(route):
+                assert route.request.method == "GET"
+                reads.append(True)
+                route.abort("aborted")
+            page.route(origin + BASE, read_unavailable)
+            page.route(path, lose_commit, times=1)
+            card(first).get_by_role("button", name="拒绝", exact=True).click()
+            check = card(first).get_by_role("button", name="核对草稿状态")
+            expect(check).to_be_visible()
+            expect(card(first).get_by_role("button")).to_have_count(1)
+            assert decisions == [{"id": first["id"], "approve": False}] and reads == [True]
+            assert next(r for r in native.request(BASE)["drafts"] if r["id"] == first["id"])["state"] == "rejected"
+            page.unroute(origin + BASE, read_unavailable)
+            # An altered creation identity does not bind to this decision.
+            wrong = native.request(BASE)
+            wrong["drafts"] = [{**r, "created_at": "wrong"} if r["id"] == first["id"] else r for r in wrong["drafts"]]
+            page.route(origin + BASE, lambda route: route.fulfill(json=wrong), times=1)
+            with page.expect_request_finished(lambda r: r.url == origin + BASE): check.click()
+            expect(check).to_be_visible()
+            check.click()
+            expect(card(first).get_by_text("已拒绝", exact=True)).to_be_visible()
+            expect(card(first).get_by_role("button")).to_have_count(0)
+            expect(card(first).get_by_role("link")).to_have_count(0)
+            assert len(decisions) == 1
+            # A list request begun before the next decision is held until after
+            # its POST receipt. There must be no second decision or stale buttons.
+            held = []
+            def hold_old(route):
+                held.append(route)
+                page.evaluate("window.__oldDraftListHeld = true")
+            page.route(origin + BASE, hold_old, times=1)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_function("window.__oldDraftListHeld === true", timeout=6000)
+            old_route, = held
+            old = old_route.fetch(timeout=6000, max_redirects=0)
+            try:
+                assert old.ok and next(x for x in old.json()["drafts"] if x["id"] == second["id"])["state"] == "pending"
+                old_body = old.body()
+            finally:
+                old.dispose()
+            # Valid approval receipt is sufficient without any further list read.
+            page.route(origin + BASE, read_unavailable)
+            card(second).get_by_role("button", name="批准", exact=True).click()
+            expect(card(second).get_by_role("link", name="下载交付物")).to_be_visible()
+            assert decisions[-1] == {"id": second["id"], "approve": True} and len(decisions) == 2
+            with page.expect_request_finished(lambda r: r.url == origin + BASE):
+                old_route.fulfill(status=200, content_type="application/json", body=old_body)
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            expect(card(second).get_by_role("link", name="下载交付物")).to_be_visible()
+            expect(card(second).get_by_role("button")).to_have_count(0)
+            assert reads == [True] and len(decisions) == 2
+            # A dropped request takes the same read-only path, not a hidden replay.
+            page.unroute(origin + BASE, read_unavailable)
+            page.route(path, lambda route: route.abort("aborted"), times=1)
+            card(third).get_by_role("button", name="拒绝", exact=True).click()
+            expect(page.locator("#notice")).to_have_text(DRAFT_STILL_UNCERTAIN)
+            expect(card(third).get_by_role("button", name="核对草稿状态")).to_be_visible()
+            expect(card(third).get_by_role("button")).to_have_count(1)
+            assert len(decisions) == 3
+    with application(folder, 2) as (port, _app):
+        rows = DesktopClient(port).request(BASE)["drafts"]
+        assert {r["id"]: r["state"] for r in rows} == {
+            first["id"]: "rejected", second["id"]: "approved", third["id"]: "pending"}
+        assert not (folder / "assistant.sqlite.artifacts").exists()
+
+
+def verify_draft_pending_read_not_proof(browser, folder):
+    """The accepted POST may commit after its waiter saw the same draft pending."""
+    arrived, release = folder / "decision-arrived", folder / "decision-release"
+    with application(folder, 1, hold_draft=True) as (port, _app):
+        native = DesktopClient(port)
+        target = native.request(BASE + "/drafts", {"text": "合成延迟决定"})
+        with action_page(browser, port) as (page, origin, _action_writes):
+            page.locator("#draftCount").click()
+            path = origin + BASE + "/drafts"
+            card = page.locator("#drafts li").filter(has=page.get_by_text(target["text"], exact=True))
+            decisions, status_reads = [], []
+            page.on("request", lambda r: decisions.append(r.post_data_json)
+                    if r.url == path and r.method == "POST" else None)
+            page.on("request", lambda r: status_reads.append(True)
+                    if r.url == origin + BASE and r.method == "GET" else None)
+            # Interrupt the browser's actual fetch only after the service entered
+            # its decision handler. Do not forward, retry or synthesize this POST.
+            page.evaluate("""path => {
+                const original = window.fetch.bind(window);
+                window.fetch = (url, opts) => {
+                    if (new URL(url, location.href).href !== path || opts?.method !== 'POST')
+                        return original(url, opts);
+                    const test = new AbortController();
+                    window.interruptTestDraft = () => test.abort();
+                    return original(url, {...opts, signal: AbortSignal.any([opts.signal, test.signal])});
+                };
+            }""", path)
+            try:
+                card.get_by_role("button", name="拒绝", exact=True).click()
+                deadline = monotonic() + 6
+                while not arrived.exists() and monotonic() < deadline:
+                    page.wait_for_timeout(20)
+                assert arrived.read_text(encoding="ascii") == target["id"]
+                assert native.request(BASE)["drafts"] == [target]
+                with page.expect_response(lambda r: r.url == origin + BASE and r.status == 200):
+                    page.evaluate("window.interruptTestDraft()")
+                check = card.get_by_role("button", name="核对草稿状态")
+                expect(page.locator("#notice")).to_have_text(DRAFT_STILL_UNCERTAIN)
+                expect(check).to_be_visible()
+                expect(card.get_by_role("button")).to_have_count(1)
+                expect(card.get_by_role("link")).to_have_count(0)
+                assert len(status_reads) == 1
+                check.click()
+                expect(page.locator("#notice")).to_have_text(DRAFT_STILL_UNCERTAIN)
+                expect(check).to_be_visible()
+                assert len(status_reads) == 2 and native.request(BASE)["drafts"] == [target]
+            finally:
+                release.touch()
+            deadline = monotonic() + 6
+            terminal = {**target, "state": "rejected"}
+            while native.request(BASE)["drafts"] != [terminal] and monotonic() < deadline:
+                page.wait_for_timeout(20)
+            assert native.request(BASE)["drafts"] == [terminal]
+            check.click()
+            expect(card.get_by_text("已拒绝", exact=True)).to_be_visible()
+            expect(card.get_by_role("button")).to_have_count(0)
+            expect(card.get_by_role("link")).to_have_count(0)
+            assert decisions == [{"id": target["id"], "approve": False}]
+            assert not (folder / "assistant.sqlite.artifacts").exists()
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="dot-approval-receipt-") as tmp, sync_playwright() as pw:
         expect.set_options(timeout=8000)
@@ -352,10 +527,14 @@ if __name__ == "__main__":
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         ])
         try:
+            with TemporaryDirectory(prefix="dot-draft-pending-") as pending:
+                verify_draft_pending_read_not_proof(browser, Path(pending))
+            with TemporaryDirectory(prefix="dot-draft-check-") as drafts:
+                verify_draft_decision_recovery(browser, Path(drafts))
             verify(browser, Path(tmp))
             with TemporaryDirectory(prefix="dot-approval-check-") as other:
                 verify_interrupted_decisions(browser, Path(other))
             print(f"PASS: Chromium {browser.version}; cancel, bound refusal, one approved file, "
-                  "read-only recovery, late snapshot, same receipt across restart, no recreation or overwrite.")
+                  "read-only recovery, late snapshot, bound draft decisions across restart, no replay or overwrite.")
         finally:
             browser.close()

@@ -1345,6 +1345,59 @@ function drawActions(rows,localId){
   }
  }
 }
+// Draft approvals are local decisions, not file-write approvals. Reconcile a
+// missing acknowledgment by reading the exact reviewed draft, never by posting again.
+const draftChecks=new Map();
+let draftRevision=0;
+const sameDraft=(r,x)=>x&&['id','text','created_at'].every(k=>r[k]===x[k]);
+function drawDrafts(){
+ const list=$('drafts'),focus=list.contains(document.activeElement)?document.activeElement.closest('li')?.dataset.draftId:null;
+ records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{
+  const phase=draftChecks.get(r.id)?.phase,status=decision(r),row=tag('div',null,'line');
+  const label=tag('small',({sending:'正在提交决定…',checking:'正在核对草稿…',unknown:'决定待核对'})[phase]||stateNames[status]||status);
+  li.dataset.draftId=r.id;label.tabIndex=-1;li.append(tag('p',textOf(r)));row.append(label);
+  if(phase==='unknown')row.append(btn('核对草稿状态',()=>decideDraft(r)));
+  if(!phase&&status==='pending')row.append(btn('批准',()=>decideDraft(r,true)),btn('拒绝',()=>decideDraft(r,false),'danger'));
+  if(!phase&&status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(r.id);link.download='approved-draft.md';row.append(link)}
+  li.append(row);
+ });
+ if(focus)Array.from(list.children).find(n=>n.dataset.draftId===focus)?.querySelector('small')?.focus({preventScroll:true});
+}
+async function decideDraft(r,approve){
+ const reading=approve===undefined,previous=draftChecks.get(r.id);
+ if(!isTaskId(r.id)||!state.drafts.some(x=>sameDraft(r,x)&&x.state==='pending')||
+    (reading?previous?.phase!=='unknown':Boolean(previous)))return;
+ const check={row:r,phase:reading?'checking':'sending'};
+ draftChecks.set(r.id,check);drawDrafts();
+ const finish=(x,message)=>{
+  ++draftRevision;draftChecks.delete(r.id);state.drafts=state.drafts.map(row=>sameDraft(r,row)?x:row);
+  renderKey='';draw();say(message);
+ };
+ if(!reading){
+  try{
+   const x=await actionRequest('/drafts',{id:r.id,approve});
+   if(sameDraft(r,x)&&x.state===(approve?'approved':'rejected')){
+    finish(x,approve?'已批准草稿。':'已拒绝草稿。');return;
+   }
+  }catch{/* A disconnected POST can still have committed. */}
+  check.phase='checking';drawDrafts();
+ }
+ let pendingAtRead=false;
+ try{
+  const snapshot=await actionRequest(''),rows=snapshot?.drafts?.filter(x=>x?.id===r.id);
+  const x=rows?.length===1?rows[0]:null;
+  if(sameDraft(r,x)){
+   if(x.state==='approved'||x.state==='rejected'){
+    finish(x,x.state==='approved'?'已核对：这份草稿已批准。':'已核对：这份草稿已拒绝。');return;
+   }
+   // A read can overtake a POST that is still running after the browser aborts.
+   pendingAtRead=x.state==='pending';
+  }
+ }catch{/* A failed read does not authorize another decision. */}
+ check.phase='unknown';drawDrafts();say(pendingAtRead?
+  '本机当前仍显示待审批，但上一次决定可能尚在处理。请稍后核对，不要重复提交。':
+  '草稿决定未确认。核对状态只读取本机记录，不会重复提交。');
+}
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy,[...unverifiedFollowups.keys()]]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
@@ -1381,16 +1434,13 @@ function draw(){
   },'danger'));li.append(row);
  });
  drawActions(state.actions);
- records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{const status=decision(r),row=tag('div',null,'line');li.append(tag('p',textOf(r)));row.append(tag('small',stateNames[status]||status));
- if(['pending','pending_approval','draft','waiting'].includes(status)){row.append(btn('批准',()=>act('drafts',{id:r.id,approve:true},'已批准草稿。')),btn('拒绝',()=>act('drafts',{id:r.id,approve:false},'已拒绝草稿。'),'danger'))}
- if(status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(idOf(r));link.download='approved-draft.md';row.append(link)}
- li.append(row)});
+ drawDrafts();
  $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintTurnReceipt();
 }
 async function refresh(signal){
- const rev=++version,actionsAt=actionRevision;
+ const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
  let d;
  try{d=await api('',undefined,signal)}catch(error){if(rev===version)throw error;return}
  if(rev!==version)return;
@@ -1399,7 +1449,12 @@ async function refresh(signal){
  const first=!state.ready;
  if(first&&$('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
-  if(k==='actions'&&actionsAt!==actionRevision)continue;
+  if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
+  if(k==='drafts'&&draftChecks.size){
+   const rows=Array.isArray(d.drafts)?d.drafts:[];
+   state.drafts=[...Array.from(draftChecks.values(),check=>check.row),...rows.filter(r=>!draftChecks.has(r.id))];
+   continue;
+  }
   const next=Array.isArray(d[k])?d[k]:[];
   if(k==='memory'&&state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
   state[k]=next;

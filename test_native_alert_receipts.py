@@ -95,3 +95,77 @@ class NativeAlertReceipt(TestCase):
             root.destroy()
             app = root = frame = box = button = None
             gc.collect()
+
+    def test_new_result_after_reopen_keeps_keyboard_on_selected_unread(self):
+        import os
+        import sys
+        from evidence.desktop import test_ordinary_memory_native as native
+        if sys.platform != "linux" or not os.getenv("DISPLAY"):
+            self.skipTest("private native X11 required")
+        db = Path(self.enterContext(TemporaryDirectory())) / "synthetic.sqlite"
+        service = fixtures.TaskAlertsTests()
+        # Indistinguishable captions; only the alert ID identifies what to mark.
+        def complete(port):
+            key = service.new_task(port, "同名合成进度", expected=1)
+            service.upload(port, key)
+            service.outcome(port, key, "complete")
+            return key
+        with fixtures.running_service(db) as port:
+            target = complete(port)
+            for _ in range(11):
+                complete(port)
+            self.assertEqual(len(service.alerts(port)), 12)
+
+        ui = native.OrdinaryMemoryNative()
+        stage = 0
+        incoming = chosen_by_keyboard = browsing_top = None
+        chosen_visible = browsed_without_jump = None
+
+        def driver(app):
+            nonlocal stage, incoming, chosen_by_keyboard, chosen_visible, browsing_top, browsed_without_jump
+            if not app.snapshot or app.active:
+                return False
+            frame, _, box, _ = app.panels["alerts"]
+            row = lambda: app.selected_record("alerts")["task_id"]
+            if stage == 0:
+                app.tabs.select(frame)
+            elif stage == 1:
+                idx, = [i for i, r in enumerate(app.snapshot["alerts"]) if r["task_id"] == target]
+                self.assertGreater(idx, 7)
+                box.see(idx)
+                app.root.update_idletasks()
+                _, y, _, h = box.bbox(idx)
+                box.focus_force()
+                box.event_generate("<ButtonPress-1>", x=6, y=y+h//2)
+                box.event_generate("<ButtonRelease-1>", x=6, y=y+h//2)
+                self.assertEqual(row(), target)
+                self.assertEqual(box.index("active"), idx)
+                incoming = complete(app.api.port)
+                app.refresh()
+            elif stage == 2:
+                self.assertEqual(len(app.snapshot["alerts"]), 13)
+                self.assertEqual(row(), target)
+                box.event_generate("<KeyPress-space>")
+                chosen_by_keyboard = row()
+                chosen_visible = bool(box.bbox(box.curselection()[0]))
+                # Browsing elsewhere without changing the selection should not
+                # snap the viewport back to the selected item on the next poll.
+                box.yview(2)
+                browsing_top = app.snapshot["alerts"][box.nearest(0)]["id"]
+                app.refresh()
+            elif stage == 3:
+                browsed_without_jump = app.snapshot["alerts"][box.nearest(0)]["id"] == browsing_top
+                ui.click(frame, "标为已读")
+            else:
+                return True
+            stage += 1
+            return False
+        ui.run_app(db, driver)
+        with fixtures.running_service(db) as port:
+            unread = [r["task_id"] for r in service.alerts(port)]
+            self.assertEqual(len(set(unread)), 12)
+            self.assertNotIn(target, unread, "a keyboard read action dismissed a different task after refresh")
+            self.assertIn(incoming, unread)
+        self.assertEqual(chosen_by_keyboard, target)
+        self.assertTrue(chosen_visible)
+        self.assertTrue(browsed_without_jump)
