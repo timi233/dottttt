@@ -904,6 +904,68 @@ def verify_only_ordinary_listener(pid, port):
         "installed EXE did not own exactly the ordinary loopback listener")
 
 
+_PHONE_UIA_OUTCOMES = frozenset((
+    b"unique_invoke_available", b"unique_invoke_unavailable", b"absent", b"ambiguous",
+))
+_PHONE_UIA_READ_ONLY = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes | Out-Null
+$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($targetHwnd))
+if ($null -eq $root -or $root.Current.ProcessId -ne $targetPid -or
+    (([long]$root.Current.NativeWindowHandle -band 4294967295L) -ne $targetHwnd)) { exit 1 }
+$conditions = [System.Windows.Automation.Condition[]]@(
+    [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetPid)
+    [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button)
+    [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '手机续聊设置检查')
+)
+$children = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                          [System.Windows.Automation.AndCondition]::new($conditions))
+if ($children.Count -eq 0) { [Console]::WriteLine('absent'); exit 0 }
+if ($children.Count -ne 1) { [Console]::WriteLine('ambiguous'); exit 0 }
+$button = $children[0]
+if ($button.Current.ProcessId -ne $targetPid -or
+    $button.Current.Name -cne '手机续聊设置检查') { exit 1 }
+$available = $button.GetCurrentPropertyValue(
+    [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
+if ($available -isnot [bool]) { exit 1 }
+if ($available) { [Console]::WriteLine('unique_invoke_available') }
+else { [Console]::WriteLine('unique_invoke_unavailable') }
+"""
+
+
+def observe_installed_phone_uia(proc):
+    """Capability observation only; never open the panel or read its contents."""
+    unavailable = "probe_unavailable"
+    if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
+        return unavailable
+    pid = proc.pid
+    if type(pid) is not int or not 0 < pid <= 0x7fffffff:
+        return unavailable
+    try:
+        # The Windows enumeration verifies the handle is visible, has the
+        # exact fixture title and is owned by this still-running EXE process.
+        hwnd = window(pid, "Dottttt · 个人助手")
+        if type(hwnd) is not int or not 0 < hwnd <= 0xffffffff:
+            return unavailable
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = f"$targetPid = [int]{pid}; $targetHwnd = [long]{hwnd}\n" + _PHONE_UIA_READ_ONLY
+        result = subprocess.run(
+            [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Mta",
+             "-EncodedCommand", b64encode(script.encode("utf-16-le")).decode("ascii")],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False,
+        )
+    except (KeyError, OSError, subprocess.TimeoutExpired):
+        return unavailable
+    outcome = result.stdout.strip()
+    if result.returncode != 0 or proc.poll() is not None or outcome not in _PHONE_UIA_OUTCOMES:
+        return unavailable
+    return outcome.decode("ascii")
+
+
 def test_install(setup, tmp):
     appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
     profile.mkdir()
@@ -943,6 +1005,8 @@ def test_install(setup, tmp):
                 verify_only_ordinary_listener(p.pid, port)
                 verify_ordinary_phone_routes_absent(port)
             if first:
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print("Installed phone UIA capability: " + observe_installed_phone_uia(p))
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":
