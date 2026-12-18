@@ -221,16 +221,19 @@ class FreshWorkspace(base._OfflineBackendFixture, TestCase):
                         other.write(b"unrelated")
                 identities.append(_claim(api, held, file))
             expected = scope._Expected(self.root, tuple(identities))
-            held.enter_context(base._held_paths(self.root))
+            pristine = held.enter_context(base._held_paths(self.root))
             _, current = held.enter_context(scope._anchors(self.root, expected))
             marker = os.urandom(16)  # correlation only, never proof or a key
             with ExitStack() as bootstrap:
+                pristine()
                 db = _joined(bootstrap, sqlite3.connect, self.app, self.lease, "rw")
                 current()
                 # SQLite may allocate page one in memory at BEGIN itself.
                 if any(db.execute(f"PRAGMA {name}.page_count").fetchone() != (0,)
                        for name in ("main", "lease")):
                     raise scope._Changed("not pristine")
+                # After BEGIN the transaction may create its own rollback journals.
+                pristine()
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     for schema, role in (("main", "app"), ("lease", "lease")):
