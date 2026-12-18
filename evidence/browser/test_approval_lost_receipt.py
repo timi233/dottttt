@@ -527,13 +527,14 @@ if __name__ == "__main__":
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         ])
         try:
+            # The app resolves the database path before deriving export destinations.
             with TemporaryDirectory(prefix="dot-draft-pending-") as pending:
-                verify_draft_pending_read_not_proof(browser, Path(pending))
+                verify_draft_pending_read_not_proof(browser, Path(pending).resolve(strict=True))
             with TemporaryDirectory(prefix="dot-draft-check-") as drafts:
-                verify_draft_decision_recovery(browser, Path(drafts))
-            verify(browser, Path(tmp))
+                verify_draft_decision_recovery(browser, Path(drafts).resolve(strict=True))
+            verify(browser, Path(tmp).resolve(strict=True))
             with TemporaryDirectory(prefix="dot-approval-check-") as other:
-                verify_interrupted_decisions(browser, Path(other))
+                verify_interrupted_decisions(browser, Path(other).resolve(strict=True))
             print(f"PASS: Chromium {browser.version}; cancel, bound refusal, one approved file, "
                   "read-only recovery, late snapshot, bound draft decisions across restart, no replay or overwrite.")
         finally:
