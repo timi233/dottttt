@@ -4,6 +4,7 @@ Run: CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_ordin
 Only synthetic data; no configured model. Faults affect response delivery, not SQLite.
 """
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -189,21 +190,29 @@ def late_save_preserves_next_draft(browser, work):
         local = DesktopClient(port)
         held = []
 
-        def hold_receipt(route):
-            response = route.fetch()  # Real write to the actual offline service.
-            assert response.ok and response.json()["text"] == OLD
-            held.append((route, response))
+        def hold_post(route):
+            # Signal interception only. Do no response I/O in this callback:
+            # the main test owns the real fetch, receipt and eventual delivery.
+            held.append(route)
+            page.evaluate("window.__qaMemoryPostHeld = true")
 
-        page.route(origin + NOTES, hold_receipt, times=1)
+        page.route(origin + NOTES, hold_post, times=1)
         field.fill(OLD)
-        with page.expect_request(origin + NOTES):
-            save.click()
-        # Keep typing while the first acknowledged write is still in flight.
+        save.click()
+        page.wait_for_function("window.__qaMemoryPostHeld === true", timeout=6000)
+        route, = held
+        assert route.request.method == "POST" and route.request.post_data_json == {"text": OLD}
+        response = route.fetch(max_redirects=0, timeout=6000)
+        try:
+            status, content_type, body = response.status, response.headers["content-type"], response.body()
+        finally:
+            response.dispose()
+        assert status == 200 and json.loads(body)["text"] == OLD
+        # The actual write has committed, but the browser has not received it.
         field.fill(EDIT)
         disabled_during_save = save.is_disabled()
         assert [row["text"] for row in local.request(BASE)["memory"]] == [OLD]
-        assert len(held) == 1
-        held[0][0].fulfill(response=held[0][1])
+        route.fulfill(status=status, content_type=content_type, body=body)
         memory_rows(page, [OLD])
         expect(field).to_have_value(EDIT)
         expect(page.locator("#notice")).to_have_text("上一条记忆已保存。输入框里的内容尚未保存。")

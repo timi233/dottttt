@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
-from queue import Queue
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
@@ -127,19 +126,9 @@ class MobileModelCoordinatorTests(unittest.TestCase):
         self.assertEqual(len(self.seen), 1)
 
     def test_revoke_and_regrant_during_blocked_provider_is_immediate_and_prevents_write(self):
-        entered, resume, revoked = Event(), Event(), Event()
-        result = Queue()
+        revoked = Event()
+        observations = []
         request = self.request()
-        def slow(context):
-            if self.gate.locked():
-                return ""
-            entered.set()
-            if not resume.wait(3):
-                return ""
-            return self.provider(context)
-        service = self.coordinator(local_provider=slow)
-        worker = Thread(target=lambda: result.put(service.submit(request)), daemon=True)
-        worker.start()
         def revoke():
             with self.gate:
                 self.authorized[self.a].remove(A)
@@ -147,23 +136,29 @@ class MobileModelCoordinatorTests(unittest.TestCase):
                 # A real second SQLite owner can write while inference blocks.
                 other = self.open_store()
                 other.save_memory("合成的并发本机关联更新")
-                revoked.set()
+            revoked.set()  # status probes must not merely observe the gate as busy
         owner = Thread(target=revoke, daemon=True)
-        try:
-            self.assertTrue(entered.wait(2))
+        def slow(context):
+            if self.gate.locked():
+                return ""
+            # Measure revocation during inference, not SQLite admission before it.
             owner.start()
-            self.assertTrue(revoked.wait(2), "provider held authority or workspace transaction")
-            self.assertTrue(result.empty())
-            self.assertIsNone(service.status(request))
-            self.assertIsNone(service.status(replace(request, origin_binding=REFRESHED)))
+            if not revoked.wait(2):
+                return ""
+            observations.append((service.status(request),
+                                 service.status(replace(request, origin_binding=REFRESHED))))
+            return self.provider(context)
+        service = self.coordinator(local_provider=slow)
+        try:
+            result = service.submit(request)
         finally:
-            resume.set()
-            worker.join(3)
             if owner.ident is not None:
                 owner.join(3)
-        self.assertFalse(worker.is_alive())
+        self.assertIsNotNone(owner.ident, "did not reach the provider with the gate released")
         self.assertFalse(owner.is_alive())
-        self.assertIsNone(result.get(timeout=2))
+        self.assertEqual(observations, [(None, None)], "expected concurrent revoke, write and denied reads")
+        self.assertEqual(self.seen, [(({"role": "user", "text": request.text},), ())])
+        self.assertIsNone(result)
         self.assertEqual(self.message_rows(), [("user", request.text)])
 
     def test_restart_never_resumes_and_explicit_continuation_uses_exact_count_and_text(self):
