@@ -10,7 +10,7 @@ from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import get_ident, local
+from threading import Lock, get_ident, local
 from time import monotonic
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -82,38 +82,62 @@ def trace_first_turn(test):
 
         def dispatched(service, method, path, *args, **kwargs):
             # Other fixture reads use a separate client; trace only server writes.
-            if method == "POST":
+            if method == "POST" and getattr(wire, "ours", False):
                 observe("handling", method, path)
             result = handle(service, method, path, *args, **kwargs)
-            if method == "POST":
+            if method == "POST" and getattr(wire, "ours", False):
                 observe("handled", method, path)
             return result
 
-        # Keep server-side detail limited to this fixture's ordinary tracked
-        # POST. Initial snapshots, scheduler reads and direct verification
-        # clients must not get attributed to the browser's write.
+        # The first send has two different POSTs. Never attribute a pending
+        # creation to the later tracked turn, or to an unrelated service.
         exact_turn = re.compile(re.escape(BASE) + r"/threads/[a-f0-9]{32}/turns")
         wire = local()
-        handler_ident = None
+        workers, observed, worker_guard = {"create": set(), "turn": set()}, set(), Lock()
         receive, reply = Handler.do_POST, Handler.reply
 
         def post(handler):
-            nonlocal handler_ident
-            if handler.server.server_port != self.port or not exact_turn.fullmatch(handler.path):
+            if handler.server.server_port != self.port:
                 return receive(handler)
-            handler_ident = get_ident()
-            wire.turn = True
-            note("turn-wire-enter")
+            wire.ours = True
+            try:
+                return local_post(handler)
+            finally:
+                del wire.ours
+
+        def local_post(handler):
+            kind = ("create" if handler.path == BASE + "/threads" else
+                    "turn" if exact_turn.fullmatch(handler.path) else None)
+            if kind is None:
+                return receive(handler)
+            ident = get_ident()
+            with worker_guard:
+                workers[kind].add(ident)
+                observed.add(kind)
+            wire.kind = kind
+            note(kind + "-wire-enter")
             try:
                 return receive(handler)
             finally:
-                note("turn-wire-exit")
-                handler_ident = None
-                wire.turn = False
+                note(kind + "-wire-exit")
+                with worker_guard:
+                    workers[kind].discard(ident)
+                del wire.kind
+
+        def worker_snapshot(kind):
+            with worker_guard:
+                ids = workers[kind]
+                if len(ids) > 1:
+                    return "multiple active handlers"
+                if not ids and kind in observed:
+                    return "handler exited"
+                return _stack(next(iter(ids), None))
 
         def phase(label, call, *args, **kwargs):
-            if not getattr(wire, "turn", False):
+            kind = getattr(wire, "kind", None)
+            if not kind:
                 return call(*args, **kwargs)
+            label = kind + "-" + label
             note(label + "-enter")
             try:
                 result = call(*args, **kwargs)
@@ -124,14 +148,16 @@ def trace_first_turn(test):
             return result
 
         def responded(handler, status, body, *args, **kwargs):
-            return phase(f"turn-reply-{status}", reply, handler, status, body, *args, **kwargs)
+            return phase(f"reply-{status}", reply, handler, status, body, *args, **kwargs)
 
-        def store_checkpoint(operation):
+        def store_checkpoint(operation, kind):
             original = getattr(AssistantStore, operation)
 
             @wraps(original)
             def checkpoint(*args, **kwargs):
-                return phase("turn-store-" + operation, original, *args, **kwargs)
+                if getattr(wire, "kind", None) != kind:
+                    return original(*args, **kwargs)
+                return phase("store-" + operation, original, *args, **kwargs)
 
             return checkpoint
 
@@ -139,14 +165,19 @@ def trace_first_turn(test):
             stack.enter_context(patch.object(ServiceAPI, "handle", dispatched))
             stack.enter_context(patch.object(Handler, "do_POST", post))
             stack.enter_context(patch.object(Handler, "reply", responded))
-            for operation in ("begin_turn", "claim_turn", "complete_turn", "history"):
-                stack.enter_context(patch.object(AssistantStore, operation, store_checkpoint(operation)))
+            # _insert starts after the write transaction was admitted, and
+            # returns before commit. Its return alone never proves persistence.
+            for kind, ops in (("create", ("new_thread", "_insert")),
+                              ("turn", ("begin_turn", "claim_turn", "complete_turn", "history"))):
+                for op in ops:
+                    stack.enter_context(patch.object(AssistantStore, op, store_checkpoint(op, kind)))
             try:
                 return test(self)
             except Exception as error:
                 note("test-failed")
                 error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "
-                               f"tracked POST worker at failure: {_stack(handler_ident)}")
+                               f"create POST worker at failure: {worker_snapshot('create')}; "
+                               f"tracked POST worker at failure: {worker_snapshot('turn')}")
                 raise
     return exercise
 
