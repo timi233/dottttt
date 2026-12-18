@@ -134,6 +134,7 @@ jobs:
       - name: Verify install, native window, Web handoff, restart and uninstall
         run: python windows/windows_smoke.py "$env:DOT_QA_INSTALLER"
       - name: Verify native owner phone authorization, browser status and composer on disposable TLS
+        id: mobile_edge
         shell: pwsh
         run: |
           $edge = Join-Path "${env:ProgramFiles(x86)}" "Microsoft/Edge/Application/msedge.exe"
@@ -190,9 +191,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/browser/test_keyboard_entry_browser.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify source Web approval recovery and late decisions with Edge on synthetic loopback
-        timeout-minutes: 3
-        run: python -B -m evidence.browser.test_approval_lost_receipt
       # In addition to, not instead of, the real desktop EXE smoke above.
       # Exercise shipped Python modules + static payload with a test-only opt-in host.
       - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
@@ -209,3 +207,9 @@ jobs:
         env:
           DOT_STAGED_SHA256: ${{ steps.staged.outputs.sha256 }}
         run: python -IB windows/installer_identity.py verify --commit "$env:GITHUB_SHA" --expected-sha256 "$env:DOT_STAGED_SHA256"
+      # Collect source approval evidence even if another browser scenario fails.
+      # A failed assertion still fails the job, and cancelled runs do not start it.
+      - name: Verify source Web approval recovery and late decisions with Edge on synthetic loopback
+        if: ${{ !cancelled() && steps.mobile_edge.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python -B -m evidence.browser.test_approval_lost_receipt
