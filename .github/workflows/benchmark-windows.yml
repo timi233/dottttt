@@ -190,6 +190,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/browser/test_keyboard_entry_browser.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify source Web approval recovery and late decisions with Edge on synthetic loopback
+        timeout-minutes: 3
+        run: python -B -m evidence.browser.test_approval_lost_receipt
       # In addition to, not instead of, the real desktop EXE smoke above.
       # Exercise shipped Python modules + static payload with a test-only opt-in host.
       - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
