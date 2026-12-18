@@ -1,7 +1,7 @@
 """Windows acceptance for an actually built installer. Dedicated temporary profile only."""
 import argparse
 from base64 import b64encode
-from contextlib import closing
+from contextlib import closing, contextmanager
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -880,6 +880,30 @@ def test_installed_model_settings(setup, tmp):
         until(lambda: not app.exists(), "model fixture uninstalled")
 
 
+@contextmanager
+def installed_desktop(app, port, env, tmp):
+    proc = subprocess.Popen([str(app), "--port", str(port)], env=env, cwd=tmp)
+    try:
+        until(lambda: window(proc.pid, "Dottttt · 个人助手"), "installed GUI started")
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=15)
+
+
+def verify_only_ordinary_listener(pid, port):
+    """Snapshot only this EXE's listening TCP endpoints, IPv4 and IPv6."""
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    cmd = ("$ErrorActionPreference='Stop'; "
+           f"Get-NetTCPConnection -State Listen -OwningProcess {int(pid)} | "
+           "ForEach-Object { '{0}:{1}' -f $_.LocalAddress,$_.LocalPort }")
+    listeners = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", cmd],
+                               check=True, capture_output=True, text=True, timeout=20)
+    assert listeners.stdout.splitlines() == [f"127.0.0.1:{port}"], (
+        "installed EXE did not own exactly the ordinary loopback listener")
+
+
 def test_install(setup, tmp):
     appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
     profile.mkdir()
@@ -900,19 +924,25 @@ def test_install(setup, tmp):
     worksheet = None
     inline = None
 
+    first_thread_id = None
+
     def cycle(phase, evidence=None):
-        nonlocal chronology, worksheet, inline
+        nonlocal chronology, worksheet, inline, first_thread_id
         first = phase == "collect"
-        p = subprocess.Popen([str(app),"--port",str(port)],env=env,cwd=tmp)
-        try:
-            until(lambda: window(p.pid,"Dottttt · 个人助手"), "installed GUI started")
+        if first:
+            assert not any(profile.iterdir()), "first ordinary launch requires a genuinely empty LOCALAPPDATA"
+        with installed_desktop(app, port, env, tmp) as p:
             snapshot = api(port)
             assert snapshot["model_enabled"] is False
             assert not first or snapshot["threads"] == []
             if not first:
+                assert [r["id"] for r in snapshot["threads"] if r["title"] == marker] == [first_thread_id], (
+                    "restart lost or replaced the original synthetic thread")
                 assert len([r for r in snapshot["reminders"] if r["text"] == PROPOSAL_TEXT]) == 1
-            if first:
+            if phase in ("collect", "dismiss"):  # fresh install and normal restart (no reinstall)
+                verify_only_ordinary_listener(p.pid, port)
                 verify_ordinary_phone_routes_absent(port)
+            if first:
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":
@@ -926,6 +956,8 @@ def test_install(setup, tmp):
                 installed_xlsx.verify_restart(port, worksheet)
                 installed_chat_batch.verify_restart(port, inline)
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
+            if first:
+                first_thread_id = thread["id"]
             turns = api(port, "/api/assistant/threads/"+thread["id"])["messages"]
             assert [m["text"] for m in turns if m["role"]=="user"] == [marker,"synthetic-web-follow-up"]
             close_owned_window(p.pid,"Dottttt · 个人助手")
@@ -937,10 +969,6 @@ def test_install(setup, tmp):
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1",port)) != 0, "service remained after explicit exit"
             return evidence
-        finally:
-            if p.poll() is None:
-                p.terminate()
-                p.wait(timeout=15)
 
     def uninstall():
         before = db.read_bytes()
@@ -1001,7 +1029,19 @@ def test_install(setup, tmp):
     print("Packaged startup recovery: distinct port, unreadable-data and workspace-lock "
           "dialogs; no foreign listener contacted, original bytes and holder preserved.")
 
-    # Explicit relaunch on the same port (no hidden retry) must now succeed.
+    # Preserve explicit recovery of the very profile/port that failed above.
+    with installed_desktop(app, port, env, tmp) as recovered:
+        assert api(port)["model_enabled"] is False and db.is_file()
+        close_owned_window(recovered.pid, "Dottttt · 个人助手")
+        close_owned_window(recovered.pid, "Dottttt · 本机服务")
+        assert recovered.wait(timeout=20) == 0
+
+    # Neither the installer, an earlier EXE, nor a preparatory SQLite connection
+    # has touched this separate LOCALAPPDATA. Reuse it for the usual four cycles.
+    profile = tmp / "First normal launch profile"
+    profile.mkdir()  # exclusive, no application directories or permission changes
+    env = {**env, "LOCALAPPDATA": str(profile)}
+    db = profile / "Dottttt" / "data" / "assistant.sqlite"
     task_id = cycle("collect")
     uninstall()
     subprocess.run(args,check=True,timeout=120)
@@ -1015,6 +1055,8 @@ def test_install(setup, tmp):
     # and that uninstall left a readable, unchanged SQLite database.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as read:
         assert read.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert read.execute("SELECT id FROM assistant_threads WHERE title=?",
+                            (marker,)).fetchall() == [(first_thread_id,)]
         assert read.execute("SELECT id,outcome,state FROM assistant_task_alerts WHERE task_id=?",
                             (task_id,)).fetchall() == [(evidence.alert["id"], "complete", "dismissed")]
     print("Windows package verified: per-user install, isolated PATH, native window and Tk action, "
