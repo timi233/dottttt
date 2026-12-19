@@ -10,7 +10,7 @@ from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock, get_ident, local
+from threading import Lock, Timer, get_ident, local
 from time import monotonic
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -94,7 +94,16 @@ def trace_first_turn(test):
         exact_turn = re.compile(re.escape(BASE) + r"/threads/[a-f0-9]{32}/turns")
         wire = local()
         workers, observed, worker_guard = {"create": set(), "turn": set()}, set(), Lock()
+        create_sample = None
         receive, reply = Handler.do_POST, Handler.reply
+
+        def sample_create(ident):
+            # Take a bounded stack-only snapshot during the 5s browser gate.
+            # By the time Playwright reports failure the handler may have exited.
+            nonlocal create_sample
+            with worker_guard:
+                if ident in workers["create"] and create_sample is None:
+                    create_sample = _stack(ident)
 
         def post(handler):
             if handler.server.server_port != self.port:
@@ -112,13 +121,20 @@ def trace_first_turn(test):
                 return receive(handler)
             ident = get_ident()
             with worker_guard:
+                sample_first_create = kind == "create" and kind not in observed
                 workers[kind].add(ident)
                 observed.add(kind)
             wire.kind = kind
             note(kind + "-wire-enter")
+            timer = Timer(2.0, sample_create, args=(ident,)) if sample_first_create else None
             try:
+                if timer is not None:
+                    timer.daemon = True
+                    timer.start()
                 return receive(handler)
             finally:
+                if timer is not None:
+                    timer.cancel()
                 note(kind + "-wire-exit")
                 with worker_guard:
                     workers[kind].discard(ident)
@@ -176,6 +192,7 @@ def trace_first_turn(test):
             except Exception as error:
                 note("test-failed")
                 error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "
+                               f"slow create sample: {create_sample or 'not observed'}; "
                                f"create POST worker at failure: {worker_snapshot('create')}; "
                                f"tracked POST worker at failure: {worker_snapshot('turn')}")
                 raise
@@ -218,7 +235,8 @@ class OrdinaryKeyboardBrowser(TestCase):
         if not chrome:
             self.skipTest("set CHROME to an installed Chromium for the real keyboard gate")
         self.path = Path(self.enterContext(TemporaryDirectory(prefix="dot-web-keys-"))).resolve()
-        self.port = self.enterContext(fixtures.running_service(self.path / "synthetic.sqlite"))
+        httpd = self.enterContext(fixtures.running_httpd(self.path / "synthetic.sqlite"))
+        self.port, self.workbench_worker = httpd.server_port, httpd.workbench.worker
         self.url = f"http://127.0.0.1:{self.port}"
         self.api = AssistantAPI(self.port)
         browser = self.enterContext(sync_playwright()).chromium.launch(executable_path=chrome, args=["--no-sandbox"])
@@ -300,8 +318,11 @@ class OrdinaryKeyboardBrowser(TestCase):
             expect(page.get_by_role("button", name="发送", exact=True)).to_be_enabled()
             self.assertFalse(self.errors)
         finally:
+            # Assertions above require these reads to stay pending. Teardown
+            # must not replace them with new DB work (GET /assistant ticks the
+            # reminder store) and hide or delay the original failure.
             for route in held:
-                route.fulfill(json=self.api.request(BASE))
+                route.abort()
 
     @trace_first_turn
     def test_first_turn_receipt_survives_failed_root_read(self):
@@ -835,7 +856,11 @@ class OrdinaryKeyboardBrowser(TestCase):
             expect(page.locator("#state")).to_have_text("已排队")
             expect(page.locator("#start")).to_be_hidden()
 
-            task = self.fixture.outcome(self.port, key, "complete")
+            def worker_at_timeout():
+                worker = self.workbench_worker
+                return _stack(worker.ident) if worker.is_alive() else "worker exited"
+
+            task = self.fixture.outcome(self.port, key, "complete", worker_at_timeout=worker_at_timeout)
             self.assertEqual([file["filename"] for file in task["files"]], ["receipt.txt"])
             self.assertEqual(posts, [upload_url, start_url])
             self.assertFalse(self.errors)

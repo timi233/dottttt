@@ -222,15 +222,22 @@ class TaskAlertsTests(unittest.TestCase):
             "data": base64.b64encode(f"synthetic {n}\n".encode()).decode(),
         })
 
-    def outcome(self, port, key, code):
+    def outcome(self, port, key, code, *, worker_at_timeout=None):
         end = time.monotonic() + 5
+        reads, last = 0, "not observed"
         while time.monotonic() < end:
             row = self.request(port, "/api/tasks/" + key)
+            reads += 1
             if row["state"] in ("complete", "failed"):
                 self.assertEqual(row["state"], code)
                 return row
+            last = row["state"] if row["state"] in ("collecting", "queued", "running") else "unrecognized"
             time.sleep(.02)
-        self.fail("Task did not finish in five seconds")
+        # Report only this task's existing reads, never an extra read/write.
+        # The service worker's sampled stack is not proof it owns this task.
+        detail = f"; service worker at deadline: {worker_at_timeout()}" if worker_at_timeout else ""
+        self.fail(f"Task did not finish in five seconds; completed GETs={reads}; "
+                  f"last observed state={last}{detail}")
 
     def alerts(self, port):
         return self.request(port, "/api/assistant")["alerts"]

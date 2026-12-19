@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -12,16 +13,20 @@ import unittest
 
 BASE = "/api/assistant"
 _CHILD = """
-from pathlib import Path
 import sys
-from threading import Thread
-from time import monotonic
+from time import monotonic, process_time
 
-began = monotonic()
+# On the supported Python versions monotonic() shares its epoch across
+# processes. This is the parent's launch origin, not the child's entry time.
+began = float(sys.argv[3])
 
 def stage(label):
-    print(f"fixture: +{monotonic() - began:.3f}s {label}", file=sys.stderr, flush=True)
+    print(f"fixture: +{monotonic() - began:.3f}s cpu={process_time():.3f}s {label}",
+          file=sys.stderr, flush=True)
 
+stage("child entered")
+from pathlib import Path
+from threading import Thread
 stage("importing server")
 import server
 stage("server imported")
@@ -78,11 +83,14 @@ def local_app(db):
     with TemporaryDirectory() as control:
         ready = Path(control) / "port"
         log_path = Path(control) / "startup.log"
+        began = time.monotonic()
         with log_path.open("wb") as log, subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready)],
+            [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready), str(began)],
             cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE,
             stdout=log, stderr=subprocess.STDOUT,
         ) as child:
+            returned = time.monotonic()
+
             def diagnostics():
                 # Independent reader: do not move the child's output position.
                 try:
@@ -91,8 +99,10 @@ def local_app(db):
                         snapshot.seek(max(0, size - 8192))
                         excerpt = snapshot.read(8192).decode("utf-8", errors="replace").strip()
                 except OSError as exc:
-                    return f"startup log unavailable ({type(exc).__name__})"
-                return excerpt or "no child output"
+                    excerpt = f"startup log unavailable ({type(exc).__name__})"
+                return (f"parent: spawn returned +{returned - began:.3f}s; "
+                        f"sampled +{time.monotonic() - began:.3f}s\n"
+                        + (excerpt or "no child output"))
 
             completed = timed_out = False
             try:
@@ -158,9 +168,24 @@ class TestProposalHttp(unittest.TestCase):
                 # rollback journal merely to reserve a zero-byte SQLite file.
                 owner.execute("CREATE TABLE fixture_lock(v INTEGER)")
                 owner.execute("BEGIN IMMEDIATE")
-                with self.assertRaisesRegex(RuntimeError, "该数据库正被另一服务占用"):
+                with self.assertRaisesRegex(RuntimeError, "该数据库正被另一服务占用") as refused:
                     with local_app(db):
                         self.fail("service must not open another owner's workspace")
+                # Compare parent and child on ONE monotonic timeline. Process
+                # creation can return either side of the child's first marker.
+                trace = str(refused.exception)
+                parent = re.search(r"parent: spawn returned \+([0-9.]+)s; sampled \+([0-9.]+)s", trace)
+                self.assertIsNotNone(parent, trace)
+                returned, sampled = map(float, parent.groups())
+                self.assertLessEqual(returned, sampled)
+                stages = re.findall(r"fixture: \+([0-9.]+)s cpu=([0-9.]+)s ([^\r\n]+)", trace)
+                self.assertEqual([label for _, _, label in stages[:3]],
+                                 ["child entered", "importing server", "server imported"])
+                elapsed = [float(wall) for wall, _, _ in stages]
+                cpu = [float(value) for _, value, _ in stages]
+                self.assertEqual(elapsed, sorted(elapsed))
+                self.assertEqual(cpu, sorted(cpu))
+                self.assertLessEqual(elapsed[-1], sampled)
                 self.assertTrue(owner.in_transaction)
             # The refusal child has exited, never published a port and never
             # initialized App state. Check release on a fresh connection, not

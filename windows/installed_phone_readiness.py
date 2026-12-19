@@ -170,11 +170,16 @@ def _run_product_ui(profile):
             return deny(*args, **kwargs)
         return actual_readiness(*args, **kwargs)
 
-    def no_http_service(db, port, model, model_url, *, on_ready):
-        # No opt-in kwargs. The product Backend/main must choose its ordinary
-        # path. Only the HTTP boundary is replaced with a local database seam.
-        check(Path(db) == profile / "Dottttt" / "data" / "assistant.sqlite" and model is None,
+    def no_http_service(db, port, model, model_url, *, on_ready, _first_windows_data):
+        # This worker starts with a new, private *fixture* profile. Require
+        # the ordinary launcher's create-only handoff; never adopt an existing
+        # directory or accept opt-in modes. No listener or Workbench is created.
+        path = Path(db)
+        check(_first_windows_data is True and path == profile / "Dottttt" / "data" / "assistant.sqlite"
+              and model is None and model_url == launcher.DEFAULT_MODEL_URL,
               "ordinary startup did not use the isolated, default offline workspace")
+        path.parent.parent.mkdir()
+        path.parent.mkdir()
         with closing(AssistantStore(db)) as store:
             row_snapshot.extend(store.new_thread(name) for name in (TITLE, OTHER))
             baselines.append(Path(db).read_bytes())
