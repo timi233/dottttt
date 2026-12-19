@@ -8,10 +8,10 @@ from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
-import selectors
-from subprocess import PIPE, Popen, TimeoutExpired
+from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest import TestCase, main
 
 from playwright.sync_api import expect, sync_playwright
@@ -32,7 +32,10 @@ with patch("server.ask_model", side_effect=AssertionError("attachment provider c
      patch("assistant_api.AssistantAPI._model_response", side_effect=AssertionError("chat provider called")) as chat:
     with redirect_stdout(sys.stderr):
         with running_service(Path(sys.argv[1]), model=sys.argv[2] or None) as port:
-            print(port, file=sys.__stdout__, flush=True)
+            ready = Path(sys.argv[3])
+            staged = ready.with_suffix(".tmp")
+            staged.write_text(str(port), encoding="ascii")
+            staged.replace(ready)
             assert sys.stdin.readline() == "stop\n"
     workbench.assert_not_called()
     chat.assert_not_called()
@@ -41,14 +44,23 @@ with patch("server.ask_model", side_effect=AssertionError("attachment provider c
 
 @contextmanager
 def service(db, model):
-    with Popen([sys.executable, "-B", "-c", SERVICE, str(db), model],
-               stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True) as child:
+    # The installed suite starts in an empty directory without PYTHONPATH.
+    # This separate desktop fixture intentionally uses the matching checkout.
+    with TemporaryDirectory() as control, Popen(
+        [sys.executable, "-B", "-X", "utf8", "-c", SERVICE, str(Path(db).resolve()), model,
+         str(Path(control) / "port")],
+        cwd=Path(__file__).resolve().parents[2], stdin=PIPE, stdout=DEVNULL, stderr=PIPE, encoding="utf-8",
+    ) as child:
         try:
-            with selectors.DefaultSelector() as ready:
-                ready.register(child.stdout, selectors.EVENT_READ)
-                if not ready.select(timeout=15):
-                    raise AssertionError("local service did not start")
-            yield int(child.stdout.readline()), child.pid
+            ready = Path(control) / "port"
+            deadline = monotonic() + 15
+            while child.poll() is None and monotonic() < deadline:
+                if ready.is_file():
+                    break
+                sleep(0.025)
+            else:
+                raise AssertionError("local service did not start")
+            yield int(ready.read_text(encoding="ascii")), child.pid
         finally:
             try:
                 _, stderr = child.communicate("stop\n", timeout=12)
