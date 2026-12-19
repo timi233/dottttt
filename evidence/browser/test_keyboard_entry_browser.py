@@ -3,7 +3,7 @@
 Run with CHROME set to an existing Chromium executable in an isolated network.
 Only a disposable offline loopback service and synthetic records are used.
 """
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import os
 import re
 from functools import wraps
@@ -22,7 +22,7 @@ from assistant_desktop import AssistantAPI, BASE
 from assistant_store import AssistantStore
 import test_task_alerts as fixtures
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
-from server import Handler
+from server import Handler, Workbench
 
 
 def tab_to(page, locator, limit=30):
@@ -229,13 +229,78 @@ def step_workbench_clock(page):
     })()""")
 
 
+def starts_with_existing_conversation(title, *collecting_tasks):
+    """Mark prerequisites only. Browser interactions and in-scenario writes stay live."""
+    def mark(test):
+        test.existing_records = (title, collecting_tasks)
+        return test
+    return mark
+
+
+def seed_existing_records(db, title, collecting_tasks):
+    # This DB belongs only to this test. Never open an existing service/profile.
+    db.touch(exist_ok=False)
+    with ExitStack() as owners:
+        wb = (owners.enter_context(closing(Workbench(db, _defer_worker=True)))
+              if collecting_tasks else None)
+        store = owners.enter_context(closing(AssistantStore(str(db))))
+        # Use the same validated chat handler and collecting-task writer as HTTP.
+        # No workers, sockets or schedulers during setup; all owners close before boot.
+        thread = ServiceAPI(store).handle("POST", BASE + "/threads", {"title": title})["id"]
+        tasks = tuple(wb.new({"instruction": label, "expected": None})["batch_id"]
+                      for label in collecting_tasks)
+    return thread, tasks
+
+
+class ExistingKeyboardRecords(TestCase):
+    def test_preexisting_records_match_real_http_receipts(self):
+        # Preserve a distinct transport gate: a stalled live create is still a
+        # failure, not retried or reported as a keyboard/focus assertion.
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        title, labels = "Synthetic chat", ("Exact attachment", "Other attachment")
+        for mode in ("live", "existing"):
+            with self.subTest(mode=mode):
+                db = folder / (mode + ".sqlite")
+                if mode == "existing":
+                    thread, ids = seed_existing_records(db, title, labels)
+                with fixtures.running_httpd(db) as server:
+                    api = AssistantAPI(server.server_port)
+                    if mode == "live":
+                        thread = api.request(BASE + "/threads", {"title": title})["id"]
+                        with WorkbenchSeedTrace().observe() as wire:
+                            ids = tuple(wire.create(server.server_port, label, expected=None)
+                                        for label in labels)
+                    self.assertEqual([(r["id"], r["title"]) for r in api.request(BASE)["threads"]],
+                                     [(thread, title)])
+                    self.assertEqual(api.request(BASE + "/threads/" + thread)["messages"], [])
+                    self.assertEqual(api.request(BASE + "/threads/" + thread + "/task-links")["tasks"], [])
+                    self.assertEqual(api.request("/api/tasks")["tasks"], [
+                        {"batch_id": key, "instruction": label, "expected": None, "files": [],
+                         "ready": 0, "state": "collecting", "result": None, "error": None}
+                        for key, label in reversed(list(zip(ids, labels)))])
+                    self.assertEqual(len(set(ids)), 2)
+
+    def test_fixture_refuses_existing_database_without_touching_it(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "already-there.sqlite"
+        db.write_bytes(b"synthetic sentinel")
+        with self.assertRaises(FileExistsError):
+            seed_existing_records(db, "not admitted", ("not a task",))
+        self.assertEqual(db.read_bytes(), b"synthetic sentinel")
+        self.assertEqual(list(folder.iterdir()), [db])
+
+
 class OrdinaryKeyboardBrowser(TestCase):
     def setUp(self):
         chrome = os.environ.get("CHROME")
         if not chrome:
             self.skipTest("set CHROME to an installed Chromium for the real keyboard gate")
         self.path = Path(self.enterContext(TemporaryDirectory(prefix="dot-web-keys-"))).resolve()
-        httpd = self.enterContext(fixtures.running_httpd(self.path / "synthetic.sqlite"))
+        db = self.path / "synthetic.sqlite"
+        existing = getattr(getattr(self, self._testMethodName), "existing_records", None)
+        if existing is not None:
+            self.initial_thread, self.initial_tasks = seed_existing_records(db, *existing)
+        httpd = self.enterContext(fixtures.running_httpd(db))
         self.port, self.workbench_worker = httpd.server_port, httpd.workbench.worker
         self.url = f"http://127.0.0.1:{self.port}"
         self.api = AssistantAPI(self.port)
@@ -462,9 +527,10 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [expected])
         self.assertFalse(self.errors)
 
+    @starts_with_existing_conversation("Receipt-bound chat")
     def test_unknown_turn_keeps_draft_on_mismatched_status_receipt(self):
         page = self.page
-        thread = self.api.request(BASE + "/threads", {"title": "Receipt-bound chat"})["id"]
+        thread = self.initial_thread
         page.goto(self.url + "/assistant")
         expect(page.locator("#chatTitle")).to_have_text("Receipt-bound chat")
         url = self.url + BASE + "/threads/" + thread + "/turns"
@@ -621,11 +687,11 @@ class OrdinaryKeyboardBrowser(TestCase):
             for route in held:
                 route.fulfill(json=self.api.request(BASE))
 
+    @starts_with_existing_conversation("Synthetic chosen conversation",
+                                       "Exact synthetic attachment", "Unrelated synthetic attachment")
     def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
         page = self.page
-        thread = self.api.request(BASE + "/threads", {"title": "Synthetic chosen conversation"})["id"]
-        task = self.fixture.new_task(self.port, "Exact synthetic attachment", expected=None)
-        self.fixture.new_task(self.port, "Unrelated synthetic attachment", expected=None)
+        thread, (task, _unrelated) = self.initial_thread, self.initial_tasks
         page.goto(self.url + "/")
         target = page.get_by_role("button", name="收集中 · Exact synthetic attachment")
         expect(target).to_be_visible()

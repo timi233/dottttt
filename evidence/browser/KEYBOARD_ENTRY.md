@@ -35,3 +35,14 @@ session and `CHROME=/path/to/chromium python -B -m unittest -v
 synthetic loopback records. The local gate uses actual X11 Tk (not a packaged
 Windows/macOS app), Chromium, and the offline service, not a real account,
 phone, screen reader, model, IME, or real user files.
+
+The mismatched-turn-receipt and Workbench-focus cases start from an existing
+conversation (and, for Workbench, two unlinked collecting tasks). Their fixture
+uses the production writers on a new synthetic database, closes them, then
+boots the ordinary service. It does not preload any turn, task link, file,
+notification or model response. These pre-boot tasks never enter model
+execution. A separate live-HTTP control still requires real chat/task create
+receipts with their original deadlines and checks the same visible state.
+The task inserted *during* the poll, keyboard link confirmation and final
+readback still use the live service. A pass isolates keyboard behavior; it does
+not establish a Windows timing fix, installed-app readiness or phone support.
