@@ -40,7 +40,7 @@ index 83cdb7e..5c575b4 100644
      def close(self):
          with self._lock:
 diff --git a/server.py b/server.py
-index 288765a..ea7d01e 100644
+index 2aff11f..23b642b 100644
 --- a/server.py
 +++ b/server.py
 @@ -298,16 +298,20 @@ class Workbench:

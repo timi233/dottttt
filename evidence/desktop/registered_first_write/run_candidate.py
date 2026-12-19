@@ -17,11 +17,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PRE = {
     "assistant_store.py": "83cdb7e2b369a9f314fc402fb773d551a02cf74e",
-    "server.py": "288765a45a6831d638e81e71c43c89904d9a512b",
+    "server.py": "2aff11f83835c235c973c7f9b4d74f0b37eb6221",
 }
 POST = {
     "assistant_store.py": "5c575b45047c6a5c180f1448de8c02911e0ba734",
-    "server.py": "ea7d01e9376a2ad10a43b1918bf81c00a68c1981",
+    "server.py": "23b642bb2acce9a848f70f52c97ed1ca7f9c44bb",
     "mobile_windows_ordinary_connection_candidate.py": "896e7a782a196dd2f579c4ddca1b173d347739e1",
 }
 BASE_HELPERS = (
@@ -53,7 +53,7 @@ def stage(overlay):
         require(blob(data) == expected, "base changed: review candidate before testing " + name)
         (overlay / name).write_bytes(data)
     for source, name, digest in (
-        ("seams.patch", "seams.patch", "0704c81f274428b161ac84057e6f6165d6cf7b7dfbc1e8b8ddd22d3c0587141a"),
+        ("seams.patch", "seams.patch", "0bcae6011c06b77d2edc6c89c423ff4fea6abab6766752a8f9186df1c3049424"),
         ("paired.py.in", "paired.py", "ea6fb993eafe9dcf7c1259b5225627923a9df7d75283228fbc060a7fdc3dddd8"),
     ):
         data = normalized(HERE / source)

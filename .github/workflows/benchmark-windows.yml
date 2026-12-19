@@ -143,6 +143,7 @@ jobs:
           "sha256=$before" >> $env:GITHUB_OUTPUT
           "DOT_QA_INSTALLER=windows-output/qa-$env:GITHUB_SHA/Dottttt-Setup-x64.exe" >> $env:GITHUB_ENV
       - name: Verify install, native window, Web handoff, restart and uninstall
+        id: installed_smoke
         run: python windows/windows_smoke.py "$env:DOT_QA_INSTALLER"
       - name: Verify native owner phone authorization, browser status and composer on disposable TLS
         id: mobile_edge
@@ -198,16 +199,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # In addition to, not instead of, the real desktop EXE smoke above.
       # Exercise shipped Python modules + static payload with a test-only opt-in host.
+      # A separate source-browser failure still fails the job, but must not
+      # suppress these checks on the already-verified disposable installer.
       - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
+        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' && steps.mobile_edge.outcome == 'success' }}
         shell: pwsh
         run: |
           python -B windows/installed_attachment_edge.py --installer "$env:DOT_QA_INSTALLER"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify installed phone readiness stays local and closes cleanly
+        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' }}
         run: python -B windows/installed_phone_readiness.py --installer "$env:DOT_QA_INSTALLER"
       - name: Verify installed local-model preference and truthful native offline mode
+        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' }}
         run: python -B windows/windows_smoke.py --local-model-only "$env:DOT_QA_INSTALLER"
       - name: Recheck the exact staged installer and manifest after all installation tests
+        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' && steps.staged.outcome == 'success' }}
         shell: pwsh
         env:
           DOT_STAGED_SHA256: ${{ steps.staged.outputs.sha256 }}
