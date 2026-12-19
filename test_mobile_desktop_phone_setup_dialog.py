@@ -407,6 +407,87 @@ class NativeSetupPreviewTk(unittest.TestCase):
              patch.object(launcher, "run_trusted_mobile_desktop", side_effect=AssertionError("no enablement")):
             yield
 
+    def test_devices_menu_reuses_disabled_unavailable_and_blank_selection(self):
+        menu = tk.Menu(self.root)
+        self.window.add_phone_setup_menu(menu)
+        devices = self.root.nametowidget(menu.entrycget(1, "menu"))
+        self.assertEqual(devices.entrycget(0, "label"), "手机续聊设置检查")
+        self.assertEqual(menu.entrycget(1, "label"), "设备(D)")
+        self.assertEqual(int(menu.entrycget(1, "underline")), 3)
+        self.assertEqual(devices.index("end"), 0)
+        original = self.app.threads()
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as picker, \
+             patch.object(dialog, "check_desktop_phone_readiness") as checks, \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            self.window.mobile_button.state(["disabled"])
+            devices.invoke(0)  # Even before the native menu mirrors the disabled state.
+            self.assertIsNone(self.window._phone_setup_dialog)
+            devices.tk.call(devices.cget("postcommand"))
+            self.assertEqual(devices.entrycget(0, "state"), "disabled")
+            self.window.mobile_button.state(["!disabled"])
+            devices.tk.call(devices.cget("postcommand"))
+            self.assertEqual(devices.entrycget(0, "state"), "normal")
+            self.window._phone_setup_context = lambda _id: None
+            devices.invoke(0)
+            self.assertIsNone(self.window._phone_setup_dialog)
+            self.assertIn("本次未发起配对", self.window.status.get())
+            self.window.chat_id = None
+            devices.invoke(0)
+            self.pump(lambda: "phone_prerequisites" in self.root.children)
+            self.assertEqual(self.root.children["phone_prerequisites"].title(), "手机续聊接入条件")
+            self.assertIsNone(self.window._phone_setup_dialog)
+            for action in (picker, checks, pairing):
+                action.assert_not_called()
+            self.assertEqual(self.app.threads(), original)
+        self.window._phone_setup_context = None
+        other = tk.Menu(self.root, tearoff=False)
+        self.window.add_phone_setup_menu(other)
+        self.assertIsNone(other.index("end"))  # No menu for a trusted/outbound or unowned context.
+
+    def test_x11_large_type_menu_reached_from_composer_without_opening_a_connection(self):
+        if self.root.tk.call("tk", "windowingsystem") != "x11":
+            self.skipTest("event_generate drives X11 Tk menus, not native Win32/Aqua menu loops")
+        from tkinter import font
+        # Ordinary narrow desktop with accessibility-size text, not a hidden
+        # button or direct invocation. The production command sits in a menu.
+        self.root.geometry("700x900")
+        font.nametofont("TkDefaultFont", root=self.root).configure(size=48)
+        menu = tk.Menu(self.root)
+        self.window.add_phone_setup_menu(menu)
+        self.root.configure(menu=menu)
+        self.pump(self.window.compose.winfo_viewable)
+        self.root.update()
+        self.assertFalse(self.window.mobile_button.winfo_viewable())
+        devices = self.root.nametowidget(menu.entrycget(1, "menu"))
+        self.window.compose.focus_force()  # Activate the app; never focus a menu/panel for the test.
+        self.pump(lambda: self.root.focus_get() is self.window.compose)
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as picker, \
+             patch.object(dialog, "check_desktop_phone_readiness") as checks, \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            self.window.compose.event_generate("<Alt-KeyPress-d>", when="tail")
+            self.pump(lambda: self.root.tk.call("focus") != str(self.window.compose))
+            # X11 posts a native Tk menubar clone, not the source Menu widget.
+            focus = self.root.tk.call("focus")
+            self.assertEqual(self.root.tk.call("winfo", "class", focus), "Menu")
+            self.assertEqual(str(self.root.tk.call(focus, "entrycget", "active", "-label")),
+                             devices.entrycget(0, "label"))
+            self.assertIsNone(self.window._phone_setup_dialog)
+            self.root.tk.call("event", "generate", focus, "<KeyPress-Return>", "-when", "tail")
+            self.pump(lambda: self.window._phone_setup_dialog is not None and
+                      self.window._phone_setup_dialog.window.winfo_viewable())
+            panel = self.window._phone_setup_dialog
+            self._watch_panel(panel)
+            self.assertEqual(panel._heading.get(), "手机尚未连接")
+            self.pump(lambda: self.root.focus_get() is panel._readiness)
+            self.assertFalse(panel._advanced_panel.winfo_manager())
+            self.assertEqual(self.window.compose.get("1.0", "end-1c"), "")
+            for action in (picker, checks, pairing):
+                action.assert_not_called()
+            self.window.activate(self.other["id"])
+            self.assertTrue(panel._readiness.instate(["disabled"]))
+            self.assertEqual(panel._heading.get(), "当前会话已变化")
+            self.assertIsNone(self.window._mobile_dialog)
+
     def test_existing_button_opens_previews_checks_disposable_cert_and_does_not_pair(self):
         self.cert, self.key = self.pair("disposable", "IP:127.0.0.1")
         self.window.activate(self.thread["id"])
@@ -596,6 +677,8 @@ class NativeSetupPreviewTk(unittest.TestCase):
         self.window.chat_id = None
         self.window.thread_rows = []
         root, widget = self.root, self.window.mobile_button
+        # This case exercises the visible button; narrow layouts use the device-menu test.
+        root.geometry("1280x760")
         self.pump(widget.winfo_viewable)
         native_calls = []
 

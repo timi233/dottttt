@@ -48,6 +48,7 @@ const NOTICE = {
   readInterrupted: ['暂未取回回复', '稍后点「查看回复」，只查询这条消息，不会重新发送。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
+  turnUnconfirmed: ['续聊权限或回复未能确认', '先到电脑的原对话核对，不要重发。如果已有消息但没有回复，请检查电脑上的模型服务。确认续聊权限后，再点「检查连接」。本页内容已清除。'],
   refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
   insecure: ['需要电脑提供的私有链接', '此页面未通过受信任的 HTTPS 打开，不会连接电脑。'],
   unsupported: ['当前浏览器不能续聊', '请用手机的系统浏览器打开电脑提供的链接。没有发送消息。'],
@@ -260,7 +261,7 @@ function mountAttachmentPanel() {
     resultUI['open-result'].hidden = !!shown;
     resultUI['open-result'].disabled = openingResult;
     resultUI['result-status'].textContent = shown
-      ? '按原文字段核对，未调用模型。手机不展示原文件。'
+      ? '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
       : openingResult ? '正在核对授权…' : '只显示电脑授权的字段和来源位置。';
     if (shown) {
       fields.replaceChildren(...disclosed.fields.map(row => {
@@ -794,7 +795,9 @@ async function dispatch(route, requestData) {
     sending && !coordinated ? 65000 : 8500);
   if (link !== current || requestData.signal.aborted) return notPaired();
   if (result.kind === 'denied') {
-    reset('refused', true);
+    // A generic direct denial can follow a recorded turn or revoked access.
+    // Keep the same scrub and never infer the reason or resubmit the message.
+    reset(!coordinated && sending ? 'turnUnconfirmed' : 'refused', true);
     return notPaired();
   }
   if (result.kind !== 'ok') {

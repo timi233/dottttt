@@ -1175,6 +1175,45 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                              [("user", prompt), ("assistant", _ANSWER)])
             self.no_leak(page, attempts)
 
+    def test_provider_unavailable_after_accept_keeps_thread_and_never_resends_on_reconnect(self):
+        original, followup = "只发一次的合成问题", "恢复后的新问题"
+
+        def model(payload):
+            return 503 if payload["messages"][-1]["content"] == original else 200
+
+        with self.service(model) as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            self.allow(context, page, wire, workspace, controls)
+            with page.expect_response(wire.chat.endpoint.origin + SEND_ROUTE) as receipt:
+                self.send(page, original)
+            # The wire deliberately discloses no reason: a 503 after acceptance
+            # is indistinguishable here from a grant revoked in flight.
+            self.assertEqual(receipt.value.status, 403)
+            expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
+            expect(page.locator("#connection-detail")).to_contain_text("先到电脑的原对话核对，不要重发")
+            expect(self.box(page)).to_be_disabled()
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            expect(page.locator("[data-el=retry]")).to_be_hidden()
+            self.assertEqual([(r["role"], r["text"]) for r in self.app.history(self.shared)], [("user", original)])
+            # Both an explicit connection check and complete navigation renew
+            # scope only. Neither is a retry of the already-recorded operation.
+            self._expect_approved_editor(page, wire)
+            page.reload(wait_until="domcontentloaded")
+            expect(self.box(page)).to_be_enabled()
+            expect(self.box(page)).to_have_value("")
+            self.assertEqual((attempts.count(SEND_ROUTE), attempts.count(REPLY_ROUTE), len(captured())), (1, 0, 1))
+            self.send(page, followup)
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            sends = [r for r in selected.record() if r[0] == SEND_ROUTE]
+            self.assertEqual([r[1] for r in sends], [403, 200])
+            self.assertNotEqual(sends[0][2], sends[1][2])
+            self.assertEqual([(r["role"], r["text"]) for r in self.app.history(self.shared)],
+                             [("user", original), ("user", followup), ("assistant", _ANSWER)])
+            self.assertEqual([r["text"] for r in self.app.history(self.other)], [host.PRIVATE])
+            self.assertEqual([p["messages"][-1]["content"] for _, p in captured()], [original, followup])
+            self.no_leak(page, attempts)
+
     def test_revocation_while_processing_clears_actual_page_and_late_output(self):
         entered, release = Event(), Event()
 

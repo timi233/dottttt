@@ -1,14 +1,31 @@
 """Evidence for the explicit opt-in operation, never the real Windows profile."""
 from contextlib import closing
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import socket
 import sqlite3
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 import mobile_windows_private_workspace as p
+
+
+def _stop_before_first_open(profile):
+    """Crash only the disposable test child, after publish but before claim.open()."""
+    if (os.name != "nt" or not profile.is_absolute() or profile.name != "profile"
+            or not profile.parent.name.startswith("unused-dottest-")
+            or profile.parent.parent != Path(gettempdir()).resolve(strict=True)
+            or str(profile) != os.environ.get("LOCALAPPDATA")):
+        raise AssertionError("refused nonfixture profile")
+    with patch.object(p, "_known_local_data", return_value=str(profile)), \
+            patch.object(socket, "socket", side_effect=AssertionError("network disabled")):
+        with p._new_private_workspace_owner(confirmed=True) as claim:
+            if type(claim) is not p._PrivateWorkspaceFirstOpen:
+                raise AssertionError("no first-open witness")
+            # Not an exception: the context managers must not unwind normally.
+            os._exit(73)
 
 
 class PrivateWorkspaceRules(TestCase):
@@ -114,6 +131,39 @@ class NativeWindowsFreshCreation(TestCase):
         self.assertEqual(p.create_windows_private_workspace(confirmed=True), "slot_exists")
         self.assertEqual({item.name: item.read_bytes() for item in self.slot.iterdir()}, before)
         self.assertEqual({item.name for item in self.vendor.iterdir()}, {"data", p._SLOT})
+
+    def test_creator_exit_after_publish_does_not_grant_restart(self):
+        child = get_context("spawn").Process(target=_stop_before_first_open, args=(self.profile,))
+        child.start()
+        try:
+            child.join(20)
+            self.assertFalse(child.is_alive(), "disposable creator did not exit")
+            self.assertEqual(child.exitcode, 73)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(5)
+            child.close()
+
+        def snapshot():
+            return {item.name: item.read_bytes() for item in self.slot.iterdir()}
+
+        before = snapshot()
+        self.assertEqual(set(before), {p._APP, p._LEASE})
+        for name in before:
+            with closing(sqlite3.connect((self.slot / name).as_uri() + "?mode=ro", uri=True,
+                                         timeout=0, isolation_level=None)) as db:
+                self.assertEqual(db.execute("SELECT name FROM sqlite_schema").fetchall(),
+                                 [("private_workspace_marker",)])
+        # This process received no creation witness. It must refuse even a
+        # fully published slot, without any attempt to open its databases.
+        with patch.object(sqlite3, "connect", side_effect=AssertionError("reopened SQLite")):
+            with self.assertRaisesRegex(ValueError, "could not be created for first open"):
+                with p._new_private_workspace_owner(confirmed=True):
+                    self.fail("adopted abandoned first-open witness")
+        self.assertEqual(snapshot(), before)
+        self.assertEqual({item.name for item in self.vendor.iterdir()}, {"data", p._SLOT})
+        # setUp's unconditional cleanup also checks the legacy folder byte-for-byte.
 
     def test_ordinary_kf_mismatch_prevents_even_a_staging_directory(self):
         with patch.dict(os.environ, {"LOCALAPPDATA": str(self.home)}):

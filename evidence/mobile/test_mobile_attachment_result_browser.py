@@ -1,5 +1,5 @@
 """Real Chromium + isolated private TLS; no handset, external model or account."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 from threading import local
@@ -102,6 +102,63 @@ class SamePairedConversationResult(TestCase):
             self.assertEqual(len(model()), 1)
             self.assertEqual(len(self.app.history(self.shared)), 2)
             self.assertEqual(fields.get_by_role("listitem").count(), 3)
+
+    def test_offline_batch_result_refresh_explains_desktop_actions_without_disclosure(self):
+        task = self.task()
+        with self.mounted(1, task) as host:
+            context, page, phone = self.ready(host, 320)
+            self.pick(page, panel.PICKED)
+            self.send_selected(page)
+            expect(self.status(page)).to_contain_text("收齐不代表处理完成")
+            context.set_offline(True)
+            self.assertEqual(self.finished(task)["mode"], "literal-fields")
+            self.assertTrue(host.attachment_controls.grant_result(phone, confirmed=True))
+            seen = []
+            page.on("request", lambda request: seen.append(request.url))
+            context.set_offline(False)
+            page.reload()
+            output = self.output(page)
+            expect(output.get_by_role("button", name="查看结果", exact=True)).to_be_visible()
+            fields = output.get_by_role("list", name="已授权的字段核对结果")
+            expect(fields).to_be_hidden()
+            self.assertFalse(any(url.endswith(ATTACHMENT_RESULT_READ_ROUTE) for url in seen))
+            self.open_result(page)
+            expect(fields.get_by_role("listitem")).to_have_count(3)
+            expect(fields.get_by_text("本地-003", exact=True)).to_be_visible()
+            expect(output.get_by_text("附件 1 · 第 1 行", exact=True)).to_be_visible()
+            expect(output).to_contain_text("在电脑上打开同一项任务")
+            expect(output).to_contain_text("「原始附件」")
+            expect(output).to_contain_text("「查看原文」")
+            expect(output).to_contain_text("「下载结果与来源（Markdown）」")
+            self.assertEqual(output.locator("a, [download]").count(), 0)
+            self.assertFalse(any(f["name"] in output.inner_text() for f in panel.PICKED))
+            self.assertEqual(sum(url.endswith(ATTACHMENT_RESULT_READ_ROUTE) for url in seen), 1)
+            self.assertFalse(any(url.endswith(panel.ATTACHMENT_UPLOAD_ROUTE) or "/api/tasks/" in url
+                                 for url in seen))
+            self.assertEqual(self.app.history(self.shared), [])
+            self.assertEqual(self.task_counts(task), (3, 1, 1, 1))
+            self.viewport(page, 320)
+
+        # Follow the named actions on the real desktop route, in a separate context
+        # without the phone cookie. Reopen the same disposable DB after the owner stops.
+        self.work.close()
+        self.app.close()
+        from evidence.browser.test_chat_attachment_batches_browser import service
+        with service(self.db, "") as (port, _), closing(context.browser.new_context()) as desktop:
+            tab = desktop.new_page()
+            tab.goto(f"http://127.0.0.1:{port}/assistant")
+            tab.get_by_role("link", name="多附件工作台", exact=False).click()
+            tab.locator("#list").get_by_role("button", name=panel.mounted.COMMAND, exact=False).click()
+            tab.locator("#hashes summary").click()
+            for file in panel.PICKED:
+                tab.get_by_role("button", name="查看原文：" + file["name"], exact=True).click()
+                expect(tab.locator("#sourceBody")).to_have_text(file["buffer"].decode(), use_inner_text=False)
+            with tab.expect_download() as saved:
+                tab.get_by_role("link", name="下载结果与来源（Markdown）", exact=True).click()
+            self.assertEqual(saved.value.suggested_filename, "workbench-result.md")
+            exported = saved.value.path().read_text(encoding="utf-8")
+            self.assertTrue(all(file["name"] in exported for file in panel.PICKED))
+            self.assertIn("本地-003", exported)
 
     def test_390_revoke_between_native_read_and_reply_then_fresh_regrant_and_revoke(self):
         task = self.task()

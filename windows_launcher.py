@@ -390,6 +390,18 @@ class InstalledWindow(AssistantWindow):
             _release_tk_view(self._files_view, {"api", "events"})
         _release_tk_view(self, {"api", "inbox"})
 
+    def add_phone_setup_menu(self, menubar):
+        # The top toolbar can run out of space at large text sizes. Keep one
+        # native keyboard path to the same command; never add another control
+        # for privileged pairing or parked/revoked outbound sessions.
+        if self._phone_setup_context is None:
+            return
+        devices = self.tk.Menu(menubar, tearoff=False)
+        devices.add_command(label="手机续聊设置检查", command=self.mobile_button.invoke)
+        devices.configure(postcommand=lambda: devices.entryconfigure(
+            0, state="disabled" if self.mobile_button.instate(["disabled"]) else "normal"))
+        menubar.add_cascade(label="设备(D)", underline=3, menu=devices)
+
     def open_model_setup(self):
         if self._model_setup is None:
             return
@@ -582,6 +594,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         service.add_separator()
         service.add_command(label="退出本机服务", command=stop)
         menu.add_cascade(label="本机服务", menu=service)
+        app.add_phone_setup_menu(menu)
         root.configure(menu=menu)
         root.protocol("WM_DELETE_WINDOW", show_control)
         control.protocol("WM_DELETE_WINDOW", stop)

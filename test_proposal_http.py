@@ -47,6 +47,8 @@ instrument(server.ThreadingHTTPServer, "server_bind", "loopback bind")
 instrument(server.ThreadingHTTPServer, "server_activate", "loopback listen")
 instrument(server.Workbench, "__init__", "workbench and service lock")
 instrument(server.Inbox, "__init__", "inbox schema")
+instrument(server.Inbox, "_initialize_schema", "inbox schema statements")
+instrument(server.Workbench, "_initialize_schema", "workbench schema statements")
 instrument(server.AssistantStore, "__init__", "assistant schema")
 instrument(server.MarkdownActions, "__init__", "action schema")
 
