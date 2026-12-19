@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from shutil import which
 import ssl
+import sys
 from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -51,6 +52,47 @@ def current_request(messages):
     return envelope.get("current_request", text) if type(envelope) is dict else text
 
 
+# Timeout-only labels. Never render a frame, filename, local, or socket address.
+_HISTORY_PHASES = {
+    "mobile_first_party_host": "host", "mobile_first_party_send_bootstrap": "admission",
+    "mobile_model_live_consent": "consent", "mobile_first_party_chat": "handler",
+    "mobile_model_coordinator": "coordinator", "assistant_store": "store",
+    "mobile_first_party_context": "history", "mobile_loopback_text_provider": "provider",
+}
+
+
+def _stalled_send_phase(server, client):
+    # A live client socket and this host's accepted peer identify one request:
+    # the fixture opens one connection per POST. Never guess from thread names.
+    if client.sock is None or not server.lock.acquire(False):
+        return "not sampled"
+    try:
+        peer = client.sock.getsockname()
+        for worker, conn in server.workers.items():
+            try:
+                if conn.getpeername() != peer:
+                    continue
+            except OSError:  # An unrelated worker may already have disconnected.
+                continue
+            # Keep the exact worker registered while sampling, so a recycled
+            # thread ID cannot be mistaken for it. No waits, retries, or I/O.
+            frame = sys._current_frames().get(worker.ident)
+            labels = []
+            for _ in range(32):
+                if frame is None:
+                    break
+                phase = _HISTORY_PHASES.get(frame.f_globals.get("__name__"))
+                if phase:
+                    labels.append(f"{phase}:{frame.f_lineno}")
+                    if len(labels) == 5:
+                        break
+                frame = frame.f_back
+            return " <- ".join(labels) or "unclassified"
+        return "no matching worker"
+    finally:
+        server.lock.release()
+
+
 @skipUnless(OPENSSL, "OpenSSL is required for the isolated TLS socket fixture")
 class NativeHistoryHostTest(TestCase):
     def setUp(self):
@@ -89,7 +131,16 @@ class NativeHistoryHostTest(TestCase):
         port = int(host.origin.rsplit(":", 1)[1])
         with closing(HTTPSConnection("127.0.0.1", port, context=self.trust, timeout=6)) as client:
             client.request("POST", route, body=json.dumps(data), headers=headers)
-            response = client.getresponse()
+            try:
+                response = client.getresponse()
+            except TimeoutError as exc:
+                if route == SEND_ROUTE:
+                    try:
+                        phase = _stalled_send_phase(host._server, client)
+                    except Exception:  # Diagnostics must never mask the original timeout.
+                        phase = "not sampled"
+                    exc.add_note("History SEND response headers timed out; worker snapshot: " + phase)
+                raise
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
             return response.status, json.loads(response.read()), response.getheader("Set-Cookie")
 
