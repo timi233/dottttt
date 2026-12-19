@@ -210,12 +210,21 @@ class DesktopPhoneSetupChecks(unittest.TestCase):
         forged = "a" * 32 if self.thread != "a" * 32 else "b" * 32
         with patch.object(setup._LocalPaths, "tls", side_effect=AssertionError("must not read TLS files")), self.offline():
             self.assertEqual(self.check(tls_files=None).view.state, "tls_files_required")
-            for context, selected in ((replace(self.context, workspace_db=missing_path), self.thread),
-                                      (replace(self.context, workspace_db=foreign_path), self.thread),
+            with patch.object(setup, "_current_thread_exists",
+                              side_effect=AssertionError("workspace denied before any conversation lookup")):
+                stopped = self.check(context=replace(self.context, workspace_db=missing_path))
+            self.assertEqual((stopped.view.state, stopped.view.tls_state, stopped.view.pairing_state),
+                             ("workspace_unavailable", "unchecked", "not_started"))
+            self.assertIsNone(stopped.prepared)
+            self.assertIn("未检查会话和证书", stopped.view.detail)
+            self.assertIn("返回桌面", stopped.view.detail)
+            self.assertNotIn(str(missing_path), repr(stopped.view))
+            for context, selected in ((replace(self.context, workspace_db=foreign_path), self.thread),
                                       (replace(self.context, assistant=foreign), self.thread),
                                       (replace(self.context, selected_thread_id=forged), forged)):
-                self.assertEqual(self.check(context=context, confirmed_thread_id=selected).view.state,
-                                 "workspace_unavailable")
+                view = self.check(context=context, confirmed_thread_id=selected).view
+                self.assertEqual(view.state, "workspace_unavailable")
+                self.assertNotIn("未检查会话和证书", view.detail)
         self.assertFalse(missing_path.exists())
 
     def test_no_symlinks_hardlinks_relative_paths_or_widened_key(self):

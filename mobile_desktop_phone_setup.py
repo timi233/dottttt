@@ -295,6 +295,10 @@ def check_desktop_phone_setup(*, enabled=False, context=None, confirmed_thread_i
         paths = _LocalPaths(held)
         try:
             path, db = _check_workspace(paths, context)
+        except _WorkspacePathUnverified:
+            return DesktopPhoneSetupResult(DesktopPhoneSetupView(
+                "workspace_unavailable", "未能确认本机工作区是否私有",
+                "未检查会话和证书。可以返回桌面继续使用，不用重选会话、更换证书或修改工作区。", "unchecked"))
         except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
             return _result("workspace_unavailable")
         if type(tls_files) is not DesktopPhoneTLSFiles:

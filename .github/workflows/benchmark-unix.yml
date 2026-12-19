@@ -94,6 +94,7 @@ jobs:
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_negative_verifier.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_source_pack.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_slot_acceptance.py -v
+          /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_slot_identity_v2.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_installed_seam.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_dated_decisions.py -v
           /usr/bin/python3 -B -m unittest discover -s evidence/local-model -p test_openqa_bilingual_transcript.py -v
