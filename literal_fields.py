@@ -448,6 +448,13 @@ class _Matches:
             self.incomplete = hit
 
 
+def blank_field_original(name, raw):
+    """Only classify supported, named flat text (after the caller checks integrity)."""
+    return (not _unsafe(name) and "\t" not in name
+            and PurePath(name).suffix.lower() in {".txt", ".log", ".md"}
+            and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n"))
+
+
 def _record_parts(line, *, question, markdown=False):
     if _unsafe(line):
         raise ValueError()
@@ -594,15 +601,21 @@ class _Comparison:
         part.admit(filename, raw, digest, position, comparison=True)
         name = f"附件 {position}" if _unsafe(filename) else f"附件 {position} · {filename}"
         # The parser can reject a late line; discard any earlier partial hits.
-        self.sources.append((name, digest, None if part.unsupported else part.hits))
+        if blank_field_original(filename, raw):
+            fields = "没有正文，请补传有正文的原件"
+        elif part.unsupported:
+            fields = "格式不支持，无法核对"
+        else:
+            fields = part.hits
+        self.sources.append((name, digest, fields))
 
     def _field(self, key):
         groups, rows = {}, []
         incomplete = conflict = False
         for name, _, fields in self.sources:
-            if fields is None:
+            if isinstance(fields, str):
                 incomplete = True
-                rows.append(f"{name}：格式不支持，无法核对")
+                rows.append(f"{name}：{fields}")
                 continue
             hits = fields[key]
             if not hits.count:

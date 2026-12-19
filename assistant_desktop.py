@@ -356,7 +356,7 @@ def row_text(row):
     return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
 
 
-def _alert_source(row, followups):
+def _alert_source(row, followups, reminders=()):
     """Only link existing local records, never guess by caption or list order."""
     if not row or row.get("state") != "unread":
         return None
@@ -373,6 +373,16 @@ def _alert_source(row, followups):
         item = followups[matches[0]]
         if item.get("state") == "open" and row.get("due_at") and item.get("due_at") == row["due_at"]:
             return "followup", matches[0]
+    # A plain reminder has no conversation or follow-up to open. Show its
+    # original plan only when the durable ID *and* fired contents agree.
+    if (not matches and "thread_id" not in row and "message_id" not in row
+            and isinstance(row.get("id"), str) and _TASK_ID.fullmatch(row["id"])
+            and row.get("due_at") and isinstance(row.get("text"), str)):
+        plans = [(i, plan) for i, plan in enumerate(reminders) if plan.get("id") == reminder]
+        if len(plans) == 1:
+            index, plan = plans[0]
+            if plan.get("state") == "fired" and plan.get("due_at") == row["due_at"] and plan.get("text") == row["text"]:
+                return "reminder", index
     return None
 
 
@@ -1084,16 +1094,17 @@ class AssistantWindow:
         frame, title, box, detail = self.panels[key]
         rows = self.snapshot.get(key) or []
         previous = getattr(box, "_focus_id", None)
-        alert_top, selected_visible = None, False
-        if key == "alerts":
+        anchored = key in ("alerts", "reminders")
+        top_row, selected_visible = None, False
+        if anchored:
             # Rebuilding a Tk Listbox resets both its viewport and its active
             # keyboard row, even when the selection is restored separately.
-            ids = getattr(box, "_alert_ids", ())
+            ids = getattr(box, "_row_ids", ())
             if ids:
-                alert_top = ids[box.nearest(0)]
+                top_row = ids[box.nearest(0)]
                 selected = box.curselection()
                 selected_visible = bool(selected and box.bbox(selected[0]))
-            box._alert_ids = [row_id(r) for r in rows]
+            box._row_ids = [row_id(r) for r in rows]
         box.delete(0, "end")
         # A disappeared alert must not transfer a second click to its neighbor.
         choice = None if key == "alerts" and previous is not None else 0
@@ -1104,11 +1115,11 @@ class AssistantWindow:
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
-        if key == "alerts" and alert_top in box._alert_ids:
-            box.yview(box._alert_ids.index(alert_top))
+        if anchored and top_row in box._row_ids:
+            box.yview(box._row_ids.index(top_row))
         if rows and choice is not None:
             box.selection_set(choice)
-            if key == "alerts":
+            if anchored:
                 box.activate(choice)
                 box.selection_anchor(choice)
                 if selected_visible:
@@ -1130,8 +1141,8 @@ class AssistantWindow:
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
-            source = _alert_source(row, self.snapshot.get("followups", []))
-            label = {"task": "打开任务", "followup": "查看跟进"}[source[0]] if source else "查看来源"
+            source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
+            label = {"task": "打开任务", "followup": "查看跟进", "reminder": "查看提醒计划"}[source[0]] if source else "查看来源"
             self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
@@ -1679,20 +1690,23 @@ class AssistantWindow:
             self.mutate("file-watch", {"action": "stop", "rule_id": active["rule_id"]})
 
     def open_alert_source(self):
-        source = _alert_source(self.selected_record("alerts"), self.snapshot.get("followups", []))
+        source = _alert_source(self.selected_record("alerts"), self.snapshot.get("followups", []),
+                               self.snapshot.get("reminders", []))
         if not source:
             return
         kind, target = source
         if kind == "task":
             self._open_workbench_task(target)
             return
-        frame, _, box, _ = self.panels["followups"]
+        panel = "followups" if kind == "followup" else "reminders"
+        frame, _, box, _ = self.panels[panel]
         self.tabs.select(frame)
         box.selection_clear(0, "end")
         box.selection_set(target)
         box.activate(target)
+        box.selection_anchor(target)
         box.see(target)
-        self.panel_detail("followups")
+        self.panel_detail(panel)
         box.focus_set()
 
     def _open_workbench_task(self, task_id):

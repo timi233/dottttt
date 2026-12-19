@@ -212,7 +212,8 @@ class ComparisonTests(TestCase):
         with live(self.db, model="synthetic") as port:
             api = LocalAPI(port)
             for name, value, why in (
-                ("missing.txt", "", "缺少精确字段"),
+                ("missing.txt", "旧负责人：北池", "缺少精确字段"),
+                ("blank-original.txt", "", "没有正文，请补传有正文的原件"),
                 ("empty.txt", "负责人：\t", "空值"),
                 ("blank.log", "负责人：\u3000", "空值"),
                 ("null.txt", "负责人：N/A", "占位符"),

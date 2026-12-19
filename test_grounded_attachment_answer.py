@@ -87,6 +87,47 @@ class GroundedAttachmentAnswer(TestCase):
             self.assertEqual(self.download(port, task), document)
         self.model.assert_not_called()
 
+    def test_three_same_named_originals_blank_vs_missing_after_restart(self):
+        # A blank upload cannot establish that its author omitted a field.
+        # Keep the manifest identity usable even when withholding the value.
+        questions = (ZH, "这三份附件里的「负责人」和「编号」一致吗？")
+        snapshots = []
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            for question in questions:
+                for third in ("", "\ufeff \r\n\t", "项目：合成项目", "> 引用资料"):
+                    docs = ("负责人：松岭\n编号：A", "编号：B\n负责人：松岭", third)
+                    task = api.create(question, 3)["batch_id"]
+                    for slot, body in enumerate(docs, 1):
+                        self.upload(api, task, slot, body)
+                    result = self.finish(api, task)["result"]
+                    snapshots.append((task, docs, result))
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            for task, docs, saved in snapshots:
+                with self.subTest(task=task, third=docs[2]):
+                    row = api.task(task)
+                    self.assertEqual(row["result"], saved)
+                    self.assertEqual(saved["mode"], "literal-fields")
+                    for slot, body in enumerate(docs):
+                        self.assertEqual(saved["files"][slot], {
+                            "filename": "same.txt", "sha256": sha256(body.encode()).hexdigest()})
+                        self.assertEqual(api.preview_source(task, slot), body.removeprefix("\ufeff"))
+                    text = saved["text"]
+                    self.assertIn(text, details(row))
+                    self.assertIn(text, self.download(port, task).decode())
+                    self.assertNotIn("松岭", text)
+                    if docs[2].startswith("项目"):
+                        self.assertRegex(text, r"附件 3(?: · same\.txt：| )缺少")
+                        self.assertNotIn("没有正文", text)
+                    elif docs[2].startswith(">"):
+                        self.assertRegex(text, r"附件 3(?: · same\.txt：格式不支持，| )无法核对")
+                        self.assertNotIn("没有正文", text)
+                    else:
+                        self.assertRegex(text, r"附件 3(?: · same\.txt：| )没有正文，请补传有正文的原件")
+                        self.assertNotRegex(text, r"附件 3(?: · same\.txt：| )缺少")
+        self.model.assert_not_called()
+
     def test_missing_conflicting_unsupported_and_placeholder_values_are_not_published(self):
         with live(self.db, model="synthetic") as port:
             api = LocalAPI(port)

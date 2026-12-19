@@ -23,6 +23,7 @@ ROLE_STEPS = {
             "Stage only the versioned Windows test installer (no upload)",
             "Verify install, native window, Web handoff, restart and uninstall",
             "Verify Web memory, durable task notices and keyboard focus with Edge",
+            "Verify installed phone readiness stays local and closes cleanly",
             "Recheck the exact staged installer and manifest after all installation tests",
         ),
     },

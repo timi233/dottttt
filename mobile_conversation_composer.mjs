@@ -621,7 +621,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (event.detail === 0) void actWithKeyboardFocus(elements.check, machine.checkReply);
     else void machine.checkReply();
   });
-  elements.retry.addEventListener('click', () => { void machine.retry(); });
+  elements.retry.addEventListener('click', event => {
+    if (event.detail === 0) void actWithKeyboardFocus(elements.retry, machine.retry);
+    else void machine.retry();
+  });
   function returnToEditor(key, act, focus = true) {
     if (act()) {
       if (focus) elements.draft.focus();

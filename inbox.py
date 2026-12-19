@@ -65,7 +65,10 @@ class Inbox:
     def _initialize_schema(self):
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
+        # The first application schema is all-or-nothing, including upgrades.
+        # A warm, unchanged schema needs no write reservation (deferred BEGIN).
         self._db.executescript("""
+            BEGIN;
             CREATE TABLE IF NOT EXISTS batches(
                 id TEXT PRIMARY KEY, scope TEXT NOT NULL, instruction TEXT NOT NULL,
                 expected INTEGER, state TEXT NOT NULL CHECK(state IN ('collecting','queued'))
@@ -90,6 +93,7 @@ class Inbox:
                 serial INTEGER PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id),
                 payload TEXT NOT NULL
             );
+            COMMIT;
         """)
 
     def close(self):

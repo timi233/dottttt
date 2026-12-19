@@ -7,12 +7,26 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from assistant_desktop import AssistantAPI, _alert_source
+from assistant_desktop import AssistantAPI, _alert_source, local_stamp
 from assistant_store import AssistantStore
 from evidence.desktop import test_ordinary_memory_native as native
 
 
 class AlertSourceTest(unittest.TestCase):
+    def test_reminder_plan_needs_a_unique_fired_record_and_no_followup_or_thread(self):
+        rid = "b" * 32
+        notice = {"id": "a" * 32, "reminder_id": rid, "state": "unread", "due_at": "2020-01-01T00:00:00+00:00", "text": "复盘"}
+        plan = {"id": rid, "state": "fired", "due_at": notice["due_at"], "text": notice["text"]}
+        self.assertEqual(_alert_source(notice, [], [plan]), ("reminder", 0))
+        for records in ([], [plan, plan], [dict(plan, state="scheduled")], [dict(plan, id="c"*32)],
+                        [dict(plan, due_at="another time")], [dict(plan, text="别的事项")]):
+            self.assertIsNone(_alert_source(notice, [], records))
+        for changed in (dict(notice, state="dismissed"), dict(notice, thread_id="c"*32),
+                        dict(notice, message_id="d"*32), dict(notice, id="not-an-alert")):
+            self.assertIsNone(_alert_source(changed, [], [plan]))
+        linked = {"reminder_id": rid, "state": "done", "due_at": plan["due_at"]}
+        self.assertIsNone(_alert_source(notice, [linked], [plan]))
+
     def test_no_ambiguous_closed_or_mixed_destination(self):
         link = {"reminder_id": "c" * 32, "due_at": "2020-01-01T09:10:00+08:00"}
         row = dict(link, state="unread")
@@ -40,6 +54,7 @@ class FollowupNotification(unittest.TestCase):
             for _ in range(12):
                 store.new_followup("验收", "核对报告", due)
             manual = store.schedule("跟进：验收 · 核对报告", due)
+            twin = store.schedule(manual["text"], due)
             self.assertEqual(store.alerts(), [])
 
         original = AssistantAPI.request
@@ -58,7 +73,7 @@ class FollowupNotification(unittest.TestCase):
                 return False
             self.assertFalse(app.snapshot["model_enabled"])
             rows = app.snapshot["alerts"]
-            self.assertEqual(len(rows), 14)
+            self.assertEqual(len(rows), 15)
             self.assertEqual({r["text"] for r in rows}, {manual["text"]})
             frame, _, box, _ = app.panels["alerts"]
             followups, _, items, detail = app.panels["followups"]
@@ -74,7 +89,32 @@ class FollowupNotification(unittest.TestCase):
                 app.tabs.select(frame)
             elif stage == 1:
                 select(manual["id"])
-                self.assertTrue(app._open_alert_button.instate(["disabled"]))
+                fixture.click(frame, "查看提醒计划")
+            elif stage in (2, 3):
+                plan_tab, _, plans, plan_detail = app.panels["reminders"]
+                self.assertEqual(app.tabs.select(), str(plan_tab))
+                plan = app.selected_record("reminders")
+                self.assertEqual((plan["id"], plan["state"]), (manual["id"], "fired"))
+                self.assertNotEqual(plan["id"], twin["id"])
+                index, = plans.curselection()
+                self.assertGreater(index, 7)
+                self.assertEqual(plans.index("anchor"), index)
+                self.assertEqual(plans.index("active"), index)
+                self.assertIsNotNone(plans.bbox(index))
+                self.assertIn(local_stamp(plan["due_at"]), plan_detail.get("1.0", "end-1c"))
+                if stage == 2:
+                    app.refresh()
+                    stage += 1
+                    return False
+                # Scrolling away to compare another plan is not a selection
+                # change. A routine poll must not drag the reader back.
+                plans.yview(0)
+                app.refresh()
+            elif stage == 4:
+                _, _, plans, _ = app.panels["reminders"]
+                self.assertEqual(plans.nearest(0), 0)
+                self.assertEqual(app.selected_record("reminders")["id"], manual["id"])
+                app.tabs.select(frame)
                 select(target["reminder_id"])
                 self.assertNotEqual(app.selected_record("followups")["id"], target["id"])
                 fixture.click(frame, "查看跟进")
@@ -85,7 +125,7 @@ class FollowupNotification(unittest.TestCase):
                 index, = items.curselection()
                 self.assertIsNotNone(items.bbox(index))
                 self.assertEqual(items.index("active"), index)
-                if stage == 3:
+                if stage == 6:
                     return True
                 app.refresh()
             stage += 1
@@ -96,5 +136,5 @@ class FollowupNotification(unittest.TestCase):
         self.assertEqual(writes, [])
         with closing(AssistantStore(db)) as store:
             self.assertEqual(store.tick(), [])
-            self.assertEqual(len(store.alerts()), 14)
+            self.assertEqual(len(store.alerts()), 15)
             self.assertTrue(all(r["state"] == "open" for r in store.followups()))

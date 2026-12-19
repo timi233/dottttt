@@ -15,7 +15,7 @@ the field answers a natural language question.
 from hashlib import sha256
 
 from inbox import MAX_FILES, _filename
-from literal_fields import Lookup, _KEY, _Matches
+from literal_fields import Lookup, _KEY, _Matches, blank_field_original
 
 
 _FILE_LIMIT = 256 * 1024
@@ -84,6 +84,7 @@ def verify_answer(field, admitted, proposal, *, expected):
     lines = _proposal_lines(proposal, expected)
     candidate = proposal["value"] if lines else None
     first = conflict = incomplete = bad_line = None
+    next_step = "请补齐后再核对"
     citations = []
     # Never reduce the source group to the cited rows, even if the proposal
     # looks incomplete. A source conflict is more useful than a syntax error.
@@ -92,6 +93,10 @@ def verify_answer(field, admitted, proposal, *, expected):
             hits = _read(field, entry, index, lines[index] if lines else None)
         except ValueError:
             return _withhold("invalid_source", f"附件 {index} 原件或校验值无效，请重新核对原文件。")
+        if blank_field_original(entry[0], entry[1]):
+            if not incomplete:
+                incomplete, next_step = f"附件 {index} 没有正文", "请补传有正文的原件"
+            continue
         if hits is None:
             return _withhold("unsupported", f"附件 {index} 无法核对。请用每行一个“字段：值”的 UTF-8 TXT、LOG 或 MD。")
         if not hits.count:
@@ -118,7 +123,7 @@ def verify_answer(field, admitted, proposal, *, expected):
         other = f"另有缺项：{incomplete}。" if incomplete else ""
         return _withhold("conflict", f"{_where(a)} 和 {_where(b)} 的值不同。{other}请核对原件，不代选。")
     if incomplete or first is None:
-        return _withhold("incomplete", f"{incomplete or '无有效记录'}，请补齐后再核对。")
+        return _withhold("incomplete", f"{incomplete or '无有效记录'}，{next_step}。")
     if not lines:
         return _withhold("invalid_proposal", "候选答复格式或引用不完整，请为每份附件各指定一行原文。")
     if bad_line:

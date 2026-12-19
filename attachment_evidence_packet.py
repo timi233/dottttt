@@ -13,7 +13,7 @@ from inbox import MAX_FILES
 from literal_fields import (
     _CN_NUMBER, _CN_PLAIN_FIELDS, _EN_PLAIN_FIELDS, _Hit, _KEY, _NAT_EN_ASK, _NAT_EN_COUNT,
     _NAT_EN_FILES, _NAT_EN_HEAD, _NAT_EN_SUMMARY, _NAT_QUOTED, _NAT_ZH_START,
-    _NAT_ZH_SUMMARY, _natural_label, _source_count, _unresolved, _unsafe,
+    _NAT_ZH_SUMMARY, _natural_label, _source_count, _unresolved, _unsafe, blank_field_original,
 )
 
 
@@ -195,8 +195,7 @@ def _row(field, entry, position):
     source = position, None if _unsafe(name) else name, digest
     # Integrity and name validation already ran. A blank *supported* text
     # original cannot establish that a particular field is missing.
-    if (source[1] and name.lower().endswith((".txt", ".log", ".md"))
-            and not raw.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")):
+    if blank_field_original(name, raw):
         return EvidenceRow(*source, "empty_source")
     if hits is None:
         return EvidenceRow(*source, "unsupported")

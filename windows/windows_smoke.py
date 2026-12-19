@@ -939,6 +939,49 @@ else { [Console]::WriteLine('unique_invoke_unavailable') }
 """
 
 
+class _MenuItemInfo(ctypes.Structure):
+    # MENUITEMINFOW: UINT is 32 bits; handles, ULONG_PTR and LPWSTR are pointer-sized.
+    _fields_ = ([(n, ctypes.c_uint32) for n in ("cbSize", "fMask", "fType", "fState", "wID")] +
+                [(n, ctypes.c_void_p) for n in ("hSubMenu", "hbmpChecked", "hbmpUnchecked",
+                                                "dwItemData", "dwTypeData")] +
+                [("cch", ctypes.c_uint32), ("hbmpItem", ctypes.c_void_p)])
+
+
+def observe_installed_phone_menu(proc):
+    """Read only the ordinary EXE's top-level menu metadata; never dispatch a command."""
+    unknown = "probe_unavailable"
+    if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
+        return unknown
+    if type(proc.pid) is not int or not 0 < proc.pid <= 0x7fffffff:
+        return unknown
+    def owned():
+        return window(proc.pid, "Dottttt · 个人助手")
+    hwnd = owned()
+    if not hwnd:
+        return unknown
+    u = ctypes.WinDLL("user32")
+    u.GetMenu.argtypes, u.GetMenu.restype = [wintypes.HWND], wintypes.HMENU
+    u.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    u.GetMenuItemInfoW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.BOOL, ctypes.POINTER(_MenuItemInfo)]
+    menu = u.GetMenu(hwnd)
+    count = u.GetMenuItemCount(menu) if menu else -1
+    if not 0 <= count <= 8:
+        return unknown
+    hits = []
+    for pos in range(count):
+        buf = ctypes.create_unicode_buffer(64)
+        # MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU | MIIM_ID. No command invocation or submenu walk.
+        row = _MenuItemInfo(cbSize=ctypes.sizeof(_MenuItemInfo), fMask=0x146,
+                            dwTypeData=ctypes.addressof(buf), cch=len(buf))
+        if not u.GetMenuItemInfoW(menu, pos, True, ctypes.byref(row)):
+            return unknown
+        if buf.value == "手机续聊设置检查(&D)":
+            hits.append(row.fType == 0 and not row.hSubMenu and 0 < row.wID < 0xffffffff)
+    if proc.poll() is not None or owned() != hwnd or u.GetMenu(hwnd) != menu or u.GetMenuItemCount(menu) != count:
+        return unknown
+    return "unique_native_command_metadata" if hits == [True] else "no_unique_exact_command"
+
+
 def observe_installed_phone_uia(proc, *, top_menu=False):
     """Capability observation only; never open the panel or read its contents."""
     unavailable = "probe_unavailable"
@@ -1011,6 +1054,7 @@ def test_install(setup, tmp):
                 if os.environ.get("GITHUB_ACTIONS") == "true":
                     print("Installed phone UIA capability: " + observe_installed_phone_uia(p))
                     print("Installed phone top-menu UIA capability: " + observe_installed_phone_uia(p, top_menu=True))
+                    print("Installed phone native menu observation: " + observe_installed_phone_menu(p))
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":

@@ -53,13 +53,14 @@ class HostedInstallEvidence(unittest.TestCase):
                 mutate(packet)
                 self.assertFalse(self.check(packet)["hosted_checks_passed"])
 
-    def test_green_installed_smoke_does_not_replace_build_and_staging_records(self):
+    def test_green_installed_smoke_does_not_replace_staging_and_default_off_records(self):
         archive = Path(__file__).resolve().with_name("evidence") / "desktop" / "HOSTED_B06B099.json"
         good = json.loads(archive.read_text(encoding="utf-8"))
         bindings = {"expected_commit": good["commit"], "expected_tree": good["tree"]}
         self.assertTrue(host.assess(good, **bindings)["hosted_checks_passed"])
         for name in ("Build the per-user installer (bundled Tcl/Tk, no Python prerequisite)",
-                     "Stage only the versioned Windows test installer (no upload)"):
+                     "Stage only the versioned Windows test installer (no upload)",
+                     "Verify installed phone readiness stays local and closes cleanly"):
             for conclusion in (None, "skipped", "failure"):
                 with self.subTest(step=name, conclusion=conclusion):
                     packet = deepcopy(good)

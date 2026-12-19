@@ -798,6 +798,40 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(attempts.count(SEND_ROUTE), 1)
             self.assertEqual(attempts.count(REPLY_ROUTE), 1)
             self.assertEqual(len(captured()), 1)
+
+            # The second turn's submit receipt is lost. A keyboard user can
+            # explicitly choose the existing same-ID retry. If it also loses
+            # connectivity, return to the read-only check, never to retry.
+            start = len(selected.record())
+            wire.drop_send_ack.set()
+            editor.fill("下一条，仍在同一个会话。")
+            editor.press("Control+Enter")
+            expect(check).to_be_focused()
+            retry = page.get_by_role("button", name="重试原请求")
+            page.keyboard.press("Tab")
+            expect(retry).to_be_focused()
+            context.set_offline(True)
+            try:
+                with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(SEND_ROUTE)):
+                    page.keyboard.press("Enter")
+                expect(check).to_be_focused()
+            finally:
+                context.set_offline(False)
+            page.keyboard.press("Tab")
+            expect(retry).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            expect(page.locator("[data-el=replyTitle]")).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(page.locator("[data-el=again]")).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(editor).to_be_focused()
+            rows = selected.record()[start:]
+            # The previous turn renewed its READ proof, not the next SEND.
+            self.assertEqual([route for route, _, _ in rows], [BOOTSTRAP_ROUTE, SEND_ROUTE, SEND_ROUTE, REPLY_ROUTE])
+            self.assertEqual(len({op for _, _, op in rows[1:]}), 1)
+            self.assertEqual(len(captured()), 2)
+            self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 2)
             self.no_leak(page, attempts)
 
     def test_touch_outage_never_auto_focuses_editor(self):
