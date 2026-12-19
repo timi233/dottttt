@@ -3,23 +3,26 @@
 Run with CHROME set to an existing Chromium executable in an isolated network.
 Only a disposable offline loopback service and synthetic records are used.
 """
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import os
 import re
 from functools import wraps
 from hashlib import sha256
+from http.client import RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Timer, get_ident, local
 from time import monotonic
 from unittest import TestCase, main
 from unittest.mock import patch
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 from assistant_api import AssistantAPI as ServiceAPI
 from assistant_desktop import AssistantAPI, BASE
 from assistant_store import AssistantStore
+from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
 from server import Handler, Workbench
@@ -290,6 +293,93 @@ class ExistingKeyboardRecords(TestCase):
         self.assertEqual(list(folder.iterdir()), [db])
 
 
+@contextmanager
+def lose_tracked_turn_reply(server, thread, *, commit):
+    """Inject response-only socket loss for one disposable conversation."""
+    wire = []
+    path = BASE + "/threads/" + thread + "/turns"
+    reply, handle = Handler.reply, ServiceAPI.handle
+    active = local()
+
+    def dispatch(service, method, route, payload=None):
+        if service is not server.assistant or method != "POST" or route != path:
+            return handle(service, method, route, payload)
+        active.payload = payload
+        wire.append(("dispatched", active.payload))
+        if not commit:
+            # Handler has validated/decoded the request, but the real
+            # turn handler has not run and therefore cannot have stored it.
+            wire.append(("withheld-before-write", None))
+            raise ValueError("Synthetic rejection before writing")
+        return handle(service, method, route, payload)
+
+    def lose_response(handler, status, body, *args, **kwargs):
+        if (handler.server is not server or handler.command != "POST"
+                or handler.path != path or status != (200 if commit else 400)):
+            return reply(handler, status, body, *args, **kwargs)
+        if commit:
+            # The real handler returned only after SQLite's writes. Drop
+            # the receipt for the exact admitted operation, not a fallible
+            # extra Playwright request, irrespective of the page lifetime.
+            operation = body.get("turn", {})
+            saved = operation.get("user_message") or {}
+            if (operation.get("id") != active.payload["id"] or operation.get("thread_id") != thread
+                    or saved.get("thread_id") != thread or saved.get("role") != "user"
+                    or saved.get("text") != active.payload["text"] or not saved.get("id")):
+                wire.append(("receipt-mismatch", None))
+                return reply(handler, status, body, *args, **kwargs)
+            wire.append(("receipt-ready", {"id": operation["id"], "message_id": saved["id"]}))
+        wire.append(("socket-close-without-response", None))
+        handler.close_connection = True
+
+    with patch.object(ServiceAPI, "handle", dispatch), patch.object(Handler, "reply", lose_response):
+        yield wire
+
+
+class LostTurnReplyWire(TestCase):
+    def test_status_read_distinguishes_saved_from_never_written(self):
+        for commit in (True, False):
+            with self.subTest(commit=commit), TemporaryDirectory() as tmp:
+                db = Path(tmp) / "wire.sqlite"
+                with fixtures.running_httpd(db) as server:
+                    port = server.server_port
+                    api = AssistantAPI(port)
+                    thread = api.request(BASE + "/threads", {"title": "Synthetic receipt socket"})["id"]
+                    other = api.request(BASE + "/threads", {"title": "Unrelated synthetic socket"})["id"]
+                    path = BASE + "/threads/" + thread + "/turns"
+                    op = str(uuid4())
+                    text = "Synthetic exact turn"
+                    payload = {"id": op, "text": text}
+                    with lose_tracked_turn_reply(server, thread, commit=commit) as wire:
+                        with self.assertRaises(RemoteDisconnected):
+                            loopback_request(port, path, payload)
+                        status, result = loopback_request(port, path + "/" + op)
+                        # A neighboring POST still gets its real HTTP receipt.
+                        other_path = BASE + "/threads/" + other + "/turns"
+                        self.assertEqual(loopback_request(port, other_path, {
+                            "id": str(uuid4()), "text": "Unrelated ordinary turn receipt"})[0], 200)
+                    messages = api.request(BASE + "/threads/" + thread)["messages"]
+                    users = [m for m in messages if m["role"] == "user"]
+                    if commit:
+                        self.assertEqual(status, 200)
+                        [stored] = users
+                        self.assertEqual(result["turn"]["user_message"], stored)
+                        self.assertEqual(stored["text"], text)
+                        self.assertEqual(wire, [
+                            ("dispatched", payload),
+                            ("receipt-ready", {"id": op, "message_id": stored["id"]}),
+                            ("socket-close-without-response", None),
+                        ])
+                    else:
+                        self.assertEqual(status, 400)
+                        self.assertEqual(users, [])
+                        self.assertEqual(wire, [
+                            ("dispatched", payload),
+                            ("withheld-before-write", None),
+                            ("socket-close-without-response", None),
+                        ])
+
+
 class OrdinaryKeyboardBrowser(TestCase):
     def setUp(self):
         chrome = os.environ.get("CHROME")
@@ -302,6 +392,7 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.initial_thread, self.initial_tasks = seed_existing_records(db, *existing)
         httpd = self.enterContext(fixtures.running_httpd(db))
         self.port, self.workbench_worker = httpd.server_port, httpd.workbench.worker
+        self.service = httpd
         self.url = f"http://127.0.0.1:{self.port}"
         self.api = AssistantAPI(self.port)
         browser = self.enterContext(sync_playwright()).chromium.launch(executable_path=chrome, args=["--no-sandbox"])
@@ -605,38 +696,77 @@ class OrdinaryKeyboardBrowser(TestCase):
                 route.abort()
 
     def test_lost_post_response_recovers_exact_persisted_turn_once(self):
+        self.check_lost_turn_response(commit=True)
+
+    def test_lost_response_before_write_leaves_exact_draft_unconfirmed(self):
+        self.check_lost_turn_response(commit=False)
+
+    def check_lost_turn_response(self, *, commit):
         page = self.page
         thread = self.api.request(BASE + "/threads", {"title": "Saved receipt chat"})["id"]
         page.goto(self.url + "/assistant")
         expect(page.locator("#chatTitle")).to_have_text("Saved receipt chat")
-        url = self.url + BASE + "/threads/" + thread + "/turns"
+        path = BASE + "/threads/" + thread + "/turns"
+        url = self.url + path
         text = "Exact durable message after its response was lost"
-        attempts, lookups = [], []
+        attempted, failed, lookups, status_codes = [], [], [], []
 
-        def lose_response_after_commit(route):
-            if route.request.method != "POST":
-                route.continue_()
-                return
-            attempts.append(route.request.post_data_json)
-            self.assertEqual(route.fetch().status, 200)
-            route.abort()
+        def observe(request):
+            if request.method == "POST" and request.url == url:
+                attempted.append(request.post_data_json)
+            elif request.method == "GET" and request.url.startswith(url + "/"):
+                lookups.append(request.url)
+        def failed_write(request):
+            if request.method == "POST" and request.url == url:
+                failed.append(True)
 
-        def read_status(route):
-            lookups.append(route.request.url)
-            route.continue_()
+        def status_response(response):
+            if response.request.method == "GET" and response.url.startswith(url + "/"):
+                status_codes.append(response.status)
 
-        page.route(url, lose_response_after_commit)
-        page.route(url + "/*", read_status)
-        page.locator("#prompt").fill(text)
-        page.keyboard.press("Control+Enter")
-        expect(page.locator("#messages")).to_contain_text(text)
-        expect(page.locator("#prompt")).to_have_value("")
-        expect(page.locator("#send")).to_be_enabled()
-        expect(page.locator("#notice")).to_have_text("已核对：这条消息已经保存，无需重发。")
-        self.assertEqual(len(attempts), 1)
-        self.assertEqual(lookups, [url + "/" + attempts[0]["id"]])
+        page.on("request", observe)
+        page.on("requestfailed", failed_write)
+        page.on("response", status_response)
+
+        with lose_tracked_turn_reply(self.service, thread, commit=commit) as wire:
+            page.locator("#prompt").fill(text)
+            page.keyboard.press("Control+Enter")
+            try:
+                if commit:
+                    expect(page.locator("#messages")).to_contain_text(text)
+                    expect(page.locator("#prompt")).to_have_value("")
+                    expect(page.locator("#notice")).to_have_text("已核对：这条消息已经保存，无需重发。")
+                else:
+                    expect(page.locator("#notice")).to_contain_text("不要重复发送")
+                    expect(page.locator("#prompt")).to_have_value(text)
+                expect(page.locator("#send")).to_be_enabled()
+            except AssertionError as exc:
+                exc.add_note(f"Lost turn receipt: browser POSTs={len(attempted)}, "
+                             f"browser failed POSTs={len(failed)}, server phases={[label for label, _ in wire]!r}, "
+                             f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}")
+                raise
+        [payload] = attempted
+        self.assertEqual(payload["text"], text)
+        self.assertEqual(failed, [True])
+        self.assertEqual(lookups, [url + "/" + payload["id"]])
+        self.assertEqual(status_codes, [200 if commit else 400])
         messages = self.api.request(BASE + "/threads/" + thread)["messages"]
-        self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [text])
+        user_messages = [m for m in messages if m["role"] == "user"]
+        if commit:
+            [stored] = user_messages
+            self.assertEqual(stored["text"], text)
+            self.assertEqual(wire, [
+                ("dispatched", payload),
+                ("receipt-ready", {"id": payload["id"], "message_id": stored["id"]}),
+                ("socket-close-without-response", None),
+            ])
+        else:
+            self.assertEqual(user_messages, [])
+            self.assertEqual(wire, [
+                ("dispatched", payload),
+                ("withheld-before-write", None),
+                ("socket-close-without-response", None),
+            ])
         self.assertFalse(self.errors)
 
     def test_manual_create_uses_its_receipt_and_preserves_draft_on_failure(self):
