@@ -49,13 +49,104 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         self.select("Synthetic scoped B")
         expect(self.prompt).to_have_value("Different unfinished draft for B")
         self.page.locator("#title").fill("Synthetic new empty conversation")
+        # Observe the exact POST at the existing five-second UI assertion.
+        # Do not wait twice, log draft content, or issue a diagnostic request.
+        target = self.url + BASE + "/threads"
+        phases = []
+        def record(event, request):
+            if request.url == target and request.method == "POST" and len(phases) < 12:
+                phases.append(event)
+        self.page.on("request", lambda req: record("requested", req))
+        self.page.on("response", lambda res: record(f"headers-{res.status}", res.request))
+        self.page.on("requestfinished", lambda req: record("finished", req))
+        self.page.on("requestfailed", lambda req: record("failed", req))
         self.page.locator("#newForm button").click()
-        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic new empty conversation")
+        try:
+            expect(self.page.locator("#chatTitle")).to_have_text("Synthetic new empty conversation")
+        except AssertionError as exc:
+            exc.add_note("New conversation POST phases: " + (", ".join(phases) or "not observed"))
+            raise
         expect(self.prompt).to_have_value("")
         self.select("Synthetic scoped B")
         expect(self.prompt).to_have_value("Different unfinished draft for B")
         self.assertEqual(self.users(self.a), [])
         self.assertEqual(self.users(self.b), [])
+        self.assertFalse(self.errors)
+
+    def test_delayed_create_with_lost_receipt(self):
+        self.check_uncertain_create('disconnect')
+
+    def test_delayed_create_with_503_after_commit(self):
+        self.check_uncertain_create('unavailable')
+
+    def test_created_thread_with_malformed_200_reply(self):
+        self.check_uncertain_create('malformed')
+
+    def test_same_named_old_row_is_not_a_create_receipt(self):
+        self.check_uncertain_create('old_row')
+
+    def check_uncertain_create(self, outcome):
+        self.select("Synthetic scoped B")
+        self.prompt.fill("Unsent in B")
+        name = "Synthetic scoped A"  # Existing names cannot be used to identify the new row.
+        self.page.locator("#title").fill(name)
+        target = self.url + BASE + "/threads"
+        held = []
+
+        def hold(route):
+            self.assertEqual(route.request.method, "POST")
+            held.append(route)
+        self.page.route(target, hold)
+        button = self.page.locator("#newForm button")
+        button.click()
+        expect(button).to_have_text("正在新建…")
+        expect(button).to_be_disabled()
+        expect(self.page.locator("#notice")).to_contain_text("收到确认后会切换")
+        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
+        expect(self.prompt).to_have_value("Unsent in B")
+        [route] = held
+        self.assertTrue(route.fetch().ok)  # Actual SQLite write commits before loss.
+        if outcome == 'unavailable':
+            route.fulfill(status=503, json={"error": "Synthetic late 503"})
+        elif outcome == 'malformed':
+            route.fulfill(status=200, content_type="application/json", body="{")
+        elif outcome == 'old_row':
+            route.fulfill(status=200, json={"id": self.a, "title": name})
+        else:
+            self.assertEqual(outcome, 'disconnect')
+            route.abort()
+        expect(self.page.locator("#notice")).to_contain_text("不要重复创建")
+        expect(self.page.get_by_role("button", name=name, exact=True)).to_have_count(2)
+        expect(button).to_be_enabled()
+        expect(self.page.locator("#title")).to_have_value(name)
+        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
+        expect(self.prompt).to_have_value("Unsent in B")
+        self.assertEqual(len(held), 1)
+        rows = self.api.request(BASE)["threads"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(self.users(self.b), [])
+        self.assertFalse(self.errors)
+
+    def test_rejected_create_preserves_source_and_reports_real_400(self):
+        self.select("Synthetic scoped B")
+        self.prompt.fill("Preserved draft")
+        self.page.locator("#title").fill("Keep my proposed title")
+        dispatched = []
+        def invalid(route):
+            # Drive the actual server's input validation beyond the UI maxlength.
+            response = route.fetch(post_data={"title": "X" * 161})
+            dispatched.append(response.status)
+            route.fulfill(response=response)
+        self.page.route(self.url + BASE + "/threads", invalid)
+        button = self.page.locator("#newForm button")
+        button.click()
+        expect(self.page.locator("#notice")).to_have_text("title 缺失、为空或过长")
+        expect(button).to_be_enabled()
+        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
+        expect(self.prompt).to_have_value("Preserved draft")
+        expect(self.page.locator("#title")).to_have_value("Keep my proposed title")
+        self.assertEqual(dispatched, [400])
+        self.assertEqual(len(self.api.request(BASE)["threads"]), 2)
         self.assertFalse(self.errors)
 
     def test_retry_after_other_conversation_turn_keeps_the_original_operation(self):

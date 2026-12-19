@@ -4,8 +4,9 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic
+import sys
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -17,6 +18,33 @@ from mobile_outbound_client import VerifiedDelivery, open_desktop_outbound_clien
 from mobile_outbound_owner import DesktopOutboundPeer
 from server import Workbench
 from test_mobile_local_provider_composed import _ANSWER, _PRIVATE, _synthetic_provider
+
+
+def _missed_handoff(pending, worker, dispatch_code, *, polled, provider_seen):
+    # Only name a source location from the particular still-running dispatch.
+    # An idle pool thread or reused ident must not be attributed to this call.
+    allowed = {"assistant_store": "store", "mobile_model_coordinator": "coordinator",
+               "mobile_loopback_text_provider": "provider", "mobile_outbound_turn": "turn",
+               "mobile_outbound_owner": "owner", "mobile_outbound_client": "client"}
+    phase = None
+    stage = "returned" if pending.done() else "not-sampled"
+    if worker and not pending.done():
+        try:
+            frame = sys._current_frames().get(worker[0])
+            for _ in range(64):
+                if frame is None:
+                    break
+                if frame.f_code is dispatch_code:
+                    stage = phase or "dispatch"
+                    break
+                label = allowed.get(frame.f_globals.get("__name__"))
+                if label and phase is None:
+                    phase = f"{label}:{frame.f_lineno}"
+                frame = frame.f_back
+        except (AttributeError, RuntimeError, PermissionError):
+            pass
+    return (f"handoff not reached in 3s; dispatch={stage}; poll_seen={polled}; "
+            f"provider_request_seen={provider_seen}; revocation_not_started")
 
 
 class _Adapter:
@@ -325,11 +353,22 @@ class OutboundClientTests(unittest.TestCase):
                 return False
             return self.adapter.collect(route, operation, take)
 
+        # Sample only this invocation, on failure; do not query the database,
+        # print payloads or retry a dispatch to diagnose a missed precondition.
+        worker = []
+
+        def dispatch():
+            worker.append(get_ident())
+            return self.client.run_once()
+
         self.adapter.handoff = wait_to_take
         with ThreadPoolExecutor(max_workers=2) as pool:
-            pending = pool.submit(self.client.run_once)
+            pending = pool.submit(dispatch)
             try:
-                self.assertTrue(ready.wait(3))
+                if not ready.wait(3):
+                    self.fail(_missed_handoff(pending, worker, dispatch.__code__,
+                                              polled=bool(self.adapter.polls),
+                                              provider_seen=bool(self.calls())))
                 self.assertEqual(self.messages(), [("user", self.prompt), ("assistant", _ANSWER)])
                 pool.submit(self.client.revoke).result(timeout=1)
             finally:

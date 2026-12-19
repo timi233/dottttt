@@ -330,12 +330,16 @@ class OrdinaryKeyboardBrowser(TestCase):
         expect(page.get_by_role("link", name="跳到消息输入框")).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#prompt")).to_be_focused()
-        page.keyboard.type("Synthetic first turn")
+        # The generated 36-character title ends in a space; a real create
+        # receipt normalizes it without losing the original full message.
+        first_text = "S" * 35 + " first turn"
+        page.keyboard.type(first_text)
         page.keyboard.press("Control+Enter")
-        expect(page.locator("#messages")).to_contain_text("Synthetic first turn")
+        expect(page.locator("#messages")).to_contain_text(first_text)
         thread, = self.api.request(BASE)["threads"]
+        self.assertEqual(thread["title"], "S" * 35)
         messages = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
-        self.assertEqual([m["text"] for m in messages if m["role"] == "user"], ["Synthetic first turn"])
+        self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [first_text])
         self.assertFalse(self.errors)
 
     @trace_first_turn
@@ -656,17 +660,17 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.assertEqual(route.request.method, "POST")
             route.fulfill(status=503, json={"error": "Synthetic create unavailable"})
 
-        page.route(list_url, hold_list)
         page.route(create_url, reject_create)
         title.fill(new_title)
         create.click()
-        expect(page.locator("#notice")).to_have_text("Synthetic create unavailable")
+        expect(page.locator("#notice")).to_contain_text("不要重复创建")
         expect(title).to_have_value(new_title)
         self.assertEqual(self.api.request(BASE)["threads"], [])
         page.unroute(create_url, reject_create)
 
         # This list snapshot was obtained before the new conversation existed.
         older_snapshot = self.api.request(BASE)
+        page.route(list_url, hold_list)
         try:
             with page.expect_request(lambda request: request.url == list_url and request.method == "GET"):
                 page.evaluate("() => { void refresh(); }")
