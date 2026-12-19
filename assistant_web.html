@@ -1311,7 +1311,9 @@ function makeActionCard(r,phase){
  const send=(approve)=>{if(confirm((approve?'批准按以上完整预览写入？':'拒绝这次写入？')+'\n'+r.title+'\n'+r.destination))
    void checkAction(r,approve)};
  if(r.state==='pending')li.append(btn('批准并写入',()=>send(true)),btn('拒绝写入',()=>send(false),'danger'));
- else if(r.state==='approved')li.append(btn('重试同一写入',()=>send(true)));
+ else if(r.state==='approved')li.append(
+  tag('p','还没有写入回执，不能据此判断文件是否已在目标位置。重新打开不会自动重试；请先核对目标和正文。','meta'),
+  btn('重试同一写入',()=>send(true)));
  return li;
 }
 let actionCards=new Map();
@@ -1324,7 +1326,9 @@ function drawActions(rows,localId){
   else if(!live||live.state!==check.row.state)actionChecks.delete(id);
  }
  const count=rows.filter(r=>r.state==='pending'&&!actionChecks.has(r.id)).length;
- $('actionCount').textContent='('+count+' 待核对'+(actionChecks.size?' · '+actionChecks.size+' 待确认结果':'')+')';
+ const unfinished=rows.filter(r=>r.state==='approved'&&!actionChecks.has(r.id)).length;
+ $('actionCount').textContent='('+count+' 待核对'+(unfinished?' · '+unfinished+' 已批准待处理':'')+
+  (actionChecks.size?' · '+actionChecks.size+' 待确认结果':'')+')';
  const cards=new Map(rows.map(r=>{
   // A focused decision stays valid only for the exact immutable preview and state.
   const phase=actionChecks.get(r.id)?.phase;

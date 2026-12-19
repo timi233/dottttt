@@ -368,6 +368,24 @@ class ProbeControllerEvidenceTests(unittest.TestCase):
         self.assertNotIn(private, repr(logger.call_args_list))
         self.assertNotIn("testDeniedBootstrap", repr(logger.call_args_list))
 
+    def test_safari_activity_belongs_only_to_the_active_selected_case(self):
+        selected = "testHTTPPreflight"
+        begin = "Test Case '-[SafariUITests.SafariUITests testHTTPPreflight]' started."
+        launch = "    t = 0.20s Launch com.apple.mobilesafari"
+        for boundary in (
+            begin.replace("started.", "failed (0.16 seconds)."),
+            begin.replace("started.", "passed (0.16 seconds)."),
+            begin.replace(selected, "testDeniedBootstrap"),
+            "Test Suite 'SafariUITests' finished at 2026-12-17 10:30:00.000.",
+        ):
+            with self.subTest(boundary=boundary):
+                stream = "\n".join((begin, boundary, launch))
+                self.assertEqual(probe.xcode_controller_evidence(stream, selected), ["case-start"])
+                # If this exact case is later started again, attribution opens anew.
+                self.assertEqual(probe.xcode_controller_evidence(stream + "\n" + begin + "\n" + launch,
+                                                               selected),
+                                 ["case-start", "safari-activity"])
+
     def test_controller_milestones_are_not_safari_or_host_proof(self):
         obs = probe.Observations()
         controller = probe.xcode_controller_evidence(

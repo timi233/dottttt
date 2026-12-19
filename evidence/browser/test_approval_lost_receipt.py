@@ -89,7 +89,7 @@ def application(folder, lifetime, *, hold_draft=False):
 
 
 @contextmanager
-def action_page(browser, port):
+def action_page(browser, port, *, open_panel=True):
     origin = f"http://127.0.0.1:{port}"
     context = browser.new_context(viewport={"width": 1365, "height": 900})
     page = context.new_page()
@@ -110,7 +110,8 @@ def action_page(browser, port):
         response = page.goto(origin + "/assistant")
         assert response.status == 200
         expect(page.locator("#mode")).to_have_text("离线模式")
-        page.locator("#actionPanel summary").click()
+        if open_panel:
+            page.locator("#actionPanel summary").click()
         yield page, origin, writes
         assert not violations and not page_errors, "unexpected page request or JavaScript error"
     finally:
@@ -369,6 +370,26 @@ def verify_interrupted_decisions(browser, folder):
         expect(approved.get_by_role("button")).to_have_text("重试同一写入")
         assert len(writes) == 7 and snapshot(target) == initial
         assert action_records(native)["已有文件"]["written_at"] is None
+
+    # A fresh offline service and browser must surface an unfinished delivery
+    # even when no *undecided* preview remains. Reopening is read-only.
+    with application(folder, 2) as (port, _app), action_page(browser, port, open_panel=False) as (page, _origin, writes):
+        summary = page.locator("#actionPanel summary")
+        expect(summary).to_contain_text("1 已批准待处理")
+        assert not page.locator("#actionPanel").evaluate("panel => panel.open")
+        assert writes == [] and snapshot(target) == initial
+        summary.click()
+        unresolved = focused_card(page, blocked, "已批准，等待写入回执")
+        expect(unresolved).to_contain_text("不会自动重试")
+        owner_copy = folder / "owner-retained.md"
+        target.rename(owner_copy)  # only the fixture owner resolves the collision
+        assert not target.exists() and writes == []
+        page.once("dialog", lambda dialog: dialog.accept())
+        unresolved.get_by_role("button", name="重试同一写入").click()
+        expect(focused_card(page, blocked, "已写入").get_by_role("button")).to_have_count(0)
+        expect(summary).not_to_contain_text("已批准待处理")
+        assert writes == [{"id": blocked["id"], "binding": blocked["binding"], "approve": True}]
+        assert target.read_bytes() == EXPECTED and snapshot(owner_copy) == initial
 
 
 

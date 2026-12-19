@@ -913,23 +913,25 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes | Out-Null
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($targetHwnd))
 if ($null -eq $root -or $root.Current.ProcessId -ne $targetPid -or
     (([long]$root.Current.NativeWindowHandle -band 4294967295L) -ne $targetHwnd)) { exit 1 }
+$kind = if ($topMenu) { [System.Windows.Automation.ControlType]::MenuItem } else { [System.Windows.Automation.ControlType]::Button }
+$label = if ($topMenu) { '手机续聊设置检查(D)' } else { '手机续聊设置检查' }
 $conditions = [System.Windows.Automation.Condition[]]@(
     [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetPid)
     [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Button)
+        $kind)
     [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, '手机续聊设置检查')
+        [System.Windows.Automation.AutomationElement]::NameProperty, $label)
 )
 $children = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                           [System.Windows.Automation.AndCondition]::new($conditions))
 if ($children.Count -eq 0) { [Console]::WriteLine('absent'); exit 0 }
 if ($children.Count -ne 1) { [Console]::WriteLine('ambiguous'); exit 0 }
-$button = $children[0]
-if ($button.Current.ProcessId -ne $targetPid -or
-    $button.Current.Name -cne '手机续聊设置检查') { exit 1 }
-$available = $button.GetCurrentPropertyValue(
+$command = $children[0]
+if ($command.Current.ProcessId -ne $targetPid -or $command.Current.ControlType -ne $kind -or
+    $command.Current.Name -cne $label) { exit 1 }
+$available = $command.GetCurrentPropertyValue(
     [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
 if ($available -isnot [bool]) { exit 1 }
 if ($available) { [Console]::WriteLine('unique_invoke_available') }
@@ -937,7 +939,7 @@ else { [Console]::WriteLine('unique_invoke_unavailable') }
 """
 
 
-def observe_installed_phone_uia(proc):
+def observe_installed_phone_uia(proc, *, top_menu=False):
     """Capability observation only; never open the panel or read its contents."""
     unavailable = "probe_unavailable"
     if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
@@ -952,7 +954,8 @@ def observe_installed_phone_uia(proc):
         if type(hwnd) is not int or not 0 < hwnd <= 0xffffffff:
             return unavailable
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        script = f"$targetPid = [int]{pid}; $targetHwnd = [long]{hwnd}\n" + _PHONE_UIA_READ_ONLY
+        mode = "$true" if top_menu else "$false"
+        script = f"$targetPid = [int]{pid}; $targetHwnd = [long]{hwnd}; $topMenu = {mode}\n" + _PHONE_UIA_READ_ONLY
         result = subprocess.run(
             [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Mta",
              "-EncodedCommand", b64encode(script.encode("utf-16-le")).decode("ascii")],
@@ -1007,6 +1010,7 @@ def test_install(setup, tmp):
             if first:
                 if os.environ.get("GITHUB_ACTIONS") == "true":
                     print("Installed phone UIA capability: " + observe_installed_phone_uia(p))
+                    print("Installed phone top-menu UIA capability: " + observe_installed_phone_uia(p, top_menu=True))
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":
@@ -1071,6 +1075,7 @@ def test_install(setup, tmp):
             "所选端口已被占用或保留。若已启动助手，请返回原来的助手或本机服务窗口。"
             "如果是其他程序占用，请另选端口；本次不会连接或关闭该程序。")
         assert occupied.getsockname()[1] == port and not db.exists()
+        assert not any(profile.iterdir()), "an occupied first launch must leave the profile empty"
         occupied.setblocking(False)
         try:
             connection, _ = occupied.accept()
@@ -1091,7 +1096,8 @@ def test_install(setup, tmp):
         assert held.in_transaction and not db.exists()
         held.rollback()
     print("Packaged startup recovery: distinct port, unreadable-data and workspace-lock "
-          "dialogs; no foreign listener contacted, original bytes and holder preserved.")
+          "dialogs; occupied first launch kept the profile empty; no foreign listener contacted; "
+          "original bytes and holder preserved.")
 
     # Preserve explicit recovery of the very profile/port that failed above.
     with installed_desktop(app, port, env, tmp) as recovered:

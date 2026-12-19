@@ -15,7 +15,7 @@ from weakref import ref
 
 from assistant_desktop import AssistantAPI, AssistantWindow
 from desktop import Desktop, LocalAPI
-from desktop_local_model_settings import LocalModelPreferences, choose_model_launch
+from desktop_local_model_settings import DEFAULT_MODEL_URL, LocalModelPreferences, ModelLaunch, choose_model_launch
 from server import DesktopMobileLoopback, LoopbackPortUnavailable, serve
 
 CONTROL_TITLE = "Dottttt · 本机服务"
@@ -60,7 +60,10 @@ def startup_failure(exc):
 
 class Backend:
     def __init__(self, db, port, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-                 mobile_loopback=None, desktop_outbound=None):
+                 mobile_loopback=None, desktop_outbound=None, _first_ordinary_data=False):
+        if type(_first_ordinary_data) is not bool or (_first_ordinary_data and (mobile_loopback is not None or desktop_outbound is not None)):
+            raise ValueError("fresh data belongs to ordinary desktop startup only")
+        self._first_ordinary_data = _first_ordinary_data
         if mobile_loopback is not None and type(mobile_loopback) is not DesktopMobileLoopback:
             raise TypeError("expected approved in-process mobile configuration")
         if desktop_outbound is not None:
@@ -82,6 +85,8 @@ class Backend:
         try:
             if self._desktop_outbound is not None:
                 serve(*self._args, on_ready=ready, desktop_outbound=self._desktop_outbound)
+            elif self._first_ordinary_data:
+                serve(*self._args, on_ready=ready, _first_windows_data=True)
             elif self._mobile_loopback is None:
                 serve(*self._args, on_ready=ready)
             else:
@@ -395,6 +400,16 @@ class InstalledWindow(AssistantWindow):
         # native keyboard path to the same command; never add another control
         # for privileged pairing or parked/revoked outbound sessions.
         if self._phone_setup_context is None:
+            return
+        if sys.platform == "win32":
+            # Tk uses native text for the top-level command, unlike its owner-
+            # drawn popup children. One direct action also saves a submenu hop.
+            label = "手机续聊设置检查(D)"
+            menubar.add_command(label=label, underline=label.index("D"),
+                                command=self.mobile_button.invoke)
+            index = menubar.index("end")
+            menubar.configure(postcommand=lambda: menubar.entryconfigure(
+                index, state="disabled" if self.mobile_button.instate(["disabled"]) else "normal"))
             return
         devices = self.tk.Menu(menubar, tearoff=False)
         devices.add_command(label="手机续聊设置检查", command=self.mobile_button.invoke)
@@ -776,10 +791,25 @@ def main(argv=None):
         if not base or not Path(base).is_absolute():
             raise RuntimeError("找不到当前 Windows 用户的数据目录。")
         data = Path(base) / "Dottttt" / "data"
-        data.mkdir(parents=True, exist_ok=True)
+        # Discover the ordinary path without creating it. A failed attempt to
+        # bind our port must leave an empty profile genuinely empty.
+        try:
+            data.lstat()
+        except FileNotFoundError:
+            first_ordinary_data = True
+        else:
+            first_ordinary_data = False
+            if not data.is_dir():
+                raise ValueError("本机数据路径不是目录。未修改已有文件。")
         prefs = LocalModelPreferences(data)
-        launch = choose_model_launch(prefs, assistant_port=args.port, cli_model=args.model, cli_url=args.model_url)
-        backend = Backend(data / "assistant.sqlite", args.port, launch.name, launch.url)
+        if first_ordinary_data and args.model is None and args.model_url is None:
+            # Don't read a directory which appeared after our absence check.
+            # This launch is shown only if exclusive creation actually succeeds.
+            launch = ModelLaunch(None, DEFAULT_MODEL_URL, "missing")
+        else:
+            launch = choose_model_launch(prefs, assistant_port=args.port, cli_model=args.model, cli_url=args.model_url)
+        backend = Backend(data / "assistant.sqlite", args.port, launch.name, launch.url,
+                          _first_ordinary_data=first_ordinary_data)
         port = backend.start()
         run_gui(port, args.web, phone_setup_context=backend.phone_setup_context, model_setup=(prefs, launch))
     except (OSError, RuntimeError, ValueError, tk.TclError) as exc:

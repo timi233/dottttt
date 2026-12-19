@@ -409,7 +409,8 @@ class NativeSetupPreviewTk(unittest.TestCase):
 
     def test_devices_menu_reuses_disabled_unavailable_and_blank_selection(self):
         menu = tk.Menu(self.root)
-        self.window.add_phone_setup_menu(menu)
+        with patch.object(launcher.sys, "platform", "linux"):
+            self.window.add_phone_setup_menu(menu)
         devices = self.root.nametowidget(menu.entrycget(1, "menu"))
         self.assertEqual(devices.entrycget(0, "label"), "手机续聊设置检查")
         self.assertEqual(menu.entrycget(1, "label"), "设备(D)")
@@ -443,6 +444,41 @@ class NativeSetupPreviewTk(unittest.TestCase):
         other = tk.Menu(self.root, tearoff=False)
         self.window.add_phone_setup_menu(other)
         self.assertIsNone(other.index("end"))  # No menu for a trusted/outbound or unowned context.
+
+    def test_windows_direct_menu_reuses_button_and_only_opens_blank_prerequisites(self):
+        menu = tk.Menu(self.root, tearoff=False)
+        with patch.object(launcher.sys, "platform", "win32"):
+            self.window.add_phone_setup_menu(menu)
+        label = "手机续聊设置检查(D)"
+        self.assertEqual(menu.index("end"), 0)
+        self.assertEqual(menu.type(0), "command")
+        self.assertEqual(menu.entrycget(0, "label"), label)
+        self.assertEqual(int(menu.entrycget(0, "underline")), label.index("D"))
+        original = self.app.threads()
+        self.window.chat_id = None
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as picker, \
+             patch.object(dialog, "check_desktop_phone_readiness") as checks, \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            self.window.mobile_button.state(["disabled"])
+            menu.invoke(0)
+            self.assertNotIn("phone_prerequisites", self.root.children)
+            menu.tk.call(menu.cget("postcommand"))
+            self.assertEqual(menu.entrycget(0, "state"), "disabled")
+            self.window.mobile_button.state(["!disabled"])
+            menu.tk.call(menu.cget("postcommand"))
+            self.assertEqual(menu.entrycget(0, "state"), "normal")
+            menu.invoke(0)
+            self.pump(lambda: "phone_prerequisites" in self.root.children)
+            self.assertEqual(self.root.children["phone_prerequisites"].title(), "手机续聊接入条件")
+            self.assertIsNone(self.window._phone_setup_dialog)
+            self.assertEqual(self.app.threads(), original)
+            for action in (picker, checks, pairing):
+                action.assert_not_called()
+        self.window._phone_setup_context = None
+        other = tk.Menu(self.root, tearoff=False)
+        with patch.object(launcher.sys, "platform", "win32"):
+            self.window.add_phone_setup_menu(other)
+        self.assertIsNone(other.index("end"))
 
     def test_x11_large_type_menu_reached_from_composer_without_opening_a_connection(self):
         if self.root.tk.call("tk", "windowingsystem") != "x11":

@@ -48,6 +48,8 @@ const NOTICE = {
   readInterrupted: ['暂未取回回复', '稍后点「查看回复」，只查询这条消息，不会重新发送。'],
   closed: ['本页已断开', '本页的输入和回复已清除。可以重新检查连接。'],
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
+  draftRefused: ['这条草稿没有发出', '发送前未能确认续聊权限，草稿没有发出，已从本页清除。请先在电脑核对授权。'],
+  draftChanged: ['当前会话已变更', '这条草稿没有发出，也不会转到新会话。点「检查连接」可打开新会话。'],
   turnUnconfirmed: ['续聊权限或回复未能确认', '先到电脑的原对话核对，不要重发。如果已有消息但没有回复，请检查电脑上的模型服务。确认续聊权限后，再点「检查连接」。本页内容已清除。'],
   refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
   insecure: ['需要电脑提供的私有链接', '此页面未通过受信任的 HTTPS 打开，不会连接电脑。'],
@@ -100,8 +102,9 @@ function render(state) {
   else button.removeAttribute('aria-disabled');
   // A denial does not identify the pairing, grant, or workspace state.
   // Show both conditional next steps, never a claim about the computer.
-  guide.hidden = !secure || state !== 'unavailable';
-  pairLink.hidden = !secure || (state !== 'unavailable' && state !== 'refused');
+  const showGuide = ['unavailable', 'turnUnconfirmed', 'draftRefused'].includes(state);
+  guide.hidden = !secure || !showGuide;
+  pairLink.hidden = !secure || (!showGuide && state !== 'refused');
 }
 
 function reset(state, revoked = false) {
@@ -777,7 +780,12 @@ async function dispatch(route, requestData) {
     }
     if (renewed.kind !== 'ok' || renewed.thread !== current.thread || renewed.generation !== current.generation
         || !live(sending ? renewed.send : renewed.reply)) {
-      reset(renewed.kind === 'ok' && renewed.thread !== current.thread ? 'changed' : 'refused', true);
+      const changed = renewed.kind === 'ok' && renewed.thread !== current.thread;
+      // This branch only renewed an expired proof; a replay returned above.
+      // A fresh direct SEND hasn't posted this draft. A READ cannot say that.
+      const state = !coordinated && sending ? (changed ? 'draftChanged' : 'draftRefused')
+        : (changed ? 'changed' : 'refused');
+      reset(state, true);
       return notPaired();
     }
     if (sending) current.send = token = renewed.send;

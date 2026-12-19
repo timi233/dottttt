@@ -97,10 +97,15 @@ class ReadinessRestartHistory(unittest.TestCase):
             calls.append("ordinary store")
             return real_connect(db, *args, **kwargs)
 
-        def local_store_only(db, port, model, _model_url, *, on_ready):
-            # Ordinary desktop bootstrap, no mobile options and no listener.
+        def local_store_only(db, port, model, _model_url, *, on_ready, _first_windows_data=False):
+            # This fixture stubs the listener boundary; the actual bind and
+            # exclusive-create ordering are exercised by startup recovery tests.
             self.assertEqual(Path(db), path)
             self.assertIsNone(model)
+            self.assertIs(_first_windows_data, thread is None)
+            if _first_windows_data:
+                self.assertFalse(path.parent.exists())
+                path.parent.mkdir(parents=True)
             with closing(AssistantStore(db)) as store:
                 live["store"] = store
                 on_ready(SimpleNamespace(server_port=port, assistant=SimpleNamespace(store=store),

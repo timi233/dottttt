@@ -335,14 +335,21 @@ def xcode_controller_evidence(output, selected_test):
         f"Test Case '-[SafariUITests {selected_test}]' started.",
     )
     stages = []
+    in_selected_case = False
     for line in output.splitlines():
-        if line.startswith("Test Suite 'SafariUITests.xctest' started at "):
+        if line.startswith("Test Suite "):
+            in_selected_case = False
+            if not line.startswith("Test Suite 'SafariUITests.xctest' started at "):
+                continue
             stage = "bundle-start"
-        elif line in case_prefixes:
+        elif line.startswith("Test Case '"):
+            # A completion, a different case, or an unknown boundary must end
+            # attribution; a previously observed case start is only history.
+            in_selected_case = line in case_prefixes
+            if not in_selected_case:
+                continue
             stage = "case-start"
-        elif "case-start" in stages and _SAFARI_ACTIVITY.fullmatch(line):
-            # An unrelated test's display activity cannot be assigned to
-            # the intended case before Xcode reports its exact entry.
+        elif in_selected_case and _SAFARI_ACTIVITY.fullmatch(line):
             stage = "safari-activity"
         else:
             continue

@@ -1995,7 +1995,15 @@ class _UnixChatSession:
 
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-          on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None):
+          on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None,
+          _first_windows_data=False):
+    if type(_first_windows_data) is not bool or (_first_windows_data and (
+            enable_file_watch or any(value is not None for value in (mobile_loopback, unix_chat_model, desktop_outbound)))):
+        raise ValueError("fresh data belongs to ordinary desktop startup only")
+    if _first_windows_data:
+        base = os.environ.get("LOCALAPPDATA")
+        if not base or not Path(base).is_absolute() or Path(db) != Path(base) / "Dottttt" / "data" / "assistant.sqlite":
+            raise ValueError("expected ordinary installed desktop data path")
     model_port = endpoint(model_url)
     if not 0 <= port <= 65535 or str(db) == ":memory:":
         raise ValueError("请提供有效的端口和 SQLite 文件路径。")
@@ -2027,6 +2035,13 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 file_watch = WorkbenchFileWatch(db)
             except WatchUnavailable:
                 raise ValueError("文件跟进需要已存在的私有本机工作区数据库（目录 0700、数据库 0600）。") from None
+        if _first_windows_data:
+            # Only after this server owns its actual listener, on the same
+            # thread which will open SQLite. If another process claimed the
+            # data directory first, don't adopt, rewrite or remove it.
+            parent = Path(db).parent
+            parent.parent.mkdir(exist_ok=True)
+            parent.mkdir()
         wb = Workbench(db, model, model_port, _defer_worker=True)
         httpd.workbench = wb
         store = None

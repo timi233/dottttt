@@ -739,7 +739,13 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                         self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
                     page.get_by_role("button", name="发送", exact=True).tap()
                     expect(page.locator("#connection-title")).to_have_text(
-                        "当前会话已变更" if changed else "续聊权限或回复未能确认")
+                        "当前会话已变更" if changed else "这条草稿没有发出")
+                    expect(page.locator("#connection-detail")).to_contain_text("没有发出")
+                    if changed:
+                        expect(page.locator("#connection-pair")).to_be_hidden()
+                    else:
+                        expect(page.get_by_role("link", name="打开配对页")).to_have_attribute("href", "/mobile/pair/")
+                        expect(page.locator("#connection-guide")).to_be_visible()
                     expect(self.box(page)).to_be_disabled()
                     expect(self.box(page)).to_have_value("")
                     expect(page.locator("[data-el=question]")).to_have_text("")
@@ -1191,6 +1197,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(receipt.value.status, 403)
             expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
             expect(page.locator("#connection-detail")).to_contain_text("先到电脑的原对话核对，不要重发")
+            expect(page.get_by_role("link", name="打开配对页")).to_have_attribute("href", "/mobile/pair/")
+            expect(page.locator("#connection-guide")).to_be_visible()
             expect(self.box(page)).to_be_disabled()
             expect(page.locator("[data-el=question]")).to_have_text("")
             expect(page.locator("[data-el=reply]")).to_have_text("")
