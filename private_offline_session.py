@@ -261,7 +261,9 @@ class _PrivateOfflineSession:
                         if self._state is not SessionState.STARTING:
                             terminal = SessionState.CLOSED
                             return
-                    with closing(Workbench(app, model=None)) as work, closing(AssistantStore(app)) as store:
+                    # The private session needs the ordinary lifetime lease, not
+                    # its task executor. Only the owner loop may accept commands.
+                    with closing(Workbench(app, model=None, _defer_worker=True)) as work, closing(AssistantStore(app)) as store:
                         store._db.execute("PRAGMA busy_timeout=0")
                         if not work.owner.in_transaction:
                             raise ValueError("offline service lease missing")

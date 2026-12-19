@@ -164,6 +164,58 @@ class PortableCommands(_Cases, unittest.TestCase):
             self.assertEqual(db.execute("SELECT id,thread_id,role,text FROM assistant_messages").fetchall(),
                              [(seen.id, first.id, "user", seen.text)])
 
+    def test_offline_conversation_leaves_ordinary_queued_work_untouched(self):
+        initialize = m.Workbench._initialize_schema
+        captured = []
+
+        def seed_queue(work):
+            initialize(work)
+            scope = "synthetic-offline-control"
+            key = work.core.begin_text(work.scope(scope), "synthetic ordinary queue control")
+            work.db.execute("INSERT INTO workbench_tasks(id,thread) VALUES(?,?)", (key, scope))
+            captured.append((work, key))
+
+        with patch.object(m.Workbench, "_initialize_schema", seed_queue):
+            session = self._start()
+            self._command(session, session.create_conversation("离线对照"), m.ReplyOutcome.CREATED)
+            self._retire(session)
+        self.assertIs(session.status(), m.SessionState.CLOSED)
+        (work, key), = captured
+        with closing(sqlite3.connect(self.app.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            self.assertEqual(db.execute("""SELECT b.state,w.outcome,w.result,w.error
+                FROM batches b JOIN workbench_tasks w ON w.id=b.id WHERE b.id=?""", (key,)).fetchall(),
+                [("queued", None, None, None)])
+        # Thread.ident remains non-None after a thread exits; checking is
+        # deterministic even if the scheduler never let a started worker claim.
+        self.assertIsNone(work.worker.ident)
+        self.assertEqual(self.events, ["pinned", "released"])
+
+    def test_startup_expiry_at_exact_deadline_retires_without_opening_workbench(self):
+        entered, release = Event(), Event()
+
+        def barrier():
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        self.before_scope = barrier
+        start = monotonic_ns()
+        clock = [start]
+        with patch.object(m, "monotonic_ns", side_effect=lambda: clock[0]), patch.object(m, "Workbench") as work:
+            session = self._new_session()
+            self.addCleanup(self._retire, session)
+            try:
+                self.assertTrue(entered.wait(3))
+                clock[0] = start + m._START_NS - 1
+                self.assertIs(session.status(), m.SessionState.STARTING)
+                clock[0] += 1
+                self.assertIs(session.status(), m.SessionState.RETIRING)
+                self.assertIsNone(session.create_conversation("不会排队"))
+            finally:
+                release.set()
+            self._retire(session)
+            self.assertIs(session.status(), m.SessionState.CLOSED)
+            work.assert_not_called()
+
     def test_cancel_during_creation_not_ready_or_opened_and_retirement_waits(self):
         inside, release = Event(), Event()
 
