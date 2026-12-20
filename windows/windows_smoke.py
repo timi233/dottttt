@@ -1221,11 +1221,20 @@ def test_install(setup, tmp):
     # installed workspace. A lock-only directory is an incomplete workspace,
     # not representative of an existing database under active ownership.
     from assistant_desktop import AssistantAPI
+    from uuid import uuid4
     recovery_title = "Synthetic-recovery-history"
+    recovery_text = "Synthetic preserved offline turn before interrupted restore"
     with installed_desktop(app, port, env, tmp) as fresh:
-        assert api(port)["threads"] == []
-        original_thread = AssistantAPI(port).request(
-            "/api/assistant/threads", {"title": recovery_title})["id"]
+        state = api(port)
+        assert state["threads"] == [] and state["model_enabled"] is False
+        client = AssistantAPI(port)
+        original_thread = client.request("/api/assistant/threads", {"title": recovery_title})["id"]
+        original_path = "/api/assistant/threads/" + original_thread
+        turn = client.request(original_path + "/turns", {"id": str(uuid4()), "text": recovery_text})
+        assert turn["turn"]["state"] == "complete"
+        original_messages = client.request(original_path)["messages"]
+        assert [m["role"] for m in original_messages] == ["user", "assistant"]
+        assert original_messages[0]["text"] == recovery_text and original_messages[1]["text"]
         close_owned_window(fresh.pid, "Dottttt · 个人助手")
         close_owned_window(fresh.pid, "Dottttt · 本机服务")
         assert fresh.wait(timeout=20) == 0
@@ -1255,18 +1264,31 @@ def test_install(setup, tmp):
     assert not db.exists()
     assert {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()} == before
     assert saved.read_bytes() == primary_before
-    saved.rename(db)
+    # A partial restore can also leave a zero-byte *regular file*. It is not
+    # the known-empty first launch above. Never truncate the original fixture.
+    with db.open("xb"):
+        pass
+    startup_error_dialog(
+        app, env, port, "Dottttt · 本机数据目录不完整",
+        "主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。"
+        "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
+        "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。")
+    assert {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()} == {
+        **before, db.name: b""}, "zero-byte refusal altered the temporary data or its companions"
+    assert saved.read_bytes() == primary_before
+    saved.replace(db)  # Only the disposable placeholder; simulate the explicit restore.
 
     # Only explicitly restoring the original test file reopens that history.
     with installed_desktop(app, port, env, tmp) as recovered:
         state = api(port)
         assert state["model_enabled"] is False
         assert [r["id"] for r in state["threads"] if r["title"] == recovery_title] == [original_thread]
+        assert api(port, original_path)["messages"] == original_messages, "restore changed the original turn"
         close_owned_window(recovered.pid, "Dottttt · 个人助手")
         close_owned_window(recovered.pid, "Dottttt · 本机服务")
         assert recovered.wait(timeout=20) == 0
     print("Packaged startup recovery: distinct port, unreadable, locked and incomplete data dialogs; "
-          "no blank replacement or touched companion; restoring the original reopened the same conversation.")
+          "missing and zero-byte primary kept intact; explicit restore reopened the same conversation and turn.")
 
     # Neither the installer, an earlier EXE, nor a preparatory SQLite connection
     # has touched this separate LOCALAPPDATA. Reuse it for the usual four cycles.

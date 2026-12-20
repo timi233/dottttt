@@ -8,6 +8,7 @@ import queue
 import re
 import socket
 import sqlite3
+import stat
 import sys
 import threading
 import webbrowser
@@ -781,22 +782,29 @@ def _check_ordinary_database_companions(data):
     file identity check, or permission to pair. Never list the directory or
     inspect contents. An interrupted first launch can also leave a companion.
     """
+    def incomplete(note):
+        return StartupFailure(
+            "Dottttt · 本机数据目录不完整",
+            note + "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
+            "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。")
+
     try:
         try:
-            (data / "assistant.sqlite").lstat()
-            return
+            primary = (data / "assistant.sqlite").lstat()
         except FileNotFoundError:
             pass
+        else:
+            # SQLite accepts a zero-byte file as a new database. Don't let
+            # initialization turn a partial restore into an empty workbench.
+            if stat.S_ISREG(primary.st_mode) and primary.st_size == 0:
+                raise incomplete("主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。")
+            return
         for suffix in (".service-lock", "-wal", "-shm", "-journal"):
             try:
                 (data / ("assistant.sqlite" + suffix)).lstat()
             except FileNotFoundError:
                 continue
-            raise StartupFailure(
-                "Dottttt · 本机数据目录不完整",
-                "找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。"
-                "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
-                "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。")
+            raise incomplete("找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。")
     except OSError:
         raise StartupFailure("Dottttt · 无法检查本机数据目录",
                              "无法确认原数据库和相关文件的状态。请检查数据目录是否可访问；"

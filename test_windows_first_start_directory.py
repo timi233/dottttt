@@ -116,6 +116,58 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
         self.assertEqual([(v["id"], v["title"]) for v in observed],
                          [(created[0]["id"], "fixture-original-thread")])
 
+    def test_empty_main_alone_is_not_initialized_or_called_missing(self):
+        # An interrupted first launch and a partial restore both look like
+        # this; neither observation authorizes replacing an existing file.
+        self.data.mkdir(parents=True)
+        db = self.data / "assistant.sqlite"
+        db.touch()
+        with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+            self.assertEqual(launcher.main(["--port", "8765"]), 1)
+            backend.assert_not_called()
+        self.assertEqual(list(self.data.iterdir()), [db])
+        self.assertEqual(db.read_bytes(), b"")
+        self.gui.assert_not_called()
+        title, detail = self.dialog.call_args.args
+        self.assertEqual(title, "Dottttt · 本机数据目录不完整")
+        self.assertIn("主数据库是空文件", detail)
+        self.assertNotIn("找不到主数据库", detail)
+        self.assertNotIn(str(self.data), detail)
+
+    def test_empty_main_with_original_lock_is_preserved_until_explicit_restore(self):
+        created = []
+        def create_thread(port, web, **_settings):
+            api = launcher.AssistantAPI(port)
+            created.append(api.request("/api/assistant/threads", {"title": "fixture-restore-empty-primary"}))
+        self.gui.side_effect = create_thread
+        with socket.socket() as probe:
+            port = exclusive(probe)
+        args = ["--port", str(port)]
+        self.assertEqual(launcher.main(args), 0)
+        self.assertEqual(len(created), 1)
+        db = self.data / "assistant.sqlite"
+        saved = self.vendor.parent / "fixture-saved.sqlite"
+        db.rename(saved)
+        db.touch()  # Synthetic placeholder in a temporary profile, not a repair.
+        before = {p.name: p.read_bytes() for p in self.data.iterdir() if p.is_file()}
+        self.assertIn("assistant.sqlite.service-lock", before)
+        with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+            self.assertEqual(launcher.main(args), 1)
+            backend.assert_not_called()
+        self.assertEqual(self.gui.call_count, 1)
+        title, detail = self.dialog.call_args.args
+        self.assertEqual(title, "Dottttt · 本机数据目录不完整")
+        self.assertIn("本次不会新建空数据库", detail)
+        self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir() if p.is_file()}, before)
+        saved.replace(db)  # Only the fixture owner restores; the program never does.
+        observed = []
+        def read_threads(port, web, **_settings):
+            observed.extend(launcher.AssistantAPI(port).request("/api/assistant")["threads"])
+        self.gui.side_effect = read_threads
+        self.assertEqual(launcher.main(args), 0)
+        self.assertEqual([(v["id"], v["title"]) for v in observed],
+                         [(created[0]["id"], "fixture-restore-empty-primary")])
+
     def test_precreated_empty_directory_can_finish_a_normal_first_run(self):
         self.data.mkdir(parents=True)
         with socket.socket() as probe:

@@ -197,14 +197,40 @@ def submit_chat_attachments(api, batch, verified_receipt):
     """Retry against the same origin with the same manifest, bytes and IDs."""
     expected = len(batch.files)
     manifest = [item.manifest for item in batch.files]
+    if verified_receipt:
+        # Once we know the task, a retry is a read first, not another create
+        # or replay of all source bytes. The native recovery route checks the
+        # immutable ordered manifest and the SQLite prefix under one snapshot.
+        task_id, = verified_receipt
+        rows = chat_attachment_resumes(api, batch.thread_id)
+        for row in rows:
+            if row.task_id == task_id or row.request_id == batch.request_id:
+                if (row.task_id != task_id or row.request_id != batch.request_id
+                        or row.instruction != batch.instruction or row.manifest != manifest):
+                    raise ClientError("原任务的附件清单不符。没有继续发送文件。")
+                doc = api.task(task_id)
+                if (not isinstance(doc, dict) or doc.get("inline_collecting") is not True
+                        or "source" in doc or doc.get("state") != "collecting"
+                        or _confirmed_chat_prefix(doc, task_id, batch.instruction, batch.request_id,
+                                                  manifest) != row.received):
+                    raise ClientError("未能核对原任务的已收附件。没有继续发送文件。")
+                return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest,
+                                                batch.files[row.received:], thread_id=batch.thread_id,
+                                                first=row.received)
+        # A previously uncertain final receipt may already have sealed the
+        # batch. Accept only a read from the correct thread and a full proof.
+        doc = _read_final_chat_receipt(api, batch.thread_id, task_id)
+        if (_confirmed_chat_prefix(doc, task_id, batch.instruction, batch.request_id, manifest) == expected
+                and type(doc.get("state")) is str and doc["state"] in _ATTACH_STATES and doc["state"] != "collecting"):
+            return task_id, doc["state"]
+        raise ClientError("找不到可核对的原任务收件记录。没有重建任务或重发文件。")
     doc = api.request(thread_path(batch.thread_id) + "/attachment-batches", {
         "request_id": batch.request_id, "instruction": batch.instruction,
         "expected": expected, "files": manifest,
     }, source_preview=True)
     task_id = doc.get("batch_id")
     if (type(task_id) is not str or not _TASK_ID.fullmatch(task_id)
-            or doc.get("thread_id") != batch.thread_id or doc.get("request_id") != batch.request_id
-            or verified_receipt and verified_receipt[0] != task_id):
+            or doc.get("thread_id") != batch.thread_id or doc.get("request_id") != batch.request_id):
         raise ClientError("未能核对附件任务与原会话的关系。没有继续发送文件。")
     verified_receipt[:] = [task_id]
     return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest, batch.files,
@@ -232,6 +258,20 @@ def _read_final_chat_receipt(api, thread_id, task_id):
     return None
 
 
+def _confirmed_chat_prefix(doc, task_id, instruction, request_id, manifest):
+    """Bind every received slot to the frozen request; a count alone is not evidence."""
+    if not isinstance(doc, dict):
+        return None
+    ready = doc.get("ready")
+    if (doc.get("batch_id") != task_id or type(doc.get("expected")) is not int
+            or doc["expected"] != len(manifest) or doc.get("instruction") != instruction
+            or type(ready) is not int or not 0 <= ready <= len(manifest) or type(doc.get("files")) is not list
+            or doc["files"] != [dict(record, event_id=f"{request_id}:{i}", status="ready")
+                                 for i, record in enumerate(manifest[:ready])]):
+        return None
+    return ready
+
+
 def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, thread_id, first=0):
     expected = len(manifest)
     for index, item in enumerate(files, first):
@@ -248,13 +288,8 @@ def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, fi
             doc = _read_final_chat_receipt(api, thread_id, task_id)
             if doc is None:
                 raise
-        sources = doc.get("files")
-        ready = doc.get("ready")
-        if (doc.get("batch_id") != task_id or type(doc.get("expected")) is not int or doc.get("expected") != expected
-                or doc.get("instruction") != instruction or type(ready) is not int
-                or not index + 1 <= ready <= expected or type(sources) is not list or len(sources) != ready
-                or sources != [dict(record, event_id=f"{request_id}:{i}", status="ready")
-                               for i, record in enumerate(manifest[:ready])]):
+        ready = _confirmed_chat_prefix(doc, task_id, instruction, request_id, manifest)
+        if ready is None or ready < index + 1:
             raise ClientError("附件接收回执与原任务不符。没有继续发送文件。")
     state = doc.get("state")
     if type(state) is not str or state not in _ATTACH_STATES or state == "collecting":

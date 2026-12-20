@@ -113,6 +113,70 @@ class TestNativeChatAttachmentRead(TestCase):
         self.assertEqual(api.calls[-1][1]["event_id"], "b"*32 + ":0")
 
 
+    def test_mid_batch_receipt_loss_restart_skips_only_exact_committed_prefix(self):
+        with TemporaryDirectory() as folder, patch("server.ask_model", side_effect=AssertionError) as model:
+            raw = [f"类别：合成文档{i}\r\n负责人：标记{i}".encode() for i in range(3)]
+            items = tuple(ChatAttachment(str(i), "same.txt", data, sha256(data).hexdigest())
+                          for i, data in enumerate(raw))
+            rid = "d" * 32
+            db = Path(folder) / "retry.sqlite"
+            with running_service(db) as port:
+                api = RecordingAPI(port)
+                other, owner = (api.request(BASE + "/threads", {"title": "同名会话"})["id"] for _ in range(2))
+                batch = ChatAttachmentBatch(owner, "每份附件的负责人是谁？", rid, items)
+                receipt = []
+                api.lose_file = "1"
+                with self.assertRaises(ClientError):
+                    submit_chat_attachments(api, batch, receipt)
+                task, = receipt
+                self.assertEqual(api.task(task)["ready"], 2)
+                sent = [doc["event_id"] for path, doc, _ in api.writes if path.endswith("/files")]
+                self.assertEqual(sent, [rid + ":0", rid + ":1"])
+
+            with running_service(db) as port:
+                api = RecordingAPI(port)
+                self.assertEqual(api.request(thread_path(other) + "/task-links")["tasks"], [])
+                # Same title, instruction, slot count and filenames aren't ownership or file identity.
+                for changed in (ChatAttachmentBatch(other, batch.instruction, rid, items),
+                                ChatAttachmentBatch(owner, batch.instruction, rid, items[::-1]),
+                                ChatAttachmentBatch(owner, batch.instruction, "b" * 32, items)):
+                    with self.subTest(changed=changed.thread_id == owner), self.assertRaises(ClientError):
+                        submit_chat_attachments(api, changed, receipt)
+                self.assertEqual(api.writes, [])
+
+                # Even matching recovery metadata is not proof a conflicting detail is current.
+                original = api.task(task)
+                for bad in (dict(original, ready=1), dict(original, files=original["files"][::-1]),
+                            dict(original, inline_collecting=False), dict(original, source="other")):
+                    with patch.object(api, "task", return_value=bad), self.assertRaises(ClientError):
+                        submit_chat_attachments(api, batch, receipt)
+                self.assertEqual(api.writes, [])
+                self.assertEqual(submit_chat_attachments(api, batch, receipt)[0], task)
+                self.assertEqual([(path, doc["event_id"]) for path, doc, _ in api.writes],
+                                 [(api.path(task) + "/files", rid + ":2")])
+                end = monotonic() + 5
+                while monotonic() < end and api.task(task)["state"] in ("queued", "running"):
+                    sleep(.01)
+                result = api.task(task)["result"]
+                self.assertEqual(result["files"], [item.manifest for item in items])
+                for n, data in enumerate(raw, 1):
+                    prefix, quote = data.split(b"\r\n")
+                    self.assertIn(f"附件 {n} · same.txt · 第 2 行 · UTF-8 字节 [{len(prefix)+2},{len(data)})",
+                                  result["text"])
+                    self.assertIn("原文：" + quote.decode(), result["text"])
+                    self.assertIn(sha256(data).hexdigest(), result["text"])
+
+            with running_service(db) as port:
+                api = RecordingAPI(port)
+                self.assertEqual(submit_chat_attachments(api, batch, receipt), (task, "complete"))
+                self.assertEqual(api.writes, [])
+                self.assertEqual(len(api.tasks()), 1)
+                self.assertEqual(api.task(task)["result"], result)
+                sole, = api.request(thread_path(owner) + "/task-links")["tasks"]
+                self.assertEqual(sole, {"task_id": task, "state": "complete", "inline": True})
+            model.assert_not_called()
+
+
 class TestNativeChatAttachments(TestCase):
     def root(self):
         import tkinter as tk
@@ -236,7 +300,7 @@ class TestNativeChatAttachments(TestCase):
                 self.assertEqual(control.request(thread_path(other) + "/task-links")["tasks"], [])
                 writes = api.writes[:]
                 registers = [(path, data) for path, data, origin in writes if path.endswith("/attachment-batches")]
-                self.assertEqual(len(registers), 3)
+                self.assertEqual(len(registers), 2)
                 self.assertTrue(all(row == registers[0] for row in registers))
                 self.assertEqual(registers[0][0], thread_path(owner) + "/attachment-batches")
                 request = registers[0][1]
@@ -245,9 +309,9 @@ class TestNativeChatAttachments(TestCase):
                 self.assertTrue(all(origin is True for _, _, origin in writes))
                 uploads = [data for path, data, _ in writes if path.endswith("/files")]
                 self.assertEqual([row["event_id"] for row in uploads],
-                                 [f"{request['request_id']}:{i}" for i in (0, 0, 1, 2)])
+                                 [f"{request['request_id']}:{i}" for i in (0, 1, 2)])
                 self.assertEqual([base64.b64decode(row["data"]) for row in uploads],
-                                 [original[0], *original])
+                                 original)
                 self.assertTrue(all(set(row) == {"event_id", "filename", "data"} for row in uploads))
                 self.pump(root, lambda: control.task(task_id)["state"] == "complete")
                 task = control.task(task_id)

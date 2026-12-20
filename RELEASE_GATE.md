@@ -2,11 +2,20 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 20 日验收更新
+
+| 开发提交 | 同提交的托管证据 | 未通过或未执行 |
+| --- | --- | --- |
+| [`4473be5`](https://github.com/timi233/dottttt/commit/4473be544cbfdb2e3dcc2e97125818dfcfedd3bd) | [Windows 源码与实际安装](https://github.com/timi233/dottttt/actions/runs/50594660640)及 [macOS、Ubuntu、Arch 源码](https://github.com/timi233/dottttt/actions/runs/50594660691)实际运行 5 项，均通过。Windows 隔离手机页 25/25、Edge 键盘续办 21/21。 | 该提交未触发 macOS、Ubuntu、Arch 原生打包；普通安装工作区仍未证明，未做 iPhone 真机续聊。 |
+| [`fddb895`](https://github.com/timi233/dottttt/commit/fddb89537d4fe606b92d47bac15ce8eba6455b9c) | 8 项托管作业中 7 项通过，包括 [macOS 原生 .app](https://github.com/timi233/dottttt/actions/runs/50592600845)及 [Ubuntu、Arch 原生包](https://github.com/timi233/dottttt/actions/runs/50592600954)。[Windows 安装烟测](https://github.com/timi233/dottttt/actions/runs/50592600828/job/156109602274)中的主库保护和原生菜单步骤通过。 | Windows 安装作业整项未通过：隔离手机页第二条回复未在断言时限内显示，后续 Edge 等步骤跳过。该用例在 `4473be5` 重验通过，历史超时根因未确认。 |
+
+[实际 Windows 安装版](https://github.com/timi233/dottttt/actions/runs/50594660640/job/156115905464)启动时发现主库缺失而相关文件仍在，会停下来提示，不建空库；恢复原库后重开同一条会话。普通 EXE 的原生菜单在首启与重启都能打开和关闭相应面板；窗口标题不代表工作区已证明。独立的本机检查仍为 `workspace_not_proved`，不配对、不开放手机监听。安装物未发布。
+
 较早的四平台托管回归检查点是 [`7c45f9b`](https://github.com/timi233/dottttt/commit/7c45f9b343407d7693e34ae6e491f336175e07c9)。[Windows 回归和隔离安装](https://github.com/timi233/dottttt/actions/runs/49712867665)、[macOS Apple silicon 原生应用](https://github.com/timi233/dottttt/actions/runs/49712867905)、[Ubuntu 与 Arch 安装包](https://github.com/timi233/dottttt/actions/runs/49712867663)及 [macOS、Ubuntu、Arch 源码回归](https://github.com/timi233/dottttt/actions/runs/49712867756)全过。未发布安装包，未验收目标电脑、真实手机或通用附件模型。更早的分平台证据详见[托管记录](evidence/desktop/HOSTED_655D763.md)。
 
 ## 12 月 17 日托管安装记录
 
-最新已核实的候选为 [`b06b099`](evidence/desktop/HOSTED_B06B099.md)：同一提交的四平台源码及安装回归通过，记录与 [JSON 验收清单](evidence/desktop/HOSTED_B06B099.json)均绑定该提交与树。Windows 普通安装的手机检查仍未通过真机配对条件；这不是可下载、已签名或已通过目标设备验收的版本。
+12 月 17 日的候选 [`b06b099`](evidence/desktop/HOSTED_B06B099.md)：同一提交的四平台源码及安装回归通过，记录与 [JSON 验收清单](evidence/desktop/HOSTED_B06B099.json)均绑定该提交与树。Windows 普通安装的手机检查仍未通过真机配对条件；这不是可下载、已签名或已通过目标设备验收的版本。
 
 [开发提交 `7d93962`](https://github.com/timi233/dottttt/commit/7d93962c89642f6cb7de5f47c9649a8b0c0b2852) 的[当期托管记录](evidence/desktop/HOSTED_7D93962.json)绑定提交、树、运行和作业编号。Windows 用户级安装与 Edge 续办、macOS Apple silicon 的临时应用与原生 Aqua 窗口、Ubuntu 24.04 amd64 与 Arch x86_64 的原生包管理器安装分别通过。三平台 Linux/macOS 窗口回放证明两次启动复用原会话，并拒绝重复进程和占用端口。Windows 普通安装的手机检查仍返回 `workspace_not_proved`；隔离的协调和本地所有者夹具不能当作产品手机入口。
 
