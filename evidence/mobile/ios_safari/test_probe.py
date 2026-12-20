@@ -242,10 +242,12 @@ class ProbeTests(unittest.TestCase):
         events = ["entry", "safariinit", "launch", "foreground", "address", "entered",
                   "submitted", "http", "https", "denied"]
         log = "\n".join(f"PA_SAFARI_UI:{event}:{index}.125" for index, event in enumerate(events))
-        ui = probe.ui_evidence(log)
+        start = "Test Case '-[SafariUITests.SafariUITests testDeniedBootstrap]' started."
+        log = start + "\n" + log
+        ui = probe.ui_evidence(log, "testDeniedBootstrap")
         self.assertEqual(ui, events)
         with self.assertRaises(RuntimeError):
-            probe.ui_evidence(log + "\nPA_SAFARI_UI:launch:0.1")
+            probe.ui_evidence(log + "\nPA_SAFARI_UI:launch:0.1", "testDeniedBootstrap")
         with self.assertRaises(RuntimeError):
             obs.verify(ui)  # Native test output alone is insufficient.
         with self.assertRaises(RuntimeError):
@@ -367,6 +369,44 @@ class ProbeControllerEvidenceTests(unittest.TestCase):
         logger.assert_any_call("xcui.entry", ui_elapsed_s=0.0, since_previous_s=0.0)
         self.assertNotIn(private, repr(logger.call_args_list))
         self.assertNotIn("testDeniedBootstrap", repr(logger.call_args_list))
+
+    def test_xcode_does_not_borrow_a_complete_swift_sequence(self):
+        # Exercise the actual log-routing entry point, not just a regex helper.
+        selected = "testHTTPPreflight"
+        start = "Test Case '-[SafariUITests.SafariUITests testHTTPPreflight]' started."
+        other = start.replace(selected, "testDeniedBootstrap")
+        marks = [f"PA_SAFARI_UI:{name}:{i}.25" for i, name in enumerate(probe.UI_PREFLIGHT)]
+        for transcript, expected in [
+            ([*marks], []),  # child started, selected test did not
+            ([other, *marks], []),
+            ([start, *marks[:2], other, *marks[2:]], probe.UI_PREFLIGHT[:2]),
+            ([start, *marks[:2], start.replace("started.", "passed (0.1 seconds)."),
+              *marks[2:]], probe.UI_PREFLIGHT[:2]),
+            ([start, *marks[:2], "Test Suite 'SafariUITests' finished at 10:31.",
+              *marks[2:]], probe.UI_PREFLIGHT[:2]),
+            ([start, *marks[:2], start, *marks[2:]], []),
+            ([start, *marks, "PA_SAFARI_UI:privatelabel:7.5"], []),
+            ([other, *marks, start, *marks, other, *marks], probe.UI_PREFLIGHT),
+        ]:
+            def xcode_subprocess(_args, *, stdout, **_kwargs):
+                stdout.write("\n".join(transcript) + "\n")
+                return unittest.mock.Mock(returncode=0)
+
+            with self.subTest(transcript=transcript), TemporaryDirectory() as tmp, \
+                    patch.object(probe.subprocess, "Popen", xcode_subprocess), \
+                    patch.object(probe, "log") as logger:
+                folder = Path(tmp)
+                ui = probe.xcode(folder, folder / "Probe.xcodeproj", "fixture",
+                                 "test-without-building", 120, test=selected)
+                self.assertEqual(ui, expected)
+                obs = probe.Observations()
+                obs.observe("http_preflight")
+                if expected == probe.UI_PREFLIGHT:
+                    obs.verify_preflight(ui)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        obs.verify_preflight(ui)
+                self.assertNotIn("privatelabel", repr(logger.call_args_list))
 
     def test_safari_activity_belongs_only_to_the_active_selected_case(self):
         selected = "testHTTPPreflight"

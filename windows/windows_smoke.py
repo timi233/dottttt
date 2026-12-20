@@ -947,9 +947,9 @@ class _MenuItemInfo(ctypes.Structure):
                 [("cch", ctypes.c_uint32), ("hbmpItem", ctypes.c_void_p)])
 
 
-def observe_installed_phone_menu(proc):
+def _installed_phone_menu_snapshot(proc):
     """Read only the ordinary EXE's top-level menu metadata; never dispatch a command."""
-    unknown = "probe_unavailable"
+    unknown = ("probe_unavailable", None)
     if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
         return unknown
     if type(proc.pid) is not int or not 0 < proc.pid <= 0x7fffffff:
@@ -967,19 +967,85 @@ def observe_installed_phone_menu(proc):
     count = u.GetMenuItemCount(menu) if menu else -1
     if not 0 <= count <= 8:
         return unknown
-    hits = []
+    hits, leaf_ids = [], []
     for pos in range(count):
         buf = ctypes.create_unicode_buffer(64)
-        # MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU | MIIM_ID. No command invocation or submenu walk.
-        row = _MenuItemInfo(cbSize=ctypes.sizeof(_MenuItemInfo), fMask=0x146,
+        # MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU | MIIM_ID | MIIM_STATE. No command invocation or submenu walk.
+        row = _MenuItemInfo(cbSize=ctypes.sizeof(_MenuItemInfo), fMask=0x147,
                             dwTypeData=ctypes.addressof(buf), cch=len(buf))
         if not u.GetMenuItemInfoW(menu, pos, True, ctypes.byref(row)):
             return unknown
+        if not row.hSubMenu:
+            leaf_ids.append(row.wID)
         if buf.value == "手机续聊设置检查(&D)":
-            hits.append(row.fType == 0 and not row.hSubMenu and 0 < row.wID < 0xffffffff)
+            # WM_COMMAND carries only LOWORD(wParam); never truncate an ID or
+            # pick a disabled, owner-drawn, submenu, or duplicate command.
+            eligible = row.fType == 0 and not row.hSubMenu and not row.fState & 3 and 0 < row.wID < 0xffff
+            hits.append((hwnd, menu, pos, row.wID) if eligible else None)
     if proc.poll() is not None or owned() != hwnd or u.GetMenu(hwnd) != menu or u.GetMenuItemCount(menu) != count:
         return unknown
-    return "unique_native_command_metadata" if hits == [True] else "no_unique_exact_command"
+    if len(hits) == 1 and hits[0] and leaf_ids.count(hits[0][3]) == 1:
+        return "unique_native_command_metadata", hits[0]
+    return "no_unique_exact_command", None
+
+
+def observe_installed_phone_menu(proc):
+    """Report an observation only. No UI action is possible from this result."""
+    return _installed_phone_menu_snapshot(proc)[0]
+
+
+def _dispatch_installed_phone_menu(proc):
+    """A single native menu selection in the specified hosted test process."""
+    if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise AssertionError("installed menu exercise requires the synthetic hosted fixture")
+    first = _installed_phone_menu_snapshot(proc)
+    if first[1] is None or _installed_phone_menu_snapshot(proc) != first:
+        raise AssertionError("installed readiness menu not stable, unique and enabled")
+    hwnd, _menu, _pos, command = first[1]
+    u = ctypes.WinDLL("user32")
+    u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    if proc.poll() is not None or window(proc.pid, "Dottttt · 个人助手") != hwnd:
+        raise AssertionError("installed desktop window changed before menu selection")
+    # The normal Win32 menu notification, not a fabricated keyboard shortcut,
+    # arbitrary numeric command, click by coordinates, or a direct Tk callback.
+    if not u.PostMessageW(hwnd, 0x0111, command, 0):
+        raise AssertionError("could not dispatch the observed menu command")
+    return hwnd
+
+
+def exercise_installed_phone_panel(proc, *, selected):
+    """Observe the actual EXE's visible panel and return, not a result inside it."""
+    if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true" or
+            type(selected) is not bool or proc.poll() is not None):
+        raise AssertionError("expected a running synthetic hosted Windows desktop")
+    help_title, panel_title = "手机续聊接入条件", "手机续聊设置检查"
+    expected, unexpected = (panel_title, help_title) if selected else (help_title, panel_title)
+    if window(proc.pid, expected) or window(proc.pid, unexpected):
+        raise AssertionError("readiness entry requires a clean native desktop")
+    main = _dispatch_installed_phone_menu(proc)
+    u = ctypes.WinDLL("user32")
+    u.GetWindow.argtypes, u.GetWindow.restype = (wintypes.HWND, wintypes.UINT), wintypes.HWND
+
+    def owned_panel():
+        if proc.poll() is not None or window(proc.pid, "Dottttt · 个人助手") != main:
+            raise AssertionError("ordinary desktop exited or changed during readiness entry")
+        if window(proc.pid, unexpected):
+            raise AssertionError("readiness menu opened the wrong panel for the fixture")
+        panel = window(proc.pid, expected, window_class="TkTopLevel")
+        if panel and u.GetWindow(panel, 4) != main:  # GW_OWNER
+            raise AssertionError("readiness panel is not owned by the installed desktop")
+        return panel
+
+    panel = until(owned_panel, "installed readiness menu did not open the expected visible panel")
+    if owned_panel() != panel:
+        raise AssertionError("readiness panel changed before closing")
+    # Close that exact revalidated top-level window using its WM_DELETE_WINDOW handler.
+    u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    if not u.PostMessageW(panel, 0x0010, 0, 0):
+        raise AssertionError("could not close the installed readiness panel")
+    until(lambda: not owned_panel(), "installed readiness panel did not close")
+    print("Installed readiness menu: actual EXE opened and closed " +
+          ("selected-thread settings (interior result not measured)." if selected else "first-run prerequisites."))
 
 
 def observe_installed_phone_uia(proc, *, top_menu=False):
@@ -1034,6 +1100,22 @@ def test_install(setup, tmp):
 
     first_thread_id = None
 
+    def check_native_entry(p, selected):
+        def profile_files():
+            # Other normal service workers can independently open a transient
+            # SQLite journal. Ignore only those sidecars of the two ordinary
+            # store files, not a new database or an unknown nested path.
+            return {f.relative_to(profile) for f in profile.rglob("*") if f.is_file()
+                    and not (f.parent == db.parent and f.name in {
+                        db.name + part + side for part in ("", ".service-lock")
+                        for side in ("-journal", "-wal", "-shm")})}
+        before = profile_files()
+        assert db.relative_to(profile) in before, "ordinary store absent before panel check"
+        exercise_installed_phone_panel(p, selected=selected)
+        assert profile_files() == before, "readiness menu changed persistent profile file inventory"
+        verify_only_ordinary_listener(p.pid, port)
+        verify_ordinary_phone_routes_absent(port)
+
     def cycle(phase, evidence=None):
         nonlocal chronology, worksheet, inline, first_thread_id
         first = phase == "collect"
@@ -1055,11 +1137,18 @@ def test_install(setup, tmp):
                     print("Installed phone UIA capability: " + observe_installed_phone_uia(p))
                     print("Installed phone top-menu UIA capability: " + observe_installed_phone_uia(p, top_menu=True))
                     print("Installed phone native menu observation: " + observe_installed_phone_menu(p))
+                    check_native_entry(p, selected=False)
+                    assert api(port)["threads"] == [], "opening prerequisites created a thread"
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":
                 inline = installed_chat_batch.collect(port)
             elif phase == "dismiss":
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    # The normal refresh selects an existing thread on restart.
+                    # Verify the result of that selection rather than invoking a
+                    # fallback if the native menu instead opens prerequisites.
+                    check_native_entry(p, selected=True)
                 chronology = installed_chronology.collect(port)
                 worksheet = installed_xlsx.collect(port)
                 inline = installed_chat_batch.complete(port, inline, reselect=resume_chat_browser_flow)
@@ -1128,27 +1217,56 @@ def test_install(setup, tmp):
         else:
             connection.close()
             raise AssertionError("conflicting launch connected to another service")
-    # A database owner lock is not a port collision. The blocked launch must
-    # leave the legitimate holder intact and must not create the primary DB.
-    db.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(str(db) + ".service-lock", timeout=0)) as held:
+    # Retry on the original profile and port, then seed one real, disposable
+    # installed workspace. A lock-only directory is an incomplete workspace,
+    # not representative of an existing database under active ownership.
+    from assistant_desktop import AssistantAPI
+    recovery_title = "Synthetic-recovery-history"
+    with installed_desktop(app, port, env, tmp) as fresh:
+        assert api(port)["threads"] == []
+        original_thread = AssistantAPI(port).request(
+            "/api/assistant/threads", {"title": recovery_title})["id"]
+        close_owned_window(fresh.pid, "Dottttt · 个人助手")
+        close_owned_window(fresh.pid, "Dottttt · 本机服务")
+        assert fresh.wait(timeout=20) == 0
+    primary_before = db.read_bytes()
+    lock = db.with_name(db.name + ".service-lock")
+    assert lock.is_file()
+    with closing(sqlite3.connect(lock, timeout=0)) as held:
         held.execute("BEGIN IMMEDIATE")
         startup_error_dialog(
             app, env, port, "Dottttt · 无法锁定本机数据",
             "可能已有助手在运行，或当前目录无法加锁。请先查看原来的本机服务窗口；"
             "确认已退出并有目录写权限后再试。不要删除锁文件。")
-        assert held.in_transaction and not db.exists()
+        assert held.in_transaction and db.read_bytes() == primary_before
         held.rollback()
-    print("Packaged startup recovery: distinct port, unreadable-data and workspace-lock "
-          "dialogs; occupied first launch kept the profile empty; no foreign listener contacted; "
-          "original bytes and holder preserved.")
 
-    # Preserve explicit recovery of the very profile/port that failed above.
+    # Move only the test's own closed database aside, leaving its companions.
+    # The installed app must neither create a replacement nor clear the traces.
+    saved = tmp / "Synthetic original assistant.sqlite"
+    assert not saved.exists()
+    db.rename(saved)
+    before = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()}
+    startup_error_dialog(
+        app, env, port, "Dottttt · 本机数据目录不完整",
+        "找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。"
+        "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
+        "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。")
+    assert not db.exists()
+    assert {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()} == before
+    assert saved.read_bytes() == primary_before
+    saved.rename(db)
+
+    # Only explicitly restoring the original test file reopens that history.
     with installed_desktop(app, port, env, tmp) as recovered:
-        assert api(port)["model_enabled"] is False and db.is_file()
+        state = api(port)
+        assert state["model_enabled"] is False
+        assert [r["id"] for r in state["threads"] if r["title"] == recovery_title] == [original_thread]
         close_owned_window(recovered.pid, "Dottttt · 个人助手")
         close_owned_window(recovered.pid, "Dottttt · 本机服务")
         assert recovered.wait(timeout=20) == 0
+    print("Packaged startup recovery: distinct port, unreadable, locked and incomplete data dialogs; "
+          "no blank replacement or touched companion; restoring the original reopened the same conversation.")
 
     # Neither the installer, an earlier EXE, nor a preparatory SQLite connection
     # has touched this separate LOCALAPPDATA. Reuse it for the usual four cycles.

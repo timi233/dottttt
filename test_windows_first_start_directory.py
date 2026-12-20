@@ -80,6 +80,79 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             probe.bind(("127.0.0.1", port))
 
+    def test_missing_main_with_service_lock_preserves_workspace_until_explicit_restore(self):
+        # The lock alone cannot tell a partial first run from an incomplete restore.
+        # Use the ordinary launcher + its real desktop HTTP client on both good runs.
+        created = []
+        def new_thread(port, web, **_settings):
+            api = launcher.AssistantAPI(port)
+            created.append(api.request("/api/assistant/threads", {"title": "fixture-original-thread"}))
+        self.gui.side_effect = new_thread
+        with socket.socket() as probe:
+            port = exclusive(probe)
+        args = ["--port", str(port)]
+        self.assertEqual(launcher.main(args), 0)
+        self.assertEqual(len(created), 1)
+        db = self.data / "assistant.sqlite"
+        saved = self.vendor.parent / "fixture-backup.sqlite"
+        db.rename(saved)  # Simulated incomplete restore, only inside TemporaryDirectory.
+        before = {p.name: p.read_bytes() for p in self.data.iterdir() if p.is_file()}
+        self.assertIn("assistant.sqlite.service-lock", before)
+        with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+            self.assertEqual(launcher.main(args), 1)
+            backend.assert_not_called()
+        self.assertEqual(self.gui.call_count, 1)
+        title, detail = self.dialog.call_args.args
+        self.assertEqual(title, "Dottttt · 本机数据目录不完整")
+        self.assertIn("不会新建空数据库", detail)
+        self.assertNotIn(str(self.data), detail)
+        self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir() if p.is_file()}, before)
+        saved.rename(db)
+        observed = []
+        def read_threads(port, web, **_settings):
+            observed.extend(launcher.AssistantAPI(port).request("/api/assistant")["threads"])
+        self.gui.side_effect = read_threads
+        self.assertEqual(launcher.main(args), 0)
+        self.assertEqual([(v["id"], v["title"]) for v in observed],
+                         [(created[0]["id"], "fixture-original-thread")])
+
+    def test_precreated_empty_directory_can_finish_a_normal_first_run(self):
+        self.data.mkdir(parents=True)
+        with socket.socket() as probe:
+            port = exclusive(probe)
+        self.assertEqual(launcher.main(["--port", str(port)]), 0)
+        self.assertEqual(self.sources, ["missing"])
+        self.dialog.assert_not_called()
+
+    def test_unreadable_companion_status_is_not_treated_as_missing(self):
+        self.data.mkdir(parents=True)
+        original_lstat = Path.lstat
+        def denied_wal(path, *args, **kwargs):
+            if path == self.data / "assistant.sqlite-wal":
+                raise PermissionError("synthetic-private-path")
+            return original_lstat(path, *args, **kwargs)
+        with patch.object(Path, "lstat", denied_wal), patch.object(launcher, "Backend") as backend:
+            self.assertEqual(launcher.main(["--port", "8765"]), 1)
+            backend.assert_not_called()
+        self.assertEqual(list(self.data.iterdir()), [])
+        title, note = self.dialog.call_args.args
+        self.assertEqual(title, "Dottttt · 无法检查本机数据目录")
+        self.assertNotIn("synthetic-private-path", note)
+
+    def test_detached_sqlite_companions_never_initialize_an_empty_db(self):
+        self.data.mkdir(parents=True)
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                leaf = self.data / ("assistant.sqlite" + suffix)
+                leaf.write_bytes(b"synthetic detached companion")
+                with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+                    self.assertEqual(launcher.main(["--port", "8765"]), 1)
+                    backend.assert_not_called()
+                self.assertEqual(list(self.data.iterdir()), [leaf])
+                self.assertEqual(leaf.read_bytes(), b"synthetic detached companion")
+                leaf.unlink()  # Only our synthetic file in TemporaryDirectory.
+        self.gui.assert_not_called()
+
     def test_existing_profile_does_not_relabel_unavailable_settings_as_missing(self):
         self.data.mkdir(parents=True)
         (self.data / "model-preferences").write_bytes(b"not a settings directory")

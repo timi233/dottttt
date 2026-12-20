@@ -305,11 +305,54 @@ def project(folder, port):
     return path / "SafariProbe.xcodeproj"
 
 
-def ui_evidence(output):
+_SAFARI_ACTIVITY = re.compile(r"^[ \t]*t[ \t]*=[ \t]*[0-9]{1,5}(?:\.[0-9]{1,4})?s[ \t]+"
+                              r"(?:Open|Launch) com\.apple\.mobilesafari[ \t]*$")
+_SWIFT_MARK = re.compile(r"PA_SAFARI_UI:([a-z]+):([0-9]{1,12}\.[0-9]{1,18})")
+_UI_MARK_NAMES = frozenset(UI_PREFLIGHT + UI_PHASES)
+
+
+def _selected_records(output, selected_test):
+    """Xcode serial test stream; any other case or suite closes local ownership."""
+    if selected_test not in ("testHTTPPreflight", "testDeniedBootstrap"):
+        return
+    case_prefixes = (
+        f"Test Case '-[SafariUITests.SafariUITests {selected_test}]' started.",
+        f"Test Case '-[SafariUITests {selected_test}]' started.",
+    )
+    active = False
+    for line in output.splitlines():
+        if line.startswith("Test Suite "):
+            active = False
+            if line.startswith("Test Suite 'SafariUITests.xctest' started at "):
+                yield "bundle-start", None
+        elif line.startswith("Test Case '"):
+            active = line in case_prefixes
+            if active:
+                yield "case-start", None
+        elif active:
+            yield "case-line", line
+
+
+def ui_evidence(output, selected_test):
+    # Never stitch one UI sequence out of distinct tests or retries. A partial
+    # sequence may still be useful when the child exits before the case ends.
+    marks = []
+    started = False
+    for event, line in _selected_records(output, selected_test):
+        if event == "case-start":
+            if started:
+                log("xcode.test.ui_scope", selection=selected_test, reason="repeated-case")
+                return []
+            started = True
+        elif event == "case-line" and line.startswith("PA_SAFARI_UI:"):
+            mark = _SWIFT_MARK.fullmatch(line)
+            if not mark or mark[1] not in _UI_MARK_NAMES:
+                log("xcode.test.ui_scope", selection=selected_test, reason="invalid-marker")
+                return []
+            marks.append((mark[1], float(mark[2])))
     phases = []
     first = previous = None
-    for name, instant in re.findall(r"PA_SAFARI_UI:([a-z]+):(\d+\.\d+)", output):
-        current = float(instant)
+    for name, current in marks:
         if previous is not None and current < previous:
             raise RuntimeError("Non-monotonic UI phase evidence")
         if first is None:
@@ -322,39 +365,16 @@ def ui_evidence(output):
     return phases
 
 
-_SAFARI_ACTIVITY = re.compile(r"^[ \t]*t[ \t]*=[ \t]*[0-9]{1,5}(?:\.[0-9]{1,4})?s[ \t]+"
-                              r"(?:Open|Launch) com\.apple\.mobilesafari[ \t]*$")
-
-
 def xcode_controller_evidence(output, selected_test):
     """Optional Xcode progress, never a substitute for Swift and network receipts."""
-    if selected_test not in ("testHTTPPreflight", "testDeniedBootstrap"):
-        return []
-    case_prefixes = (
-        f"Test Case '-[SafariUITests.SafariUITests {selected_test}]' started.",
-        f"Test Case '-[SafariUITests {selected_test}]' started.",
-    )
     stages = []
-    in_selected_case = False
-    for line in output.splitlines():
-        if line.startswith("Test Suite "):
-            in_selected_case = False
-            if not line.startswith("Test Suite 'SafariUITests.xctest' started at "):
+    for event, line in _selected_records(output, selected_test):
+        if event == "case-line":
+            if not _SAFARI_ACTIVITY.fullmatch(line):
                 continue
-            stage = "bundle-start"
-        elif line.startswith("Test Case '"):
-            # A completion, a different case, or an unknown boundary must end
-            # attribution; a previously observed case start is only history.
-            in_selected_case = line in case_prefixes
-            if not in_selected_case:
-                continue
-            stage = "case-start"
-        elif in_selected_case and _SAFARI_ACTIVITY.fullmatch(line):
-            stage = "safari-activity"
-        else:
-            continue
-        if stage not in stages:
-            stages.append(stage)
+            event = "safari-activity"
+        if event not in stages:
+            stages.append(event)
     return stages
 
 
@@ -386,7 +406,7 @@ def xcode(folder, target, udid, action, timeout, *, test=None):
             if test is not None:
                 log("xcode.test.controller", selection=test, forced_stop=forced_stop,
                     observed=xcode_controller_evidence(contents, test))
-            phases = ui_evidence(contents)
+            phases = ui_evidence(contents, test) if test is not None else []
             if proc.returncode != 0:
                 # Show only reviewed build/test diagnostics, never the runner's environment.
                 if action == "build-for-testing":
