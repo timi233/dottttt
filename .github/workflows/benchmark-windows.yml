@@ -98,6 +98,9 @@ jobs:
           $env:TMP = $env:TEMP
           python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('windows.test_read_default_shortcut.NativeShortcut')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native post-exit listener drain on a synthetic process
+        timeout-minutes: 2
+        run: python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('windows.test_native_profile_listener_drain.NativeDrain')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 1 and not result.skipped else 1)"
       - name: Run regression tests
         run: python -m unittest discover -v --durations 12
       - name: Run real HTTP smoke

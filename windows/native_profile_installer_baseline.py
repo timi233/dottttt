@@ -24,7 +24,7 @@ from evidence.desktop import windows_target_preflight as preflight
 from mobile_windows_app_preflight import _AppNative, _reviewed_path
 from mobile_windows_private_acl import _INVALID_HANDLE, _local_shape
 from mobile_windows_private_workspace import _known_local_data
-from windows import installer_identity, windows_smoke as smoke
+from windows import installer_identity, native_profile_listener_drain as drain, windows_smoke as smoke
 
 
 _PORT = 8765
@@ -60,7 +60,7 @@ _BASE_PHASES = frozenset(("arguments", "runner_admission", "profile_resolution",
                           "profile_identity", "artifact_check", "preinstall_check", "setup_launch",
                           "setup_identity", "setup_wait", "setup_postcheck", "installed_paths",
                           "installed_registration", "shortcut", "prelaunch_pristine",
-                          "baseline_complete"))
+                          "reopen_prelaunch_drain", "baseline_complete"))
 _CYCLE_PHASES = frozenset(f"{cycle}_{part}" for cycle in ("initial", "reopen")
                           for part in ("launch", "identity", "window", "local_service", "thread", "stop", "drain"))
 _TEARDOWNS = frozenset(("setup", "initial", "reopen", "artifact"))
@@ -109,6 +109,12 @@ class _Diagnostic:
         if prior_failure is not None:
             self.teardown["prior_failure_kind"] = prior_failure
         print(json.dumps({"event": "native_baseline_teardown", **self.teardown}), flush=True)
+
+    def listener(self, result):
+        if self.phase not in {"initial_drain", "reopen_prelaunch_drain", "reopen_drain"} or type(result) is not drain.Result:
+            raise AssertionError("unknown listener drain observation")
+        print(json.dumps({"event": "native_baseline_listener_drain", "phase": self.phase, "outcome": result.value}),
+              flush=True)
 
     def reject(self, error):
         result = "blocked_native_baseline"
@@ -435,12 +441,31 @@ def _thread(title):
         return item["id"]
 
 
+@dataclass(frozen=True, repr=False)
+class _ExitedCycle:
+    thread: str
+    process: subprocess.Popen
+
+
+def _require_drained(process):
+    result = drain.after_exit(process, _PORT)
+    trace = _DIAGNOSTIC.get()
+    if trace is not None:
+        trace.listener(result)
+    if result not in drain._REBINDABLE:
+        raise Refusal("blocked_listener_drain")
+
+
 def _cycle(app, profile, native, identity, env, title, prior=None):
     cycle = "initial" if prior is None else "reopen"
-    _phase(cycle + "_launch")
+    _phase("initial_launch" if prior is None else "reopen_prelaunch_drain")
     _same_profile(profile, native)
-    if preflight.port_collision(_PORT) != "no_overlap_observed":
-        raise Refusal("blocked_default_port")
+    if prior is None:
+        if preflight.port_collision(_PORT) != "no_overlap_observed":
+            raise Refusal("blocked_default_port")
+    else:
+        _require_drained(prior.process)
+        _phase("reopen_launch")
     with _own((app,), env, profile.home) as process:
         _phase(cycle + "_identity")
         if _identity(process.pid, native) != identity:
@@ -456,18 +481,19 @@ def _cycle(app, profile, native, identity, env, title, prior=None):
         if prior is None:
             if state.get("threads") != []:
                 raise Refusal("blocked_unexpected_history")
-            prior = _thread(title)
-        elif [r.get("id") for r in state.get("threads", []) if r.get("title") == title] != [prior]:
-            raise Refusal("blocked_original_thread")
+            thread = _thread(title)
+        else:
+            thread = prior.thread
+            if [r.get("id") for r in state.get("threads", []) if r.get("title") == title] != [thread]:
+                raise Refusal("blocked_original_thread")
         _phase(cycle + "_stop")
         smoke.close_owned_window(process.pid, "Dottttt · 个人助手")
         smoke.close_owned_window(process.pid, "Dottttt · 本机服务")
         if process.wait(timeout=25) != 0:
             raise Refusal("blocked_clean_exit")
     _phase(cycle + "_drain")
-    if preflight.port_collision(_PORT) != "no_overlap_observed":
-        raise Refusal("blocked_listener_drain")
-    return prior
+    _require_drained(process)
+    return _ExitedCycle(thread, process)
 
 
 def _profile_admit(commit):

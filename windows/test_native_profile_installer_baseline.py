@@ -223,12 +223,18 @@ class BaselineCommands(unittest.TestCase):
                   {"model_enabled": False, "threads": [{"title": "synthetic", "id": "id"}]}]
         with patch.object(baseline, "_own", new=own), patch.object(baseline, "_same_profile"), \
              patch.object(baseline, "_identity", return_value=ident), \
-             patch.object(baseline.preflight, "port_collision", return_value="no_overlap_observed"), \
+             patch.object(baseline.preflight, "port_collision", return_value="no_overlap_observed") as strict, \
+             patch.object(baseline.drain, "after_exit", return_value=baseline.drain.Result.TIME_WAIT) as after_exit, \
              patch.object(baseline.smoke, "until"), patch.object(baseline.smoke, "close_owned_window") as close, \
              patch.object(baseline.smoke, "verify_only_ordinary_listener") as listener, \
              patch.object(baseline.smoke, "api", side_effect=states), patch.object(baseline, "_thread", return_value="id") as add:
             first = baseline._cycle(app, profile, object(), ident, env, "synthetic")
-            self.assertEqual(baseline._cycle(app, profile, object(), ident, env, "synthetic", prior=first), first)
+            second = baseline._cycle(app, profile, object(), ident, env, "synthetic", prior=first)
+        strict.assert_called_once_with(8765)
+        self.assertEqual(first.thread, second.thread)
+        observed = [item.args for item in after_exit.call_args_list]
+        self.assertEqual(observed, [(first.process, 8765), (first.process, 8765), (second.process, 8765)])
+        self.assertIs(observed[0][0], observed[1][0])
         self.assertEqual(calls, [((app,), env, profile.home)] * 2)
         self.assertEqual([c.args for c in listener.call_args_list], [(200, 8765), (201, 8765)])
         self.assertEqual([c.args[0] for c in close.call_args_list], [200, 200, 201, 201])
@@ -348,16 +354,58 @@ class RedactedStages(unittest.TestCase):
         with patch.object(baseline, "_same_profile"), patch.object(baseline, "_identity", return_value=args[3]), \
              patch.object(baseline.preflight, "port_collision", return_value="no_overlap_observed"), \
              patch.object(baseline, "_own", new=own), patch.object(baseline.smoke, "until"), \
+             patch.object(baseline.drain, "after_exit", return_value=baseline.drain.Result.CLEAR), \
              patch.object(baseline.smoke, "verify_only_ordinary_listener"), \
              patch.object(baseline.smoke, "api", side_effect=states), patch.object(baseline, "_thread", return_value="first"), \
              patch.object(baseline.smoke, "close_owned_window") as close:
             code, rows = self.run_diagnostic(cycles)
         self.assertEqual(code, 0)
         self.assertEqual([row["phase"] for row in rows if row.get("event") == "native_baseline_phase"],
-                         [f"{cycle}_{part}" for cycle in ("initial", "reopen")
-                          for part in ("launch", "identity", "window", "local_service", "thread", "stop", "drain")])
+                         ["initial_launch", "initial_identity", "initial_window", "initial_local_service",
+                          "initial_thread", "initial_stop", "initial_drain", "reopen_prelaunch_drain",
+                          "reopen_launch", "reopen_identity", "reopen_window", "reopen_local_service",
+                          "reopen_thread", "reopen_stop", "reopen_drain"])
+        self.assertEqual([(row["phase"], row["outcome"]) for row in rows
+                          if row.get("event") == "native_baseline_listener_drain"],
+                         [(phase, "clear_and_rebindable")
+                          for phase in ("initial_drain", "reopen_prelaunch_drain", "reopen_drain")])
         for proc in calls:
             proc.wait.assert_called_once_with(timeout=25)
         self.assertEqual([call.args[0] for call in close.call_args_list], [310, 310, 311, 311])
         self.assertFalse(rows[-1]["private_custody"])
         self.assertFalse(rows[-1]["release_ready"])
+
+
+    def test_reopen_refuses_fresh_listener_conflict_before_launch(self):
+        retained = Mock(pid=310)
+        previous = baseline._ExitedCycle("private-fixture-thread", retained)
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        with patch.object(baseline, "_same_profile"), patch.object(baseline, "_own") as launch, \
+             patch.object(baseline.preflight, "port_collision") as strict, \
+             patch.object(baseline.drain, "after_exit", return_value=baseline.drain.Result.LISTENER) as drain:
+            code, rows = self.run_diagnostic(lambda: baseline._cycle(
+                Path("Dottttt.exe"), profile, object(), ("private-fixture", 1, True), {}, "fixture", prior=previous))
+        self.assertEqual(code, 2)
+        self.assertEqual(rows, [
+            {"event": "native_baseline_phase", "phase": "reopen_prelaunch_drain"},
+            {"event": "native_baseline_listener_drain", "phase": "reopen_prelaunch_drain",
+             "outcome": "overlapping_listener"},
+            {"result": "blocked_listener_drain", "phase": "reopen_prelaunch_drain", "failure_kind": "refused"},
+        ])
+        drain.assert_called_once_with(retained, 8765)
+        launch.assert_not_called()
+        strict.assert_not_called()
+
+    def test_first_run_never_uses_post_exit_relaxation(self):
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        with patch.object(baseline, "_same_profile"), patch.object(baseline, "_own") as launch, \
+             patch.object(baseline.drain, "after_exit") as after_exit, \
+             patch.object(baseline.preflight, "port_collision", return_value="overlap_observed") as strict:
+            code, rows = self.run_diagnostic(lambda: baseline._cycle(
+                Path("Dottttt.exe"), profile, object(), ("private-fixture", 1, True), {}, "fixture"))
+        self.assertEqual(code, 2)
+        self.assertEqual(rows[-1], {"result": "blocked_default_port", "phase": "initial_launch",
+                                   "failure_kind": "refused"})
+        strict.assert_called_once_with(8765)
+        after_exit.assert_not_called()
+        launch.assert_not_called()

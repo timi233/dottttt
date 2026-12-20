@@ -159,3 +159,32 @@ YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA�
 第二次普通 EXE 启动找回。以前两次工作流与归档执行所使用的源文件仅供查证。
 通过也只代表托管 Server 原生 Profile 对照，不代表 Windows 11 标准用户、私有工作区、
 真实手机或发布验收。
+
+### 安装和首启已观察到，退出后的端口证据仍需补齐
+
+[修复快捷方式后的正式对照](https://github.com/timi233/dottttt/actions/runs/50682917894/job/156392357865)
+（`191bbb6d08168274561f4f5322ec99f802c4abaa`）通过真实 Profile 预检、同提交构建、
+默认安装与只读快捷方式核对；快捷方式阶段到下一阶段约 0.42 秒。
+进入 `initial_drain` 说明普通 EXE 窗口、信任范围内的唯一回环监听、离线合成会话创建、
+以及拥有的进程按原 25 秒上限等待后返回 0 都已经执行通过。此后立即报
+`blocked_listener_drain`，**没有**进入第二次启动，也没有恢复会话的证据。
+旧判断把重叠的所有 TCP 行都当成冲突，没有保存状态或拥有者类别；仅凭该日志不能断定是
+实际监听、仍活跃的套接字、`TIME_WAIT`，还是（即使仅有历史连接）真实的绑定冲突。
+
+新的验收证据只在同一个已拥有的进程退出后使用。之前的安装与初次启动端口判定不变。
+退出与重启之前重新读 IPv4、IPv6 的
+[拥有者 TCP 快照](https://learn.microsoft.com/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)；
+活跃、监听、非本次共享范围、未知或缺失证据时停止。唯一可进一步核查的重叠行是精确
+IPv4 本机回环连接的 [`TIME_WAIT`](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rrasm/882bec9c-2fb6-4acd-a9b6-dabcab1ac0d6)，
+且记录 PID 为刚退出的子进程或 0（不把 0 当成所有权证明）。
+无重叠行或仅有上述行都仍必须实际用产品相同的 IPv4 数字回环地址和
+[`SO_EXCLUSIVEADDRUSE`](https://learn.microsoft.com/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)
+成功独占绑定一次并立刻关闭；不发送、不接收、不监听、不调整端口或套接字重用。
+绑定失败就停止，不睡眠、不等待状态消失或重试绑定。日志只写固定类别，既不输出 PID/地址/异常，
+也不把瞬时成功当成第二次 EXE 启动；第二次启动的进程、真监听和相同会话仍须单独通过。
+
+可在独立 Windows 节点执行
+`python -B -m unittest -v windows.test_native_profile_listener_drain.NativeDrain`。
+它用系统分配的本机临时端口核对真实监听拒绝、关闭后实际独占重绑，保留实际退出子进程证据，
+不启动安装器或产品。便携测试验证合成 `TIME_WAIT` 与活跃/未知/缺失行的分流；
+这些都不是已取得的 Windows 普通重启结果。不改或重跑已有一次性工作流。
