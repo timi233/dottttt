@@ -1,11 +1,11 @@
-"""Unwired owner acknowledgement and nonblocking Tk shutdown status.
+"""Owner acknowledgement and nonblocking Tk shutdown status, default off.
 
 Wire only after the ordinary backend can keep custody independently of Tk,
 drain admitted requests and worker/scheduler, and publish a truthful terminal
 receipt after releasing stores and native handles. No CLI, network, profile,
 permission, task cancellation, or automatic retry is defined here.
 
-Future wiring keeps Close-to-tray separate from explicit Exit. The owner
+Close-to-tray is separate from the private explicit Exit seam. The owner
 must first use the ordinary request drain, stop workers/reminders and
 close the stores on the existing lifetime. A still-pending result keeps both
 the owner and UI alive; only a verified final receipt may call root.quit.
@@ -31,6 +31,22 @@ class OrdinaryShutdownSignal:
         self._guard = Lock()
         self._requested = Event()
         self._state = OrdinaryShutdownState.RUNNING
+        self._port = None
+
+    def _bind_loopback_port(self, port):
+        """The same owner may bind the one ordinary listener before handoff."""
+        self._check_owner()
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("expected the live ordinary loopback port")
+        with self._guard:
+            if self._port is not None or self._state is not OrdinaryShutdownState.RUNNING:
+                raise RuntimeError("ordinary shutdown listener is already bound or retiring")
+            self._port = port
+
+    def _matches_loopback_port(self, port):
+        with self._guard:
+            return (type(port) is int and self._port == port
+                    and self._state is OrdinaryShutdownState.RUNNING)
 
     def request(self):
         with self._guard:
