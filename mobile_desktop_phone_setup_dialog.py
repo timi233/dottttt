@@ -116,6 +116,10 @@ def _readiness_checklist(view, *, model_missing):
                       DesktopPhoneReadiness(state, "").detail, next_step))
 
 
+def _native_workspace_menu(window):
+    return window.tk.call("tk", "windowingsystem") == "win32"
+
+
 def _launch(fn):
     Thread(target=fn, name="desktop-phone-setup-preview", daemon=True).start()
 
@@ -303,6 +307,16 @@ class DesktopPhoneSetupDialog:
         self._readiness.pack(side="left")
         self._back = ttk.Button(bar, text="返回桌面", command=self.close)
         self._back.pack(side="right")
+        self._workspace_commands = None
+        if _native_workspace_menu(win):
+            # Direct native commands stay reachable by keyboard or a screen
+            # reader even if a scaled desktop makes the compact buttons hard
+            # to reach. There is no shortcut to certificate or pairing actions.
+            commands = self._workspace_commands = tk.Menu(win, tearoff=False)
+            for label, key, action in (("检查本机工作区(W)", "W", self._readiness),
+                                       ("复制核对清单(C)", "C", self._copy_checklist)):
+                commands.add_command(label=label, underline=label.index(key), command=action.invoke)
+            win.configure(menu=commands)
         region = ttk.Frame(shell)
         region.pack(fill="both", expand=True)
         canvas = self._scroll = tk.Canvas(region, width=410, height=400, borderwidth=0,
@@ -388,10 +402,18 @@ class DesktopPhoneSetupDialog:
             self.window.clipboard_clear()
             self.window.clipboard_append(text)
         except TclError:
-            self._copy_checklist.configure(text="未能复制核对清单")
+            self._set_copy_status("未能复制核对清单")
             return False
-        self._copy_checklist.configure(text="已复制核对清单")
+        self._set_copy_status("已复制核对清单")
         return True
+
+    def _set_copy_status(self, text):
+        if self._copy_checklist.cget("text") == text:
+            return
+        self._copy_checklist.configure(text=text)
+        if self._workspace_commands is not None:
+            label = text + "(C)"
+            self._workspace_commands.entryconfigure(1, label=label, underline=label.index("C"))
 
     def _render(self):
         self._heading.set(self.preview.notice[0])
@@ -409,14 +431,21 @@ class DesktopPhoneSetupDialog:
             self._choices[role].set("已选择" if self.preview.chosen(role) else "未选择")
             button.configure(state="normal" if self._advanced_visible and self.preview.can_choose else "disabled")
         self._check.configure(state="normal" if self._advanced_visible and self.preview.can_check else "disabled")
-        self._readiness.configure(state="normal" if self.preview.can_check_readiness else "disabled")
+        readiness_state = "normal" if self.preview.can_check_readiness else "disabled"
+        self._readiness.configure(state=readiness_state)
         has_checklist = self.preview.checklist is not None
-        self._copy_checklist.configure(state="normal" if has_checklist else "disabled")
+        copy_state = "normal" if has_checklist else "disabled"
+        self._copy_checklist.configure(state=copy_state)
+        if self._workspace_commands is not None:
+            for index, state in ((0, readiness_state), (1, copy_state)):
+                if self._workspace_commands.entrycget(index, "state") != state:
+                    self._workspace_commands.entryconfigure(index, state=state)
         if has_checklist and not self._copy_bar.winfo_manager():
-            self._copy_checklist.configure(text="复制核对清单")
             self._copy_bar.pack(side="bottom", fill="x", before=self._action_bar)
-        elif not has_checklist and self._copy_bar.winfo_manager():
-            self._copy_bar.pack_forget()
+        elif not has_checklist:
+            self._set_copy_status("复制核对清单")
+            if self._copy_bar.winfo_manager():
+                self._copy_bar.pack_forget()
 
     def _pump(self):
         self._timer = None

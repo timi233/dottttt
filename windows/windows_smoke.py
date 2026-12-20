@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from evidence.desktop import installed_chat_batch, installed_chronology
 from evidence.office import installed_xlsx
+from windows import installed_checklist_clipboard as _checklist
 from windows.installed_local_model import (
     MODEL,
     PHASES,
@@ -947,15 +948,20 @@ class _MenuItemInfo(ctypes.Structure):
                 [("cch", ctypes.c_uint32), ("hbmpItem", ctypes.c_void_p)])
 
 
-def _installed_phone_menu_snapshot(proc):
-    """Read only the ordinary EXE's top-level menu metadata; never dispatch a command."""
+_PHONE_SETUP_PANEL = "手机续聊设置检查"
+_CHECK_LOCAL = "检查本机工作区(&W)"
+_COPY_CHECKLIST = "复制核对清单(&C)"
+_COPY_OK = "已复制核对清单(&C)"
+_COPY_FAILED = "未能复制核对清单(&C)"
+
+
+def _installed_menu_snapshot(proc, owned, label, *, enabled):
+    """Read a unique exact owner-scoped native menu leaf without invoking it."""
     unknown = ("probe_unavailable", None)
     if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
         return unknown
     if type(proc.pid) is not int or not 0 < proc.pid <= 0x7fffffff:
         return unknown
-    def owned():
-        return window(proc.pid, "Dottttt · 个人助手")
     hwnd = owned()
     if not hwnd:
         return unknown
@@ -977,16 +983,24 @@ def _installed_phone_menu_snapshot(proc):
             return unknown
         if not row.hSubMenu:
             leaf_ids.append(row.wID)
-        if buf.value == "手机续聊设置检查(&D)":
+        if buf.value == label:
             # WM_COMMAND carries only LOWORD(wParam); never truncate an ID or
-            # pick a disabled, owner-drawn, submenu, or duplicate command.
-            eligible = row.fType == 0 and not row.hSubMenu and not row.fState & 3 and 0 < row.wID < 0xffff
+            # pick an owner-drawn, submenu, or duplicate command. Disabled
+            # leaves may be observed, but dispatch always asks for enabled.
+            is_enabled = not (row.fState & 3)
+            eligible = (row.fType == 0 and not row.hSubMenu and is_enabled == enabled
+                        and 0 < row.wID < 0xffff)
             hits.append((hwnd, menu, pos, row.wID) if eligible else None)
     if proc.poll() is not None or owned() != hwnd or u.GetMenu(hwnd) != menu or u.GetMenuItemCount(menu) != count:
         return unknown
     if len(hits) == 1 and hits[0] and leaf_ids.count(hits[0][3]) == 1:
         return "unique_native_command_metadata", hits[0]
     return "no_unique_exact_command", None
+
+
+def _installed_phone_menu_snapshot(proc):
+    return _installed_menu_snapshot(proc, lambda: window(proc.pid, "Dottttt · 个人助手"),
+                                    "手机续聊设置检查(&D)", enabled=True)
 
 
 def observe_installed_phone_menu(proc):
@@ -998,14 +1012,19 @@ def _dispatch_installed_phone_menu(proc):
     """A single native menu selection in the specified hosted test process."""
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise AssertionError("installed menu exercise requires the synthetic hosted fixture")
-    first = _installed_phone_menu_snapshot(proc)
-    if first[1] is None or _installed_phone_menu_snapshot(proc) != first:
+    return _dispatch_menu(proc, lambda: window(proc.pid, "Dottttt · 个人助手"),
+                          lambda: _installed_phone_menu_snapshot(proc))
+
+
+def _dispatch_menu(proc, owned, snapshot):
+    first = snapshot()
+    if first[1] is None or snapshot() != first:
         raise AssertionError("installed readiness menu not stable, unique and enabled")
     hwnd, _menu, _pos, command = first[1]
     u = ctypes.WinDLL("user32")
     u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    if proc.poll() is not None or window(proc.pid, "Dottttt · 个人助手") != hwnd:
-        raise AssertionError("installed desktop window changed before menu selection")
+    if proc.poll() is not None or owned() != hwnd:
+        raise AssertionError("installed window changed before menu selection")
     # The normal Win32 menu notification, not a fabricated keyboard shortcut,
     # arbitrary numeric command, click by coordinates, or a direct Tk callback.
     if not u.PostMessageW(hwnd, 0x0111, command, 0):
@@ -1013,12 +1032,54 @@ def _dispatch_installed_phone_menu(proc):
     return hwnd
 
 
+def _verify_installed_checklist(proc, panel, owned):
+    """Check and explicitly copy from the ordinary installed EXE's native menu."""
+    if not (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        raise AssertionError("clipboard proof requires a disposable hosted Windows fixture")
+
+    def snapshot(label, *, enabled=True):
+        return _installed_menu_snapshot(proc, owned, label, enabled=enabled)
+
+    def invoke(label):
+        assert _dispatch_menu(proc, owned, lambda: snapshot(label)) == panel
+
+    until(lambda: snapshot(_COPY_CHECKLIST, enabled=False)[1],
+          "copy available too early or native checklist controls were missing")
+    invoke(_CHECK_LOCAL)
+    until(lambda: snapshot(_COPY_CHECKLIST)[1], "native workspace check did not enable copying")
+    invoke(_COPY_CHECKLIST)
+
+    def copied():
+        if snapshot(_COPY_FAILED)[1]:
+            raise AssertionError("installed EXE reported that copying the checklist failed")
+        return snapshot(_COPY_OK)[1]
+
+    until(copied, "installed EXE did not acknowledge copying")
+    assert owned() == panel and proc.poll() is None, "installed clipboard source changed"
+    # A subprocess bounds Win32 delayed rendering. Only a finite return code
+    # crosses this boundary; the clipboard payload never reaches CI output.
+    read = ROOT / "windows" / "installed_checklist_clipboard.py"
+    try:
+        result = subprocess.run([sys.executable, "-IB", str(read), str(proc.pid), str(panel)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+    except subprocess.TimeoutExpired:
+        return "clipboard_unavailable"
+    assert owned() == panel and proc.poll() is None, "installed clipboard source disappeared"
+    if result.returncode == _checklist.UNAVAILABLE:
+        return "clipboard_unavailable"
+    if result.returncode == _checklist.LOCAL_SCOPE_ONLY:
+        return "local_scope_only"
+    assert result.returncode == _checklist.DENIED, "installed EXE did not produce an exact redacted checklist"
+    return "workspace_not_proved"
+
+
 def exercise_installed_phone_panel(proc, *, selected):
-    """Observe the actual EXE's visible panel and return, not a result inside it."""
+    """Exercise the installed EXE's real panel; no imported product callbacks."""
     if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true" or
             type(selected) is not bool or proc.poll() is not None):
         raise AssertionError("expected a running synthetic hosted Windows desktop")
-    help_title, panel_title = "手机续聊接入条件", "手机续聊设置检查"
+    help_title, panel_title = "手机续聊接入条件", _PHONE_SETUP_PANEL
     expected, unexpected = (panel_title, help_title) if selected else (help_title, panel_title)
     if window(proc.pid, expected) or window(proc.pid, unexpected):
         raise AssertionError("readiness entry requires a clean native desktop")
@@ -1037,6 +1098,8 @@ def exercise_installed_phone_panel(proc, *, selected):
         return panel
 
     panel = until(owned_panel, "installed readiness menu did not open the expected visible panel")
+    hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    result = _verify_installed_checklist(proc, panel, owned_panel) if selected and hosted else None
     if owned_panel() != panel:
         raise AssertionError("readiness panel changed before closing")
     # Close that exact revalidated top-level window using its WM_DELETE_WINDOW handler.
@@ -1045,7 +1108,17 @@ def exercise_installed_phone_panel(proc, *, selected):
         raise AssertionError("could not close the installed readiness panel")
     until(lambda: not owned_panel(), "installed readiness panel did not close")
     print("Installed readiness menu: actual EXE opened and closed " +
-          ("selected-thread settings (interior result not measured)." if selected else "first-run prerequisites."))
+          ("selected-thread settings." if selected else "first-run prerequisites."))
+    if result == "clipboard_unavailable":
+        print("Installed readiness result: native check and explicit copy acknowledged; "
+              "disposable runner clipboard unavailable, text not verified.")
+    elif result == "workspace_not_proved":
+        print("Installed readiness result: actual EXE copied the exact redacted workspace-not-proved checklist.")
+    elif result == "local_scope_only":
+        print("Installed readiness result: actual EXE copied the exact redacted local-scope-only checklist; "
+              "ordinary private write custody and pairing not tested.")
+    elif selected:
+        print("Installed readiness result: interior result not measured outside disposable hosted Windows.")
 
 
 def observe_installed_phone_uia(proc, *, top_menu=False):

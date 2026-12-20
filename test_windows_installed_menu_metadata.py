@@ -3,7 +3,8 @@ import ctypes
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+from windows import installed_checklist_clipboard as clipboard
 from windows import windows_smoke as smoke
 
 LABEL = "手机续聊设置检查(&D)"
@@ -94,7 +95,7 @@ class ScopedInstalledMenuDispatch(unittest.TestCase):
 
 
 class InstalledPhonePanelBoundary(unittest.TestCase):
-    def run_panel(self, selected, *, other=False, parent=51, existing=False):
+    def run_panel(self, selected, *, other=False, parent=51, existing=False, hosted=False):
         proc = SimpleNamespace(pid=123, poll=lambda: None)
         main, panel = 51, 73
         title = "手机续聊设置检查" if selected else "手机续聊接入条件"
@@ -117,23 +118,134 @@ class InstalledPhonePanelBoundary(unittest.TestCase):
             state["opened"] = False
             return 1
         u = SimpleNamespace(GetWindow=Mock(return_value=parent), PostMessageW=Mock(side_effect=close))
-        with patch.object(smoke.sys, "platform", "win32"), patch.dict(os.environ, GITHUB_ACTIONS="true"), \
+        with patch.object(smoke.sys, "platform", "win32"), \
+             patch.dict(os.environ, GITHUB_ACTIONS="true",
+                        RUNNER_ENVIRONMENT="github-hosted" if hosted else "self-hosted"), \
              patch("builtins.print"), patch.object(smoke, "window", side_effect=window), \
              patch.object(smoke, "_dispatch_installed_phone_menu", side_effect=enter) as dispatch, \
+             patch.object(smoke, "_verify_installed_checklist") as result, \
              patch.object(ctypes, "WinDLL", return_value=u, create=True):
             try:
                 smoke.exercise_installed_phone_panel(proc, selected=selected)
                 ok = True
             except AssertionError:
                 ok = False
+        expected_reads = int(ok and selected and hosted)
+        self.assertEqual(result.call_count, expected_reads)
+        if expected_reads:
+            self.assertEqual(result.call_args.args[:2], (proc, panel))
         return ok, dispatch.call_count, u.PostMessageW.call_count
 
     def test_blank_and_selected_panels_open_and_close_on_expected_owner(self):
         for selected in (True, False):
-            self.assertEqual(self.run_panel(selected), (True, 1, 1))
+            for hosted in (True, False):
+                self.assertEqual(self.run_panel(selected, hosted=hosted), (True, 1, 1))
 
     def test_wrong_prerequisite_or_wrong_owner_cannot_be_acknowledged(self):
         for selected in (True, False):
             self.assertEqual(self.run_panel(selected, existing=True), (False, 0, 0))
             self.assertEqual(self.run_panel(selected, other=True), (False, 1, 0))
             self.assertEqual(self.run_panel(selected, parent=52), (False, 1, 0))
+
+
+class ScopedChecklistMenuDriver(unittest.TestCase):
+    def run_driver(self, *, failure=False, result=clipboard.DENIED):
+        native = {
+            (smoke._COPY_CHECKLIST, False): 8,
+            (smoke._CHECK_LOCAL, True): 7,
+            (smoke._COPY_CHECKLIST, True): 8,
+            (smoke._COPY_OK, True): 8,
+            (smoke._COPY_FAILED, True): 8 if failure else None,
+        }
+        proc = SimpleNamespace(pid=123, poll=lambda: None)
+        owned = lambda: 51
+        actual = []
+        invoked = []
+
+        def status(child, panel_owner, name, *, enabled):
+            self.assertIs(child, proc)
+            self.assertIs(panel_owner, owned)
+            actual.append((name, enabled, tuple(invoked)))
+            cmd = native[name, enabled]
+            return "test", (51, 102, cmd, cmd) if cmd else None
+
+        def post(hwnd, msg, cmd, param):
+            self.assertEqual((hwnd, msg, param), (51, 0x0111, 0))
+            invoked.append(cmd)
+            return 1
+
+        def read(argv, **kw):
+            self.assertEqual(invoked, [7, 8])
+            self.assertIn((smoke._COPY_OK, True, (7, 8)), actual)
+            self.assertEqual(argv[-2:], ["123", "51"])
+            self.assertEqual(kw["timeout"], 8)
+            self.assertEqual(kw["stdout"], smoke.subprocess.DEVNULL)
+            self.assertEqual(kw["stderr"], smoke.subprocess.DEVNULL)
+            return SimpleNamespace(returncode=result)
+
+        with patch.object(smoke.sys, "platform", "win32"), \
+             patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted"), \
+             patch.object(smoke, "_installed_menu_snapshot", side_effect=status), \
+             patch.object(ctypes, "WinDLL", return_value=SimpleNamespace(PostMessageW=Mock(side_effect=post)), create=True), \
+             patch.object(smoke.subprocess, "run", side_effect=read) as read_clipboard:
+            try:
+                verdict = smoke._verify_installed_checklist(proc, 51, owned)
+            except AssertionError:
+                verdict = None
+        self.assertEqual(actual[0], (smoke._COPY_CHECKLIST, False, ()))
+        self.assertEqual(invoked, [7, 8])
+        return verdict, read_clipboard.call_count
+
+    def test_explicit_copy_requires_real_menu_acknowledgment_before_clipboard_read(self):
+        self.assertEqual(self.run_driver(), ("workspace_not_proved", 1))
+        self.assertEqual(self.run_driver(failure=True), (None, 0))
+
+    def test_distinguishes_limited_positive_absent_and_wrong_result(self):
+        self.assertEqual(self.run_driver(result=clipboard.LOCAL_SCOPE_ONLY), ("local_scope_only", 1))
+        self.assertEqual(self.run_driver(result=clipboard.UNAVAILABLE), ("clipboard_unavailable", 1))
+        self.assertEqual(self.run_driver(result=clipboard.UNEXPECTED), (None, 1))
+
+
+class HostedClipboardScope(unittest.TestCase):
+    def get_clipboard(self, *, owner_pid=123, owner_tid=10, opens=True, payload=None):
+        data = payload if payload is not None else b"\0\0"
+        keep = ctypes.create_string_buffer(data)
+        def identity(hwnd, value):
+            ctypes.cast(value, ctypes.POINTER(ctypes.wintypes.DWORD)).contents.value = (
+                123 if hwnd == 51 else owner_pid)
+            return 10 if hwnd == 51 else owner_tid
+        u = SimpleNamespace(GetWindowThreadProcessId=identity, OpenClipboard=Mock(return_value=opens),
+                            GetClipboardOwner=Mock(return_value=52), GetClipboardData=Mock(return_value=53),
+                            CloseClipboard=Mock())
+        k = SimpleNamespace(GlobalSize=Mock(return_value=len(data)),
+                            GlobalLock=Mock(return_value=ctypes.addressof(keep)), GlobalUnlock=Mock())
+        return clipboard.read_checklist(u, k, 123, 51), u, k
+
+    def test_never_reads_other_process_or_other_ui_thread(self):
+        for owner in ({"owner_pid": 456}, {"owner_tid": 11}, {"opens": False}):
+            with self.subTest(owner=owner):
+                result, u, k = self.get_clipboard(**owner)
+                self.assertEqual(result, clipboard.UNAVAILABLE)
+                u.GetClipboardData.assert_not_called()
+                k.GlobalLock.assert_not_called()
+                self.assertEqual(u.CloseClipboard.call_count, int(owner.get("opens", True)))
+
+    def test_copy_checks_full_text_and_bounds_with_no_output(self):
+        for text, expected in clipboard._CHECKLISTS.items():
+            result, u, k = self.get_clipboard(payload=text.replace("\n", "\r\n").encode("utf-16-le") + b"\0\0")
+            self.assertEqual(result, expected)
+            self.assertEqual(u.GetClipboardData.call_args_list, [call(13)])
+            self.assertEqual(k.GlobalUnlock.call_args_list, [call(53)])
+            u.CloseClipboard.assert_called_once()
+            for corrupted in (text.encode("utf-16-le"), (text + " synthetic original title\0").encode("utf-16-le"),
+                              b"\xff" * (clipboard._MAX_BYTES + 2)):
+                with self.subTest(expected=expected, length=len(corrupted)):
+                    self.assertEqual(self.get_clipboard(payload=corrupted)[0], clipboard.UNEXPECTED)
+
+    def test_clipboard_cli_does_nothing_on_self_hosted_or_malformed_pid(self):
+        for runner, args in (("self-hosted", ["123", "51"]), ("github-hosted", ["different", "51"])):
+            with patch.object(clipboard.sys, "platform", "win32"), \
+                 patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT=runner), \
+                 patch.object(ctypes, "WinDLL", create=True) as dll:
+                self.assertEqual(clipboard.main(args), clipboard.UNAVAILABLE)
+                dll.assert_not_called()

@@ -273,6 +273,7 @@ class PreviewHeadlessTests(unittest.TestCase):
         panel._copy_bar.winfo_manager.return_value = ""
         panel._advanced_panel.winfo_manager.return_value = ""
         panel._advanced_visible = False
+        panel._workspace_commands = None
         panel._pick("certificate")
         self.assertEqual(self.picks, [], "a collapsed picker must not start native file selection")
         with patch.object(self.state, "begin") as ensure_not_started:
@@ -479,6 +480,80 @@ class NativeSetupPreviewTk(unittest.TestCase):
         with patch.object(launcher.sys, "platform", "win32"):
             self.window.add_phone_setup_menu(other)
         self.assertIsNone(other.index("end"))
+
+    def test_windows_workspace_menu_reuses_local_actions_and_never_copies_stale_results(self):
+        self.window.activate(self.thread["id"])
+        original = self.app.threads()
+        outcome = dialog.DesktopPhoneReadiness("unavailable", "未能确认本机工作区是否私有",
+                                               stopped_before_conversation=True)
+        parked = []
+        with self.offline(), patch("tkinter.filedialog.askopenfilename") as picker, \
+             patch.object(dialog, "check_desktop_phone_readiness", return_value=outcome) as validator, \
+             patch.object(dialog, "check_desktop_phone_setup") as certificates, \
+             patch.object(dialog, "_launch", side_effect=parked.append), \
+             patch("mobile_pairing_dialog.MobilePairingDialog") as pairing:
+            self.root.clipboard_clear()
+            self.root.clipboard_append("synthetic untouched")
+            with patch.object(dialog, "_native_workspace_menu", return_value=True):
+                self.window.mobile_button.invoke()
+            panel = self.window._phone_setup_dialog
+            self._watch_panel(panel)
+            self.pump(panel._readiness.winfo_viewable)
+            menu = panel.window.nametowidget(str(panel.window.cget("menu")))
+            self.assertEqual(menu.index("end"), 1)
+            for index, label, key in ((0, "检查本机工作区(W)", "W"), (1, "复制核对清单(C)", "C")):
+                self.assertEqual(menu.type(index), "command")
+                self.assertEqual(menu.entrycget(index, "label"), label)
+                self.assertEqual(int(menu.entrycget(index, "underline")), label.index(key))
+
+            def states(check, copy):
+                self.assertEqual([menu.entrycget(i, "state") for i in (0, 1)], [check, copy])
+
+            states("normal", "disabled")
+            menu.invoke(1)
+            self.assertEqual(self.root.clipboard_get(), "synthetic untouched")
+            validator.assert_not_called()
+            menu.invoke(0)
+            states("disabled", "disabled")
+            menu.invoke(0)
+            self.assertEqual(len(parked), 1)
+            parked.pop()()
+            self.pump(lambda: not panel.preview.busy)
+            states("normal", "normal")
+            validator.assert_called_once_with(enabled=True, context=self.backend.phone_setup_context(self.thread["id"]),
+                                              confirmed_thread_id=self.thread["id"])
+            self.assertEqual(self.root.clipboard_get(), "synthetic untouched")
+            with patch.object(panel.window, "clipboard_clear", side_effect=tk.TclError):
+                menu.invoke(1)
+            self.assertEqual(menu.entrycget(1, "label"), "未能复制核对清单(C)")
+            self.assertEqual(self.root.clipboard_get(), "synthetic untouched")
+            menu.invoke(1)
+            self.assertEqual(menu.entrycget(1, "label"), "已复制核对清单(C)")
+            copied = self.root.clipboard_get()
+            self.assertEqual(copied, panel._detail.get())
+            self.assertIn("未能确认是否私有，未检查会话", copied)
+            self.assertIn("配对：未启动", copied)
+            for private in (str(self.db), self.thread["id"], self.thread["title"], _MODEL, _MODEL_URL):
+                self.assertNotIn(private, copied)
+
+            # A second read immediately clears the previous result and
+            # cannot apply its own late result after an ABA selection.
+            menu.invoke(0)
+            states("disabled", "disabled")
+            self.assertEqual(menu.entrycget(1, "label"), "复制核对清单(C)")
+            menu.invoke(1)
+            self.assertEqual(self.root.clipboard_get(), copied)
+            self.window.activate(self.other["id"])
+            self.window.activate(self.thread["id"])
+            parked.pop()()
+            states("disabled", "disabled")
+            menu.invoke(1)
+            self.assertEqual(self.root.clipboard_get(), copied)
+            self.assertEqual(panel._heading.get(), "当前会话已变化")
+            self.assertEqual(validator.call_count, 1)
+            for action in (picker, certificates, pairing):
+                action.assert_not_called()
+            self.assertEqual(self.app.threads(), original)
 
     def test_x11_large_type_menu_reached_from_composer_without_opening_a_connection(self):
         if self.root.tk.call("tk", "windowingsystem") != "x11":
