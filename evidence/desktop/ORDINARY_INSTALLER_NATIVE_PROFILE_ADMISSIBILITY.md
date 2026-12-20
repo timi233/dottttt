@@ -141,3 +141,21 @@ YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA�
 `python -B -m unittest -v windows.test_read_default_shortcut.NativeShortcut`。
 它只在新建临时目录内生成合成链接，测试空参正确目标、非空参及不同本机目标，并核对原文件未改；
 不触碰默认安装目录，不启动任何目标。两个历史一次性工作流保持不变且不重跑。
+
+### 修复后的一次性正式对照（本候选不调度）
+
+[Windows 源码回归](https://github.com/timi233/dottttt/actions/runs/50680074395) 在
+`b2eccfadb056d0ded01a34e268a1fd2849e341ac` 通过两项原生合成快捷方式检查，仍不是默认安装器
+生成的实物链接或普通 EXE 重启的证据。若维护人评审同意，再使用全新
+[`native-profile-shortcut-once-b2eccfa.yml`](../../.github/workflows/native-profile-shortcut-once-b2eccfa.yml)，专用任务为
+`native_profile_installer_after_shortcut`。仍限唯一父提交 `b2eccfadb056d0ded01a34e268a1fd2849e341ac`，只将以
+`Run native-profile installer after shortcut fix once` 为精确标题的那一个正常向前提交推至 `feat/dot-benchmark`，只接受
+首个 attempt。候选的普通评审标题不会运行；分支若已前进就停止，不倒回或重跑旧路径。
+
+仅新增入口及其准入绑定、测试与本说明。真读器和它的原生/便携测试保持父提交字节，
+不得作为此推送的变更；新任务另行钉住两者和原来三份审过的文件。在同一全新
+`windows-2025` 托管测试 Profile 完成原生预检、同提交构建和原来的正式安装验证，
+不加调用、不改原验收、超时、依赖、环境或授权；一条合成会话仍须在干净退出后由
+第二次普通 EXE 启动找回。以前两次工作流与归档执行所使用的源文件仅供查证。
+通过也只代表托管 Server 原生 Profile 对照，不代表 Windows 11 标准用户、私有工作区、
+真实手机或发布验收。

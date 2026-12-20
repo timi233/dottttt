@@ -28,14 +28,14 @@ from windows import installer_identity, windows_smoke as smoke
 
 
 _PORT = 8765
-# This is the reviewed diagnostic lane, not a reusable or archived baseline.
-# The earlier inputs remain inspectable at their original commit; never rerun that job.
-_JOB = "native_profile_installer_stage_diagnosis"
+# This single reviewed transition exercises the fixed native shortcut reader.
+# Older run inputs remain inspectable at their archived commits; do not rerun them.
+_JOB = "native_profile_installer_after_shortcut"
 _REPO = "timi233/dottttt"
 _REF = "refs/heads/feat/dot-benchmark"
-_PARENT = "4dd614a931ec9c8690bbef8245ebbe6e6d450e47"
-_WORKFLOW = ".github/workflows/native-profile-stages-once-4dd614a.yml"
-_OPT_IN = "Run native-profile installer stage diagnosis once"
+_PARENT = "b2eccfadb056d0ded01a34e268a1fd2849e341ac"
+_WORKFLOW = ".github/workflows/native-profile-shortcut-once-b2eccfa.yml"
+_OPT_IN = "Run native-profile installer after shortcut fix once"
 _ALLOWED_DELTA = frozenset((
     _WORKFLOW, "windows/native_profile_installer_baseline.py",
     "windows/test_native_profile_installer_baseline.py",

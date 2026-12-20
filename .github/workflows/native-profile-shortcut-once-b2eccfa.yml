@@ -1,0 +1,87 @@
+name: One-time native Windows profile installer after shortcut fix from b2eccfa
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - .github/workflows/native-profile-shortcut-once-b2eccfa.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native_profile_installer_after_shortcut:
+    # Second gate in Python proves the actual checkout, single commit and the
+    # exact title. Re-running this job, ordinary pushes and force updates skip it.
+    if: >-
+      github.repository == 'timi233/dottttt' &&
+      github.ref == 'refs/heads/feat/dot-benchmark' &&
+      github.event_name == 'push' &&
+      github.run_attempt == 1 &&
+      github.event.before == 'b2eccfadb056d0ded01a34e268a1fd2849e341ac' &&
+      github.event.after == github.sha &&
+      github.event.head_commit.id == github.sha &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      startsWith(github.event.head_commit.message, 'Run native-profile installer after shortcut fix once')
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Verify the reviewed harness bytes before running any candidate code
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @{
+            'windows/native_profile_installer_baseline.py' = '3d7140e01f880804ba2cf1e98799aff026250e05'
+            'windows/test_native_profile_installer_baseline.py' = 'fab4fd971948ba8ed200593421d2af151bb7beca'
+            'evidence/desktop/ORDINARY_INSTALLER_NATIVE_PROFILE_ADMISSIBILITY.md' = 'db5af4d56c13bca440412f352ec7cab3ad1f7f6d'
+            'windows/read_default_shortcut.py' = '055caa27ff9793477772ae25c02e4536584871a4'
+            'windows/test_read_default_shortcut.py' = '405e0ad485ab55c5d1ed54bd4104d86c8468936f'
+          }
+          foreach ($path in $expected.Keys) {
+            $actual = git rev-parse --verify "HEAD:${path}"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected[$path]) {
+              throw 'Unexpected reviewed diagnostic source; nothing built or installed'
+            }
+          }
+      - name: Enforce single eligible push and real disposable runner profile before building
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          python -E -B -m windows.native_profile_installer_baseline --commit "$env:GITHUB_SHA" --preflight-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and stage this exact installer without install-time downloads
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path "${env:ProgramFiles(x86)}" "Inno Setup 6/ISCC.exe"
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            throw 'Pinned runner has no preinstalled Inno Setup; baseline not run'
+          }
+          $env:DOT_INNO_COMPILER = $compiler
+          python -m pip install --disable-pip-version-check --no-input pyinstaller==6.16.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./windows/build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = python -IB windows/installer_identity.py stage --commit "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0 -or $digest -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Same-commit installer staging failed'
+          }
+          "DOT_NATIVE_BASELINE_SHA256=$digest" >> $env:GITHUB_ENV
+      - name: Observe fixed stages for the default installer and two ordinary EXE starts
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          python -E -B -m windows.native_profile_installer_baseline --commit "$env:GITHUB_SHA" --expected-sha256 "$env:DOT_NATIVE_BASELINE_SHA256"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
