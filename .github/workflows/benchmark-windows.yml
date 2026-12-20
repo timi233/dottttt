@@ -76,6 +76,14 @@ jobs:
           $env:TMP = $env:TEMP
           python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_ordinary_first_write_empty_pair.OrdinaryFirstWriteEmptyPair')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify dormant Windows workspace creator and storage lifetime (source only)
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
+          $env:TMP = $env:TEMP
+          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_ordinary_fresh_storage')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 5 and not result.skipped else 1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify post-start owner readiness on a disposable NTFS workspace (no grant)
         timeout-minutes: 2
         run: python -S -B -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('evidence.desktop.test_windows_offline_owner_readiness.OfflineOwnerReadiness')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 6 and not result.skipped else 1)"

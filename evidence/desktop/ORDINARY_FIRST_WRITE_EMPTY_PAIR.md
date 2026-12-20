@@ -39,3 +39,23 @@ provide one storage lifetime covering all ordinary opens and close, recover
 interruption without adopting empty leaves, and obtain independent installed
 evidence. Do not relax the existing zero-byte guard or copy the scratch
 authorization/authorizer into the app.
+
+## Unactivated product seam
+
+[`windows_ordinary_fresh_storage.py`](../../windows_ordinary_fresh_storage.py)
+reuses the same no-replace native operations and keeps an independent
+ordinary storage context through all five SQLite closes, including
+partial-construction failure. It requires an already existing, verified
+`Dottttt` vendor directory under matching Windows KnownFolder/launcher paths
+and exclusively creates a new `data` directory. An existing `data` is
+never opened as a fallback or ACL-edited. Neither normal startup nor any
+phone or transport adapter imports this seam. No workflow or installer was
+changed.
+
+Before using it in `serve`, separately verify vendor creation for a genuine
+first install, refusal/recovery for interruptions (including the gap before
+the lease file exists and after some schema commits but before readiness),
+owned-listener gating, and the lifetime of workers and stores in the actual
+installed executable. The existing ordinary restart check is unchanged and
+a visible path is not proof of a completed fresh start. Continue to require
+separately observed native installation and phone authorization.
