@@ -404,9 +404,14 @@ def _run_product_ui(profile):
                                          "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。"),
             }[status]
             lines = detail.splitlines()
+            scopes = {scope} if status == "local_scope_only" else {
+                scope + "未能确认数据目录，未检查主数据库。",
+                scope + "数据目录已核对，未能确认主数据库。",
+            }
             private = (TITLE, OTHER, str(profile), str(db_holder[0]), *(row["id"] for row in row_snapshot))
             _ui_check(panel.preview.checklist == detail and len(lines) >= 5
-                      and lines[:3] == ["本机核对清单（不代表手机已连接）", scope, "本机模型：未配置。"]
+                      and lines[0] == "本机核对清单（不代表手机已连接）"
+                      and lines[1] in scopes and lines[2] == "本机模型：未配置。"
                       and lines[-1] == next_step and not any(field in detail for field in private),
                       "checklist_scope_or_content")
             clipboard.invoke(copy, panel.window, detail)

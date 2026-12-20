@@ -76,6 +76,7 @@ class DesktopPhoneReadinessChecks(unittest.TestCase):
                                  confirmed_thread_id=absent)
         self.assertEqual(missing_row.workspace_state, "unavailable")
         self.assertFalse(missing_row.stopped_before_conversation)
+        self.assertIsNone(missing_row.storage_stage)
         with patch.object(setup, "_current_thread_exists", side_effect=setup.sqlite3.OperationalError("busy")):
             busy = self.check()
             self.assertEqual(busy.workspace_state, "unavailable")
@@ -86,6 +87,7 @@ class DesktopPhoneReadinessChecks(unittest.TestCase):
         missing_path = self.check(context=replace(self.context, workspace_db=self.root / "missing.sqlite"))
         self.assertEqual(missing_path.workspace_state, "unavailable")
         self.assertTrue(missing_path.stopped_before_conversation)
+        self.assertEqual(missing_path.storage_stage, "database")
         self.assertEqual(statements, [])
         self.assertFalse((self.root / "missing.sqlite").exists())
 
@@ -103,7 +105,9 @@ class DesktopPhoneReadinessChecks(unittest.TestCase):
                              "unavailable")
         try:
             self.root.chmod(0o755)
-            self.assertEqual(self.check().workspace_state, "unavailable")
+            report = self.check()
+            self.assertEqual(report.workspace_state, "unavailable")
+            self.assertEqual(report.storage_stage, "directory")
         finally:
             self.root.chmod(0o700)
 

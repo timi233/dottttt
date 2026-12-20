@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1070,11 +1071,13 @@ def _verify_installed_checklist(proc, panel, owned):
         return "clipboard_unavailable"
     if result.returncode == _checklist.LOCAL_SCOPE_ONLY:
         return "local_scope_only"
-    assert result.returncode == _checklist.DENIED, "installed EXE did not produce an exact redacted checklist"
-    return "workspace_not_proved"
+    if result.returncode == _checklist.DIRECTORY_NOT_PROVED:
+        return "directory_not_proved"
+    assert result.returncode == _checklist.PRIMARY_NOT_PROVED, "installed EXE did not produce an exact redacted checklist"
+    return "primary_not_proved"
 
 
-def exercise_installed_phone_panel(proc, *, selected):
+def exercise_installed_phone_panel(proc, *, selected, report=True):
     """Exercise the installed EXE's real panel; no imported product callbacks."""
     if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true" or
             type(selected) is not bool or proc.poll() is not None):
@@ -1107,18 +1110,23 @@ def exercise_installed_phone_panel(proc, *, selected):
     if not u.PostMessageW(panel, 0x0010, 0, 0):
         raise AssertionError("could not close the installed readiness panel")
     until(lambda: not owned_panel(), "installed readiness panel did not close")
+    if not report:
+        return result
     print("Installed readiness menu: actual EXE opened and closed " +
           ("selected-thread settings." if selected else "first-run prerequisites."))
     if result == "clipboard_unavailable":
         print("Installed readiness result: native check and explicit copy acknowledged; "
               "disposable runner clipboard unavailable, text not verified.")
-    elif result == "workspace_not_proved":
-        print("Installed readiness result: actual EXE copied the exact redacted workspace-not-proved checklist.")
+    elif result in ("directory_not_proved", "primary_not_proved"):
+        stage = "data directory" if result == "directory_not_proved" else "primary database"
+        print("Installed readiness result: actual EXE copied the exact redacted workspace-not-proved "
+              f"checklist; stopped at {stage}, conversation not checked.")
     elif result == "local_scope_only":
         print("Installed readiness result: actual EXE copied the exact redacted local-scope-only checklist; "
               "ordinary private write custody and pairing not tested.")
     elif selected:
         print("Installed readiness result: interior result not measured outside disposable hosted Windows.")
+    return result
 
 
 def observe_installed_phone_uia(proc, *, top_menu=False):
@@ -1151,6 +1159,130 @@ def observe_installed_phone_uia(proc, *, top_menu=False):
     return outcome.decode("ascii")
 
 
+def _ordinary_profile_files(profile, db):
+    # Ignore only journals belonging to the two known ordinary store files.
+    sidecars = {db.name + part + suffix for part in ("", ".service-lock")
+                for suffix in ("-journal", "-wal", "-shm")}
+    return {p.relative_to(profile) for p in profile.rglob("*") if p.is_file()
+            and not (p.parent == db.parent and p.name in sidecars)}
+
+
+def _private_fixture_root(native):
+    """Bound the control to the runner's disposable fixed, non-redirected NTFS."""
+    from mobile_windows_private_acl import _local_shape
+    root = Path(os.environ["RUNNER_TEMP"])
+    drive, _ = _local_shape(str(root))
+    if (len(str(root)) > 120 or not native.fixed_ntfs(drive)
+            or any(not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                   for info in (p.lstat() for p in (*reversed(root.parents), root)))
+            or root != root.resolve(strict=True)):
+        raise ValueError("unreviewed disposable runner temp")
+    return root
+
+
+def _create_empty_private_fixture_profile(native, slot, sid):
+    # All three names are new. No grants against an existing ACL, known-folder
+    # selection, or use of the private workspace provisioning/pairing path.
+    assert not any(slot.iterdir()), "the disposable private fixture must start empty"
+    profile = slot / "Local profile"
+    parent = profile / "Dottttt"
+    data = parent / "data"
+    for leaf in (profile, parent, data):
+        native.create_directory(str(leaf), sid)
+    assert not any(data.iterdir()), "ordinary EXE must create its own primary database"
+    return profile
+
+
+def _private_fixture_facts(native, path, sid, *, directory):
+    from mobile_windows_app_preflight import _reviewed_path
+    from mobile_windows_private_acl import _private_sddl
+    handle = native.open(str(path), read_acl=True)
+    try:
+        _reviewed_path(native, handle, str(path), directory=directory)
+        return native.identity(handle), _private_sddl(native.sddl(handle), sid, directory=directory)
+    finally:
+        assert native.close(handle), "private fixture observation did not release its handle"
+
+
+def _private_fixture_observation(observed, main_is_private):
+    if observed == "clipboard_unavailable":
+        return "native result text unavailable; no positive verdict"
+    if main_is_private and observed == "local_scope_only":
+        return "same conversation and local-scope-only checklist verified"
+    if not main_is_private and observed == "primary_not_proved":
+        return "private directory verified; EXE-created primary did not meet current-user scope"
+    raise AssertionError("real EXE checklist disagrees with the explicit private fixture's native facts")
+
+
+def exercise_explicit_private_installed_workspace(app, env):
+    """A comparison only: deliberately private temp dirs, user's normal EXE."""
+    if not (sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
+        return
+    from assistant_desktop import AssistantAPI
+    from mobile_windows_private_workspace import _NativeCreation
+    from uuid import uuid4
+
+    try:
+        native = _NativeCreation()
+        root = _private_fixture_root(native)
+    except (AttributeError, KeyError, OSError, ValueError):
+        print("Explicit private-directory fixture: disposable native temp not available; not measured.")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="dottttt-installed-private-", dir=root) as name:
+        slot = Path(name)
+        sid = native.user_sid()
+        profile = _create_empty_private_fixture_profile(native, slot, sid)
+        data = profile / "Dottttt" / "data"
+        db = data / "assistant.sqlite"
+        directory = _private_fixture_facts(native, data, sid, directory=True)
+        assert directory[1], "new fixture directory is not explicitly protected for the current Windows user"
+        env = {**env, "LOCALAPPDATA": str(profile)}
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        def stop(p):
+            close_owned_window(p.pid, "Dottttt · 个人助手")
+            close_owned_window(p.pid, "Dottttt · 本机服务")
+            assert p.wait(timeout=20) == 0
+
+        client = AssistantAPI(port)
+        title = "Synthetic private-directory restart control"
+        text = "Synthetic offline conversation in the explicitly private control"
+        with installed_desktop(app, port, env, slot) as first:
+            state = api(port)
+            assert state["threads"] == [] and state["model_enabled"] is False
+            thread_id = client.request("/api/assistant/threads", {"title": title})["id"]
+            thread_path = "/api/assistant/threads/" + thread_id
+            turn = client.request(thread_path + "/turns", {"id": str(uuid4()), "text": text})
+            assert turn["turn"]["state"] == "complete"
+            history = client.request(thread_path)["messages"]
+            assert [m["role"] for m in history] == ["user", "assistant"] and history[0]["text"] == text
+            stop(first)
+
+        main = _private_fixture_facts(native, db, sid, directory=False)
+        with installed_desktop(app, port, env, slot) as restarted:
+            state = api(port)
+            assert state["model_enabled"] is False
+            assert [(row["id"], row["title"]) for row in state["threads"]] == [(thread_id, title)]
+            assert client.request(thread_path)["messages"] == history
+            before = _ordinary_profile_files(profile, db)
+            observed = exercise_installed_phone_panel(restarted, selected=True, report=False)
+            assert _ordinary_profile_files(profile, db) == before, "explicit fixture check changed file inventory"
+            assert client.request(thread_path)["messages"] == history
+            assert _private_fixture_facts(native, data, sid, directory=True) == directory
+            assert _private_fixture_facts(native, db, sid, directory=False) == main
+            verify_only_ordinary_listener(restarted.pid, port)
+            verify_ordinary_phone_routes_absent(port)
+            stop(restarted)
+    diagnostic = _private_fixture_observation(observed, main[1])
+    print(f"Explicit current-Windows-user NTFS fixture: {diagnostic}; "
+          "EXE initialized the primary in directories pre-created by QA; "
+          "automatic private-directory creation and write custody not tested.")
+
+
 def test_install(setup, tmp):
     appdir, profile = tmp / "Program Files fixture", tmp / "Local profile"
     profile.mkdir()
@@ -1174,18 +1306,10 @@ def test_install(setup, tmp):
     first_thread_id = None
 
     def check_native_entry(p, selected):
-        def profile_files():
-            # Other normal service workers can independently open a transient
-            # SQLite journal. Ignore only those sidecars of the two ordinary
-            # store files, not a new database or an unknown nested path.
-            return {f.relative_to(profile) for f in profile.rglob("*") if f.is_file()
-                    and not (f.parent == db.parent and f.name in {
-                        db.name + part + side for part in ("", ".service-lock")
-                        for side in ("-journal", "-wal", "-shm")})}
-        before = profile_files()
+        before = _ordinary_profile_files(profile, db)
         assert db.relative_to(profile) in before, "ordinary store absent before panel check"
         exercise_installed_phone_panel(p, selected=selected)
-        assert profile_files() == before, "readiness menu changed persistent profile file inventory"
+        assert _ordinary_profile_files(profile, db) == before, "readiness menu changed persistent profile file inventory"
         verify_only_ordinary_listener(p.pid, port)
         verify_ordinary_phone_routes_absent(port)
 
@@ -1362,6 +1486,8 @@ def test_install(setup, tmp):
         assert recovered.wait(timeout=20) == 0
     print("Packaged startup recovery: distinct port, unreadable, locked and incomplete data dialogs; "
           "missing and zero-byte primary kept intact; explicit restore reopened the same conversation and turn.")
+
+    exercise_explicit_private_installed_workspace(app, env)
 
     # Neither the installer, an earlier EXE, nor a preparatory SQLite connection
     # has touched this separate LOCALAPPDATA. Reuse it for the usual four cycles.

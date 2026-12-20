@@ -6,10 +6,17 @@
 
 | 开发提交 | 同提交的托管证据 | 未通过或未执行 |
 | --- | --- | --- |
+| [`9b9d5c0`](https://github.com/timi233/dottttt/commit/9b9d5c08c61edca830e409b1029f569ac0d025bf) | [Windows 源码与实际安装](https://github.com/timi233/dottttt/actions/runs/50638214924)、[三平台源码](https://github.com/timi233/dottttt/actions/runs/50638215002)、[macOS 原生 .app](https://github.com/timi233/dottttt/actions/runs/50638214869)和 [Ubuntu、Arch 原生包](https://github.com/timi233/dottttt/actions/runs/50638214867)共 8 项通过。 | 普通 Windows 安装内检查实际返回工作区未证明；没有 iPhone 真机、真实模型或公开安装包。 |
 | [`4473be5`](https://github.com/timi233/dottttt/commit/4473be544cbfdb2e3dcc2e97125818dfcfedd3bd) | [Windows 源码与实际安装](https://github.com/timi233/dottttt/actions/runs/50594660640)及 [macOS、Ubuntu、Arch 源码](https://github.com/timi233/dottttt/actions/runs/50594660691)实际运行 5 项，均通过。Windows 隔离手机页 25/25、Edge 键盘续办 21/21。 | 该提交未触发 macOS、Ubuntu、Arch 原生打包；普通安装工作区仍未证明，未做 iPhone 真机续聊。 |
 | [`fddb895`](https://github.com/timi233/dottttt/commit/fddb89537d4fe606b92d47bac15ce8eba6455b9c) | 8 项托管作业中 7 项通过，包括 [macOS 原生 .app](https://github.com/timi233/dottttt/actions/runs/50592600845)及 [Ubuntu、Arch 原生包](https://github.com/timi233/dottttt/actions/runs/50592600954)。[Windows 安装烟测](https://github.com/timi233/dottttt/actions/runs/50592600828/job/156109602274)中的主库保护和原生菜单步骤通过。 | Windows 安装作业整项未通过：隔离手机页第二条回复未在断言时限内显示，后续 Edge 等步骤跳过。该用例在 `4473be5` 重验通过，历史超时根因未确认。 |
 
 [实际 Windows 安装版](https://github.com/timi233/dottttt/actions/runs/50594660640/job/156115905464)启动时发现主库缺失而相关文件仍在，会停下来提示，不建空库；恢复原库后重开同一条会话。普通 EXE 的原生菜单在首启与重启都能打开和关闭相应面板；窗口标题不代表工作区已证明。独立的本机检查仍为 `workspace_not_proved`，不配对、不开放手机监听。安装物未发布。
+
+[最新已验的 Windows 普通安装版](https://github.com/timi233/dottttt/actions/runs/50638214924/job/156252181656)进一步用实际窗口执行「检查本机工作区」，再显式复制脱敏清单。不是只开窗，更不是正面的私有工作区证明。应分开记录三个门槛：
+
+1. **现状检查**：在同一台 Windows 的已运行应用里，能否只读核对当前工作区与准确选中的既有会话。即使得到 `local_scope_only`，也只证明当前表面状态。
+2. **首次写入及重启**：创建新工作区时必须先建立私有边界，并持续核对同一库直至写入和关闭；重启要有独立的同库证明。不能把临时预置的私有夹具、当前快照或更改旧目录权限当作证据。
+3. **真机续聊**：仅在单独获准的设备上，同一条 Windows 会话与同名另一条会话分开，iPhone 只能续接正确的一条。核对重连和重启无重复发送。隔离 TLS 和假模型只用于回归，不代替真机与模型质量验收。
 
 较早的四平台托管回归检查点是 [`7c45f9b`](https://github.com/timi233/dottttt/commit/7c45f9b343407d7693e34ae6e491f336175e07c9)。[Windows 回归和隔离安装](https://github.com/timi233/dottttt/actions/runs/49712867665)、[macOS Apple silicon 原生应用](https://github.com/timi233/dottttt/actions/runs/49712867905)、[Ubuntu 与 Arch 安装包](https://github.com/timi233/dottttt/actions/runs/49712867663)及 [macOS、Ubuntu、Arch 源码回归](https://github.com/timi233/dottttt/actions/runs/49712867756)全过。未发布安装包，未验收目标电脑、真实手机或通用附件模型。更早的分平台证据详见[托管记录](evidence/desktop/HOSTED_655D763.md)。
 

@@ -105,6 +105,10 @@ def _readiness_checklist(view, *, model_missing):
         next_step = "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。"
     elif state == "unavailable" and view.stopped_before_conversation:
         workspace = "本机工作区：未能确认是否私有，未检查会话。"
+        if view.storage_stage == "directory":
+            workspace += "未能确认数据目录，未检查主数据库。"
+        elif view.storage_stage == "database":
+            workspace += "数据目录已核对，未能确认主数据库。"
         next_step = "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。"
     elif state == "unavailable":
         workspace = "本机工作区：未能核对选中的会话。"

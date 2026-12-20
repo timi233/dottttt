@@ -76,6 +76,7 @@ class DesktopPhoneReadiness:
     workspace_state: str
     title: str
     stopped_before_conversation: bool = field(default=False, kw_only=True)
+    storage_stage: str | None = field(default=None, kw_only=True)
     pairing: str = "配对：未启动。本窗口没有可给手机使用的配对卡。"
     text: str = "手机续聊：Windows 安装版还没有能连接真机的入口，证书检查通过也不能连接。"
     attachments: str = "手机上传三份文件：尚不可用。桌面仍可处理支持的文本附件。"
@@ -245,16 +246,35 @@ def _confirmed(context, confirmed_thread_id):
 class _WorkspacePathUnverified(ValueError):
     """The local file or directory check failed before any conversation lookup."""
 
+    def __init__(self, stage):
+        # Fixed stage only. No pathname, underlying OSError, SID or ACL detail.
+        super().__init__(stage)
+        self.stage = stage
+
 
 def _check_workspace(paths, context):
     if type(context.assistant) is not AssistantStore:
         raise ValueError("expected existing local store")
     try:
-        path, info = paths.check(context.workspace_db, private=os.name == "nt")
-        paths.check(path.parent, directory=True, private=True)
+        raw = _raw_path(context.workspace_db)
+        directory, directory_info = paths.check(Path(raw).parent, directory=True, private=True)
     except (OSError, TypeError, ValueError, RuntimeError):
-        # Describe the stage, never infer a particular ACL fault or missing row.
-        raise _WorkspacePathUnverified from None
+        # Establish the directory boundary first. A failure here never inspects
+        # the primary file (even its metadata), SQLite, or the selected row.
+        raise _WorkspacePathUnverified("directory") from None
+    try:
+        path, info = paths.check(raw, private=os.name == "nt")
+        if path.parent != directory:
+            raise ValueError("workspace directory changed")
+    except (OSError, TypeError, ValueError, RuntimeError):
+        raise _WorkspacePathUnverified("database") from None
+    if os.name != "nt":
+        # Windows keeps the reviewed directory open without delete sharing.
+        # POSIX has no such hold here; keep the original post-file directory
+        # check as well, and require the same directory before reading SQLite.
+        _, after_directory = paths.check(directory, directory=True, private=True)
+        if _identity(after_directory) != _identity(directory_info):
+            raise ValueError("workspace directory changed")
     if not _current_thread_exists(context, path) or _identity(path.lstat()) != _identity(info):
         raise ValueError("workspace or conversation changed")
     return path, info
@@ -269,9 +289,9 @@ def check_desktop_phone_readiness(*, enabled=False, context=None, confirmed_thre
     with ExitStack() as held:
         try:
             _check_workspace(_LocalPaths(held), context)
-        except _WorkspacePathUnverified:
+        except _WorkspacePathUnverified as failure:
             return DesktopPhoneReadiness("unavailable", "未能确认本机工作区是否私有",
-                                         stopped_before_conversation=True)
+                                         stopped_before_conversation=True, storage_stage=failure.stage)
         except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
             return DesktopPhoneReadiness("unavailable", "未能核对当前会话和私有工作区")
     return DesktopPhoneReadiness("local_scope_only", "已核对当前会话和工作区，尚不能连接手机")

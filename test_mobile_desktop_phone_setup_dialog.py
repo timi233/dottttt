@@ -485,7 +485,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
         self.window.activate(self.thread["id"])
         original = self.app.threads()
         outcome = dialog.DesktopPhoneReadiness("unavailable", "未能确认本机工作区是否私有",
-                                               stopped_before_conversation=True)
+                                               stopped_before_conversation=True, storage_stage="directory")
         parked = []
         with self.offline(), patch("tkinter.filedialog.askopenfilename") as picker, \
              patch.object(dialog, "check_desktop_phone_readiness", return_value=outcome) as validator, \
@@ -532,6 +532,7 @@ class NativeSetupPreviewTk(unittest.TestCase):
             copied = self.root.clipboard_get()
             self.assertEqual(copied, panel._detail.get())
             self.assertIn("未能确认是否私有，未检查会话", copied)
+            self.assertIn("未能确认数据目录，未检查主数据库。", copied)
             self.assertIn("配对：未启动", copied)
             for private in (str(self.db), self.thread["id"], self.thread["title"], _MODEL, _MODEL_URL):
                 self.assertNotIn(private, copied)

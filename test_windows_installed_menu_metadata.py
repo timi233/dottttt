@@ -1,6 +1,8 @@
 """Portable contract for the scoped Win32 menu driver; not installed Windows UI evidence."""
 import ctypes
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -149,7 +151,7 @@ class InstalledPhonePanelBoundary(unittest.TestCase):
 
 
 class ScopedChecklistMenuDriver(unittest.TestCase):
-    def run_driver(self, *, failure=False, result=clipboard.DENIED):
+    def run_driver(self, *, failure=False, result=clipboard.DIRECTORY_NOT_PROVED):
         native = {
             (smoke._COPY_CHECKLIST, False): 8,
             (smoke._CHECK_LOCAL, True): 7,
@@ -197,7 +199,8 @@ class ScopedChecklistMenuDriver(unittest.TestCase):
         return verdict, read_clipboard.call_count
 
     def test_explicit_copy_requires_real_menu_acknowledgment_before_clipboard_read(self):
-        self.assertEqual(self.run_driver(), ("workspace_not_proved", 1))
+        self.assertEqual(self.run_driver(), ("directory_not_proved", 1))
+        self.assertEqual(self.run_driver(result=clipboard.PRIMARY_NOT_PROVED), ("primary_not_proved", 1))
         self.assertEqual(self.run_driver(failure=True), (None, 0))
 
     def test_distinguishes_limited_positive_absent_and_wrong_result(self):
@@ -249,3 +252,42 @@ class HostedClipboardScope(unittest.TestCase):
                  patch.object(ctypes, "WinDLL", create=True) as dll:
                 self.assertEqual(clipboard.main(args), clipboard.UNAVAILABLE)
                 dll.assert_not_called()
+
+
+class ExplicitInstalledPrivateControl(unittest.TestCase):
+    def test_provisioning_creates_only_three_named_empty_directories(self):
+        with TemporaryDirectory() as name:
+            root = Path(name)
+            sid = "S-1-5-21-123-456-789-1001"
+            create = Mock(side_effect=lambda name, _user: Path(name).mkdir())
+            native = SimpleNamespace(create_directory=create)
+            profile = smoke._create_empty_private_fixture_profile(native, root, sid)
+            vendor = profile / "Dottttt"
+            data = vendor / "data"
+            self.assertEqual(create.call_args_list, [call(str(path), sid) for path in (profile, vendor, data)])
+            self.assertEqual(set(root.rglob("*")), {profile, vendor, data})
+            self.assertEqual(list(data.iterdir()), [])
+            create.reset_mock()
+            with self.assertRaises(AssertionError):
+                smoke._create_empty_private_fixture_profile(native, root, sid)
+            create.assert_not_called()
+
+    def test_fixed_verdict_never_upgrades_missing_or_mismatched_evidence(self):
+        result = smoke._private_fixture_observation
+        self.assertIn("local-scope-only", result("local_scope_only", True))
+        self.assertIn("did not meet", result("primary_not_proved", False))
+        for native in (True, False):
+            self.assertIn("no positive verdict", result("clipboard_unavailable", native))
+            for wrong in ("directory_not_proved", None,
+                          "primary_not_proved" if native else "local_scope_only"):
+                with self.subTest(native=native, wrong=wrong), self.assertRaises(AssertionError):
+                    result(wrong, native)
+
+    def test_self_hosted_has_no_private_fixture_or_app_launch(self):
+        with patch.object(smoke.sys, "platform", "win32"), \
+             patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="self-hosted"), \
+             patch.object(smoke, "_private_fixture_root") as root, \
+             patch.object(smoke, "installed_desktop") as app:
+            smoke.exercise_explicit_private_installed_workspace(None, None)
+            root.assert_not_called()
+            app.assert_not_called()

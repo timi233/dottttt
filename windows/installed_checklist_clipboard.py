@@ -9,7 +9,7 @@ import os
 import sys
 
 
-DENIED, UNAVAILABLE, UNEXPECTED, LOCAL_SCOPE_ONLY = 0, 2, 3, 4
+UNAVAILABLE, UNEXPECTED, LOCAL_SCOPE_ONLY, DIRECTORY_NOT_PROVED, PRIMARY_NOT_PROVED = (2, 3, 4, 5, 6)
 _MAX_BYTES = 2048
 
 _PREFIX = "本机核对清单（不代表手机已连接）\n"
@@ -17,9 +17,13 @@ _MIDDLE = ("\n本机模型：未配置。\n"
            "配对：未启动。本窗口没有可给手机使用的配对卡。\n"
            "手机续聊：Windows 安装版还没有能连接真机的入口，证书检查通过也不能连接。\n"
            "手机上传三份文件：尚不可用。桌面仍可处理支持的文本附件。\n")
+_DENIAL = "本机工作区：未能确认是否私有，未检查会话。"
+_DENIAL_NEXT = "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。"
 _CHECKLISTS = {
-    _PREFIX + "本机工作区：未能确认是否私有，未检查会话。" + _MIDDLE +
-    "下一步：返回桌面版即可，无需更换会话、选择证书或修改工作区。": DENIED,
+    _PREFIX + _DENIAL + "未能确认数据目录，未检查主数据库。" + _MIDDLE +
+    _DENIAL_NEXT: DIRECTORY_NOT_PROVED,
+    _PREFIX + _DENIAL + "数据目录已核对，未能确认主数据库。" + _MIDDLE +
+    _DENIAL_NEXT: PRIMARY_NOT_PROVED,
     _PREFIX + "本机工作区：已核对选中的会话。" + _MIDDLE +
     "下一步：保留此结果，等待安装版支持私有配对。这一步不用选证书。": LOCAL_SCOPE_ONLY,
 }

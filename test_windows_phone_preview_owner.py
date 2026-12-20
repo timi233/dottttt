@@ -162,12 +162,38 @@ class OrdinaryReadinessOwner(unittest.TestCase):
             note = preview.copyable_checklist()
             self.assertEqual(note, preview.notice[1])
             self.assertIn("未检查会话", note)
+            self.assertIn("未能确认数据目录，未检查主数据库。", note)
             self.assertIn("无需更换会话", note)
             for private in (self.title, self.selected, str(self.path.parent), "重新选择"):
                 self.assertNotIn(private, note)
             self.assertTrue(preview.can_check_readiness)
             self.assertFalse(preview.can_choose)
-            path_check.assert_called_once()
+            path_check.assert_called_once_with(self.path.parent, directory=True, private=True)
+            self.checked.assert_called_once()
+        self.assertIsNone(preview.copyable_checklist())
+
+    def test_db_gate_failure_does_not_read_threads_or_expose_path_or_cause(self):
+        calls = []
+        def check(path, *, directory=False, private=False):
+            calls.append((path, directory, private))
+            if directory:
+                return self.path.parent, self.path.parent.lstat()
+            raise PermissionError(str(self.path) + " synthetic operator secret")
+
+        with self._ordinary(), patch.object(setup._LocalPaths, "check", side_effect=check), \
+             patch.object(setup, "_current_thread_exists", new=self._deny):
+            preview = self._preview()
+            self._finish_read(preview)
+            preview.poll()
+            note = preview.copyable_checklist()
+            self.assertEqual(note, preview.notice[1])
+            self.assertIn("数据目录已核对，未能确认主数据库。", note)
+            self.assertIn("未检查会话", note)
+            for unsafe in (str(self.path), self.selected, self.title, "synthetic operator secret",
+                           "未检查主数据库", "权限错误"):
+                self.assertNotIn(unsafe, note)
+            self.assertEqual(calls, [(self.path.parent, True, True),
+                                     (str(self.path), False, os.name == "nt")])
             self.checked.assert_called_once()
         self.assertIsNone(preview.copyable_checklist())
 
