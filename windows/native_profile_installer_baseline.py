@@ -4,6 +4,7 @@ Run only in the dedicated GitHub-hosted job documented under evidence/desktop.
 Not a Windows client, unprivileged user, private custody, phone or release gate.
 """
 from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -49,6 +50,103 @@ _INHERITED_OS = (
 
 class Refusal(ValueError):
     """Only fixed redacted result codes are shown by main."""
+
+
+# Trace only fixed observations. Never include a path, a native error, process
+# identity, shell output, or an HTTP payload in a diagnostic line.
+_BASE_PHASES = frozenset(("arguments", "runner_admission", "profile_resolution", "profile_conflicts",
+                          "profile_identity", "artifact_check", "preinstall_check", "setup_launch",
+                          "setup_identity", "setup_wait", "setup_postcheck", "installed_paths",
+                          "installed_registration", "shortcut", "prelaunch_pristine",
+                          "baseline_complete"))
+_CYCLE_PHASES = frozenset(f"{cycle}_{part}" for cycle in ("initial", "reopen")
+                          for part in ("launch", "identity", "window", "local_service", "thread", "stop", "drain"))
+_TEARDOWNS = frozenset(("setup", "initial", "reopen", "artifact"))
+_FAILURE_KINDS = frozenset(("refused", "timeout", "child_command", "os_error", "assertion",
+                            "http_error", "runtime_error", "unexpected"))
+_DIAGNOSTIC = ContextVar("native_profile_diagnostic", default=None)
+_REFUSALS = frozenset((
+    "blocked_arguments", "blocked_artifact_digest",
+    "blocked_artifact_disk", "blocked_artifact_hold",
+    "blocked_artifact_release", "blocked_checkout",
+    "blocked_clean_exit", "blocked_dedicated_runner",
+    "blocked_default_install", "blocked_default_port",
+    "blocked_desktop_identity", "blocked_disk_space",
+    "blocked_existing_target", "blocked_host_or_revision",
+    "blocked_listener_drain", "blocked_machine_registration",
+    "blocked_not_baseline_admin", "blocked_one_time_context",
+    "blocked_one_time_diff", "blocked_one_time_event",
+    "blocked_one_time_event_file", "blocked_ordinary_offline_state",
+    "blocked_original_thread", "blocked_process_identity",
+    "blocked_profile_filesystem", "blocked_profile_mismatch",
+    "blocked_registration", "blocked_server_image",
+    "blocked_session", "blocked_setup_created_data",
+    "blocked_setup_exit", "blocked_setup_identity",
+    "blocked_synthetic_thread", "blocked_unexpected_history",
+))
+
+
+class _Diagnostic:
+    def __init__(self):
+        self.phase = "arguments"
+        self.teardown = None
+
+    def mark(self, phase):
+        if phase not in _BASE_PHASES and phase not in _CYCLE_PHASES:
+            raise AssertionError("unknown native baseline phase")
+        if phase in {"setup_launch", "initial_launch", "reopen_launch"}:
+            self.teardown = None
+        self.phase = phase
+        print(json.dumps({"event": "native_baseline_phase", "phase": phase}), flush=True)
+
+    def cleanup(self, owner, status, prior_failure=None):
+        if (owner not in _TEARDOWNS or status not in {"attempted", "forced_exit", "failed"}
+                or prior_failure is not None and prior_failure not in _FAILURE_KINDS):
+            raise AssertionError("unknown native baseline teardown")
+        self.teardown = {"scope": owner, "status": status}
+        if prior_failure is not None:
+            self.teardown["prior_failure_kind"] = prior_failure
+        print(json.dumps({"event": "native_baseline_teardown", **self.teardown}), flush=True)
+
+    def reject(self, error):
+        result = "blocked_native_baseline"
+        if (type(error) is Refusal and len(error.args) == 1 and type(error.args[0]) is str
+                and error.args[0] in _REFUSALS):
+            result = error.args[0]
+        summary = {"result": result, "phase": self.phase, "failure_kind": _failure_kind(error)}
+        if self.teardown is not None:
+            summary["teardown"] = self.teardown
+        print(json.dumps(summary), flush=True)
+
+
+def _failure_kind(error):
+    if isinstance(error, Refusal):
+        return "refused"
+    if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        return "timeout"
+    if isinstance(error, subprocess.CalledProcessError):
+        return "child_command"
+    if isinstance(error, OSError):
+        return "os_error"
+    if isinstance(error, AssertionError):
+        return "assertion"
+    if isinstance(error, http.client.HTTPException):
+        return "http_error"
+    if isinstance(error, RuntimeError):
+        return "runtime_error"
+    return "unexpected"
+
+
+def _phase(phase):
+    trace = _DIAGNOSTIC.get()
+    if trace is not None:
+        trace.mark(phase)
+
+
+def _teardown(scope, status, prior_failure=None):
+    trace = _DIAGNOSTIC.get()
+    if trace is not None and scope in _TEARDOWNS:
+        trace.cleanup(scope, status, prior_failure)
 
 
 @dataclass(frozen=True, repr=False)
@@ -214,6 +312,7 @@ def _identity(pid, native):
 
 @contextmanager
 def _pinned_candidate(commit, expected, native):
+    _phase("artifact_check")
     root = installer_identity.ROOT
     installer_identity.candidate(root, commit, expected=expected)
     artifact = root / "windows-output" / ("qa-" + commit) / installer_identity.EXE
@@ -233,8 +332,13 @@ def _pinned_candidate(commit, expected, native):
             raise Refusal("blocked_artifact_digest")
         yield artifact, size
     finally:
-        if not native.close(handle):
-            raise Refusal("blocked_artifact_release")
+        active = sys.exc_info()[1]
+        try:
+            if not native.close(handle):
+                raise Refusal("blocked_artifact_release")
+        except Exception:
+            _teardown("artifact", "failed", _failure_kind(active) if active is not None else None)
+            raise
 
 
 @contextmanager
@@ -247,28 +351,49 @@ def _own(argv, env, cwd):
     try:
         yield process
     finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=15)
+        trace = _DIAGNOSTIC.get()
+        owner = trace.phase.partition("_")[0] if trace is not None else None
+        active = sys.exc_info()[1]
+        prior_failure = _failure_kind(active) if active is not None else None
+        try:
+            alive = process.poll() is None
+        except Exception:
+            _teardown(owner, "failed", prior_failure)
+            raise
+        if alive:
+            _teardown(owner, "attempted", prior_failure)
+            try:
+                process.terminate()
+                process.wait(timeout=15)
+            except Exception:
+                _teardown(owner, "failed", prior_failure)
+                raise
+            _teardown(owner, "forced_exit", prior_failure)
 
 
 def _run_setup(artifact, profile, expected_identity, native, env):
+    _phase("setup_launch")
     with _own((artifact, *_FLAGS), env, profile.home) as setup:
+        _phase("setup_identity")
         if _identity(setup.pid, native) != expected_identity:
             raise Refusal("blocked_setup_identity")
+        _phase("setup_wait")
         if setup.wait(timeout=120) != 0:
             raise Refusal("blocked_setup_exit")
+    _phase("setup_postcheck")
     _same_profile(profile, native)
     if preflight.is_present(profile.vendor):
         raise Refusal("blocked_setup_created_data")
 
 
 def _installed_target(profile, env):
+    _phase("installed_paths")
     app = profile.installed / "Dottttt.exe"
     link = profile.group / "Dottttt.lnk"
     for path in (app, link):
         if not stat.S_ISREG(preflight.safe_paths(path).st_mode):
             raise Refusal("blocked_default_install")
+    _phase("installed_registration")
     import winreg
     # No target-specific per-machine uninstall entry may be created.
     user_registered = False
@@ -285,6 +410,7 @@ def _installed_target(profile, env):
         raise Refusal("blocked_registration")
     # Inspect the default shortcut without saving/altering it. Launch its
     # exact verified no-argument target directly below to own the process.
+    _phase("shortcut")
     powershell = Path(env["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     check = (
         "$ErrorActionPreference='Stop'; "
@@ -311,37 +437,49 @@ def _thread(title):
 
 
 def _cycle(app, profile, native, identity, env, title, prior=None):
+    cycle = "initial" if prior is None else "reopen"
+    _phase(cycle + "_launch")
     _same_profile(profile, native)
     if preflight.port_collision(_PORT) != "no_overlap_observed":
         raise Refusal("blocked_default_port")
     with _own((app,), env, profile.home) as process:
+        _phase(cycle + "_identity")
         if _identity(process.pid, native) != identity:
             raise Refusal("blocked_desktop_identity")
+        _phase(cycle + "_window")
         smoke.until(lambda: smoke.window(process.pid, "Dottttt · 个人助手"), "native baseline window")
+        _phase(cycle + "_local_service")
         smoke.verify_only_ordinary_listener(process.pid, _PORT)
         state = smoke.api(_PORT)
         if not isinstance(state, dict) or state.get("model_enabled") is not False:
             raise Refusal("blocked_ordinary_offline_state")
+        _phase(cycle + "_thread")
         if prior is None:
             if state.get("threads") != []:
                 raise Refusal("blocked_unexpected_history")
             prior = _thread(title)
         elif [r.get("id") for r in state.get("threads", []) if r.get("title") == title] != [prior]:
             raise Refusal("blocked_original_thread")
+        _phase(cycle + "_stop")
         smoke.close_owned_window(process.pid, "Dottttt · 个人助手")
         smoke.close_owned_window(process.pid, "Dottttt · 本机服务")
         if process.wait(timeout=25) != 0:
             raise Refusal("blocked_clean_exit")
+    _phase(cycle + "_drain")
     if preflight.port_collision(_PORT) != "no_overlap_observed":
         raise Refusal("blocked_listener_drain")
     return prior
 
 
 def _profile_admit(commit):
+    _phase("runner_admission")
     _admit(commit)
+    _phase("profile_resolution")
     native = _AppNative()
     profile = _actual_profile(native)
+    _phase("profile_conflicts")
     _require_unoccupied(profile)
+    _phase("profile_identity")
     identity = _identity(os.getpid(), native)
     if not identity[2]:
         raise Refusal("blocked_not_baseline_admin")
@@ -352,6 +490,7 @@ def run(commit, expected):
     native, profile, identity = _profile_admit(commit)
     env = _child_env()
     with _pinned_candidate(commit, expected, native) as (artifact, size):
+        _phase("preinstall_check")
         temp = preflight.fixed_windows_path(env["TEMP"])
         if (not native.fixed_ntfs(_local_shape(str(temp))[0]) or not preflight.local_directory(temp)
                 or min(shutil.disk_usage(path).free for path in (profile.local, temp))
@@ -361,11 +500,13 @@ def run(commit, expected):
         _require_unoccupied(profile)
         _run_setup(artifact, profile, identity, native, env)
     app = _installed_target(profile, env)
+    _phase("prelaunch_pristine")
     if preflight.is_present(profile.vendor):
         raise Refusal("blocked_setup_created_data")
     title = "Synthetic native profile baseline " + uuid4().hex
     first = _cycle(app, profile, native, identity, env, title)
     _cycle(app, profile, native, identity, env, title, prior=first)
+    _phase("baseline_complete")
     # The job VM's teardown disposes this isolated profile, not this code.
     return "native_profile_installer_baseline"
 
@@ -377,6 +518,8 @@ def main(argv=None):
     mode.add_argument("--expected-sha256")
     mode.add_argument("--preflight-only", action="store_true")
     args = parser.parse_args(argv)
+    trace = _Diagnostic()
+    token = _DIAGNOSTIC.set(trace)
     try:
         if sys.flags.optimize or (not args.preflight_only
                                   and not re.fullmatch("[a-f0-9]{64}", args.expected_sha256)):
@@ -386,15 +529,13 @@ def main(argv=None):
             print('{"result":"native_profile_preflight_only","installed":false}')
             return 0
         result = run(args.commit, args.expected_sha256)
-    except Refusal as exc:
-        print(json.dumps({"result": str(exc)}))
+    except Exception as exc:
+        trace.reject(exc)
         return 2
-    except Exception:
-        # Keep raw paths, registry data, native errors and argv out of CI logs.
-        print('{"result":"blocked_native_baseline"}')
-        return 2
+    finally:
+        _DIAGNOSTIC.reset(token)
     print(json.dumps({"result": result, "standard_user": False, "private_custody": False,
-                      "phone": False, "release_ready": False}))
+                      "phone": False, "release_ready": False}), flush=True)
     return 0
 
 

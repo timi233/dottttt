@@ -1769,55 +1769,6 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = serve
 
 
-class _OrdinaryStopRequested(Exception):
-    """Leave the accept loop on its owner, without joining it from Tk."""
-
-
-class _OrdinaryDrainingHandler(Handler):
-    def serve(self):
-        from ordinary_request_drain import OrdinaryStorageClosing
-        from ordinary_shutdown_ui import OrdinaryShutdownState
-
-        with ExitStack() as borrow:
-            try:
-                borrow.enter_context(self.server.request_drain.borrow())
-            except OrdinaryStorageClosing:
-                pass
-            else:
-                if self.server.ordinary_shutdown.state() is OrdinaryShutdownState.RUNNING:
-                    return super().serve()
-        self.close_connection = True
-        return self.reply(503, {"error": "本机服务正在退出；未开始处理此次请求。"})
-
-    do_GET = do_POST = serve
-
-
-class _OrdinaryDrainingServer(ThreadingHTTPServer):
-    def __init__(self, address, signal):
-        from ordinary_request_drain import OrdinaryRequestDrain
-
-        super().__init__(address, _OrdinaryDrainingHandler)
-        self.ordinary_shutdown = signal
-        self.request_drain = OrdinaryRequestDrain()
-
-    def service_actions(self):
-        from ordinary_shutdown_ui import OrdinaryShutdownState
-
-        if self.ordinary_shutdown.state() is not OrdinaryShutdownState.RUNNING:
-            raise _OrdinaryStopRequested
-        super().service_actions()
-
-    def drain_before_store_close(self):
-        from ordinary_request_drain import OrdinaryDrainResult
-        from ordinary_shutdown_ui import OrdinaryShutdownState
-
-        # Short observations, never force-close a store under an accepted
-        # handler. Tk remains live; pending custody is not a cancellation.
-        while self.request_drain.seal_and_wait(timeout=0.25) is OrdinaryDrainResult.CUSTODY_RETAINED:
-            if self.ordinary_shutdown.state() is not OrdinaryShutdownState.RUNNING:
-                self.ordinary_shutdown.report(OrdinaryShutdownState.CUSTODY_RETAINED)
-
-
 @dataclass(frozen=True, repr=False)
 class DesktopMobileLoopback:
     """Trusted in-process opt-in for one owner-selected existing conversation.
@@ -2045,16 +1996,7 @@ class _UnixChatSession:
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
           on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None,
-          _first_windows_data=False, _ordinary_shutdown=None):
-    if _ordinary_shutdown is not None:
-        from ordinary_shutdown_ui import OrdinaryShutdownSignal, OrdinaryShutdownState
-
-        if (type(_ordinary_shutdown) is not OrdinaryShutdownSignal or enable_file_watch
-                or any(value is not None for value in (model, mobile_loopback, unix_chat_model, desktop_outbound))):
-            raise ValueError("shutdown candidate requires an ordinary offline service")
-        _ordinary_shutdown._check_owner()
-        if _ordinary_shutdown.state() is not OrdinaryShutdownState.RUNNING:
-            raise ValueError("ordinary shutdown lifetime was already started")
+          _first_windows_data=False):
     if type(_first_windows_data) is not bool or (_first_windows_data and (
             enable_file_watch or any(value is not None for value in (mobile_loopback, unix_chat_model, desktop_outbound)))):
         raise ValueError("fresh data belongs to ordinary desktop startup only")
@@ -2082,9 +2024,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
     mobile_options = None
     if mobile_loopback is not None:
         mobile_options = _desktop_mobile_options(mobile_loopback, db, model, model_port)
-    address = ("127.0.0.1", port)
-    httpd = (ThreadingHTTPServer(address, Handler) if _ordinary_shutdown is None
-             else _OrdinaryDrainingServer(address, _ordinary_shutdown))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     file_watch = None
     try:
         if desktop_outbound is not None and desktop_outbound.model_port == httpd.server_port:
@@ -2161,12 +2101,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 httpd.serve_forever()
         except KeyboardInterrupt:
             pass
-        except _OrdinaryStopRequested:
-            if _ordinary_shutdown is None:
-                raise
         finally:
-            if _ordinary_shutdown is not None:
-                httpd.drain_before_store_close()
             # LIFO: drain background work before its stores; release the
             # service lock last, even if an earlier close reports an error.
             with ExitStack() as shutdown:
@@ -2190,10 +2125,6 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 file_watch.close()
         finally:
             httpd.server_close()
-    if _ordinary_shutdown is not None and _ordinary_shutdown.state() is not OrdinaryShutdownState.RUNNING:
-        # Only after the request drain, worker/scheduler joins, stores, and
-        # listener are done. Exceptions on any of those paths do not land here.
-        _ordinary_shutdown.report(OrdinaryShutdownState.CLOSED)
 
 
 if __name__ == "__main__":

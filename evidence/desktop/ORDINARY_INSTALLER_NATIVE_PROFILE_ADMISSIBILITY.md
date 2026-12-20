@@ -81,3 +81,23 @@ YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA�
 若**已启用**的 Windows Sandbox 可由授权机器使用，Microsoft 支持每次启动一个新的可丢弃来宾，并可在 `.wsb` 关闭网络、剪贴板、只读挂载本次工件；仅作第二隔离验证场地，不能先假定默认来宾用户通过标准用户令牌检查。不为本任务启用宿主 Windows 功能，也不把它假设成标准 GitHub Windows runner 的现成功能。[Microsoft Sandbox 概述](https://learn.microsoft.com/en-us/windows/security/threat-protection/windows-sandbox/windows-sandbox-overview)；[Microsoft 隔离配置](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)。
 
 只允许运行记录枚举 `blocked_profile_mismatch`、`blocked_existing_target`、`blocked_target_client_or_token`、`native_profile_installer_baseline` 或经过另审验收的目标环境结果，附提交、安装摘要和脱敏阶段。没有验证前默认 `not_run`，不凭 runner 总览或窗口标题宣布完成。
+
+## 首次托管结果与脱敏诊断
+
+[一次性运行](https://github.com/timi233/dottttt/actions/runs/50670602012)
+（`b0427e97d26113376c78e60862abe3e7f4197544`）通过真实原生 Profile／交互会话预检，
+并完成同提交安装器构建及摘要 staging。随后只报告 `blocked_native_baseline`。
+日志没有安装完成、快捷方式、窗口、回环服务、退出或恢复会话的证据；约 25 秒的间隔
+不能判定停在哪一步，也不能将该次运行计作安装通过。
+
+诊断脚本输出固定的 `native_baseline_phase`：进入安装器启动、进程身份、等待或装后前检，
+然后依次进入默认路径／用户级注册／快捷方式，首次与重启分别记窗口、唯一回环服务、
+线程核对、退出以及端口清空。**进入阶段不代表该阶段通过。** 失败记录保留该阶段和
+固定错误类别；必要时进一步单列本次拥有进程的强制收尾，不把它算成自然退出，
+收尾失败时同时保留较早错误的类别。没有路径、SID、子进程输出、请求/响应正文或原始异常。
+现有接受条件、端口、各等待时限、外部依赖和成功定义均不变。
+
+既有一次性工作流保留原文件和原候选锁，不能用于诊断提交。若另获批准再试，须评审一份
+全新的单次任务，锁审核时最新的准确父提交、单一 opt-in 提交、首个 attempt、仅新增工作流
+及审过的源文件哈希，同一真实可丢弃 Profile 和同 SHA 安装器；不要复用旧运行、放宽护栏、
+触碰现实用户设备或从诊断改动推断产品私有工作区已就绪。

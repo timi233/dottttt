@@ -4,6 +4,9 @@ from copy import deepcopy
 import io
 import json
 from pathlib import Path
+import stat
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -190,3 +193,117 @@ class BaselineCommands(unittest.TestCase):
         self.assertEqual([c.args for c in listener.call_args_list], [(200, 8765), (201, 8765)])
         self.assertEqual([c.args[0] for c in close.call_args_list], [200, 200, 201, 201])
         add.assert_called_once_with("synthetic")
+
+
+class RedactedStages(unittest.TestCase):
+    def run_diagnostic(self, callable_under_test):
+        out = io.StringIO()
+        with patch.object(baseline, "run", side_effect=lambda *_: callable_under_test()), redirect_stdout(out):
+            exit_code = baseline.main(["--commit", _COMMIT, "--expected-sha256", _DIGEST])
+        self.assertIsNone(baseline._DIAGNOSTIC.get())
+        self.assertNotIn("private-fixture", out.getvalue())
+        return exit_code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_setup_timeout_reports_its_last_stage_without_delays_or_raw_error(self):
+        @contextmanager
+        def own(*_):
+            yield fake
+
+        fake = Mock(pid=500)
+        fake.wait.side_effect = subprocess.TimeoutExpired(["private-fixture/setup.exe"], 120)
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        identity = ("private-fixture-sid", 1, True)
+        with patch.object(baseline, "_own", new=own), patch.object(baseline, "_identity", return_value=identity):
+            code, rows = self.run_diagnostic(lambda: baseline._run_setup(
+                Path("private-fixture/setup.exe"), profile, identity, object(), {}))
+        self.assertEqual(code, 2)
+        self.assertEqual([row["phase"] for row in rows],
+                         ["setup_launch", "setup_identity", "setup_wait", "setup_wait"])
+        self.assertEqual(rows[-1]["failure_kind"], "timeout")
+        self.assertEqual(rows[-1]["result"], "blocked_native_baseline")
+        fake.wait.assert_called_once_with(timeout=120)
+
+    def test_shortcut_child_error_has_separate_phase_and_never_prints_its_argv(self):
+        @contextmanager
+        def registry(hive, *_args, **_kwargs):
+            if hive == 2:
+                raise FileNotFoundError("private-fixture registry owner")
+            yield object()
+
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        winreg = SimpleNamespace(KEY_WOW64_64KEY=64, KEY_WOW64_32KEY=32,
+                                 HKEY_LOCAL_MACHINE=2, HKEY_CURRENT_USER=1, KEY_READ=8, OpenKey=registry)
+        failure = subprocess.CalledProcessError(1, ["private-fixture/shortcut"], stderr="private-fixture")
+        with patch.dict(sys.modules, {"winreg": winreg}), \
+             patch.object(baseline.preflight, "safe_paths", return_value=SimpleNamespace(st_mode=stat.S_IFREG)), \
+             patch.object(baseline.subprocess, "run", side_effect=failure) as child:
+            code, rows = self.run_diagnostic(lambda: baseline._installed_target(profile, {"SystemRoot": "valid"}))
+        self.assertEqual(code, 2)
+        self.assertEqual([row["phase"] for row in rows],
+                         ["installed_paths", "installed_registration", "shortcut", "shortcut"])
+        self.assertEqual(rows[-1]["failure_kind"], "child_command")
+        self.assertEqual(child.call_args.kwargs["timeout"], 20)
+        self.assertIs(child.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_owned_cleanup_diagnostics_preserve_first_service_failure_kind(self):
+        fake = Mock(pid=624)
+        fake.poll.return_value = None
+        fake.wait.side_effect = subprocess.TimeoutExpired("private-fixture", 15)
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        identity = ("private-fixture", 1, True)
+        with patch.object(baseline, "_same_profile"), patch.object(baseline, "_identity", return_value=identity), \
+             patch.object(baseline.preflight, "port_collision", return_value="no_overlap_observed"), \
+             patch.object(baseline.subprocess, "Popen", return_value=fake), patch.object(baseline.smoke, "until"), \
+             patch.object(baseline.smoke, "verify_only_ordinary_listener",
+                          side_effect=AssertionError("private-fixture original service error")):
+            code, rows = self.run_diagnostic(lambda: baseline._cycle(
+                Path("Dottttt.exe"), profile, object(), identity, {}, "private-fixture"))
+        self.assertEqual(code, 2)
+        self.assertEqual([row["phase"] for row in rows if row.get("event") == "native_baseline_phase"],
+                         ["initial_launch", "initial_identity", "initial_window", "initial_local_service"])
+        self.assertEqual([(row["scope"], row["status"]) for row in rows
+                          if row.get("event") == "native_baseline_teardown"],
+                         [("initial", "attempted"), ("initial", "failed")])
+        self.assertEqual(rows[-1]["phase"], "initial_local_service")
+        self.assertEqual(rows[-1]["failure_kind"], "timeout")
+        self.assertEqual(rows[-1]["teardown"]["prior_failure_kind"], "assertion")
+        fake.terminate.assert_called_once_with()
+        fake.wait.assert_called_once_with(timeout=15)
+
+    def test_close_and_reopen_have_distinct_stages_and_keep_same_pid_and_timeout_checks(self):
+        calls = []
+        pids = iter((310, 311))
+
+        @contextmanager
+        def own(*_):
+            process = Mock(pid=next(pids))
+            process.wait.return_value = 0
+            calls.append(process)
+            yield process
+
+        profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
+        args = (Path("Dottttt.exe"), profile, object(), ("private-fixture", 1, True), {}, "fixture-title")
+        states = [{"model_enabled": False, "threads": []},
+                  {"model_enabled": False, "threads": [{"id": "first", "title": "fixture-title"}]}]
+
+        def cycles():
+            first = baseline._cycle(*args)
+            baseline._cycle(*args, prior=first)
+            return "native_profile_installer_baseline"
+
+        with patch.object(baseline, "_same_profile"), patch.object(baseline, "_identity", return_value=args[3]), \
+             patch.object(baseline.preflight, "port_collision", return_value="no_overlap_observed"), \
+             patch.object(baseline, "_own", new=own), patch.object(baseline.smoke, "until"), \
+             patch.object(baseline.smoke, "verify_only_ordinary_listener"), \
+             patch.object(baseline.smoke, "api", side_effect=states), patch.object(baseline, "_thread", return_value="first"), \
+             patch.object(baseline.smoke, "close_owned_window") as close:
+            code, rows = self.run_diagnostic(cycles)
+        self.assertEqual(code, 0)
+        self.assertEqual([row["phase"] for row in rows if row.get("event") == "native_baseline_phase"],
+                         [f"{cycle}_{part}" for cycle in ("initial", "reopen")
+                          for part in ("launch", "identity", "window", "local_service", "thread", "stop", "drain")])
+        for proc in calls:
+            proc.wait.assert_called_once_with(timeout=25)
+        self.assertEqual([call.args[0] for call in close.call_args_list], [310, 310, 311, 311])
+        self.assertFalse(rows[-1]["private_custody"])
+        self.assertFalse(rows[-1]["release_ready"])

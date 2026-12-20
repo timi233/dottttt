@@ -30,6 +30,18 @@ def _wait(call, timeout=6):
     raise AssertionError("no exact owner receipt within fixture deadline")
 
 
+def _assistant_close_fault(close, observe):
+    def finish(store):
+        try:
+            observe(store)
+        finally:
+            # A failed observation is not an excuse to leave SQLite open.
+            close(store)
+        raise RuntimeError("synthetic post-close unwind")
+
+    return finish
+
+
 class _Cases:
     def _deny_outside(self):
         for target, name in ((socket, "socket"), (socket, "getaddrinfo"), (socket, "create_connection"),
@@ -44,11 +56,11 @@ class _Cases:
         session._thread.join(2)
         self.assertFalse(session._thread.is_alive())
 
-    def _start(self):
+    def _start(self, *, stage=None):
         session = self._new_session()
         self.addCleanup(self._retire, session)
         observed = _wait(lambda: session.status() if session.status() is not m.SessionState.STARTING else None)
-        self.assertIs(observed, m.SessionState.READY)
+        self.assertIs(observed, m.SessionState.READY, stage() if stage is not None else None)
         self.assertIsNot(session._thread, current_thread())
         return session
 
@@ -367,6 +379,26 @@ class PortableCommands(_Cases, unittest.TestCase):
             self.assertEqual(app.execute("SELECT id,thread_id,role,text FROM assistant_messages").fetchall(),
                              [(writes[0], thread.id, "user", "退出后只提交一次")])
 
+    def test_failed_close_observer_releases_the_actual_sqlite_connection(self):
+        session = self._start()
+        row = self._command(session, session.create_conversation("仅验证清理"), m.ReplyOutcome.CREATED)
+        captured = []
+
+        def fail_observation(store):
+            captured.append((current_thread(), store._db))
+            raise AssertionError("synthetic failed close observation")
+
+        with patch.object(m.AssistantStore, "close", _assistant_close_fault(m.AssistantStore.close, fail_observation)):
+            self._retire(session)
+        self.assertIs(session.status(), m.SessionState.UNCERTAIN)
+        ((owner, db),) = captured
+        self.assertIs(owner, session._thread)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            _ = db.in_transaction
+        self.assertEqual(self.events, ["pinned", "released"])
+        with closing(sqlite3.connect(self.app.as_uri() + "?mode=ro", uri=True, timeout=0)) as reopened:
+            self.assertEqual(reopened.execute("SELECT id FROM assistant_threads").fetchall(), [(row.id,)])
+
     def test_session_bounds_records_and_prohibits_history_outside_this_generation(self):
         session = self._start()
         with patch.object(m, "_MAX_THREADS", 1), patch.object(m, "_MAX_MESSAGES", 1):
@@ -440,19 +472,37 @@ class NativeCommands(_Cases, unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in self.slot.iterdir()}, old)
 
     def test_actual_native_holds_linger_through_assistant_close_and_cleanup_fault_is_not_clean(self):
-        prior = m.AssistantStore.close
+        # Record only fixed startup stages. In particular, a five-second
+        # retirement before READY is not evidence about shutdown or the close fault.
+        stages = ["fresh workspace creation and first-open review"]
+
+        def trace_init(cls, entering, completed):
+            init = cls.__init__
+
+            def initialize(obj, *args, **kwargs):
+                stages.append(entering)
+                init(obj, *args, **kwargs)
+                stages.append(completed)
+
+            return patch.object(cls, "__init__", initialize)
+
+        with trace_init(m.Workbench, "workbench initialization", "workbench initialized"), \
+                trace_init(m.AssistantStore, "assistant initialization", "assistant initialized; awaiting readiness"):
+            session = self._start(stage=lambda: "native startup stage: " + stages[-1])
+        self._command(session, session.create_conversation("会退役"), m.ReplyOutcome.CREATED)
+
         guards = []
 
-        def close(store):
+        def observe(store):
             self._no_delete(True)
-            guards.append(current_thread())
-            prior(store)
-            raise RuntimeError("synthetic post-close unwind")
+            guards.append((current_thread(), store._db))
 
-        with patch.object(m.AssistantStore, "close", close):
-            session = self._start()
-            self._command(session, session.create_conversation("会退役"), m.ReplyOutcome.CREATED)
+        # Only inject during the shutdown being tested, never failed startup.
+        with patch.object(m.AssistantStore, "close", _assistant_close_fault(m.AssistantStore.close, observe)):
             self._retire(session)
         self.assertIs(session.status(), m.SessionState.UNCERTAIN)
-        self.assertEqual(guards, [session._thread])
+        ((owner, db),) = guards
+        self.assertIs(owner, session._thread)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            _ = db.in_transaction
         self._no_delete(False)
