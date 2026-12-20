@@ -111,13 +111,91 @@ class Handler(host.Handler):
     do_GET = do_POST = do_OPTIONS = _request
 
 
+_TURN_LABELS = {SEND_ROUTE: "send", REPLY_ROUTE: "reply"}
+_TURN_RESULT_LABELS = frozenset(("pending", "running", "complete", "failed", "unknown",
+                                  "superseded", "expired", "denied", "offline", "model_unavailable"))
+_CONNECTION_PHASE = {
+    "正在提交消息": "sending", "电脑已收到消息": "received",
+    "连接暂时中断": "send-interrupted", "暂未取回回复": "read-interrupted",
+    "续聊权限或回复未能确认": "unconfirmed", "正在重新核对会话": "scope-check",
+    "已核对当前会话": "ready", "本页已断开": "closed",
+}
+_COMPOSER_PHASE = {
+    "正在提交": "sending", "正在查看回复": "reading", "等待回复": "waiting",
+    "已收到回复": "done", "已送达，回复暂未取回": "read-interrupted",
+    "暂未确认结果": "uncertain", "尚未确认送达": "unconfirmed",
+    "桌面模型未就绪": "model-unavailable", "连接已断开": "closed",
+}
+
+
+def _wire_turn_result(raw):
+    # Fixture only. Retain a finite state or a boolean reply shape, never
+    # prompt, reply plaintext, operation id, opaque token or response body.
+    if type(raw) is not bytes or len(raw) > 4_096:
+        return "other"
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "other"
+    if type(body) is not dict:
+        return "other"
+    if set(body) == {"text"} and type(body["text"]) is str and body["text"]:
+        return "text"
+    for key in ("state", "status"):
+        if set(body) == {key} and type(body[key]) is str and body[key] in _TURN_RESULT_LABELS:
+            return body[key]
+    return "other"
+
+
+@contextmanager
+def _observe_turn(page, origin):
+    # No Playwright route interception, wait extension, read retry or SEND.
+    targets = {origin + route: label for route, label in _TURN_LABELS.items()}
+    events, script_error = [], False
+
+    def note(request, stage):
+        target = targets.get(request.url) if request.method == "POST" else None
+        if target and len(events) < 12:
+            events.append((target, stage))
+
+    def on_failed(request):
+        reason = request.failure or ""
+        note(request, reason if bootstrap_fixture._NET_ERROR.fullmatch(reason) else "request-failed")
+
+    def on_script_error(_error):
+        nonlocal script_error
+        script_error = True
+
+    def summary():
+        return tuple(events), script_error
+
+    listeners = (("request", lambda req: note(req, "started")),
+                 ("response", lambda res: note(res.request, res.status)),
+                 ("requestfinished", lambda req: note(req, "finished")),
+                 ("requestfailed", on_failed), ("pageerror", on_script_error))
+    for event, listener in listeners:
+        page.on(event, listener)
+    try:
+        yield summary
+    finally:
+        for event, listener in listeners:
+            page.remove_listener(event, listener)
+
+
+def _observed_phase(page, selector, fixed):
+    try:
+        return fixed.get(page.locator(selector).text_content(timeout=300), "unknown")
+    except BrowserError:
+        return "unavailable"
+
+
 class RecordedBrowserWire:
     def __init__(self, chat, thread):
         self.endpoint = chat.endpoint
         self._chat = chat
         self._guard = Lock()
         self._wire = self.binding(thread)
-        self._rows = []
+        self._rows, self._turn_results = [], []
         self.send_done = Event()
 
     def binding(self, thread):
@@ -141,6 +219,8 @@ class RecordedBrowserWire:
             operation_id = json.loads(kwargs["body"])["operation_id"]
         with self._guard:
             self._rows.append((target, result.status, operation_id))
+            if target in _TURN_LABELS:
+                self._turn_results.append((_TURN_LABELS[target], result.status, _wire_turn_result(result.body)))
         if target == SEND_ROUTE:
             self.send_done.set()
         return result
@@ -148,6 +228,10 @@ class RecordedBrowserWire:
     def record(self):
         with self._guard:
             return tuple(self._rows)
+
+    def turn_results(self):
+        with self._guard:
+            return tuple(self._turn_results)
 
 
 class FirstPartyPhonePageTLS(unittest.TestCase):
@@ -489,12 +573,27 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(len(captured()), 1)
 
             control.tap()
-            with page.expect_request(wire.chat.endpoint.origin + SEND_ROUTE) as sent:
-                page.get_by_role("button", name="发送", exact=True).tap()
-            self.assertEqual(sent.value.post_data_json["prompt"], followup)
-            expect(previous).to_be_hidden()
-            expect(preview).to_have_text("")
-            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            origin = wire.chat.endpoint.origin
+            adapter_baseline = len(selected.turn_results())
+            with _observe_turn(page, origin) as turn_observation:
+                with page.expect_request(origin + SEND_ROUTE) as sent:
+                    page.get_by_role("button", name="发送", exact=True).tap()
+                self.assertEqual(sent.value.post_data_json["prompt"], followup)
+                expect(previous).to_be_hidden()
+                expect(preview).to_have_text("")
+                try:
+                    expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                except (AssertionError, BrowserError):
+                    # Take transport snapshots first; best-effort DOM labels
+                    # afterwards are explanatory only and cannot pass the test.
+                    events, script_error = turn_observation()
+                    adapter = selected.turn_results()[adapter_baseline:adapter_baseline + 8]
+                    calls = len(captured())
+                    connection = _observed_phase(page, "#connection-title", _CONNECTION_PHASE)
+                    composer = _observed_phase(page, "[data-el=state]", _COMPOSER_PHASE)
+                    raise AssertionError(f"follow-up reply not rendered: initial_calls=1; calls={calls}; "
+                                         f"adapter={adapter}; browser={events}; script_error={script_error}; "
+                                         f"connection={connection}; composer={composer}") from None
             after = selected.record()[len(before):]
             self.assertEqual([(route, status) for route, status, _ in after],
                              [(SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
@@ -951,11 +1050,22 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     start, calls = len(selected.record()), len(captured())
                     wire.drop_reply_ack.set()
                     message = f"宽度 {width}，已收到但未取回的回复。"
-                    self.send(page, message)
-                    check = page.locator("[data-el=check]")
-                    expect(check).to_be_visible()
-                    expect(page.locator("[data-el=retry]")).to_be_hidden(timeout=1000)
-                    expect(page.locator("#connection-title")).to_have_text("暂未取回回复")
+                    adapter_start = len(selected.turn_results())
+                    with _observe_turn(page, wire.chat.endpoint.origin) as trace:
+                        self.send(page, message)
+                        check = page.locator("[data-el=check]")
+                        expect(check).to_be_visible()
+                        expect(page.locator("[data-el=retry]")).to_be_hidden(timeout=1000)
+                        expect(page.locator("#connection-title")).to_have_text("暂未取回回复")
+                        events, _ = trace()
+                    # A complete host result is not a browser receipt. The
+                    # test below independently checks no extra SEND or retry.
+                    self.assertIn(("reply", 200, "text"), selected.turn_results()[adapter_start:])
+                    self.assertIn(("send", 200), events)
+                    self.assertNotIn(("reply", 200), events)
+                    self.assertTrue(any(route == "reply" and isinstance(stage, str)
+                                        and bootstrap_fixture._NET_ERROR.fullmatch(stage)
+                                        for route, stage in events))
                     expect(page.locator("[data-el=questionTitle]")).to_have_text("电脑已收到消息")
                     expect(page.locator("[data-el=question]")).to_have_text(message)
                     expect(page.locator("[data-el=reply]")).to_have_text("")
