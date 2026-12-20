@@ -273,3 +273,54 @@ class FreshOrdinaryLifetime(unittest.TestCase):
         self._assert_closed(self.opened)
         self.assertFalse(self.data.exists())
         self.api.publish.assert_not_called()
+
+    def _closed_observation(self):
+        values = []
+        with storage._open_new_ordinary_storage(confirmed=True, observe_close=values.append) as (_, assistant, _):
+            self.assertFalse(values)
+            assistant.new_thread("synthetic conversation survives clean close")
+        observation, = values
+        self._assert_closed(self.opened)
+        return observation
+
+    def test_clean_close_returns_one_same_process_reacquisition_without_sqlite_or_writes(self):
+        observed = self._closed_observation()
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.data.iterdir()}
+        with patch.object(sqlite3, "connect", side_effect=AssertionError("read-only native reopening")):
+            self.assertEqual(storage._observe_closed_ordinary_workspace(observed, confirmed=True),
+                             "prior_closed_files_reacquired")
+            with self.assertRaisesRegex(ValueError, "observation unavailable"):
+                storage._observe_closed_ordinary_workspace(observed, confirmed=True)
+        self.assertEqual({p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.data.iterdir()}, before)
+
+    def test_unregistered_or_wrong_process_observation_never_checks_current_path(self):
+        genuine = self._closed_observation()
+        native_calls = self.api.mock_calls[:]
+        with patch.object(storage, "_local_vendor", side_effect=AssertionError("unproven observation")), \
+             patch.object(storage, "os", SimpleNamespace(name="nt", getpid=lambda: os.getpid() + 1)):
+            for observed in (None, storage._ClosedOrdinaryObservation(), genuine):
+                with self.assertRaisesRegex(ValueError, "trusted closed ordinary observation"):
+                    storage._observe_closed_ordinary_workspace(observed, confirmed=True)
+        # No fake proof, path-supplied identity or foreign process fallback.
+        self.assertEqual(self.api.mock_calls, native_calls)
+
+    def test_changed_meta_after_closed_observation_cannot_reacquire_proof(self):
+        observed = self._closed_observation()
+        db = self.data / native._APP
+        old = db.stat()
+        os.utime(db, ns=(old.st_atime_ns, old.st_mtime_ns + 10_000_000_000))
+        after = db.read_bytes(), db.stat().st_mtime_ns
+        with patch.object(sqlite3, "connect", side_effect=AssertionError("no new SQLite connection")):
+            with self.assertRaisesRegex(ValueError, "files changed after clean close"):
+                storage._observe_closed_ordinary_workspace(observed, confirmed=True)
+            with self.assertRaisesRegex(ValueError, "observation unavailable"):
+                storage._observe_closed_ordinary_workspace(observed, confirmed=True)
+        self.assertEqual((db.read_bytes(), db.stat().st_mtime_ns), after)
+
+    def test_aborted_scope_never_reports_clean_close(self):
+        values = []
+        with self.assertRaisesRegex(RuntimeError, "synthetic interrupted owner"):
+            with storage._open_new_ordinary_storage(confirmed=True, observe_close=values.append):
+                raise RuntimeError("synthetic interrupted owner")
+        self.assertEqual(values, [])
+        self._assert_closed(self.opened)

@@ -67,3 +67,37 @@ launcher, installer, user setting or transport calls this seam. Before
 activation require native and installed evidence for the non-elevated profile,
 owned-listener gating, interruption, and orderly background shutdown. This
 helper grants no pairing, connection, migration or release authority.
+
+## Narrow local clean-reopen observation, not restart authority
+
+The dormant create-only scope optionally reports an opaque observation
+after the original five SQLite connections and native scopes have all
+released successfully. It only observes a scope that never started its
+worker and still has the exact two-file, clean-header layout. The
+observation has no fields to serialize and is registered only in this
+process. An unregistered, already used, lost or different-process object
+is rejected before even resolving the profile. Aborted scopes do not
+issue an observation. No on-disk marker is created or interpreted.
+
+The same-process consumer consumes the observation and re-resolves the
+matching KnownFolder, refuses to create a missing vendor, reacquires the
+exact three native identities, and compares the two file stamps under
+fresh read-only holds. A successful result is only a fixed local status.
+No SQLite connection, live guard, path, database content, setting, repair,
+migration or authority flows from this check. Stamps are a conservative
+change detector, not authentication or evidence against arbitrary
+same-user code. A true process restart currently has no trusted provenance
+source. Path equality, a private DACL, an empty lock, or a superficially
+similar database is not a substitute.
+
+Before integrating this with the ordinary EXE, establish a separate
+trusted provenance boundary for process restart. In a disposable native
+profile verify that KnownFolder and launcher resolution both use the
+intended profile; the source fixture substitutes KnownFolder only inside
+its temporary profile, so it cannot establish that installer fact. For a
+normal close, stop intake and revoke its execution boundary, drain
+accepted requests, stop and join the scheduler and workers, then close
+actions, stores and the service lease before releasing native holds.
+Verify those transitions on the installed process, with an interruption
+and a clean exit as separate controls. The dormant local observation
+does not certify that drain and never activates a phone or network route.

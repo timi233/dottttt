@@ -6,8 +6,10 @@ witness is local and does not span the directory move.
 """
 from contextlib import ExitStack, contextmanager
 import os
-from threading import current_thread
+import sqlite3
+from threading import Lock, current_thread
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from mobile_windows_app_preflight import _clean_header, _reviewed_path
 from mobile_windows_private_workspace import (
@@ -26,12 +28,14 @@ def _absent(path):
 
 
 @contextmanager
-def _ordinary_vendor(api, vendor):
+def _ordinary_vendor(api, vendor, *, create_missing=True):
     # Fixed KnownFolder verified by the caller. Keep its handles even if
     # the vendor has to be created. Never adopt after a lost CREATE race.
     with _held_creation_parent(api, vendor.parent, checked_close=True, create_right=0x4) as anchor:
         sid, volume, review_parent = anchor
         if _absent(vendor):
+            if not create_missing:
+                raise FileNotFoundError("previous ordinary vendor unavailable")
             review_parent()
             api.create_directory(str(vendor), sid)
         with _held_vendor(api, vendor, checked_close=True, create_right=0x4) as held:
@@ -122,11 +126,75 @@ def _ordinary_stores(db, review):
         yield workbench, assistant, actions
 
 
+class _ClosedOrdinaryObservation:
+    """An opaque handle to process-local observation, not usable as authority."""
+
+    __slots__ = ("__weakref__",)
+
+
+_closed_observations = WeakKeyDictionary()
+_closed_guard = Lock()
+
+
+def _closed_shape(api, db, review, identities):
+    # Keep the exact two-file layout for this narrow dormant check. No content
+    # read apart from the main SQLite header; file stamps are not signatures.
+    review(clean=True)
+    _complete_primary(api, db, identities[2])
+    stamps = []
+    for path in (db.with_name(_LEASE), db):
+        info = path.lstat()
+        stamps.append((info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    review(clean=True)
+    return tuple(stamps)
+
+
+def _capture_closed_stores(api, vendor, db, review, identities, stores):
+    workbench, assistant, actions = stores
+    if workbench.worker.ident is not None:
+        # This stage cannot certify the installed scheduler, listener or
+        # worker drain. The missing evidence must not become a receipt.
+        raise ValueError("background drain is not certified")
+    for connection in (workbench.owner, workbench.core._db, workbench.db, assistant._db, actions.db):
+        try:
+            _ = connection.in_transaction
+        except sqlite3.ProgrammingError:
+            continue
+        raise ValueError("ordinary store did not close")
+    return os.getpid(), str(vendor), identities, _closed_shape(api, db, review, identities)
+
+
+def _observe_closed_ordinary_workspace(observation, *, confirmed=False):
+    """Reacquire exact prior native identities for one read-only observation.
+
+    No SQL connections, existing ACL changes, claims, path or native handle
+    handout. A real process restart has no provenance in this local registry.
+    """
+    if confirmed is not True or os.name != "nt" or type(observation) is not _ClosedOrdinaryObservation:
+        raise ValueError("trusted closed ordinary observation required")
+    with _closed_guard:
+        recorded = _closed_observations.pop(observation, None)
+    if recorded is None or recorded[0] != os.getpid():
+        raise ValueError("trusted closed ordinary observation unavailable")
+    _, prior_vendor, identities, stamps = recorded
+    vendor = _local_vendor()
+    if str(vendor) != prior_vendor:
+        raise ValueError("ordinary profile changed")
+    api = _NativeCreation()
+    with _ordinary_vendor(api, vendor, create_missing=False) as owner:
+        with _held_pair(api, vendor / "data", owner, expected=identities) as (db, review, _):
+            if _closed_shape(api, db, review, identities) != stamps:
+                raise ValueError("ordinary files changed after clean close")
+    return "prior_closed_files_reacquired"
+
+
 @contextmanager
-def _open_new_ordinary_storage(*, confirmed=False):
+def _open_new_ordinary_storage(*, confirmed=False, observe_close=None):
     """Build clean ordinary storage off-path, publish without replacement, then reopen."""
     if confirmed is not True or os.name != "nt":
         raise ValueError("explicit Windows fresh workspace creation required")
+    if observe_close is not None and not callable(observe_close):
+        raise TypeError("ordinary close observer must be callable")
     vendor = _local_vendor()
     data = vendor / "data"
     _local_shape(str(data / _LEASE))
@@ -149,3 +217,15 @@ def _open_new_ordinary_storage(*, confirmed=False):
             _complete_primary(api, db, identities[2])
             with _ordinary_stores(db, review) as stores:
                 yield stores
+            if observe_close is not None:
+                closed = _capture_closed_stores(api, vendor, db, review, identities, stores)
+    if observe_close is not None:
+        observation = _ClosedOrdinaryObservation()
+        with _closed_guard:
+            _closed_observations[observation] = closed
+        try:
+            observe_close(observation)  # After clean release of the native scopes as well.
+        except BaseException:
+            with _closed_guard:
+                _closed_observations.pop(observation, None)
+            raise

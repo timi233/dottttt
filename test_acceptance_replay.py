@@ -1,8 +1,10 @@
 """Public acceptance CLI and evidence assertions; all data/providers are synthetic."""
+from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
+from queue import SimpleQueue
 import subprocess
 import sys
 from threading import Thread
@@ -14,6 +16,77 @@ from server import ThreadingHTTPServer
 
 
 SCRIPT = Path(replay.__file__)
+
+
+_PHASE_PREFIX = "synthetic-replay-phase: "
+_OPERATIONS = ("assistant_page", "native_create", "web_create", "native_chat")
+_PHASES = frozenset(f"{operation}:{state}" for operation in _OPERATIONS
+                    for state in ("enter", "returned", "error")) | {
+    "app:enter", "app:ready", "app:body_failed", "app:fixed_check",
+    "app:setup_or_teardown_error", "app:closed",
+}
+
+
+def _observed_failed_provider_cli(argv):
+    """Invoke the real CLI with fixed checkpoints only in this test subprocess."""
+    native_request, native_chat = replay.DesktopAssistant.request, replay.DesktopAssistant.chat
+    web, app = replay.request, replay.app
+
+    def mark(phase):
+        if phase in _PHASES:
+            print(_PHASE_PREFIX + phase, file=sys.stderr, flush=True)
+
+    def observed(label, call, *args, **kwargs):
+        mark(label + ":enter")
+        try:
+            result = call(*args, **kwargs)
+        except Exception:
+            mark(label + ":error")
+            raise
+        mark(label + ":returned")
+        return result
+
+    def desktop_request(client, path, *args, **kwargs):
+        if path == replay.ROOT + "/threads":
+            return observed("native_create", native_request, client, path, *args, **kwargs)
+        return native_request(client, path, *args, **kwargs)
+
+    def desktop_chat(client, *args, **kwargs):
+        return observed("native_chat", native_chat, client, *args, **kwargs)
+
+    def web_request(port, path, *args, **kwargs):
+        if path == "/assistant":
+            return observed("assistant_page", web, port, path, *args, **kwargs)
+        if path == replay.ROOT + "/threads":
+            return observed("web_create", web, port, path, *args, **kwargs)
+        return web(port, path, *args, **kwargs)
+
+    @contextmanager
+    def observed_app(*args, **kwargs):
+        body_error = None
+        mark("app:enter")
+        try:
+            with app(*args, **kwargs) as active:
+                mark("app:ready")
+                try:
+                    yield active
+                except Exception as error:
+                    body_error = error
+                    mark("app:fixed_check" if isinstance(error, replay.NotVerified) else "app:body_failed")
+                    raise
+        except Exception as error:
+            if error is not body_error:
+                mark("app:setup_or_teardown_error")
+            else:
+                mark("app:closed")
+            raise
+        else:
+            mark("app:closed")
+
+    with (patch.object(replay.DesktopAssistant, "request", desktop_request),
+          patch.object(replay.DesktopAssistant, "chat", desktop_chat),
+          patch.object(replay, "request", web_request), patch.object(replay, "app", observed_app)):
+        return replay.main(argv)
 
 
 class AcceptanceReplayTests(unittest.TestCase):
@@ -86,34 +159,53 @@ class AcceptanceReplayTests(unittest.TestCase):
 
     def test_failed_provider_response_reports_fixed_gate_without_echoing_body(self):
         sentinel = b"nonfixture-model-diagnostics-not-for-output"
+        provider = SimpleQueue()
 
         class RejectedModel(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                length = int(self.headers["Content-Length"])
+                if self.path != replay.MODEL_PATH or not 0 < length <= replay.LIMIT or len(self.rfile.read(length)) != length:
+                    provider.put("unexpected_request")
+                    self.send_error(400)
+                    return
+                provider.put("accepted_request")
                 self.send_response(503)
                 self.send_header("Content-Length", str(len(sentinel)))
                 self.end_headers()
                 self.wfile.write(sentinel)
+                provider.put("sent_503")
 
         with ThreadingHTTPServer(("127.0.0.1", 0), RejectedModel) as server:
             t = Thread(target=server.serve_forever, daemon=True)
             t.start()
             try:
-                p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--local-model", "fixture",
+                child = ("import sys; from test_acceptance_replay import _observed_failed_provider_cli as main; "
+                         "raise SystemExit(main(sys.argv[1:]))")
+                p = subprocess.run([sys.executable, "-B", "-c", child, "--local-model", "fixture",
                                     "--local-model-url", f"http://127.0.0.1:{server.server_port}{replay.MODEL_PATH}",
-                                    "--confirm-isolated-model"], capture_output=True, text=True, timeout=15)
+                                    "--confirm-isolated-model"], cwd=SCRIPT.parent, capture_output=True,
+                                   text=True, timeout=15)
             finally:
                 server.shutdown()
                 t.join(5)
-        self.assertEqual(1, p.returncode)
+        events = []
+        while not provider.empty():
+            events.append(provider.get_nowait())
+        trace = [line[len(_PHASE_PREFIX):] for line in p.stderr.splitlines()
+                 if line.startswith(_PHASE_PREFIX) and line[len(_PHASE_PREFIX):] in _PHASES]
+        diagnostic = f"fixed phases: {trace}; synthetic provider: {events}"
+        self.assertEqual(1, p.returncode, diagnostic)
+        self.assertFalse(sentinel.decode() in p.stdout + p.stderr, "provider body escaped redaction")
         failure = json.loads(p.stdout)
         self.assertEqual(("failed", "conversation_and_memory", "native_first_answer"),
-                         (failure["replay_status"], failure["stage"], failure["failed_check"]))
+                         (failure["replay_status"], failure["stage"], failure["failed_check"]), diagnostic)
         self.assertEqual("unverified", failure["dot_parity"])
-        self.assertNotIn(sentinel.decode(), p.stdout + p.stderr)
+        self.assertEqual(["accepted_request", "sent_503"], events, diagnostic)
+        self.assertIn("native_chat:returned", trace, diagnostic)
+        self.assertIn("app:fixed_check", trace, diagnostic)
 
     def test_assistant_echo_is_not_counted_as_reinjected_memory(self):
         got = replay.prompt_context([{"role": "user", "content": replay.ALPHA},
