@@ -28,14 +28,14 @@ from windows import installer_identity, native_profile_listener_drain as drain, 
 
 
 _PORT = 8765
-# This single reviewed transition exercises the fixed native shortcut reader.
+# This single reviewed transition exercises the corrected listener drain evidence.
 # Older run inputs remain inspectable at their archived commits; do not rerun them.
-_JOB = "native_profile_installer_after_shortcut"
+_JOB = "native_profile_installer_after_drain"
 _REPO = "timi233/dottttt"
 _REF = "refs/heads/feat/dot-benchmark"
-_PARENT = "b2eccfadb056d0ded01a34e268a1fd2849e341ac"
-_WORKFLOW = ".github/workflows/native-profile-shortcut-once-b2eccfa.yml"
-_OPT_IN = "Run native-profile installer after shortcut fix once"
+_PARENT = "243b668b70ef7caed5c27d67ef38c6f58ddbcce3"
+_WORKFLOW = ".github/workflows/native-profile-drain-once-243b668.yml"
+_OPT_IN = "Run native-profile installer after listener drain fix once"
 _ALLOWED_DELTA = frozenset((
     _WORKFLOW, "windows/native_profile_installer_baseline.py",
     "windows/test_native_profile_installer_baseline.py",

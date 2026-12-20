@@ -142,16 +142,17 @@ class OneTimeOptIn(unittest.TestCase):
                 with self.assertRaisesRegex(baseline.Refusal, reason):
                     baseline._checkout_state(_COMMIT)
 
-    def test_after_shortcut_review_binding_excludes_both_archived_attempts(self):
-        self.assertEqual(baseline._PARENT, "b2eccfadb056d0ded01a34e268a1fd2849e341ac")
-        self.assertEqual(baseline._JOB, "native_profile_installer_after_shortcut")
-        self.assertEqual(baseline._WORKFLOW, ".github/workflows/native-profile-shortcut-once-b2eccfa.yml")
-        self.assertEqual(baseline._OPT_IN, "Run native-profile installer after shortcut fix once")
+    def test_after_drain_review_binding_excludes_all_three_archived_attempts(self):
+        self.assertEqual(baseline._PARENT, "243b668b70ef7caed5c27d67ef38c6f58ddbcce3")
+        self.assertEqual(baseline._JOB, "native_profile_installer_after_drain")
+        self.assertEqual(baseline._WORKFLOW, ".github/workflows/native-profile-drain-once-243b668.yml")
+        self.assertEqual(baseline._OPT_IN, "Run native-profile installer after listener drain fix once")
         archived = (
             ("581e2b0367d775a59c0bf69dca5687b08ffe8c20", "native-profile-baseline-once-581e2b0.yml",
              "Run native-profile installer baseline once"),
             ("4dd614a931ec9c8690bbef8245ebbe6e6d450e47", "native-profile-stages-once-4dd614a.yml",
              "Run native-profile installer stage diagnosis once"),
+            ("b2eccfadb056d0ded01a34e268a1fd2849e341ac", "native-profile-shortcut-once-b2eccfa.yml", "Run native-profile installer after shortcut fix once"),
         )
         for parent, workflow, title in archived:
             with self.subTest(workflow=workflow):
@@ -170,11 +171,12 @@ class OneTimeOptIn(unittest.TestCase):
                         baseline._check_opt_in(_COMMIT)
                     checked.assert_not_called()
 
-    def test_reader_and_reader_tests_are_pinned_base_not_opt_in_delta(self):
+    def test_reader_and_drain_fixtures_are_pinned_base_not_opt_in_delta(self):
         hashes = f"{_COMMIT} {baseline._PARENT}\n"
         title = baseline._OPT_IN + "\n"
         delta = "\n".join(sorted(baseline._ALLOWED_DELTA)) + "\n"
-        for path in ("windows/read_default_shortcut.py", "windows/test_read_default_shortcut.py"):
+        for path in ("windows/read_default_shortcut.py", "windows/test_read_default_shortcut.py",
+                     "windows/native_profile_listener_drain.py", "windows/test_native_profile_listener_drain.py"):
             with self.subTest(path=path), patch.object(baseline.subprocess, "check_output",
                     side_effect=[hashes, title, delta + path + "\n"]):
                 with self.assertRaisesRegex(baseline.Refusal, "blocked_one_time_diff"):

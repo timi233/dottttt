@@ -188,3 +188,22 @@ IPv4 本机回环连接的 [`TIME_WAIT`](https://learn.microsoft.com/en-us/opens
 它用系统分配的本机临时端口核对真实监听拒绝、关闭后实际独占重绑，保留实际退出子进程证据，
 不启动安装器或产品。便携测试验证合成 `TIME_WAIT` 与活跃/未知/缺失行的分流；
 这些都不是已取得的 Windows 普通重启结果。不改或重跑已有一次性工作流。
+
+### 退出证据修正后的完整对照（仅一次；本候选不调度）
+
+[Windows 原生合成回归](https://github.com/timi233/dottttt/actions/runs/50686287812)
+（`243b668b70ef7caed5c27d67ef38c6f58ddbcce3`）通过真实 WinSock 监听冲突和独占重绑测试，
+尚不是默认安装版的第二次启动。只在维护人审阅并选择运行时，启用新的
+[`native-profile-drain-once-243b668.yml`](../../.github/workflows/native-profile-drain-once-243b668.yml) 和任务
+`native_profile_installer_after_drain`：唯一父提交固定为 `243b668b70ef7caed5c27d67ef38c6f58ddbcce3`，
+以 `Run native-profile installer after listener drain fix once` 为精确标题，只把这一个提交正常向前推至 `feat/dot-benchmark`，
+只接受首个 attempt。普通评审提交不会运行；分支前进、并步推送、强推、重跑、手动执行
+均不参与，不回拨已推进的分支。
+
+除新工作流、入口绑定、它的回归和本说明外，不允许其它文件变更。七份钉住的源文件
+包括原来的入口、回归和本说明，以及在父提交已验过的读链接和端口核查两个实现及相应测试。
+仍使用一台新 Windows Server 原生测试 Profile；构建、真实默认安装、窗口检查、首启前碰撞检查、
+监听条件、两次干净退出、原会话标识和所有时限不变。第二次普通启动必须在同一原生 Profile
+读回该合成会话的同一个内部标识，不能用同名、新会话、端口可绑定或单独原生测试替代。
+若未能取得这项证据，记录具体阻塞，不自动重试或继续堆叠相同作业。即使通过也只代表
+这项托管 Server 对照，不代表 Windows 11 标准用户、真实手机、私有工作区或发布通过。
