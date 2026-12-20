@@ -56,14 +56,14 @@ class OrdinaryShutdownSignal:
         return self._requested.wait(timeout)
 
     def report(self, state):
-        """CLOSED is reserved for verified drain, shutdown and store release."""
+        """CLOSED requires verified release; unexpected owner exit is not confirmed."""
         self._check_owner()
         if type(state) is not OrdinaryShutdownState or state not in (
                 OrdinaryShutdownState.CUSTODY_RETAINED, OrdinaryShutdownState.NOT_CONFIRMED,
                 OrdinaryShutdownState.CLOSED):
             raise ValueError("unknown ordinary shutdown result")
         with self._guard:
-            if self._state is OrdinaryShutdownState.RUNNING:
+            if self._state is OrdinaryShutdownState.RUNNING and state is not OrdinaryShutdownState.NOT_CONFIRMED:
                 raise RuntimeError("ordinary shutdown has not been requested")
             if self._state is OrdinaryShutdownState.CLOSED or state is self._state:
                 return False

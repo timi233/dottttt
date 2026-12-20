@@ -61,7 +61,13 @@ def startup_failure(exc):
 
 class Backend:
     def __init__(self, db, port, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
-                 mobile_loopback=None, desktop_outbound=None, _first_ordinary_data=False):
+                 mobile_loopback=None, desktop_outbound=None, _first_ordinary_data=False,
+                 _ordinary_shutdown=False):
+        if (type(_ordinary_shutdown) is not bool or (_ordinary_shutdown
+                and any(value is not None for value in (model, mobile_loopback, desktop_outbound)))):
+            raise ValueError("shutdown candidate requires an ordinary offline backend")
+        self._ordinary_shutdown = _ordinary_shutdown
+        self.ordinary_shutdown_signal = None
         if type(_first_ordinary_data) is not bool or (_first_ordinary_data and (mobile_loopback is not None or desktop_outbound is not None)):
             raise ValueError("fresh data belongs to ordinary desktop startup only")
         self._first_ordinary_data = _first_ordinary_data
@@ -84,7 +90,13 @@ class Backend:
             self._server = server
             self._ready.put(server.server_port)
         try:
-            if self._desktop_outbound is not None:
+            if self._ordinary_shutdown:
+                from ordinary_shutdown_ui import OrdinaryShutdownSignal
+
+                self.ordinary_shutdown_signal = OrdinaryShutdownSignal()
+                serve(*self._args, on_ready=ready, _first_windows_data=self._first_ordinary_data,
+                      _ordinary_shutdown=self.ordinary_shutdown_signal)
+            elif self._desktop_outbound is not None:
                 serve(*self._args, on_ready=ready, desktop_outbound=self._desktop_outbound)
             elif self._first_ordinary_data:
                 serve(*self._args, on_ready=ready, _first_windows_data=True)
@@ -98,6 +110,11 @@ class Backend:
             self._error = startup_failure(exc)
             if self._server is None:
                 self._ready.put(None)
+            elif self.ordinary_shutdown_signal is not None:
+                from ordinary_shutdown_ui import OrdinaryShutdownState
+
+                if self.ordinary_shutdown_signal.state() is not OrdinaryShutdownState.RUNNING:
+                    self.ordinary_shutdown_signal.report(OrdinaryShutdownState.NOT_CONFIRMED)
 
     def start(self):
         self._thread.start()
@@ -114,7 +131,7 @@ class Backend:
 
     def phone_setup_context(self, thread_id):
         """Native preview may borrow only this ordinary backend's live store."""
-        if (self._desktop_outbound is not None or self._mobile_loopback is not None
+        if (self._ordinary_shutdown or self._desktop_outbound is not None or self._mobile_loopback is not None
                 or self._server is None or not self._thread.is_alive()):
             return None
         from mobile_desktop_phone_setup import DesktopPhoneContext
@@ -122,6 +139,12 @@ class Backend:
         return DesktopPhoneContext(self._server.assistant.store, db, thread_id, model, model_url)
 
     def close(self):
+        if self._ordinary_shutdown:
+            # Also safe in an outer finally. Send at most the same request;
+            # the service owner retains and releases stores, never this caller.
+            if self.ordinary_shutdown_signal is not None:
+                self.ordinary_shutdown_signal.request()
+            return
         outbound = self.desktop_outbound_owner
         try:
             if outbound is not None:
@@ -551,9 +574,15 @@ def _clear_owned_timers(root):
 
 
 def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None,
-            desktop_outbound_owner=None):
+            desktop_outbound_owner=None, _ordinary_shutdown=None):
     import tkinter as tk
     from tkinter import ttk
+    if _ordinary_shutdown is not None:
+        from ordinary_shutdown_ui import OrdinaryShutdownDialog, OrdinaryShutdownSignal
+
+        if (type(_ordinary_shutdown) is not OrdinaryShutdownSignal or any(
+                value is not None for value in (mobile_owner, desktop_outbound_owner, phone_setup_context, model_setup))):
+            raise ValueError("shutdown candidate requires an ordinary desktop without model or direct previews")
     root = tk.Tk() if root is None else root
     app = None
     try:
@@ -564,6 +593,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         app = InstalledWindow(root, AssistantAPI(port), mobile_owner=mobile_owner,
                               phone_setup_context=phone_setup_context, model_setup=model_setup,
                               desktop_outbound_owner=desktop_outbound_owner)
+        if _ordinary_shutdown is not None:
+            app.mobile_button.pack_forget()
         web_url = f"http://127.0.0.1:{port}/assistant"
         box = ttk.Frame(control, padding=20)
         box.pack(fill="both", expand=True)
@@ -575,13 +606,19 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
             mobile_status = ttk.Label(box, text=_OUTBOUND_PARKED, wraplength=330)
             mobile_status.pack(anchor="w", pady=(2, 6))
 
+        shutdown_view = None
+
         def show_desktop():
+            if shutdown_view is not None:
+                return
             control.withdraw()
             root.deiconify()
             root.lift()
             root.after_idle(lambda: app.compose.focus_set())
 
         def show_control():
+            if shutdown_view is not None:
+                return
             outbound_status = app.close_outbound_controls()
             if mobile_status is not None:
                 mobile_status.configure(text=outbound_status)
@@ -596,10 +633,18 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
             control.lift()
 
         def open_web():
-            webbrowser.open(web_url, new=2)
+            if shutdown_view is None:
+                webbrowser.open(web_url, new=2)
 
         def stop():
-            root.quit()
+            nonlocal shutdown_view
+            if _ordinary_shutdown is None:
+                root.quit()
+            elif shutdown_view is None:
+                view = OrdinaryShutdownDialog(control if control.winfo_viewable() else root,
+                                              _ordinary_shutdown, root.quit)
+                if view.request_close():
+                    shutdown_view = view
 
         for text, fn in (("返回助手", show_desktop), ("打开 Web", open_web), ("退出本机服务", stop)):
             ttk.Button(box, text=text, command=fn).pack(fill="x", pady=3)
