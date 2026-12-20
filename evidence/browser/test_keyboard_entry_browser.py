@@ -232,7 +232,7 @@ def step_workbench_clock(page):
     })()""")
 
 
-def starts_with_existing_conversation(title, *collecting_tasks):
+def starts_with_existing_records(title, *collecting_tasks):
     """Mark prerequisites only. Browser interactions and in-scenario writes stay live."""
     def mark(test):
         test.existing_records = (title, collecting_tasks)
@@ -246,10 +246,12 @@ def seed_existing_records(db, title, collecting_tasks):
     with ExitStack() as owners:
         wb = (owners.enter_context(closing(Workbench(db, _defer_worker=True)))
               if collecting_tasks else None)
-        store = owners.enter_context(closing(AssistantStore(str(db))))
         # Use the same validated chat handler and collecting-task writer as HTTP.
         # No workers, sockets or schedulers during setup; all owners close before boot.
-        thread = ServiceAPI(store).handle("POST", BASE + "/threads", {"title": title})["id"]
+        thread = None
+        if title is not None:
+            store = owners.enter_context(closing(AssistantStore(str(db))))
+            thread = ServiceAPI(store).handle("POST", BASE + "/threads", {"title": title})["id"]
         tasks = tuple(wb.new({"instruction": label, "expected": None})["batch_id"]
                       for label in collecting_tasks)
     return thread, tasks
@@ -282,6 +284,18 @@ class ExistingKeyboardRecords(TestCase):
                          "ready": 0, "state": "collecting", "result": None, "error": None}
                         for key, label in reversed(list(zip(ids, labels)))])
                     self.assertEqual(len(set(ids)), 2)
+
+    def test_collecting_tasks_can_exist_without_a_synthetic_conversation(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "workbench-only.sqlite"
+        thread, (key, unrelated) = seed_existing_records(db, None, ("Hash target", "Newer decoy"))
+        self.assertIsNone(thread)
+        with fixtures.running_httpd(db) as server:
+            api = AssistantAPI(server.server_port)
+            self.assertEqual(api.request(BASE)["threads"], [])
+            self.assertEqual([(row["batch_id"], row["instruction"], row["state"])
+                              for row in api.request("/api/tasks")["tasks"]],
+                             [(unrelated, "Newer decoy", "collecting"), (key, "Hash target", "collecting")])
 
     def test_fixture_refuses_existing_database_without_touching_it(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -622,7 +636,7 @@ class OrdinaryKeyboardBrowser(TestCase):
             self.assertEqual([m["text"] for m in messages if m["role"] == "user"], [expected])
         self.assertFalse(self.errors)
 
-    @starts_with_existing_conversation("Receipt-bound chat")
+    @starts_with_existing_records("Receipt-bound chat")
     def test_unknown_turn_keeps_draft_on_mismatched_status_receipt(self):
         page = self.page
         thread = self.initial_thread
@@ -821,8 +835,8 @@ class OrdinaryKeyboardBrowser(TestCase):
             for route in held:
                 route.fulfill(json=self.api.request(BASE))
 
-    @starts_with_existing_conversation("Synthetic chosen conversation",
-                                       "Exact synthetic attachment", "Unrelated synthetic attachment")
+    @starts_with_existing_records("Synthetic chosen conversation",
+                                  "Exact synthetic attachment", "Unrelated synthetic attachment")
     def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
         page = self.page
         thread, (task, _unrelated) = self.initial_thread, self.initial_tasks
@@ -994,10 +1008,14 @@ class OrdinaryKeyboardBrowser(TestCase):
                 self.assertEqual(observed, reads + [("GET", list_url)])
         self.assertFalse(self.errors)
 
+    @starts_with_existing_records(None, "Exact synthetic write task", "Unrelated synthetic task")
     def test_workbench_write_receipts_do_not_wait_for_list_and_keep_exact_task(self):
+        # Creation's real 5s HTTP contract is covered separately by
+        # ExistingKeyboardRecords. The two prior tasks are this browser
+        # scenario's prerequisites, not the live Upload and Start it tests.
         page = self.page
-        key = self.fixture.new_task(self.port, "Exact synthetic write task", expected=None)
-        self.fixture.new_task(self.port, "Unrelated synthetic task", expected=None)
+        key, unrelated = self.initial_tasks
+        self.assertIsNone(self.initial_thread)
         step_workbench_clock(page)
         page.goto(self.url + "/#task=" + key)
         expect(page.locator("#instruction")).to_have_text("Exact synthetic write task")
@@ -1037,6 +1055,9 @@ class OrdinaryKeyboardBrowser(TestCase):
 
             # A real read from before Start cannot displace the later POST receipt.
             older = self.fixture.request(self.port, "/api/tasks")
+            # The newer unrelated task must remain first. The hash-selected
+            # task is not the fallback/default item in either list response.
+            self.assertEqual([row["batch_id"] for row in older["tasks"]], [unrelated, key])
             with page.expect_request(list_read):
                 page.evaluate("() => window.stepWorkbenchPoll()")
             after_paint(page)
@@ -1062,6 +1083,8 @@ class OrdinaryKeyboardBrowser(TestCase):
 
             task = self.fixture.outcome(self.port, key, "complete", worker_at_timeout=worker_at_timeout)
             self.assertEqual([file["filename"] for file in task["files"]], ["receipt.txt"])
+            other = self.fixture.request(self.port, "/api/tasks/" + unrelated)
+            self.assertEqual((other["batch_id"], other["state"], other["files"]), (unrelated, "collecting", []))
             self.assertEqual(posts, [upload_url, start_url])
             self.assertFalse(self.errors)
         finally:
