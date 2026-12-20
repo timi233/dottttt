@@ -1,7 +1,7 @@
 """HTTP-only diagnostic for a lifecycle owning a newly created simulator.
 No CLI or device discovery. The caller supplies its successful create receipt,
 never a user-selected device. A UUID string alone does not prove ownership.
-An ordered pair is a synthetic resource fetch, not Safari UI or product proof.
+An ordered pair is a synthetic request observation, not Safari UI or product proof.
 """
 import asyncio
 import re
@@ -60,7 +60,8 @@ async def probe(create_receipt, help_receipt, *, seconds=30, dispatch=_stock_dis
     page = "/" + secrets.token_urlsafe(24)
     style = "/" + secrets.token_urlsafe(24) + ".css"
     phase, first_ua, code = "no_request", None, None
-    valid_order = asyncio.Event()
+    observed = asyncio.Event()
+    host_write_completed = {"html": False, "css": False}
     handlers = {}
     closing = False
 
@@ -80,6 +81,7 @@ async def probe(create_receipt, help_receipt, *, seconds=30, dispatch=_stock_dis
                 duplicate |= key in hdr
                 hdr[key] = val.strip()
             status, mime, body = "404 Not Found", "text/plain", b""
+            resource = None
             if path in (page, style):
                 ua = hdr.get("user-agent", "")
                 ok = (method == "GET" and version in ("HTTP/1.0", "HTTP/1.1")
@@ -89,22 +91,29 @@ async def probe(create_receipt, help_receipt, *, seconds=30, dispatch=_stock_dis
                       and "AppleWebKit/" in ua and "Mobile/" in ua and "Safari/" in ua)
                 if ok and path == page and phase == "no_request":
                     phase, first_ua = "initial_only", ua
+                    resource = "html"
                     status, mime = "200 OK", "text/html; charset=utf-8"
                     body = ('<!doctype html><title>Local probe</title>'
                             '<link rel="stylesheet" href="' + style + '">').encode("ascii")
                 elif ok and path == style and phase == "initial_only" and ua == first_ua:
                     phase = "ordered_pair"
+                    resource = "css"
                     status, mime, body = "200 OK", "text/css", b"body{color:inherit}"
-                    valid_order.set()
                 else:
                     phase = "invalid"
-                    valid_order.set()
+                    observed.set()
             header = (f"HTTP/1.0 {status}\r\nContent-Type: {mime}\r\n"
                       f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
                       "Content-Security-Policy: default-src 'none'; style-src 'self'\r\n"
                       "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n")
             writer.write(header.encode("ascii") + body)
             await writer.drain()
+            if resource is not None:
+                # Host-side write/backpressure receipt, not TCP ACK, rendered
+                # CSS, visible Safari UI, TLS, conversation or device proof.
+                host_write_completed[resource] = True
+                if phase == "ordered_pair" and all(host_write_completed.values()):
+                    observed.set()
         except (ConnectionError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             pass
         finally:
@@ -129,7 +138,7 @@ async def probe(create_receipt, help_receipt, *, seconds=30, dispatch=_stock_dis
             code = await dispatch(device, "http://" + host + page)
             dispatch_state = "exited"
             if code == 0:
-                await valid_order.wait()
+                await observed.wait()
     except TimeoutError:
         if dispatch_state == "started":
             dispatch_state = "timed_out"
@@ -145,6 +154,11 @@ async def probe(create_receipt, help_receipt, *, seconds=30, dispatch=_stock_dis
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         await server.wait_closed()
+    outcome = phase
+    if code != 0:
+        outcome = "dispatch_failed"
+    elif phase == "ordered_pair" and not all(host_write_completed.values()):
+        outcome = "response_write_unconfirmed"
     return {"dispatch": dispatch_state, "exit_code": code, "receipt": phase,
-            "outcome": phase if code == 0 else "dispatch_failed",
+            "host_write_completed": host_write_completed, "outcome": outcome,
             "elapsed_s": round(time.monotonic() - started, 3)}

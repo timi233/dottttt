@@ -1,57 +1,60 @@
-"""Source-only fresh storage/listener composition. Never imported by the product."""
-import sqlite3
-from threading import Event, Thread
+"""Test adapter for the candidate Windows runtime, never imported by the product."""
+from contextlib import nullcontext
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from evidence.desktop.ordinary_shutdown_review import OrdinaryShutdownReview
-from server import AssistantAPI, Handler, ThreadingHTTPServer
+import windows_ordinary_owned_runtime as runtime
 
 
-class FreshOrdinaryShutdownReview(OrdinaryShutdownReview):
-    """Bind first; give this listener the exact stores from one fresh scope."""
+class FreshOrdinaryShutdownReview:
+    """Identify the selected listener and use only the explicit disposable scope."""
 
     def __init__(self, fixture_storage, port=0, *, before_reply=None):
         if not callable(fixture_storage):
             raise TypeError("an explicit disposable fixture storage factory is required")
-        super().__init__(None, before_reply=before_reply)
-        self._fixture_storage = fixture_storage
-        self._requested_port = port
+        platform = (nullcontext() if os.name == "nt"
+                    else patch.object(runtime, "os", SimpleNamespace(name="nt")))
+        with platform:
+            self._runtime = runtime.WindowsFreshOrdinaryRuntime(confirmed=True, port=port)
+        self.thread = self._runtime._thread
         self.bound_listener = None
+        self._fixture_storage = fixture_storage
+        self._before_reply = before_reply
 
-    def _serve(self):
-        # Reuse the ordinary exclusive bind, with no new or external routes.
-        with ThreadingHTTPServer(("127.0.0.1", self._requested_port), Handler) as httpd:
-            self.bound_listener = httpd
-            # No second serve() or second opening of the final databases.
-            # The scope retains the exact live native directory/leaf custody.
-            # No clean-reopen observation: it does not certify running workers.
-            with self._fixture_storage() as (work, assistant, actions):
-                if work.worker.ident is not None or not work.owner.in_transaction:
-                    raise RuntimeError("expected one unstarted ordinary worker and held lease")
-                httpd.workbench = work
-                httpd.assistant = AssistantAPI(assistant, actions=actions)
-                stop = Event()
+    @property
+    def signal(self):
+        return self._runtime.signal
 
-                def reminders():
-                    while not stop.is_set():
-                        try:
-                            assistant.tick()
-                        except sqlite3.Error:
-                            pass
-                        stop.wait(1)
+    @property
+    def server(self):
+        return self.bound_listener if self.signal is not None else None
 
-                scheduler = Thread(target=reminders, name="fresh-shutdown-review-reminders", daemon=True)
-                try:
-                    work.worker.start()
-                    scheduler.start()
-                    self._ready_on_owner(httpd)
-                    httpd.serve_forever()  # Per-instance guard cannot return before requests drain.
-                finally:
-                    stop.set()
-                    work.stop.set()
-                    work.wake.set()
-                    if scheduler.ident is not None:
-                        scheduler.join()
-                    if work.worker.ident is not None:
-                        work.worker.join()
-            # All five stores and native scope have now exited. The original
-            # HTTP server closes its listener before we can report CLOSED.
+    def request_close(self):
+        return self._runtime.request_close()
+
+    def start(self):
+        review = self
+
+        class ObservedListener(runtime._FreshOrdinaryListener):
+            def __init__(self, port, signal):
+                super().__init__(port, signal)
+                review.bound_listener = self
+                if review._before_reply is not None:
+                    original = self.RequestHandlerClass
+
+                    class ObservedHandler(original):
+                        def reply(handler, status, body, *args, **kwargs):
+                            review._before_reply(handler, status)
+                            return super().reply(status, body, *args, **kwargs)
+
+                    self.RequestHandlerClass = ObservedHandler
+
+        def explicit_fixture(*, confirmed):
+            if confirmed is not True:
+                raise AssertionError("candidate did not explicitly request fresh storage")
+            return self._fixture_storage()
+
+        with patch.object(runtime, "_FreshOrdinaryListener", ObservedListener), \
+                patch.object(runtime, "_open_new_ordinary_storage", new=explicit_fixture):
+            return self._runtime.start()

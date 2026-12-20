@@ -67,6 +67,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             return 0
         result = await p.probe(fresh(), HELP, seconds=.12, dispatch=initial)
         self.assertEqual(result["outcome"], "initial_only")
+        self.assertEqual(result["host_write_completed"], {"html": True, "css": False})
         self.assertNotIn(urlsplit(urls[0]).path, repr(result))
 
     async def test_ordered_pair_discovered_only_from_html(self):
@@ -85,7 +86,46 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             result = await p.probe(fresh(), HELP, seconds=1, dispatch=both)
             self.assertEqual((result["receipt"], result["dispatch"], result["outcome"]),
                              ("ordered_pair", "exited", "ordered_pair"))
+            self.assertEqual(result["host_write_completed"], {"html": True, "css": True})
         self.assertEqual(len(set(paths)), 4)
+
+    async def test_style_request_before_stalled_host_write_cannot_pass(self):
+        original = asyncio.StreamWriter.drain
+        style_requested = False
+        host_port = None
+        started_css_write = asyncio.Event()
+
+        async def block_only_host_css(writer):
+            if style_requested and writer.get_extra_info("sockname")[1] == host_port:
+                started_css_write.set()
+                await asyncio.Event().wait()
+            return await original(writer)
+
+        async def both(_, url):
+            nonlocal style_requested, host_port
+            u = urlsplit(url)
+            host_port = u.port
+            html = await request(url)
+            style = re.search(rb'href="([^"]+)"', html)[1].decode()
+            style_requested = True
+            _, css = await asyncio.open_connection(u.hostname, u.port)
+            try:
+                css.write((f"GET {style} HTTP/1.1\r\nHost: {u.netloc}\r\n"
+                           f"User-Agent: {UA}\r\n\r\n").encode("ascii"))
+                await css.drain()
+                await started_css_write.wait()
+                return 0
+            finally:
+                css.close()
+                await css.wait_closed()
+
+        with mock.patch.object(asyncio.StreamWriter, "drain", new=block_only_host_css):
+            result = await p.probe(fresh(), HELP, seconds=.5, dispatch=both)
+        self.assertEqual((result["dispatch"], result["exit_code"], result["receipt"],
+                          result["outcome"], result["host_write_completed"]),
+                         ("exited", 0, "ordered_pair", "response_write_unconfirmed",
+                          {"html": True, "css": False}))
+        self.assertLess(result["elapsed_s"], 1.5)
 
     async def test_wrong_headers_or_method_cannot_advance(self):
         for kwargs in ({"host":"localhost"}, {"ua":"curl/1"}, {"method":"POST"},

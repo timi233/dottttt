@@ -26,13 +26,18 @@ def stage(label):
 
 stage("child entered")
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread, get_ident
 stage("importing server")
 import server
 stage("server imported")
 
+startup_done = Event() if sys.argv[4:] == ["observe-slow-startup"] else None
+startup_locations = {}
+
 def instrument(cls, method, label):
     original = getattr(cls, method)
+    if startup_done is not None:
+        startup_locations[original.__code__] = label
 
     def timed(*args, **kwargs):
         stage(label + " begin")
@@ -68,25 +73,56 @@ def publish(app):
     staged = ready.with_suffix(".tmp")
     staged.write_text(str(app.server_port), encoding="ascii")
     staged.replace(ready)
+    if startup_done is not None:
+        startup_done.set()
     stage("port marker published")
 
+def observe_slow_startup(owner):
+    # One sample of the original serving thread before the existing gate.
+    # Do not record SQL, local variables, connection names or raw stack text.
+    if startup_done.wait(max(0.0, began + 7.5 - monotonic())):
+        return
+    try:
+        frame = sys._current_frames().get(owner)
+        for _ in range(24):
+            if frame is None or startup_done.is_set():
+                break
+            label = startup_locations.get(frame.f_code)
+            if label is not None:
+                stage(f"near-deadline startup snapshot: {label}, source line {frame.f_lineno}")
+                return
+            frame = frame.f_back
+    except Exception:
+        pass  # Observability may not change the startup result.
+    finally:
+        frame = None  # No retained stack/SQLite state.
+
+if startup_done is not None:
+    startup_locations[publish.__code__] = "publishing readiness"
+    Thread(target=observe_slow_startup, args=(get_ident(),), daemon=True).start()
 stage("entering serve")
-server.serve(Path(sys.argv[1]), 0, on_ready=publish)
+try:
+    server.serve(Path(sys.argv[1]), 0, on_ready=publish)
+finally:
+    if startup_done is not None:
+        startup_done.set()
 stage("serve stopped")
 """
 
 
 @contextmanager
-def local_app(db):
+def local_app(db, *, observe_slow_startup=False):
     # A new interpreter really restarts the service and cannot collect Tk
     # objects belonging to the unittest process on a server worker thread.
     with TemporaryDirectory() as control:
         ready = Path(control) / "port"
         log_path = Path(control) / "startup.log"
         began = time.monotonic()
+        args = [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready), str(began)]
+        if observe_slow_startup:
+            args.append("observe-slow-startup")
         with log_path.open("wb") as log, subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-u", "-c", _CHILD, str(db), str(ready), str(began)],
-            cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE,
+            args, cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE,
             stdout=log, stderr=subprocess.STDOUT,
         ) as child:
             returned = time.monotonic()

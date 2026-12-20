@@ -111,7 +111,9 @@ class ThreadReminderTests(unittest.TestCase):
             for val in (None, "", "0" * 32):
                 with self.assertRaises(ValueError):
                     store.thread_alerts(val)
-        with local_app(self.db) as port:
+        # This Windows-hosted fixture once reached its existing startup
+        # deadline during Workbench initialization, before any assertion.
+        with local_app(self.db, observe_slow_startup=True) as port:
             self.assertEqual(request(port, path, {"dismiss": True})[0], 400)
             self.assertEqual(request(port, path + "?thread=" + self.b)[0], 400)
             self.assertEqual(request(port, route("0" * 32) + "/alerts")[0], 400)

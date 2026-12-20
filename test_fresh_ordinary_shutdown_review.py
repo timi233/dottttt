@@ -1,5 +1,5 @@
 """Fresh-workspace handoff against a disposable profile, real loopback and SQLite."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import os
 from pathlib import Path
 import sqlite3
@@ -9,15 +9,17 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI
 from evidence.desktop.fresh_ordinary_shutdown_review import FreshOrdinaryShutdownReview
 from evidence.desktop import test_windows_ordinary_fresh_storage as sibling
 import mobile_windows_private_workspace as native
 from ordinary_shutdown_ui import OrdinaryShutdownState as State
-from server import Handler, ThreadingHTTPServer
+from server import AssistantStore, Handler, ThreadingHTTPServer, Workbench
 import windows_launcher
 import windows_ordinary_fresh_storage as storage
+import windows_ordinary_owned_runtime as runtime
 
 
 class FreshOrdinaryShutdownHandoff(unittest.TestCase):
@@ -55,7 +57,7 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
 
         def capture_connect(path, *args, **kwargs):
             connection = connect(path, *args, **kwargs)
-            if current_thread().name == "ordinary-shutdown-review":
+            if current_thread().name == "owned-fresh-ordinary-runtime":
                 self.opened.append((Path(path), connection))
             return connection
 
@@ -149,7 +151,7 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
             port = fixture.start()
             self.assertEqual(published, [(fixture.server, fixture.thread)])
             (self.reminders,) = tuple(t for t in threads() if t not in before
-                                      and t.name == "fresh-shutdown-review-reminders")
+                                      and t.name == "owned-fresh-ordinary-reminders")
             self.work = work = fixture.server.workbench
             api = fixture.server.assistant
             self.assertEqual([conn for _, conn in self.opened[5:]],
@@ -210,11 +212,187 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
                 sleep(.01)
             self.assert_pending_writer(fixture, release)
 
+    def test_close_before_ready_reports_no_service_and_does_not_admit_a_worker(self):
+        entered, continue_startup = Event(), Event()
+        workers, replies = [], []
+
+        @contextmanager
+        def staged_scope():
+            with self.fixture_storage() as stores:
+                workers.append(stores[0].worker)
+                entered.set()
+                if not continue_startup.wait(5):
+                    raise AssertionError("synthetic startup was not released")
+                yield stores
+
+        fixture = FreshOrdinaryShutdownReview(staged_scope)
+
+        def start():
+            try:
+                replies.append(fixture.start())
+            except RuntimeError as exc:
+                replies.append(str(exc))
+
+        controller = Thread(target=start)
+        controller.start()
+        try:
+            self.assertTrue(entered.wait(4))
+            self.assertTrue(self.data.is_dir())
+            self.assertIsNone(fixture.signal)
+            self.assertTrue(fixture.request_close())
+            self.assertFalse(fixture.request_close())
+            self.assertIsNone(fixture.signal)
+            self.assertEqual(replies, [])
+        finally:
+            continue_startup.set()
+            controller.join(8)
+            if fixture.thread.ident is not None:
+                fixture.thread.join(8)
+        self.assertFalse(controller.is_alive() or fixture.thread.is_alive())
+        self.assertEqual(replies, ["the fresh ordinary service did not become ready"])
+        self.assertIsNone(fixture.signal)
+        self.assertEqual(fixture.bound_listener.socket.fileno(), -1)
+        (worker,) = workers
+        self.assertIsNone(worker.ident)
+        self.assertEqual(len(self.opened), 10)
+        self.assertTrue(all(self.connection_closed(connection) for _, connection in self.opened))
+        self.assertEqual(self.handles, {})
+
+    def _race_background_start(self, paused_name, *, retire):
+        in_start, continue_start, close_done = Event(), Event(), Event()
+        started, did_work, reply, closed = [], [], [], []
+        fixture = FreshOrdinaryShutdownReview(self.fixture_storage)
+        start_thread = Thread.start
+        run_work, tick = Workbench._run, AssistantStore.tick
+
+        def pause_start(thread):
+            if current_thread() is fixture.thread and thread.name == paused_name:
+                # The real target thread exists before its caller may publish.
+                # Close must remain nonblocking even if that start hasn't returned.
+                start_thread(thread)
+                started.append(thread)
+                in_start.set()
+                if not continue_start.wait(8):
+                    raise AssertionError("synthetic Thread.start was not released")
+                if not retire:
+                    raise RuntimeError("synthetic Thread.start failed after spawn")
+            else:
+                start_thread(thread)
+                if current_thread() is fixture.thread:
+                    started.append(thread)
+
+        def observe_work(work):
+            did_work.append("work")
+            return run_work(work)
+
+        def observe_tick(store, *args, **kwargs):
+            did_work.append("tick")
+            return tick(store, *args, **kwargs)
+
+        def start():
+            try:
+                reply.append(fixture.start())
+            except RuntimeError as exc:
+                reply.append(str(exc))
+
+        def close():
+            closed.extend((fixture.request_close(), fixture.request_close()))
+            close_done.set()
+
+        opener, closer = Thread(target=start), Thread(target=close)
+        with patch.object(Thread, "start", new=pause_start), \
+                patch.object(Workbench, "_run", new=observe_work), \
+                patch.object(AssistantStore, "tick", new=observe_tick):
+            opener.start()
+            try:
+                self.assertTrue(in_start.wait(4))
+                self.assertTrue(self.data.is_dir())  # Publication of files is not service readiness.
+                self.assertIsNone(fixture.signal)
+                self.assertEqual(reply, [])
+                with closing(sqlite3.connect((self.data / native._LEASE).as_uri() + "?mode=rw",
+                                             uri=True, isolation_level=None, timeout=0)) as rival:
+                    with self.assertRaises(sqlite3.OperationalError) as occupied:
+                        rival.execute("BEGIN IMMEDIATE")
+                    self.assertEqual(occupied.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+                if retire:
+                    closer.start()
+                    self.assertTrue(close_done.wait(1), "close waited on background Thread.start")
+                    self.assertEqual(closed, [True, False])
+                    self.assertEqual(reply, [], "start claimed readiness before guarded unwind")
+            finally:
+                continue_start.set()
+                opener.join(8)
+                if closer.ident is not None:
+                    closer.join(8)
+                if fixture.signal is not None:
+                    fixture.request_close()
+                fixture.thread.join(8)
+        self.assertFalse(opener.is_alive() or closer.is_alive() or fixture.thread.is_alive())
+        self.assertEqual(reply, ["the fresh ordinary service did not become ready"])
+        self.assertIsNone(fixture.signal)
+        self.assertEqual(fixture.bound_listener.socket.fileno(), -1)
+        self.assertFalse(any(thread.is_alive() for thread in started))
+        expected = ["local-assistant"]
+        if paused_name == "owned-fresh-ordinary-reminders":
+            expected.append(paused_name)
+        self.assertEqual([thread.name for thread in started], expected)
+        self.assertEqual(did_work, [], "unpublished startup entered a background storage path")
+        self.assertEqual(len(self.opened), 10)
+        self.assertTrue(all(self.connection_closed(connection) for _, connection in self.opened))
+        self.assertEqual(self.handles, {})
+        with closing(sqlite3.connect((self.data / native._LEASE).as_uri() + "?mode=rw",
+                                     uri=True, isolation_level=None, timeout=0)) as rival:
+            rival.execute("BEGIN IMMEDIATE")
+            rival.rollback()
+
+    def test_close_during_worker_start_never_admits_work_or_starts_scheduler(self):
+        self._race_background_start("local-assistant", retire=True)
+
+    def test_close_during_reminder_start_never_admits_work_or_reminders(self):
+        self._race_background_start("owned-fresh-ordinary-reminders", retire=True)
+
+    def test_start_failure_after_reminder_spawn_never_admits_work_or_reminders(self):
+        self._race_background_start("owned-fresh-ordinary-reminders", retire=False)
+
+    def test_provider_close_fault_does_not_publish_closed(self):
+        finished = []
+
+        @contextmanager
+        def uncertain_close():
+            with self.fixture_storage() as stores:
+                yield stores
+            finished.append(current_thread())
+            raise OSError("synthetic protected-scope close receipt failure")
+
+        fixture = FreshOrdinaryShutdownReview(uncertain_close)
+        try:
+            fixture.start()
+        finally:
+            fixture.request_close()
+            fixture.thread.join(8)
+        self.assertFalse(fixture.thread.is_alive())
+        self.assertEqual(finished, [fixture.thread])
+        self.assertIs(fixture.signal.state(), State.NOT_CONFIRMED)
+        self.assertEqual(fixture.bound_listener.socket.fileno(), -1)
+        self.assertTrue(all(self.connection_closed(connection) for _, connection in self.opened))
+        self.assertEqual(self.handles, {})
+
+    def test_runtime_requires_literal_windows_opt_in_and_has_no_database_argument(self):
+        with patch.object(runtime, "_FreshOrdinaryListener", side_effect=AssertionError("must not bind")):
+            for value in (False, None, 1, "yes"):
+                with self.assertRaises(ValueError):
+                    runtime.WindowsFreshOrdinaryRuntime(confirmed=value)
+            if os.name != "nt":
+                with self.assertRaises(ValueError):
+                    runtime.WindowsFreshOrdinaryRuntime(confirmed=True)
+            with self.assertRaises(TypeError):
+                runtime.WindowsFreshOrdinaryRuntime(confirmed=True, db=self.data)
+
     def test_occupied_listener_refuses_before_creating_vendor_or_sqlite(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as already:
             fixture = FreshOrdinaryShutdownReview(self.fixture_storage, port=already.server_port)
             try:
-                with self.assertRaisesRegex(RuntimeError, "did not start"):
+                with self.assertRaisesRegex(RuntimeError, "did not become ready"):
                     fixture.start()
             finally:
                 fixture.request_close()
@@ -234,7 +412,7 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         original.write_bytes(prior)
         fixture = FreshOrdinaryShutdownReview(self.fixture_storage)
         try:
-            with self.assertRaisesRegex(RuntimeError, "did not start"):
+            with self.assertRaisesRegex(RuntimeError, "did not become ready"):
                 fixture.start()
         finally:
             fixture.request_close()
@@ -250,6 +428,10 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         self.assertEqual(original.read_bytes(), prior)
 
     def test_native_tk_explicit_exit_keeps_fresh_storage_until_the_writer_releases(self):
+        released = self._exercise_native_tk_explicit_exit()
+        self.assertIsNone(released(), "the destroyed Tk root must be released on its owner thread")
+
+    def _exercise_native_tk_explicit_exit(self):
         try:
             import tkinter as tk
         except ImportError:
@@ -258,55 +440,66 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError:
             self.skipTest("native Tk display unavailable")
-        errors, observed = [], []
-        with self.accepted_creation_at_writer() as (fixture, release):
-            expires = monotonic() + 5
+        released = ref(root)
+        try:
+            errors, observed = [], []
+            with self.accepted_creation_at_writer() as (fixture, release):
+                expires = monotonic() + 5
 
-            def check_waiting():
-                try:
-                    self.assertLess(monotonic(), expires)
-                    if fixture.signal.state() is State.WAITING:
-                        root.after(20, check_waiting)
-                        return
-                    self.assert_pending_writer(fixture, release)
-                    (dialog,) = [w for w in root.winfo_children()
-                                 if isinstance(w, tk.Toplevel) and w.title() == "退出本机服务"]
-                    labels = [label.cget("text") for frame in dialog.winfo_children()
-                              for label in frame.winfo_children() if label.winfo_class() == "TLabel"]
-                    if "还有操作没结束，本机服务仍保留工作区。请保持这个窗口打开。" not in labels:
-                        root.after(20, check_waiting)
-                        return
-                    observed.append("retained")
+                # Pass the retry explicitly to Tk. A closure referring to its
+                # own name would retain root until cyclic GC on an arbitrary
+                # thread, even after run_gui destroys the Tcl widgets.
+                def check_waiting(retry):
+                    try:
+                        self.assertLess(monotonic(), expires)
+                        if fixture.signal.state() is State.WAITING:
+                            root.after(20, retry, retry)
+                            return
+                        self.assert_pending_writer(fixture, release)
+                        (dialog,) = [w for w in root.winfo_children()
+                                     if isinstance(w, tk.Toplevel) and w.title() == "退出本机服务"]
+                        labels = [label.cget("text") for frame in dialog.winfo_children()
+                                  for label in frame.winfo_children() if label.winfo_class() == "TLabel"]
+                        if "还有操作没结束，本机服务仍保留工作区。请保持这个窗口打开。" not in labels:
+                            root.after(20, retry, retry)
+                            return
+                        observed.append("retained")
+                        release.set()
+                    except Exception as exc:
+                        errors.append(exc)
+                        root.quit()
+
+                def explicit_exit():
+                    try:
+                        menu = root.nametowidget(root.cget("menu"))
+                        (cascade,) = [i for i in range(menu.index("end") + 1)
+                                      if menu.type(i) == "cascade" and menu.entrycget(i, "label") == "本机服务"]
+                        service = root.nametowidget(menu.entrycget(cascade, "menu"))
+                        (exit_command,) = [i for i in range(service.index("end") + 1)
+                                           if service.type(i) == "command"
+                                           and service.entrycget(i, "label") == "退出本机服务"]
+                        service.invoke(exit_command)
+                        service.invoke(exit_command)
+                        root.after(20, check_waiting, check_waiting)
+                    except Exception as exc:
+                        errors.append(exc)
+                        root.quit()
+
+                def deadline_hit():
+                    errors.append(AssertionError("fresh native GUI fixture did not exit"))
                     release.set()
-                except Exception as exc:
-                    errors.append(exc)
                     root.quit()
 
-            def explicit_exit():
-                try:
-                    menu = root.nametowidget(root.cget("menu"))
-                    (cascade,) = [i for i in range(menu.index("end") + 1)
-                                  if menu.type(i) == "cascade" and menu.entrycget(i, "label") == "本机服务"]
-                    service = root.nametowidget(menu.entrycget(cascade, "menu"))
-                    (exit_command,) = [i for i in range(service.index("end") + 1)
-                                       if service.type(i) == "command"
-                                       and service.entrycget(i, "label") == "退出本机服务"]
-                    service.invoke(exit_command)
-                    service.invoke(exit_command)
-                    root.after(20, check_waiting)
-                except Exception as exc:
-                    errors.append(exc)
-                    root.quit()
-
-            def deadline_hit():
-                errors.append(AssertionError("fresh native GUI fixture did not exit"))
-                release.set()
-                root.quit()
-
-            root.after(0, explicit_exit)
-            root.after(6500, deadline_hit)
-            windows_launcher.run_gui(fixture.server.server_port, root=root, _ordinary_shutdown=fixture.signal)
-            if errors:
-                raise errors[0]
-            self.assertEqual(observed, ["retained"])
-            self.assertIs(fixture.signal.state(), State.CLOSED)
+                root.after(0, explicit_exit)
+                root.after(6500, deadline_hit)
+                windows_launcher.run_gui(fixture.server.server_port, root=root, _ordinary_shutdown=fixture.signal)
+                if errors:
+                    raise errors[0]
+                self.assertEqual(observed, ["retained"])
+                self.assertIs(fixture.signal.state(), State.CLOSED)
+        finally:
+            # run_gui already destroys the root if it starts; a failed
+            # fixture setup must also dispose of it on this Tk thread.
+            with suppress(tk.TclError):
+                root.destroy()
+        return released

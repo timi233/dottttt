@@ -109,7 +109,11 @@ def run(approved_commit):
                 except (OSError, subprocess.SubprocessError):
                     result["deleted"] = False
     h = result["http"]
-    result["verified_resource_pair"] = bool(h and h.get("dispatch") == "exited"
-        and h.get("exit_code") == 0 and h.get("receipt") == "ordered_pair"
+    writes = h.get("host_write_completed") if isinstance(h, dict) else None
+    result["verified_resource_pair"] = bool(
+        isinstance(writes, dict) and set(writes) == {"html", "css"}
+        and writes["html"] is True and writes["css"] is True
+        and h.get("dispatch") == "exited" and h.get("exit_code") == 0
+        and h.get("receipt") == "ordered_pair" and h.get("outcome") == "ordered_pair"
         and result["shutdown"] is True and result["deleted"] is True)
     return result

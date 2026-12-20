@@ -11,7 +11,8 @@ OLD = "10000000-0000-4000-9000-000000000000"
 NEW = "20000000-0000-4000-9000-000000000000"
 RT = "com.apple.CoreSimulator.SimRuntime.iOS-26-4"
 KIND = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
-SUCCESS = {"dispatch": "exited", "exit_code": 0, "receipt": "ordered_pair"}
+SUCCESS = {"dispatch": "exited", "exit_code": 0, "receipt": "ordered_pair", "outcome": "ordered_pair",
+           "host_write_completed": {"html": True, "css": True}}
 
 
 class Lifecycle(TestCase):
@@ -130,6 +131,9 @@ class Lifecycle(TestCase):
             self.assertEqual(self.sim()[-1],(("delete",NEW),40))
         self.fail=set()
         for h in (dict(SUCCESS,receipt="initial_only"),dict(SUCCESS,exit_code=1),
-                  dict(SUCCESS,dispatch="timed_out")):
+                  dict(SUCCESS,dispatch="timed_out"), dict(SUCCESS, outcome="response_write_unconfirmed"),
+                  dict(SUCCESS, host_write_completed={"html": True, "css": False}),
+                  dict(SUCCESS, host_write_completed={"html": True, "css": 1}),
+                  {k: v for k, v in SUCCESS.items() if k != "host_write_completed"}):
             self.dispatch.return_value=h
             self.assertFalse(m.run(SHA)["verified_resource_pair"])

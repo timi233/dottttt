@@ -8,6 +8,12 @@
 
 同一提交的 [Windows](https://github.com/timi233/dottttt/actions/runs/50689272666)、[三平台源码](https://github.com/timi233/dottttt/actions/runs/50689272720)、[macOS 原生应用](https://github.com/timi233/dottttt/actions/runs/50689272665)和 [Ubuntu、Arch 安装包](https://github.com/timi233/dottttt/actions/runs/50689272631)共 8 项通过。该验收明确没有证明 **Windows 11 普通用户安装、普通安装的私有工作区、iPhone 真机续聊或可发布性**。私有工作区的[创建及退出接桥](evidence/desktop/FRESH_ORDINARY_SHUTDOWN_HANDOFF.md)是单独的源码联测，未接入默认安装。
 
+### 后续源码回归与验收边界
+
+同一后续提交 `3c2c22f` 的托管任务 6/8 通过。Windows 安装版、macOS 原生应用和两款 Linux 安装包通过；[Windows 源码](https://github.com/timi233/dottttt/actions/runs/50692193633/job/156421788981)在测试服务绑定端口后的数据库初始化期间超时，[macOS 源码](https://github.com/timi233/dottttt/actions/runs/50692193700/job/156421789143)因 Tk 对象被其他线程回收而中止。后续只为 Windows 超时加脱敏定位，不增加时限或补跑；Tk 用例已用隔离真实 X11 复现并验证清理修正。新提交的原平台结果应单独核验，不能沿用这 6 项。
+
+Windows 新工作区可选运行器仍不接入默认安装。隔离测试验证：管理服务尚未就绪时请求退出，不会开始任务和提醒。仍需 Windows 原生工作区证据。iOS 模拟器的诊断现在区分收到 HTTP 请求和写完响应；两者均不证明 Safari 界面或手机续聊。
+
 ## 12 月 20 日验收更新
 
 | 开发提交 | 同提交的托管证据 | 未通过或未执行 |
