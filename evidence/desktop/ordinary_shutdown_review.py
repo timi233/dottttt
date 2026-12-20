@@ -36,9 +36,12 @@ class OrdinaryShutdownReview:
         if self.signal is not None:
             self.signal.request()
 
+    def _serve(self):
+        serve(self._db, 0, on_ready=self._ready_on_owner)
+
     def _own(self):
         try:
-            serve(self._db, 0, on_ready=self._ready_on_owner)
+            self._serve()
         except Exception:
             if self.server is None:
                 self._ready.put(None)

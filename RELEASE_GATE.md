@@ -2,6 +2,12 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 21 日 Windows 默认安装对照
+
+[`3c19bdc` 的一次性托管验收](https://github.com/timi233/dottttt/actions/runs/50689272780/job/156412490161)通过：在可丢弃的 Windows Server 2025 当前用户配置中按默认路径安装；核对真实快捷方式的目标与空参数，再直接启动对应 EXE。首次启动创建一条合成会话，正常退出，第二次启动恢复同一个会话 ID，随后再次正常退出。两次退出后的本机端口均实际独占绑定成功。测试不等于点击开始菜单，也没有接触真实用户数据。
+
+同一提交的 [Windows](https://github.com/timi233/dottttt/actions/runs/50689272666)、[三平台源码](https://github.com/timi233/dottttt/actions/runs/50689272720)、[macOS 原生应用](https://github.com/timi233/dottttt/actions/runs/50689272665)和 [Ubuntu、Arch 安装包](https://github.com/timi233/dottttt/actions/runs/50689272631)共 8 项通过。该验收明确没有证明 **Windows 11 普通用户安装、普通安装的私有工作区、iPhone 真机续聊或可发布性**。私有工作区的[创建及退出接桥](evidence/desktop/FRESH_ORDINARY_SHUTDOWN_HANDOFF.md)是单独的源码联测，未接入默认安装。
+
 ## 12 月 20 日验收更新
 
 | 开发提交 | 同提交的托管证据 | 未通过或未执行 |
