@@ -1009,17 +1009,18 @@ def observe_installed_phone_menu(proc):
     return _installed_phone_menu_snapshot(proc)[0]
 
 
-def _dispatch_installed_phone_menu(proc):
+def _dispatch_installed_phone_menu(proc, *, expected_hwnd=None):
     """A single native menu selection in the specified hosted test process."""
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise AssertionError("installed menu exercise requires the synthetic hosted fixture")
     return _dispatch_menu(proc, lambda: window(proc.pid, "Dottttt · 个人助手"),
-                          lambda: _installed_phone_menu_snapshot(proc))
+                          lambda: _installed_phone_menu_snapshot(proc), expected_hwnd=expected_hwnd)
 
 
-def _dispatch_menu(proc, owned, snapshot):
+def _dispatch_menu(proc, owned, snapshot, *, expected_hwnd=None):
     first = snapshot()
-    if first[1] is None or snapshot() != first:
+    if (first[1] is None or expected_hwnd is not None and first[1][0] != expected_hwnd
+            or snapshot() != first):
         raise AssertionError("installed readiness menu not stable, unique and enabled")
     hwnd, _menu, _pos, command = first[1]
     u = ctypes.WinDLL("user32")
@@ -1077,38 +1078,71 @@ def _verify_installed_checklist(proc, panel, owned):
     return "primary_not_proved"
 
 
-def exercise_installed_phone_panel(proc, *, selected, report=True):
+def exercise_installed_phone_panel(proc, *, selected, report=True, retry_prerequisite=False):
     """Exercise the installed EXE's real panel; no imported product callbacks."""
     if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true" or
             type(selected) is not bool or proc.poll() is not None):
         raise AssertionError("expected a running synthetic hosted Windows desktop")
     help_title, panel_title = "手机续聊接入条件", _PHONE_SETUP_PANEL
-    expected, unexpected = (panel_title, help_title) if selected else (help_title, panel_title)
-    if window(proc.pid, expected) or window(proc.pid, unexpected):
+    expected = panel_title if selected else help_title
+    if window(proc.pid, help_title) or window(proc.pid, panel_title):
         raise AssertionError("readiness entry requires a clean native desktop")
+    deadline = time.monotonic() + 25
     main = _dispatch_installed_phone_menu(proc)
     u = ctypes.WinDLL("user32")
     u.GetWindow.argtypes, u.GetWindow.restype = (wintypes.HWND, wintypes.UINT), wintypes.HWND
+    u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
-    def owned_panel():
+    def observed_panel():
         if proc.poll() is not None or window(proc.pid, "Dottttt · 个人助手") != main:
             raise AssertionError("ordinary desktop exited or changed during readiness entry")
-        if window(proc.pid, unexpected):
-            raise AssertionError("readiness menu opened the wrong panel for the fixture")
-        panel = window(proc.pid, expected, window_class="TkTopLevel")
-        if panel and u.GetWindow(panel, 4) != main:  # GW_OWNER
-            raise AssertionError("readiness panel is not owned by the installed desktop")
-        return panel
+        matches = []
+        for title in (help_title, panel_title):
+            hwnd = window(proc.pid, title)
+            if not hwnd:
+                continue
+            if window(proc.pid, title, window_class="TkTopLevel") != hwnd or u.GetWindow(hwnd, 4) != main:
+                raise AssertionError("readiness panel is not owned by the installed desktop")
+            matches.append((title, hwnd))
+        if len(matches) > 1:
+            raise AssertionError("multiple installed readiness panels")
+        return matches[0] if matches else None
 
-    panel = until(owned_panel, "installed readiness menu did not open the expected visible panel")
+    def close_panel(receipt):
+        if observed_panel() != receipt:
+            raise AssertionError("readiness panel changed before closing")
+        # Close only the revalidated window using its WM_DELETE_WINDOW handler.
+        if not u.PostMessageW(receipt[1], 0x0010, 0, 0):
+            raise AssertionError("could not close the installed readiness panel")
+
+    def await_panel():
+        return until(observed_panel, "installed readiness menu did not open its visible panel",
+                     timeout=max(0, deadline - time.monotonic()))
+
+    receipt = await_panel()
+    if retry_prerequisite and selected and receipt[0] == help_title:
+        # The synthetic restart already proved the thread via HTTP, but Tk can
+        # receive that first snapshot before its UI event loop applies selection.
+        # The prerequisite sheet itself grants nothing. Dismiss just that exact
+        # receipt and reopen the *preview* once in the original time budget.
+        close_panel(receipt)
+        until(lambda: observed_panel() is None, "installed prerequisite did not close",
+              timeout=max(0, deadline - time.monotonic()))
+        if time.monotonic() >= deadline or _dispatch_installed_phone_menu(proc, expected_hwnd=main) != main:
+            raise AssertionError("ordinary desktop could not reopen the same readiness entry")
+        receipt = await_panel()
+    if receipt[0] != expected:
+        raise AssertionError("readiness menu opened the wrong panel for the fixture")
+
+    def owned_panel():
+        current = observed_panel()
+        if current and current != receipt:
+            raise AssertionError("readiness panel changed during checklist action")
+        return current[1] if current else None
+
     hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    result = _verify_installed_checklist(proc, panel, owned_panel) if selected and hosted else None
-    if owned_panel() != panel:
-        raise AssertionError("readiness panel changed before closing")
-    # Close that exact revalidated top-level window using its WM_DELETE_WINDOW handler.
-    u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    if not u.PostMessageW(panel, 0x0010, 0, 0):
-        raise AssertionError("could not close the installed readiness panel")
+    result = _verify_installed_checklist(proc, receipt[1], owned_panel) if selected and hosted else None
+    close_panel(receipt)
     until(lambda: not owned_panel(), "installed readiness panel did not close")
     if not report:
         return result
@@ -1269,7 +1303,8 @@ def exercise_explicit_private_installed_workspace(app, env):
             assert [(row["id"], row["title"]) for row in state["threads"]] == [(thread_id, title)]
             assert client.request(thread_path)["messages"] == history
             before = _ordinary_profile_files(profile, db)
-            observed = exercise_installed_phone_panel(restarted, selected=True, report=False)
+            observed = exercise_installed_phone_panel(restarted, selected=True, report=False,
+                                                        retry_prerequisite=True)
             assert _ordinary_profile_files(profile, db) == before, "explicit fixture check changed file inventory"
             assert client.request(thread_path)["messages"] == history
             assert _private_fixture_facts(native, data, sid, directory=True) == directory

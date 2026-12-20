@@ -61,7 +61,7 @@ class InstalledMenuMetadata(unittest.TestCase):
 class ScopedInstalledMenuDispatch(unittest.TestCase):
     good = ("unique_native_command_metadata", (51, 102, 1, 11))
 
-    def dispatch(self, snapshots, *, live=None, hwnd=51, posted=1):
+    def dispatch(self, snapshots, *, live=None, hwnd=51, posted=1, expected_hwnd=None):
         proc = SimpleNamespace(pid=123, poll=Mock(return_value=live))
         u = SimpleNamespace(PostMessageW=Mock(return_value=posted))
         with patch.object(smoke.sys, "platform", "win32"), patch.dict(os.environ, GITHUB_ACTIONS="true"), \
@@ -69,7 +69,7 @@ class ScopedInstalledMenuDispatch(unittest.TestCase):
              patch.object(smoke, "window", return_value=hwnd), \
              patch.object(ctypes, "WinDLL", return_value=u, create=True):
             try:
-                return smoke._dispatch_installed_phone_menu(proc), u.PostMessageW.call_args_list
+                return smoke._dispatch_installed_phone_menu(proc, expected_hwnd=expected_hwnd), u.PostMessageW.call_args_list
             except AssertionError:
                 return None, u.PostMessageW.call_args_list
 
@@ -86,6 +86,7 @@ class ScopedInstalledMenuDispatch(unittest.TestCase):
             self.assertEqual(self.dispatch([self.good, changed]), (None, []))
         self.assertEqual(self.dispatch([self.good]*2, live=0), (None, []))
         self.assertEqual(self.dispatch([self.good]*2, hwnd=99), (None, []))
+        self.assertEqual(self.dispatch([self.good], expected_hwnd=99), (None, []))
 
     def test_nonhosted_dispatch_never_touches_a_window(self):
         with patch.dict(os.environ, GITHUB_ACTIONS="false"), patch.object(smoke, "window") as win:
@@ -291,3 +292,80 @@ class ExplicitInstalledPrivateControl(unittest.TestCase):
             smoke.exercise_explicit_private_installed_workspace(None, None)
             root.assert_not_called()
             app.assert_not_called()
+
+
+class InstalledPanelStartupRace(unittest.TestCase):
+    def driver(self, receipts, *, retry=True, prerequisite_owner=51,
+               prerequisite_class="TkTopLevel", expires=False):
+        proc = SimpleNamespace(pid=123, poll=lambda: None)
+        state = {"visible": None, "time": 0}
+        verified, closed = [], []
+        dispatched = []
+        help_title, check_title = "手机续聊接入条件", smoke._PHONE_SETUP_PANEL
+
+        def window(pid, title, *, window_class=None):
+            self.assertEqual(pid, proc.pid)
+            if title == "Dottttt · 个人助手":
+                return 51
+            row = state["visible"]
+            return row[1] if (row and row[0] == title
+                             and window_class in (None, row[2])) else None
+
+        def dispatch(actual, *, expected_hwnd=None):
+            self.assertIs(actual, proc)
+            self.assertIsNone(state["visible"])
+            self.assertEqual(expected_hwnd, 51 if dispatched else None)
+            dispatched.append(expected_hwnd)
+            title = next(receipts)
+            state["visible"] = (title, 73 if title == help_title else 74,
+                                prerequisite_class if title == help_title else "TkTopLevel")
+            return 51
+
+        def close(hwnd, message, wparam, lparam):
+            self.assertEqual((message, wparam, lparam), (0x0010, 0, 0))
+            self.assertEqual(state["visible"][1], hwnd)
+            state["visible"] = None
+            closed.append(hwnd)
+            if expires:
+                state["time"] = 25
+            return 1
+
+        def verify(actual, hwnd, owned):
+            self.assertIs(actual, proc)
+            self.assertEqual(hwnd, 74)
+            self.assertEqual(owned(), hwnd)
+            verified.append(hwnd)
+            return "local_scope_only"
+
+        native = SimpleNamespace(
+            GetWindow=Mock(side_effect=lambda hwnd, _flag: prerequisite_owner if hwnd == 73 else 51),
+            PostMessageW=Mock(side_effect=close))
+        with patch.object(smoke.sys, "platform", "win32"), \
+             patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted"), \
+             patch.object(smoke.time, "monotonic", side_effect=lambda: state["time"]), \
+             patch.object(smoke, "window", side_effect=window), \
+             patch.object(smoke, "_dispatch_installed_phone_menu", side_effect=dispatch) as enter, \
+             patch.object(smoke, "_verify_installed_checklist", side_effect=verify), \
+             patch.object(ctypes, "WinDLL", return_value=native, create=True):
+            try:
+                result = smoke.exercise_installed_phone_panel(proc, selected=True, report=False,
+                                                             retry_prerequisite=retry)
+            except (AssertionError, RuntimeError):
+                result = None
+        return result, enter.call_count, closed, verified
+
+    def test_only_passive_prerequisite_reopens_and_check_is_never_repeated(self):
+        help_title, check_title = "手机续聊接入条件", smoke._PHONE_SETUP_PANEL
+        self.assertEqual(self.driver(iter([help_title, check_title])),
+                         ("local_scope_only", 2, [73, 74], [74]))
+        self.assertEqual(self.driver(iter([check_title])),
+                         ("local_scope_only", 1, [74], [74]))
+        self.assertEqual(self.driver(iter([help_title, help_title])),
+                         (None, 2, [73], []))
+
+    def test_default_invalid_owner_invalid_class_and_exhausted_budget_do_not_retry(self):
+        help_title = "手机续聊接入条件"
+        for kw in ({"retry": False}, {"prerequisite_owner": 99}, {"prerequisite_class": "NotTk"}):
+            with self.subTest(kw=kw):
+                self.assertEqual(self.driver(iter([help_title]), **kw), (None, 1, [], []))
+        self.assertEqual(self.driver(iter([help_title]), expires=True), (None, 1, [73], []))
