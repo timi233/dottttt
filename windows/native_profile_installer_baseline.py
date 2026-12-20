@@ -84,7 +84,7 @@ _REFUSALS = frozenset((
     "blocked_registration", "blocked_server_image",
     "blocked_session", "blocked_setup_created_data",
     "blocked_setup_exit", "blocked_setup_identity",
-    "blocked_synthetic_thread", "blocked_unexpected_history",
+    "blocked_shortcut_verification", "blocked_synthetic_thread", "blocked_unexpected_history",
 ))
 
 
@@ -413,16 +413,13 @@ def _installed_target(profile, env):
     # Inspect the default shortcut without saving/altering it. Launch its
     # exact verified no-argument target directly below to own the process.
     _phase("shortcut")
-    powershell = Path(env["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    check = (
-        "$ErrorActionPreference='Stop'; "
-        "$l=(New-Object -ComObject WScript.Shell).CreateShortcut($env:DOT_QA_LINK); "
-        "if ($l.TargetPath -cne $env:DOT_QA_TARGET -or $l.Arguments -ne '') { exit 1 }; exit 0"
-    )
-    subprocess.run([str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", check],
-                   env={**env, "DOT_QA_LINK": str(link), "DOT_QA_TARGET": str(app)},
-                   cwd=profile.home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, check=True, timeout=20)
+    reader = installer_identity.ROOT / "windows" / "read_default_shortcut.py"
+    result = subprocess.run([sys.executable, "-I", "-S", "-B", str(reader)],
+                            env=env, cwd=profile.home, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            close_fds=True, timeout=20)
+    if result.returncode != 0:
+        raise Refusal("blocked_shortcut_verification")
     return app
 
 

@@ -90,6 +90,14 @@ jobs:
       - name: Verify synthetic lease revocation with real SQLite rollback
         timeout-minutes: 2
         run: python -S -B -c "import unittest; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('test_mobile_windows_sqlite_commit_guard')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 4 and not result.skipped else 1)"
+      - name: Verify read-only native shortcut metadata on synthetic files
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $env:TEMP = (Get-Item -LiteralPath $env:RUNNER_TEMP -ErrorAction Stop).FullName
+          $env:TMP = $env:TEMP
+          python -E -S -B -Werror::ResourceWarning -c "import os, unittest; assert os.name == 'nt'; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('windows.test_read_default_shortcut.NativeShortcut')); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run regression tests
         run: python -m unittest discover -v --durations 12
       - name: Run real HTTP smoke

@@ -118,3 +118,26 @@ YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA�
 原首次运行的工作流与其所钉的精确脚本、测试及文档仍可在
 [`b0427e97d26113376c78e60862abe3e7f4197544`](https://github.com/timi233/dottttt/tree/b0427e97d26113376c78e60862abe3e7f4197544)
 只读核对。现在的入口绑定和脚本不再匹配旧作业的源文件钉扎；不重跑历史作业。
+
+### 快捷方式阶段定位与只读替代检查
+
+[定位复核运行](https://github.com/timi233/dottttt/actions/runs/50676939100/job/156373569019)
+（`892af20a83d2dfcff14da0318bb095c097d9602f`）进入 `shortcut` 后报 `timeout`。
+此前安装器已正常退出，默认程序文件和当前 Profile 的用户级注册已核对；尚未进入
+`initial_launch`。现场只定位到原先 PowerShell / WScript 子进程整体受 20 秒限制的步骤，
+不能判断是脚本宿主启动还是对象读取阻塞，也不能算已启动 EXE。
+
+测试候选只替换该子进程。沿用真实原生 Profile、现有路径检查和 20 秒时限；
+子进程在同一 Profile 中自行定位固定的 `Dottttt.lnk` 与 `Dottttt.exe`，
+不接受目标参数，不扩展或使用快捷方式返回的路径。以
+[IPersistFile::Load](https://learn.microsoft.com/windows/win32/api/objidl/nf-objidl-ipersistfile-load)
+只读取得数据，读取
+[IShellLinkW 原始目标](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getpath)
+和[参数](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getarguments)；
+只接受与预定目标逐字相同且参数为空。不调用 Resolve、ShellExecute 或保存，退出只给固定状态码。
+只有检查成功才允许随后验证独立选定的普通 EXE；不声称点击了开始菜单或通过 Windows 原生验收。
+
+可在已审查的 Windows 测试节点独立运行
+`python -B -m unittest -v windows.test_read_default_shortcut.NativeShortcut`。
+它只在新建临时目录内生成合成链接，测试空参正确目标、非空参及不同本机目标，并核对原文件未改；
+不触碰默认安装目录，不启动任何目标。两个历史一次性工作流保持不变且不重跑。

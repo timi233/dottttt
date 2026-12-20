@@ -248,7 +248,7 @@ class RedactedStages(unittest.TestCase):
         self.assertEqual(rows[-1]["result"], "blocked_native_baseline")
         fake.wait.assert_called_once_with(timeout=120)
 
-    def test_shortcut_child_error_has_separate_phase_and_never_prints_its_argv(self):
+    def test_shortcut_child_has_fixed_command_and_same_twenty_second_deadline(self):
         @contextmanager
         def registry(hive, *_args, **_kwargs):
             if hive == 2:
@@ -258,17 +258,31 @@ class RedactedStages(unittest.TestCase):
         profile = baseline._Profile(Path("real-local"), Path("real-programs"), Path("real-home"))
         winreg = SimpleNamespace(KEY_WOW64_64KEY=64, KEY_WOW64_32KEY=32,
                                  HKEY_LOCAL_MACHINE=2, HKEY_CURRENT_USER=1, KEY_READ=8, OpenKey=registry)
-        failure = subprocess.CalledProcessError(1, ["private-fixture/shortcut"], stderr="private-fixture")
+        env = {"SystemRoot": "valid", "USERPROFILE": str(profile.home)}
+        deadline = subprocess.TimeoutExpired(["private-fixture/native shortcut"], 20)
+        cases = ((deadline, "timeout", "blocked_native_baseline"),
+                 (None, "refused", "blocked_shortcut_verification"))
+        for failure, kind, result in cases:
+            with self.subTest(kind=kind), patch.dict(sys.modules, {"winreg": winreg}), \
+                 patch.object(baseline.preflight, "safe_paths", return_value=SimpleNamespace(st_mode=stat.S_IFREG)), \
+                 patch.object(baseline.subprocess, "run", return_value=SimpleNamespace(returncode=2),
+                              side_effect=failure) as child:
+                code, rows = self.run_diagnostic(lambda: baseline._installed_target(profile, env))
+            self.assertEqual(code, 2)
+            self.assertEqual([row["phase"] for row in rows],
+                             ["installed_paths", "installed_registration", "shortcut", "shortcut"])
+            self.assertEqual(rows[-1]["failure_kind"], kind)
+            self.assertEqual(rows[-1]["result"], result)
+            child.assert_called_once_with(
+                [sys.executable, "-I", "-S", "-B",
+                 str(baseline.installer_identity.ROOT / "windows" / "read_default_shortcut.py")],
+                env=env, cwd=profile.home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, close_fds=True, timeout=20)
+
         with patch.dict(sys.modules, {"winreg": winreg}), \
              patch.object(baseline.preflight, "safe_paths", return_value=SimpleNamespace(st_mode=stat.S_IFREG)), \
-             patch.object(baseline.subprocess, "run", side_effect=failure) as child:
-            code, rows = self.run_diagnostic(lambda: baseline._installed_target(profile, {"SystemRoot": "valid"}))
-        self.assertEqual(code, 2)
-        self.assertEqual([row["phase"] for row in rows],
-                         ["installed_paths", "installed_registration", "shortcut", "shortcut"])
-        self.assertEqual(rows[-1]["failure_kind"], "child_command")
-        self.assertEqual(child.call_args.kwargs["timeout"], 20)
-        self.assertIs(child.call_args.kwargs["stderr"], subprocess.DEVNULL)
+             patch.object(baseline.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(baseline._installed_target(profile, env), profile.installed / "Dottttt.exe")
 
     def test_owned_cleanup_diagnostics_preserve_first_service_failure_kind(self):
         fake = Mock(pid=624)
