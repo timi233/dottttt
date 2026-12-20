@@ -113,11 +113,20 @@ def _checked_close(api, handle):
         raise C.WinError(C.get_last_error())
 
 
-@contextmanager
 def _held_vendor(api, parent, *, checked_close=False, include_parent_handle=False, create_right=0x2):
-    drive, parts = _local_shape(str(parent))
-    if parts[-1] != "Dottttt" or not api.fixed_ntfs(drive):
+    _, parts = _local_shape(str(parent))
+    if parts[-1] != "Dottttt":
         raise ValueError("invalid vendor directory")
+    return _held_creation_parent(api, parent, checked_close=checked_close,
+                                 include_parent_handle=include_parent_handle, create_right=create_right)
+
+
+@contextmanager
+def _held_creation_parent(api, parent, *, checked_close=False, include_parent_handle=False, create_right=0x2):
+    """Pin an already chosen local parent under the unchanged ACL policy."""
+    drive, parts = _local_shape(str(parent))
+    if not api.fixed_ntfs(drive):
+        raise ValueError("invalid creation parent")
     with ExitStack() as stack:
         opened, name, sid = [], drive, api.user_sid()
         for i in range(len(parts) + 1):

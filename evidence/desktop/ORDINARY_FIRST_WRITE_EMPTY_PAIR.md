@@ -40,22 +40,30 @@ interruption without adopting empty leaves, and obtain independent installed
 evidence. Do not relax the existing zero-byte guard or copy the scratch
 authorization/authorizer into the app.
 
-## Unactivated product seam
+## Unactivated staged product seam
 
 [`windows_ordinary_fresh_storage.py`](../../windows_ordinary_fresh_storage.py)
-reuses the same no-replace native operations and keeps an independent
-ordinary storage context through all five SQLite closes, including
-partial-construction failure. It requires an already existing, verified
-`Dottttt` vendor directory under matching Windows KnownFolder/launcher paths
-and exclusively creates a new `data` directory. An existing `data` is
-never opened as a fallback or ACL-edited. Neither normal startup nor any
-phone or transport adapter imports this seam. No workflow or installer was
-changed.
+holds the matching Windows KnownFolder while creating a missing vendor
+directory with a protected current-owner descriptor. An existing final
+`data` is checked for presence only and is not opened or changed. A new
+private `.ordinary-unpublished-*` sibling contains both files and the
+complete ordinary schema before the conventional name exists. Interruption
+leaves only the separate stage. An explicit retry uses a new stage and does
+not adopt or delete the previously abandoned one.
 
-Before using it in `serve`, separately verify vendor creation for a genuine
-first install, refusal/recovery for interruptions (including the gap before
-the lease file exists and after some schema commits but before readiness),
-owned-listener gating, and the lifetime of workers and stores in the actual
-installed executable. The existing ordinary restart check is unchanged and
-a visible path is not proof of a completed fresh start. Continue to require
-separately observed native installation and phone authorization.
+After all five staging SQLite connections and the native child handles
+close, the existing same-volume Windows move publishes without replacement.
+The vendor remains held, but **child-handle custody is not continuous across
+the move**. The final directory, main and lease must have this invocation's
+recorded identities. The checked main header must still be clean before any
+final SQLite open. Final reacquisition failure yields no store and never
+removes or changes the already published files. All final SQLite
+connections close before final native handles are released.
+
+Native validation is intended only under the Windows CI runner's disposable
+temporary directory. POSIX exercises real SQLite and filesystem ordering with
+substituted native handles, not Windows ACLs or rename semantics. No ordinary
+launcher, installer, user setting or transport calls this seam. Before
+activation require native and installed evidence for the non-elevated profile,
+owned-listener gating, interruption, and orderly background shutdown. This
+helper grants no pairing, connection, migration or release authority.
