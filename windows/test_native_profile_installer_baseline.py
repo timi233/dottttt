@@ -133,12 +133,37 @@ class OneTimeOptIn(unittest.TestCase):
         invalid = (([hashes.strip() + (" " + "c" * 40)], "blocked_checkout"),
                    ([hashes, "Reviewed without explicit opt-in\n"], "blocked_checkout"),
                    ([hashes, title, delta + "windows_launcher.py\n"], "blocked_one_time_diff"),
+                   ([hashes, title, delta.replace(baseline._WORKFLOW, ".github/workflows/ordinary-data-native-once.yml")],
+                    "blocked_one_time_diff"),
                    ([hashes, title, delta, " M windows_launcher.py\n"], "blocked_checkout"))
         for log, reason in invalid:
             with self.subTest(reason=reason, log=log), \
                  patch.object(baseline.subprocess, "check_output", side_effect=log):
                 with self.assertRaisesRegex(baseline.Refusal, reason):
                     baseline._checkout_state(_COMMIT)
+
+    def test_diagnostic_review_binding_is_distinct_from_archived_attempt(self):
+        self.assertEqual(baseline._PARENT, "4dd614a931ec9c8690bbef8245ebbe6e6d450e47")
+        self.assertEqual(baseline._JOB, "native_profile_installer_stage_diagnosis")
+        self.assertEqual(baseline._WORKFLOW, ".github/workflows/native-profile-stages-once-4dd614a.yml")
+        self.assertEqual(baseline._OPT_IN, "Run native-profile installer stage diagnosis once")
+        self.assertNotIn(".github/workflows/native-profile-baseline-once-581e2b0.yml", baseline._ALLOWED_DELTA)
+        archived = self.event()
+        archived["before"] = "581e2b0367d775a59c0bf69dca5687b08ffe8c20"
+        for row in (archived["head_commit"], archived["commits"][0]):
+            row["message"] = "Run native-profile installer baseline once"
+        self.assertFalse(baseline._matching_push(archived, _COMMIT))
+        for update in (
+            {"GITHUB_RUN_ATTEMPT": "2"},
+            {"GITHUB_WORKFLOW_REF": f"{baseline._REPO}/.github/workflows/native-profile-baseline-once-581e2b0.yml@{baseline._REF}"},
+        ):
+            with self.subTest(update=update), patch.object(baseline, "os", SimpleNamespace(environ={
+                    "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_WORKFLOW_REF": f"{baseline._REPO}/{baseline._WORKFLOW}@{baseline._REF}", **update,
+            })), patch.object(baseline.preflight, "fixed_windows_path") as path:
+                with self.assertRaisesRegex(baseline.Refusal, "blocked_one_time_context"):
+                    baseline._check_opt_in(_COMMIT)
+                path.assert_not_called()
 
     def test_early_native_profile_preflight_cannot_install(self):
         args = ["--commit", _COMMIT, "--preflight-only"]

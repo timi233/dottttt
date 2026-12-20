@@ -28,12 +28,14 @@ from windows import installer_identity, windows_smoke as smoke
 
 
 _PORT = 8765
-_JOB = "native_profile_installer_baseline"
+# This is the reviewed diagnostic lane, not a reusable or archived baseline.
+# The earlier inputs remain inspectable at their original commit; never rerun that job.
+_JOB = "native_profile_installer_stage_diagnosis"
 _REPO = "timi233/dottttt"
 _REF = "refs/heads/feat/dot-benchmark"
-_PARENT = "581e2b0367d775a59c0bf69dca5687b08ffe8c20"
-_WORKFLOW = ".github/workflows/native-profile-baseline-once-581e2b0.yml"
-_OPT_IN = "Run native-profile installer baseline once"
+_PARENT = "4dd614a931ec9c8690bbef8245ebbe6e6d450e47"
+_WORKFLOW = ".github/workflows/native-profile-stages-once-4dd614a.yml"
+_OPT_IN = "Run native-profile installer stage diagnosis once"
 _ALLOWED_DELTA = frozenset((
     _WORKFLOW, "windows/native_profile_installer_baseline.py",
     "windows/test_native_profile_installer_baseline.py",

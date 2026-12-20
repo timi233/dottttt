@@ -101,3 +101,20 @@ YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA�
 全新的单次任务，锁审核时最新的准确父提交、单一 opt-in 提交、首个 attempt、仅新增工作流
 及审过的源文件哈希，同一真实可丢弃 Profile 和同 SHA 安装器；不要复用旧运行、放宽护栏、
 触碰现实用户设备或从诊断改动推断产品私有工作区已就绪。
+
+### 一次性定位复核（候选，不复用历史入口）
+
+独立入口 [`native-profile-stages-once-4dd614a.yml`](../../.github/workflows/native-profile-stages-once-4dd614a.yml) 只负责定位首次
+原生 Profile 验收的阻塞阶段，成功判据未变。唯一父提交为 `4dd614a931ec9c8690bbef8245ebbe6e6d450e47`；
+维护人核对候选后，只有以 `Run native-profile installer stage diagnosis once` 作精确标题、
+把这一个提交正常向前推至 `feat/dot-benchmark` 时，才允许首个 attempt 执行
+`native_profile_installer_stage_diagnosis`。普通评审标题仅保留候选；若分支已前进就停，不倒回，
+不改旧任务，不自动重试。精确白名单仅含新工作流、入口绑定、绑定回归和本说明，
+工作流另钉住这三个非工作流文件的 Git blob。继续使用一台独立的 `windows-2025`
+云端 VM 及其原生 Profile、现有固定构建步骤和同提交安装器；不签名、不上传、不发布。
+唯一对照是本机回环上的一条合成会话，不新增接口、不使用凭据、真实模型或任何用户设备。
+阶段、错误分类与收尾仍按前节脱敏输出；无论结果如何，都不代替标准用户、私有托管、手机或发布验收。
+
+原首次运行的工作流与其所钉的精确脚本、测试及文档仍可在
+[`b0427e97d26113376c78e60862abe3e7f4197544`](https://github.com/timi233/dottttt/tree/b0427e97d26113376c78e60862abe3e7f4197544)
+只读核对。现在的入口绑定和脚本不再匹配旧作业的源文件钉扎；不重跑历史作业。
