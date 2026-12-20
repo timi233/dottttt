@@ -1,0 +1,49 @@
+# 普通 Windows 安装：真实一次性 Profile 的准入方案
+
+核对基线：`21930970ec6c90c7ecfb6346066e0a6fe6beff0e`。本方案没有运行安装包、创建 Windows 用户、改变现有工作流或启用候选存储。旧的安装与 NTFS 源码验证保留；它们不替代此方案。
+
+## 两层不混用
+
+| 层级 | 可验证 | 不可替代 |
+| --- | --- | --- |
+| 专用 GitHub 托管 Windows 任务的原生 Profile | 每个任务使用新的 VM，可让安装程序和普通 EXE 使用该 VM 自己加载的非真人测试 Profile。无须额外创建用户或传口令；需在任务实际读回 KnownFolder 和应用默认路径。 | 当前安装任务是 `windows-2025`，即 Windows Server 2025；GitHub 文档还明确普通 Windows 托管 VM 默认以管理员运行且 UAC 关闭。不能当作非提权 Windows 客户端验收。 |
+| 已获准的 Windows 11 x64 一次性云端测试桌面 | 由**已配置**的本地标准 QA 用户测试普通安装、首启、退出重启；每轮从新来宾 Profile 或未使用的快照启动，不使用任一真人账户。 | 不代表用户电脑、真机配对、通用模型或发布通过。没有现成场地就标记未做；不临时新增付费资源、账号、口令、策略或远程访问。 |
+
+来源：[GitHub 托管 VM 与管理员权限](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges)、[GitHub 官方 runner-images 的系统类型](https://github.com/actions/runner-images/blob/main/README.md)、[Microsoft Windows 客户端与服务器产品类型](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/content/wdm/ns-wdm-_osversioninfoexw)。[只读客户端前检](windows_target_preflight.py) 还会在非工作站类型中先返回 `unsupported_windows_client`，在 Session 0 或提升令牌下也停止。因此标准 GitHub Server runner 无法通过该现有客户端门槛，即使某次同 SID 受限令牌启动成功。仓库[既有受限令牌探针](../../WINDOWS_WATCH_EVIDENCE_NEXT.md) 不是第二个真实 Profile，也没有通过其受限启动对照；本方案不重跑该探针来替代。
+
+[现有测试](../../windows/windows_smoke.py) 显式给 Inno 传 `/DIR` 并覆盖 EXE 的 `LOCALAPPDATA`，而[普通候选的检查](../../mobile_windows_private_workspace.py) 要求原生 `SHGetKnownFolderPath(FOLDERID_LocalAppData, ..., NULL)` 与继承的字符串完全一致。NULL 指当前 Windows 用户；不能让临时文件夹、环境覆盖、硬编码路径、注册表重定向或测试实现代替已加载的 Profile。[Microsoft API 文档](https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
+[Inno 配置](../../windows/Dottttt.iss) 为 `PrivilegesRequired=lowest` 和用户级默认位置；它决定安装模式，而**并不把已经持有管理员权限的进程降权**。[Inno 安装模式说明](https://jrsoftware.org/inno-setup/documentation/topic_admininstallmode.htm)
+
+## 第一步：专用托管任务，先做原生 Profile 对照
+
+1. 另开一轮独立的全新 Windows 托管任务，不在已经执行过当前安装烟测的任务接着安装。仅承载同一提交、同一已核验构建的测试工件；保留来源与摘要独立比对。若已有工作流不提供授权的私有工件传递，则在此专用机器使用原有受控构建方式生成同提交工件，记录新产物自己的摘要，不把两个独立构建当成字节相同。只给代码读取权限，不把仓库凭据、密钥、支付资料、用户浏览器 Profile 或账户传入安装进程；不新增公开附件或发布。本方案不调度这轮。
+2. 在未来任务只读记录实际操作系统类型、交互 Session 是否非零、当前令牌是否提升、测试目录是否位于固定 NTFS 盘、原生 KnownFolder 是否逐字符等于进程继承的 `LOCALAPPDATA`，只输出状态或布尔值，不输出 SID、用户、绝对路径和原始错误。验证 Start Menu 用同一个已加载 Profile，安装器、其子进程和后续 EXE 的令牌用户、会话及原生 Profile 一致；若无法确认则停止。只剔除不必要的令牌/凭据环境变量；不得替换原来的 `USERPROFILE`、`LOCALAPPDATA`、AppData 和桌面会话。当前真实 profile 路径匹配可先在**已核验的专用任务**中运行以下只读短探针；它不代替其余准入条件：
+
+   ```python
+   import os
+   from mobile_windows_private_workspace import _known_local_data
+   from mobile_windows_private_acl import _Native, _local_shape
+
+   try:
+       known = _known_local_data()
+       drive, _parts = _local_shape(known)
+       matched = known == os.environ.get("LOCALAPPDATA")
+       fixed = matched and _Native().fixed_ntfs(drive)
+   except (OSError, AttributeError, ValueError):
+       matched = fixed = False
+   print("known_folder_match=" + str(matched).lower())
+   print("fixed_ntfs=" + str(fixed).lower())
+   raise SystemExit(0 if matched and fixed else 2)
+   ```
+
+3. 在实际路径中只观察不存在性：`%LOCALAPPDATA%\Programs\Dottttt`、`%LOCALAPPDATA%\Dottttt`、实际 Start Menu 应用组、卸载记录，以及默认回环端口的冲突快照。现有 [只读前检](windows_target_preflight.py) 中有关 KnownFolder、注册和端口的单项检查可复用；不要把 Server 上运行时提前退出的客户端前检改成成功。如果发现任一历史对象或 OS/路径不确定，只报告阻塞，不删除、不改 ACL、不换端口、不预建数据目录。
+4. 在授权的独立任务中运行自己的真实 Inno 安装包，保留默认路径、开始菜单和当前账号，不用 `/DIR`、`/ALLUSERS` 或管理员启动覆盖。通过正常 Start Menu 项启动普通 EXE，无启动模型、手机或自定义配置。启动前再次确认安装程序未提前创建数据目录。验证普通窗口出现、只监听应用自己的回环端口，至少一个合成会话在干净退出和重启后仍为同一内部标识；卸载实例只核对本次程序及用户级注册清除，合成数据按产品约定保留，不做目录清扫。当前暂存创建模块并未接到普通安装入口，因此本任务即使通关也只得到 `native_profile_installer_baseline`；不得把缺少私有工作区证明改写为成功。非提权、客户端和首次写入前持有须另列。
+5. 来宾任务仅在已授权网络安排下运行，业务流程不使用外网、真实模型、手机号、配对、证书或客户数据；隔离的命名 Profile 不等于没有网络。普通 GitHub 托管 runner 需要连接其编排服务。不在作业里切防火墙、改 NIC、改机器策略或为测试关闭安全防护。
+
+## 第二步：真正非提权 Windows 客户端的替代路径
+
+首选已经可用的一次性 Windows 11 x64 云端测试桌面或预置快照：标准 QA 用户已进入交互会话，现有授权自动化可以控制；不用添加用户、获取密码、切换真实账号或改全局配置。可用性不明就停，不能让真人电脑充当实验下一站。用既有 [只读客户端前检](README.md) 对候选摘要、默认路径、会话、未提升令牌和系统类型要求全绿，再按上一节同一实际安装入口执行。发布前还需独立证明写入前持有与后台有序停止，不能从安装后 ACL 反推。
+
+若**已启用**的 Windows Sandbox 可由授权机器使用，Microsoft 支持每次启动一个新的可丢弃来宾，并可在 `.wsb` 关闭网络、剪贴板、只读挂载本次工件；仅作第二隔离验证场地，不能先假定默认来宾用户通过标准用户令牌检查。不为本任务启用宿主 Windows 功能，也不把它假设成标准 GitHub Windows runner 的现成功能。[Microsoft Sandbox 概述](https://learn.microsoft.com/en-us/windows/security/threat-protection/windows-sandbox/windows-sandbox-overview)；[Microsoft 隔离配置](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)。
+
+只允许运行记录枚举 `blocked_profile_mismatch`、`blocked_existing_target`、`blocked_target_client_or_token`、`native_profile_installer_baseline` 或经过另审验收的目标环境结果，附提交、安装摘要和脱敏阶段。没有验证前默认 `not_run`，不凭 runner 总览或窗口标题宣布完成。
