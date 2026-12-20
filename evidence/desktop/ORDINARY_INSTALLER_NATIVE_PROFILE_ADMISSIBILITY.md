@@ -40,6 +40,29 @@
 4. 在授权的独立任务中运行自己的真实 Inno 安装包，保留默认路径、开始菜单和当前账号，不用 `/DIR`、`/ALLUSERS` 或管理员启动覆盖。通过正常 Start Menu 项启动普通 EXE，无启动模型、手机或自定义配置。启动前再次确认安装程序未提前创建数据目录。验证普通窗口出现、只监听应用自己的回环端口，至少一个合成会话在干净退出和重启后仍为同一内部标识；卸载实例只核对本次程序及用户级注册清除，合成数据按产品约定保留，不做目录清扫。当前暂存创建模块并未接到普通安装入口，因此本任务即使通关也只得到 `native_profile_installer_baseline`；不得把缺少私有工作区证明改写为成功。非提权、客户端和首次写入前持有须另列。
 5. 来宾任务仅在已授权网络安排下运行，业务流程不使用外网、真实模型、手机号、配对、证书或客户数据；隔离的命名 Profile 不等于没有网络。普通 GitHub 托管 runner 需要连接其编排服务。不在作业里切防火墙、改 NIC、改机器策略或为测试关闭安全防护。
 
+### 可运行的托管入口（当前没有 workflow 调用）
+
+[独立脚本](../../windows/native_profile_installer_baseline.py) 只承认未来经批准的专用
+`workflow_dispatch` 任务 `native_profile_installer_baseline`、GitHub-hosted Windows Server 2025
+x64（build 26100）、相同仓库与功能分支、干净的同 SHA 检出，以及原有
+`windows.installer_identity stage` 的构建候选。不在现有 `installed_app` 或自托管机器补跑。
+将独立构建步骤产生的 SHA-256 传入，不临时改变 `LOCALAPPDATA` 或 `USERPROFILE`：
+
+```powershell
+python -E -B -m windows.native_profile_installer_baseline --commit "$env:GITHUB_SHA" --expected-sha256 "$ExpectedSha256"
+```
+
+脚本先拒绝原生路径不匹配、默认目标/注册已存在、端口已占用及不属于专属任务的上下文。
+保留安装文件原生只读共享句柄直到默认 Inno 退出，剔除下游进程的凭据/应用覆盖变量；
+不以任一不同令牌启动安装，将自己、安装器外层进程和两次实际 EXE 的用户 SID/会话/提升状态
+在内存中核对，不记录这些值。只读取安装后的默认 Start Menu 链接，解析后直接启动与之
+完全相同、无任何参数的默认目标，以拥有可检查与关闭的 PID；这不声称已通过真实菜单点击
+或观察到 Inno 的每个内部进程。实际测试只创建一条无模型的合成会话，关闭自己的窗口并
+确认默认端口释放，再从同一原生 Profile 重启并确认同一会话标识。未验证卸载；用独立来宾
+回收本次 Profile 而非测试脚本删除文件。通过只记录 `native_profile_installer_baseline`，
+明确 `standard_user`、`private_custody`、`phone` 和 `release_ready` 均为 false。
+目前未进行原生运行；可移植单测验证入口的拒绝和调用契约，不替代该任务。
+
 ## 第二步：真正非提权 Windows 客户端的替代路径
 
 首选已经可用的一次性 Windows 11 x64 云端测试桌面或预置快照：标准 QA 用户已进入交互会话，现有授权自动化可以控制；不用添加用户、获取密码、切换真实账号或改全局配置。可用性不明就停，不能让真人电脑充当实验下一站。用既有 [只读客户端前检](README.md) 对候选摘要、默认路径、会话、未提升令牌和系统类型要求全绿，再按上一节同一实际安装入口执行。发布前还需独立证明写入前持有与后台有序停止，不能从安装后 ACL 反推。
