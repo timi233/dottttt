@@ -40,28 +40,39 @@
 4. 在授权的独立任务中运行自己的真实 Inno 安装包，保留默认路径、开始菜单和当前账号，不用 `/DIR`、`/ALLUSERS` 或管理员启动覆盖。通过正常 Start Menu 项启动普通 EXE，无启动模型、手机或自定义配置。启动前再次确认安装程序未提前创建数据目录。验证普通窗口出现、只监听应用自己的回环端口，至少一个合成会话在干净退出和重启后仍为同一内部标识；卸载实例只核对本次程序及用户级注册清除，合成数据按产品约定保留，不做目录清扫。当前暂存创建模块并未接到普通安装入口，因此本任务即使通关也只得到 `native_profile_installer_baseline`；不得把缺少私有工作区证明改写为成功。非提权、客户端和首次写入前持有须另列。
 5. 来宾任务仅在已授权网络安排下运行，业务流程不使用外网、真实模型、手机号、配对、证书或客户数据；隔离的命名 Profile 不等于没有网络。普通 GitHub 托管 runner 需要连接其编排服务。不在作业里切防火墙、改 NIC、改机器策略或为测试关闭安全防护。
 
-### 可运行的托管入口（当前没有 workflow 调用）
+### 可运行的一次性托管入口（须明确 opt-in）
 
-[独立脚本](../../windows/native_profile_installer_baseline.py) 只承认未来经批准的专用
-`workflow_dispatch` 任务 `native_profile_installer_baseline`、GitHub-hosted Windows Server 2025
-x64（build 26100）、相同仓库与功能分支、干净的同 SHA 检出，以及原有
-`windows.installer_identity stage` 的构建候选。不在现有 `installed_app` 或自托管机器补跑。
-将独立构建步骤产生的 SHA-256 传入，不临时改变 `LOCALAPPDATA` 或 `USERPROFILE`：
+Git 远端 HEAD 指向 `main`（本次核对为 `46a01e62…`），默认分支没有任何
+`.github/workflows` 文件。GitHub 只允许默认分支已有的 workflow 接收
+`workflow_dispatch`，改 feature ref 不能绕过。因此本轮新增独立的
+[一次性工作流](../../.github/workflows/native-profile-baseline-once-581e2b0.yml)，
+不修改、不重跑原来的 `ordinary-data-native-once.yml`。
+[GitHub 手动触发前置条件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
 
-```powershell
-python -E -B -m windows.native_profile_installer_baseline --commit "$env:GITHUB_SHA" --expected-sha256 "$ExpectedSha256"
-```
+只有维护人审过后一次性显式选择运行，才把初始候选提交标题改为
+`Run native-profile installer baseline once`。必须保留唯一父提交
+`581e2b0367d775a59c0bf69dca5687b08ffe8c20`，且将**该一个提交**推到
+`timi233/dottttt` 的 `feat/dot-benchmark`。不要和其他产品修改合并推送。
+YAML 在申请托管机前核对仓库、分支、事件、旧提交、新 SHA、提交标题前缀与首次尝试；
+脚本再验证真实 push event、精确标题、一次提交、同一检出 HEAD、唯一父提交、干净工作区和
+四个精确变更文件。普通评审提交标题不会启动；双提交、force、重跑、以后推进的提交与
+手动 dispatch 都不会过门。该限制假设分支正常向前推进；不得把分支倒回专门重放。
 
-脚本先拒绝原生路径不匹配、默认目标/注册已存在、端口已占用及不属于专属任务的上下文。
-保留安装文件原生只读共享句柄直到默认 Inno 退出，剔除下游进程的凭据/应用覆盖变量；
-不以任一不同令牌启动安装，将自己、安装器外层进程和两次实际 EXE 的用户 SID/会话/提升状态
-在内存中核对，不记录这些值。只读取安装后的默认 Start Menu 链接，解析后直接启动与之
-完全相同、无任何参数的默认目标，以拥有可检查与关闭的 PID；这不声称已通过真实菜单点击
-或观察到 Inno 的每个内部进程。实际测试只创建一条无模型的合成会话，关闭自己的窗口并
-确认默认端口释放，再从同一原生 Profile 重启并确认同一会话标识。未验证卸载；用独立来宾
-回收本次 Profile 而非测试脚本删除文件。通过只记录 `native_profile_installer_baseline`，
-明确 `standard_user`、`private_custody`、`phone` 和 `release_ready` 均为 false。
-目前未进行原生运行；可移植单测验证入口的拒绝和调用契约，不替代该任务。
+前检在安装器构建前运行，只检查原生 KnownFolder、固定 NTFS、默认目标与端口是否清空，
+以及专属 Windows Server 2025 x64 的当前管理员交互上下文。Hosted runner 是否给该任务
+可用的非零桌面 Session 尚未验证；若是 Session 0、找不到窗口、权限或 Profile 不明，
+报告阻塞，不以改 token、改环境、换用户、启动服务或采用历史烟测代替。没有现成 Inno
+编译器就停；构建沿用原 CI 的 PyInstaller 固定版本。工件由同提交构建并独立记录 SHA-256；
+脚本在实际安装前再验一次文件和临时机器状态，无上传、无外部业务端点、无模型调用。
+
+[验证脚本](../../windows/native_profile_installer_baseline.py) 保留安装文件原生只读共享
+句柄直至默认 Inno 退出，剔除下游进程的凭据和应用覆盖变量。它不会变换本机登录用户；
+它在内存中核对自身、安装器外层进程和两个实际 EXE 的 SID、会话和提升状态，不打印这些值。
+只读取默认 Start Menu 链接，直接启动其精确、无参数目标以便拥有 PID；不声称实际菜单点击、
+所有 Inno 子进程或卸载已验证。验证只创建一条无模型的合成会话，关闭本次窗口并核对原端口释放，
+然后普通重启以确认同一会话。不自行删除 Profile，由独立 VM 回收。成功只记
+`native_profile_installer_baseline`，标准用户、私有托管、手机和发布四项仍为 false。
+本改动不自行推送或触发；托管结果尚未取得。
 
 ## 第二步：真正非提权 Windows 客户端的替代路径
 

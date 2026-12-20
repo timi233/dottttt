@@ -30,6 +30,14 @@ _PORT = 8765
 _JOB = "native_profile_installer_baseline"
 _REPO = "timi233/dottttt"
 _REF = "refs/heads/feat/dot-benchmark"
+_PARENT = "581e2b0367d775a59c0bf69dca5687b08ffe8c20"
+_WORKFLOW = ".github/workflows/native-profile-baseline-once-581e2b0.yml"
+_OPT_IN = "Run native-profile installer baseline once"
+_ALLOWED_DELTA = frozenset((
+    _WORKFLOW, "windows/native_profile_installer_baseline.py",
+    "windows/test_native_profile_installer_baseline.py",
+    "evidence/desktop/ORDINARY_INSTALLER_NATIVE_PROFILE_ADMISSIBILITY.md",
+))
 _FLAGS = ("/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART")
 _INHERITED_OS = (
     "SystemRoot", "WINDIR", "SystemDrive", "PATH", "ComSpec",
@@ -62,6 +70,54 @@ class _Profile:
         return self.programs / "Dottttt"
 
 
+def _matching_push(payload, commit):
+    if not isinstance(payload, dict) or not re.fullmatch("[a-f0-9]{40}", commit) or commit == _PARENT:
+        return False
+    if (payload.get("ref") != _REF or payload.get("before") != _PARENT or payload.get("after") != commit
+            or any(payload.get(field) is not False for field in ("created", "deleted", "forced"))):
+        return False
+    repository, head, commits = (payload.get(key) for key in ("repository", "head_commit", "commits"))
+    if (not isinstance(repository, dict) or repository.get("full_name") != _REPO
+            or repository.get("default_branch") != "main"
+            or not isinstance(head, dict) or head.get("id") != commit
+            or not isinstance(commits, list) or len(commits) != 1
+            or not isinstance(commits[0], dict) or commits[0].get("id") != commit):
+        return False
+    message = head.get("message")
+    return (isinstance(message, str) and message.splitlines()[:1] == [_OPT_IN]
+            and commits[0].get("message") == message)
+
+
+def _check_opt_in(commit):
+    if (os.environ.get("GITHUB_RUN_ATTEMPT") != "1" or os.environ.get("GITHUB_EVENT_NAME") != "push"
+            or os.environ.get("GITHUB_WORKFLOW_REF") != f"{_REPO}/{_WORKFLOW}@{_REF}"):
+        raise Refusal("blocked_one_time_context")
+    path = preflight.fixed_windows_path(os.environ.get("GITHUB_EVENT_PATH", ""))
+    runner_temp = preflight.fixed_windows_path(os.environ.get("RUNNER_TEMP", ""))
+    if not path.is_relative_to(runner_temp):
+        raise Refusal("blocked_one_time_event_file")
+    info = preflight.safe_paths(path)
+    if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= 1024 * 1024:
+        raise Refusal("blocked_one_time_event_file")
+    if not _matching_push(json.loads(path.read_bytes()), commit):
+        raise Refusal("blocked_one_time_event")
+
+
+def _checkout_state(commit):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=installer_identity.ROOT,
+                                       text=True, stderr=subprocess.DEVNULL, timeout=15)
+
+    if (git("rev-list", "--parents", "-n", "1", "HEAD").split() != [commit, _PARENT]
+            or git("show", "-s", "--format=%s", "HEAD").splitlines() != [_OPT_IN]):
+        raise Refusal("blocked_checkout")
+    delta = git("diff", "--name-only", "--no-renames", _PARENT, commit).splitlines()
+    if len(delta) != len(_ALLOWED_DELTA) or set(delta) != _ALLOWED_DELTA:
+        raise Refusal("blocked_one_time_diff")
+    if git("status", "--porcelain=v1", "--untracked-files=normal"):
+        raise Refusal("blocked_checkout")
+
+
 def _admit(commit):
     if (sys.flags.optimize or os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64")
             or not re.fullmatch("[a-f0-9]{40}", commit)):
@@ -69,7 +125,7 @@ def _admit(commit):
     required = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                 "RUNNER_OS": "Windows", "RUNNER_ARCH": "X64", "GITHUB_JOB": _JOB,
                 "GITHUB_REPOSITORY": _REPO, "GITHUB_REF": _REF, "GITHUB_SHA": commit,
-                "GITHUB_EVENT_NAME": "workflow_dispatch"}
+                "GITHUB_EVENT_NAME": "push"}
     if any(os.environ.get(k) != v for k, v in required.items()):
         raise Refusal("blocked_dedicated_runner")
     version = sys.getwindowsversion()
@@ -77,14 +133,8 @@ def _admit(commit):
         raise Refusal("blocked_server_image")
     if Path(os.environ.get("GITHUB_WORKSPACE", "")) != installer_identity.ROOT:
         raise Refusal("blocked_checkout")
-    revision = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=installer_identity.ROOT,
-                              check=True, capture_output=True, text=True, timeout=10).stdout.strip()
-    if revision != commit:
-        raise Refusal("blocked_checkout")
-    dirty = subprocess.run(["git", "status", "--porcelain=v1", "--untracked-files=normal"],
-                           cwd=installer_identity.ROOT, check=True, capture_output=True, timeout=20).stdout
-    if dirty:
-        raise Refusal("blocked_checkout")
+    _check_opt_in(commit)
+    _checkout_state(commit)
 
 
 def _actual_profile(native):
@@ -287,7 +337,7 @@ def _cycle(app, profile, native, identity, env, title, prior=None):
     return prior
 
 
-def run(commit, expected):
+def _profile_admit(commit):
     _admit(commit)
     native = _AppNative()
     profile = _actual_profile(native)
@@ -295,6 +345,11 @@ def run(commit, expected):
     identity = _identity(os.getpid(), native)
     if not identity[2]:
         raise Refusal("blocked_not_baseline_admin")
+    return native, profile, identity
+
+
+def run(commit, expected):
+    native, profile, identity = _profile_admit(commit)
     env = _child_env()
     with _pinned_candidate(commit, expected, native) as (artifact, size):
         temp = preflight.fixed_windows_path(env["TEMP"])
@@ -318,11 +373,18 @@ def run(commit, expected):
 def main(argv=None):
     parser = preflight.PrivateParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--expected-sha256", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--expected-sha256")
+    mode.add_argument("--preflight-only", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if not re.fullmatch("[a-f0-9]{64}", args.expected_sha256) or sys.flags.optimize:
+        if sys.flags.optimize or (not args.preflight_only
+                                  and not re.fullmatch("[a-f0-9]{64}", args.expected_sha256)):
             raise Refusal("blocked_arguments")
+        if args.preflight_only:
+            _profile_admit(args.commit)
+            print('{"result":"native_profile_preflight_only","installed":false}')
+            return 0
         result = run(args.commit, args.expected_sha256)
     except Refusal as exc:
         print(json.dumps({"result": str(exc)}))

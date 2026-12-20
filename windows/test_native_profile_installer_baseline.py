@@ -1,5 +1,6 @@
 """Portable guards and orchestration only; never launches a Windows process."""
 from contextlib import contextmanager, redirect_stdout
+from copy import deepcopy
 import io
 import json
 from pathlib import Path
@@ -78,6 +79,73 @@ class Admission(unittest.TestCase):
                                                            "private_custody", "phone")))
             else:
                 self.assertEqual(code, 2)
+
+
+class OneTimeOptIn(unittest.TestCase):
+    def event(self):
+        head = {"id": _COMMIT, "message": baseline._OPT_IN}
+        return {"before": baseline._PARENT, "after": _COMMIT, "ref": baseline._REF,
+                "created": False, "deleted": False, "forced": False,
+                "repository": {"full_name": baseline._REPO, "default_branch": "main"},
+                "head_commit": head.copy(), "commits": [head.copy()]}
+
+    def test_requires_literal_opt_in_single_fast_forward_and_matches_head_metadata(self):
+        valid = self.event()
+        self.assertTrue(baseline._matching_push(valid, _COMMIT))
+        mutations = (
+            {"before": "c" * 40}, {"after": "c" * 40}, {"ref": "refs/heads/main"},
+            {"created": True}, {"deleted": True}, {"forced": True}, {"forced": None},
+            {"head_commit": None}, {"head_commit": {"id": "c" * 40, "message": baseline._OPT_IN}},
+            {"repository": {"full_name": "other/fork", "default_branch": "main"}},
+            {"commits": []}, {"commits": [valid["commits"][0]] * 2},
+            {"commits": [{"id": _COMMIT, "message": "different first line"}]},
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                self.assertFalse(baseline._matching_push({**valid, **mutation}, _COMMIT))
+        self.assertFalse(baseline._matching_push(valid, "c" * 40))
+        no_opt_in = deepcopy(valid)
+        for row in (no_opt_in["head_commit"], no_opt_in["commits"][0]):
+            row["message"] = baseline._OPT_IN + " later"
+        self.assertFalse(baseline._matching_push(no_opt_in, _COMMIT))
+
+    def test_rerun_manual_dispatch_or_wrong_workflow_do_not_read_event(self):
+        expected = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_WORKFLOW_REF": f"{baseline._REPO}/{baseline._WORKFLOW}@{baseline._REF}"}
+        for change in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_EVENT_NAME": "workflow_dispatch"},
+                       {"GITHUB_WORKFLOW_REF": "old-workflow"}, {"GITHUB_RUN_ATTEMPT": "01"}):
+            with self.subTest(change=change), patch.object(baseline, "os",
+                    SimpleNamespace(environ={**expected, **change})), \
+                 patch.object(baseline.preflight, "fixed_windows_path") as path:
+                with self.assertRaisesRegex(baseline.Refusal, "blocked_one_time_context"):
+                    baseline._check_opt_in(_COMMIT)
+                path.assert_not_called()
+
+    def test_exact_git_parent_head_opt_in_delta_and_clean_tree(self):
+        hashes = f"{_COMMIT} {baseline._PARENT}\n"
+        title = baseline._OPT_IN + "\n"
+        delta = "\n".join(sorted(baseline._ALLOWED_DELTA)) + "\n"
+        with patch.object(baseline.subprocess, "check_output", side_effect=[hashes, title, delta, ""]):
+            baseline._checkout_state(_COMMIT)
+        invalid = (([hashes.strip() + (" " + "c" * 40)], "blocked_checkout"),
+                   ([hashes, "Reviewed without explicit opt-in\n"], "blocked_checkout"),
+                   ([hashes, title, delta + "windows_launcher.py\n"], "blocked_one_time_diff"),
+                   ([hashes, title, delta, " M windows_launcher.py\n"], "blocked_checkout"))
+        for log, reason in invalid:
+            with self.subTest(reason=reason, log=log), \
+                 patch.object(baseline.subprocess, "check_output", side_effect=log):
+                with self.assertRaisesRegex(baseline.Refusal, reason):
+                    baseline._checkout_state(_COMMIT)
+
+    def test_early_native_profile_preflight_cannot_install(self):
+        args = ["--commit", _COMMIT, "--preflight-only"]
+        with patch.object(baseline, "_profile_admit") as admit, \
+             patch.object(baseline, "run", side_effect=AssertionError("no install on preflight")) as install, \
+             redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(baseline.main(args), 0)
+        admit.assert_called_once_with(_COMMIT)
+        install.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue()), {"result": "native_profile_preflight_only", "installed": False})
 
 
 class BaselineCommands(unittest.TestCase):
