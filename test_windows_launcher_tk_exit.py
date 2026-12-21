@@ -151,15 +151,41 @@ class WindowsLauncherTkExit(unittest.TestCase):
             port = free.getsockname()[1]
         local = LocalAPI(port)
         draft = "这一条还没有发送"
-        errors, hints = [], []
+        errors = []
+        hint = ("关闭助手窗口只会收起，Web 和提醒仍可用。\n"
+                "关闭此服务窗口或点击「退出本机服务」，则停止服务。")
         phase = "select"
         build = launcher.InstalledWindow
         limit = monotonic() + 8
 
+        waiting_for = {}
+
+        def visible_control(box, kind, caption):
+            matches = [item for item in box.winfo_children()
+                       if isinstance(item, kind) and str(item.cget("text")) == caption]
+            self.assertEqual(len(matches), 1, f"expected one service-window control: {caption!r}")
+            item = matches[0]
+            if not item.winfo_viewable():
+                waiting_for[caption] = "not mapped"
+                return None
+            # A mapped widget may still be undersized, or clipped by an ancestor.
+            w, h = item.winfo_width(), item.winfo_height()
+            if w < item.winfo_reqwidth() or h < item.winfo_reqheight():
+                waiting_for[caption] = f"undersized: {w}x{h}"
+                return None
+            for parent in (box, box.winfo_toplevel()):
+                x = item.winfo_rootx() - parent.winfo_rootx()
+                y = item.winfo_rooty() - parent.winfo_rooty()
+                if x < 0 or y < 0 or x + w > parent.winfo_width() or y + h > parent.winfo_height():
+                    waiting_for[caption] = f"clipped by {parent.winfo_class()}"
+                    return None
+            waiting_for.pop(caption, None)
+            return item
+
         def drive(again, owner, view):
             nonlocal phase
             try:
-                self.assertLess(monotonic(), limit, f"ordinary launcher stuck at {phase}; "
+                self.assertLess(monotonic(), limit, f"ordinary launcher stuck at {phase}; controls={waiting_for!r}; "
                                 f"original={view.chat_id == original} {view.active!r} "
                                 f"{view.threads.winfo_viewable()} {view.threads.curselection()} "
                                 f"history={view.history.get('1.0', 'end')!r} status={view.status.get()!r}")
@@ -180,14 +206,15 @@ class WindowsLauncherTkExit(unittest.TestCase):
                     phase = "return"
                 elif phase == "return" and control.winfo_viewable():
                     box, = control.winfo_children()
-                    hints.extend(str(item.cget("text")) for item in box.winfo_children()
-                                 if isinstance(item, ttk.Label) and item.winfo_viewable())
-                    back, = (item for item in box.winfo_children()
-                             if isinstance(item, ttk.Button) and item.cget("text") == "返回助手")
-                    self.assertFalse(local.request(BASE)["model_enabled"])
-                    self.assertEqual(local.request(BASE + "/threads/" + original)["messages"], expected[original])
-                    back.invoke()
-                    phase = "exit"
+                    # A toplevel can map before its packed descendants. Invoking a
+                    # hidden ttk button still fires it, unlike a real user's click.
+                    label = visible_control(box, ttk.Label, hint)
+                    back = visible_control(box, ttk.Button, "返回助手")
+                    if label is not None and back is not None:
+                        self.assertFalse(local.request(BASE)["model_enabled"])
+                        self.assertEqual(local.request(BASE + "/threads/" + original)["messages"], expected[original])
+                        back.invoke()
+                        phase = "exit"
                 elif phase == "exit" and owner.winfo_viewable() and not view.active:
                     self.assertEqual(control.state(), "withdrawn")
                     self.assertEqual(view.chat_id, original)
@@ -195,13 +222,15 @@ class WindowsLauncherTkExit(unittest.TestCase):
                     self.assertIn("这条才是原会话", view.history.get("1.0", "end"))
                     self.assertNotIn("这是另一条会话", view.history.get("1.0", "end"))
                     owner.tk.call(owner.protocol("WM_DELETE_WINDOW"))
-                    box, = control.winfo_children()
-                    stop, = (item for item in box.winfo_children()
-                             if isinstance(item, ttk.Button) and item.cget("text") == "退出本机服务")
                     self.assertEqual(control.state(), "normal")
-                    phase = "exited"
-                    stop.invoke()
-                    return
+                    phase = "stop"
+                elif phase == "stop" and control.winfo_viewable():
+                    box, = control.winfo_children()
+                    stop = visible_control(box, ttk.Button, "退出本机服务")
+                    if stop is not None:
+                        phase = "exited"
+                        stop.invoke()
+                        return
                 owner.after(15, again, again, owner, view)
             except Exception:
                 errors.append(traceback.format_exc())
@@ -234,8 +263,6 @@ class WindowsLauncherTkExit(unittest.TestCase):
             self.assertEqual({identifier: store.history(identifier) for identifier in (original, other)}, expected)
         del root
         self.assertIsNone(root_ref(), "Tk root escaped native test teardown")
-        self.assertIn("关闭助手窗口只会收起，Web 和提醒仍可用。\n"
-                      "关闭此服务窗口或点击「退出本机服务」，则停止服务。", hints)
 
     def test_trusted_timer_helper_leaves_child_command_owned_until_destroy(self):
         tk, root = self.make_root()

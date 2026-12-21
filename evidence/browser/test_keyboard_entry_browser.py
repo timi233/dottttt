@@ -3,6 +3,7 @@
 Run with CHROME set to an existing Chromium executable in an isolated network.
 Only a disposable offline loopback service and synthetic records are used.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 import os
 import re
@@ -11,7 +12,7 @@ from hashlib import sha256
 from http.client import RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock, Timer, get_ident, local
+from threading import Event, Lock, Timer, get_ident, local
 from time import monotonic
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -307,10 +308,53 @@ class ExistingKeyboardRecords(TestCase):
         self.assertEqual(list(folder.iterdir()), [db])
 
 
+class LostReplyProbe:
+    """Only observe this fixture's original dispatch; never query or retry on failure."""
+    def __init__(self):
+        self.guard, self.active = Lock(), set()
+        self.returned = self.raised = 0
+        self.statuses = []
+
+    @contextmanager
+    def dispatch(self):
+        ident = get_ident()
+        with self.guard:
+            self.active.add(ident)
+        done = False
+        try:
+            yield
+            done = True
+        finally:
+            with self.guard:
+                self.active.remove(ident)
+                if done:
+                    self.returned += 1
+                else:
+                    self.raised += 1
+
+    def reply(self, status):
+        with self.guard:
+            if len(self.statuses) < 4:
+                self.statuses.append(status)
+
+    def snapshot(self):
+        # Snapshot while still handling the test failure, before removing
+        # hooks/teardown. No locals, URLs, bodies, IDs or extra HTTP reads.
+        with self.guard:
+            if len(self.active) == 1:
+                stack = _stack(next(iter(self.active)))
+            else:
+                stack = "multiple active dispatches" if self.active else "none active"
+            return (f"dispatch returned={self.returned}, raised={self.raised}, "
+                    f"server reply statuses={self.statuses!r}, active worker={stack}")
+
+
 @contextmanager
-def lose_tracked_turn_reply(server, thread, *, commit):
+def lose_tracked_turn_reply(server, thread, *, commit, probe=None):
     """Inject response-only socket loss for one disposable conversation."""
     wire = []
+    if probe is None:
+        probe = LostReplyProbe()
     path = BASE + "/threads/" + thread + "/turns"
     reply, handle = Handler.reply, ServiceAPI.handle
     active = local()
@@ -318,18 +362,21 @@ def lose_tracked_turn_reply(server, thread, *, commit):
     def dispatch(service, method, route, payload=None):
         if service is not server.assistant or method != "POST" or route != path:
             return handle(service, method, route, payload)
-        active.payload = payload
-        wire.append(("dispatched", active.payload))
-        if not commit:
-            # Handler has validated/decoded the request, but the real
-            # turn handler has not run and therefore cannot have stored it.
-            wire.append(("withheld-before-write", None))
-            raise ValueError("Synthetic rejection before writing")
-        return handle(service, method, route, payload)
+        with probe.dispatch():
+            active.payload = payload
+            wire.append(("dispatched", active.payload))
+            if not commit:
+                # Handler has validated/decoded the request, but the real
+                # turn handler has not run and therefore cannot have stored it.
+                wire.append(("withheld-before-write", None))
+                raise ValueError("Synthetic rejection before writing")
+            return handle(service, method, route, payload)
 
     def lose_response(handler, status, body, *args, **kwargs):
-        if (handler.server is not server or handler.command != "POST"
-                or handler.path != path or status != (200 if commit else 400)):
+        if handler.server is not server or handler.command != "POST" or handler.path != path:
+            return reply(handler, status, body, *args, **kwargs)
+        probe.reply(status)
+        if status != (200 if commit else 400):
             return reply(handler, status, body, *args, **kwargs)
         if commit:
             # The real handler returned only after SQLite's writes. Drop
@@ -392,6 +439,49 @@ class LostTurnReplyWire(TestCase):
                             ("withheld-before-write", None),
                             ("socket-close-without-response", None),
                         ])
+
+
+    def test_distinguishes_inflight_exact_dispatch_from_unexpected_rejection(self):
+        with TemporaryDirectory() as tmp, fixtures.running_httpd(Path(tmp) / "receipt.sqlite") as server:
+            port, api = server.server_port, AssistantAPI(server.server_port)
+            thread = api.request(BASE + "/threads", {"title": "Synthetic gate"})["id"]
+            path, operation = BASE + "/threads/" + thread + "/turns", str(uuid4())
+            text = "Private synthetic message must not appear in diagnostics"
+            entered, release = Event(), Event()
+            real = server.assistant.store.begin_turn
+
+            def gated(*args, **kwargs):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("Synthetic test gate was not released")
+                return real(*args, **kwargs)
+
+            probe = LostReplyProbe()
+            with (patch.object(server.assistant.store, "begin_turn", gated),
+                  lose_tracked_turn_reply(server, thread, commit=True, probe=probe) as wire,
+                  ThreadPoolExecutor(1) as worker):
+                result = worker.submit(loopback_request, port, path, {"id": operation, "text": text})
+                try:
+                    self.assertTrue(entered.wait(3))
+                    note = probe.snapshot()
+                    self.assertIn("dispatch returned=0, raised=0, server reply statuses=[]", note)
+                    self.assertIn("_tracked_turn", note)
+                    self.assertEqual([label for label, _ in wire], ["dispatched"])
+                    for secret in (operation, text, thread, tmp):
+                        self.assertNotIn(secret, note)
+                finally:
+                    release.set()
+                with self.assertRaises(RemoteDisconnected):
+                    result.result(timeout=5)
+                self.assertIn("dispatch returned=1, raised=0, server reply statuses=[200], "
+                              "active worker=none active", probe.snapshot())
+                # Only the matched fixture path is counted; a rejected POST
+                # returns its real status and is not a simulated lost reply.
+                self.assertEqual(loopback_request(port, path, {"id": str(uuid4()), "text": ""})[0], 400)
+                self.assertIn("dispatch returned=1, raised=1, server reply statuses=[200, 400], "
+                              "active worker=none active", probe.snapshot())
+            self.assertEqual([m["text"] for m in api.request(BASE + "/threads/" + thread)["messages"]
+                              if m["role"] == "user"], [text])
 
 
 class OrdinaryKeyboardBrowser(TestCase):
@@ -742,7 +832,8 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.on("requestfailed", failed_write)
         page.on("response", status_response)
 
-        with lose_tracked_turn_reply(self.service, thread, commit=commit) as wire:
+        probe = LostReplyProbe()
+        with lose_tracked_turn_reply(self.service, thread, commit=commit, probe=probe) as wire:
             page.locator("#prompt").fill(text)
             page.keyboard.press("Control+Enter")
             try:
@@ -757,7 +848,8 @@ class OrdinaryKeyboardBrowser(TestCase):
             except AssertionError as exc:
                 exc.add_note(f"Lost turn receipt: browser POSTs={len(attempted)}, "
                              f"browser failed POSTs={len(failed)}, server phases={[label for label, _ in wire]!r}, "
-                             f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}")
+                             f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}; "
+                             f"{probe.snapshot()}")
                 raise
         [payload] = attempted
         self.assertEqual(payload["text"], text)

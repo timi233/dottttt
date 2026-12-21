@@ -4,6 +4,9 @@
 
 ## 12 月 21 日原生专项更新
 
+- [Windows 备份原生验收 `0e25f6f`](https://github.com/timi233/dottttt/actions/runs/50708820777/job/156474416626)在真实 NTFS 的托管可丢弃配置通过。先确认回环服务的两条同名离线会话，再停止接收新请求、等待正在处理的请求结束，把主库只读复制到显式新目录；原库及租约的文件身份、权限、长度和字节不变。副本按原会话 ID 核对完整消息，独立的同名目标对照没有覆盖。未验证普通安装内可用、恢复、重启后工作区权限、Windows 11 普通用户或手机。
+- 同一提交的标准作业 **6/8** 通过。[Windows 源码](https://github.com/timi233/dottttt/actions/runs/50708820711/job/156474416380)的关闭提示用例未看到提示，[Windows 安装版](https://github.com/timi233/dottttt/actions/runs/50708820711/job/156474416738)的浏览器回执丢失用例未显示原消息；这两项不能记为通过。手机页的同名会话切换提示及较早的凭据过期用例本轮实际浏览器通过，不代表真机续聊。
+
 - [Windows 可选源码验收 `0fc73af`](https://github.com/timi233/dottttt/actions/runs/50699141664/job/156443717166)在托管 Windows 的真实 NTFS 配置中通过：在两段 SQLite 首次打开前核对文件身份与保护，保存一条离线合成会话，并在清理后核对原回执。这不是普通安装启用或连续持有穿过目录发布的证明。现有「返回助手」可保留同一个仍在运行的进程；[真正退出后的工作区接管](evidence/desktop/ORDINARY_RESTART_AUTHORITY_BOUNDARY.md)仍需独立身份依据。没有调整旧工作区权限或默认入口。
 - [iOS 模拟器原生用例 `5d8a91b`](https://github.com/timi233/dottttt/actions/runs/50699783019/job/156445743652)已用预装环境成功构建、启动模拟器、进入指定 XCTest，并清理本次设备。原时限内无前台和可见标记，验收未通过；不能判断样例应用是否已启动，未测试 Safari、手机配对或续聊。
 - [macOS 桌面源码 `5d8a91b`](https://github.com/timi233/dottttt/actions/runs/50699782924/job/156445858304)在键盘用例期间因 Tk 对象跨线程回收而中止；隔离复现发现更早的 Word、附件恢复及借用窗口测试会留下 Tk 对象。后续清理只修改测试，正式窗口、超时及通过条件不变，原生桌面结果须按新提交核对。
