@@ -134,6 +134,7 @@ class NativePairedWord(TestCase):
                     patch("assistant_desktop.webbrowser.open", side_effect=AssertionError("never open")) as launch:
                 app.attachment_read.invoke()
                 self.wait_for(root, lambda: bool(app.attachment_word_actions.winfo_ismapped()))
+                self.assertTrue(app.attachment_card.get("1.0", "end-1c").startswith("两份 Word 已就绪。"))
                 self.assertIn(WORD_PAIR_TITLES[0], first["text"])
                 self.assertIn(WORD_PAIR_TITLES[1], second["text"])
                 read.assert_not_called()  # simply opening the card does not fetch documents
@@ -141,7 +142,8 @@ class NativePairedWord(TestCase):
                 # At the default size the old layout hid Send. At 800x600 and
                 # 700x500 it also clipped one or both Word actions.
                 app.compose.insert("1.0", "尚未发送的草稿")
-                x11 = root.tk.call("tk", "windowingsystem") == "x11"
+                windowing = root.tk.call("tk", "windowingsystem")
+                x11 = windowing == "x11"
                 if x11:
                     # Bare X keeps the pointer in the screen center by default.
                     # Keep it within the smallest test window across resizes.
@@ -156,17 +158,37 @@ class NativePairedWord(TestCase):
                     self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
                     self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
                     x, y = widget.winfo_rootx(), widget.winfo_rooty()
-                    for dx, dy in ((1, 1), (widget.winfo_width() - 2, widget.winfo_height() - 2)):
-                        self.assertIs(root.winfo_containing(x + dx, y + dy), widget)
+                    width, height = widget.winfo_width(), widget.winfo_height()
+                    # A Tk child can report its full requested geometry even
+                    # while a pack-managed ancestor clips most of the widget.
+                    parent = widget.master
+                    while parent is not None:
+                        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+                        rect = (x, y, width, height)
+                        self.assertTrue(px <= x and py <= y and x + width <= px + parent.winfo_width()
+                                        and y + height <= py + parent.winfo_height(), (widget, rect, parent))
+                        parent = parent.master
+                    for dx, dy in ((1, 1), (width // 2, height // 2), (width - 2, height - 2)):
+                        self.assertIs(root.winfo_containing(x + dx, y + dy), widget, (widget, x + dx, y + dy))
 
                 def check_sizes():
                     for size in ("990x710", "800x600", "700x500", "990x710"):
-                        with self.subTest(size=size):
-                            root.geometry(size)
-                            root.update()
-                            self.assertEqual((root.winfo_width(), root.winfo_height()),
-                                             tuple(map(int, size.split("x"))))
-                            for widget in (app.attachment_card, first, second, app.compose, app.send_button):
+                        root.geometry(size)
+                        root.update()
+                        viewport = (root.winfo_width(), root.winfo_height())
+                        with self.subTest(requested=size, actual=viewport):
+                            if windowing == "aqua" and size == "990x710":
+                                # Aqua reserves room for the menu bar and Dock
+                                # on small hosted screens; the client area is
+                                # what matters. The two smaller sizes below
+                                # still have to be tested at their exact size.
+                                self.assertEqual(viewport[0], 990)
+                                self.assertGreaterEqual(viewport[1], 600)
+                                self.assertLessEqual(viewport[1], 710)
+                            else:
+                                self.assertEqual(viewport, tuple(map(int, size.split("x"))))
+                            for widget in (app.attachment_history_button, app.attachment_read,
+                                           app.attachment_card, first, second, app.compose, app.send_button):
                                 fully_visible(widget)
                             for multiline in (app.attachment_card, app.compose):
                                 linespace = font.Font(root, font=multiline["font"]).metrics("linespace")
@@ -181,14 +203,20 @@ class NativePairedWord(TestCase):
                 if x11:
                     # Use both a larger ttk chrome font and larger text lines
                     # to cover Tk 8.6 font/theme metrics that clipped buttons.
+                    from tkinter import ttk
                     fonts = [font.nametofont(name, root=root) for name in ("TkDefaultFont", "TkFixedFont")]
                     sizes = [face.cget("size") for face in fonts]
+                    style = ttk.Style(root)
+                    theme = style.theme_use()
                     try:
                         for face in fonts:
                             face.configure(size=14)
-                        with self.subTest(font_pt=14):
-                            check_sizes()
+                        for variant in dict.fromkeys((theme, "clam")):
+                            style.theme_use(variant)
+                            with self.subTest(font_pt=14, theme=variant):
+                                check_sizes()
                     finally:
+                        style.theme_use(theme)
                         for face, size in zip(fonts, sizes):
                             face.configure(size=size)
                         root.update()

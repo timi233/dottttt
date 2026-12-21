@@ -134,9 +134,15 @@ def application(folder, model_url, generation):
         ], stdout=stream, stderr=subprocess.STDOUT, cwd=folder,
             env={**os.environ, "HOME": str(folder), "USERPROFILE": str(folder), "PYTHONUTF8": "1"})
         try:
-            end = monotonic() + 20
-            while monotonic() < end:
+            start = monotonic()
+            end = start + 20
+            polls, last_read, max_gap, max_read = 0, start, 0.0, 0.0
+            while (now := monotonic()) < end:
+                max_gap = max(max_gap, now - last_read)
                 match = READY.search(logfile.read_bytes())
+                last_read = monotonic()
+                max_read = max(max_read, last_read - now)
+                polls += 1
                 if child.poll() is not None:
                     raise AssertionError(f"server lifetime {generation} exited before readiness "
                                          f"({_startup_detail(logfile, dbfile, child)})")
@@ -144,8 +150,14 @@ def application(folder, model_url, generation):
                     yield int(match[1]), child
                     return
                 sleep(.025)
+            # Distinguish slow fixture polling/file reads from a marker found
+            # only after the deadline. In no case can diagnostics admit a launch.
+            max_gap = max(max_gap, now - last_read)
+            last_ms = round((last_read - start) * 1000) if polls else "none"
+            timing = (f"polls={polls}, last_read_end_ms={last_ms}, max_no_read_ms={round(max_gap * 1000)}, "
+                      f"max_read_ms={round(max_read * 1000)}, deadline_overshoot_ms={round((now - end) * 1000)}")
             raise AssertionError(f"server lifetime {generation} did not reach readiness "
-                                 f"({_startup_detail(logfile, dbfile, child)})")
+                                 f"({_startup_detail(logfile, dbfile, child)}; {timing})")
         finally:
             if child.poll() is None:
                 child.terminate()

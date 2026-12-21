@@ -622,7 +622,10 @@ class AssistantWindow:
         self.threads.pack(fill="both", expand=True)
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
         self.chat_title = tk.StringVar(value="开始与本地助手对话")
-        ttk.Label(conv, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        chat_heading = ttk.Frame(conv)
+        chat_heading.pack(fill="x")
+        chat_title_label = ttk.Label(chat_heading, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold"))
+        chat_title_label.pack(side="left", fill="x", expand=True)
         # Pack interactive controls from the bottom before giving the
         # transcript the remaining height, even with larger toolkit fonts.
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
@@ -653,7 +656,7 @@ class AssistantWindow:
         self.retry_button = ttk.Button(self.tracked_frame, text="继续这条回复", command=self.retry_turn)
         self.retry_button.pack(anchor="w", pady=(4, 0))
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
-        self._init_chat_attachments(conv)
+        self._init_chat_attachments(conv, history_before=chat_title_label)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.attachment_area.pack_configure(side="bottom", before=self.history.frame)
         self.compose.pack(side="bottom", fill="x", before=self.attachment_area)
@@ -670,6 +673,7 @@ class AssistantWindow:
             compact = short_pane
             self.history.configure(pady=2 if compact else 10)
             self.history.pack_configure(pady=2 if compact else 7)
+            self.attachment_area.pack_configure(pady=(0, 0 if compact else 4))
             self.compose.configure(height=2 if compact else 4)
             self.attachment_card.configure(height=2 if compact else 4)
 
@@ -722,7 +726,7 @@ class AssistantWindow:
             if short_window == tight_chrome:
                 return
             tight_chrome = short_window
-            outer.configure(padding=(14, 5 if tight_chrome else 14))
+            outer.configure(padding=(14, 3 if tight_chrome else 14))
             self.chat_tab.configure(padding=(8, 4 if tight_chrome else 8))
             connection_label.pack_configure(pady=(3, 3 if tight_chrome else 9))
             status_label.pack_configure(pady=(4 if tight_chrome else 7, 0))
@@ -777,7 +781,7 @@ class AssistantWindow:
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
 
-    def _init_chat_attachments(self, conversation):
+    def _init_chat_attachments(self, conversation, *, history_before=None):
         tk, ttk = self.tk, self.ttk
         self.attachment_drafts = {}
         self.attachment_pending = {}
@@ -804,8 +808,15 @@ class AssistantWindow:
         self.attachment_summary = tk.StringVar(value="新建会话后可加入附件")
         ttk.Label(bar, textvariable=self.attachment_summary).pack(side="left", padx=(7, 0))
         self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
-        self.attachment_history_button = ttk.Button(area, text="本会话的附件记录",
+        self.attachment_history_button = ttk.Button(history_before.master if history_before is not None else area,
+                                                    text="本会话的附件记录",
                                                     command=self.toggle_attachment_history)
+        # The chat heading already occupies a row. Share it with the
+        # per-conversation history toggle instead of spending another row.
+        self._attachment_history_placement = (
+            {"side": "right", "before": history_before} if history_before is not None
+            else {"anchor": "w", "after": bar})
+        self._attachment_tray_anchor = bar if history_before is not None else self.attachment_history_button
         self.attachment_tray = ttk.Frame(area)
         tray_bar = self.attachment_picker_bar = ttk.Frame(self.attachment_tray)
         tray_bar.columnconfigure(0, weight=1)
@@ -833,19 +844,24 @@ class AssistantWindow:
         self.attachment_card.pack(fill="x", pady=(3, 0))
         self.attachment_word_actions = ttk.Frame(self.attachment_tray)
         self.attachment_word_buttons = tuple(
-            ttk.Button(self.attachment_word_actions, text=f"保存{title}（Word）…",
+            ttk.Button(self.attachment_word_actions, text=f"保存{title}…",
                        command=lambda slot=i: self.save_attachment_word(slot))
             for i, title in enumerate(WORD_PAIR_TITLES, 1))
         first, second = self.attachment_word_buttons
         first.grid(row=0, column=0, sticky="w", pady=(2, 0))
         second.grid(row=0, column=1, sticky="w", padx=(4, 0), pady=(2, 0))
 
-        def fit_word_buttons(event):
-            stacked = event.width < first.winfo_reqwidth() + second.winfo_reqwidth() + 4
-            second.grid_configure(row=int(stacked), column=0 if stacked else 1,
-                                  padx=(0, 0) if stacked else (4, 0))
+        def fit_word_buttons(_event):
+            width = self.attachment_word_actions.winfo_width()
+            stacked = width < first.winfo_reqwidth() + second.winfo_reqwidth() + 4
+            if int(second.grid_info()["row"]) != int(stacked):
+                second.grid_configure(row=int(stacked), column=0 if stacked else 1,
+                                      padx=(0, 0) if stacked else (4, 0))
 
-        self.attachment_word_actions.bind("<Configure>", fit_word_buttons)
+        # Font and theme changes can alter button widths without resizing
+        # the bar itself. Check both the available and requested widths.
+        for widget in (self.attachment_word_actions, first, second):
+            widget.bind("<Configure>", fit_word_buttons)
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
@@ -1295,9 +1311,10 @@ class AssistantWindow:
                 self.attachment_history_open = False
             self.reset_attachment_card()
         self._show_attachment_widget(self.attachment_picker_bar, bool(rows), fill="x", before=self.attachment_card.frame)
-        self._show_attachment_widget(self.attachment_history_button, phase != "hidden", anchor="w", after=self.attachment_bar)
+        self._show_attachment_widget(self.attachment_history_button, phase != "hidden",
+                                     **self._attachment_history_placement)
         self._show_attachment_widget(self.attachment_tray, self.attachment_history_open,
-                                     fill="x", after=self.attachment_history_button)
+                                     fill="x", after=self._attachment_tray_anchor)
         self._label_attachment_history()
 
     def _label_attachment_history(self):
@@ -1312,7 +1329,7 @@ class AssistantWindow:
         self.reset_attachment_card()
         self._label_attachment_history()
         self._show_attachment_widget(self.attachment_tray, self.attachment_history_open,
-                                     fill="x", after=self.attachment_history_button)
+                                     fill="x", after=self._attachment_tray_anchor)
 
     def open_attachment_card(self):
         index = self.attachment_choice.current()
@@ -1337,7 +1354,8 @@ class AssistantWindow:
                     and 0 <= current < len(self.attachment_history_rows)
                     and self.attachment_history_rows[current] == (task, "complete")):
                 if isinstance(detail, _AttachmentDetail):
-                    self._card_text(detail.text)
+                    prefix = "两份 Word 已就绪。\n" if detail.word_pair else ""
+                    self._card_text(prefix + detail.text)
                     if detail.word_pair:
                         self.attachment_word_context = (thread, task, revision)
                 else:
