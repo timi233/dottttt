@@ -281,7 +281,17 @@ class BackupChatFlow:
         if result is None:
             self._failed("备份无法再次核对。请重新查看目录；工作区未更改。")
             return
-        preview = BackupChatDialog(self.window)
+        def dismissed(child, owned_focus):
+            if self.closed or self.preview is not child:
+                return
+            self.preview = None
+            # Only a user dismissal can return keyboard control to the still
+            # selected row. A replacement, stale callback or other editor cannot.
+            if (owned_focus and self._current(generation) and self._catalog is catalog
+                    and self._row_still_confirmed(ident) and self.tree.winfo_viewable()):
+                self.tree.focus_set()
+
+        preview = BackupChatDialog(self.window, on_dismiss=dismissed)
         ticket = preview.begin(catalog._binding.leaf, (ident,), confirmed=True)
         if not preview.finish(ticket, result):
             preview.close()

@@ -15,7 +15,8 @@ def _key(callback):
 class BackupChatDialog:
     """The trusted UI owner supplies only its own protected read and original ticket."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, on_dismiss=None):
+        self._on_dismiss = on_dismiss
         self._model = BackupChatPreview()
         self._ticket = None
         self.closed = False
@@ -30,9 +31,9 @@ class BackupChatDialog:
         shell.pack(fill="both", expand=True)
         self.actions = ttk.Frame(shell)
         self.actions.pack(side="bottom", fill="x", pady=(8, 0))
-        self.dismiss = ttk.Button(self.actions, text="关闭预览", command=self.close)
+        self.dismiss = ttk.Button(self.actions, text="关闭预览", command=self._dismiss)
         self.dismiss.pack(side="right")
-        self.dismiss.bind("<Return>", _key(self.close))
+        self.dismiss.bind("<Return>", _key(self._dismiss))
         self.heading = ttk.Label(shell, text=self._model.view.heading, font="TkHeadingFont")
         self.heading.pack(anchor="w")
         self.note = ttk.Label(shell)
@@ -40,7 +41,7 @@ class BackupChatDialog:
         self.body = ttk.Frame(shell)
         self.body.pack(expand=True, fill="both")
         win.bind("<Escape>", _key(self._escape))
-        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.protocol("WM_DELETE_WINDOW", self._dismiss)
         win.bind("<Destroy>", self._destroyed)
         self.tree = self.text = self.action = None
         self._render()
@@ -63,6 +64,7 @@ class BackupChatDialog:
 
     def _destroyed(self, event):
         if event.widget is self.window:
+            self._on_dismiss = None
             self._model.close()
             self._ticket = self.tree = self.text = self.action = None
             self.closed = True
@@ -71,11 +73,21 @@ class BackupChatDialog:
         if not self.closed:
             self.window.destroy()
 
+    def _dismiss(self):
+        if self.closed:
+            return
+        try:
+            if self._on_dismiss is not None:
+                focus = self.window.focus_get()
+                self._on_dismiss(self, focus is not None and focus.winfo_toplevel() is self.window)
+        finally:
+            self.close()
+
     def _escape(self):
         if self._model.view.selected_id is not None:
             self._back(self._ticket)
         else:
-            self.close()
+            self._dismiss()
 
     def _back(self, ticket):
         was = self._model.view.selected_id

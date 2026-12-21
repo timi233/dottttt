@@ -105,8 +105,8 @@ jobs:
               "evidence.desktop.test_ordinary_backup_preview_session_tk",
           ])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun != 15 or result.skipped:
-              raise SystemExit("Expected 15 passing backup preview tests and no skips")
+          if not result.wasSuccessful() or result.testsRun != 17 or result.skipped:
+              raise SystemExit("Expected 17 passing backup preview tests and no skips")
           PY
       - name: Verify offline attachment coverage and claim provenance
         timeout-minutes: 2

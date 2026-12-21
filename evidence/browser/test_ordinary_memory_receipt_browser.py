@@ -3,11 +3,13 @@
 Run: CHROME=/path/to/chromium PYTHONPATH=. python -B evidence/browser/test_ordinary_memory_receipt_browser.py
 Only synthetic data; no configured model. Faults affect response delivery, not SQLite.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,9 +25,68 @@ OLD, EDIT, KEEP, UNSURE = ("WEB-A01 原本的合成笔记", "WEB-A02 修改后�
                            "WEB-B02 保留的合成笔记", "WEB-C03 合成的未确认回执")
 READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]{1,5})/  \[offline\]\r?$", re.M)
 
+# One-shot eligibility is issued only when this program creates a new scenario
+# directory. A restart, arbitrary caller or replaced directory is not evidence.
+_FRESH_DIRS = {}
+
+
+def _dir_identity(path):
+    try:
+        info = path.lstat()
+        if (path.is_absolute() and path.resolve(strict=True) == path
+                and stat.S_ISDIR(info.st_mode) and info.st_ino
+                and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            return info.st_dev, info.st_ino
+    except (OSError, ValueError, RuntimeError):
+        pass  # Optional evidence cannot affect startup.
+
+
+def _closed_schema_evidence(work, owned, child):
+    """Only durable catalog sentinels after the old failure and full child reap."""
+    try:
+        if owned is None or child.returncode is None or _dir_identity(work) != owned:
+            return "not-inspected"
+        db = work / "ordinary.sqlite"
+        # Never inspect/recover a live, redirected, oversized or journaled file.
+        for suffix in ("-journal", "-wal", "-shm"):
+            try:
+                db.with_name(db.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            return "sidecar-present/not-inspected"
+        info = db.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 2 * 1024 * 1024
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or db.resolve(strict=True) != db):
+            return "not-inspected"
+        # No user tables or row values. The closed, private, clean fixture may
+        # only be opened read-only. None of these bits prove where it paused.
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)) as con:
+            keys = (("table", "outbox"), ("table", "workbench_tasks"), ("trigger", "workbench_terminal_alert"),
+                    ("table", "assistant_drafts"), ("table", "local_markdown_actions"))
+            seen = set(con.execute("SELECT type,name FROM sqlite_schema WHERE name IN (?,?,?,?,?)",
+                                   tuple(name for _, name in keys)))
+        return "inbox/workbench/terminal/assistant/actions=" + "".join("1" if k in seen else "0" for k in keys)
+    except FileNotFoundError:
+        return "not-present"
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return "not-inspected"
+
 
 @contextmanager
 def ordinary_app(work, run):
+    owned = _FRESH_DIRS.pop(work, None)
+    if run != 1:
+        owned = None
+    if owned is not None:
+        try:
+            (work / "ordinary.sqlite").lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            owned = None
+        else:
+            owned = None  # Never inspect a pre-existing database.
     log = work / f"offline-app-{run}.log"
     with log.open("wb") as output:
         child = subprocess.Popen([sys.executable, "-B", "-u", str(ROOT / "server.py"),
@@ -39,7 +100,7 @@ def ordinary_app(work, run):
                     yield int(match[1])
                     return
                 sleep(.025)
-            raise AssertionError(f"ordinary offline server did not start (exit={child.poll()})")
+            exit_code = child.poll()
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -48,6 +109,8 @@ def ordinary_app(work, run):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+        detail = _closed_schema_evidence(work, owned, child) if exit_code is None else "not-inspected"
+        raise AssertionError(f"ordinary offline server did not start (exit={exit_code}); cold catalog: {detail}")
 
 
 @contextmanager
@@ -239,6 +302,7 @@ if __name__ == "__main__":
             destinations = [work / name for name in ("narrow", "wide", "unknown", "conflict", "late-create")]
             for candidate in destinations:
                 candidate.mkdir()
+                _FRESH_DIRS[candidate] = _dir_identity(candidate)
             committed_delete_when_list_response_lost(browser, destinations[0], 320)
             committed_delete_when_list_response_lost(browser, destinations[1], 1440)
             unknown_delete_response_never_claims_success_or_repeats(browser, destinations[2])
