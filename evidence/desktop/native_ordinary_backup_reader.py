@@ -1,0 +1,271 @@
+"""One native source acceptance of the selected-backup reader, never a restore."""
+from contextlib import ExitStack
+from dataclasses import asdict
+import ctypes
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+from tempfile import gettempdir
+from unittest.mock import patch
+
+_ROOT = Path(__file__).resolve().parents[2]
+if __name__ == '__main__':
+    sys.path.insert(0, str(_ROOT))
+
+from evidence.desktop import native_fresh_owned_runtime as prior
+from evidence.desktop.native_ordinary_backup import _bytes_unchanged
+from mobile_windows_private_acl import _INVALID_HANDLE
+from mobile_windows_private_workspace import _APP, _LEASE
+import windows_ordinary_backup_preflight as reader
+
+_PARENT = 'a0308514db7f5a82a8a91c041583fe0dd29521d0'
+_REPO = 'timi233/dottttt'
+_REF = 'refs/heads/feat/dot-benchmark'
+_JOB = 'native_ordinary_backup_reader'
+_SUBJECT = 'Verify genuine selected Windows backup reader once'
+_WORKFLOW = '.github/workflows/native-ordinary-backup-reader-once-a030851.yml'
+_DELTA = {_WORKFLOW, 'evidence/desktop/native_ordinary_backup_reader.py',
+          'evidence/desktop/NATIVE_ORDINARY_BACKUP_READER.md', 'test_native_ordinary_backup_reader.py'}
+_SHA = re.compile(r'[0-9a-f]{40}\Z')
+_CHOSEN = 'backup-native-reader'
+_SOURCE_TITLE = 'Same-title synthetic offline conversation'
+_PROMPTS = ('Synthetic original for selected backup', 'Synthetic same-title decoy for selected backup')
+_STAGES = {'admission', 'profile', 'protected_parent', 'sqlite_image_capability', 'fixture', 'closed_pair',
+           'confirmation', 'reader_scope', 'sharing', 'memory_only', 'summary', 'unchanged', 'unexpected'}
+_need = prior._need
+
+
+def _matches_event(event, sha):
+    if (type(event) is not dict or not _SHA.fullmatch(sha) or sha == _PARENT
+            or (event.get('ref'), event.get('before'), event.get('after')) != (_REF, _PARENT, sha)
+            or any(event.get(key) is not False for key in ('created', 'deleted', 'forced'))):
+        return False
+    repo, head, commits = (event.get(field) for field in ('repository', 'head_commit', 'commits'))
+    if (type(repo) is not dict or repo.get('full_name') != _REPO or repo.get('private') is not False
+            or type(head) is not dict or type(commits) is not list or len(commits) != 1
+            or type(commits[0]) is not dict or head.get('id') != sha or commits[0].get('id') != sha):
+        return False
+    msg = head.get('message')
+    return type(msg) is str and msg.splitlines()[:1] == [_SUBJECT] and commits[0].get('message') == msg
+
+
+def _admit(sha):
+    e = os.environ
+    _need(os.name == 'nt' and platform.machine().lower() in ('amd64', 'x86_64')
+          and not sys.flags.optimize and sys.flags.isolated and sys.flags.no_site
+          and sys.dont_write_bytecode and bool(_SHA.fullmatch(sha)), 'admission')
+    required = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted', 'RUNNER_OS': 'Windows',
+                'RUNNER_ARCH': 'X64', 'GITHUB_REPOSITORY': _REPO, 'GITHUB_REF': _REF, 'GITHUB_SHA': sha,
+                'GITHUB_JOB': _JOB, 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_EVENT_NAME': 'push',
+                'GITHUB_WORKFLOW_REF': f'{_REPO}/{_WORKFLOW}@{_REF}'}
+    version = sys.getwindowsversion()
+    _need(all(e.get(k) == v for k, v in required.items()) and version.product_type == 3
+          and version.build == 26100 and Path(e.get('GITHUB_WORKSPACE', '')) == _ROOT, 'admission')
+    temp = prior.preflight.fixed_windows_path(e.get('RUNNER_TEMP', ''))
+    event = prior.preflight.fixed_windows_path(e.get('GITHUB_EVENT_PATH', ''))
+    _need(prior.preflight.local_directory(temp) and Path(gettempdir()).resolve(strict=True) == temp.resolve(strict=True)
+          and event.is_relative_to(temp), 'admission')
+    info = prior.preflight.safe_paths(event)
+    _need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 1024 * 1024
+          and _matches_event(json.loads(event.read_bytes()), sha), 'admission')
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=_ROOT, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=15).splitlines()
+
+    _need(git('rev-list', '--parents', '-n', '1', 'HEAD') == [f'{sha} {_PARENT}']
+          and git('show', '-s', '--format=%s', 'HEAD') == [_SUBJECT]
+          and set(git('diff', '--name-only', '--no-renames', _PARENT, sha)) == _DELTA
+          and not git('status', '--porcelain=v1', '--untracked-files=normal'), 'admission')
+    _need(callable(getattr(sqlite3.Connection, 'deserialize', None)), 'sqlite_image_capability')
+
+
+def _fixture(vendor):
+    """Real ordinary source producer; no service, sockets, worker or model."""
+    used = []
+
+    def capture_after_drain(capture):
+        _need(len(used) == 1, 'fixture')
+        capture(_CHOSEN)
+        used.append(True)
+
+    with prior.storage._open_new_ordinary_storage(confirmed=True, _backup_after_drain=capture_after_drain) as stores:
+        work, assistant, _actions = stores
+        keys = []
+        for text in _PROMPTS:
+            key = assistant.new_thread(_SOURCE_TITLE)['id']
+            assistant.append(key, 'user', text)
+            assistant.append(key, 'assistant', 'Synthetic offline reply for fixture')
+            keys.append(key)
+        _need(len(set(keys)) == 2 and len(assistant.threads()) == 2
+              and [len(assistant.history(key)) for key in keys] == [2, 2], 'fixture')
+        work.stop.set()
+        used.append(_bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)))
+    _need(len(used) == 2 and used[1] is True
+          and used[0] == _bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)), 'fixture')
+
+
+class ReaderEvidenceError(RuntimeError):
+    """A harness witness failure must not be caught as input refusal by the product."""
+
+
+def _verify(value, stage):
+    if not value:
+        raise ReaderEvidenceError(stage)
+
+
+def _writer_probe(api, path, *, blocked):
+    # Passive native access-only probe: FILE_WRITE_DATA, OPEN_EXISTING,
+    # SHARE_READ|WRITE|DELETE. Never write, rename, change ACL or disposition.
+    handle = api._open(str(path), 2, 7, None, 3, 0x00200000, None)
+    if handle in (None, _INVALID_HANDLE):
+        _verify(blocked and ctypes.get_last_error() == 32, 'sharing')  # ERROR_SHARING_VIOLATION
+        return
+    _verify(api.close(handle), 'sharing')
+    _verify(not blocked, 'sharing')
+
+
+def _exercise(native, profile):
+    vendor = profile.vendor
+    folder = vendor / _CHOSEN
+    chosen = folder / _APP
+    data = vendor / 'data'
+    originals = (data / _APP, data / _LEASE)
+    sid = native.user_sid()
+    prior._require_closed_files(data, *originals)
+
+    def snapshot():
+        expected_entries = ((vendor, {'data', _CHOSEN}), (data, {_APP, _LEASE}), (folder, {_APP}))
+        _verify(all({p.name for p in path.iterdir()} == names for path, names in expected_entries), 'unchanged')
+        paths = (data, *originals, folder, chosen)
+        facts = tuple(prior._facts(native, p, sid, directory=i in (0, 3)) for i, p in enumerate(paths))
+        _verify(all(f.private for f in facts) and len({f.identity for f in facts}) == len(paths)
+              and len({f.identity[0] for f in facts}) == 1, 'reader_scope')
+        return facts, _bytes_unchanged((*originals, chosen))
+
+    before = snapshot()
+    _writer_probe(native, chosen, blocked=False)
+
+    def unexpected(*_args, **_kwargs):
+        raise ReaderEvidenceError('confirmation')
+
+    # The path actually exists and is recognizable; unauthorized/no-confirm
+    # and invalid leaf may not even resolve the product's user profile.
+    with (patch.object(reader, '_local_vendor', side_effect=unexpected),
+          patch.object(reader, '_BackupReader', side_effect=unexpected),
+          patch.object(sqlite3, 'connect', side_effect=unexpected)):
+        for leaf, confirmation in ((_CHOSEN, False), (_CHOSEN, 1), (None, True), ('data', True)):
+            _verify(reader.inspect_selected_ordinary_backup(leaf, confirmed=confirmation) is None, 'confirmation')
+
+    factory = reader._BackupReader
+    real_check = reader._check_image
+    real_sqlite = sqlite3.connect
+    seen = {'open': [], 'read': [], 'sqlite': [], 'closed': [], 'dirs': []}
+    active = set()
+
+    def observed_factory():
+        real = factory()
+        open_selected, open_directory, read_image, close = real.open_selected, real.open_directory, real.read_image, real.close
+
+        def opened(path):
+            _verify(path == str(chosen) and not seen['open'], 'reader_scope')
+            handle = open_selected(path)
+            seen['open'].append(handle)
+            active.add(handle)
+            return handle
+
+        def directory(path, *, read_acl):
+            _verify(path in {str(folder), str(vendor), *(str(p) for p in vendor.parents)}, 'reader_scope')
+            handle = open_directory(path, read_acl=read_acl)
+            if path == str(folder):
+                seen['dirs'].append(handle)
+                active.add(handle)
+            return handle
+
+        def contents(handle, budget):
+            _verify(seen['open'] == [handle] and set(seen['open'] + seen['dirs']) == active
+                  and len(active) == 2 and not seen['read']
+                  and real.identity(handle) == before[0][-1].identity
+                  and real.identity(seen['dirs'][0]) == before[0][-2].identity, 'reader_scope')
+            seen['read'].append(handle)
+            return read_image(handle, budget)
+
+        def closed(handle):
+            success = close(handle)
+            if success and handle in active:
+                active.remove(handle)
+                seen['closed'].append(handle)
+            return success
+
+        real.open_selected, real.open_directory, real.read_image, real.close = opened, directory, contents, closed
+        return real
+
+    def memory_only(path, *args, **kwargs):
+        _verify(path == ':memory:' and not args and kwargs == {'isolation_level': None}
+              and not seen['sqlite'] and len(active) == 2, 'memory_only')
+        connection = real_sqlite(path, *args, **kwargs)
+        seen['sqlite'].append(connection)
+        return connection
+
+    def check(image, budget):
+        _verify(len(active) == 2 and image == before[1][-1][1], 'reader_scope')
+        _writer_probe(native, chosen, blocked=True)  # Real held ACL/share/identity, not the mock itself.
+        result = real_check(image, budget)
+        _verify(len(active) == 2 and len(seen['sqlite']) == 1 and prior._closed(seen['sqlite'][0]), 'memory_only')
+        return result
+
+    with (patch.object(reader, '_BackupReader', side_effect=observed_factory),
+          patch.object(reader, '_check_image', side_effect=check),
+          patch.object(sqlite3, 'connect', side_effect=memory_only)):
+        result = reader.inspect_selected_ordinary_backup(_CHOSEN, confirmed=True)
+    _verify(type(result) is reader.OrdinaryBackupSummary and asdict(result) == {'conversations': 2, 'messages': 4},
+          'summary')
+    _verify(not active and len(seen['open']) == len(seen['read']) == len(seen['dirs']) == 1
+          and seen['closed'] == seen['open'] + seen['dirs'], 'reader_scope')
+    _writer_probe(native, chosen, blocked=False)
+    _verify(snapshot() == before, 'unchanged')
+    prior._same_profile(profile, native)
+
+
+def _run(native, profile):
+    prior._same_profile(profile, native)
+    prior._require_unoccupied(profile)
+
+    def no_runtime(*_args, **_kwargs):
+        raise prior.Refusal('fixture')
+
+    with ExitStack() as stack:
+        for target in ('socket.socket', 'socket.create_connection', 'socket.getaddrinfo',
+                       'server.serve', 'server.ThreadingHTTPServer', 'server.ask_model'):
+            stack.enter_context(patch(target, side_effect=no_runtime))
+        _fixture(profile.vendor)
+        _exercise(native, profile)
+
+
+def main(argv=None):
+    parser = prior.preflight.PrivateParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--commit', required=True)
+    opts = parser.parse_args(argv)
+    other = {'installed': False, 'standard_user': False, 'restart_custody': False,
+             'restorable': False, 'phone': False, 'release_ready': False}
+    try:
+        _admit(opts.commit)
+        _run(*prior._native_profile())
+    except Exception as exc:
+        stage = exc.args[0] if type(exc) in (prior.Refusal, ReaderEvidenceError) and len(exc.args) == 1 else 'unexpected'
+        print(json.dumps({'result': 'blocked', 'stage': stage if type(stage) is str and stage in _STAGES else 'unexpected',
+                          'selected_backup_reader': False, **other}), flush=True)
+        return 2
+    print(json.dumps({'result': 'native_selected_ordinary_backup_reader_pass', 'selected_backup_reader': True,
+                      **other}), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
