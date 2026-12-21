@@ -598,7 +598,8 @@ class AssistantWindow:
         outer.pack(fill="both", expand=True)
         top = ttk.Frame(outer)
         top.pack(fill="x")
-        ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold")).pack(side="left")
+        title_label = ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold"))
+        title_label.pack(side="left")
         ttk.Button(top, text="多文件工作台 ↗", command=self.open_files).pack(side="right")
         ttk.Button(top, text="刷新", command=lambda: self.refresh(True)).pack(side="right", padx=8)
         self.mobile_button = ttk.Button(top, text="手机与设备", command=self.open_mobile_devices)
@@ -616,7 +617,7 @@ class AssistantWindow:
         conv = ttk.Frame(split, padding=(8, 0, 0, 0))
         split.add(side, weight=1)
         split.add(conv, weight=4)
-        self.new_button = ttk.Button(side, text="＋ 新建会话", command=self.new_thread)
+        self.new_button = ttk.Button(side, text="＋ 新会话", width=0, command=self.new_thread)
         self.new_button.pack(fill="x", pady=(0, 5))
         self.threads = tk.Listbox(side, width=22, height=9, exportselection=False)
         self.threads.pack(fill="both", expand=True)
@@ -657,27 +658,10 @@ class AssistantWindow:
         self.retry_button.pack(anchor="w", pady=(4, 0))
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self._init_chat_attachments(conv, history_before=chat_title_label)
-        self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
+        self.compose = tk.Text(conv, height=4, width=22, wrap="word", padx=6, pady=4, undo=True)
         self.attachment_area.pack_configure(side="bottom", before=self.history.frame)
         self.compose.pack(side="bottom", fill="x", before=self.attachment_area)
 
-        compact = False
-
-        def fit_chat_height(event):
-            # Keep the two Word actions, a multiline draft and Send reachable
-            # even at the supported minimum window size.
-            nonlocal compact
-            short_pane = event.height < 430
-            if compact == short_pane:
-                return
-            compact = short_pane
-            self.history.configure(pady=2 if compact else 10)
-            self.history.pack_configure(pady=2 if compact else 7)
-            self.attachment_area.pack_configure(pady=(0, 0 if compact else 4))
-            self.compose.configure(height=2 if compact else 4)
-            self.attachment_card.configure(height=2 if compact else 4)
-
-        conv.bind("<Configure>", fit_chat_height)
         # Chat text is multiline on Enter, but Tab must reach the other controls.
         self.compose.bind("<Tab>", self.traverse_composer)
         self.compose.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
@@ -699,6 +683,86 @@ class AssistantWindow:
         self.send_button.pack(side="right")
         self.chat_only_button = ttk.Button(footer, text="仅聊天", command=self.chat_only)
         self.chat_only_button.pack(side="right", padx=(0, 8))
+
+        compact = False
+        layout_pending = False
+        last_sash_budget = None
+
+        def linespace(widget):
+            return int(root.tk.call("font", "metrics", widget["font"], "-linespace"))
+
+        def fit_chat():
+            nonlocal compact, layout_pending, last_sash_budget
+            layout_pending = False
+            word_open = bool(self.attachment_word_actions.winfo_manager())
+
+            # Give small windows enough chat width for both saves in a row.
+            # Adjust only for a new width or metric budget, not a user's drag.
+            width = split.winfo_width()
+            if 1 < width < 800:
+                word_width = (sum(b.winfo_reqwidth() for b in self.attachment_word_buttons) + 4
+                              if word_open else 0)
+                left_min = max(132, self.new_button.winfo_reqwidth() + 8)
+                limit = max(left_min, width - max(self.compose.winfo_reqwidth(), word_width) - 38)
+                budget = (width, limit)
+                if budget != last_sash_budget and split.sashpos(0) > limit:
+                    split.sashpos(0, limit)
+                last_sash_budget = budget
+            else:
+                last_sash_budget = None
+
+            # Reconstruct the normal and compact requests from the actual
+            # font metrics and padding deltas, not a fixed height breakpoint.
+            extra_wide = 2 * ((10 - 2) + (7 - 2) + (4 - 1) + linespace(self.compose)) + 8
+            if self.attachment_tray.winfo_manager():
+                extra_wide += 3 + 2 * linespace(self.attachment_card) + (2 if word_open else 0)
+            toolbar_height = self.attachment_bar.winfo_reqheight()
+            full_needed = conv.winfo_reqheight() + (toolbar_height - 1 if self._attachment_results_only else 0)
+            short_needed = full_needed if compact else full_needed - extra_wide
+            short = conv.winfo_height() < short_needed + extra_wide
+
+            # In a short results view, defer attachment management to the
+            # visible Return to attachments action. Never hide a draft,
+            # repair controls, or a toolbar that currently has keyboard focus.
+            focused = root.focus_get()
+            while focused is not None and focused is not self.attachment_bar:
+                focused = focused.master
+            has_draft = (bool(self.attachment_drafts.get(self.chat_id)) or self.chat_id in self.attachment_pending
+                         or bool(self.attachment_resume_rows.get(self.chat_id)))
+            result_view = (word_open and conv.winfo_height() < short_needed
+                           and not has_draft and focused is not self.attachment_bar)
+            if result_view != self._attachment_results_only:
+                self._attachment_results_only = result_view
+                self._label_attachment_history()
+                self.attachment_toolbar.pack_propagate(not result_view)
+                if result_view:
+                    self.attachment_toolbar.configure(height=1)
+                    self.attachment_bar.pack_forget()
+                else:
+                    self.attachment_bar.pack(fill="x")
+            if short == compact:
+                return
+            compact = short
+            self.history.configure(pady=2 if compact else 10)
+            self.history.pack_configure(pady=2 if compact else 7)
+            self.attachment_area.pack_configure(pady=(0, 0 if compact else 4))
+            self.attachment_card.pack_configure(pady=(0 if compact else 3, 0))
+            footer.pack_configure(pady=(1 if compact else 5, 0))
+            self.compose.configure(height=2 if compact else 4, pady=1 if compact else 4)
+            self.attachment_card.configure(height=2 if compact else 4)
+            for button in self.attachment_word_buttons:
+                button.grid_configure(pady=(0 if compact else 2, 0))
+
+        def schedule_chat_layout(_event):
+            nonlocal layout_pending
+            if not layout_pending:
+                layout_pending = True
+                root.after_idle(fit_chat)
+
+        for widget in (split, conv, chat_heading, self.history.frame, self.attachment_area, self.attachment_card,
+                       self.attachment_word_actions, *self.attachment_word_buttons, self.compose, footer):
+            widget.bind("<Configure>", schedule_chat_layout, add="+")
+
         self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
@@ -718,6 +782,28 @@ class AssistantWindow:
 
         tight_chrome = False
 
+        def show_connection(*_):
+            # In a short connected window, the address is redundant. Keep
+            # offline mode in the title and keep full connection errors visible.
+            connected = self.connection.get().startswith("127.0.0.1:")
+            if tight_chrome and connected:
+                model = self.snapshot.get("model_enabled")
+                title_label.configure(text="Dottttt · " + ("本机" if model is not False else "离线"))
+                connection_label.pack_forget()
+            else:
+                title_label.configure(text="Dottttt   个人助手")
+                if not connection_label.winfo_manager():
+                    connection_label.pack(anchor="w", before=status_label, pady=(3, 3 if tight_chrome else 9))
+
+        connection_var = self.connection
+        connection_trace = connection_var.trace_add("write", show_connection)
+
+        def release_connection_trace(event):
+            if event.widget is root:
+                connection_var.trace_remove("write", connection_trace)
+
+        root.bind("<Destroy>", release_connection_trace, add="+")
+
         def fit_window_chrome(event):
             nonlocal tight_chrome
             if event.widget is not root:
@@ -728,8 +814,10 @@ class AssistantWindow:
             tight_chrome = short_window
             outer.configure(padding=(14, 3 if tight_chrome else 14))
             self.chat_tab.configure(padding=(8, 4 if tight_chrome else 8))
-            connection_label.pack_configure(pady=(3, 3 if tight_chrome else 9))
-            status_label.pack_configure(pady=(4 if tight_chrome else 7, 0))
+            if connection_label.winfo_manager():
+                connection_label.pack_configure(pady=(3, 3 if tight_chrome else 9))
+            status_label.pack_configure(pady=(2 if tight_chrome else 7, 0))
+            show_connection()
 
         root.bind("<Configure>", fit_window_chrome, add="+")
         self.write_history([])
@@ -790,6 +878,7 @@ class AssistantWindow:
         self.attachment_history_rows = ()
         self.attachment_history_phase = "hidden"
         self.attachment_history_open = False
+        self._attachment_results_only = False
         self.attachment_card_revision = 0
         self.attachment_word_context = None
         self.attachment_word_dialog = False
@@ -799,9 +888,26 @@ class AssistantWindow:
         self._attachment_resume_dialog = False
         self._attachment_painted_thread = None
         self._attachment_painted_keys = ()
+        result_button_style = "TButton"
+        if self.root.tk.call("tk", "windowingsystem") == "x11":
+            # Fit the text, not the theme's large toolbar padding, into a
+            # desktop result row. Inherit native states, font and colors.
+            result_button_style = "AttachmentResult.TButton"
+            style = ttk.Style(conversation)
+
+            def set_result_padding(_event=None):
+                padding = self.root.tk.splitlist(style.lookup(result_button_style, "padding"))
+                if tuple(map(str, padding)) != ("8", "2"):
+                    style.configure(result_button_style, padding=(8, 2))
+
+            set_result_padding()
+            conversation.bind("<<ThemeChanged>>", set_result_padding, add="+")
+
         area = self.attachment_area = ttk.Frame(conversation)
         area.pack(fill="x", pady=(0, 4))
-        bar = self.attachment_bar = ttk.Frame(area)
+        toolbar = self.attachment_toolbar = ttk.Frame(area)
+        toolbar.pack(fill="x")
+        bar = self.attachment_bar = ttk.Frame(toolbar)
         bar.pack(fill="x")
         self.attach_button = ttk.Button(bar, text="＋ 附件", command=self.choose_chat_attachments, state="disabled")
         self.attach_button.pack(side="left")
@@ -809,21 +915,22 @@ class AssistantWindow:
         ttk.Label(bar, textvariable=self.attachment_summary).pack(side="left", padx=(7, 0))
         self.attachment_link = ttk.Button(bar, text="查看附件任务 ↗", command=self.open_chat_attachment_task)
         self.attachment_history_button = ttk.Button(history_before.master if history_before is not None else area,
-                                                    text="本会话的附件记录",
+                                                    text="本会话的附件记录", style=result_button_style,
                                                     command=self.toggle_attachment_history)
         # The chat heading already occupies a row. Share it with the
         # per-conversation history toggle instead of spending another row.
         self._attachment_history_placement = (
             {"side": "right", "before": history_before} if history_before is not None
-            else {"anchor": "w", "after": bar})
-        self._attachment_tray_anchor = bar if history_before is not None else self.attachment_history_button
+            else {"anchor": "w", "after": toolbar})
+        self._attachment_tray_anchor = toolbar if history_before is not None else self.attachment_history_button
         self.attachment_tray = ttk.Frame(area)
         tray_bar = self.attachment_picker_bar = ttk.Frame(self.attachment_tray)
         tray_bar.columnconfigure(0, weight=1)
         self.attachment_choice = ttk.Combobox(tray_bar, state="readonly", width=17)
         self.attachment_choice.grid(row=0, column=0, sticky="ew")
         self.attachment_choice.bind("<<ComboboxSelected>>", lambda _: self.reset_attachment_card())
-        self.attachment_read = ttk.Button(tray_bar, text="查看结果", command=self.open_attachment_card)
+        self.attachment_read = ttk.Button(tray_bar, text="查看结果", width=0, style=result_button_style,
+                                          command=self.open_attachment_card)
         self.attachment_read.grid(row=0, column=1, padx=(4, 0))
 
         def fit_picker(event):
@@ -844,7 +951,7 @@ class AssistantWindow:
         self.attachment_card.pack(fill="x", pady=(3, 0))
         self.attachment_word_actions = ttk.Frame(self.attachment_tray)
         self.attachment_word_buttons = tuple(
-            ttk.Button(self.attachment_word_actions, text=f"保存{title}…",
+            ttk.Button(self.attachment_word_actions, text=f"保存{title}…", width=0, style=result_button_style,
                        command=lambda slot=i: self.save_attachment_word(slot))
             for i, title in enumerate(WORD_PAIR_TITLES, 1))
         first, second = self.attachment_word_buttons
@@ -905,7 +1012,7 @@ class AssistantWindow:
                 self.attachment_list.see(index)
         self.attachment_list.configure(height=max(1, min(3, len(items))))
         self._show_attachment_widget(self.attachment_list_row, bool(items), fill="x",
-                                     after=self.attachment_bar, pady=(3, 0))
+                                     after=self.attachment_toolbar, pady=(3, 0))
         self._update_attachment_summary()
         self.update_controls()
 
@@ -1318,6 +1425,9 @@ class AssistantWindow:
         self._label_attachment_history()
 
     def _label_attachment_history(self):
+        if self._attachment_results_only and self.attachment_history_open:
+            self.attachment_history_button.configure(text="返回附件")
+            return
         action = "收起附件记录" if self.attachment_history_open else "本会话的附件记录"
         suffix = f"（{len(self.attachment_history_rows)} 批）" if self.attachment_history_phase == "ready" else ""
         self.attachment_history_button.configure(text=action + suffix)

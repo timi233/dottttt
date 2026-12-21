@@ -169,7 +169,17 @@ class NativePairedWord(TestCase):
                                         and y + height <= py + parent.winfo_height(), (widget, rect, parent))
                         parent = parent.master
                     for dx, dy in ((1, 1), (width // 2, height // 2), (width - 2, height - 2)):
-                        self.assertIs(root.winfo_containing(x + dx, y + dy), widget, (widget, x + dx, y + dy))
+                        point = (x + dx, y + dy)
+                        hit = root.winfo_containing(*point)
+                        if hit is not widget:
+                            from evidence.desktop.windows_tk_hit_diagnostic import describe_windows_tk_hit
+
+                            self.fail(f"{widget.winfo_class()} hit test at {point}: "
+                                      f"hit={None if hit is None else hit.winfo_class()}, "
+                                      f"widget={(x, y, width, height)}, "
+                                      f"client={(root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())}, "
+                                      f"screen={(root.winfo_screenwidth(), root.winfo_screenheight())}, "
+                                      f"window_state={root.state()}, {describe_windows_tk_hit(root, *point)}")
 
                 def check_sizes():
                     for size in ("990x710", "800x600", "700x500", "990x710"):
@@ -208,18 +218,54 @@ class NativePairedWord(TestCase):
                     sizes = [face.cget("size") for face in fonts]
                     style = ttk.Style(root)
                     theme = style.theme_use()
+                    scaling = float(root.tk.call("tk", "scaling"))
                     try:
-                        for face in fonts:
-                            face.configure(size=14)
-                        for variant in dict.fromkeys((theme, "clam")):
-                            style.theme_use(variant)
-                            with self.subTest(font_pt=14, theme=variant):
-                                check_sizes()
+                        for scale in dict.fromkeys((scaling, max(1.7, scaling))):
+                            root.tk.call("tk", "scaling", scale)
+                            for face, original_size in zip(fonts, sizes):
+                                face.configure(size=original_size)
+                                face.configure(size=14)
+                            for variant in dict.fromkeys((theme, "clam")):
+                                style.theme_use(variant)
+                                with self.subTest(font_pt=14, theme=variant, scaling=scale):
+                                    check_sizes()
                     finally:
                         style.theme_use(theme)
+                        root.tk.call("tk", "scaling", scaling)
                         for face, size in zip(fonts, sizes):
                             face.configure(size=size)
                         root.update()
+
+                    # A tall native toolbar simulates an accessibility theme
+                    # without depending on the runner's installed font family.
+                    # At the actual minimum window, Return to attachments must
+                    # be a single keyboard action, with no lost draft or focus.
+                    chrome = ttk.Frame(app.attachment_bar, height=260, width=1)
+                    chrome.pack(side="right")
+                    root.geometry("700x500")
+                    self.wait_for(root, lambda: not app.attachment_bar.winfo_manager())
+                    self.assertEqual(app.attachment_history_button["text"], "返回附件")
+                    self.assertIs(root.focus_get(), app.compose)
+                    for widget in (first, second, app.compose, app.send_button):
+                        fully_visible(widget)
+                    return_button = app.attachment_history_button
+                    return_button.focus_set()
+                    self.wait_for(root, lambda: root.focus_get() is return_button)
+                    return_button.event_generate("<KeyPress-space>")
+                    return_button.event_generate("<KeyRelease-space>")
+                    self.wait_for(root, lambda: app.attach_button.winfo_viewable()
+                                  and not app.attachment_word_actions.winfo_manager())
+                    self.assertIs(root.focus_get(), return_button)
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
+                    fully_visible(app.attach_button)
+                    chrome.destroy()
+                    root.geometry("990x710")
+                    return_button.invoke()
+                    app.attachment_read.invoke()
+                    self.wait_for(root, lambda: app.attachment_word_actions.winfo_viewable())
+                    self.assertTrue(app.attach_button.winfo_viewable())
+                    self.assertIs(root.focus_get(), return_button)
+                    read.assert_not_called()
 
                 # When the user widens the sidebar, retain both actions as a
                 # stack rather than cutting the second label off horizontally.
