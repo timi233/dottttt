@@ -1,0 +1,84 @@
+name: One-time Windows ordinary source backup
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths:
+      - .github/workflows/native-ordinary-backup-once-9020e65.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native_ordinary_backup:
+    if: >-
+      github.repository == 'timi233/dottttt' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/feat/dot-benchmark' &&
+      github.event_name == 'push' &&
+      github.run_attempt == 1 &&
+      github.event.before == '9020e650a17988be28006438f96468474847f8c1' &&
+      github.event.after == github.sha &&
+      github.event.head_commit.id == github.sha &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      startsWith(github.event.head_commit.message, 'Run genuine native ordinary backup once')
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the reviewed source and use only image-cached Python
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git log -1 --format=%H) -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) {
+            throw 'Exact revision missing'
+          }
+          git log -1 --format=%H
+          $expected = @{
+            'evidence/desktop/native_ordinary_backup.py' = '5d742c2f325f64fadcd97b00dfb498d55ac98355'
+            'evidence/desktop/NATIVE_ORDINARY_BACKUP.md' = 'c51cb381ea2e93a313b88ba175762da01e4b4c16'
+            'test_native_ordinary_backup.py' = 'c2822c07ef8151ad3ebbfa2b52e059751cc90dee'
+            'evidence/desktop/native_fresh_owned_runtime.py' = '5200655f630e1436505329429a1ecb464fef0490'
+            'windows_ordinary_backup.py' = 'c7445c093779080b30d8e4b296f68a1da15788ac'
+            'windows_ordinary_fresh_storage.py' = 'acdd4ff6f0d4760e1e3b4e794a4ffd394f75023e'
+            'windows_ordinary_owned_runtime.py' = '780035adb411cd1b6be9adf5d881525ed229c6a3'
+            'mobile_windows_private_workspace.py' = 'e3a7d95ff0515c1d9890b0319f402ea20080fb17'
+            'windows/installed_fresh_workspace_acceptance.py' = '5cf20c595c0bd7c54b7f09500cfccf44afe0803e'
+            'windows/native_profile_installer_baseline.py' = 'a36f7e6d5f8669e06a3f7539a7268ea928644803'
+            'evidence/desktop/windows_target_preflight.py' = '82fa232cf59ce519f9f9beba37f7b56b5424dc35'
+          }
+          foreach ($source in $expected.Keys) {
+            $actual = git rev-parse --verify "HEAD:${source}"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected[$source]) {
+              throw 'Reviewed source mismatch; no workspace examined'
+            }
+          }
+          $family = Join-Path $env:RUNNER_TOOL_CACHE 'Python'
+          $candidates = @(Get-ChildItem -Directory -LiteralPath $family |
+            Where-Object Name -Match '^3\.(12|13)\.\d+$' |
+            Sort-Object { [version]($_.Name) } -Descending)
+          $python = $null
+          foreach ($version in $candidates) {
+            $candidate = Join-Path $version.FullName 'x64/python.exe'
+            $complete = Join-Path $version.FullName 'x64.complete'
+            if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
+                (Test-Path -LiteralPath $complete -PathType Leaf)) {
+              $python = $candidate
+              break
+            }
+          }
+          if (-not $python) { throw 'No cached Python x64; no download attempted' }
+          "DOT_CACHED_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Verify one source-only backup in the disposable real Windows profile
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          # Keep harness scratch placement within this job's real temporary directory.
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          & $env:DOT_CACHED_PYTHON -I -S -B evidence/desktop/native_ordinary_backup.py --commit "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
