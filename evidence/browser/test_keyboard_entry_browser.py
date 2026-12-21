@@ -337,6 +337,21 @@ class ExistingKeyboardRecords(TestCase):
             self.assertEqual(current[1:], older)
             self.assertEqual(current[0]["instruction"], older[0]["instruction"])
 
+    def test_stalled_poll_recovery_versions_only_advance_the_visible_list(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "passive-poll.sqlite"
+        _, (target, first, second) = seed_existing_records(db, None, (
+            "Exact linked synthetic task", "Synthetic recovered list", "Synthetic recovered detail"))
+        with fixtures.running_httpd(db) as server:
+            api = AssistantAPI(server.server_port)
+            with patch.object(server.workbench, "new", side_effect=AssertionError("unexpected live seed")):
+                for hidden, expected in (((first, second), [target]),
+                                         ((second,), [first, target]), ((), [second, first, target])):
+                    with passive_poll_history(server, *hidden):
+                        self.assertEqual([row["batch_id"] for row in api.request("/api/tasks")["tasks"]],
+                                         expected)
+                        self.assertEqual(api.request("/api/tasks/" + target)["batch_id"], target)
+
     def test_fixture_refuses_existing_database_without_touching_it(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         db = folder / "already-there.sqlite"
@@ -345,6 +360,17 @@ class ExistingKeyboardRecords(TestCase):
             seed_existing_records(db, "not admitted", ("not a task",))
         self.assertEqual(db.read_bytes(), b"synthetic sentinel")
         self.assertEqual(list(folder.iterdir()), [db])
+
+
+@contextmanager
+def passive_poll_history(server, *hidden_in_creation_order):
+    # Only this fixture's successful task list replies are staged. Each
+    # filter must match its exact unique newest ID; the last added is applied
+    # first. No filters means the actual, unmodified list response.
+    with ExitStack() as views:
+        for key in hidden_in_creation_order:
+            views.enter_context(stale_workbench_list(server, key))
+        yield
 
 
 class LostReplyProbe:
@@ -1097,17 +1123,34 @@ class OrdinaryKeyboardBrowser(TestCase):
             for route in held:
                 route.abort()
 
+    @starts_with_existing_records(None, "Exact linked synthetic task",
+                                  "Synthetic recovered list", "Synthetic recovered detail")
     def test_workbench_stalled_passive_reads_abort_once_then_resume_next_tick(self):
         page = self.page
-        key = self.fixture.new_task(self.port, "Exact linked synthetic task", expected=None)
+        key, first, second = self.initial_tasks
         step_workbench_clock(page)
-        page.goto(self.url + "/#task=" + key)
-        link = page.get_by_role("link", name="关联到会话")
-        expect(link).to_have_attribute("href", "/assistant#attach=" + key)
-        after_paint(page)
-        self.assertEqual(page.evaluate("() => window.workbenchDeadlineCount()"), 0)
-
         list_url, detail_url = self.url + "/api/tasks", self.url + "/api/tasks/" + key
+
+        def list_get(req):
+            return req.method == "GET" and req.url == list_url
+
+        def check_response(request, expected):
+            reply = request.response()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual([row["batch_id"] for row in reply.json()["tasks"]], expected)
+
+        first_button = page.get_by_role("button", name="收集中 · Synthetic recovered list", exact=True)
+        second_button = page.get_by_role("button", name="收集中 · Synthetic recovered detail", exact=True)
+        link = page.get_by_role("link", name="关联到会话")
+        with passive_poll_history(self.service, first, second):
+            with page.expect_request_finished(list_get) as loaded:
+                page.goto(self.url + "/#task=" + key)
+            check_response(loaded.value, [key])
+            expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+            expect(first_button).to_have_count(0)
+            expect(second_button).to_have_count(0)
+            after_paint(page)
+        self.assertEqual(page.evaluate("() => window.workbenchDeadlineCount()"), 0)
         observed = []
 
         def observe(req):
@@ -1151,11 +1194,18 @@ class OrdinaryKeyboardBrowser(TestCase):
                     if use_exact_fallback:
                         page.unroute(list_url, sparse_history)
 
-                label = "Synthetic recovered detail" if use_exact_fallback else "Synthetic recovered list"
-                self.fixture.new_task(self.port, label, expected=None)
-                with page.expect_request_finished(lambda req: req.url == list_url):
-                    page.evaluate("() => window.stepWorkbenchPoll()")
-                expect(page.get_by_role("button", name="收集中 · " + label)).to_be_visible()
+                # Both recovery rows were committed and closed before server start.
+                # No unrelated POST has to finish before this ordinary next tick.
+                hidden = () if use_exact_fallback else (second,)
+                added = second_button if use_exact_fallback else first_button
+                expect(added).to_have_count(0)
+                with passive_poll_history(self.service, *hidden):
+                    with page.expect_request_finished(list_get) as recovered:
+                        page.evaluate("() => window.stepWorkbenchPoll()")
+                    check_response(recovered.value, [second, first, key] if use_exact_fallback else [first, key])
+                expect(added).to_be_visible()
+                if not use_exact_fallback:
+                    expect(second_button).to_have_count(0)
                 expect(page.locator("#instruction")).to_have_text("Exact linked synthetic task")
                 expect(link).to_have_attribute("href", "/assistant#attach=" + key)
                 self.assertEqual(observed, reads + [("GET", list_url)])
@@ -1286,30 +1336,38 @@ class OrdinaryKeyboardBrowser(TestCase):
 
         list_url = self.url + "/api/tasks"
         upload_url = list_url + "/" + key + "/files"
-        calls = []
+        from evidence.browser.mismatched_upload_wire import mismatched_upload_wire
 
-        def wrong_receipt(route):
-            calls.append(route.request.url)
-            response = route.fetch()
-            self.assertEqual(response.status, 200)
-            body = response.json()
-            self.assertEqual(body["batch_id"], key)
-            body["files"][0]["sha256"] = "0" * 64
-            route.fulfill(response=response, json=body)
-
-        page.route(upload_url, wrong_receipt)
-        page.route(list_url, lambda route: route.fulfill(status=503, json={"error": "Synthetic list failure"}))
+        content = b"synthetic proof"
+        digest = sha256(content).hexdigest()
         picker = page.locator("#picker")
-        picker.set_input_files({"name": "unconfirmed.txt", "mimeType": "text/plain", "buffer": b"synthetic proof"})
-        page.locator("#upload").click()
-        expect(page.locator("#new")).to_be_enabled()
-        expect(page.locator("#notice")).to_contain_text("没有收到匹配的任务回执")
-        expect(page.locator("#notice")).to_contain_text("不要重复提交")
-        expect(page.locator("#counts")).to_have_text("已就绪 0 / 手动收齐")
-        self.assertEqual(picker.evaluate("(e) => e.files.length"), 1)
-        self.assertEqual(calls, [upload_url])
-        self.assertEqual(self.fixture.request(self.port, "/api/tasks/" + key)["ready"], 1)
-        self.assertFalse(self.errors)
+        with mismatched_upload_wire(self.service, key, digest) as (mark, phases):
+            # No route.fetch proxy: the real upload and intentionally corrupt
+            # response use the same browser POST. The fallback list stays 503.
+            def observe(request, label):
+                if request.method == "POST" and request.url == upload_url:
+                    mark("upload-" + label)
+                elif request.method == "GET" and request.url == list_url:
+                    mark("list-" + label)
+
+            page.on("request", lambda req: observe(req, "requested"))
+            page.on("response", lambda res: observe(res.request, f"headers-{res.status}"))
+            page.on("requestfinished", lambda req: observe(req, "finished"))
+            page.on("requestfailed", lambda req: observe(req, "failed"))
+            page.route(list_url, lambda route: route.fulfill(status=503, json={"error": "Synthetic list failure"}))
+            picker.set_input_files({"name": "unconfirmed.txt", "mimeType": "text/plain", "buffer": content})
+            page.locator("#upload").click()
+            expect(page.locator("#new")).to_be_enabled()
+            expect(page.locator("#notice")).to_contain_text("没有收到匹配的任务回执")
+            expect(page.locator("#notice")).to_contain_text("不要重复提交")
+            expect(page.locator("#counts")).to_have_text("已就绪 0 / 手动收齐")
+            self.assertEqual(picker.evaluate("(e) => e.files.length"), 1)
+            for once in ("upload-requested", "server-post", "exact-receipt-altered",
+                         "upload-headers-200", "list-headers-503"):
+                self.assertEqual(phases.count(once), 1, once)
+            row = self.fixture.request(self.port, "/api/tasks/" + key)
+            self.assertEqual((row["ready"], [f["sha256"] for f in row["files"]]), (1, [digest]))
+            self.assertFalse(self.errors)
 
     def test_outside_focus_is_untouched_and_evicted_task_has_safe_fallback(self):
         page = self.page

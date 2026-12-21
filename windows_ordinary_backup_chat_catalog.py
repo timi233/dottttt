@@ -1,11 +1,13 @@
-"""Dormant local-only inventory; no body reveal, installation, or restoration."""
+"""Dormant local-only chat inventory and selected literal preview."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 import sqlite3
 
 from windows_ordinary_backup import _BACKUP_NAME
-from windows_ordinary_backup_chat_projection import _TITLE_CHARS, _capped, _id, _stamp, _text
+from windows_ordinary_backup_chat_projection import (
+    _ChatProjection, _TITLE_CHARS, _capped, _id, _project_rows, _stamp, _text,
+)
 from windows_ordinary_backup_preflight import (
     _BackupReader, _SelectedSnapshotBinding, _held_selected_snapshot, _local_vendor, _validated_image,
 )
@@ -90,15 +92,47 @@ def catalog_selected_backup(leaf=None, *, confirmed=False):
         return None
 
 
-@contextmanager
-def _held_catalog_selection(api, vendor, catalog, thread_id, *, confirmed=False):
-    """Future internal reveal seam only, neither a UI hook nor an authority."""
+def _confirmed_catalog_row(catalog, thread_id, confirmed):
     if (confirmed is not True or type(catalog) is not _ChatCatalog
             or type(catalog._binding) is not _SelectedSnapshotBinding
-            or not _id(thread_id) or not any(row.id == thread_id for row in catalog.rows)):
+            or type(catalog.rows) is not tuple or not 1 <= len(catalog.rows) <= _PAGE
+            or not _id(thread_id)):
+        return None
+    matches = tuple(row for row in catalog.rows if type(row) is _ChatCatalogRow
+                    and _id(row.id) and row.id == thread_id)
+    return matches[0] if len(matches) == 1 else None
+
+
+@contextmanager
+def _held_catalog_selection(api, vendor, catalog, thread_id, *, confirmed=False):
+    """Internal comparison scope only, neither a UI hook nor an authority."""
+    if _confirmed_catalog_row(catalog, thread_id, confirmed) is None:
         raise ValueError("no exact catalog choice")
     expected = catalog._binding
     with _held_selected_snapshot(api, vendor, expected.leaf, bind=True) as (image, limit, actual):
         if actual != expected:
             raise ValueError("selected backup changed")
-        yield image, limit  # Future caller must revalidate, then wait for this scope to close.
+        yield image, limit
+
+
+def project_catalog_selection(catalog, thread_id, *, confirmed=False) -> _ChatProjection | None:
+    """Trusted controller only: return one passive chat, after checked closes.
+
+    Keep the original catalog and selection ticket together. This does not
+    restore content, establish a grant, or accept a filesystem path from UI.
+    """
+    row = _confirmed_catalog_row(catalog, thread_id, confirmed)
+    if row is None or os.name != "nt":
+        return None
+    try:
+        with _held_catalog_selection(_BackupReader(), _local_vendor(), catalog, thread_id,
+                                     confirmed=confirmed) as (image, limit):
+            with _validated_image(image, limit) as db:
+                result = _project_rows(db, (thread_id,), limit)
+                if (len(result.threads) != 1
+                        or (result.threads[0].id, result.threads[0].title, result.threads[0].created_at,
+                            len(result.messages)) != (row.id, row.title, row.created_at, row.message_count)):
+                    raise ValueError("projection does not match the selected row")
+        return result
+    except (OSError, ValueError, sqlite3.Error, AttributeError, OverflowError):
+        return None

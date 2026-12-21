@@ -1,6 +1,6 @@
 """Synthetic NTFS observations; real SQLite and native-control flow."""
 from contextlib import contextmanager
-from dataclasses import fields
+from dataclasses import fields, replace
 import sqlite3
 from types import SimpleNamespace
 import unittest
@@ -14,7 +14,7 @@ from test_windows_ordinary_backup_chat_projection import (
 from test_windows_ordinary_backup_chat_staging import (
     MemoryBoundary, _LEAF, _MAIN, _PROFILE, _VENDOR, _VOLUME,
 )
-from windows_ordinary_backup_chat_projection import _project_rows
+from windows_ordinary_backup_chat_projection import _ChatProjection
 
 
 class CatalogBoundary(MemoryBoundary):
@@ -51,7 +51,7 @@ class CatalogBoundary(MemoryBoundary):
             yield
         self.test.assertEqual((self.paths, self.parents), ({}, set()))
 
-    def inventory(self):
+    def _run(self, invoke, *, expect_sql=True):
         connect, boundary = sqlite3.connect, self
 
         class TrackedConnection(sqlite3.Connection):
@@ -68,9 +68,19 @@ class CatalogBoundary(MemoryBoundary):
             return connect(path, factory=TrackedConnection, **kwargs)
 
         with (self.native(), patch.object(sqlite3, "connect", side_effect=only_memory) as memory):
-            result = catalog.catalog_selected_backup(_LEAF, confirmed=True)
-        memory.assert_called_once_with(":memory:", isolation_level=None)
+            result = invoke()
+        if expect_sql:
+            memory.assert_called_once_with(":memory:", isolation_level=None)
+        else:
+            memory.assert_not_called()
         return result
+
+    def inventory(self):
+        return self._run(lambda: catalog.catalog_selected_backup(_LEAF, confirmed=True))
+
+    def project(self, page, ident, *, confirmed=True, expect_sql=True):
+        return self._run(lambda: catalog.project_catalog_selection(page, ident, confirmed=confirmed),
+                         expect_sql=expect_sql)
 
 
 class BackupCatalogTests(unittest.TestCase):
@@ -107,12 +117,12 @@ class BackupCatalogTests(unittest.TestCase):
             old_identity = boundary.identity
             boundary.identity = lambda h: (_VOLUME, bytes([3 if h == 33 else 4]) * 16) if h in (
                 33, 44) else old_identity(h)
-            with boundary.native():
-                with catalog._held_catalog_selection(boundary, _VENDOR, page, ident, confirmed=True) as (selected, limit):
-                    with preflight._validated_image(selected, limit) as db:
-                        rows = _project_rows(db, (ident,), limit)
+            rows = boundary.project(page, ident)
+            self.assertIs(type(rows), _ChatProjection)
             self.assertEqual([t.id for t in rows.threads], [ident])
             self.assertEqual([(m.thread_id, m.text) for m in rows.messages], [(ident, text)])
+            self.assertEqual(boundary.events[-6:], ["final-file-id", "final-scan", ("closed", _MAIN),
+                             ("closed", _MAIN.parent), ("released-parent", _VENDOR), ("released-parent", _PROFILE)])
 
     def test_reopen_refuses_same_file_with_different_bytes_and_identical_bytes_at_other_ids(self):
         image = _fixture()
@@ -125,9 +135,7 @@ class BackupCatalogTests(unittest.TestCase):
                                      (image, _PROFILE), (image, _VENDOR)):
             with self.subTest(replaced=replaced):
                 boundary = CatalogBoundary(self, candidate, change=replaced)
-                with boundary.native(), self.assertRaisesRegex(ValueError, "selected backup changed"):
-                    with catalog._held_catalog_selection(boundary, _VENDOR, page, _FIRST, confirmed=True):
-                        self.fail("mismatched snapshot reached projection")
+                self.assertIsNone(boundary.project(page, _FIRST, expect_sql=False))
 
     def test_refusal_before_native_resolution_for_no_consent_unsafe_name_or_foreign_row(self):
         with (patch.object(catalog, "os", SimpleNamespace(name="nt")),
@@ -137,6 +145,14 @@ class BackupCatalogTests(unittest.TestCase):
                 self.assertIsNone(catalog.catalog_selected_backup(leaf, confirmed=yes))
         native.assert_not_called()
         page = CatalogBoundary(self, _fixture()).inventory()
+        duplicated = replace(page, rows=(page.rows[0], page.rows[0]))
+        with (patch.object(catalog, "os", SimpleNamespace(name="nt")),
+              patch.object(catalog, "_BackupReader") as native):
+            for candidate, ident, yes in ((page, _FIRST, False), (page, _FIRST, 1),
+                                          (page, _TITLE, True), (page, "9" * 32, True),
+                                          (duplicated, page.rows[0].id, True)):
+                self.assertIsNone(catalog.project_catalog_selection(candidate, ident, confirmed=yes))
+        native.assert_not_called()
         with (patch.object(catalog, "_held_selected_snapshot") as hold,
               self.assertRaisesRegex(ValueError, "no exact catalog choice")):
             with catalog._held_catalog_selection(None, _VENDOR, page, "9" * 32, confirmed=True):
@@ -158,6 +174,8 @@ class BackupCatalogTests(unittest.TestCase):
         self.assertEqual(len(page.rows), 16)
         self.assertEqual([r.id for r in page.rows], [f"{i:032x}" for i in reversed(range(2, 18))])
         self.assertEqual({r.message_count for r in page.rows}, {0})
+        blank = CatalogBoundary(self, _fixture(append)).project(page, page.rows[0].id)
+        self.assertEqual(([row.id for row in blank.threads], blank.messages), ([page.rows[0].id], ()))
         with self.assertRaisesRegex(ValueError, "no exact catalog choice"):
             with catalog._held_catalog_selection(None, _VENDOR, page, _DECOY, confirmed=True):
                 self.fail("off-page ID is not selectable")
@@ -187,6 +205,35 @@ class BackupCatalogTests(unittest.TestCase):
                 self.assertIsNone(boundary.inventory())
                 self.assertIn("sqlite-closed", boundary.events)
                 self.assertEqual((boundary.paths, boundary.parents), ({}, set()))
+
+
+    def test_typed_projection_does_not_escape_on_final_native_or_sqlite_failure(self):
+        image = _fixture()
+        page = CatalogBoundary(self, image).inventory()
+        real = catalog._project_rows
+        for fault in ("late-file-id", "late-companion", "sqlite-close", "native-close"):
+            with self.subTest(fault=fault), patch.object(catalog, "_project_rows", wraps=real) as project:
+                boundary = CatalogBoundary(self, image, fault)
+                self.assertIsNone(boundary.project(page, _FIRST))
+                project.assert_called_once()
+                self.assertEqual(project.call_args.args[1], (_FIRST,))
+                self.assertIn("sqlite-closed", boundary.events)
+                self.assertEqual((boundary.paths, boundary.parents), ({}, set()))
+
+    def test_selected_schema_rows_are_revalidated_no_partial_valid_prefix_or_false_count(self):
+        def malformed(db):
+            db.execute("UPDATE assistant_messages SET role='system' WHERE id=?", (_MSGS[3],))
+
+        image = _fixture(malformed)
+        page = CatalogBoundary(self, image).inventory()
+        self.assertIsNotNone(page)  # Count-only listing does not inspect roles.
+        self.assertIsNone(CatalogBoundary(self, image).project(page, _FIRST))
+
+        image = _fixture()
+        page = CatalogBoundary(self, image).inventory()
+        wrong_count = replace(page, rows=tuple(replace(row, message_count=999) if row.id == _FIRST else row
+                                                for row in page.rows))
+        self.assertIsNone(CatalogBoundary(self, image).project(wrong_count, _FIRST))
 
 
 if __name__ == "__main__":

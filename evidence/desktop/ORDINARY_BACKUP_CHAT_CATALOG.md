@@ -23,13 +23,15 @@ or loading message bodies before they pick a conversation.
   directory and main file, image size and standard SHA-256 digest are
   privately bound to that catalog. Digest equality is a change check,
   not provenance, device authorization, or proof of future custody.
-- Calling the internal `_held_catalog_selection(api, vendor, catalog,
-  thread_id, confirmed=True)` again requires a newly explicit selection of
-  one shown row, not its title, underlying position, or IDs from elsewhere.
-  Use a fresh private read handle and reject any change in identity **or**
-  bytes. If wiring later, validate this same yielded image and project only
-  the chosen ID inside the held scope; publish no result unless the
-  scope has exited successfully. Use the original UI request ticket and
+- Call `project_catalog_selection(catalog, thread_id, confirmed=True)` only
+  after a new explicit selection of one shown row, not its title, underlying
+  position, or IDs from elsewhere. The call uses a fresh private read handle
+  and rejects any change in identity **or** bytes. It validates and projects
+  that same held image, compares the resulting conversation metadata/count
+  to the chosen row, and returns only one typed chat after successful SQLite
+  close, native recheck, and checked native closes. Failure returns no data;
+  a zero-message conversation still returns its one thread.
+  Use the original UI request ticket and
   discard late completions on close, cancellation or reselection. Do not
   keep native handles open while a person considers the list or pass a stale
   result to the presenter's current ticket. The established message preview
