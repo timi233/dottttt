@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI, AssistantWindow, BASE, ClientError, read_chat_attachments, thread_path
+from evidence.desktop.native_dialog_test_support import recorded_native_dialog
 from mobile_first_party_attachments import _safe_file
 from test_docx_evidence import QUERY, document, para
 from test_task_alerts import running_service
@@ -88,13 +90,14 @@ class TestNativeChatDocx(TestCase):
                         other = control.request(BASE + "/threads", {"title": "无关会话"})["id"]
                         owner = control.request(BASE + "/threads", {"title": "安装态 Word 合成验收"})["id"]
                     with self.visible_app(port) as (tk, app, api):
+                        native_parent = ref(tk)
                         self.wait(tk, lambda: app.chat_id == owner and not app.active, "原会话可交互")
                         if fresh:
-                            with patch("tkinter.filedialog.askopenfilenames",
-                                       return_value=tuple(map(str, sources))) as chooser:
+                            with recorded_native_dialog("tkinter.filedialog.askopenfilenames",
+                                                        return_value=tuple(map(str, sources))) as chooser:
                                 app.attach_button.invoke()
-                            self.assertEqual(chooser.call_count, 1)
-                            self.assertIn("*.docx", chooser.call_args.kwargs["filetypes"][0][1])
+                                self.assertEqual(chooser.call_count, 1)
+                                self.assertIn("*.docx", chooser.call_args.kwargs["filetypes"][0][1])
                             self.wait(tk, lambda: "attach-read" not in app.active, "文件选择已完成")
                             self.assertEqual(app.attachment_list.size(), 3, app.status.get())
                             self.assertIn("尚未提交", app.status.get())
@@ -133,4 +136,6 @@ class TestNativeChatDocx(TestCase):
                             saved = result
                         else:
                             self.assertEqual(result, saved)
+                del tk, app
+                self.assertIsNone(native_parent(), "Word fixture retained its destroyed Tk parent")
             provider.assert_not_called()

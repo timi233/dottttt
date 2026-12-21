@@ -15,6 +15,7 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from weakref import ref
 
 from assistant_store import AssistantStore
 import mobile_outbound_workspace as workspace
@@ -166,7 +167,7 @@ class WindowsBorrowedOutboundView(TestCase):
             self.skipTest("native display unavailable")
         dummy.destroy()
         actual_init = launcher.InstalledWindow.__init__
-        steps, faults = [], []
+        steps, faults, native_parents = [], [], []
 
         def status(_api, path, data=None):
             self.assertIsNone(data)
@@ -176,13 +177,15 @@ class WindowsBorrowedOutboundView(TestCase):
 
         def init(app, root, api, **kwargs):
             actual_init(app, root, api, **kwargs)
+            native_parents.append(ref(root))
             deadline = monotonic() + 6
 
-            def exercise():
+            # Hand the retry to Tk, not to an owning self-referential closure.
+            def exercise(retry):
                 try:
                     self.assertLess(monotonic(), deadline)
                     if not root.winfo_viewable() or len(app.thread_rows) != 2 or not app.chat_id:
-                        root.after(25, exercise)
+                        root.after(25, retry, retry)
                         return
                     self.assertIsNone(self.runtime._selection)
                     self.assertFalse(any(isinstance(widget, tk.Toplevel) for widget in root.winfo_children()))
@@ -206,11 +209,13 @@ class WindowsBorrowedOutboundView(TestCase):
                     faults.append(type(exc).__name__)
                 root.quit()
 
-            root.after(25, exercise)
+            root.after(25, exercise, exercise)
 
         with patch.object(launcher.InstalledWindow, "__init__", init),              patch.object(launcher.AssistantAPI, "request", status),              patch.object(LoopbackDesktopHTTPS, "poll_verified", return_value=None),              patch.object(LoopbackDesktopHTTPS, "publish", side_effect=AssertionError("no publication")):
             self.assertEqual(self.open(), "closed")
         self.assertEqual(faults, [])
         self.assertEqual(steps, ["exact native pending", "explicit native scope", "native revoke"])
+        (native_parent,) = native_parents
+        self.assertIsNone(native_parent(), "borrowed-view fixture retained its destroyed Tk parent")
         self.assertTrue(self.channel._life.retired.is_set())
         self.assert_service_survives()

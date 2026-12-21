@@ -6,11 +6,13 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from unittest import TestCase
 from unittest.mock import patch
+from weakref import ref
 import base64
 import gc
 
 from assistant_desktop import (AssistantAPI, BASE, ClientError, chat_attachment_resumes,
                                read_chat_attachments, resume_chat_attachments, thread_path)
+from evidence.desktop.native_dialog_test_support import recorded_native_dialog
 from test_native_chat_attachments import RecordingAPI
 import test_native_chat_attachments as existing_tk
 from test_task_alerts import running_service
@@ -157,6 +159,7 @@ class NativeChatResume(TestCase):
 
     def test_native_reopen_exact_thread_confirm_only_remaining_after_wrong_and_declined(self):
         root, app = self.root(), None
+        native_parent = ref(root)
         try:
             with TemporaryDirectory() as directory:
                 home = Path(directory)
@@ -202,8 +205,8 @@ class NativeChatResume(TestCase):
                     self.pick(root, app, unrelated)
 
                     for wrong in ((paths[3], paths[2]), (paths[2], paths[1])):
-                        with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(map(str, wrong))) as picker, \
-                                patch("tkinter.messagebox.askyesno") as confirm:
+                        with recorded_native_dialog("tkinter.filedialog.askopenfilenames", return_value=tuple(map(str, wrong))) as picker, \
+                                recorded_native_dialog("tkinter.messagebox.askyesno") as confirm:
                             app.attachment_resume.invoke()
                             self.pump(root, lambda: not app.active)
                             picker.assert_called_once()
@@ -213,16 +216,16 @@ class NativeChatResume(TestCase):
                         self.assertEqual(control.task(task_id)["ready"], 1)
 
                     missing = tuple(map(str, paths[1:3]))
-                    with patch("tkinter.filedialog.askopenfilenames", return_value=missing), \
-                            patch("tkinter.messagebox.askyesno", return_value=False) as declined:
+                    with recorded_native_dialog("tkinter.filedialog.askopenfilenames", return_value=missing), \
+                            recorded_native_dialog("tkinter.messagebox.askyesno", return_value=False) as declined:
                         app.attachment_resume.invoke()
                         self.pump(root, lambda: not app.active)
                         declined.assert_called_once()
                     self.assertEqual(api.writes, [])
                     self.assertEqual(control.task(task_id)["ready"], 1)
 
-                    with patch("tkinter.filedialog.askopenfilenames", side_effect=[missing[:1], missing[1:]]) as picker, \
-                            patch("tkinter.messagebox.askyesno", side_effect=[True, True]) as accepted:
+                    with recorded_native_dialog("tkinter.filedialog.askopenfilenames", side_effect=[missing[:1], missing[1:]]) as picker, \
+                            recorded_native_dialog("tkinter.messagebox.askyesno", side_effect=[True, True]) as accepted:
                         app.attachment_resume.invoke()
                         self.pump(root, lambda: not app.active and not app.attachment_resume_rows.get(owner))
                         self.assertEqual(picker.call_count, 2)
@@ -249,6 +252,7 @@ class NativeChatResume(TestCase):
             self.close(root, app)
             app = root = None
             gc.collect()
+        self.assertIsNone(native_parent(), "resume fixture retained its destroyed Tk parent")
 
     def test_last_reply_lost_after_commit_never_resends_or_freezes_draft(self):
         for resume in (False, True):
