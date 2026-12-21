@@ -995,6 +995,25 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual([row["text"] for row in self.app.history(self.shared)], [draft, _ANSWER])
             self.no_leak(page, attempts)
 
+    def _expect_focused_after_lost_send(self, page, wire, attempts, start):
+        check = page.locator("[data-el=check]")
+        try:
+            expect(check).to_be_focused()
+        except (AssertionError, BrowserError) as error:
+            # Snapshot only the three route counts and receipt disposition. No prompt,
+            # reply, URL, ID or raw DOM text. Never retry, extend the assertion or refocus.
+            routes = (BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE)
+            browser = tuple(attempts[start[0]:].count(route) for route in routes)
+            rows = wire.chat.record()[start[1]:]
+            served = tuple(sum(r == route for r, _, _ in rows) for route in routes)
+            ack_still_armed = wire.drop_send_ack.is_set()
+            composer = _observed_phase(page, "[data-el=state]", {
+                **_COMPOSER_PHASE, "草稿未发送": "unsent"})
+            raise AssertionError(f"lost SEND focus: browser(bootstrap,send,read)={browser}; "
+                                 f"served={served}; ack_still_armed={ack_still_armed}; "
+                                 f"composer={composer}") from error
+        return check
+
     def test_keyboard_same_focus_after_unsent_and_failed_reply_read(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 320)
@@ -1013,9 +1032,9 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             finally:
                 context.set_offline(False)
             wire.drop_send_ack.set()
+            observation = len(attempts), len(selected.record())
             page.keyboard.press("Control+Enter")
-            check = page.locator("[data-el=check]")
-            expect(check).to_be_focused()
+            check = self._expect_focused_after_lost_send(page, wire, attempts, observation)
             expect(page.locator("[data-el=question]")).to_have_text("这条草稿不会自动重发。")
             page.clock.fast_forward(51000)
             context.set_offline(True)
@@ -1071,6 +1090,64 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(len(captured()), 2)
             self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 2)
             self.no_leak(page, attempts)
+
+    def test_explicit_reply_read_never_takes_back_focus_after_tab(self):
+        for lose_read in (False, True):
+            with self.subTest(lose_read=lose_read):
+                arrived, release, expired = Event(), Event(), Event()
+
+                class HoldReadReceipt(Handler):
+                    def _write_response(self, status, headers, body):
+                        # Pause only the finished same-turn READ, never the SEND or the model.
+                        if self.path == REPLY_ROUTE and self.command == "POST" and status == 200:
+                            arrived.set()
+                            if not release.wait(5):
+                                expired.set()
+                        return super()._write_response(status, headers, body)
+
+                with self.service() as (wire, workspace, controls, selected, captured):
+                    wire.RequestHandlerClass = HoldReadReceipt
+                    context, page, attempts = self.page(wire, 375)
+                    try:
+                        self.allow(context, page, wire, workspace, controls)
+                        start = len(selected.record())
+                        wire.drop_send_ack.set()
+                        self.box(page).fill("我正在看另一个控件。")
+                        observation = len(attempts), start
+                        self.box(page).press("Control+Enter")
+                        check = self._expect_focused_after_lost_send(page, wire, attempts, observation)
+                        self.assertNotIn(REPLY_ROUTE, attempts)
+                        if lose_read:
+                            wire.drop_reply_ack.set()
+                        help_toggle = page.locator(".mc-help-panel summary")
+                        try:
+                            page.keyboard.press("Enter")
+                            self.assertTrue(arrived.wait(4), "explicit reply was not served")
+                            for _ in range(5):
+                                if help_toggle.evaluate("n => n === document.activeElement"):
+                                    break
+                                page.keyboard.press("Tab")
+                            expect(help_toggle).to_be_focused()
+                        finally:
+                            release.set()
+                        expect(page.locator("#mobile-composer [data-phase]")).to_have_attribute(
+                            "data-phase", "offline" if lose_read else "done")
+                        expect(page.locator("[data-el=reply]")).to_have_text("" if lose_read else _ANSWER)
+                        if lose_read:
+                            expect(check).to_be_visible()
+                        expect(help_toggle).to_be_focused()
+                        self.assertFalse(expired.is_set(), "read completed before the manual focus move")
+                        self.assertFalse(wire.drop_reply_ack.is_set())
+                        self.assertEqual((attempts.count(SEND_ROUTE), attempts.count(REPLY_ROUTE)), (1, 1))
+                        rows = selected.record()[start:]
+                        self.assertEqual([(r, s) for r, s, _ in rows], [(SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+                        self.assertEqual(rows[0][2], rows[1][2])
+                        self.assertEqual(len(captured()), 1)
+                        self.assertEqual([m["text"] for m in self.app.history(self.shared)],
+                                         ["我正在看另一个控件。", _ANSWER])
+                    finally:
+                        release.set()
+                        context.close()
 
     def test_touch_outage_never_auto_focuses_editor(self):
         with self.service() as (wire, workspace, controls, selected, captured):
