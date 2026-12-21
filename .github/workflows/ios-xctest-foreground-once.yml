@@ -1,0 +1,98 @@
+name: One-time disposable iOS XCTest foreground fixture from 0fc73af
+on:
+  push:
+    branches: [feat/dot-benchmark]
+    paths: [.github/workflows/ios-xctest-foreground-once.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  ios_xctest_foreground_once:
+    if: >-
+      github.repository == 'timi233/dottttt' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/feat/dot-benchmark' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '0fc73af9a9567bb29d853db1cca1ea4360e83f28' &&
+      github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+      github.event.commits[0].id == github.sha && github.event.commits[1] == null &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.head_commit.message == 'Probe one disposable iOS XCTest foreground fixture'
+    runs-on: macos-26
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+      DOT_REVIEWED_PARENT: 0fc73af9a9567bb29d853db1cca1ea4360e83f28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify reviewed Git tree and exact fixture bytes
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_WORKFLOW_REF" == 'timi233/dottttt/.github/workflows/ios-xctest-foreground-once.yml@refs/heads/feat/dot-benchmark' ]]
+          [[ "$GITHUB_JOB" == ios_xctest_foreground_once && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$(git rev-parse --verify HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git cat-file -p HEAD | sed '/^$/,$d; /^parent /!d; s/^parent //')" == "$DOT_REVIEWED_PARENT" ]]
+          [[ "$(git log -1 --format=%B)" == 'Probe one disposable iOS XCTest foreground fixture' ]]
+          test -z "$(git status --porcelain=v1 --untracked-files=normal)"
+          diff -u <(printf 'A\t%s\n' \
+            .github/workflows/ios-xctest-foreground-once.yml \
+            evidence/mobile/ios_xctest_foreground/Harness.swift \
+            evidence/mobile/ios_xctest_foreground/README.md \
+            evidence/mobile/ios_xctest_foreground/RunnerUITests.swift \
+            evidence/mobile/ios_xctest_foreground_probe.py \
+            evidence/mobile/test_ios_xctest_foreground_probe.py | LC_ALL=C sort) \
+            <(git diff-tree --no-commit-id --name-status --no-renames -r HEAD | LC_ALL=C sort)
+          shasum -a 256 -c <<'PINS'
+          08ecc6c042ba1e321a4cc788177235f6760792884fd09751709144242bc24b07  evidence/mobile/ios_xctest_foreground_probe.py
+          4486b30b8814e2853df90a8e514e65f1287adf6756e5694427b0c8590196b9d1  evidence/mobile/test_ios_xctest_foreground_probe.py
+          89d8603218ac5e6d30d0cf0372be72164bafdbcc5b13d41d058badb564a12fa8  evidence/mobile/ios_xctest_foreground/Harness.swift
+          ee0b4bb087a0fd46d643f604626ad3e5544ab29defa3c3c6db5cdf36db13a66b  evidence/mobile/ios_xctest_foreground/README.md
+          b6634d803dab81731dad1f5e6ffb98e6bdfd51d8f6dcc2eace1775b950213bfa  evidence/mobile/ios_xctest_foreground/RunnerUITests.swift
+          300371d9dbdb4140227cae0a3a17929bab3560def46ac98b24bfe27f8808e761  evidence/mobile/ios_safari/SafariProbe.xcodeproj/project.pbxproj
+          ea54bc43f74b2a85e21e408952e151f48ff5a6b09c00368308faff0db1f82234  evidence/mobile/ios_safari/SafariProbe.xcodeproj/xcshareddata/xcschemes/SafariProbe.xcscheme
+          PINS
+      - name: Verify preinstalled toolchain and run only the synthetic foreground fixture
+        timeout-minutes: 16
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          python="$(command -v python3)"
+          [[ "$python" == /* && -x "$python" ]]
+          "$python" -I -S -B -Werror::ResourceWarning - "$(git rev-parse --verify HEAD)" "$DOT_REVIEWED_PARENT" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          import unittest
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+          interpreter = Path(sys.executable).resolve(strict=True)
+          cache = Path(os.environ["RUNNER_TOOL_CACHE"]).resolve(strict=True)
+          installed = (Path("/opt/homebrew"), Path("/Library/Frameworks/Python.framework"), cache)
+          if (sys.version_info < (3, 11) or interpreter.is_relative_to(workspace)
+                  or not (interpreter == Path("/usr/bin/python3") or
+                          any(interpreter.is_relative_to(location) for location in installed))):
+              raise SystemExit("reviewed preinstalled Python unavailable")
+          sys.path.insert(0, str(workspace))
+          tests = unittest.defaultTestLoader.loadTestsFromName("evidence.mobile.test_ios_xctest_foreground_probe")
+          tested = unittest.TestResult()
+          tests.run(tested)
+          print(json.dumps({"portable_controls": tested.testsRun, "passed": tested.wasSuccessful()}), flush=True)
+          if tested.testsRun != 13 or not tested.wasSuccessful() or tested.skipped:
+              raise SystemExit("allowlisted source controls not verified")
+          from evidence.mobile.ios_xctest_foreground_probe import run
+          result = run(sys.argv[1], sys.argv[2])
+          print(json.dumps(result, sort_keys=True), flush=True)
+          if not result["verified_runner_fixture"]:
+              raise SystemExit("disposable XCTest foreground fixture not verified")
+          PY
