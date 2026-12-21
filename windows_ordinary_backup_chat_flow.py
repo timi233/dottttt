@@ -59,6 +59,7 @@ class BackupChatFlow:
         self._read_catalog, self._read_chat = read_catalog, read_chat
         self._retire_reads = retire_reads
         self._leaf = self._catalog = self._pending = self.preview = None
+        self._confirmed_row = None
         self._epoch = object()
         self._owner_thread = get_ident()
         self.closed = False
@@ -90,6 +91,7 @@ class BackupChatFlow:
         bar.pack(side="right", fill="y")
         tree.configure(yscrollcommand=bar.set)
         tree.pack(fill="both", expand=True)
+        tree.bind("<<TreeviewSelect>>", self._selection_changed)
         for key in ("<Return>", "<KP_Enter>"):
             tree.bind(key, self._key(self.open_selected))
             self.action.bind(key, self._key(self.action.invoke))
@@ -112,6 +114,7 @@ class BackupChatFlow:
                               state="disabled" if command is None else "normal")
 
     def _clear(self):
+        self._confirmed_row = None
         self._epoch = object()
         pending, self._pending = self._pending, None
         if pending is not None and pending[1] is not None:
@@ -169,6 +172,10 @@ class BackupChatFlow:
                 return
             _, _, generation, captured, handler = self._pending
             self._pending = (stamp, None, generation, captured, handler)
+            if handler == "_preview_finished" and not self._row_still_confirmed(captured[1]):
+                self._pending = None
+                self._selection_ready()
+                return
             try:
                 getattr(self, source)(*args, confirmed=True, done=done)
             except Exception:
@@ -221,6 +228,31 @@ class BackupChatFlow:
         self.tree.delete(*self.tree.get_children())
         self._ready_for_catalog(notice)
 
+    def _row_still_confirmed(self, ident):
+        # Tk's selection may have changed before its virtual event is delivered.
+        return self._confirmed_row == ident and self.tree.selection() == (ident,)
+
+    def _selection_ready(self):
+        self._confirmed_row = None
+        generation = self._epoch
+        self._status("选择已更改。请确认要查看的会话。", "查看所选会话",
+                     lambda: self.open_selected(generation))
+
+    def _selection_changed(self, _event):
+        if self.closed or self._confirmed_row is None or self._row_still_confirmed(self._confirmed_row):
+            return
+        self._confirmed_row = None
+        # Returning to the same row later must not revive its previous consent.
+        if self.preview is not None:
+            self.preview.close()
+            self.preview = None
+        if self._pending is None:
+            self._selection_ready()
+        else:
+            # A started reader may still own its input; let it finish without
+            # queuing a different row or opening either body automatically.
+            self._status("选择已更改。上次预览不会显示，读取结束后可重新确认。", "查看所选会话")
+
     def open_selected(self, epoch=None):
         # A UI keyboard event uses the current widget, not a selector from
         # outside the view. A retained native button command has its epoch.
@@ -234,6 +266,7 @@ class BackupChatFlow:
         if self.preview is not None:
             self.preview.close()
             self.preview = None
+        self._confirmed_row = ident
         self._status("正在核对这份备份和所选会话。", "查看所选会话")
 
         self._queue("_read_chat", (catalog, ident), "_preview_finished")
@@ -241,6 +274,9 @@ class BackupChatFlow:
     def _preview_finished(self, generation, captured, result):
         catalog, ident = captured
         if not self._current(generation) or self._catalog is not catalog:
+            return
+        if not self._row_still_confirmed(ident):
+            self._selection_ready()
             return
         if result is None:
             self._failed("备份无法再次核对。请重新查看目录；工作区未更改。")

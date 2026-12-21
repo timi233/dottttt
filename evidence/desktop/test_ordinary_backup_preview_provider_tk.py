@@ -1,5 +1,10 @@
 """Real standalone widgets and executor; only injected synthetic backups."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
 from threading import Event, get_ident
 from time import monotonic, sleep
 import tkinter as tk
@@ -74,4 +79,60 @@ class NativeTkProvider(TestCase):
         self.assertNotIn("backup-a:", body)
         self.assertEqual(str(v.preview.text["state"]), "disabled")
         self.assertTrue(all(r[-1] != self.owner for r in self.calls))
+        self.assertEqual(self.errors, [])
+
+    def test_row_change_in_same_catalog_ignores_late_body_and_requires_fresh_consent(self):
+        # A real worker reads a disposable SQLite copy through a read-only URI.
+        # This is not the Windows backup reader or a restoration test.
+        folder = self.enterContext(TemporaryDirectory())
+        copy = Path(folder) / "synthetic.sqlite"
+        with closing(sqlite3.connect(copy)) as db:
+            db.execute("CREATE TABLE chats(id TEXT PRIMARY KEY, title TEXT, body TEXT)")
+            db.executemany("INSERT INTO chats VALUES(?,?,?)",
+                           [(A, "同名", "只给 A 的正文"), (B, "同名", "只给 B 的正文")])
+            db.commit()
+        initial = copy.read_bytes()
+        uri = copy.as_uri() + "?mode=ro"
+        read_ids = []
+        def catalog(leaf, *, confirmed):
+            shape = page(leaf)
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                records = db.execute("SELECT id,title FROM chats ORDER BY id").fetchall()
+            return replace(shape, rows=tuple(replace(row, id=ident, title=title)
+                                              for row, (ident, title) in zip(shape.rows, records)))
+        def reveal(chosen, ident, *, confirmed):
+            self.assertTrue(confirmed)
+            read_ids.append(ident)
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                body, = db.execute("SELECT body FROM chats WHERE id=?", (ident,)).fetchone()
+            if ident == A:
+                self.started.set()
+                if not self.release.wait(3):
+                    raise AssertionError("test did not release first reader")
+            return projection(ident, body)
+        self.view.close()
+        v = create_standalone_preview(self.root, self.pool, catalog_reader=catalog, chat_reader=reveal)
+        self.addCleanup(v.close)
+        v.offer("backup-a")
+        v.action.invoke()
+        self.wait(lambda: v.tree.get_children() == (A, B))
+        self.assertEqual(v.tree.set(A, "title"), v.tree.set(B, "title"))
+        self.assertEqual(v.tree.selection(), (A,))
+        v.action.invoke()
+        self.wait(self.started.is_set)
+        v.tree.selection_set(B)
+        self.root.update()
+        self.assertEqual(v.tree.selection(), (B,))
+        self.release.set()
+        self.wait(lambda: not v.action.instate(["disabled"]))
+        self.assertIsNone(v.preview)
+        self.assertEqual(read_ids, [A])
+        v.action.invoke()
+        self.wait(lambda: v.preview is not None)
+        body = v.preview.text.get("1.0", "end-1c")
+        self.assertIn("只给 B 的正文", body)
+        self.assertNotIn("只给 A 的正文", body)
+        self.assertEqual(read_ids, [A, B])
+        self.assertEqual(copy.read_bytes(), initial)
+        self.assertEqual(list(copy.parent.iterdir()), [copy])
         self.assertEqual(self.errors, [])

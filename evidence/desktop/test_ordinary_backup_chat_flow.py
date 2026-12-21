@@ -135,6 +135,67 @@ class BackupChatFlowTk(unittest.TestCase):
         self.reveals[0][-1](projection(B, "旧内容不应回来"))
         self.assertIsNone(v.preview)
 
+    def test_changing_same_title_row_retires_reveal_even_after_return_to_original(self):
+        v = self.mount()
+        v.offer("backup-a")
+        v.action.invoke()
+        self.wait(lambda: len(self.catalogs) == 1)
+        catalog = page("backup-a")
+        self.catalogs[0][-1](catalog)
+        self.wait(lambda: self.root.focus_get() is v.tree)
+        self.key("<Return>")
+        self.assertEqual([entry[1] for entry in self.reveals], [A])
+        delayed_a = self.reveals[0][-1]
+        self.key("<Down>")
+        self.assertEqual(v.tree.selection(), (B,))
+        self.key("<Up>")
+        self.assertEqual(v.tree.selection(), (A,))
+        # A new visit to A is not the previous confirmation of A.
+        delayed_a(projection(A, "旧的 A 正文不应显示"))
+        self.assertIsNone(v.preview)
+        self.assertEqual(v.tree.get_children(), (A, B))
+        self.assertEqual(self.root.focus_get(), v.tree)
+        self.key("<Down>")
+        self.key("<Return>")
+        self.assertEqual([entry[1] for entry in self.reveals], [A, B])
+        self.reveals[-1][-1](projection(B, "重新确认的 B 正文"))
+        self.wait(lambda: v.preview is not None and v.preview.text.winfo_viewable())
+        self.assertIn("重新确认的 B 正文", v.preview.text.get("1.0", "end-1c"))
+        self.assertNotIn("旧的 A", v.preview.text.get("1.0", "end-1c"))
+        old = v.preview
+        v.tree.selection_set(A)
+        self.root.update()
+        self.assertTrue(old.closed)
+        self.assertIsNone(v.preview)
+        self.assertEqual([entry[1] for entry in self.reveals], [A, B])
+
+    def test_reselection_before_queued_dispatch_and_before_event_delivery(self):
+        sched = ControlledScheduler()
+        v = self.mount(sched)
+        v.offer("backup-a")
+        v.action.invoke()
+        sched.pop()()
+        self.catalogs[0][-1](page("backup-a"))
+        self.root.update()
+        v.action.invoke()  # A consented; selection changes before the idle read.
+        v.tree.selection_set(B)
+        sched.pop()()  # Even before <<TreeviewSelect>> has been delivered.
+        self.assertEqual(self.reveals, [])
+        self.assertIsNone(v.preview)
+        self.assertEqual(v.tree.selection(), (B,))
+        self.root.update()
+        v.action.invoke()
+        sched.pop()()
+        self.assertEqual([entry[1] for entry in self.reveals], [B])
+        v.tree.selection_set(A)
+        self.reveals[-1][-1](None)  # Stale B failure before Tk delivers selection event.
+        self.root.update()
+        self.assertEqual(v.tree.get_children(), (A, B))
+        self.assertEqual(v.tree.selection(), (A,))
+        self.assertFalse(v.action.instate(["disabled"]))
+        self.assertIsNone(v.preview)
+        self.assertEqual(len(self.catalogs), 1)
+
     def test_pending_wrong_source_cancelled_dispatch_late_wrong_thread_and_failure(self):
         sched = ControlledScheduler()
         v = self.mount(sched)
