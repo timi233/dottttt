@@ -129,6 +129,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python3 -m unittest discover -v
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_ordinary_memory_native
+          xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_native_chat_alert_source
           xvfb-run -a /usr/bin/python3 -B -m unittest -v unix.test_install
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_attachment_order_examples_native evidence.desktop.test_withheld_evidence_native

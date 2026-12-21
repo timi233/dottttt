@@ -11,8 +11,8 @@ import base64
 import gc
 
 from assistant_desktop import (AssistantAPI, BASE, ClientError, chat_attachment_resumes,
-                               read_chat_attachments, resume_chat_attachments, thread_path)
-from evidence.desktop.native_dialog_test_support import recorded_native_dialog
+                               read_chat_attachments, resume_chat_attachments, row_id, thread_path)
+from evidence.desktop.native_dialog_test_support import recorded_native_dialog, round_trip_thread_selection
 from test_native_chat_attachments import RecordingAPI
 import test_native_chat_attachments as existing_tk
 from test_task_alerts import running_service
@@ -216,6 +216,43 @@ class NativeChatResume(TestCase):
                         self.assertEqual(control.task(task_id)["ready"], 1)
 
                     missing = tuple(map(str, paths[1:3]))
+                    def older_reply(result):
+                        def answer(*_args, **_kwargs):
+                            round_trip_thread_selection(root, app, other, owner)
+                            return result
+                        return answer
+
+                    def different_visible_row(*_args, **_kwargs):
+                        row = next(i for i, doc in enumerate(app.thread_rows) if row_id(doc) == other)
+                        app.threads.selection_clear(0, "end")
+                        app.threads.selection_set(row)
+                        self.assertEqual(app.chat_id, owner)
+                        return True
+
+                    # A pre-navigation file chooser cannot read a selection into the
+                    # new visit; a late final confirmation cannot upload those bytes.
+                    for stale_stage in ("file-picker", "final-confirmation", "live-row"):
+                        final_answer = {"final-confirmation": older_reply(True),
+                                        "live-row": different_visible_row}.get(stale_stage)
+                        with self.subTest(stale_stage=stale_stage), \
+                             patch("assistant_desktop.read_chat_attachments", wraps=read_chat_attachments) as read, \
+                             recorded_native_dialog("tkinter.filedialog.askopenfilenames", return_value=missing,
+                                 side_effect=older_reply(missing) if stale_stage == "file-picker" else None), \
+                             recorded_native_dialog("tkinter.messagebox.askyesno", return_value=False,
+                                 side_effect=final_answer) as confirm:
+                            app.attachment_resume.invoke()
+                            self.pump(root, lambda: not app.active)
+                            self.assertEqual(read.call_count, int(stale_stage != "file-picker"))
+                            self.assertEqual(confirm.call_count, int(stale_stage != "file-picker"))
+                            self.assertEqual(len(api.writes), 0, "retired dialog sent original files")
+                            self.assertEqual(control.task(task_id)["ready"], 1)
+                            self.assertEqual(control.request(thread_path(other) + "/task-links")["tasks"], [])
+                            if stale_stage == "live-row":
+                                app.threads.event_generate("<<ListboxSelect>>")
+                                self.assertEqual(app.chat_id, other)
+                                app.activate(owner)
+                                self.pump(root, lambda: not app.active)
+
                     with recorded_native_dialog("tkinter.filedialog.askopenfilenames", return_value=missing), \
                             recorded_native_dialog("tkinter.messagebox.askyesno", return_value=False) as declined:
                         app.attachment_resume.invoke()
@@ -253,6 +290,38 @@ class NativeChatResume(TestCase):
             app = root = None
             gc.collect()
         self.assertIsNone(native_parent(), "resume fixture retained its destroyed Tk parent")
+
+    def test_recovery_chooser_returning_after_native_close_reads_and_writes_nothing(self):
+        root, app, closed = self.root(), None, False
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "close.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                owner = control.request(BASE + "/threads", {"title": "同名"})["id"]
+                task = register(control, owner, (b"first", b"missing"), "compare")
+                self.assertEqual(upload(control, task, 0, b"first")["ready"], 1)
+                path = Path(directory) / "same.txt"
+                path.write_bytes(b"missing")
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active and app.attachment_resume.winfo_manager())
+
+                def close_chooser(**_kwargs):
+                    nonlocal closed
+                    self.close(root, app)
+                    closed = True
+                    return (str(path),)
+
+                with recorded_native_dialog("tkinter.filedialog.askopenfilenames", side_effect=close_chooser) as picker, \
+                     patch("assistant_desktop.read_chat_attachments", wraps=read_chat_attachments) as read:
+                    app.attachment_resume.invoke()
+                    picker.assert_called_once()
+                    read.assert_not_called()
+                self.assertEqual(len(api.writes), 0)
+                self.assertEqual(control.task(task)["ready"], 1)
+        finally:
+            if not closed:
+                self.close(root, app)
+            root = app = None
+            gc.collect()
 
     def test_last_reply_lost_after_commit_never_resends_or_freezes_draft(self):
         for resume in (False, True):

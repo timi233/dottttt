@@ -530,6 +530,38 @@ def row_text(row):
     return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
 
 
+def _chat_alert_key(row):
+    if (not isinstance(row, dict) or row.get("state") != "unread"
+            or any(k in row for k in ("task_id", "kind", "rule_id"))):
+        return None
+    ids = tuple(row.get(k) for k in ("id", "reminder_id", "thread_id", "message_id"))
+    return ids if all(isinstance(v, str) and _TASK_ID.fullmatch(v) for v in ids) else None
+
+
+def _read_chat_alert_source(api, target):
+    """Explicit, local-owner read only; never resolve a reminder by title or text."""
+    _, _, thread, message = target
+    path = thread_path(thread)
+
+    def still_bound():
+        doc = api.request(path + "/alerts")
+        rows = doc.get("alerts") if isinstance(doc, dict) else None
+        return isinstance(rows, list) and sum(_chat_alert_key(row) == target for row in rows) == 1
+
+    if not still_bound():
+        return None
+    doc = api.request(path)
+    rows = doc.get("messages") if isinstance(doc, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("thread_id") == thread
+                                              for row in rows):
+        return None
+    hits = [row for row in rows if row.get("id") == message]
+    if (len(hits) != 1 or hits[0].get("role") != "user"
+            or not isinstance(hits[0].get("text"), str) or not hits[0]["text"] or not still_bound()):
+        return None
+    return hits[0]["text"]
+
+
 def _alert_source(row, followups, reminders=()):
     """Only link existing local records, never guess by caption or list order."""
     if not row or row.get("state") != "unread":
@@ -547,6 +579,8 @@ def _alert_source(row, followups, reminders=()):
         item = followups[matches[0]]
         if item.get("state") == "open" and row.get("due_at") and item.get("due_at") == row["due_at"]:
             return "followup", matches[0]
+    if not matches and (target := _chat_alert_key(row)) is not None:
+        return "chat", target
     # A plain reminder has no conversation or follow-up to open. Show its
     # original plan only when the durable ID *and* fired contents agree.
     if (not matches and "thread_id" not in row and "message_id" not in row
@@ -585,6 +619,7 @@ class AssistantWindow:
         self.panels = {}
         self.last_alerts = None
         self._alert_revision = 0
+        self._alert_reader = None  # (intent token, exact binding, original text or None)
         self._write_revision = 0
         self._sending_write = None
         self._unverified_writes = {}
@@ -871,6 +906,8 @@ class AssistantWindow:
         detail.pack(fill="both", expand=True, pady=(8, 0))
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
+        if key == "alerts":
+            frame.bind("<Unmap>", lambda _event: self._close_alert_reader())
 
     def _init_chat_attachments(self, conversation, *, history_before=None):
         tk, ttk = self.tk, self.ttk
@@ -1119,16 +1156,34 @@ class AssistantWindow:
         self.attachment_notices.pop(identifier, None)
         self._paint_chat_attachments()
 
+    def _attachment_visit_current(self, identifier, revision):
+        from tkinter import TclError
+        if (getattr(self, "_attachment_selection_revision", None) != revision
+                or self.chat_id != identifier):
+            return False
+        # A listbox can change before its queued selection event updates chat_id.
+        # Destroying the native window also retires its outstanding dialogs.
+        try:
+            row = self.threads.curselection()
+        except TclError:
+            return False
+        return (len(row) == 1 and 0 <= row[0] < len(self.thread_rows)
+                and row_id(self.thread_rows[row[0]]) == identifier)
+
     def edit_attachment_draft(self):
         from tkinter import messagebox
         identifier = self.chat_id
         frozen = self.attachment_pending.get(identifier)
         if not frozen or {"send", "attach-read"} & self.active:
             return
+        revision = self._attachment_selection_revision
+        if not self._attachment_visit_current(identifier, revision):
+            return
         proceed = messagebox.askyesno(
             "解锁附件草稿", "修改后再次发送将创建新任务。原任务若已存在，仍保留已收到的附件，不会自动取消。\n\n"
                           "只想恢复原任务时，请用「重试同一任务」。仍要修改吗？", parent=self.root)
-        if proceed and self.chat_id == identifier and self.attachment_pending.get(identifier) is frozen:
+        if (proceed and self._attachment_visit_current(identifier, revision)
+                and self.attachment_pending.get(identifier) is frozen):
             self.attachment_pending.pop(identifier)
             self.attachment_notices.pop(identifier, None)
             self._paint_chat_attachments()
@@ -1208,6 +1263,11 @@ class AssistantWindow:
         if (not rows or self._attachment_resume_dialog or identifier in self.attachment_pending
                 or {"send", "attach-read"} & self.active):
             return
+        # A native dialog pumps Tk events. Coming back to the same thread ID
+        # does not revive file selection or confirmation from the old visit.
+        revision = self._attachment_selection_revision
+        if not self._attachment_visit_current(identifier, revision):
+            return
         index = 0
         if len(rows) > 1:
             details = "\n".join(f"{i}. {brief(row.instruction, 40)}（剩 {len(row.missing)} 份）"
@@ -1221,17 +1281,18 @@ class AssistantWindow:
             if choice is None:
                 return
             index = choice - 1
-        self._select_chat_resume_files(rows[index], ())
+        self._select_chat_resume_files(rows[index], (), revision)
 
-    def _chat_resume_current(self, candidate):
-        return (self.chat_id == candidate.thread_id and self.chat_id not in self.attachment_pending
+    def _chat_resume_current(self, candidate, revision):
+        return (self._attachment_visit_current(candidate.thread_id, revision)
+                and self.chat_id not in self.attachment_pending
                 and self.snapshot.get("inline_attachments_enabled") is True
                 and candidate in self.attachment_resume_rows.get(self.chat_id, ())
                 and not ({"send", "attach-read"} & self.active))
 
-    def _select_chat_resume_files(self, candidate, selected):
+    def _select_chat_resume_files(self, candidate, selected, revision):
         from tkinter import filedialog, messagebox
-        if not self._chat_resume_current(candidate):
+        if not self._chat_resume_current(candidate, revision):
             return
         remaining = candidate.missing[len(selected):]
         self._attachment_resume_dialog = True
@@ -1241,7 +1302,7 @@ class AssistantWindow:
                 filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
         finally:
             self._attachment_resume_dialog = False
-        if not paths or not self._chat_resume_current(candidate):
+        if not paths or not self._chat_resume_current(candidate, revision):
             return
         paths = tuple(self.root.tk.splitlist(paths) if isinstance(paths, str) else paths)
 
@@ -1254,7 +1315,7 @@ class AssistantWindow:
             return verified_missing_prefix(candidate, selected, files)
 
         def ready(verified):
-            if not self._chat_resume_current(candidate):
+            if not self._chat_resume_current(candidate, revision):
                 return
             missing = candidate.missing[len(verified):]
             if missing:
@@ -1267,7 +1328,7 @@ class AssistantWindow:
                 finally:
                     self._attachment_resume_dialog = False
                 if keep_going:
-                    self._select_chat_resume_files(candidate, verified)
+                    self._select_chat_resume_files(candidate, verified, revision)
                 return
 
             filenames = "\n".join(f"{i}. {name}" for i, (name, _) in
@@ -1281,11 +1342,11 @@ class AssistantWindow:
                     parent=self.root)
             finally:
                 self._attachment_resume_dialog = False
-            if confirmed and self._chat_resume_current(candidate):
+            if confirmed and self._chat_resume_current(candidate, revision):
                 self._resume_verified_chat_attachments(candidate, verified)
 
         def failed(message):
-            if self.chat_id == candidate.thread_id:
+            if self._chat_resume_current(candidate, revision):
                 self.status.set(message)
 
         self.run("attach-read", verify, ready, on_error=failed, notice="正在核对你选中的原件；尚未上传…")
@@ -1660,6 +1721,7 @@ class AssistantWindow:
             if stale_memory or stale_alerts or stale_writes:
                 self.refresh()
         def disconnected(msg):
+            self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
             if (memory_revision != self._memory_revision or alert_revision != self._alert_revision
                     or write_revision != self._write_revision):
@@ -1726,7 +1788,14 @@ class AssistantWindow:
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
-            label = {"task": "打开任务", "followup": "查看跟进", "reminder": "查看提醒计划"}[source[0]] if source else "查看来源"
+            reader = self._alert_reader
+            if reader and source != ("chat", reader[1]):
+                self._alert_reader = reader = None
+            label = {"task": "打开任务", "followup": "查看跟进", "reminder": "查看提醒计划",
+                     "chat": "查看原消息"}[source[0]] if source else "查看来源"
+            if reader:
+                label = "收起原消息"
+                value += "\n\n" + ("正在核对原消息…" if reader[2] is None else "原对话 · 你当时说\n" + reader[2])
             self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
@@ -2397,12 +2466,51 @@ class AssistantWindow:
                                parent=self.root):
             self.mutate("file-watch", {"action": "stop", "rule_id": active["rule_id"]})
 
+    def _close_alert_reader(self):
+        if self._alert_reader is not None:
+            self._alert_reader = None
+            self.panel_detail("alerts")
+
+    def _open_chat_alert(self, target):
+        if self._alert_reader is not None:
+            self._close_alert_reader()
+            return
+        frame = self.panels["alerts"][0]
+        if self.tabs.select() != str(frame) or "change-alerts" in self.active:
+            return
+        if "chat-alert-source" in self.active:
+            self.status.set("上一条通知仍在核对，请稍后再点查看。")
+            return
+        token = object()
+        self._alert_reader = (token, target, None)
+        self.panel_detail("alerts")
+
+        def resolved(text):
+            if self._alert_reader is None or self._alert_reader[0] is not token:
+                return
+            # Consult the live Tk row as well as the last rendered selection.
+            # A queued ListboxSelect must not expose a previous row's text.
+            if (self.tabs.select() != str(frame) or _chat_alert_key(self.selected_record("alerts")) != target
+                    or "change-alerts" in self.active):
+                self._close_alert_reader()
+                return
+            self._alert_reader = (token, target, text) if text is not None else None
+            self.panel_detail("alerts")
+            self.status.set("仅查看原消息，通知仍未读。" if text is not None
+                            else "未能核对原消息，请刷新通知后再试。")
+
+        self.run("chat-alert-source", lambda: _read_chat_alert_source(self.api, target),
+                 resolved, on_error=lambda _: resolved(None))
+
     def open_alert_source(self):
         source = _alert_source(self.selected_record("alerts"), self.snapshot.get("followups", []),
                                self.snapshot.get("reminders", []))
         if not source:
             return
         kind, target = source
+        if kind == "chat":
+            self._open_chat_alert(target)
+            return
         if kind == "task":
             self._open_workbench_task(target)
             return
@@ -2430,6 +2538,7 @@ class AssistantWindow:
         if not row:
             return
         target = row_id(row)
+        self._close_alert_reader()
 
         def resolved(receipt):
             self._alert_revision += 1

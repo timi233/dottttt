@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from assistant_desktop import (AssistantAPI, BASE, ChatAttachment, ChatAttachmentBatch, ClientError,
                                read_chat_attachments, submit_chat_attachments, thread_path)
+from evidence.desktop.native_dialog_test_support import recorded_native_dialog, round_trip_thread_selection
 from test_task_alerts import running_service
 from windows_launcher import InstalledWindow, _clear_owned_timers
 
@@ -354,6 +355,22 @@ class TestNativeChatAttachments(TestCase):
                 self.assertIn("尚未确认", app.attachment_notice.get())
                 self.assertFalse(app.attachment_link.winfo_manager())
 
+                # A modal answer belongs to the specific visit that opened it.
+                # Returning to the same ID must not turn a retry into a fresh batch.
+                def older_unlock(*_args, **_kwargs):
+                    round_trip_thread_selection(root, app, other, owner)
+                    return True
+
+                frozen = app.attachment_pending[owner]
+                with recorded_native_dialog("tkinter.messagebox.askyesno",
+                                            side_effect=older_unlock) as dialog:
+                    app.attachment_edit.invoke()
+                    dialog.assert_called_once()
+                self.pump(root, lambda: not app.active)
+                self.assertTrue(app.attachment_pending.get(owner) is frozen, "stale dialog unlocked the pending batch")
+                self.assertEqual(app.send_button["text"], "重试同一任务")
+                self.assertEqual(control.task(task_id)["ready"], 1)
+
                 # The final receipt can arrive after the user has left the
                 # conversation. It may not overwrite the other draft or link.
                 app.send_button.invoke()
@@ -395,6 +412,36 @@ class TestNativeChatAttachments(TestCase):
                     app.attachment_link.invoke()
                     browser.assert_called_once_with(f"http://127.0.0.1:{port}/#task={task_id}", new=2)
                 self.assertEqual(api.writes, writes)
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
+    def test_fresh_unlock_after_ambiguous_upload_does_not_resubmit(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "edit.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                owner = control.request(BASE + "/threads", {"title": "原会话"})["id"]
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, *self.files_in(Path(directory))[:2])
+                app.compose.insert("1.0", "合成任务")
+                api.lose_file = "0"
+                app.send_button.invoke()
+                self.pump(root, lambda: not app.active)
+                task, = control.tasks()
+                self.assertEqual(task["ready"], 1)
+                self.assertIn(owner, app.attachment_pending)
+                with recorded_native_dialog("tkinter.messagebox.askyesno", return_value=True) as confirmed:
+                    app.attachment_edit.invoke()
+                    confirmed.assert_called_once()
+                self.assertNotIn(owner, app.attachment_pending)
+                self.assertEqual(app.attachment_list.size(), 2)
+                self.assertEqual(str(app.compose["state"]), "normal")
+                self.assertEqual(app.send_button["text"], "发送附件任务")
+                self.assertEqual(len(api.writes), 2)  # Original registration and first file only.
+                self.assertEqual(control.task(task["batch_id"])["ready"], 1)
         finally:
             self.close(root, app)
             app = root = None

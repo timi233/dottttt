@@ -17,3 +17,33 @@ def recorded_native_dialog(target, **options):
             yield dialog
         finally:
             dialog.reset_mock()
+
+
+def round_trip_thread_selection(root, app, other, owner):
+    """Deliver genuine list-selection events in a native dialog's nested Tk loop."""
+    from tkinter import BooleanVar
+    from assistant_desktop import row_id
+
+    settled = BooleanVar(master=root, value=False)
+
+    def select(identifier):
+        row = next(i for i, doc in enumerate(app.thread_rows) if row_id(doc) == identifier)
+        app.threads.selection_clear(0, "end")
+        app.threads.selection_set(row)
+        app.threads.event_generate("<<ListboxSelect>>")
+
+    def back():
+        select(owner)
+        settled.set(True)
+
+    visited = []
+
+    def away():
+        select(other)
+        visited.append(app.chat_id)
+        root.after_idle(back)
+
+    root.after_idle(away)
+    root.wait_variable(settled)
+    if visited != [other] or app.chat_id != owner:
+        raise AssertionError("dialog did not span two genuine conversation changes")
