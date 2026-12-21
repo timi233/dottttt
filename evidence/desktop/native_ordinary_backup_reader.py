@@ -1,5 +1,5 @@
 """One native source acceptance of the selected-backup reader, never a restore."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import ctypes
 import json
@@ -37,8 +37,64 @@ _CHOSEN = 'backup-native-reader'
 _SOURCE_TITLE = 'Same-title synthetic offline conversation'
 _PROMPTS = ('Synthetic original for selected backup', 'Synthetic same-title decoy for selected backup')
 _STAGES = {'admission', 'profile', 'protected_parent', 'sqlite_image_capability', 'fixture', 'closed_pair',
-           'confirmation', 'reader_scope', 'sharing', 'memory_only', 'summary', 'unchanged', 'unexpected'}
+           'confirmation', 'reader_scope', 'sharing', 'memory_only', 'summary', 'unchanged', 'unexpected',
+           'profile_recheck_before', 'fixture_guard', 'fixture_store_open', 'fixture_seed', 'fixture_capture',
+           'fixture_store_close', 'original_layout', 'snapshot_before', 'snapshot_after',
+           'writer_probe_before', 'writer_probe_held', 'writer_probe_after', 'reader_call', 'reader_factory',
+           'reader_profile', 'reader_native_scope', 'reader_open_folder', 'reader_open_selected',
+           'reader_file_read', 'reader_sqlite', 'reader_native_close', 'profile_recheck_after'}
 _need = prior._need
+
+
+class ReaderEvidenceError(RuntimeError):
+    """A harness witness failure must not be caught as input refusal by the product."""
+
+
+class ReaderDiagnostic(RuntimeError):
+    """Fixed stage/category only. Never includes the underlying error or raw inputs."""
+
+
+_WIN_ERRORS = {2: 'file_absent', 3: 'parent_absent', 5: 'access_denied', 32: 'sharing_conflict',
+               33: 'byte_lock_conflict', 50: 'operation_unsupported', 87: 'bad_native_parameter',
+               123: 'invalid_native_name', 1314: 'permission_unavailable'}
+_SQL_ERRORS = {sqlite3.SQLITE_BUSY: 'sqlite_busy', sqlite3.SQLITE_LOCKED: 'sqlite_locked',
+               sqlite3.SQLITE_READONLY: 'sqlite_read_only', sqlite3.SQLITE_CORRUPT: 'sqlite_integrity',
+               sqlite3.SQLITE_CANTOPEN: 'sqlite_open', sqlite3.SQLITE_IOERR: 'sqlite_io',
+               sqlite3.SQLITE_INTERRUPT: 'sqlite_interrupted', sqlite3.SQLITE_NOTADB: 'sqlite_format'}
+_CATEGORIES = {'assertion', 'binding', 'expired', 'exception', 'filesystem', 'resource', 'sqlite_other',
+               'unavailable', 'validation', *_WIN_ERRORS.values(), *_SQL_ERRORS.values()}
+
+
+def _category(exc):
+    if isinstance(exc, sqlite3.Error):
+        code = getattr(exc, 'sqlite_errorcode', None)
+        return _SQL_ERRORS.get(code & 255, 'sqlite_other') if type(code) is int else 'sqlite_other'
+    if isinstance(exc, TimeoutError):
+        return 'expired'
+    if isinstance(exc, OSError):
+        code = getattr(exc, 'winerror', None)
+        return _WIN_ERRORS.get(code, 'filesystem') if type(code) is int else 'filesystem'
+    if isinstance(exc, (TypeError, ctypes.ArgumentError, OverflowError)):
+        return 'binding'
+    if isinstance(exc, (AttributeError, NotImplementedError)):
+        return 'unavailable'
+    if isinstance(exc, (ValueError, sqlite3.Warning)):
+        return 'validation'
+    if isinstance(exc, MemoryError):
+        return 'resource'
+    if isinstance(exc, AssertionError):
+        return 'assertion'
+    return 'exception'
+
+
+@contextmanager
+def _diagnose(stage):
+    try:
+        yield
+    except (prior.Refusal, ReaderEvidenceError, ReaderDiagnostic):
+        raise
+    except Exception as exc:
+        raise ReaderDiagnostic(stage, _category(exc)) from None
 
 
 def _matches_event(event, sha):
@@ -91,28 +147,33 @@ def _fixture(vendor):
     used = []
 
     def capture_after_drain(capture):
-        _need(len(used) == 1, 'fixture')
-        capture(_CHOSEN)
-        used.append(True)
+        with _diagnose('fixture_capture'):
+            _need(len(used) == 1, 'fixture')
+            capture(_CHOSEN)
+            used.append(True)
 
-    with prior.storage._open_new_ordinary_storage(confirmed=True, _backup_after_drain=capture_after_drain) as stores:
-        work, assistant, _actions = stores
-        keys = []
-        for text in _PROMPTS:
-            key = assistant.new_thread(_SOURCE_TITLE)['id']
-            assistant.append(key, 'user', text)
-            assistant.append(key, 'assistant', 'Synthetic offline reply for fixture')
-            keys.append(key)
-        _need(len(set(keys)) == 2 and len(assistant.threads()) == 2
-              and [len(assistant.history(key)) for key in keys] == [2, 2], 'fixture')
-        work.stop.set()
-        used.append(_bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)))
-    _need(len(used) == 2 and used[1] is True
-          and used[0] == _bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)), 'fixture')
+    # The outer distinction includes provider close/unwind. In particular,
+    # a raw exception from fixture creation is not evidence reader ran.
+    with _diagnose('fixture_store_close'), ExitStack() as stack:
+        with _diagnose('fixture_store_open'):
+            stores = stack.enter_context(prior.storage._open_new_ordinary_storage(
+                confirmed=True, _backup_after_drain=capture_after_drain))
+        with _diagnose('fixture_seed'):
+            work, assistant, _actions = stores
+            keys = []
+            for text in _PROMPTS:
+                key = assistant.new_thread(_SOURCE_TITLE)['id']
+                assistant.append(key, 'user', text)
+                assistant.append(key, 'assistant', 'Synthetic offline reply for fixture')
+                keys.append(key)
+            _need(len(set(keys)) == 2 and len(assistant.threads()) == 2
+                  and [len(assistant.history(key)) for key in keys] == [2, 2], 'fixture')
+            work.stop.set()
+            used.append(_bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)))
+    with _diagnose('fixture'):
+        _need(len(used) == 2 and used[1] is True
+              and used[0] == _bytes_unchanged((vendor / 'data' / _APP, vendor / 'data' / _LEASE)), 'fixture')
 
-
-class ReaderEvidenceError(RuntimeError):
-    """A harness witness failure must not be caught as input refusal by the product."""
 
 
 def _verify(value, stage):
@@ -137,8 +198,9 @@ def _exercise(native, profile):
     chosen = folder / _APP
     data = vendor / 'data'
     originals = (data / _APP, data / _LEASE)
-    sid = native.user_sid()
-    prior._require_closed_files(data, *originals)
+    with _diagnose('original_layout'):
+        sid = native.user_sid()
+        prior._require_closed_files(data, *originals)
 
     def snapshot():
         expected_entries = ((vendor, {'data', _CHOSEN}), (data, {_APP, _LEASE}), (folder, {_APP}))
@@ -149,40 +211,55 @@ def _exercise(native, profile):
               and len({f.identity[0] for f in facts}) == 1, 'reader_scope')
         return facts, _bytes_unchanged((*originals, chosen))
 
-    before = snapshot()
-    _writer_probe(native, chosen, blocked=False)
+    with _diagnose('snapshot_before'):
+        before = snapshot()
+    with _diagnose('writer_probe_before'):
+        _writer_probe(native, chosen, blocked=False)
 
     def unexpected(*_args, **_kwargs):
         raise ReaderEvidenceError('confirmation')
 
     # The path actually exists and is recognizable; unauthorized/no-confirm
     # and invalid leaf may not even resolve the product's user profile.
-    with (patch.object(reader, '_local_vendor', side_effect=unexpected),
+    with (_diagnose('confirmation'), patch.object(reader, '_local_vendor', side_effect=unexpected),
           patch.object(reader, '_BackupReader', side_effect=unexpected),
           patch.object(sqlite3, 'connect', side_effect=unexpected)):
         for leaf, confirmation in ((_CHOSEN, False), (_CHOSEN, 1), (None, True), ('data', True)):
             _verify(reader.inspect_selected_ordinary_backup(leaf, confirmed=confirmation) is None, 'confirmation')
 
-    factory = reader._BackupReader
+    factory, real_vendor, real_selected = reader._BackupReader, reader._local_vendor, reader._selected
     real_check = reader._check_image
     real_sqlite = sqlite3.connect
     seen = {'open': [], 'read': [], 'sqlite': [], 'closed': [], 'dirs': []}
     active = set()
+    first_failure = []
+
+    def witness(stage, call, /, *args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except (prior.Refusal, ReaderEvidenceError, ReaderDiagnostic):
+            raise
+        except Exception as error:
+            if not first_failure:
+                first_failure.append((stage, _category(error)))
+            # Preserve the real public API's refusal behavior exactly. Only
+            # the test scope records a bounded witness and never retries.
+            raise
 
     def observed_factory():
-        real = factory()
+        real = witness('reader_factory', factory)
         open_selected, open_directory, read_image, close = real.open_selected, real.open_directory, real.read_image, real.close
 
         def opened(path):
             _verify(path == str(chosen) and not seen['open'], 'reader_scope')
-            handle = open_selected(path)
+            handle = witness('reader_open_selected', open_selected, path)
             seen['open'].append(handle)
             active.add(handle)
             return handle
 
         def directory(path, *, read_acl):
             _verify(path in {str(folder), str(vendor), *(str(p) for p in vendor.parents)}, 'reader_scope')
-            handle = open_directory(path, read_acl=read_acl)
+            handle = witness('reader_open_folder', open_directory, path, read_acl=read_acl)
             if path == str(folder):
                 seen['dirs'].append(handle)
                 active.add(handle)
@@ -194,10 +271,10 @@ def _exercise(native, profile):
                   and real.identity(handle) == before[0][-1].identity
                   and real.identity(seen['dirs'][0]) == before[0][-2].identity, 'reader_scope')
             seen['read'].append(handle)
-            return read_image(handle, budget)
+            return witness('reader_file_read', read_image, handle, budget)
 
         def closed(handle):
-            success = close(handle)
+            success = witness('reader_native_close', close, handle)
             if success and handle in active:
                 active.remove(handle)
                 seen['closed'].append(handle)
@@ -215,37 +292,58 @@ def _exercise(native, profile):
 
     def check(image, budget):
         _verify(len(active) == 2 and image == before[1][-1][1], 'reader_scope')
-        _writer_probe(native, chosen, blocked=True)  # Real held ACL/share/identity, not the mock itself.
-        result = real_check(image, budget)
+        witness('writer_probe_held', _writer_probe, native, chosen, blocked=True)
+        result = witness('reader_sqlite', real_check, image, budget)
         _verify(len(active) == 2 and len(seen['sqlite']) == 1 and prior._closed(seen['sqlite'][0]), 'memory_only')
         return result
 
-    with (patch.object(reader, '_BackupReader', side_effect=observed_factory),
-          patch.object(reader, '_check_image', side_effect=check),
-          patch.object(sqlite3, 'connect', side_effect=memory_only)):
-        result = reader.inspect_selected_ordinary_backup(_CHOSEN, confirmed=True)
+    # The public entry catches expected OSError/SQLite failures and returns
+    # None. Recover an allowlisted stage/category only inside this synthetic
+    # harness. A refused API call stays a failed job regardless of diagnosis.
+    def inspect_once():
+        with (patch.object(reader, '_BackupReader', side_effect=observed_factory),
+              patch.object(reader, '_local_vendor', side_effect=lambda: witness('reader_profile', real_vendor)),
+              patch.object(reader, '_selected', side_effect=lambda *args: witness('reader_native_scope', real_selected, *args)),
+              patch.object(reader, '_check_image', side_effect=check),
+              patch.object(sqlite3, 'connect', side_effect=memory_only)):
+            return reader.inspect_selected_ordinary_backup(_CHOSEN, confirmed=True)
+
+    try:
+        result = inspect_once()
+    except (prior.Refusal, ReaderEvidenceError, ReaderDiagnostic):
+        raise
+    except Exception as exc:
+        raise ReaderDiagnostic(*(first_failure[0] if first_failure else ('reader_call', _category(exc)))) from None
+    if first_failure:
+        raise ReaderDiagnostic(*first_failure[0])
     _verify(type(result) is reader.OrdinaryBackupSummary and asdict(result) == {'conversations': 2, 'messages': 4},
           'summary')
     _verify(not active and len(seen['open']) == len(seen['read']) == len(seen['dirs']) == 1
           and seen['closed'] == seen['open'] + seen['dirs'], 'reader_scope')
-    _writer_probe(native, chosen, blocked=False)
-    _verify(snapshot() == before, 'unchanged')
-    prior._same_profile(profile, native)
+    with _diagnose('writer_probe_after'):
+        _writer_probe(native, chosen, blocked=False)
+    with _diagnose('snapshot_after'):
+        _verify(snapshot() == before, 'unchanged')
+    with _diagnose('profile_recheck_after'):
+        prior._same_profile(profile, native)
 
 
 def _run(native, profile):
-    prior._same_profile(profile, native)
-    prior._require_unoccupied(profile)
+    with _diagnose('profile_recheck_before'):
+        prior._same_profile(profile, native)
+        prior._require_unoccupied(profile)
 
     def no_runtime(*_args, **_kwargs):
         raise prior.Refusal('fixture')
 
-    with ExitStack() as stack:
+    with _diagnose('fixture_guard'), ExitStack() as stack:
         for target in ('socket.socket', 'socket.create_connection', 'socket.getaddrinfo',
                        'server.serve', 'server.ThreadingHTTPServer', 'server.ask_model'):
             stack.enter_context(patch(target, side_effect=no_runtime))
         _fixture(profile.vendor)
-        _exercise(native, profile)
+        with _diagnose('reader_call'):
+            _exercise(native, profile)
+
 
 
 def main(argv=None):
@@ -255,11 +353,19 @@ def main(argv=None):
     other = {'installed': False, 'standard_user': False, 'restart_custody': False,
              'restorable': False, 'phone': False, 'release_ready': False}
     try:
-        _admit(opts.commit)
-        _run(*prior._native_profile())
+        with _diagnose('admission'):
+            _admit(opts.commit)
+        with _diagnose('profile'):
+            native, profile = prior._native_profile()
+        _run(native, profile)
     except Exception as exc:
-        stage = exc.args[0] if type(exc) in (prior.Refusal, ReaderEvidenceError) and len(exc.args) == 1 else 'unexpected'
+        if type(exc) is ReaderDiagnostic and len(exc.args) == 2:
+            stage, category = exc.args
+        else:
+            stage = exc.args[0] if type(exc) in (prior.Refusal, ReaderEvidenceError) and len(exc.args) == 1 else 'unexpected'
+            category = _category(exc)
         print(json.dumps({'result': 'blocked', 'stage': stage if type(stage) is str and stage in _STAGES else 'unexpected',
+                          'category': category if type(category) is str and category in _CATEGORIES else 'exception',
                           'selected_backup_reader': False, **other}), flush=True)
         return 2
     print(json.dumps({'result': 'native_selected_ordinary_backup_reader_pass', 'selected_backup_reader': True,

@@ -1,6 +1,8 @@
 """Source acceptance controls proved independently of hosted Windows."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import copy
+import ctypes as C
+from ctypes import wintypes as W
 import io
 import json
 import os
@@ -40,11 +42,68 @@ class NativeReaderAdmission(unittest.TestCase):
             self.assertEqual(candidate.main(['--commit', 'a' * 40]), 2)
         resolve.assert_not_called()
         execute.assert_not_called()
-        self.assertEqual(json.loads(out.getvalue()), {'result': 'blocked', 'stage': 'unexpected',
+        self.assertEqual(json.loads(out.getvalue()), {'result': 'blocked', 'stage': 'admission', 'category': 'validation',
                                                      'selected_backup_reader': False, 'installed': False,
                                                      'standard_user': False, 'restart_custody': False,
                                                      'restorable': False, 'phone': False, 'release_ready': False})
         self.assertNotIn('private failure', out.getvalue())
+
+    def test_diagnostic_receipt_never_uses_raw_error_text_attributes_or_unknown_codes(self):
+        error = OSError('synthetic unsafe details')
+        cases = [((123, 'invalid_native_name'), ('reader_open_selected', 'reader_open_selected')),
+                 ((4599, 'filesystem'), ('fake raw stage', 'unexpected')),
+                 (('raw winerror', 'filesystem'), ('reader_file_read', 'reader_file_read'))]
+        for (raw, public), (phase, expected) in cases:
+            error.winerror = raw
+            result = candidate.ReaderDiagnostic(phase, candidate._category(error))
+            out = io.StringIO()
+            with (patch.object(candidate, '_admit'), patch.object(candidate.prior, '_native_profile', return_value=(0, 0)),
+                  patch.object(candidate, '_run', side_effect=result), redirect_stdout(out)):
+                self.assertEqual(candidate.main(['--commit', 'a' * 40]), 2)
+            receipt = json.loads(out.getvalue())
+            self.assertEqual((receipt['stage'], receipt['category']), (expected, public))
+            self.assertIs(receipt['selected_backup_reader'], False)
+            self.assertNotIn('raw', out.getvalue())
+            self.assertNotIn('unsafe details', out.getvalue())
+
+    def test_ctypes_native_width_and_image_buffer_acceptance_real_python_interfaces(self):
+        # Exercise actual ctypes marshaling/SQLite deserialize with the same
+        # declarations and a wide HANDLE. Not a Win32 kernel proof.
+        native = candidate.reader._BackupReader.__new__(candidate.reader._BackupReader)
+        intptr = 0x123456789 if C.sizeof(W.HANDLE) == 8 else 0x12345678
+        with closing(sqlite3.connect(':memory:')) as source:
+            source.execute('CREATE TABLE abi_probe (number INTEGER PRIMARY KEY)')
+            source.execute('INSERT INTO abi_probe VALUES (23)')
+            raw = source.serialize()
+        seen = []
+        abi = getattr(C, 'WINFUNCTYPE', C.CFUNCTYPE)
+
+        @abi(W.BOOL, W.HANDLE, C.POINTER(candidate.reader._FileInfo))
+        def info(handle, target):
+            seen.append(handle)
+            target.contents.size_low = len(raw)
+            return 1
+
+        @abi(W.BOOL, W.HANDLE, C.c_void_p, W.DWORD, C.POINTER(W.DWORD), C.c_void_p)
+        def read(handle, pointer, want, got, _overlapped):
+            seen.append(handle)
+            start = 0 if want == 100 else 100
+            C.memmove(pointer, raw[start:start + want], want)
+            got.contents.value = want
+            return 1
+
+        native._info, native._read = info, read
+        result = native.read_image(intptr, lambda: None)
+        self.assertIs(type(result), bytearray)
+        self.assertEqual(result, raw)
+        self.assertEqual(seen, [intptr, intptr, intptr])
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('PRAGMA query_only=ON')
+            db.deserialize(result)
+            db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+            self.assertEqual(db.execute('PRAGMA query_only').fetchone(), (1,))
+            self.assertEqual(db.execute('SELECT * FROM abi_probe').fetchone(), (23,))
 
     def test_no_operator_paths_or_restore_flag(self):
         for flag in ('--profile', '--backup', '--restore', '--skip-profile-preflight'):
@@ -130,3 +189,45 @@ class PortableReader(unittest.TestCase):
             with self.assertRaisesRegex(candidate.ReaderEvidenceError, '^memory_only$'):
                 candidate._run(self.native, self.profile)
         self.assertEqual(len(self.reader_probes), 1)
+
+    def test_open_failure_is_classified_before_actual_reader_construction(self):
+        error = OSError('synthetic fixture path')
+        error.winerror = 5
+        with (patch.object(candidate.prior.storage, '_open_new_ordinary_storage', side_effect=error),
+              patch.object(candidate, '_exercise') as exercise, self.assertRaises(candidate.ReaderDiagnostic) as cm):
+            candidate._run(self.native, self.profile)
+        self.assertEqual(cm.exception.args, ('fixture_store_open', 'access_denied'))
+        exercise.assert_not_called()
+
+    def test_product_refusal_on_reader_io_retains_bounded_first_evidence_and_never_retries(self):
+        error = OSError('synthetic backup data/path')
+        error.winerror = 32
+        with patch.object(self.native, 'read_image', side_effect=error) as attempted:
+            with self.assertRaises(candidate.ReaderDiagnostic) as cm:
+                candidate._run(self.native, self.profile)
+        self.assertEqual(cm.exception.args, ('reader_file_read', 'sharing_conflict'))
+        attempted.assert_called_once()
+        self.assertEqual(self.share_probes, [False])
+        self.assertEqual(self.reader_probes, [])
+        self.assertFalse(self.native.paths)
+
+    def test_sqlite_decoding_failure_does_not_look_like_archive_fixture_failure(self):
+        error = sqlite3.OperationalError('synthetic filename-like data')
+        error.sqlite_errorcode = sqlite3.SQLITE_IOERR | (5 << 8)
+        with patch.object(candidate.reader, '_check_image', side_effect=error) as attempted:
+            with self.assertRaises(candidate.ReaderDiagnostic) as cm:
+                candidate._run(self.native, self.profile)
+        self.assertEqual(cm.exception.args, ('reader_sqlite', 'sqlite_io'))
+        attempted.assert_called_once()
+        self.assertFalse(self.native.paths)
+
+    def test_native_copy_fixture_refusal_is_not_attributed_to_the_reader(self):
+        error = OSError('synthetic backup fixture path')
+        error.winerror = 33
+        with (patch.object(producer, '_snapshot_main', side_effect=error) as attempted,
+              patch.object(candidate, '_exercise') as exercise, self.assertRaises(candidate.ReaderDiagnostic) as cm):
+            candidate._run(self.native, self.profile)
+        self.assertEqual(cm.exception.args, ('fixture_capture', 'byte_lock_conflict'))
+        attempted.assert_called_once()
+        exercise.assert_not_called()
+        self.assertFalse(self.native.paths)

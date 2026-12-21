@@ -1,5 +1,5 @@
 """Source-only inspection of one explicitly selected ordinary backup. Never restore."""
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import ctypes as C
 from ctypes import wintypes as W
 from dataclasses import dataclass
@@ -55,7 +55,8 @@ class _BackupReader(_AppNative):
         return image
 
 
-def _check_image(image, check_time):
+@contextmanager
+def _validated_image(image, check_time):
     if not 100 <= len(image) <= _MAX_BYTES or not _clean_header(image[:100]):
         raise ValueError("unsupported image")
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
@@ -88,19 +89,25 @@ def _check_image(image, check_time):
                 or db.execute("PRAGMA main.application_id").fetchone() != (0,)
                 or _schema(db) != V1):
             raise ValueError("unsupported ordinary schema")
-        # Never select a title, identifier, location, message body or config.
         if (any(db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone()
                 for table in _MUST_BE_EMPTY)
                 or db.execute("PRAGMA main.integrity_check(1)").fetchone() != ('ok',)
                 or db.execute("PRAGMA main.foreign_key_check").fetchone() is not None):
             raise ValueError("ordinary data format not verified")
+        yield db
+        check_time()
+
+
+def _check_image(image, check_time):
+    # The summary path never selects a title, identifier, message body or config.
+    with _validated_image(image, check_time) as db:
         result = OrdinaryBackupSummary(db.execute("SELECT COUNT(*) FROM main.assistant_threads").fetchone()[0],
                                        db.execute("SELECT COUNT(*) FROM main.assistant_messages").fetchone()[0])
-        check_time()
-        return result
+    return result
 
 
-def _selected(api, vendor, leaf):
+@contextmanager
+def _held_selected_image(api, vendor, leaf):
     folder = vendor / _backup_leaf(leaf)
     path = folder / _APP
     _local_shape(str(path))
@@ -154,8 +161,13 @@ def _selected(api, vendor, leaf):
         review()
         image = api.read_image(child, in_budget)
         review()
-        result = _check_image(image, in_budget)
+        yield image, in_budget
         review()
+
+
+def _selected(api, vendor, leaf):
+    with _held_selected_image(api, vendor, leaf) as (image, in_budget):
+        result = _check_image(image, in_budget)
     return result
 
 
