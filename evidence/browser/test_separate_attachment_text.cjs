@@ -1,0 +1,162 @@
+// Actual served composer JavaScript against a disposable HTTP/SQLite service.
+// DOM/focus and response loss are controlled here; this is not browser QA.
+'use strict';
+const assert=require('node:assert/strict');
+const {webcrypto}=require('node:crypto');
+const vm=require('node:vm');
+const [port,A,B]=process.argv.slice(2);
+const origin='http://127.0.0.1:'+port,base='/api/assistant';
+const turns=id=>base+'/threads/'+id+'/turns';
+const endpoint=path=>fetch(origin+path).then(res=>{assert(res.ok);return res.json()});
+const users=async id=>(await endpoint(base+'/threads/'+id)).messages.filter(x=>x.role==='user').map(x=>x.text);
+const releaseGate=()=>{
+ let entered,release;
+ const ready=new Promise(done=>{entered=done}),unblock=new Promise(done=>{release=done});
+ return {ready,release,async hold(){entered();await unblock}};
+};
+
+(async()=>{
+ const html=await (await fetch(origin+'/assistant')).text();
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+ new vm.Script(script);
+ const segment=(a,b)=>{
+  const start=script.indexOf(a),end=script.indexOf(b,start+a.length);
+  assert(start>=0&&end>start);return script.slice(start,end);
+ };
+ const product=[
+  segment('const trackedPath=', 'const linkedTaskState='),
+  segment('const validChatFileName=', 'const initialAttach'),
+  segment('const trackedLabels=', 'const deciding='),
+  segment('async function api(', 'let memoryLookupVersion'),
+  segment('function moveChatComposer(', 'function validResume('),
+  segment('async function select(', 'function drawThreads('),
+  segment('function showSavedTurn(', 'const decision='),
+  segment('function clearSeparateText(', "$('applyOffset').onclick"),
+ ].join('\n');
+ const document={activeElement:null};
+ const nodes=new Map(),wire=[];
+ const $=id=>{
+  if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',disabled:false,readOnly:false,hidden:false,
+   focus(){document.activeElement=this},setAttribute(k,v){this[k]=v},
+   contains(element){return element===this||((element===$('chatSeparateText')||element===$('chatSeparateSend'))&&id==='chatSeparatePane')},
+   replaceChildren(){},append(){}});
+  return nodes.get(id);
+ };
+ for(const id of ['chatSeparatePane','chatSeparateOpen','chatSeparateSend','chatSeparateClose','chatSeparateText'])
+  assert(html.includes('id="'+id+'"'));
+ const state=await endpoint(base),notes=[],go=releaseGate();
+ let firstUpload=true,turnFault=null,heldStatus=null,loseStatus=false,history;
+ const host={state:{ready:true,...state},document,$,say:s=>notes.push(s),AbortController,setTimeout,clearTimeout,
+  base,idOf:r=>r.id,threadTitle:r=>r.title,active:A,sending:false,threadBusy:false,proposals:[],parkedComposer:new Map(),
+  renderedFiles:'',separateEditor:null,resumeDraft:null,resumePicker:null,filePickerThread:null,fileWork:null,
+  chatFileDrafts:new Map(),unacknowledgedTurns:new Map(),checkingTurnReceipt:null,historyVersion:0,
+  CHAT_FILES_MAX:8,CHAT_FILE_BYTES:256*1024,crypto:{randomUUID:()=>webcrypto.randomUUID(),subtle:webcrypto.subtle},btoa,
+  paintTracked(){},draw:()=>host.renderChatFiles(),proposalHint(){},loadLinkedTasks(){},loadTracked(){},loadProposals(){},
+  localActive(){},resetTracked(){},resetProposals(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
+  tag:()=>({append(){},setAttribute(){}}),msgList(rows){
+   history=rows;
+   host.renderedHistory={messages:rows,thread:host.active};
+   host.messageKey='painted';
+  },
+  chatFileDraft:()=>host.chatFileDrafts.get(host.active),
+  fetch:async(path,opts)=>{
+   const method=opts?.method??'GET';
+   const payload=opts?.body?JSON.parse(opts.body):null;
+   wire.push({path,method,payload});
+   const fault=method==='POST'&&path===turns(A)?turnFault:null;
+   if(fault)turnFault=null;
+   if(fault==='before')throw Error('controlled transport loss before typed request');
+   const statusRoute=method==='GET'&&path.startsWith(turns(A)+'/');
+   if(statusRoute&&loseStatus)throw Error('controlled status transport loss');
+   const res=await fetch(origin+path,{...opts,headers:{...opts?.headers,Origin:origin}});
+   if(method==='POST'&&path.endsWith('/files')&&payload.event_id.endsWith(':1')&&firstUpload){
+    firstUpload=false;assert.equal(res.status,200);await go.hold();throw Error('second source was saved; response lost');
+   }
+   if(fault==='after'){assert.equal(res.status,200);throw Error('typed save succeeded; response lost')}
+   if(fault?.hold){assert.equal(res.status,200);await fault.hold()}
+   if(statusRoute&&heldStatus){
+    const hold=heldStatus;heldStatus=null;await hold.hold();
+   }
+   return res;
+  },
+ };
+ vm.createContext(host);vm.runInContext(product,host);
+ const prompt=$('prompt'),plain=$('chatSeparateText'),open=$('chatSeparateOpen'),send=$('chatSeparateSend');
+ const primary='每份附件的负责人是谁？';
+ const chosen=['甲','乙','丙'].map(value=>{
+  const bytes=Buffer.from('负责人：'+value+'\n');
+  return {name:'same.txt',size:bytes.length,lastModified:0,arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+ });
+ host.chatFileDrafts.set(A,{thread:A,files:chosen,text:primary,note:'',attempt:null});
+ prompt.value=primary;host.renderChatFiles();
+ assert(open.hidden);open.onclick();assert.equal(host.separateEditor,null);
+ const upload=host.submitChatFiles();
+ await go.ready;
+ assert(open.disabled);open.onclick();assert.equal(host.separateEditor,null);
+ go.release();await upload;
+ const draft=host.chatFileDrafts.get(A),attempt=draft.attempt;
+ const before=await endpoint('/api/tasks/'+attempt.batch);
+ assert.equal(before.ready,2);assert.equal(attempt.next,1);
+ assert.equal(prompt.value,primary);assert(prompt.readOnly);assert(!open.disabled&&!open.hidden);
+ const attachmentPosts=wire.filter(r=>r.method==='POST').length;
+ function prepare(text){
+  open.onclick();assert.equal(plain.value,'');assert.equal(document.activeElement,plain);
+  plain.value=text;plain.oninput();assert(!send.disabled);
+ }
+ prepare('取消这条另发的文字');
+ $('chatSeparateClose').onclick();assert.equal(plain.value,'');
+ assert.equal(wire.filter(r=>r.method==='POST').length,attachmentPosts);
+ assert.equal(prompt.value,primary);
+
+ prepare(primary);
+ const paused=releaseGate();turnFault=paused;
+ const writing=send.onclick();await paused.ready;
+ assert(send.disabled&&$('chatRetryFiles').disabled&&$('chatDiscardFiles').disabled);
+ await host.submitChatFiles(true);
+ await host.select(B);assert.equal(host.active,A);
+ paused.release();await writing;assert.equal(prompt.value,primary);
+ assert.deepEqual(await users(A),[primary]);assert.deepEqual(await users(B),[]);
+ assert.equal(history.filter(x=>x.text===primary).length,1);
+
+ prepare('已保存但未收到这一次回执');
+ turnFault='after';
+ loseStatus=true;await send.onclick();loseStatus=false;
+ const unresolved=host.unacknowledgedTurns.get(A);
+ assert(unresolved?.separate&&unresolved?.unverified);
+ const stale=releaseGate();heldStatus=stale;
+ const lookup=$('checkTurnReceipt').onclick();await stale.ready;
+ assert(open.disabled);
+ await host.select(B);prompt.value='另外一个同名会话的草稿';
+ assert.equal(plain.value,'');
+ await host.select(A);stale.release();await lookup;
+ assert.equal(host.unacknowledgedTurns.get(A),unresolved);
+ assert.equal(prompt.value,primary);assert(prompt.readOnly);
+ await $('checkTurnReceipt').onclick();
+ assert.equal(host.unacknowledgedTurns.get(A),undefined);
+ assert.equal(prompt.value,primary);
+
+ prepare('先读失败，再明确重试同一条');
+ turnFault='before';await send.onclick();
+ const missed=host.unacknowledgedTurns.get(A);
+ assert(missed?.separate&&missed.unverified);
+ open.onclick();assert(plain.readOnly);assert.equal(plain.value,missed.raw);
+ plain.value='不得换成其他消息';
+ await send.onclick();assert.equal(host.unacknowledgedTurns.get(A),missed);
+ plain.value=missed.raw;
+ await send.onclick();assert.equal(host.unacknowledgedTurns.get(A),undefined);
+ const sent=wire.filter(r=>r.method==='POST').slice(attachmentPosts);
+ assert.deepEqual(sent.map(x=>x.path),Array(4).fill(turns(A)));
+ assert.deepEqual(sent.slice(-2).map(x=>x.payload),Array(2).fill({id:missed.id,text:missed.text}));
+ assert.equal(new Set(sent.map(x=>x.payload.id)).size,3);
+ assert.deepEqual(await users(A),[primary,unresolved.text,missed.text]);
+ assert.deepEqual(await users(B),[]);
+ assert.equal(host.chatFileDrafts.get(A),draft);assert.equal(draft.attempt,attempt);
+ assert.equal(attempt.next,1);assert.equal(prompt.value,primary);
+ assert.deepEqual(await endpoint('/api/tasks/'+attempt.batch),before);
+ assert.equal((await endpoint('/api/tasks')).tasks.length,1);
+ assert.deepEqual((await endpoint(base+'/threads/'+B+'/task-links')).tasks,[]);
+ await host.select(B);assert.equal(prompt.value,'另外一个同名会话的草稿');
+ await host.select(A);host.state.turn_resume_enabled=false;host.renderChatFiles();
+ assert(open.disabled&&open.hidden);open.onclick();assert.equal(host.separateEditor,null);
+ console.log('4 text attempts: 3 saved turns; original 2/3 sources, manifest, thread and draft unchanged; stale read refused.');
+})().catch(e=>{console.error(e);process.exitCode=1});

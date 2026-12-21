@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import ipaddress
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import struct
 import tempfile
 import unittest
@@ -91,7 +91,7 @@ class OfflineArtifactFixtures(unittest.TestCase):
 class FlowFixtures(unittest.TestCase):
     def synthetic_run(self, *, retained=False, occupied=False, insufficient=False,
                       digest_conflict=False, elevated=False, install_leftover=False,
-                      existing_data=False):
+                      existing_data=False, native_profile=r"C:\QA\Local", inherited_profile=r"C:\QA\Local"):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             local, programs, placeholder = p / "only-synthetic", p / "Synthetic Start Menu", p / probe.INSTALLER
@@ -111,7 +111,9 @@ class FlowFixtures(unittest.TestCase):
                 patch.object(probe, "windows_client_x64", return_value="supported"),
                 patch.object(probe, "current_process_context",
                              return_value="elevated" if elevated else "interactive_non_elevated"),
-                patch.object(probe, "known_folder", side_effect=(local, programs)),
+                patch.dict(probe.os.environ, {"LOCALAPPDATA": inherited_profile}),
+                patch.object(probe, "known_folder_text", return_value=native_profile) as raw,
+                patch.object(probe, "known_folder", return_value=programs) as menu,
                 patch.object(probe, "fixed_windows_path",
                              side_effect=lambda value: placeholder if value == "synthetic-artifact" else
                              local if value != str(p) else p),
@@ -130,6 +132,10 @@ class FlowFixtures(unittest.TestCase):
                 result, ok = probe.run(args)
                 if elevated:
                     artifact.assert_not_called()
+                if native_profile != inherited_profile:
+                    raw.assert_called_once_with(probe.LOCAL_APP_DATA_ID)
+                    menu.assert_not_called()
+                    tcp.assert_not_called()
                 if digest_conflict:
                     tcp.assert_not_called()
             self.assertNotIn("only-synthetic", json.dumps(result))
@@ -141,6 +147,18 @@ class FlowFixtures(unittest.TestCase):
         result, ok = self.synthetic_run(retained=True)
         self.assertTrue(ok)
         self.assertEqual(result["data"], "retained_database_present")
+
+    def test_same_windows_path_is_not_same_inherited_profile_spelling(self):
+        native = r"C:\QA\Local"
+        for alias in (r"c:\qa\LOCAL", "C:/QA/Local", native + "\\", r"C:\QA\.\Local"):
+            with self.subTest(alias=alias):
+                self.assertEqual(PureWindowsPath(native), PureWindowsPath(alias))
+                result, ok = self.synthetic_run(native_profile=native, inherited_profile=alias)
+                self.assertFalse(ok)
+                self.assertEqual(result["profile_directories"], "launcher_profile_override")
+                self.assertNotIn("loopback_tcp_snapshot", result)
+                self.assertNotIn("QA", json.dumps(result))
+                self.assertNotIn("Local", json.dumps(result))
 
     def test_stop_on_conflicts(self):
         for reason in ("occupied", "insufficient", "digest_conflict", "elevated", "install_leftover", "existing_data"):

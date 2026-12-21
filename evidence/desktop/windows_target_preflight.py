@@ -165,7 +165,7 @@ def current_process_context():
         close_handle(token)
 
 
-def known_folder(identifier):
+def known_folder_text(identifier):
     fn = _api("shell32", "SHGetKnownFolderPath", ctypes.c_long, ctypes.c_void_p,
               wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p))
     free = _api("ole32", "CoTaskMemFree", None, ctypes.c_void_p)
@@ -175,10 +175,14 @@ def known_folder(identifier):
         # KF_FLAG_DONT_VERIFY only. No KF_FLAG_CREATE, access token or profile changes.
         if fn(guid, 0x4000, None, ctypes.byref(pointer)) != 0 or not pointer:
             raise OSError("known folder unavailable")
-        return fixed_windows_path(ctypes.wstring_at(pointer))
+        return ctypes.wstring_at(pointer)
     finally:
         if pointer:
             free(pointer)
+
+
+def known_folder(identifier):
+    return fixed_windows_path(known_folder_text(identifier))
 
 
 def local_directory(path):
@@ -255,10 +259,14 @@ def run(args):
         return observed, False
 
     def profile_paths():
-        profile = known_folder(LOCAL_APP_DATA_ID)
-        programs = known_folder(PROGRAMS_ID)
-        if fixed_windows_path(os.environ.get("LOCALAPPDATA", "")) != profile:
+        # The ordinary Windows launcher compares the raw KnownFolder spelling.
+        # Windows Path equality folds case and normalizes separators; it is not
+        # proof the inherited profile matches what the real launcher will use.
+        native = known_folder_text(LOCAL_APP_DATA_ID)
+        if native != os.environ.get("LOCALAPPDATA"):
             return "launcher_profile_override"
+        profile = fixed_windows_path(native)
+        programs = known_folder(PROGRAMS_ID)
         if not local_directory(profile) or not local_directory(programs):
             return "invalid_directory"
         return profile, programs

@@ -1,0 +1,193 @@
+"""Explicit two-Word native save using real Tk and a synthetic loopback workbench."""
+import gc
+from email.message import Message
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from assistant_desktop import (AssistantAPI, AssistantWindow, BASE, ChatAttachment, ChatAttachmentBatch,
+                               ClientError, _save_word_without_replacing, submit_chat_attachments)
+from docx_evidence import read_docx
+from paired_docx import WordSection, render_word_pair
+from record_word_pair import WORD_PAIR_EXAMPLE, WORD_PAIR_TITLES
+from test_task_alerts import running_service
+
+
+class SaveWordSafety(TestCase):
+    def test_no_overwrite_or_partial_named_document_on_error(self):
+        with TemporaryDirectory() as td:
+            directory = Path(td)
+            target = directory / "已存在.docx"
+            target.write_bytes(b"existing")
+            with self.assertRaisesRegex(ClientError, "没有覆盖"):
+                _save_word_without_replacing(target, b"new")
+            self.assertEqual(target.read_bytes(), b"existing")
+            desired = directory / "新名字.docx"
+            with patch("assistant_desktop.os.link", side_effect=OSError("unsupported")):
+                with self.assertRaisesRegex(ClientError, "未能安全保存"):
+                    _save_word_without_replacing(desired, b"new")
+            with patch("assistant_desktop.os.fsync", side_effect=OSError("write failed")):
+                with self.assertRaisesRegex(ClientError, "未能安全保存"):
+                    _save_word_without_replacing(desired, b"new")
+            self.assertFalse(desired.exists())
+            self.assertEqual(set(directory.iterdir()), {target})
+            with self.assertRaises(ClientError):
+                _save_word_without_replacing(directory / "report.docx.exe", b"new")
+            self.assertFalse(_save_word_without_replacing(desired, b"new"))
+            self.assertEqual(desired.read_bytes(), b"new")
+
+    def test_save_race_never_replaces_file_created_after_chooser(self):
+        from os import link
+        with TemporaryDirectory() as td:
+            target = Path(td) / "新名字.docx"
+            def race(src, dst, **options):
+                target.write_bytes(b"race winner")
+                return link(src, dst, **options)
+            with patch("assistant_desktop.os.link", side_effect=race), self.assertRaisesRegex(ClientError, "没有覆盖"):
+                _save_word_without_replacing(target, b"Word")
+            self.assertEqual(target.read_bytes(), b"race winner")
+            self.assertEqual(list(Path(td).iterdir()), [target])
+
+    def test_wrong_response_headings_lengths_and_redirects_are_not_followed(self):
+        a = "a" * 32
+        b = "b" * 32
+        docs = render_word_pair(b, tuple(WordSection(b, t, (str(i),)) for i, t in enumerate(WORD_PAIR_TITLES)))
+
+        def response(content, status=200, **overrides):
+            headers = Message()
+            for key, value in ({"Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "Content-Disposition": "attachment; filename=document-1.docx",
+                                "Content-Length": str(len(content)), **overrides}).items():
+                headers[key] = value
+            return Mock(headers=headers, status=status, read=Mock(return_value=content))
+
+        bad = (response(docs[1].content), response(docs[0].content, status=302, Location="https://invalid.test/"),
+               response(b"not word"), response(docs[0].content, **{"Content-Length": "999999"}),
+               response(docs[0].content, **{"Content-Length": "42"}))
+        for fake in (*bad, response(docs[0].content)):
+            with self.subTest(status=fake.status), patch("assistant_desktop.http.client.HTTPConnection") as connect:
+                conn = connect.return_value
+                conn.getresponse.return_value = fake
+                api = AssistantAPI(22345)
+                if fake in bad:
+                    with self.assertRaises(ClientError):
+                        api.get_chat_word(a, b, 1)
+                else:
+                    self.assertEqual(api.get_chat_word(a, b, 1), docs[0].content)
+                connect.assert_called_once_with("127.0.0.1", 22345, timeout=12)
+                conn.request.assert_called_once_with(
+                    "GET", f"/api/assistant/threads/{a}/tasks/{b}/word-results/1.docx",
+                    headers={"Accept": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+                conn.close.assert_called_once()
+
+
+class NativePairedWord(TestCase):
+    def wait_for(self, root, test):
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            root.update()
+            if test():
+                return
+            sleep(.02)
+        self.fail("native attachment Word controls did not settle")
+
+    def test_native_exact_slot_save_cancel_and_context_switch(self):
+        import tkinter as tk
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+
+        def dispose():
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(timer)
+            root.destroy()
+            gc.collect()
+
+        self.addCleanup(dispose)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        with running_service(directory / "test.sqlite") as port, \
+                patch("server.ask_model", side_effect=AssertionError("no model")) as model:
+            api = AssistantAPI(port)
+            foreign, owner = [api.request(BASE + "/threads", {"title":"同名会话"})["id"] for _ in range(2)]
+            items = []
+            for i, sentence in enumerate(("负责人：合成甲", "状态：合成缺字", "负责人：合成丙"), 1):
+                body = sentence.encode()
+                items.append(ChatAttachment(str(i), "同名.txt", body, sha256(body).hexdigest()))
+            task, _ = submit_chat_attachments(
+                api, ChatAttachmentBatch(owner, WORD_PAIR_EXAMPLE, uuid4().hex, tuple(items)), [])
+            other, _ = submit_chat_attachments(api, ChatAttachmentBatch(
+                foreign, "每份附件的负责人是谁？", uuid4().hex, tuple(items)), [])
+            self.wait_for(root, lambda: all(api.task(t)["state"] == "complete" for t in (task, other)))
+            app = AssistantWindow(root, api)
+            self.wait_for(root, lambda: app.chat_id == owner and app.attachment_history_rows == ((task, "complete"),))
+            app.attachment_history_button.invoke()
+            first, second = app.attachment_word_buttons
+            self.assertFalse(app.attachment_word_actions.winfo_manager())
+            with patch.object(api, "get_chat_word", wraps=api.get_chat_word) as read, \
+                    patch("assistant_desktop.webbrowser.open", side_effect=AssertionError("never open")) as launch:
+                app.attachment_read.invoke()
+                self.wait_for(root, lambda: bool(app.attachment_word_actions.winfo_ismapped()))
+                self.assertIn(WORD_PAIR_TITLES[0], first["text"])
+                self.assertIn(WORD_PAIR_TITLES[1], second["text"])
+                read.assert_not_called()  # simply opening the card does not fetch documents
+
+                with patch("tkinter.filedialog.asksaveasfilename", return_value=""):
+                    first.invoke()
+                read.assert_not_called()
+
+                report, issues = directory / "报告.docx", directory / "清单.docx"
+                with patch("tkinter.filedialog.asksaveasfilename", side_effect=[str(report), str(issues)]) as choose:
+                    first.invoke()
+                    self.wait_for(root, lambda: report.exists() and first.instate(["!disabled"]))
+                    second.invoke()
+                    self.wait_for(root, lambda: issues.exists() and second.instate(["!disabled"]))
+                    self.assertEqual([x.kwargs["initialfile"] for x in choose.call_args_list],
+                                     [t + ".docx" for t in WORD_PAIR_TITLES])
+                self.assertEqual([call.args for call in read.call_args_list], [(owner, task, 1), (owner, task, 2)])
+                original, followup = report.read_bytes(), issues.read_bytes()
+                self.assertNotEqual(original, followup)
+                self.assertEqual(read_docx(original)[0], WORD_PAIR_TITLES[0])
+                self.assertEqual(read_docx(followup)[0], WORD_PAIR_TITLES[1])
+                self.assertTrue(any("合成甲" in line for line in read_docx(original)))
+                self.assertFalse(any("合成甲" in line for line in read_docx(followup)))
+                with patch("tkinter.filedialog.asksaveasfilename", return_value=str(report)):
+                    second.invoke()
+                    self.wait_for(root, lambda: "没有覆盖" in app.status.get())
+                self.assertEqual(report.read_bytes(), original)
+                launch.assert_not_called()
+
+            started, release = Event(), Event()
+            late = directory / "晚到不写.docx"
+            get = api.get_chat_word
+
+            def delayed(*args):
+                content = get(*args)
+                started.set()
+                if not release.wait(8):
+                    raise AssertionError("late receipt fixture did not release")
+                return content
+
+            with patch.object(api, "get_chat_word", side_effect=delayed), \
+                    patch("tkinter.filedialog.asksaveasfilename", return_value=str(late)):
+                first.invoke()
+                try:
+                    self.wait_for(root, started.is_set)
+                    app.activate(foreign)
+                    self.wait_for(root, lambda: app.attachment_history_rows == ((other, "complete"),))
+                finally:
+                    release.set()
+                self.wait_for(root, lambda: not app.active)
+                self.assertFalse(late.exists())
+                self.assertFalse(app.attachment_word_actions.winfo_manager())
+                app.attachment_history_button.invoke()
+                app.attachment_read.invoke()
+                self.wait_for(root, lambda: "处理结果" in app.attachment_card.get("1.0", "end-1c"))
+                self.assertFalse(app.attachment_word_actions.winfo_manager())
+            self.assertEqual(sorted(path.name for path in directory.glob("*.docx")), ["报告.docx", "清单.docx"])
+            model.assert_not_called()

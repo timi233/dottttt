@@ -172,8 +172,8 @@ jobs:
       - name: Verify install, native window, Web handoff, restart and uninstall
         id: installed_smoke
         run: python windows/windows_smoke.py "$env:DOT_QA_INSTALLER"
-      - name: Verify native owner phone authorization, browser status and composer on disposable TLS
-        id: mobile_edge
+      - name: Locate preinstalled Edge and OpenSSL for isolated acceptance
+        id: edge_ready
         shell: pwsh
         run: |
           $edge = Join-Path "${env:ProgramFiles(x86)}" "Microsoft/Edge/Application/msedge.exe"
@@ -189,8 +189,11 @@ jobs:
             $env:PATH = "$gitTools;$env:PATH"
             "$gitTools" >> $env:GITHUB_PATH
           }
-          $env:CHROME = $edge
           "CHROME=$edge" >> $env:GITHUB_ENV
+      - name: Verify native owner phone authorization, browser status and composer on disposable TLS
+        id: mobile_edge
+        shell: pwsh
+        run: |
           $env:PYTHONPATH = $PWD.Path
           python -B evidence/mobile/test_native_thread_chooser_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -211,6 +214,7 @@ jobs:
           python -B evidence/mobile/test_mobile_first_party_pair_reset_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Web memory, durable task notices and keyboard focus with Edge
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
@@ -229,7 +233,7 @@ jobs:
       # A separate source-browser failure still fails the job, but must not
       # suppress these checks on the already-verified disposable installer.
       - name: Verify installed attachment upload and result with disposable Edge and loopback TLS
-        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' && steps.mobile_edge.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.installed_smoke.outcome == 'success' && steps.edge_ready.outcome == 'success' }}
         shell: pwsh
         run: |
           python -B windows/installed_attachment_edge.py --installer "$env:DOT_QA_INSTALLER"
@@ -249,12 +253,12 @@ jobs:
       # Collect source approval evidence even if another browser scenario fails.
       # A failed assertion still fails the job, and cancelled runs do not start it.
       - name: Verify source Web approval recovery and late decisions with Edge on synthetic loopback
-        if: ${{ !cancelled() && steps.mobile_edge.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
         timeout-minutes: 3
         run: python -B -m evidence.browser.test_approval_lost_receipt
       # Word timing failures must not hide packaging or keyboard evidence.
       - name: Verify Word recheck, lost-receipt lookup and paragraph navigation with Edge
-        if: ${{ !cancelled() && steps.mobile_edge.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
@@ -262,6 +266,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Source browser evidence; this does not exercise the installed EXE.
       - name: Verify inline Word selection and exact-original resume with Edge
-        if: ${{ !cancelled() && (steps.mobile_edge.outcome == 'success' || steps.mobile_edge.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
         timeout-minutes: 3
         run: python -B -m evidence.browser.run_inline_word_browser
+      - name: Verify two independent chat Word downloads with existing Edge
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python -B -m evidence.browser.test_inline_word_downloads

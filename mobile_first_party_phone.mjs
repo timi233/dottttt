@@ -757,7 +757,11 @@ async function dispatch(route, requestData) {
   const sending = route === SEND;
   const replay = sending && current.operation?.id === requestData.operationId;
   let token = replay ? current.operation.token : sending ? current.send : current.reply;
-  if (!live(token)) {
+  // Network hints can be wrong for a reachable private LAN. On a fresh,
+  // explicit send, check with an empty request instead of posting the draft
+  // while the browser reports offline. Never reinterpret a prior attempt.
+  const checkBeforeSend = !coordinated && sending && !replay && globalThis.navigator?.onLine === false;
+  if (!live(token) || checkBeforeSend) {
     if (replay) {
       // Never retry an already dispatched ID under a fresh grant. The server
       // doesn't expose generations and the first attempt may have been lost.
@@ -773,6 +777,7 @@ async function dispatch(route, requestData) {
       // The expired-proof path above already refused every SEND replay.
       // Only the empty bootstrap was attempted, not a POST with this draft.
       if (sending) {
+        current.send = null; // Check the same conversation before an explicit later send.
         render('unsent');
         return SEND_NOT_STARTED;
       }

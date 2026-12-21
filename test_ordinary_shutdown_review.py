@@ -7,6 +7,7 @@ from threading import Event, Thread, current_thread, enumerate as threads
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
+from weakref import ref
 
 from assistant_desktop import AssistantAPI
 from evidence.desktop.ordinary_shutdown_review import OrdinaryShutdownReview
@@ -199,10 +200,28 @@ class OrdinaryShutdownReviewTests(unittest.TestCase):
                 fixture.release.set()
                 root.quit()
 
-            root.after(0, use_service_window)
-            root.after(6500, deadline_hit)
-            launcher.run_gui(fixture.port, root=root, _ordinary_shutdown=fixture.signal)
-            if failed:
-                raise failed[0]
-            self.assertEqual(observed, ["hidden-with-service-live", "waited-for-admitted-request"])
-            self.assertIs(fixture.signal.state(), State.CLOSED)
+            native_root = ref(root)
+            try:
+                root.after(0, use_service_window)
+                root.after(6500, deadline_hit)
+                launcher.run_gui(fixture.port, root=root, _ordinary_shutdown=fixture.signal)
+                if failed:
+                    raise failed[0]
+                self.assertEqual(observed, ["hidden-with-service-live", "waited-for-admitted-request"])
+                self.assertIs(fixture.signal.state(), State.CLOSED)
+            finally:
+                # A recurring callback captures itself and this Tk root in
+                # Python cells. Destroying the window only clears Tcl commands;
+                # break the cycle here, on the same thread that created Tk.
+                try:
+                    try:
+                        live = root.winfo_exists()
+                    except tk.TclError:
+                        live = False  # run_gui already destroyed this root.
+                    if live:
+                        launcher._clear_owned_timers(root)
+                        root.destroy()
+                finally:
+                    observe_pending = None
+                    root = None
+            self.assertIsNone(native_root(), "the shutdown fixture retained its Tcl owner")

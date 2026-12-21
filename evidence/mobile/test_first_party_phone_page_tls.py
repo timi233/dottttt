@@ -764,13 +764,14 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             finally:
                 page.evaluate("window.releaseOldBootstrap()")
 
-    def unsent_draft(self, wire, workspace, controls, selected, captured, width):
+    def unsent_draft(self, wire, workspace, controls, selected, captured, width, *, expire=True):
         context, page, attempts = self.page(wire, width)
         page.clock.install()
         phone = self.allow(context, page, wire, workspace, controls)
-        # Let the browser's proof expire before the first submit. Block the
-        # refresh only: no SEND was even attempted, so there's nothing to read.
-        page.clock.fast_forward(51000)
+        # With either a still-fresh connection or an expired one, an offline
+        # new send checks without a body; there is no SEND receipt to recover.
+        if expire:
+            page.clock.fast_forward(51000)
         original = "断网前的草稿，尚未发给电脑。"
         records = selected.record()
         boot_requests = attempts.count(BOOTSTRAP_ROUTE)
@@ -797,6 +798,17 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         self.assertEqual(captured(), ())
         self.assertEqual(self.app.history(self.shared), [])
         return page, phone, attempts
+
+    def test_fresh_connection_going_offline_preserves_draft_before_first_send(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            page, _, attempts = self.unsent_draft(wire, workspace, controls, selected, captured, 390, expire=False)
+            message = "网络回来后明确选择发送的合成文字"
+            self.send(page, message)
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual(attempts.count(SEND_ROUTE), 1)
+            self.assertEqual(len(captured()), 1)
+            self.assertEqual([row["text"] for row in self.app.history(self.shared)], [message, _ANSWER])
+            self.no_leak(page, attempts)
 
     def test_unsent_draft_can_be_edited_after_offline_bootstrap_and_explicitly_sent_once(self):
         with self.service() as (wire, workspace, controls, selected, captured):

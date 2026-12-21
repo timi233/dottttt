@@ -218,6 +218,7 @@ class FirstPartyListenerTLS(unittest.TestCase):
         routes = {host.origin + SEND_ROUTE: "send", host.origin + REPLY_ROUTE: "reply"}
         started = {"send": 0, "reply": 0}
         status = {"send": None, "reply": None}
+        network = {"send": "none", "reply": "none"}
         stage = "send-receipt"
 
         def route_of(request):
@@ -231,12 +232,18 @@ class FirstPartyListenerTLS(unittest.TestCase):
             if (route := route_of(response.request)) is not None:
                 status[route] = response.status
 
+        def on_failed(request):
+            if (route := route_of(request)) is not None:
+                reason = request.failure or ""
+                network[route] = reason if _NET_ERROR.fullmatch(reason) else "request-failed"
+
         # The provider in open() has 12 s to respond; the listener has a
         # separate bounded read and a 2 s write. The browser gives REPLY
         # 8.5 s. The ordinary 5 s DOM assertion still governs rendering.
         send_ms = 12_000 + int(READ_BUDGET_SECONDS * 1000) + 2_000
         page.on("request", on_request)
         page.on("response", on_response)
+        page.on("requestfailed", on_failed)
         try:
             with page.expect_response(lambda r: route_of(r.request) == "reply",
                                       timeout=send_ms + 8500) as received:
@@ -269,10 +276,11 @@ class FirstPartyListenerTLS(unittest.TestCase):
                              "locked", "unreadable"}:
                 phase = "unknown"
             raise AssertionError(f"phone turn stage={stage}; phase={phase}; started={started}; "
-                                 f"status={status}; provider_calls={len(called())}") from None
+                                 f"status={status}; network={network}; provider_calls={len(called())}") from None
         finally:
             page.remove_listener("request", on_request)
             page.remove_listener("response", on_response)
+            page.remove_listener("requestfailed", on_failed)
 
     def raw(self, host, method, target, headers=(), data=None):
         with closing(HTTPSConnection("127.0.0.1", self.port(host), context=self.trust, timeout=5)) as client:

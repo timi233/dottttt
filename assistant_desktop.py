@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import webbrowser
 from dataclasses import dataclass
@@ -19,8 +20,10 @@ from urllib.parse import quote
 from uuid import uuid4
 from assistant_store import MEMORY_CHANGED, memory_match
 from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI
+from docx_evidence import read_docx
 from inbox import _filename
 from literal_fields import _unsafe
+from record_word_pair import WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES
 
 BASE = "/api/assistant"
 TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": "本机正在生成回复。",
@@ -257,11 +260,17 @@ def attachment_history_rows(payload):
     return tuple(out)
 
 
-def read_attachment_card(api, thread, task):
-    """Two ordinary local GETs. No upload, model, source preview or task mutation."""
+@dataclass(frozen=True, repr=False)
+class _AttachmentDetail:
+    text: str
+    word_pair: bool
+
+
+def _read_attachment_detail(api, thread, task):
+    """Two metadata GETs; never read document bytes merely to show a card."""
     issue = "未能核对原会话、已完成结果和有序原件清单，未显示结果。"
-    rows = attachment_history_rows(api.request(thread_path(thread) + "/task-links"))
-    if (task, "complete") not in rows:
+    links = api.request(thread_path(thread) + "/task-links")
+    if (task, "complete") not in attachment_history_rows(links):
         raise ClientError(issue)
     doc = api.task(task)
     if (type(doc) is not dict or doc.get("batch_id") != task or doc.get("state") != "complete"
@@ -289,8 +298,54 @@ def read_attachment_card(api, thread, task):
     if (result.get("files") != manifest or type(answer) is not str or not answer.strip()
             or len(answer) > 64000 or _unsafe(answer.replace("\n", ""))):
         raise ClientError(issue)
-    return f"原件清单（{expected} 份）\n" + "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
-                     for i, row in enumerate(manifest, 1)) + "\n\n处理结果\n" + answer
+    text = f"原件清单（{expected} 份）\n" + "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
+                   for i, row in enumerate(manifest, 1)) + "\n\n处理结果\n" + answer
+    word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
+    return _AttachmentDetail(text, word_pair)
+
+
+def read_attachment_card(api, thread, task):
+    return _read_attachment_detail(api, thread, task).text
+
+
+def _save_word_without_replacing(path, body):
+    """Publish a closed, complete file at the user-picked name or leave it unchanged."""
+    destination = Path(path)
+    if (not destination.is_absolute() or destination.suffix.lower() != ".docx"
+            or ":" in destination.name or _unsafe(destination.name)):
+        raise ClientError("请选择一个绝对路径下的新 .docx 文件。")
+    stage = staged = None
+    cleanup_warning = False
+    try:
+        directory = destination.parent.resolve(strict=True)
+        parent = directory.stat()
+        fd, stage = tempfile.mkstemp(prefix=".dot-word-", suffix=".tmp", dir=directory)
+        with os.fdopen(fd, "wb") as stream:
+            staged = os.fstat(stream.fileno())
+            stream.write(body)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if not os.path.samestat(staged, os.lstat(stage)) or not os.path.samestat(parent, directory.stat()):
+            raise OSError("save location changed")
+        # Unlike rename on Unix, link refuses ALL occupied paths,
+        # regardless of a race, a different case or a dangling symlink.
+        os.link(stage, directory / destination.name, follow_symlinks=False)
+    except FileExistsError:
+        raise ClientError("该文件名已存在，没有覆盖。请换一个新文件名。") from None
+    except (OSError, ValueError, NotImplementedError):
+        raise ClientError("未能安全保存。请更换文件夹，或在原会话网页中下载。") from None
+    finally:
+        if stage is not None:
+            try:
+                if staged is None or not os.path.samestat(staged, os.lstat(stage)):
+                    cleanup_warning = True
+                else:
+                    os.unlink(stage)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                cleanup_warning = True
+    return cleanup_warning
 
 
 def _read_final_chat_receipt(api, thread_id, task_id):
@@ -407,6 +462,33 @@ def local_stamp(raw):
 
 
 class AssistantAPI(LocalAPI):
+    def get_chat_word(self, thread, task, slot):
+        issue = "未能核对原会话的完整 Word，未保存文件。请刷新附件结果。"
+        if not (type(thread) is str and _TASK_ID.fullmatch(thread)
+                and type(task) is str and _TASK_ID.fullmatch(task) and type(slot) is int and slot in (1, 2)):
+            raise ClientError(issue)
+        mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        path = thread_path(thread) + f"/tasks/{task}/word-results/{slot}.docx"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=12)
+        try:
+            conn.request("GET", path, headers={"Accept": mime})
+            response = conn.getresponse()
+            sizes = response.headers.get_all("Content-Length", [])
+            if (response.status != 200 or response.headers.get_all("Content-Type", []) != [mime]
+                    or response.headers.get_all("Content-Disposition", []) != [f"attachment; filename=document-{slot}.docx"]
+                    or response.headers.get_all("Transfer-Encoding", [])
+                    or len(sizes) != 1 or re.fullmatch(r"[0-9]{1,6}", sizes[0]) is None
+                    or not 0 < int(sizes[0]) <= WORD_PAIR_MAX_BYTES):
+                raise ClientError(issue)
+            content = response.read(WORD_PAIR_MAX_BYTES + 1)
+            if len(content) != int(sizes[0]) or read_docx(content)[:1] != (WORD_PAIR_TITLES[slot - 1],):
+                raise ClientError(issue)
+            return content
+        except (OSError, http.client.HTTPException, ValueError):
+            raise ClientError(issue) from None
+        finally:
+            conn.close()
+
     def chat(self, identifier, text):
         """Give long chat turns a separate local read timeout."""
         return self.chat_post(thread_path(identifier), {"text": text})
@@ -666,6 +748,8 @@ class AssistantWindow:
         self.attachment_history_phase = "hidden"
         self.attachment_history_open = False
         self.attachment_card_revision = 0
+        self.attachment_word_context = None
+        self.attachment_word_dialog = False
         self._attachment_selection_revision = 0
         self.attachment_notices = {}
         self.attachment_resume_rows = {}
@@ -708,6 +792,13 @@ class AssistantWindow:
         if self.root.tk.call("tk", "windowingsystem") == "x11":
             self.attachment_card.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.attachment_card.pack(fill="x", pady=(3, 0))
+        self.attachment_word_actions = ttk.Frame(self.attachment_tray)
+        self.attachment_word_buttons = tuple(
+            ttk.Button(self.attachment_word_actions, text=f"保存{title}（Word）…",
+                       command=lambda slot=i: self.save_attachment_word(slot))
+            for i, title in enumerate(WORD_PAIR_TITLES, 1))
+        for button in self.attachment_word_buttons:
+            button.pack(anchor="w", pady=(2, 0))
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
@@ -1052,8 +1143,71 @@ class AssistantWindow:
         self.attachment_card.yview_moveto(0)
         self.attachment_card.configure(state="disabled")
 
+    def _current_word_card(self, context):
+        if context is None or self.attachment_word_context != context:
+            return False
+        thread, task, revision = context
+        index = self.attachment_choice.current()
+        return (self.chat_id == thread and self.attachment_history_open and revision == self.attachment_card_revision
+                and 0 <= index < len(self.attachment_history_rows)
+                and self.attachment_history_rows[index] == (task, "complete"))
+
+    def _refresh_word_save_controls(self):
+        context = self.attachment_word_context
+        if not self._current_word_card(context):
+            self._show_attachment_widget(self.attachment_word_actions, False)
+            return
+        self._show_attachment_widget(self.attachment_word_actions, True, anchor="w")
+        busy = self.attachment_word_dialog or ("attachment-word", *context[:2]) in self.active
+        for button in self.attachment_word_buttons:
+            button.configure(state="disabled" if busy else "normal")
+
+    def save_attachment_word(self, slot):
+        from tkinter import filedialog
+
+        context = self.attachment_word_context
+        if slot not in (1, 2) or not self._current_word_card(context):
+            return
+        thread, task, _ = context
+        key = ("attachment-word", thread, task)
+        if self.attachment_word_dialog or key in self.active:
+            return
+        title = WORD_PAIR_TITLES[slot - 1]
+        self.attachment_word_dialog = True
+        self._refresh_word_save_controls()
+        try:
+            destination = filedialog.asksaveasfilename(
+                title=f"保存{title}", parent=self.root, initialfile=title + ".docx",
+                defaultextension=".docx", filetypes=(("Word 文档", "*.docx"),), confirmoverwrite=False)
+        finally:
+            self.attachment_word_dialog = False
+            self._refresh_word_save_controls()
+        if not destination or not self._current_word_card(context):
+            return
+
+        def got(content):
+            if not self._current_word_card(context):
+                return  # A late GET must not write for a dismissed/switched card.
+            def done(cleanup_warning):
+                if self._current_word_card(context):
+                    message = f"已保存{title}，没有自动打开。"
+                    if cleanup_warning:
+                        message += "另有隐藏暂存文件未能清理。"
+                    self.status.set(message)
+            self.run(key, lambda: _save_word_without_replacing(destination, content), done,
+                     on_error=failed, notice=f"正在保存{title}…")
+
+        def failed(message):
+            if self._current_word_card(context):
+                self.status.set(message)
+
+        self.run(key, lambda: self.api.get_chat_word(thread, task, slot), got, on_error=failed,
+                 notice=f"正在核对{title}…")
+
     def reset_attachment_card(self):
         self.attachment_card_revision += 1
+        self.attachment_word_context = None
+        self._refresh_word_save_controls()
         index = self.attachment_choice.current()
         state = self.attachment_history_rows[index][1] if 0 <= index < len(self.attachment_history_rows) else None
         self.attachment_read.configure(state="normal" if state == "complete" else "disabled")
@@ -1127,17 +1281,25 @@ class AssistantWindow:
             self._card_text("正在等待上次读取结束；请稍后再查看。")
             return
         self.attachment_card_revision += 1
+        self.attachment_word_context = None
+        self._refresh_word_save_controls()
         revision = self.attachment_card_revision
-        def show(message):
+        def show(detail):
             current = self.attachment_choice.current()
             if (self.chat_id == thread and self.attachment_history_open and revision == self.attachment_card_revision
                     and 0 <= current < len(self.attachment_history_rows)
                     and self.attachment_history_rows[current] == (task, "complete")):
-                self._card_text(message)
+                if isinstance(detail, _AttachmentDetail):
+                    self._card_text(detail.text)
+                    if detail.word_pair:
+                        self.attachment_word_context = (thread, task, revision)
+                else:
+                    self._card_text(detail)
+                self._refresh_word_save_controls()
                 self.attachment_read.configure(state="normal")
         self.attachment_read.configure(state="disabled")
         self._card_text("正在核对原会话和附件清单…")
-        self.run(key, lambda: read_attachment_card(self.api, thread, task),
+        self.run(key, lambda: _read_attachment_detail(self.api, thread, task),
                  show, on_error=show)
 
     def load_chat_attachment_links(self, identifier):
@@ -1177,6 +1339,7 @@ class AssistantWindow:
 
 
     def update_controls(self):
+        self._refresh_word_save_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
         busy = bool({"send", "attach-read"} & self.active)

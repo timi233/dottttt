@@ -27,7 +27,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .inline-nav a{border:1px solid #cbded4;border-radius:.6rem}
  .chat button,.rail button,.desk button{min-height:44px;min-width:44px}
  .desk details summary{min-height:44px}
- #prompt,#title,#desk input,#desk textarea{font-size:16px}
+ #prompt,#chatSeparateText,#title,#desk input,#desk textarea{font-size:16px}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 </style>
@@ -74,6 +74,14 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
 <p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
 <div class="line"><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+</section>
+<button id="chatSeparateOpen" type="button" class="quiet" aria-controls="chatSeparatePane" aria-expanded="false" hidden>另发文字…</button>
+<section id="chatSeparatePane" class="resume-box" aria-labelledby="chatSeparateLabel" hidden>
+<label class="fieldlabel" id="chatSeparateLabel" for="chatSeparateText">独立文字消息</label>
+<p id="chatSeparateScope" class="meta wrap"></p>
+<textarea id="chatSeparateText" aria-describedby="chatSeparateScope chatSeparateStatus" maxlength="8000" rows="3"></textarea>
+<div class="line"><button id="chatSeparateSend" type="button">发送文字</button><button id="chatSeparateClose" type="button" class="quiet">取消</button></div>
+<p id="chatSeparateStatus" class="meta wrap" role="status"></p>
 </section>
 <div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button></div>
 <details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
@@ -140,7 +148,7 @@ let resumeDraft=null,resumePicker=null,resumeListKey='';
 const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const chatFileDrafts=new Map(), parkedComposer=new Map();
 const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
-let filePickerThread=null, fileWork=null, renderedFiles="";
+let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
 const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
  !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
@@ -323,7 +331,7 @@ async function loadLinkedTasks(thread){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
- cancelTurnReceipt();
+ cancelTurnReceipt();clearSeparateText();
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
  const previous=chatFileDraft(),text=$('prompt').value;
@@ -358,9 +366,10 @@ function renderChatFiles(){
  $('chatAddFiles').disabled=!allow||files.length>=CHAT_FILES_MAX;
  $('chatFileCount').textContent=files.length?`${files.length} / ${CHAT_FILES_MAX} 份`:'最多 8 份 · 每份 256 KiB';
  $('chatRetryFiles').hidden=!waiting;
- $('chatRetryFiles').disabled=!waiting;
+ $('chatRetryFiles').disabled=!waiting||separateEditor!==null;
  $('chatDiscardFiles').hidden=!waiting;
- $('chatDiscardFiles').disabled=!waiting;
+ $('chatDiscardFiles').disabled=!waiting||separateEditor!==null;
+ paintSeparateText();
  $('prompt').readOnly=locked;
  $('send').textContent=files.length?'发送附件任务':'发送';
  if(files.length)$('send').disabled=!allow;
@@ -447,7 +456,7 @@ async function freezeChatFiles(draft,raw){
 async function submitChatFiles(retry=false){
  const draft=chatFileDraft(),thread=active,raw=$('prompt').value;
  if(!state.ready||!state.inline_attachments_enabled||!draft?.files.length||!isTaskId(thread)||
-    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||Boolean(draft.attempt)!==retry)return;
+    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||separateEditor||Boolean(draft.attempt)!==retry)return;
  if(!retry&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw))){
   draft.note='请用一行说明希望一起处理这些附件的什么内容。';renderChatFiles();$('prompt').focus();return;
  }
@@ -491,7 +500,7 @@ async function submitChatFiles(retry=false){
 }
 $('chatRetryFiles').onclick=()=>{if(!$('chatRetryFiles').disabled)void submitChatFiles(true)};
 $('chatDiscardFiles').onclick=()=>{
- const draft=chatFileDraft();if(!draft?.attempt||sending||threadBusy)return;
+ const draft=chatFileDraft();if(!draft?.attempt||sending||threadBusy||separateEditor)return;
  if(!confirm('清除此页的待发文件？已保存在本机的附件任务不会删除。'))return;
  chatFileDrafts.delete(draft.thread);
  renderKey='';draw();say('本页待发附件已清除；不影响本机已保存的任务。');
@@ -1574,6 +1583,88 @@ $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return
    void refresh().catch(()=>{});
   }
  }finally{button.textContent=label;threadBusy=false;draw()}};
+function clearSeparateText(){
+ separateEditor=null;$('chatSeparateText').value='';$('chatSeparateScope').textContent='';
+ $('chatSeparateStatus').textContent='';
+}
+function canSendSeparate(thread,pending,draft,attempt){
+ return state.ready&&state.turn_resume_enabled===true&&isTaskId(thread)&&thread===active&&
+  typeof crypto.randomUUID==='function'&&state.threads.some(row=>idOf(row)===thread)&&
+  !sending&&!threadBusy&&!fileWork&&!resumeDraft&&!checkingTurnReceipt&&
+  unacknowledgedTurns.get(thread)===pending&&
+  (pending?.separate===true||(!pending&&state.inline_attachments_enabled===true&&
+    draft===chatFileDraft()&&Boolean(attempt)&&draft?.attempt===attempt));
+}
+function paintSeparateText(){
+ const thread=active,pending=unacknowledgedTurns.get(thread),draft=chatFileDraft(),editor=separateEditor;
+ const open=$('chatSeparateOpen'),pane=$('chatSeparatePane'),field=$('chatSeparateText');
+ open.hidden=(!pending?.separate&&!draft?.attempt)||state.turn_resume_enabled!==true;
+ open.textContent=pending?.separate?'重试独立文字…':'另发文字…';
+ open.setAttribute('aria-expanded',String(Boolean(editor)));
+ open.disabled=Boolean(editor)||!canSendSeparate(thread,pending,draft,draft?.attempt);
+ pane.hidden=!editor;
+ if(!editor)return;
+ const ready=canSendSeparate(editor.thread,editor.pending,editor.draft,editor.attempt);
+ field.readOnly=Boolean(editor.pending)||!ready;
+ $('chatSeparateSend').textContent=editor.pending?'重试同一条文字':'发送文字';
+ $('chatSeparateSend').disabled=!ready||!field.value.trim()||field.value.trim().length>8000;
+ $('chatSeparateClose').disabled=sending;
+}
+$('chatSeparateOpen').onclick=()=>{
+ const thread=active,pending=unacknowledgedTurns.get(thread),draft=chatFileDraft(),attempt=draft?.attempt;
+ if(separateEditor||!canSendSeparate(thread,pending,draft,attempt))return;
+ separateEditor={thread,pending,draft,attempt};
+ const row=state.threads.find(item=>idOf(item)===thread);
+ $('chatSeparateScope').textContent='当前会话：'+threadTitle(row)+' · '+thread.slice(0,8)+'。不发送附件，也不清空原草稿。';
+ $('chatSeparateText').value=pending?.raw??'';
+ $('chatSeparateStatus').textContent=pending?'上次保存状态未确认。再次发送只会使用原消息编号。':'';
+ renderChatFiles();$('chatSeparateText').focus();
+};
+$('chatSeparateText').oninput=paintSeparateText;
+$('chatSeparateClose').onclick=()=>{
+ if(!separateEditor||sending)return;
+ clearSeparateText();renderChatFiles();
+ ($('chatSeparateOpen').disabled?$('prompt'):$('chatSeparateOpen')).focus();
+};
+$('chatSeparateSend').onclick=async()=>{
+ const editor=separateEditor;
+ if(!editor||!canSendSeparate(editor.thread,editor.pending,editor.draft,editor.attempt))return;
+ const {thread}=editor,raw=$('chatSeparateText').value,text=raw.trim();
+ if(!text||text.length>8000||(editor.pending&&raw!==editor.pending.raw))return;
+ const pending=editor.pending??{id:crypto.randomUUID(),raw,text,separate:true};
+ unacknowledgedTurns.set(thread,pending);
+ sending=true;const revision=++historyVersion;
+ const current=()=>active===thread&&separateEditor===editor&&historyVersion===revision;
+ $('chatSeparateStatus').textContent='正在单独发送文字，不会提交附件…';
+ draw();paintTracked();
+ let moveFocus=false;
+ try{
+  const doc=await api(trackedPath(thread),{id:pending.id,text:pending.text});
+  if(!current())return;
+  if(!matchesTurnReceipt(doc?.turn,thread,pending.id,pending.text))
+   throw Error('未能核对独立文字的保存回执。');
+  unacknowledgedTurns.delete(thread);
+  moveFocus=$('chatSeparatePane').contains(document.activeElement);
+  clearSeparateText();
+  const saved=doc.turn.user_message;
+  showSavedTurn(thread,saved);reopenHistory(thread,saved);
+  const stateNote=doc.turn.state==='complete'?'':(' '+(trackedLabels[doc.turn.state]||'请查看回复状态。'));
+  say('独立文字已保存。未发送附件。'+stateNote);
+ }catch{
+  if(!current())return;
+  pending.unverified=true;
+  moveFocus=$('chatSeparatePane').contains(document.activeElement);
+  clearSeparateText();paintTurnReceipt();
+  say('还不能确认独立文字是否已保存。正在核对，不会重新发送。');
+  await readTurnReceipt(thread,pending,()=>active===thread&&historyVersion===revision);
+ }finally{
+  sending=false;draw();paintTracked();renderChatFiles();
+  if(active===thread){
+   if(moveFocus)($('chatSeparateOpen').hidden||$('chatSeparateOpen').disabled?$('prompt'):$('chatSeparateOpen')).focus();
+   void loadTracked(thread);
+  }
+ }
+};
 function paintTurnReceipt(){
  const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
  const uncertain=unacknowledgedTurns.get(active)?.unverified===true&&state.turn_resume_enabled;
@@ -1596,7 +1687,9 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
   if(control.signal.aborted||!current()||unacknowledgedTurns.get(thread)!==pending||
      !matchesTurnReceipt(found?.turn,thread,pending.id,pending.text))return false;
   unacknowledgedTurns.delete(thread);
-  if(!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
+  if(pending.separate){
+   clearSeparateText();renderChatFiles();
+  }else if(!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
   const saved=found.turn.user_message;
   showSavedTurn(thread,saved);
   say('已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
@@ -1609,7 +1702,7 @@ $('checkTurnReceipt').onclick=async()=>{
  if(pending?.unverified!==true||!state.turn_resume_enabled||sending||threadBusy||checkingTurnReceipt?.thread===thread)return;
  cancelTurnReceipt();const request={thread,control:new AbortController()};checkingTurnReceipt=request;
  const current=()=>checkingTurnReceipt===request&&active===thread&&historyVersion===rev&&!sending&&!threadBusy;
- paintTurnReceipt();say('正在核对上一条消息是否已保存，不会重新发送。');
+ paintTurnReceipt();paintSeparateText();say('正在核对上一条消息是否已保存，不会重新发送。');
  let returnFocus=false;
  try{
   if(await readTurnReceipt(thread,pending,current,request.control)){
@@ -1617,11 +1710,12 @@ $('checkTurnReceipt').onclick=async()=>{
   }else if(current())say('还不能确认这条消息是否已保存。没有重新发送。');
  }finally{
   if(checkingTurnReceipt===request)checkingTurnReceipt=null;
-  paintTurnReceipt();if(returnFocus)$('prompt').focus();
+  paintTurnReceipt();paintSeparateText();if(returnFocus)$('prompt').focus();
  }
 };
 async function sendMessage(proposeFirst){
- if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length)return;
+ if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
+ if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
  cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
  let checking=false,workId=null,workThread=null;
