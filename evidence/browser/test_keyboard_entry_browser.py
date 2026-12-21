@@ -25,6 +25,7 @@ from assistant_desktop import AssistantAPI, BASE
 from assistant_store import AssistantStore
 from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
+from evidence.browser.explicit_link_probe import ExplicitLinkProbe
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
 from server import Handler, Workbench
 
@@ -302,6 +303,78 @@ def poll_without_task_creation(test):
         with no_live_task_creation(instance.service):
             return test(instance)
     return exercise
+
+
+class ExplicitLinkEvidence(TestCase):
+    def test_pending_write_and_pending_read_have_different_evidence(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "synthetic.sqlite"
+        thread, (task,) = seed_existing_records(db, "Synthetic chat", ("Exact synthetic task",))
+        with fixtures.running_httpd(db) as server:
+            port, wb = server.server_port, server.workbench
+            path, origin = BASE + "/threads/" + thread + "/task-links", f"http://127.0.0.1:{port}"
+            probe = ExplicitLinkProbe(server, thread, task)
+            write, read = wb.link_chat_task, wb.chat_task_links
+            entered, release = Event(), Event()
+
+            def hold(call):
+                def held(*args):
+                    entered.set()
+                    if not release.wait(3):
+                        raise AssertionError("fixture did not release request")
+                    return call(*args)
+                return held
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with patch.object(wb, "link_chat_task", hold(write)), probe.observe():
+                    future = pool.submit(loopback_request, port, path, {"task_id": task}, origin=origin)
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        snap = probe.snapshot()
+                        self.assertEqual(snap["events"], ("post-exact-entered",))
+                        self.assertEqual([kind for kind, _ in snap["active"]], ["post-exact"])
+                    finally:
+                        release.set()
+                    self.assertEqual(future.result(3), (200, {"task_id": task}))
+                entered.clear()
+                release.clear()
+                with patch.object(wb, "chat_task_links", hold(read)), probe.observe():
+                    future = pool.submit(loopback_request, port, path)
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        snap = probe.snapshot()
+                        self.assertEqual(snap["events"], ("post-exact-entered", "post-exact-receipt-match", "get-entered"))
+                        self.assertEqual([kind for kind, _ in snap["active"]], ["get"])
+                    finally:
+                        release.set()
+                    self.assertEqual(future.result(3), (200, {"tasks": [{"task_id": task, "state": "collecting"}]}))
+            self.assertEqual(probe.snapshot(), {"events": ("post-exact-entered", "post-exact-receipt-match",
+                                                          "get-entered", "get-exact-noninline"), "active": ()})
+
+    def test_denied_unknown_and_unrelated_paths_never_look_like_exact_receipt(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "synthetic.sqlite"
+        thread, (task,) = seed_existing_records(db, "Private synthetic title", ("Private synthetic task",))
+        with fixtures.running_httpd(db) as server:
+            port, origin = server.server_port, f"http://127.0.0.1:{server.server_port}"
+            path = BASE + "/threads/" + thread + "/task-links"
+            # No extra seed writes just to identify an out-of-scope route.
+            other = "f" * 32 if thread != "f" * 32 else "0" * 32
+            other_path = BASE + "/threads/" + other + "/task-links"
+            probe = ExplicitLinkProbe(server, thread, task)
+            from types import SimpleNamespace
+            probe.browser("request", SimpleNamespace(url=origin + other_path, method="POST"))
+            probe.browser("request", SimpleNamespace(url=origin + "/" + task, method="GET"))
+            self.assertEqual(probe.snapshot()["events"], ("browser-POST-other-thread-request",))
+            probe = ExplicitLinkProbe(server, thread, task)
+            with probe.observe():
+                self.assertEqual(loopback_request(port, path, {"task_id": task})[0], 403)
+                self.assertEqual(loopback_request(port, other_path)[0], 404)
+                self.assertEqual(probe.snapshot(), {"events": (), "active": ()})
+                self.assertEqual(loopback_request(port, path, {"task_id": "not-an-id"}, origin=origin)[0], 400)
+                self.assertEqual(loopback_request(port, path), (200, {"tasks": []}))
+                self.assertEqual(probe.snapshot(), {"events": ("post-other-entered", "post-other-error",
+                                                              "get-entered", "get-empty"), "active": ()})
 
 
 class ExistingKeyboardRecords(TestCase):
@@ -1081,9 +1154,33 @@ class OrdinaryKeyboardBrowser(TestCase):
         confirm = page.get_by_role("button", name="确认关联当前会话")
         expect(confirm).to_be_enabled()
         tab_to(page, confirm)
-        page.keyboard.press("Enter")
         linked = page.locator("#linkedTaskList a")
-        expect(linked).to_have_attribute("href", "/#task=" + task)
+        # This is a real write, not fixture seeding. Don't pre-bind, re-click,
+        # wait separately for HTTP, or extend the original visible-link deadline.
+        with ExplicitLinkProbe(self.service, thread, task).observe(page) as probe:
+            page.evaluate("""() => {
+                const button = document.getElementById('taskAttachConfirm');
+                window.confirmEvidence = {enter:false, click:false};
+                button.addEventListener('keydown', e => {
+                  if (e.isTrusted && e.key === 'Enter') window.confirmEvidence.enter = true;
+                }, {capture:true, once:true});
+                button.addEventListener('click', e => {
+                  if (e.isTrusted) window.confirmEvidence.click = true;
+                }, {capture:true, once:true});
+            }""")
+            try:
+                page.keyboard.press("Enter")
+                expect(linked).to_have_attribute("href", "/#task=" + task)
+            except Exception as error:
+                at_deadline = probe.snapshot()
+                try:
+                    dispatch = page.evaluate("() => [window.confirmEvidence?.enter === true, "
+                                             "window.confirmEvidence?.click === true]")
+                except Exception:
+                    dispatch = None
+                error.add_note(f"Explicit attach at failed gate: {at_deadline!r}; "
+                               f"button dispatch={dispatch!r}; page errors={len(self.errors)}")
+                raise
         tab_to(page, linked)
         page.keyboard.press("Enter")
         expect(page.locator("#instruction")).to_have_text("Exact synthetic attachment")
