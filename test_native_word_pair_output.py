@@ -98,6 +98,7 @@ class NativePairedWord(TestCase):
 
     def test_native_exact_slot_save_cancel_and_context_switch(self):
         import tkinter as tk
+        from tkinter import font
         try:
             root = tk.Tk()
         except tk.TclError:
@@ -140,8 +141,15 @@ class NativePairedWord(TestCase):
                 # At the default size the old layout hid Send. At 800x600 and
                 # 700x500 it also clipped one or both Word actions.
                 app.compose.insert("1.0", "尚未发送的草稿")
+                x11 = root.tk.call("tk", "windowingsystem") == "x11"
+                if x11:
+                    # Bare X keeps the pointer in the screen center by default.
+                    # Keep it within the smallest test window across resizes.
+                    root.event_generate("<Motion>", x=10, y=10, warp=True)
+                    self.wait_for(root, lambda: root.winfo_pointerxy() ==
+                                  (root.winfo_rootx() + 10, root.winfo_rooty() + 10))
                 app.compose.focus_force()
-                root.update()
+                self.wait_for(root, lambda: root.focus_get() is app.compose)
 
                 def fully_visible(widget):
                     self.assertTrue(widget.winfo_viewable(), widget.winfo_name())
@@ -151,14 +159,39 @@ class NativePairedWord(TestCase):
                     for dx, dy in ((1, 1), (widget.winfo_width() - 2, widget.winfo_height() - 2)):
                         self.assertIs(root.winfo_containing(x + dx, y + dy), widget)
 
-                for size in ("990x710", "800x600", "700x500", "990x710"):
-                    with self.subTest(size=size):
-                        root.geometry(size)
+                def check_sizes():
+                    for size in ("990x710", "800x600", "700x500", "990x710"):
+                        with self.subTest(size=size):
+                            root.geometry(size)
+                            root.update()
+                            self.assertEqual((root.winfo_width(), root.winfo_height()),
+                                             tuple(map(int, size.split("x"))))
+                            for widget in (app.attachment_card, first, second, app.compose, app.send_button):
+                                fully_visible(widget)
+                            for multiline in (app.attachment_card, app.compose):
+                                linespace = font.Font(root, font=multiline["font"]).metrics("linespace")
+                                padding = sum(multiline.winfo_pixels(multiline[key])
+                                              for key in ("borderwidth", "highlightthickness", "pady"))
+                                self.assertGreaterEqual(multiline.winfo_height() - 2 * padding,
+                                                        2 * linespace)
+                            self.assertIs(root.focus_get(), app.compose)
+                            self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
+
+                check_sizes()
+                if x11:
+                    # Use both a larger ttk chrome font and larger text lines
+                    # to cover Tk 8.6 font/theme metrics that clipped buttons.
+                    fonts = [font.nametofont(name, root=root) for name in ("TkDefaultFont", "TkFixedFont")]
+                    sizes = [face.cget("size") for face in fonts]
+                    try:
+                        for face in fonts:
+                            face.configure(size=14)
+                        with self.subTest(font_pt=14):
+                            check_sizes()
+                    finally:
+                        for face, size in zip(fonts, sizes):
+                            face.configure(size=size)
                         root.update()
-                        for widget in (first, second, app.compose, app.send_button):
-                            fully_visible(widget)
-                        self.assertIs(root.focus_get(), app.compose)
-                        self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
 
                 # When the user widens the sidebar, retain both actions as a
                 # stack rather than cutting the second label off horizontally.

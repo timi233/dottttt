@@ -604,7 +604,8 @@ class AssistantWindow:
         self.mobile_button = ttk.Button(top, text="手机与设备", command=self.open_mobile_devices)
         self.mobile_button.pack(side="right")
         self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
-        ttk.Label(outer, textvariable=self.connection).pack(anchor="w", pady=(3, 9))
+        connection_label = ttk.Label(outer, textvariable=self.connection)
+        connection_label.pack(anchor="w", pady=(3, 9))
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
         self.chat_tab = ttk.Frame(self.tabs, padding=8)
@@ -622,8 +623,8 @@ class AssistantWindow:
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
         self.chat_title = tk.StringVar(value="开始与本地助手对话")
         ttk.Label(conv, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        # Let the transcript expand into spare space instead of reserving twelve
-        # lines before the attachment actions and send controls get laid out.
+        # Pack interactive controls from the bottom before giving the
+        # transcript the remaining height, even with larger toolkit fonts.
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
         self.history.pack(fill="both", expand=True, pady=7)
         self.proposal_frame = ttk.LabelFrame(conv, text="待确认 · 仅本机", padding=10)
@@ -654,7 +655,8 @@ class AssistantWindow:
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self._init_chat_attachments(conv)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
-        self.compose.pack(fill="x")
+        self.attachment_area.pack_configure(side="bottom", before=self.history.frame)
+        self.compose.pack(side="bottom", fill="x", before=self.attachment_area)
 
         compact = False
 
@@ -667,8 +669,9 @@ class AssistantWindow:
                 return
             compact = short_pane
             self.history.configure(pady=2 if compact else 10)
+            self.history.pack_configure(pady=2 if compact else 7)
             self.compose.configure(height=2 if compact else 4)
-            self.attachment_card.configure(height=3 if compact else 4)
+            self.attachment_card.configure(height=2 if compact else 4)
 
         conv.bind("<Configure>", fit_chat_height)
         # Chat text is multiline on Enter, but Tab must reach the other controls.
@@ -682,7 +685,7 @@ class AssistantWindow:
         self.turn_receipt_button = ttk.Button(conv, text="核对上一条消息是否已保存",
                                               command=self.check_turn_receipt)
         footer = ttk.Frame(conv)
-        footer.pack(fill="x", pady=(5, 0))
+        footer.pack(side="bottom", fill="x", pady=(5, 0), before=self.compose)
         self.proposal_timezone = tk.StringVar(value=os.environ.get("TZ", ""))
         self.tz_row = ttk.Frame(footer)
         ttk.Label(self.tz_row, text="提醒时区").pack(side="left", padx=(0, 4))
@@ -706,7 +709,25 @@ class AssistantWindow:
                          ("核对本机记录", self.refresh)])
         self.make_panel("drafts", "待确认草稿", "核对草稿全文后再决定是否批准。", [("新建草稿", self.add_draft), ("生成写入预览", self.preview_write), ("批准所选", lambda: self.approve(True)), ("拒绝所选", lambda: self.approve(False))])
         self.status = tk.StringVar(value="正在读取工作台…")
-        ttk.Label(outer, textvariable=self.status, wraplength=860).pack(anchor="w", pady=(7, 0))
+        status_label = ttk.Label(outer, textvariable=self.status, wraplength=860)
+        status_label.pack(side="bottom", anchor="w", pady=(7, 0), before=self.tabs)
+
+        tight_chrome = False
+
+        def fit_window_chrome(event):
+            nonlocal tight_chrome
+            if event.widget is not root:
+                return
+            short_window = event.height < 570
+            if short_window == tight_chrome:
+                return
+            tight_chrome = short_window
+            outer.configure(padding=(14, 5 if tight_chrome else 14))
+            self.chat_tab.configure(padding=(8, 4 if tight_chrome else 8))
+            connection_label.pack_configure(pady=(3, 3 if tight_chrome else 9))
+            status_label.pack_configure(pady=(4 if tight_chrome else 7, 0))
+
+        root.bind("<Configure>", fit_window_chrome, add="+")
         self.write_history([])
         self.update_controls()
         # Set the initial target inside this window; never force the OS to focus it
@@ -1393,7 +1414,7 @@ class AssistantWindow:
         pending_turn = self.unacknowledged_turns.get(self.chat_id)
         show_turn_check = pending_turn is not None and self.snapshot.get("turn_resume_enabled") is True
         self._show_attachment_widget(self.turn_receipt_button, show_turn_check, anchor="w",
-                                     after=self.compose, pady=(4, 0))
+                                     before=self.compose, side="bottom", pady=(4, 0))
         checking_turn = pending_turn is not None and ("tracked-status", pending_turn.operation) in self.active
         self.turn_receipt_button.configure(state="disabled" if turn_busy or checking_turn else "normal")
         proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
@@ -1659,7 +1680,7 @@ class AssistantWindow:
             return
         self.tracked_text.set(TURN_LABELS.get(turn["state"], "") + "  " + brief(row_text(turn.get("user_message") or {}), 92))
         if not self.tracked_frame.winfo_manager():
-            self.tracked_frame.pack(fill="x", pady=(0, 6), before=self.compose)
+            self.tracked_frame.pack(side="bottom", fill="x", pady=(0, 6), after=self.compose)
         if turn.get("retryable"):
             self.retry_button.pack(anchor="w", pady=(4, 0))
         else:
@@ -1735,7 +1756,7 @@ class AssistantWindow:
         self.proposal_text.set("\n".join(lines))
         self.proposal_next.configure(state="normal" if len(self.chat_proposals) > 1 else "disabled")
         if not self.proposal_frame.winfo_manager():
-            self.proposal_frame.pack(fill="x", pady=(0, 8), before=self.compose)
+            self.proposal_frame.pack(side="bottom", fill="x", pady=(0, 8), after=self.compose)
 
     def cycle_chat_proposal(self):
         if self.chat_proposals:
