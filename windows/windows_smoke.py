@@ -209,8 +209,15 @@ def submit_from_tk(port, marker, db):
         app.send_button.invoke()
         def has_preview():
             root.update()
-            return app.proposal_frame.winfo_viewable() and PROPOSAL_TEXT in app.proposal_text.get()
-        until(has_preview, "native local action preview")
+            if not app.proposal_frame.winfo_viewable() or PROPOSAL_TEXT not in app.proposal_text.get():
+                return False
+            if app.proposal_approve.instate(["disabled"]):
+                return False
+            # Click once, only when the actual target row and control are ready.
+            selected = app.threads.curselection()
+            return (app.chat_id == draft_thread and len(selected) == 1
+                    and app.thread_rows[selected[0]].get("id") == draft_thread)
+        until(has_preview, "native local action preview ready for the exact conversation")
         assert not api(port)["reminders"], "preview created a reminder without confirmation"
         app.proposal_approve.invoke()
         def has_receipt():

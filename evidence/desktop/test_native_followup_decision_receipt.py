@@ -156,8 +156,117 @@ def lifetime(folder, phase, live=False, before=False):
         case.run_app(folder / "scoped.sqlite",driver)
 
 
+
+def delayed_reminder_visit(folder, *, manual):
+    """Hold a real list containing the new row; an early preview must not take consent."""
+    from threading import Event
+    from tkinter import simpledialog
+    from assistant_desktop import row_id
+    case = native.OrdinaryMemoryNative()
+    original = AssistantAPI.request
+    armed, captured, release = Event(), Event(), Event()
+    decisions, ids = [], {}
+    step = 0
+    reminder = "核对本机合成验收记录"
+
+    def wrapped(api, path, data=None):
+        result = original(api, path, data)
+        if data and "decision" in data:
+            decisions.append((path, data.copy()))
+        if (armed.is_set() and not release.is_set() and path == BASE and data is None
+                and any(row["id"] != ids["decoy"] for row in result["threads"])):
+            captured.set()
+            if not release.wait(6):
+                raise AssertionError("test did not release held real thread list")
+        return result
+
+    def driver(app):
+        nonlocal step
+        if not app.snapshot:
+            return False
+        if step == 0:
+            if app.active:
+                return False
+            ids["decoy"] = original(app.api, BASE + "/threads", {"title": TITLE})["id"]
+            app.refresh()
+        elif step == 1:
+            if app.active or app.chat_id != ids["decoy"]:
+                return False
+            armed.set()
+            if manual:
+                ids["owner"] = original(app.api, BASE + "/threads", {"title": TITLE})["id"]
+                app.activate(ids["owner"])  # same entry as the installed smoke
+            else:
+                with patch.object(simpledialog, "askstring", return_value=TITLE):
+                    app.new_button.invoke()
+        elif step == 2:
+            if not app.chat_id or app.chat_id == ids["decoy"] or "create" in app.active:
+                return False
+            ids["owner"] = app.chat_id
+            app.proposal_timezone.set("+08:00")
+            app.compose.insert("1.0", "十分钟后提醒我" + reminder)
+            app.send_button.invoke()
+        elif step == 3:
+            if not (captured.is_set() and app.proposal_frame.winfo_viewable()
+                    and reminder in app.proposal_text.get() and "send" not in app.active):
+                return False
+            try:
+                case.assertFalse(app.threads.curselection(), "the newly created row is still missing")
+                case.assertTrue(app.proposal_approve.instate(["disabled"]), "visible preview offered a dead approval")
+                case.assertTrue(app.proposal_reject.instate(["disabled"]))
+                case.assertIn("等待会话同步", app.proposal_frame.cget("text"))
+                app.proposal_approve.invoke()
+                case.assertEqual(decisions, [])
+                case.assertEqual(original(app.api, BASE)["reminders"], [])
+            finally:
+                release.set()
+        elif step == 4:
+            if "snapshot" in app.active or not app.proposal_approve.instate(["!disabled"]):
+                return False
+            owner, decoy = ids["owner"], ids["decoy"]
+            rows = [row_id(r) for r in app.thread_rows]
+            i, = app.threads.curselection()
+            case.assertEqual(rows[i], owner)
+            # Tk can select another live row before dispatching ListboxSelect.
+            # Even a still-painted button cannot submit the old preview in that gap.
+            app.threads.selection_clear(0, "end")
+            app.threads.selection_set(rows.index(decoy))
+            app.proposal_approve.invoke()
+            case.assertEqual(decisions, [])
+            case.assertEqual(original(app.api, BASE)["reminders"], [])
+            app.threads.selection_clear(0, "end")
+            app.threads.selection_set(rows.index(owner))
+            app.proposal_approve.invoke()
+        elif step == 5:
+            if "decide-proposal" in app.active:
+                return False
+            owner, decoy = ids["owner"], ids["decoy"]
+            row, = original(app.api, thread_path(owner) + "/proposals")["proposals"]
+            case.assertEqual(row["state"], "approved")
+            case.assertEqual(original(app.api, thread_path(decoy) + "/proposals")["proposals"], [])
+            rec, = original(app.api, BASE)["reminders"]
+            case.assertEqual((rec["id"], rec["text"]), (row["receipt"]["target_id"], reminder))
+            case.assertEqual(decisions, [(thread_path(owner) + "/proposals", {"id": row["id"], "decision": "approve"})])
+            return True
+        step += 1
+        return False
+
+    with patch.object(AssistantAPI, "request", wrapped):
+        try:
+            case.run_app(folder / "sync.sqlite", driver)
+        finally:
+            release.set()
+
+
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"),"private Linux Tk required")
 class NativeFollowupDecision(unittest.TestCase):
+    def test_new_thread_reminder_waits_for_its_selected_row(self):
+        for manual in (False, True):
+            with self.subTest(installed_smoke_shape=manual), TemporaryDirectory(prefix="dot-reminder-sync-") as folder:
+                subprocess.run([sys.executable, "-B", "-m", MODULE, "--selection", folder,
+                                "smoke" if manual else "normal"], check=True, timeout=30,
+                               env={**os.environ, "HOME": folder})
+
     def test_live_only_exact_receipt_restores_without_another_post(self):
         with TemporaryDirectory(prefix="dot-followup-live-") as folder:
             subprocess.run([sys.executable, "-B", "-m", MODULE, "--lifetime", folder, "live"],
@@ -176,7 +285,9 @@ class NativeFollowupDecision(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--lifetime":
+    if len(sys.argv) == 4 and sys.argv[1] == "--selection":
+        delayed_reminder_visit(Path(sys.argv[2]), manual=sys.argv[3] == "smoke")
+    elif len(sys.argv) == 4 and sys.argv[1] == "--lifetime":
         live = sys.argv[3] in ("live", "before")
         lifetime(Path(sys.argv[2]), "arrange" if live else sys.argv[3], live=live, before=sys.argv[3] == "before")
     else:

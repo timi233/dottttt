@@ -1676,8 +1676,14 @@ class AssistantWindow:
         item = self.chat_proposals[self.proposal_index] if self.chat_proposals else {}
         unknown = (self.chat_id, item.get("id")) in self.uncertain_proposals
         busy_proposal = bool({"decide-proposal", "check-proposal"} & self.active)
-        proposal_state = "normal" if item.get("state") == "pending" and not unknown and not busy_proposal else "disabled"
-        self.proposal_check.configure(state="normal" if unknown and not busy_proposal else "disabled")
+        selected = bool(item) and self._thread_visit_current(self.chat_id, self._attachment_selection_revision)
+        if item:
+            label = "决定待核对" if unknown else {"pending": "待确认", "approved": "已确认", "rejected": "已拒绝"}[item["state"]]
+            if not selected and (unknown or item["state"] == "pending"):
+                label = "等待会话同步"
+            self.proposal_frame.configure(text=label + " · 仅本机")
+        proposal_state = "normal" if selected and item.get("state") == "pending" and not unknown and not busy_proposal else "disabled"
+        self.proposal_check.configure(state="normal" if selected and unknown and not busy_proposal else "disabled")
         self.proposal_approve.configure(state=proposal_state)
         self.proposal_reject.configure(state=proposal_state)
 
@@ -1910,6 +1916,9 @@ class AssistantWindow:
                 self.threads.see(i)
                 self.chat_title.set(brief(row.get("title") or "新会话"))
                 break
+        if self.chat_proposals:
+            # A fresh preview can precede the first list containing its thread.
+            self.update_controls()
 
     def select_thread(self, _=None):
         ix = self.threads.curselection()
@@ -2021,8 +2030,6 @@ class AssistantWindow:
             return
         item = self.chat_proposals[self.proposal_index]
         unknown = (self.chat_id, item["id"]) in self.uncertain_proposals
-        label = "决定待核对" if unknown else {"pending": "待确认", "approved": "已确认", "rejected": "已拒绝"}[item["state"]]
-        self.proposal_frame.configure(text=label + " · 仅本机")
         if unknown:
             self.proposal_check.pack(side="left", before=self.proposal_next)
         else:
