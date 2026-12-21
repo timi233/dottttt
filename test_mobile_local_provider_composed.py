@@ -31,7 +31,7 @@ _PRIVATE = ("全局记忆不得发送", "同会话上一条用户记录不得发
 
 
 @contextmanager
-def _synthetic_provider(respond):
+def _synthetic_provider(respond, *, answer=None):
     requests = []
     gate = Lock()
 
@@ -53,7 +53,8 @@ def _synthetic_provider(respond):
                 requests.append((self.path, request))
             status = respond(request)
             body = ({"choices": [{"finish_reason": "stop",
-                                  "message": {"role": "assistant", "content": _ANSWER}}]}
+                                  "message": {"role": "assistant",
+                                              "content": _ANSWER if answer is None else answer(request)}}]}
                     if status == 200 else {"error": "synthetic provider not available"})
             encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
             try:

@@ -99,6 +99,41 @@ class DesktopInlineResumePrivacyTLS(unittest.TestCase):
         self.assertTrue(host.allow_status_for_thread(phone, confirmed=True))
         return phone, cookie
 
+
+    def _phone_first_scope_wire(self, same_thread):
+        from concurrent.futures import ThreadPoolExecutor
+        from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
+        from mobile_first_party_send_bootstrap import BROWSER_CSRF_HEADER
+        from same_title_turn_fixture import exercise, PHONE, PHONE_REPLY
+
+        def interact(host, speak_from_desktop, is_same):
+            phone, cookie = self.pair_for_read(host)
+            self.assertEqual(host.owner_controls.allow(phone, self.shared, confirmed=True).state, "allowed")
+            code, _, boot = self.phone_post(host, BOOTSTRAP_ROUTE, {}, cookie=cookie,
+                                           headers=((BOOTSTRAP_HEADER, "v1"),))
+            self.assertEqual((code, boot["thread_id"]), (200, self.shared))
+            packet = {"thread_id": self.shared, "operation_id": str(uuid4()), "prompt": PHONE}
+
+            def post(route, key):
+                status, _, data = self.phone_post(host, route, packet, cookie=cookie,
+                                                  headers=((BROWSER_CSRF_HEADER, boot[key]),))
+                return status, data
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                receipt = pool.submit(post, SEND_ROUTE, "send_csrf")  # only one SEND
+                speak_from_desktop()
+                self.assertEqual(receipt.result(timeout=5), (403, _DENIED) if is_same else (200, {"state": "complete"}))
+            self.assertEqual(post(REPLY_ROUTE, "reply_csrf"), (403, _DENIED) if is_same else (200, {"text": PHONE_REPLY}))
+            return packet["operation_id"]
+
+        exercise(self, desktop_fixture.desktop, BASE, same_thread=same_thread, interact=interact)
+
+    def test_phone_first_original_desktop_post_fences_late_tls_reply(self):
+        self._phone_first_scope_wire(True)
+
+    def test_phone_first_same_title_other_desktop_post_preserves_late_tls_reply(self):
+        self._phone_first_scope_wire(False)
+
     def test_local_partial_manifest_is_not_visible_to_shared_phone_or_status_projection(self):
         target = BASE + "/" + self.shared + "/attachment-batches"
         other_target = BASE + "/" + self.other + "/attachment-batches"

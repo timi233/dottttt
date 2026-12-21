@@ -284,6 +284,38 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
             self.assertEqual(stored.execute("SELECT count(*) FROM workbench_tasks").fetchone(), (1,))
             self.assertEqual(stored.execute("SELECT count(*) FROM assistant_task_alerts").fetchone(), (1,))
 
+
+    def _phone_first_scope_browser(self, same_thread):
+        from same_title_turn_fixture import exercise, LOCAL, LOCAL_REPLY, PHONE, PHONE_REPLY
+        from mobile_first_party_chat import SEND_ROUTE
+        def interact(host, speak_from_desktop, is_same):
+            context, page = self.browser(host, 390)
+            self.pair(host, page, context)
+            sent = []
+            page.on("request", lambda req: sent.append(req.post_data_json)
+                    if req.url == host.origin + SEND_ROUTE and req.method == "POST" else None)
+            with page.expect_response(lambda r: r.url == host.origin + SEND_ROUTE) as receipt:
+                self.send(page, PHONE)
+                speak_from_desktop()
+            self.assertEqual(receipt.value.status, 403 if is_same else 200)
+            if is_same:
+                expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
+                expect(page.locator("[data-el=reply]")).to_have_text("")
+                self.assertNotIn(PHONE_REPLY, page.locator("body").inner_text())
+            else:
+                expect(page.locator("[data-el=reply]")).to_have_text(PHONE_REPLY)
+            for hidden in (LOCAL, LOCAL_REPLY):
+                self.assertNotIn(hidden, page.locator("body").inner_text())
+            self.assertEqual([(p["thread_id"], p["prompt"]) for p in sent], [(self.shared, PHONE)])
+            return sent[0]["operation_id"]
+        exercise(self, desktop, BASE, same_thread=same_thread, interact=interact)
+
+    def test_phone_first_late_answer_is_fenced_after_desktop_posts_to_original(self):
+        self._phone_first_scope_browser(True)
+
+    def test_phone_first_late_answer_survives_desktop_post_to_same_title_decoy(self):
+        self._phone_first_scope_browser(False)
+
     def test_newer_phone_turn_fences_a_late_legacy_desktop_answer(self):
         started, release = Event(), Event()
 
