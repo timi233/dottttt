@@ -16,8 +16,9 @@ from threading import Thread, Timer
 import time
 
 from assistant_api import MODEL_ERROR, OFFLINE
-from assistant_desktop import AssistantAPI as DesktopAssistant
-from feishu_intake import FeishuIntake, OwnerRoute
+from assistant_desktop import (AssistantAPI as DesktopAssistant, ChatAttachmentBatch, ClientError,
+                               chat_attachment_resumes, read_chat_attachments, resume_chat_attachments,
+                               submit_chat_attachments, thread_path)
 from server import ThreadingHTTPServer, endpoint, serve
 
 
@@ -25,8 +26,9 @@ ROOT = "/api/assistant"
 MODEL_PATH = "/v1/chat/completions"
 LIMIT = 1024 * 1024
 FIXTURE_REPLY = "Synthetic acceptance acknowledgement"
-ROUTE = OwnerRoute("cli_acceptance_fixture", "tenant_fixture", "oc_fixture", "ou_fixture")
-FILES = {f"fixture-{n}.txt": f"合成附件第 {n} 份。\n".encode() for n in (1, 2, 3)}
+FILES = tuple(f"合成附件第 {n} 份。\n".encode() for n in (1, 2, 3))
+ATTACHMENT_NAME = "fixture.txt"
+REQUEST_ID = "a" * 32
 OLD, NEW = "fixture-pref-compact-table", "fixture-pref-short-prose"
 ALPHA, BETA = "fixture-alpha-context", "fixture-beta-context"
 
@@ -186,18 +188,42 @@ def model_probe(target_port=None):
             t.join(5)
 
 
-def fixture_event(n):
-    content = ({"text": "/collect 3 核对三份合成材料"} if n == 0 else
-               {"file_key": f"file_fixture_{n}", "file_name": f"fixture-{n}.txt"})
-    return {"schema": "2.0", "header": {
-        "event_id": f"ev_fixture_{n}", "event_type": "im.message.receive_v1",
-        "app_id": ROUTE.app_id, "tenant_key": ROUTE.tenant_key,
-    }, "event": {"sender": {"sender_type": "user", "tenant_key": ROUTE.tenant_key,
-                             "sender_id": {"open_id": ROUTE.owner_open_id}}, "message": {
-        "message_id": f"om_fixture_{n}", "chat_id": ROUTE.chat_id, "chat_type": "p2p",
-        "message_type": "text" if n == 0 else "file", "create_time": str(1_760_000_000_000 + n),
-        "parent_id": "om_fixture_0" if n else None, "content": json.dumps(content),
-    }}}
+class HiddenUploadReceipt(ClientError):
+    """Synthetic client-side interruption, *after* the real HTTP call returned."""
+
+
+class AttachmentReplayClient(DesktopAssistant):
+    """Only observe requests made by the same client functions as the native UI."""
+    def __init__(self, port, *, hide_second=False):
+        super().__init__(port)
+        self.hide_second = hide_second
+        self.uploads = []
+        self.registrations = 0
+
+    def request(self, path, data=None, *, source_preview=False):
+        if data is not None and path.endswith("/attachment-batches"):
+            self.registrations += 1
+        if data is not None and path.endswith("/files"):
+            self.uploads.append((path, data["event_id"]))
+        doc = super().request(path, data, source_preview=source_preview)
+        if (self.hide_second and data is not None and path.endswith("/files")
+                and data["event_id"] == REQUEST_ID + ":1"):
+            require(doc["ready"] == 2, "second_source_was_not_committed")
+            raise HiddenUploadReceipt("synthetic committed upload receipt withheld")
+        return doc
+
+
+def fixture_sources(directory):
+    # The native picker distinguishes identical basenames by selected original;
+    # the server never receives directory names.
+    paths = []
+    for slot, raw in enumerate(FILES, 1):
+        folder = directory / f"slot-{slot}"
+        folder.mkdir()
+        path = folder / ATTACHMENT_NAME
+        path.write_bytes(raw)
+        paths.append(path)
+    return paths
 
 
 def accepted_turn(body):
@@ -208,8 +234,8 @@ def accepted_turn(body):
 def conversation(port, client, calls):
     page, headers = request(port, "/assistant", page=True)
     require(b"/api/assistant" in page and "Content-Security-Policy" in headers, "web_assistant_entry")
-    alpha = client.request(ROOT + "/threads", {"title": "Synthetic alpha"})["id"]
-    beta = request(port, ROOT + "/threads", {"title": "Synthetic beta"})["id"]
+    alpha = client.request(ROOT + "/threads", {"title": "Synthetic conversation"})["id"]
+    beta = request(port, ROOT + "/threads", {"title": "Synthetic conversation"})["id"]
     a, b = ROOT + "/threads/" + alpha, ROOT + "/threads/" + beta
     require(accepted_turn(client.chat(alpha, ALPHA)), "native_first_answer")
     require(accepted_turn(request(port, b, {"text": BETA})), "web_second_answer")
@@ -261,37 +287,56 @@ def approve_delivery(port, db, manifest):
 
 
 def replay(report, db, target_port, model):
-    downloads = []
-
-    def fetch(resource, limit):
-        data = FILES[resource.file_name]
-        require(len(data) <= limit, "synthetic_attachment_within_limit")
-        downloads.append(resource.file_name)
-        return data
-
+    paths = fixture_sources(db.parent)
+    expected = [{"filename": ATTACHMENT_NAME, "sha256": sha256(raw).hexdigest()} for raw in FILES]
+    instruction = "核对三份合成材料"
     with model_probe(target_port) as (probe_port, calls, model_sources):
         report["stage"] = "conversation_and_memory"
-        with FeishuIntake(db, ROUTE, fetch) as intake, app(db, probe_port, model) as (port, wb):
+        with app(db, probe_port, model) as (port, _):
             first_thread, second_thread = conversation(port, DesktopAssistant(port), calls)
             report["scenarios"]["conversation_and_memory"] = {
                 "status": "passed", "entries": ["web_http", "native_desktop_http_client"], "threads": 2,
                 "requests": len(calls), "memory_next_request": ["saved", "edited", "revoked"],
             }
             report["stage"] = "attachment_restart"
-            key = intake.submit_authenticated(fixture_event(0))["batch_id"]
-            intake.submit_authenticated(fixture_event(1))
-            partial = intake.submit_authenticated(fixture_event(2))
-            require(partial["ready"] == 2 and partial["batch_state"] == "collecting" and
-                    wb.register_feishu_jobs(intake) == [] and not task_notices(port, key) and not model_sources,
+            owner = first_thread.rsplit("/", 1)[-1]
+            decoy = second_thread.rsplit("/", 1)[-1]
+            before = AttachmentReplayClient(port, hide_second=True)
+            batch = ChatAttachmentBatch(owner, instruction, REQUEST_ID, read_chat_attachments(paths, ()))
+            receipt = []
+            try:
+                submit_chat_attachments(before, batch, receipt)
+            except HiddenUploadReceipt:
+                pass
+            else:
+                raise NotVerified("interrupted_upload_not_observed")
+            require(len(receipt) == 1, "first_party_task_not_registered")
+            key = receipt[0]
+            partial = before.task(key)
+            files_route = before.path(key) + "/files"
+            require(before.registrations == 1 and before.uploads == [
+                        (files_route, REQUEST_ID + ":0"), (files_route, REQUEST_ID + ":1")]
+                    and partial.get("inline_collecting") is True and partial["state"] == "collecting"
+                    and partial["ready"] == 2 and not task_notices(port, key)
+                    and len(calls) == 5 and not model_sources,
                     "partial_batch_silent_before_restart")
+            # A new UI session must rediscover the incomplete task from the
+            # original conversation, not reuse the first client's bytes/receipt.
+            del batch, receipt
 
-        with FeishuIntake(db, ROUTE, fetch) as intake, app(db, probe_port, model) as (port, wb):
-            intake.submit_authenticated(fixture_event(1))
-            require(downloads == list(FILES)[:2], "duplicate_file_not_downloaded")
-            complete = intake.submit_authenticated(fixture_event(3))
-            require(complete["batch_id"] == key and wb.register_feishu_jobs(intake) == [key],
+        with app(db, probe_port, model) as (port, _):
+            client = AttachmentReplayClient(port)
+            rows = chat_attachment_resumes(client, owner)
+            require(len(rows) == 1 and not chat_attachment_resumes(client, decoy),
+                    "resume_is_scoped_to_original_thread")
+            candidate = rows[0]
+            require(candidate.task_id == key and candidate.request_id == REQUEST_ID
+                    and candidate.instruction == instruction and candidate.manifest == expected
+                    and candidate.received == 2, "original_manifest_not_recovered")
+            resumed, _ = resume_chat_attachments(client, candidate, read_chat_attachments(paths[2:], ()))
+            require(resumed == key and not client.registrations
+                    and client.uploads == [(files_route, REQUEST_ID + ":2")],
                     "third_file_resumes_same_batch_once")
-            client = DesktopAssistant(port)
 
             def terminal():
                 row = client.task(key)
@@ -299,25 +344,30 @@ def replay(report, db, target_port, model):
 
             task = wait_for(terminal)
             alerts = task_notices(port, key)
-            expected = [{"filename": name, "sha256": sha256(data).hexdigest()} for name, data in FILES.items()]
-            require(task["state"] == "complete" and task["source"] == "feishu" and
+            require(task["state"] == "complete" and "source" not in task and
                     task["result"]["files"] == expected and task["result"]["mode"] == "offline" and
-                    not model_sources and bool(task["result"]["text"]),
+                    len(calls) == 5 and not model_sources and bool(task["result"]["text"]),
                     "restored_attachment_stays_offline_with_all_sources")
             require(len(alerts) == 1 and alerts[0]["outcome"] == "complete", "one_attachment_notice")
-            require(wb.register_feishu_jobs(intake) == [], "replay_does_not_register_twice")
+            require(client.request(thread_path(owner) + "/task-links")["tasks"] ==
+                    [{"task_id": key, "state": "complete", "inline": True}]
+                    and not client.request(thread_path(decoy) + "/task-links")["tasks"]
+                    and len(client.tasks()) == 1, "one_inline_task_in_original_conversation")
+            previews = [client.preview_source(key, index).encode("utf-8") for index in range(len(expected))]
+            require(tuple(previews) == FILES, "first_party_source_order_and_originals")
             report["scenarios"]["attachment_restart"] = {
-                "status": "passed", "source": "synthetic_feishu_intake", "files_before_restart": 2,
-                "files_in_result": expected, "resource_fetches": len(downloads),
+                "status": "passed", "source": "first_party_desktop_http", "files_before_restart": 2,
+                "files_in_result": expected, "resource_fetches": 0,
+                "uploads_after_restart": len(client.uploads), "original_previews_checked": len(previews),
+                "second_upload_receipt_hidden": True, "scoped_to_original_thread": True,
                 "attachment_model_requests": len(model_sources), "result_mode": "offline", "notices": 1,
             }
             report["stage"] = "approval_and_delivery"
             grant, deny, receipt, reject, good, bad = approve_delivery(port, db, expected)
 
         report["stage"] = "post_restart_evidence"
-        with FeishuIntake(db, ROUTE, fetch) as intake, app(db, probe_port, model) as (port, wb):
-            require(wb.register_feishu_jobs(intake) == [] and task_notices(port, key) == alerts and
-                    not model_sources,
+        with app(db, probe_port, model) as (port, _):
+            require(task_notices(port, key) == alerts and len(calls) == 5 and not model_sources,
                     "result_notice_durable_not_duplicated")
             require(request(port, "/api/tasks/" + key) == task, "task_result_durable")
             client = DesktopAssistant(port)
@@ -358,6 +408,7 @@ def collect(*, target_port=None, model="synthetic-replay"):
         "dot_parity": "unverified", "scenarios": {},
         "unverified": {
             "real_messaging_account_and_channel": "unverified",
+            "physical_phone_pairing_and_continuation": "unverified",
             "owners_target_windows_machine_and_install": "unverified",
             "actual_browser_and_tk_rendering_in_this_replay": "unverified",
             "production_model_quality_and_model_backend_egress": "unverified",

@@ -249,8 +249,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         self.app = self.enterContext(host._closing(self.db))
         self.work = Workbench(self.db)
         self.addCleanup(self.work.close)
-        self.shared = self.app.new_thread("合成会话 A")["id"]
-        self.other = self.app.new_thread("合成会话 B")["id"]
+        self.shared = self.app.new_thread("同名合成会话")["id"]
+        self.other = self.app.new_thread("同名合成会话")["id"]
         self.app.append(self.other, "user", host.PRIVATE)
         playwright = self.enterContext(sync_playwright())
         self.browser = playwright.chromium.launch(executable_path=chrome, args=[
@@ -778,6 +778,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         try:
             self.send(page, original)
             expect(page.locator("#connection-title")).to_have_text("消息没有发出")
+            expect(page.locator("#connection-detail")).to_contain_text("草稿还在本页")
+            expect(page.locator("#connection-detail")).to_contain_text("刷新或断开此页会清除草稿")
             expect(self.box(page)).to_be_enabled()
             expect(self.box(page)).to_have_value(original)
             expect(page.locator("[data-el=question]")).to_have_text("")
@@ -1038,6 +1040,37 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(len(captured()), 1)
             self.no_leak(page, attempts)
 
+    def test_uncertain_send_after_scope_change_warns_to_check_original_conversation(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            page.clock.install()
+            phone = self.allow(context, page, wire, workspace, controls)
+            message = "可能已送达：只核对原来的同名会话"
+            wire.drop_send_ack.set()
+            self.send(page, message)
+            expect(page.locator("#connection-title")).to_have_text("连接暂时中断")
+            expect(page.locator("[data-el=question]")).to_have_text(message)
+            self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                            thread_ids=frozenset({self.other}), confirmed=True))
+            self.assertEqual(controls.allow(phone, self.other, confirmed=True).state, "allowed")
+            selected.switch(self.other)
+            page.clock.fast_forward(51000)
+            page.get_by_role("button", name="查看回复", exact=True).tap()
+            expect(page.locator("#connection-title")).to_have_text("当前会话已变更")
+            detail = page.locator("#connection-detail")
+            expect(detail).to_contain_text("上一条消息可能已送达")
+            expect(detail).to_contain_text("先到电脑的原对话核对，不要重发")
+            expect(self.box(page)).to_be_disabled()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=question]")).to_have_text("")
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_enabled()
+            expect(self.box(page)).to_have_value("")
+            self.assertEqual((attempts.count(SEND_ROUTE), attempts.count(REPLY_ROUTE), len(captured())), (1, 0, 1))
+            self.assertEqual([r["text"] for r in self.app.history(self.shared)], [message, _ANSWER])
+            self.assertEqual([r["text"] for r in self.app.history(self.other)], [host.PRIVATE])
+            self.no_leak(page, attempts)
+
     def test_confirmed_send_lost_reply_can_only_check_even_after_token_expiry(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             for width in (320, 390, 430):
@@ -1204,6 +1237,8 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             before = selected.record()
             page.get_by_role("button", name="重试原请求").tap()
             expect(page.get_by_text("续聊权限或回复未能确认", exact=True)).to_be_visible()
+            expect(page.locator("#connection-detail")).to_contain_text("上一条消息可能已送达")
+            expect(page.locator("#connection-detail")).to_contain_text("先到电脑的原对话核对，不要重发")
             expect(self.box(page)).to_be_disabled()
             expect(page.locator("[data-el=question]")).to_have_text("")
             self.assertEqual(selected.record(), before)

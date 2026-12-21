@@ -20,7 +20,7 @@ const NOTICE = {
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
   recoverable: ['上一条回复可取回', '仍是你在电脑获准的对话。点「找回上一条」才会读取，不会重发。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
-  unsent: ['消息没有发出', '暂时联系不上电脑。恢复连接后，请再点一次「发送」。'],
+  unsent: ['消息没有发出', '草稿还在本页。确认连接恢复后，再手动点「发送」。刷新或断开此页会清除草稿。'],
   rechecking: ['正在重新核对会话', '核对通过后才会发送这条消息。'],
   submitting: ['正在提交消息', '请等电脑确认，不用重复发送。'],
   retrieving: ['电脑已收到消息', '正在取回回复，不用重发。'],
@@ -50,7 +50,8 @@ const NOTICE = {
   changed: ['当前会话已变更', '原本的输入和回复已清除。重新检查后可打开新会话。'],
   draftRefused: ['这条草稿没有发出', '发送前未能确认续聊权限，草稿没有发出，已从本页清除。请先在电脑核对授权。'],
   draftChanged: ['当前会话已变更', '这条草稿没有发出，也不会转到新会话。点「检查连接」可打开新会话。'],
-  turnUnconfirmed: ['续聊权限或回复未能确认', '先到电脑的原对话核对，不要重发。如果已有消息但没有回复，请检查电脑上的模型服务。确认续聊权限后，再点「检查连接」。本页内容已清除。'],
+  turnChanged: ['当前会话已变更', '上一条消息可能已送达。请先到电脑的原对话核对，不要重发。本页内容已清除，不会带到新会话。'],
+  turnUnconfirmed: ['续聊权限或回复未能确认', '上一条消息可能已送达。先到电脑的原对话核对，不要重发。如果已有消息但没有回复，请检查电脑上的模型服务。确认续聊权限后，再点「检查连接」。本页内容已清除。'],
   refused: ['续聊权限或回复未能确认', '本页的输入和回复已清除。请在电脑上核对授权；原配对失效时，可以打开配对页。'],
   insecure: ['需要电脑提供的私有链接', '此页面未通过受信任的 HTTPS 打开，不会连接电脑。'],
   unsupported: ['当前浏览器不能续聊', '请用手机的系统浏览器打开电脑提供的链接。没有发送消息。'],
@@ -760,7 +761,7 @@ async function dispatch(route, requestData) {
     if (replay) {
       // Never retry an already dispatched ID under a fresh grant. The server
       // doesn't expose generations and the first attempt may have been lost.
-      reset('refused', true);
+      reset(coordinated ? 'refused' : 'turnUnconfirmed', true);
       return notPaired();
     }
     // Refresh only for a new explicit send or an exact guarded reply read.
@@ -781,10 +782,11 @@ async function dispatch(route, requestData) {
     if (renewed.kind !== 'ok' || renewed.thread !== current.thread || renewed.generation !== current.generation
         || !live(sending ? renewed.send : renewed.reply)) {
       const changed = renewed.kind === 'ok' && renewed.thread !== current.thread;
-      // This branch only renewed an expired proof; a replay returned above.
-      // A fresh direct SEND hasn't posted this draft. A READ cannot say that.
-      const state = !coordinated && sending ? (changed ? 'draftChanged' : 'draftRefused')
-        : (changed ? 'changed' : 'refused');
+      // A fresh direct SEND hasn't posted this draft, but a READ
+      // refers to a prior SEND whose delivery may be unknown.
+      const state = coordinated ? (changed ? 'changed' : 'refused')
+        : sending ? (changed ? 'draftChanged' : 'draftRefused')
+        : (changed ? 'turnChanged' : 'turnUnconfirmed');
       reset(state, true);
       return notPaired();
     }
@@ -805,7 +807,7 @@ async function dispatch(route, requestData) {
   if (result.kind === 'denied') {
     // A generic direct denial can follow a recorded turn or revoked access.
     // Keep the same scrub and never infer the reason or resubmit the message.
-    reset(!coordinated && sending ? 'turnUnconfirmed' : 'refused', true);
+    reset(coordinated ? 'refused' : 'turnUnconfirmed', true);
     return notPaired();
   }
   if (result.kind !== 'ok') {
@@ -848,7 +850,7 @@ async function dispatch(route, requestData) {
   }
   if (!coordinated && route === SEND && exactFields(data, ['state']) && STATES.has(data.state)) {
     if (data.state === 'expired') {
-      reset('refused', true);
+      reset('turnUnconfirmed', true);
       return notPaired();
     }
     if (data.state === 'complete') render('retrieving');

@@ -3,6 +3,7 @@
 No alternate path, model/provider, watcher, mobile or outbound configuration.
 The ordinary installed backend and the cross-platform server remain unchanged.
 """
+from enum import Enum, auto
 import os
 from queue import Queue
 import sqlite3
@@ -12,6 +13,13 @@ from ordinary_request_drain import OrdinaryDrainResult, OrdinaryRequestDrain, Or
 from ordinary_shutdown_ui import OrdinaryShutdownSignal, OrdinaryShutdownState as State
 from server import AssistantAPI, Handler, ThreadingHTTPServer
 from windows_ordinary_fresh_storage import _open_new_ordinary_storage
+
+
+class OrdinaryBackupState(Enum):
+    NOT_REQUESTED = auto()
+    WAITING = auto()
+    COPIED = auto()
+    NOT_CONFIRMED = auto()
 
 
 class _RetireOrdinaryLoop(Exception):
@@ -59,11 +67,17 @@ class _FreshOrdinaryListener(ThreadingHTTPServer):
 class WindowsFreshOrdinaryRuntime:
     """One trusted, explicitly selected Windows fresh service lifetime."""
 
-    def __init__(self, *, confirmed=False, port=0):
+    def __init__(self, *, confirmed=False, port=0, enable_backup=False):
         if confirmed is not True or os.name != "nt":
             raise ValueError("explicit Windows fresh workspace creation required")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("expected an ordinary loopback port")
+        if type(enable_backup) is not bool:
+            raise TypeError("ordinary backup requires explicit opt-in")
+        self._enable_backup = enable_backup
+        self._backup_leaf = None
+        self._backup_copied = False
+        self._backup_state = OrdinaryBackupState.NOT_REQUESTED
         self._port = port
         self._ready = Queue(maxsize=1)
         self._publication = Lock()
@@ -91,6 +105,38 @@ class WindowsFreshOrdinaryRuntime:
             self._retire.set()
             return True if self._signal is None else self._signal.request()
 
+    @property
+    def backup_state(self):
+        with self._publication:
+            return self._backup_state
+
+    def request_backup_and_close(self, leaf, *, confirmed=False):
+        """Request one data-only copy, then exit. No disk work in this call."""
+        if not self._enable_backup or confirmed is not True:
+            raise ValueError("explicit local ordinary backup confirmation required")
+        from windows_ordinary_backup import _backup_leaf
+
+        leaf = _backup_leaf(leaf)
+        with self._publication:
+            signal = self._signal
+            if signal is None or self._retire.is_set() or not signal.request():
+                return False
+            self._retire.set()
+            self._backup_leaf = leaf
+            self._backup_state = OrdinaryBackupState.WAITING
+            return True
+
+    def _capture_after_drain(self, capture):
+        with self._publication:
+            leaf = self._backup_leaf  # Serializes with the request and signal.
+        if leaf is None:
+            return
+        try:
+            capture(leaf)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            return  # Do not log paths, contents or a retryable receipt.
+        self._backup_copied = True
+
     @staticmethod
     def _run_reminders(assistant, stop):
         while not stop.is_set():
@@ -112,7 +158,8 @@ class WindowsFreshOrdinaryRuntime:
                     return
                 # Only now create storage. Existing conventional data is
                 # refused by the fixed provider; there is no legacy fallback.
-                with _open_new_ordinary_storage(confirmed=True) as (work, assistant, actions):
+                options = {"_backup_after_drain": self._capture_after_drain} if self._enable_backup else {}
+                with _open_new_ordinary_storage(confirmed=True, **options) as (work, assistant, actions):
                     if self._retire.is_set():
                         return
                     if work.worker.ident is not None or not work.owner.in_transaction:
@@ -172,5 +219,11 @@ class WindowsFreshOrdinaryRuntime:
                 # handles, then the listener. Not a restart/ownership grant.
                 signal.report(State.CLOSED)
         finally:
-            if not published:
+            if published:
+                with self._publication:
+                    if self._backup_leaf is not None:
+                        self._backup_state = (OrdinaryBackupState.COPIED
+                                              if self._backup_copied and signal.state() is State.CLOSED
+                                              else OrdinaryBackupState.NOT_CONFIRMED)
+            else:
                 self._ready.put_nowait(None)

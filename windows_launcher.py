@@ -578,7 +578,9 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         box = ttk.Frame(control, padding=20)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="本机服务正在运行", font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
-        ttk.Label(box, text="关闭助手窗口后，提醒和 Web 仍可使用。").pack(anchor="w", pady=5)
+        ttk.Label(box, text="关闭助手窗口只会收起，Web 和提醒仍可用。\n"
+                            "关闭此服务窗口或点击「退出本机服务」，则停止服务。",
+                  wraplength=330, justify="left").pack(anchor="w", pady=5)
         ttk.Label(box, text=web_url).pack(anchor="w", pady=4)
         mobile_status = None
         if desktop_outbound_owner is not None:

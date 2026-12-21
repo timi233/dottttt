@@ -105,11 +105,16 @@ class AcceptanceReplayTests(unittest.TestCase):
         self.assertEqual((2, 5), (conv["threads"], conv["requests"]))
         self.assertEqual(["saved", "edited", "revoked"], conv["memory_next_request"])
         attachments = evidence["scenarios"]["attachment_restart"]
-        self.assertEqual((2, 3, 0, 1), (attachments["files_before_restart"], attachments["resource_fetches"],
+        self.assertEqual((2, 0, 0, 1), (attachments["files_before_restart"], attachments["resource_fetches"],
                                         attachments["attachment_model_requests"], attachments["notices"]))
+        self.assertEqual("first_party_desktop_http", attachments["source"])
+        self.assertEqual((1, 3), (attachments["uploads_after_restart"], attachments["original_previews_checked"]))
+        self.assertTrue(attachments["second_upload_receipt_hidden"])
+        self.assertTrue(attachments["scoped_to_original_thread"])
+        self.assertEqual([replay.ATTACHMENT_NAME] * 3, [f["filename"] for f in attachments["files_in_result"]])
         self.assertEqual("offline", attachments["result_mode"])
         self.assertTrue(attachments["dismissal_survived_restart"])
-        self.assertEqual([sha256(data).hexdigest() for data in replay.FILES.values()],
+        self.assertEqual([sha256(data).hexdigest() for data in replay.FILES],
                          [f["sha256"] for f in attachments["files_in_result"]])
         actions = evidence["scenarios"]["approval_and_delivery"]
         self.assertEqual(("written", "rejected", 1),
@@ -119,6 +124,16 @@ class AcceptanceReplayTests(unittest.TestCase):
         for marker in (replay.OLD, replay.NEW, replay.ALPHA, replay.BETA, replay.FIXTURE_REPLY,
                        "om_fixture_", "dot-acceptance-synthetic-", "http://", "fixture.sqlite3"):
             self.assertNotIn(marker, result.stdout)
+
+    def test_same_name_swapped_original_previews_fail_before_delivery(self):
+        real_preview = replay.DesktopAssistant.preview_source
+        def swapped(client, task, index):
+            return real_preview(client, task, (index + 1) % 3)
+        with patch.object(replay.DesktopAssistant, "preview_source", swapped):
+            evidence = replay.collect()
+        self.assertEqual(("failed", "attachment_restart", "first_party_source_order_and_originals"),
+                         (evidence["replay_status"], evidence["stage"], evidence["failed_check"]))
+        self.assertNotIn("approval_and_delivery", evidence["scenarios"])
 
     def test_local_model_arguments_fail_closed_without_explicit_attestation_and_literal_loopback(self):
         cases = [("--local-model", "fixture", "--local-model-url", "http://127.0.0.1:9011" + replay.MODEL_PATH)]

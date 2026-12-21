@@ -1,5 +1,8 @@
 """Native Tk exit invariants for the Windows launcher source, no real profiles."""
+from contextlib import closing
+import os
 from pathlib import Path
+import socket
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
 from time import monotonic
@@ -9,6 +12,7 @@ from unittest.mock import patch
 from weakref import ref
 
 from assistant_desktop import BASE
+from assistant_store import AssistantStore
 from desktop import LocalAPI
 import windows_launcher as launcher
 
@@ -126,6 +130,112 @@ class WindowsLauncherTkExit(unittest.TestCase):
             service.close()
         del root
         self.assertIsNone(root_ref(), "Tk root escaped native test teardown")
+
+    def test_service_window_explains_close_and_returns_to_same_unsent_draft(self):
+        tk, root = self.make_root()
+        from tkinter import messagebox, ttk
+
+        root_ref = ref(root)
+        folder = Path(self.enterContext(TemporaryDirectory(prefix="dot-service-window-"))).resolve()
+        data = folder / "Dottttt" / "data"
+        data.mkdir(parents=True)
+        db = data / "assistant.sqlite"
+        with closing(AssistantStore(db)) as store:
+            original = store.new_thread("同名会话")["id"]
+            other = store.new_thread("同名会话")["id"]
+            store.append(original, "user", "这条才是原会话")
+            store.append(other, "user", "这是另一条会话")
+            expected = {identifier: store.history(identifier) for identifier in (original, other)}
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        local = LocalAPI(port)
+        draft = "这一条还没有发送"
+        errors, hints = [], []
+        phase = "select"
+        build = launcher.InstalledWindow
+        limit = monotonic() + 8
+
+        def drive(again, owner, view):
+            nonlocal phase
+            try:
+                self.assertLess(monotonic(), limit, f"ordinary launcher stuck at {phase}; "
+                                f"original={view.chat_id == original} {view.active!r} "
+                                f"{view.threads.winfo_viewable()} {view.threads.curselection()} "
+                                f"history={view.history.get('1.0', 'end')!r} status={view.status.get()!r}")
+                control = next(child for child in owner.winfo_children()
+                               if isinstance(child, tk.Toplevel) and child.title() == launcher.CONTROL_TITLE)
+                if phase == "select" and view.threads.winfo_viewable() and not view.active and len(view.thread_rows) == 2:
+                    index = next(i for i, row in enumerate(view.thread_rows) if row["id"] == original)
+                    view.threads.selection_clear(0, "end")
+                    view.threads.selection_set(index)
+                    view.threads.event_generate("<<ListboxSelect>>")
+                    phase = "hide"
+                elif (phase == "hide" and view.chat_id == original and not view.active
+                      and "这条才是原会话" in view.history.get("1.0", "end")):
+                    view.compose.insert("1.0", draft)
+                    owner.tk.call(owner.protocol("WM_DELETE_WINDOW"))
+                    self.assertEqual(owner.state(), "withdrawn")
+                    self.assertEqual(control.state(), "normal")
+                    phase = "return"
+                elif phase == "return" and control.winfo_viewable():
+                    box, = control.winfo_children()
+                    hints.extend(str(item.cget("text")) for item in box.winfo_children()
+                                 if isinstance(item, ttk.Label) and item.winfo_viewable())
+                    back, = (item for item in box.winfo_children()
+                             if isinstance(item, ttk.Button) and item.cget("text") == "返回助手")
+                    self.assertFalse(local.request(BASE)["model_enabled"])
+                    self.assertEqual(local.request(BASE + "/threads/" + original)["messages"], expected[original])
+                    back.invoke()
+                    phase = "exit"
+                elif phase == "exit" and owner.winfo_viewable() and not view.active:
+                    self.assertEqual(control.state(), "withdrawn")
+                    self.assertEqual(view.chat_id, original)
+                    self.assertEqual(view.compose.get("1.0", "end-1c"), draft)
+                    self.assertIn("这条才是原会话", view.history.get("1.0", "end"))
+                    self.assertNotIn("这是另一条会话", view.history.get("1.0", "end"))
+                    owner.tk.call(owner.protocol("WM_DELETE_WINDOW"))
+                    box, = control.winfo_children()
+                    stop, = (item for item in box.winfo_children()
+                             if isinstance(item, ttk.Button) and item.cget("text") == "退出本机服务")
+                    self.assertEqual(control.state(), "normal")
+                    phase = "exited"
+                    stop.invoke()
+                    return
+                owner.after(15, again, again, owner, view)
+            except Exception:
+                errors.append(traceback.format_exc())
+                owner.quit()
+
+        def attach(owner, *args, **kwargs):
+            view = build(owner, *args, **kwargs)
+            owner.after(0, drive, drive, owner, view)
+            return view
+
+        # Run the ordinary command entry, including the actual loopback worker
+        # and shutdown, against a fresh fixture profile. Only Tk driving and
+        # capture of unexpected startup errors are interposed.
+        try:
+            with (patch.dict(os.environ, LOCALAPPDATA=str(folder)),
+                  patch.object(tk, "Tk", new=lambda: root),
+                  patch.object(launcher, "InstalledWindow", new=attach),
+                  patch.object(messagebox, "showerror", new=lambda *message: errors.append(repr(message)))):
+                result = launcher.main(["--port", str(port)])
+            self.assertIsNone(tk._default_root)
+        finally:
+            if tk._default_root is root:
+                root.destroy()
+        self.assertEqual(errors, [])
+        self.assertEqual(result, 0)
+        self.assertEqual(phase, "exited")
+        with self.assertRaises(OSError), socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            self.fail("explicit native exit left the service accepting connections")
+        with closing(AssistantStore(db)) as store:
+            self.assertEqual({identifier: store.history(identifier) for identifier in (original, other)}, expected)
+        del root
+        self.assertIsNone(root_ref(), "Tk root escaped native test teardown")
+        self.assertIn("关闭助手窗口只会收起，Web 和提醒仍可用。\n"
+                      "关闭此服务窗口或点击「退出本机服务」，则停止服务。", hints)
 
     def test_trusted_timer_helper_leaves_child_command_owned_until_destroy(self):
         tk, root = self.make_root()

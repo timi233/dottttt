@@ -189,12 +189,14 @@ def _observe_closed_ordinary_workspace(observation, *, confirmed=False):
 
 
 @contextmanager
-def _open_new_ordinary_storage(*, confirmed=False, observe_close=None):
+def _open_new_ordinary_storage(*, confirmed=False, observe_close=None, _backup_after_drain=None):
     """Build clean ordinary storage off-path, publish without replacement, then reopen."""
     if confirmed is not True or os.name != "nt":
         raise ValueError("explicit Windows fresh workspace creation required")
     if observe_close is not None and not callable(observe_close):
         raise TypeError("ordinary close observer must be callable")
+    if _backup_after_drain is not None and not callable(_backup_after_drain):
+        raise TypeError("ordinary backup callback must be callable")
     vendor = _local_vendor()
     data = vendor / "data"
     _local_shape(str(data / _LEASE))
@@ -216,7 +218,33 @@ def _open_new_ordinary_storage(*, confirmed=False, observe_close=None):
         with _held_pair(api, data, owner, expected=identities) as (db, review, _):
             _complete_primary(api, db, identities[2])
             with _ordinary_stores(db, review) as stores:
+                if _backup_after_drain is not None:
+                    from windows_ordinary_backup import _schema, _snapshot_main
+
+                    initial = _schema(stores[0].db)
                 yield stores
+                if _backup_after_drain is not None:
+                    binding = os.getpid(), current_thread()
+                    used, active = False, True
+
+                    def capture(leaf):
+                        nonlocal used
+                        if not active or used or binding != (os.getpid(), current_thread()):
+                            raise RuntimeError("ordinary backup requires its one live owner")
+                        used = True
+                        work, assistant, actions = stores
+                        active_connections = work.db, work.core._db, assistant._db, actions.db
+                        if (not work.owner.in_transaction or not work.stop.is_set()
+                                or work.worker.is_alive()
+                                or any(connection.in_transaction for connection in active_connections)):
+                            raise RuntimeError("ordinary backup requires quiescent stores")
+                        _complete_primary(api, db, identities[2])
+                        _snapshot_main(api, vendor, owner, db, review, initial, leaf)
+
+                    try:
+                        _backup_after_drain(capture)
+                    finally:
+                        active = False
             if observe_close is not None:
                 closed = _capture_closed_stores(api, vendor, db, review, identities, stores)
     if observe_close is not None:
