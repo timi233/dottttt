@@ -157,3 +157,79 @@ class InlineAttachmentComposer(TestCase):
         self.assertFalse(page.evaluate("JSON.stringify({...localStorage,...sessionStorage}).includes('版本1.txt')"))
         self.assertEqual(errors, [])
         provider.assert_not_called()
+
+    def test_word_and_text_stay_in_chat_and_resume_the_original_last_word(self):
+        from test_docx_evidence import document
+
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        provider = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
+        api = LocalAPI(self.enterContext(running_service(folder / "chat.sqlite", model=None)))
+        owner = api.request("/api/assistant/threads", {"title": "正文版本核对"})["id"]
+        origin = f"http://127.0.0.1:{api.port}"
+        browser = self.enterContext(sync_playwright()).chromium.launch(executable_path=os.environ["CHROME"],
+            args=["--no-sandbox", "--no-proxy-server", "--disable-background-networking",
+                  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+        self.addCleanup(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 790})
+        posts, errors = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        interrupted = False
+
+        def local_only(route):
+            nonlocal interrupted
+            req = route.request
+            if not req.url.startswith(origin + "/"):
+                errors.append(req.url)
+                return route.abort()
+            if req.method == "POST":
+                posts.append((req.url, req.post_data_json))
+                if req.url.endswith("/files") and req.post_data_json["event_id"].endswith(":2") and not interrupted:
+                    interrupted = True
+                    return route.abort()
+            route.continue_()
+
+        page.route("**/*", local_only)
+        page.goto(origin + "/assistant")
+        node = page.locator
+        node(f'#threads [data-thread-id="{owner}"]').click()
+        sources = [
+            {"name": "同名.docx", "mimeType": "application/octet-stream", "buffer": document("版本：1.0", "负责人：甲")},
+            {"name": "变更.txt", "mimeType": "text/plain", "buffer": "版本：1.1\n负责人：乙".encode()},
+            {"name": "同名.docx", "mimeType": "application/octet-stream", "buffer": document("版本：1.2", "负责人：丙")},
+        ]
+
+        def pick(button, files):
+            with page.expect_file_chooser() as chooser:
+                node(button).click()
+            chooser.value.set_files(files)
+
+        expect(node("#chatFilePicker")).to_have_attribute("accept", ".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx")
+        pick("#chatAddFiles", [sources[0], {**sources[1], "name": "不支持.docm"}])
+        expect(node("#notice")).to_contain_text("本次未添加")
+        expect(node("#chatFiles li")).to_have_count(0)
+        pick("#chatAddFiles", sources)
+        expect(node("#chatFiles li")).to_have_count(3)
+        expect(node("#chatFileStatus")).to_contain_text("按版本比较")
+        node("#prompt").fill("按版本比较这些附件的「负责人」")
+        self.assertEqual(posts, [])
+        node("#send").click()
+        expect(node("#chatRetryFiles")).to_be_enabled()
+        self.assertTrue(interrupted)
+        batch = api.tasks()[0]["batch_id"]
+        self.assertEqual(api.task(batch)["ready"], 2)
+        page.reload()
+        card = node(f'[data-inline-batch="{batch}"]')
+        card.get_by_role("button", name="继续上传").click()
+        expect(node("#chatResumePicker")).to_have_attribute("accept", ".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx")
+        pick("#chatResumeAdd", [sources[0]])
+        expect(node("#chatResumeStatus")).to_contain_text("与原件不一致")
+        expect(node("#chatResumeSubmit")).to_be_disabled()
+        pick("#chatResumeAdd", [sources[2]])
+        node("#chatResumeSubmit").click()
+        expect(card.locator(".inline-task-result")).to_contain_text("负责人")
+        self.assertEqual(page.url, origin + "/assistant")
+        self.assertEqual([f["sha256"] for f in api.task(batch)["result"]["files"]],
+                         [sha256(f["buffer"]).hexdigest() for f in sources])
+        self.assertEqual(len(api.tasks()), 1)
+        self.assertFalse(errors)
+        provider.assert_not_called()

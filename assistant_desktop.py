@@ -289,8 +289,8 @@ def read_attachment_card(api, thread, task):
     if (result.get("files") != manifest or type(answer) is not str or not answer.strip()
             or len(answer) > 64000 or _unsafe(answer.replace("\n", ""))):
         raise ClientError(issue)
-    return "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
-                     for i, row in enumerate(manifest, 1)) + "\n\n" + answer
+    return f"原件清单（{expected} 份）\n" + "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
+                     for i, row in enumerate(manifest, 1)) + "\n\n处理结果\n" + answer
 
 
 def _read_final_chat_receipt(api, thread_id, task_id):
@@ -662,6 +662,7 @@ class AssistantWindow:
         self.attachment_links = {}
         self.attachment_link_version = 0
         self.attachment_history_rows = ()
+        self.attachment_history_phase = "hidden"
         self.attachment_history_open = False
         self.attachment_card_revision = 0
         self._attachment_selection_revision = 0
@@ -682,15 +683,29 @@ class AssistantWindow:
         self.attachment_history_button = ttk.Button(area, text="本会话的附件记录",
                                                     command=self.toggle_attachment_history)
         self.attachment_tray = ttk.Frame(area)
-        tray_bar = ttk.Frame(self.attachment_tray)
-        tray_bar.pack(fill="x")
-        self.attachment_choice = ttk.Combobox(tray_bar, state="readonly", width=26)
-        self.attachment_choice.pack(side="left", fill="x", expand=True)
+        tray_bar = self.attachment_picker_bar = ttk.Frame(self.attachment_tray)
+        tray_bar.columnconfigure(0, weight=1)
+        self.attachment_choice = ttk.Combobox(tray_bar, state="readonly", width=17)
+        self.attachment_choice.grid(row=0, column=0, sticky="ew")
         self.attachment_choice.bind("<<ComboboxSelected>>", lambda _: self.reset_attachment_card())
         self.attachment_read = ttk.Button(tray_bar, text="查看结果", command=self.open_attachment_card)
-        self.attachment_read.pack(side="left", padx=(4, 0))
+        self.attachment_read.grid(row=0, column=1, padx=(4, 0))
+
+        def fit_picker(event):
+            stacked = event.width < self.attachment_choice.winfo_reqwidth() + self.attachment_read.winfo_reqwidth() + 4
+            self.attachment_read.grid_configure(row=int(stacked), column=0 if stacked else 1,
+                                               sticky="w", padx=(0, 0) if stacked else (4, 0))
+
+        tray_bar.bind("<Configure>", fit_picker)
         from tkinter.scrolledtext import ScrolledText
-        self.attachment_card = ScrolledText(self.attachment_tray, width=28, height=4, wrap="word", state="disabled")
+        self.attachment_card = ScrolledText(self.attachment_tray, width=1, height=4, wrap="word", state="disabled",
+                                           takefocus=True, exportselection=False)
+        # One keyboard stop for the read-only text; arrow keys scroll it directly.
+        self.attachment_card.vbar.configure(takefocus=False)
+        self.attachment_card.bind("<Tab>", self.traverse_composer)
+        self.attachment_card.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if self.root.tk.call("tk", "windowingsystem") == "x11":
+            self.attachment_card.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.attachment_card.pack(fill="x", pady=(3, 0))
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
@@ -1032,23 +1047,41 @@ class AssistantWindow:
         self.attachment_card.configure(state="normal")
         self.attachment_card.delete("1.0", "end")
         self.attachment_card.insert("1.0", text)
+        self.attachment_card.mark_set("insert", "1.0")
+        self.attachment_card.yview_moveto(0)
         self.attachment_card.configure(state="disabled")
 
     def reset_attachment_card(self):
         self.attachment_card_revision += 1
         index = self.attachment_choice.current()
-        complete = 0 <= index < len(self.attachment_history_rows) and self.attachment_history_rows[index][1] == "complete"
-        self.attachment_read.configure(state="normal" if complete else "disabled")
-        self._card_text("点「查看结果」读取本次附件任务。" if complete else "这项任务没有可核对的完成结果。")
+        state = self.attachment_history_rows[index][1] if 0 <= index < len(self.attachment_history_rows) else None
+        self.attachment_read.configure(state="normal" if state == "complete" else "disabled")
+        if state:
+            text = {"complete": "点「查看结果」，核对这批原件和已有的处理结果。",
+                    "collecting": "这批附件还没有收齐，暂时没有结果。",
+                    "queued": "这批附件已排队，暂时没有结果。",
+                    "running": "正在处理这批附件，结果尚未就绪。",
+                    "failed": "这批附件未处理完成，没有可核对的结果。"}[state]
+        elif self.attachment_history_phase == "error":
+            text = "未能读取附件记录。可以用窗口顶部的「刷新」重新核对。"
+        elif self.attachment_history_phase == "loading":
+            text = "正在读取本会话的附件记录…"
+        else:
+            text = "没有查到本会话的附件记录。"
+        self._card_text(text)
 
-    def _paint_attachment_history(self, rows):
-        if rows == self.attachment_history_rows:
+    def _paint_attachment_history(self, rows, phase="ready"):
+        if rows == self.attachment_history_rows and phase == self.attachment_history_phase:
             return
         index = self.attachment_choice.current()
         old = self.attachment_history_rows[index] if 0 <= index < len(self.attachment_history_rows) else None
         self.attachment_history_rows = rows
+        self.attachment_history_phase = phase
+        # Registrations arrive newest first. No filename or time is exposed here;
+        # building a label must never trigger a receipt fetch.
         self.attachment_choice.configure(values=[
-            f"{i} · {_ATTACH_STATES[state]} · {task[:8]}" for i, (task, state) in enumerate(rows, 1)])
+            ("最新一批" if i == 1 else f"从新到旧第 {i} 批") + " · " + _ATTACH_STATES[state]
+            for i, (_, state) in enumerate(rows, 1)])
         if rows:
             selected = next((i for i, row in enumerate(rows) if old and row[0] == old[0]), 0)
             self.attachment_choice.current(selected)
@@ -1056,19 +1089,22 @@ class AssistantWindow:
                 self.reset_attachment_card()
         else:
             self.attachment_choice.set("")
-            self.attachment_history_open = False
+            if phase == "hidden":
+                self.attachment_history_open = False
             self.reset_attachment_card()
-        self._show_attachment_widget(self.attachment_history_button, bool(rows), anchor="w", after=self.attachment_bar)
-        self._show_attachment_widget(self.attachment_tray, bool(rows) and self.attachment_history_open,
+        self._show_attachment_widget(self.attachment_picker_bar, bool(rows), fill="x", before=self.attachment_card.frame)
+        self._show_attachment_widget(self.attachment_history_button, phase != "hidden", anchor="w", after=self.attachment_bar)
+        self._show_attachment_widget(self.attachment_tray, self.attachment_history_open,
                                      fill="x", after=self.attachment_history_button)
         self._label_attachment_history()
 
     def _label_attachment_history(self):
         action = "收起附件记录" if self.attachment_history_open else "本会话的附件记录"
-        self.attachment_history_button.configure(text=f"{action}（{len(self.attachment_history_rows)}）")
+        suffix = f"（{len(self.attachment_history_rows)} 批）" if self.attachment_history_phase == "ready" else ""
+        self.attachment_history_button.configure(text=action + suffix)
 
     def toggle_attachment_history(self):
-        if not self.attachment_history_rows:
+        if self.attachment_history_phase == "hidden":
             return
         self.attachment_history_open = not self.attachment_history_open
         self.reset_attachment_card()
@@ -1105,8 +1141,10 @@ class AssistantWindow:
 
     def load_chat_attachment_links(self, identifier):
         if self.snapshot.get("inline_attachments_enabled") is not True:
-            self._paint_attachment_history(())
+            self._paint_attachment_history((), "hidden")
             return
+        if self.attachment_history_phase == "hidden":
+            self._paint_attachment_history((), "loading")
         self.load_chat_attachment_resumes(identifier)
         version = self.attachment_link_version
         epoch = self._attachment_selection_revision
@@ -1120,7 +1158,7 @@ class AssistantWindow:
             if (self.chat_id != identifier or "send" in self.active or identifier in self.attachment_pending
                     or version != self.attachment_link_version or epoch != self._attachment_selection_revision):
                 return
-            self._paint_attachment_history(rows)
+            self._paint_attachment_history(rows or (), "error" if rows is None else "ready")
             if rows:
                 self.attachment_links[identifier] = rows[0]
             else:
@@ -1129,7 +1167,7 @@ class AssistantWindow:
 
         self.run(("attachment-links", identifier),
                  lambda: attachment_history_rows(self.api.request(thread_path(identifier) + "/task-links")),
-                 received, on_error=lambda _: received(()))
+                 received, on_error=lambda _: received(None))
 
     def open_chat_attachment_task(self):
         link = self.attachment_links.get(self.chat_id)
@@ -1399,7 +1437,7 @@ class AssistantWindow:
             return
         if identifier != self.chat_id:
             self._attachment_selection_revision += 1
-            self._paint_attachment_history(())
+            self._paint_attachment_history((), "hidden")
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier
         self.compose.configure(state="normal")

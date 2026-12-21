@@ -93,6 +93,8 @@ class AttachmentHistory(TestCase):
                     return app.attachment_card.get("1.0","end-1c")
                 app.attachment_read.invoke()
                 wait(lambda: "甲1" in card())
+                self.assertTrue(card().startswith("原件清单（2 份）\n"))
+                self.assertIn("\n\n处理结果\n", card())
                 self.assertNotIn("乙1", card())
                 self.assertLess(card().index("甲1"), card().index("甲2"))
                 self.assertIs(root.focus_get(), app.compose)
@@ -131,3 +133,110 @@ class AttachmentHistory(TestCase):
             for timer in root.tk.splitlist(root.tk.call("after", "info")):
                 root.after_cancel(timer)
             root.destroy()
+
+class AttachmentHistoryControls(TestCase):
+    """Exercise the actual tray at the widths available on a dragged split pane."""
+
+    def setUp(self):
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            root = self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+        self.addCleanup(root.destroy)
+        self.app = a = AssistantWindow.__new__(AssistantWindow)
+        a.tk, a.ttk, a.root = tk, ttk, root
+        a.chat_id, a.active = "2" * 32, set()
+        a.snapshot, a.api = {"inline_attachments_enabled": True}, Mock()
+        a.load_chat_attachment_resumes = Mock()
+        root.geometry("480x400")
+        a._init_chat_attachments(root)
+        a.compose = tk.Text(root, height=2, width=1)
+        a.compose.bind("<Shift-Tab>", lambda event: a.traverse_composer(event, reverse=True))
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            a.compose.bind("<ISO_Left_Tab>", lambda event: a.traverse_composer(event, reverse=True))
+        a.compose.pack(fill="x")
+        a.compose.insert("1.0", "保留的草稿")
+        root.update()
+        a.compose.focus_force()
+        root.update()
+
+    def test_empty_loading_and_failure_are_distinct_and_never_read_a_result(self):
+        a = self.app
+        reads = []
+        a.run = lambda key, work, done, **kw: reads.append((done, kw["on_error"]))
+        a.load_chat_attachment_links(a.chat_id)
+        done, failed = reads.pop()
+        a.attachment_history_button.invoke()
+        self.root.update()
+        card = lambda: a.attachment_card.get("1.0", "end-1c")
+        self.assertIn("正在读取", card())
+        self.assertNotIn("0 批", a.attachment_history_button["text"])
+        failed("synthetic error")
+        self.assertIn("未能读取", card())
+        self.assertNotIn("0 批", a.attachment_history_button["text"])
+        a.load_chat_attachment_links(a.chat_id)
+        reads.pop()[0](())
+        self.assertIn("没有查到", card())
+        self.assertIn("0 批", a.attachment_history_button["text"])
+        self.assertFalse(a.attachment_picker_bar.winfo_manager())
+        for state, marker in (("collecting","没有收齐"), ("queued","已排队"), ("running","正在处理"),
+                              ("failed","未处理完成")):
+            a._paint_attachment_history((("a"*32, state),))
+            self.assertIn(marker, card())
+            self.assertTrue(a.attachment_read.instate(["disabled"]))
+            a.attachment_read.invoke()
+        self.assertTrue(a.attachment_history_open)
+        self.assertIs(self.root.focus_get(), a.compose)
+        self.assertEqual(a.compose.get("1.0", "end-1c"), "保留的草稿")
+        a.snapshot = {}
+        a.load_chat_attachment_links(a.chat_id)
+        self.assertFalse(a.attachment_history_button.winfo_manager())
+        self.assertFalse(a.attachment_history_open)
+        self.assertFalse(reads)
+        self.assertEqual(a.api.mock_calls, [])
+
+    def test_readable_order_exact_identity_narrow_layout_and_keyboard_exit(self):
+        a, root = self.app, self.root
+        recent, earlier = ("a"*31 + suffix for suffix in "12")
+        rows = ((recent,"complete"), (earlier,"complete"))
+        a._paint_attachment_history(rows)
+        a.attachment_history_button.invoke()
+        root.update()
+        self.assertEqual(tuple(a.attachment_choice["values"]), ("最新一批 · 已有结果", "从新到旧第 2 批 · 已有结果"))
+        a.attachment_choice.current(1)
+        a.attachment_choice.event_generate("<<ComboboxSelected>>")
+        root.update()
+        a._paint_attachment_history((("b"*32,"queued"),) + rows)
+        self.assertEqual(a.attachment_history_rows[a.attachment_choice.current()][0], earlier)
+        self.assertEqual(a.attachment_choice.get(), "从新到旧第 3 批 · 已有结果")
+        for width, stacked in ((480, False), (160, True), (480, False)):
+            root.geometry(f"{width}x400")
+            root.update()
+            bar, choose, button = a.attachment_picker_bar, a.attachment_choice, a.attachment_read
+            self.assertEqual(bar.winfo_width(), width)
+            for widget in (choose, button):
+                self.assertTrue(widget.winfo_viewable())
+                self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), width)
+            if stacked:
+                self.assertGreaterEqual(button.winfo_y(), choose.winfo_y() + choose.winfo_height())
+            else:
+                self.assertGreaterEqual(button.winfo_x(), choose.winfo_x() + choose.winfo_width())
+        self.assertIs(root.focus_get(), a.compose)
+        a.attachment_read.focus_set()
+        root.update()
+        a.attachment_read.event_generate("<Tab>")
+        root.update()
+        self.assertIs(root.focus_get(), a.attachment_card)
+        a.attachment_card.event_generate("<Tab>")
+        root.update()
+        self.assertIs(root.focus_get(), a.compose)
+        a.compose.event_generate("<Shift-Tab>")
+        root.update()
+        self.assertIs(root.focus_get(), a.attachment_card)
+        a.attachment_card.event_generate("<Shift-Tab>")
+        root.update()
+        self.assertIs(root.focus_get(), a.attachment_read)
+        self.assertEqual(a.compose.get("1.0","end-1c"), "保留的草稿")
+        self.assertEqual(a.api.mock_calls, [])

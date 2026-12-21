@@ -55,7 +55,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <p id="chatResumeCount" class="meta"></p>
 <p class="meta">按下面顺序重选还缺的原文件，可分次选择。只核对原件，不新建任务。切换会话会清除本页待选内容。</p>
 <ol id="chatResumeMissing" class="resume-files"></ol>
-<input id="chatResumePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx" hidden>
+<input id="chatResumePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
 <div class="line"><button id="chatResumeAdd" type="button" class="quiet">选择缺少的附件</button>
 <button id="chatResumeSubmit" type="button">继续原附件任务</button>
 <button id="chatResumeReset" type="button" class="quiet">重新选择</button>
@@ -69,7 +69,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <ul id="turnList" class="proposal-list" aria-live="polite"></ul></section>
 <form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
 <section id="chatFileComposer" class="chat-files" aria-label="本会话的待发附件" hidden>
-<input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx" hidden>
+<input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
 <p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
@@ -143,7 +143,7 @@ const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="";
 const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
- !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx)$/i.test(name);
+ !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
 const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
 let attachCandidate=initialAttach, attachTask=null, attachBusy=false;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
@@ -328,6 +328,13 @@ function moveChatComposer(thread){
  $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
  parkedComposer.delete(thread);
 }
+function chatFileHelp(files){
+ if(!files.length)return '支持普通正文 .docx、.xlsx 和 UTF-8 文本。';
+ if(!files.some(f=>/\.docx$/i.test(f.name)))return '可以分次添加。文件只在本页待发，确认后一起处理。';
+ if(files.every(f=>/\.docx$/i.test(f.name)))return '可一起核对普通 Word 正文，例如：逐份查 Word 原文字段：负责人。';
+ if(files.every(f=>/\.(docx|txt|md|log)$/i.test(f.name)))return 'Word 和文本可一起核对，例如：按版本比较这些附件的「负责人」。';
+ return '这组文件可以一起收存。Word 与表格或 JSON 暂不支持联合核对，不会交给模型。';
+}
 function renderChatFiles(){
  const draft=chatFileDraft(),files=draft?.files??[];
  const existing=isTaskId(active)&&state.threads.some(row=>idOf(row)===active);
@@ -345,8 +352,7 @@ function renderChatFiles(){
  $('send').textContent=files.length?'发送附件任务':'发送';
  if(files.length)$('send').disabled=!allow;
  if(files.length)$('chatOnly').disabled=true;
- $('chatFileStatus').textContent=draft?.note||(!existing?'先新建或选择会话，再添加文件。':
-  files.length?'可以分次添加。文件只在本页待发，确认后一起处理。':'支持 .xlsx 和 UTF-8 文本。');
+ $('chatFileStatus').textContent=draft?.note||(!existing?'先新建或选择会话，再添加文件。':chatFileHelp(files));
  if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':'附件需要点击按钮确认发送。';
  const key=JSON.stringify([active,locked,sending,threadBusy,files.map(f=>[f.name,f.size,f.lastModified])]);
  if(key===renderedFiles)return;renderedFiles=key;
@@ -389,7 +395,7 @@ $('chatFilePicker').onchange=()=>{
  const draft=before||{thread,files:[],text:$('prompt').value,note:'',attempt:null};
  let note='';
  if(added.some(f=>!validChatFileName(f.name)||f.size>CHAT_FILE_BYTES))
-  note='本次未添加：请选择 UTF-8 文本或 .xlsx，每份不超过 256 KiB。';
+  note='本次未添加：请选择普通正文 .docx、.xlsx 或 UTF-8 文本，每份不超过 256 KiB。';
  else if(added.length+draft.files.length>CHAT_FILES_MAX)note='本次未添加：每个附件任务最多 8 份。';
  else {draft.files.push(...added);proposalHint();say('')}
  if(draft.files.length){draft.note=note;chatFileDrafts.set(thread,draft)}
@@ -407,6 +413,7 @@ async function postChatFiles(path,payload,accepted){
  }finally{clearTimeout(timer)}
 }
 async function freezeChatFile(file){
+ if(!validChatFileName(file.name)||file.size>CHAT_FILE_BYTES)throw Error('文件名或大小不符合要求；每份不超过 256 KiB。');
  const bytes=new Uint8Array(await file.arrayBuffer());
  if(bytes.length!==file.size||bytes.length>CHAT_FILE_BYTES)throw Error('无法读取原文件，或文件超过 256 KiB。');
  let binary='';
@@ -897,7 +904,7 @@ async function cancelReminder(target){
  finally{pending.delete(lock)}
 }
 let alertCards=new Map(),alertJumpVersion=0;
-let alertFollowupCheck=null;
+let alertRecordCheck=null;
 function hasAlertSource(row){
  return row?.state==='unread'&&isTaskId(row.id)&&isTaskId(row.reminder_id)&&
         isTaskId(row.thread_id)&&isTaskId(row.message_id);
@@ -945,41 +952,53 @@ function alertFollowup(notice,items){
  return matches.length===1&&isTaskId(target.id)&&target.state==='open'&&target.completed_at===null&&
   target.due_at===notice.due_at?target:null;
 }
-async function openAlertFollowup(notice,target){
- if(sending||threadBusy||alertFollowupCheck?.id===notice.id)return;
- const available=(alerts,followups)=>{
-  if(!Array.isArray(alerts))return false;
-  const same=alerts.filter(row=>row?.id===notice.id),current=same[0];
-  return same.length===1&&current.reminder_id===notice.reminder_id&&current.due_at===notice.due_at&&
-   sameFollowup(alertFollowup(current,followups),target)&&!pending.has('alerts:'+notice.id)&&
-   !pending.has('followups:'+target.id);
+// A plain due notification points to its saved plan, not to a matching caption.
+// Conversation, task, watch and follow-up notifications keep their own routes.
+function alertReminderPlan(notice,plans,followups){
+ if(notice?.state!=='unread'||!isTaskId(notice.id)||!isTaskId(notice.reminder_id)||
+    ['task_id','thread_id','message_id','rule_id','kind'].some(k=>Object.hasOwn(notice,k))||
+    !Array.isArray(plans)||!Array.isArray(followups)||typeof notice.text!=='string'||
+    typeof notice.due_at!=='string'||!notice.due_at||
+    followups.some(row=>row?.reminder_id===notice.reminder_id))return null;
+ const hits=plans.filter(row=>row?.id===notice.reminder_id),plan=hits[0];
+ return hits.length===1&&plan.state==='fired'&&plan.due_at===notice.due_at&&plan.text===notice.text?plan:null;
+}
+async function openAlertRecord(notice,target,kind){
+ const isPlan=kind==='reminder',label=isPlan?'提醒计划':'跟进',list=isPlan?'reminders':'followups';
+ if(sending||threadBusy||alertRecordCheck?.id===notice.id)return;
+ const available=(snapshot)=>{
+  if(!Array.isArray(snapshot?.alerts))return false;
+  const same=snapshot.alerts.filter(row=>row?.id===notice.id),current=same[0];
+  if(same.length!==1||current.reminder_id!==notice.reminder_id||current.due_at!==notice.due_at||
+     pending.has('alerts:'+notice.id)||pending.has(list+':'+target.id))return false;
+  if(!isPlan)return sameFollowup(alertFollowup(current,snapshot.followups),target);
+  const fresh=alertReminderPlan(current,snapshot.reminders,snapshot.followups);
+  return !!fresh&&fresh.id===target.id&&fresh.text===target.text&&fresh.due_at===target.due_at;
  };
- const unavailable=()=>say('无法确认原记录，未打开跟进。请刷新通知后再试。');
- if(!available(state.alerts,state.followups)){unavailable();return}
+ const unavailable=()=>say('无法确认原记录，未打开'+label+'。请刷新通知后再试。');
+ if(!available(state)){unavailable();return}
  const controller=new AbortController(),check={id:notice.id,controller};
- alertFollowupCheck?.controller.abort();alertFollowupCheck=check;
+ alertRecordCheck?.controller.abort();alertRecordCheck=check;
  const activeAt=active,rev=historyVersion,jump=++alertJumpVersion,focus=document.activeElement,editor=$('prompt'),draft=editor.value;
  let moved=false;
  const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focus)moved=true};
  editor.addEventListener('input',edit);document.addEventListener('focusin',move);
- const unchanged=()=>alertFollowupCheck===check&&jump===alertJumpVersion&&active===activeAt&&
+ const unchanged=()=>alertRecordCheck===check&&jump===alertJumpVersion&&active===activeAt&&
   rev===historyVersion&&!sending&&!threadBusy&&!moved&&document.activeElement===focus&&editor.value===draft;
  const deadline=setTimeout(()=>controller.abort(),8000);
  try{
-  // This read verifies the existing durable reminder binding. Do not send
-  // or dismiss anything, or replace composer/history/dashboard state.
+  // Reconfirm the durable ID binding without writing or refreshing the dashboard.
   const fresh=await api('',undefined,controller.signal);
   if(!unchanged())return;
-  const card=$('followups').querySelector('[data-followup-id="'+target.id+'"]');
-  if(controller.signal.aborted||!available(fresh?.alerts,fresh?.followups)||
-     !available(state.alerts,state.followups)||!card){unavailable();return}
-  $('followupPanel').open=true;
-  card.focus({preventScroll:true});card.scrollIntoView({block:'nearest'});
-  say('已定位跟进事项。通知仍未读。');
+  const cards=$(list).querySelectorAll('[data-'+kind+'-id="'+target.id+'"]');
+  if(controller.signal.aborted||!available(fresh)||!available(state)||cards.length!==1){unavailable();return}
+  $(kind+'Panel').open=true;
+  cards[0].focus({preventScroll:true});cards[0].scrollIntoView({block:'nearest'});
+  say(isPlan?'已定位提醒计划。通知仍未读。':'已定位跟进事项。通知仍未读。');
  }catch{if(unchanged())unavailable()}
  finally{
   clearTimeout(deadline);editor.removeEventListener('input',edit);document.removeEventListener('focusin',move);
-  if(alertFollowupCheck===check)alertFollowupCheck=null;
+  if(alertRecordCheck===check)alertRecordCheck=null;
  }
 }
 function drawAlerts(rows,rule){
@@ -988,7 +1007,8 @@ function drawAlerts(rows,rule){
  for(const r of rows){
   const watching=r.kind==='file-watch'&&rule&&rule.rule_id===r.rule_id;
   const followup=alertFollowup(r,state.followups);
-  const key=JSON.stringify([r,watching?rule:null,followup?.id??null]);
+  const plan=alertReminderPlan(r,state.reminders,state.followups);
+  const key=JSON.stringify([r,watching?rule:null,followup?.id??null,plan?.id??null]);
   let li=alertCards.get(key);
   if(!li){
    li=tag('li',null,'record');
@@ -1000,7 +1020,8 @@ function drawAlerts(rows,rule){
     link.href='/#task='+r.task_id;link.target='_blank';link.rel='noopener';row.append(link);
    }
    if(hasAlertSource(r))row.append(btn('回到原对话',()=>openAlertConversation(r)));
-   if(followup)row.append(btn('查看跟进',()=>openAlertFollowup(r,followup)));
+   if(followup)row.append(btn('查看跟进',()=>openAlertRecord(r,followup,'followup')));
+   if(plan)row.append(btn('查看提醒计划',()=>openAlertRecord(r,plan,'reminder')));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>dismissAlert(r.id)));li.append(row);
   }
@@ -1423,7 +1444,9 @@ function draw(){
   if(uncertain&&sameFollowup(r,uncertain))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(uncertain)));
   else row.append(btn('标为完成',()=>void completeFollowup(r)));
  }li.append(row)});
- records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{li.append(tag('p',textOf(r)));const row=tag('div',null,'line'),scheduled=decision(r)==='scheduled';
+ records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{
+ if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
+ li.append(tag('p',textOf(r)));const row=tag('div',null,'line'),scheduled=decision(r)==='scheduled';
  const done=scheduled&&state.followups.some(f=>f.state==='done'&&f.reminder_id===r.id&&f.due_at===r.due_at);
  row.append(tag('small',[dt(r.due_at),done?'跟进已完成 · 原提醒状态待核对':stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));
  if(scheduled&&!done)row.append(btn('撤回提醒',()=>cancelReminder(r),'danger'));li.append(row)});
