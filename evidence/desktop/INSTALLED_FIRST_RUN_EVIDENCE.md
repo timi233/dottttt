@@ -55,3 +55,22 @@ is emitted. Synthetic tests exercise failure behavior, not native acceptance.
 Win32 reference: [GetProcessTimes](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes),
 [QueryFullProcessImageNameW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew),
 [GetTokenInformation](https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation).
+
+### Observing the held child at exit
+
+`installed_child_exit.observe_pinned_exit` only borrows the original retained
+child handle and requires the matching independent binding and live child
+sample above. It does not find, launch, signal, terminate, close, duplicate or
+open a process or token. The controller must still own that same handle and
+not close/reuse it concurrently. The sampler checks PID/creation FILETIME
+before a single zero-time wait. Only a signaled process yields an exit-code
+query; creation and termination FILETIMEs are checked again on the held
+handle. A completed child can have a nonzero code: this is negative evidence,
+not clean exit. An unsignaled/invalid/changed observation yields no sample.
+This supplies at most the values for `process_exited` at the right sequence.
+It cannot prove prior worker drain, cleanup order, independent readback,
+continuous custody or cause of exit; no timeline, launcher or workflow uses
+it. Only synthetic tests are included.
+
+Win32 reference: [WaitForSingleObject](https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
+and [GetExitCodeProcess](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess).

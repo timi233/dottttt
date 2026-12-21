@@ -130,6 +130,14 @@ class BackupChatPreview:
             self.choose(ticket, chats[0].id)
         return True
 
+    def back(self, ticket):
+        if (ticket is None or ticket is not self._ticket or self._messages is None
+                or self._view.selected_id is None):
+            return False
+        self._view = PreviewView(backup=self._view.backup, chats=self._view.chats,
+                                 notice="请选择一段会话查看消息。")
+        return True
+
     def choose(self, ticket, thread_id):
         if ticket is None or ticket is not self._ticket or self._messages is None:
             return False

@@ -82,6 +82,7 @@ class WindowsFreshOrdinaryRuntime:
         self._ready = Queue(maxsize=1)
         self._publication = Lock()
         self._retire = Event()
+        self._clean_return = Event()
         self._signal = None
         self._thread = Thread(target=self._own, name="owned-fresh-ordinary-runtime")
 
@@ -96,6 +97,15 @@ class WindowsFreshOrdinaryRuntime:
         if port is None:
             raise RuntimeError("the fresh ordinary service did not become ready")
         return port
+
+    def closed_and_stopped(self):
+        """Observe this one service lifetime; never request, join or wait.
+
+        A false result includes not started, still pending, and failed cleanup.
+        A supervisor may poll to its own deadline; expiry is not confirmation
+        and must not trigger forced closure or a second service.
+        """
+        return self._clean_return.is_set() and not self._thread.is_alive()
 
     def request_close(self):
         # This is the caller/UI action. It never joins, closes or cancels.
@@ -227,3 +237,7 @@ class WindowsFreshOrdinaryRuntime:
                                               else OrdinaryBackupState.NOT_CONFIRMED)
             else:
                 self._ready.put_nowait(None)
+        # This instruction is reached only on a normal return following all
+        # final bookkeeping. A CLOSED signal alone can precede an owner fault.
+        if published and signal.state() is State.CLOSED:
+            self._clean_return.set()

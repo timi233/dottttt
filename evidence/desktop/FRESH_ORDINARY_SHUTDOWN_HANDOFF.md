@@ -45,3 +45,13 @@ does not prove data loss but can still postpone exit indefinitely. Review
 bounded client I/O separately before default enablement, and require hosted
 native plus installed fresh-profile evidence and the existing pinned frozen
 checks. No package allowlist change is needed for this source candidate.
+
+`WindowsFreshOrdinaryRuntime.closed_and_stopped()` is a zero-wait observation
+of this one owner only. A normal CLOSED receipt, completed final bookkeeping
+and termination of that specific thread are all required. A never-started or
+unpublished service, a held response, a teardown fault, or a CLOSED signal
+while the thread still runs must not confirm exit. A future controller may
+poll this method to a finite deadline but cannot convert expiry to success,
+force termination, reopen files, or switch to the ordinary backend. The Tk
+loop does not call or wait on it. The result is neither a native process exit
+sample nor permission to reopen the workspace.

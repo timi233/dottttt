@@ -3,6 +3,7 @@ from contextlib import ExitStack, closing, contextmanager
 import ctypes as C
 from ctypes import wintypes as W
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 import sqlite3
 from time import monotonic
@@ -19,6 +20,19 @@ class OrdinaryBackupSummary:
     """Format and integrity observed at selection time; no provenance/restore token."""
     conversations: int
     messages: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _SelectedSnapshotBinding:
+    """Private comparison value, never a grant or proof of origin."""
+    leaf: str
+    sid: str
+    known_folder: tuple
+    vendor: tuple
+    directory: tuple
+    main: tuple
+    size: int
+    digest: bytes
 
 
 class _BackupReader(_AppNative):
@@ -107,8 +121,9 @@ def _check_image(image, check_time):
 
 
 @contextmanager
-def _held_selected_image(api, vendor, leaf):
-    folder = vendor / _backup_leaf(leaf)
+def _held_selected_snapshot(api, vendor, leaf, *, bind):
+    leaf = _backup_leaf(leaf)
+    folder = vendor / leaf
     path = folder / _APP
     _local_shape(str(path))
     deadline = monotonic() + _COPY_SECONDS
@@ -120,10 +135,17 @@ def _held_selected_image(api, vendor, leaf):
     with ExitStack() as held:
         # Review both existing parents just like the producer; these helpers
         # request metadata/list access only. No create-if-missing fallback.
-        anchor = held.enter_context(_held_creation_parent(api, vendor.parent, checked_close=True, create_right=4))
-        owner = held.enter_context(_held_vendor(api, vendor, checked_close=True, create_right=4))
+        parent_options = {"checked_close": True, "create_right": 4}
+        if bind:
+            parent_options["include_parent_handle"] = True
+        anchor = held.enter_context(_held_creation_parent(api, vendor.parent, **parent_options))
+        owner = held.enter_context(_held_vendor(api, vendor, **parent_options))
         if owner[:2] != anchor[:2]:
             raise ValueError("profile mismatch")
+        if bind:
+            anchor_id, owner_id = api.identity(anchor[3]), api.identity(owner[3])
+            if anchor_id == owner_id or anchor_id[0] != anchor[1] or owner_id[0] != owner[1]:
+                raise ValueError("ambiguous selection parents")
         directory = api.open_directory(str(folder), read_acl=True)
         held.callback(_checked_close, api, directory)
 
@@ -147,13 +169,15 @@ def _held_selected_image(api, vendor, leaf):
         child = api.open_selected(str(path))
         held.callback(_checked_close, api, child)
         child_id = verify(child, path, False)
-        if child_id == directory_id:
+        if child_id == directory_id or (bind and len({anchor_id, owner_id, directory_id, child_id}) != 4):
             raise ValueError("ambiguous selection")
 
         def review():
             in_budget()
             anchor[2]()
             owner[2]()
+            if bind and (api.identity(anchor[3]), api.identity(owner[3])) != (anchor_id, owner_id):
+                raise ValueError("selection parents changed")
             if verify(directory, folder, True) != directory_id or verify(child, path, False) != child_id:
                 raise ValueError("selection changed")
             only_main()
@@ -161,8 +185,21 @@ def _held_selected_image(api, vendor, leaf):
         review()
         image = api.read_image(child, in_budget)
         review()
-        yield image, in_budget
+        binding = None
+        if bind:
+            digest = sha256(image).digest()
+            review()
+            binding = _SelectedSnapshotBinding(leaf, owner[0], anchor_id, owner_id, directory_id,
+                                               child_id, len(image), digest)
+        yield image, in_budget, binding
         review()
+
+
+@contextmanager
+def _held_selected_image(api, vendor, leaf):
+    # Keep the existing summary/projection paths and witness contract intact.
+    with _held_selected_snapshot(api, vendor, leaf, bind=False) as (image, in_budget, _):
+        yield image, in_budget
 
 
 def _selected(api, vendor, leaf):

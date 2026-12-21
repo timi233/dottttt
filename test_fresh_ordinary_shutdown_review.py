@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory, gettempdir
 from threading import Event, Thread, current_thread, enumerate as threads
+import threading
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
@@ -212,6 +213,69 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
                 sleep(.01)
             self.assert_pending_writer(fixture, release)
 
+    def test_observation_does_not_request_close_or_claim_a_pending_writer_exited(self):
+        with self.accepted_creation_at_writer() as (fixture, release):
+            owner = fixture._runtime
+            self.assertFalse(owner.closed_and_stopped())
+            self.assertIs(fixture.signal.state(), State.RUNNING)
+            self.assertTrue(fixture.request_close())
+            deadline = monotonic() + 4
+            while fixture.signal.state() is State.WAITING and monotonic() < deadline:
+                sleep(.01)
+            self.assertFalse(owner.closed_and_stopped())
+            self.assert_pending_writer(fixture, release)
+        self.assertTrue(owner.closed_and_stopped())
+        self.assertTrue(owner.closed_and_stopped())  # observation, not consumable ownership
+
+    def test_clean_receipt_without_actual_owner_thread_exit_is_not_terminal(self):
+        fixture = FreshOrdinaryShutdownReview(self.fixture_storage)
+        owner = fixture._runtime
+        self.assertFalse(owner.closed_and_stopped())  # never-started thread is not success
+        cleanup_finished, allow_exit = Event(), Event()
+        run = Thread.run
+
+        def suspend_after_target(thread):
+            run(thread)
+            if thread is fixture.thread:
+                cleanup_finished.set()
+                allow_exit.wait(8)
+
+        with patch.object(Thread, "run", suspend_after_target):
+            try:
+                fixture.start()
+                self.assertTrue(fixture.request_close())
+                self.assertTrue(cleanup_finished.wait(5))
+                self.assertIs(fixture.signal.state(), State.CLOSED)
+                self.assertTrue(fixture.thread.is_alive())
+                self.assertFalse(owner.closed_and_stopped())
+            finally:
+                allow_exit.set()
+                fixture.request_close()
+                fixture.thread.join(8)
+        self.assertTrue(owner.closed_and_stopped())
+
+    def test_owner_failure_after_closed_receipt_is_not_clean_exit(self):
+        report = runtime.OrdinaryShutdownSignal.report
+        def fail_after_report(signal, state):
+            result = report(signal, state)
+            if state is State.CLOSED:
+                raise OSError("synthetic failure after reporting closed")
+            return result
+
+        with patch.object(threading, "excepthook") as fault, \
+             patch.object(runtime.OrdinaryShutdownSignal, "report", fail_after_report):
+            fixture = FreshOrdinaryShutdownReview(self.fixture_storage)
+            try:
+                fixture.start()
+            finally:
+                fixture.request_close()
+                fixture.thread.join(8)
+        self.assertFalse(fixture.thread.is_alive())
+        fault.assert_called_once()
+        self.assertIs(fault.call_args.args[0].exc_type, OSError)
+        self.assertIs(fixture.signal.state(), State.CLOSED)
+        self.assertFalse(fixture._runtime.closed_and_stopped())
+
     def test_close_before_ready_reports_no_service_and_does_not_admit_a_worker(self):
         entered, continue_startup = Event(), Event()
         workers, replies = [], []
@@ -373,6 +437,7 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         self.assertFalse(fixture.thread.is_alive())
         self.assertEqual(finished, [fixture.thread])
         self.assertIs(fixture.signal.state(), State.NOT_CONFIRMED)
+        self.assertFalse(fixture._runtime.closed_and_stopped())
         self.assertEqual(fixture.bound_listener.socket.fileno(), -1)
         self.assertTrue(all(self.connection_closed(connection) for _, connection in self.opened))
         self.assertEqual(self.handles, {})
@@ -399,6 +464,7 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
                 fixture.thread.join(8)
             self.assertFalse(fixture.thread.is_alive())
             self.assertIsNone(fixture.bound_listener)
+            self.assertFalse(fixture._runtime.closed_and_stopped())
             self.assertEqual(already.socket.getsockname(), ("127.0.0.1", already.server_port))
             self.assertFalse(self.vendor.exists())
             self.api.create_directory.assert_not_called()

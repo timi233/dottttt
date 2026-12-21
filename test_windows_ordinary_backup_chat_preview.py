@@ -56,6 +56,21 @@ class ChatPreviewTests(unittest.TestCase):
             self.assertEqual((p.view.chats, p.view.messages, p.view.backup), ((), (), ""))
         self.assertFalse(p.finish(None, data))
 
+    def test_back_forgets_visible_body_and_rejects_stale_selection_ticket(self):
+        p = self.presenter
+        first = self.begin((_FIRST,))
+        current = self.begin((_FIRST,), leaf="backup-two")
+        self.assertTrue(p.finish(current, self.project((_FIRST,))))
+        self.assertFalse(p.back(first))
+        self.assertEqual(p.view.selected_id, _FIRST)
+        self.assertTrue(p.back(current))
+        self.assertEqual((p.view.backup, p.view.selected_id, p.view.messages), ("backup-two", None, ()))
+        self.assertEqual(tuple(c.id for c in p.view.chats), (_FIRST,))
+        self.assertFalse(p.back(current))
+        self.assertTrue(p.choose(current, _FIRST))
+        p.close()
+        self.assertFalse(p.back(current))
+
     def test_late_same_ids_from_another_backup_or_after_close_and_duplicate_reply(self):
         p = self.presenter
         data = self.project((_FIRST,))

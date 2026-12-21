@@ -25,3 +25,18 @@ the presenter. Failed or stale completions do not supply alternate content.
 This is a bounded in-memory presentation handoff, not an authenticity check,
 restoration, export, grant, launcher, installed UI or independently observed
 Win32 access. No disk writes, worker, command dispatch or model call are added.
+
+The separate, currently unconnected `BackupChatDialog(parent)` is a native Tk
+view of this presenter. Call `begin` and `finish` on its owning UI thread;
+it does not obtain data and must never relabel a result with a different ticket.
+The list shows a distinct numbered label alongside the title, and routes only
+the chosen row's exact ID. Return opens messages; Escape goes back to the same
+row, then closes the preview. “关闭预览” always closes only this window. A
+replacement selection immediately destroys the old widgets. Message bodies
+are disabled plain text, not markup or actionable controls. There is no
+application menu, file picker, restore, export, or command executor here.
+
+With a disposable native Tk display, run
+`python -B -m unittest evidence.desktop.test_ordinary_backup_chat_dialog`.
+This is UI evidence from synthetic rows, not verification of backup origin,
+ordinary installation, a real Windows desktop, or any recovery operation.
