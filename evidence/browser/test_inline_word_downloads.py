@@ -1,14 +1,18 @@
 """Real chat browser: two independent Word results from one sealed batch."""
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Lock
 import unittest
 from unittest.mock import patch
 
 from desktop import LocalAPI
 from docx_evidence import read_docx
 from evidence.browser.run_inline_word_browser import browser_binary
+from record_word_pair import RecordedWordPair
+from server import Workbench
 from test_task_alerts import running_service
 
 
@@ -42,6 +46,50 @@ def expected_paragraphs():
     )
 
 
+class EarlyWordLinkSnapshot:
+    """Hold only the terminal Word commit until one real old link snapshot exists."""
+
+    def __init__(self, case, owner):
+        self.first = Event()
+        self.terminal = Event()
+        self.after_commit = Event()
+        self.guard = Lock()
+        self.state = None
+        actual_links = Workbench.chat_task_links
+        actual_settle = Workbench._settle_terminal
+
+        def links(backend, thread):
+            snapshot = actual_links(backend, thread)
+            if thread != owner:
+                return snapshot
+            with self.guard:
+                old_link = next((row for row in snapshot["tasks"] if row.get("inline") is True
+                                 and row["state"] in {"queued", "running"} and "word_pair" not in row), None)
+                if self.first.is_set() or old_link is None:
+                    return snapshot
+                self.state = old_link["state"]
+                self.first.set()
+            # The captured response is returned untouched, after the real commit.
+            if self.terminal.wait(3):
+                self.after_commit.set()
+            return snapshot
+
+        def settle(backend, task, state, result, error, projection=None):
+            is_word = isinstance(projection, RecordedWordPair) and projection.source[3] == owner
+            if is_word:
+                self.first.wait(3)
+            committed = actual_settle(backend, task, state, result, error, projection)
+            if is_word and committed:
+                self.terminal.set()
+            return committed
+
+        case.enterContext(patch.object(Workbench, "chat_task_links", links))
+        case.enterContext(patch.object(Workbench, "_settle_terminal", settle))
+
+    def observation(self):
+        return (self.state, self.terminal.is_set(), self.after_commit.is_set())
+
+
 class InlineWordDownloads(unittest.TestCase):
     def test_two_downloads_have_exact_contents_in_only_the_original_chat(self):
         executable = browser_binary(os.environ.get("CHROME"))
@@ -72,6 +120,17 @@ class InlineWordDownloads(unittest.TestCase):
                 return route.abort()
             return route.continue_()
 
+        sends = []
+
+        def observe_reply(response):
+            if response.request.method == "POST" and response.url.startswith(origin + "/"):
+                path = response.url[len(origin):]
+                if path == f"{route_prefix}/{thread}/attachment-batches":
+                    sends.append(("register", response.status))
+                elif re.fullmatch(r"/api/tasks/[a-f0-9]{32}/files", path):
+                    sends.append(("upload", response.status))
+
+        page.on("response", observe_reply)
         page.route("**/*", loopback_only)
         page.on("pageerror", lambda _: unexpected.append("page error"))
         page.goto(origin + "/assistant")
@@ -94,6 +153,7 @@ class InlineWordDownloads(unittest.TestCase):
             chooser.value.set_files([{"name": FILENAME, "mimeType": "text/plain", "buffer": data}])
         expect(page.locator("#chatFiles li")).to_have_count(3)
         self.assertEqual(links(thread), [])
+        early = EarlyWordLinkSnapshot(self, thread)
         page.locator("#prompt").fill("生成两份 Word：核对「负责人」")
         page.get_by_role("button", name="发送附件任务", exact=True).click()
 
@@ -103,7 +163,15 @@ class InlineWordDownloads(unittest.TestCase):
         self.assertRegex(task or "", r"^[a-f0-9]{32}$")
         titles = ("原文核对报告", "待复核清单")
         downloads = card.locator('a[download]')
-        expect(downloads.first).to_be_visible()
+        try:
+            expect(downloads.first).to_be_visible()
+        except AssertionError as failure:
+            failure.add_note(f"Word race stages: HTTP={sends}; preterminal/commit/returned={early.observation()}")
+            raise
+        state, committed, returned_after_commit = early.observation()
+        self.assertIn(state, {"queued", "running"})
+        self.assertTrue(committed and returned_after_commit, "old snapshot did not cross the real Word commit")
+        self.assertEqual(sends, [("register", 201), ("upload", 200), ("upload", 200), ("upload", 200)])
         expect(downloads).to_have_count(2)
         self.assertEqual(links(thread), [{"task_id": task, "state": "complete", "inline": True, "word_pair": True}])
         blobs = []

@@ -169,8 +169,21 @@ class Tests(unittest.TestCase):
             self.assertEqual(400,self.http(port,'POST','/api/tasks',{'expected':0,'instruction':'ask'})[0])
             t=self.new(port)
             self.assertEqual(403,self.http(port,'GET','/api/tasks',headers={'Host':'other.invalid'})[0])
-            self.assertEqual(403,self.http(port,'POST',t+'/start',{}, {'Origin':'https://other.invalid'})[0])
-            self.assertEqual(415,self.http(port,'POST','/api/tasks',{}, {'Content-Type':'text/plain'})[0])
+            unchanged = self.http(port, "GET", t)[1]
+            cases = (
+                (t + "/start", {"Origin": "https://other.invalid"}, 403, "不允许跨站请求。"),
+                ("/api/tasks", {"Content-Type": "text/plain"}, 415, "需要 application/json。"),
+            )
+            for route, fields, expected, error in cases:
+                with self.subTest(rejection=expected):
+                    # These are header-only decisions before the service reads JSON.
+                    # Declare the usual two-byte body and wait for the exact
+                    # rejection first; don't race socket close with unread body bytes.
+                    status, body, _ = self.http(port, "POST", route,
+                                                headers={"Content-Length": "2", **fields})
+                    self.assertEqual((status, body), (expected, {"error": error}))
+                    self.assertEqual(unchanged, self.http(port, "GET", t)[1])
+            self.assertEqual(1, len(self.http(port, "GET", "/api/tasks")[1]["tasks"]))
             self.assertEqual(400,self.file(port,t,0,b'raw','abc.pdf')[0])
             self.assertEqual(400,self.file(port,t,1,b'\x00x','abc.txt')[0])
             self.assertEqual(400,self.file(port,t,2,b'x','../abc.txt')[0])

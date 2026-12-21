@@ -7,7 +7,10 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import sqlite3
+from shutil import which
+from subprocess import run
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
@@ -143,6 +146,38 @@ class WordPairWorkbench(TestCase):
             self.assertEqual(db.execute("SELECT outcome FROM assistant_task_alerts").fetchall(), [("complete",)])
             self.assertEqual(db.execute("SELECT event_id,filename,digest FROM files ORDER BY seq").fetchall(),
                              [(f"{RID}:{i}", f["filename"], f["sha256"]) for i, f in enumerate(sources)])
+        self.inference.assert_not_called()
+
+    def test_served_chat_recovers_when_detail_completes_before_link_projection(self):
+        node = which("node")
+        if not node:
+            self.skipTest("Node is needed to execute the served linked-task script")
+        entered, release = Event(), Event()
+        original = WordPairRequest.outputs
+
+        def delayed_output(request, *args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("synthetic projection fixture did not release")
+            return original(request, *args, **kwargs)
+
+        with patch.object(WordPairRequest, "outputs", delayed_output), running_service(self.db) as port:
+            owner, other = self.thread(port), self.thread(port)
+            task, _ = self.batch(port, owner)
+            try:
+                for i in range(len(DOCS)):
+                    self.upload(port, task, i)
+                self.assertTrue(entered.wait(5))
+                stale = self.links(port, owner)
+                self.assertEqual(stale, [{"task_id": task, "state": "running", "inline": True}])
+            finally:
+                release.set()
+            self.result(port, task)
+            script = Path(__file__).parent / "evidence" / "browser" / "test_word_pair_link_projection.cjs"
+            result = run([node, str(script), str(port), owner, other, task, json.dumps(stale)],
+                         capture_output=True, text=True, encoding="utf-8", timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("terminal projection race checked", result.stdout)
         self.inference.assert_not_called()
 
     def test_failed_pair_insert_rolls_back_success_state_and_notice(self):

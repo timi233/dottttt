@@ -325,7 +325,13 @@ async function loadLinkedTasks(thread){
   }
   const reconciled=reconcileChatResume(thread,rows);
   if(reconciled||JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
-  if(rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
+  // Detail may reach a terminal state after task-links was read. Fetch that
+  // projection again: only it can authorize the original conversation's
+  // download links. A terminal detail is not proof the projection is current.
+  const linksStillChanging=links.some((link,i)=>link.inline===true&&(
+   ['queued','running'].includes(link.state)||
+   (link.state==='collecting'&&['complete','failed'].includes(rows[i].state))));
+  if(linksStillChanging||rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
    linkedTaskTimer=setTimeout(()=>void loadLinkedTasks(thread),850);
  }catch{/* The current conversation remains usable without task availability. */}
 }

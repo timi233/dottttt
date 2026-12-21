@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import unittest
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, expect, sync_playwright
 
 from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE
 from mobile_readonly_protocol import CLAIM_ROUTE, COOKIE_NAME, REDEEM_ROUTE
@@ -63,8 +63,57 @@ class ActualPairingPageTLS(unittest.TestCase):
 
     def press_claim(self, page, host, token):
         page.locator("#invite").fill(token)
-        with page.expect_response(lambda r: r.url == host.origin + CLAIM_ROUTE) as response:
-            page.get_by_role("button", name="下一步：核对配对码").tap()
+        target = host.origin + CLAIM_ROUTE
+        stage, started, status, network, script_error = "tap", 0, None, "none", False
+
+        def matches(request):
+            return request.url == target and request.method == "POST"
+
+        def on_request(request):
+            nonlocal started
+            if matches(request):
+                started += 1
+
+        def on_response(response):
+            nonlocal status
+            if matches(response.request):
+                status = response.status
+
+        def on_failed(request):
+            nonlocal network
+            if matches(request):
+                reason = request.failure or ""
+                network = reason if host_evidence._NET_ERROR.fullmatch(reason) else "request-failed"
+
+        def on_page_error(_error):
+            nonlocal script_error
+            script_error = True
+
+        observers = (("request", on_request), ("response", on_response),
+                     ("requestfailed", on_failed), ("pageerror", on_page_error))
+        for name, listener in observers:
+            page.on(name, listener)
+        try:
+            with page.expect_response(lambda r: r.url == target) as response:
+                page.get_by_role("button", name="下一步：核对配对码").tap()
+                stage = "response"
+        except BrowserTimeout:
+            # Only fixed phases, scalar status/counts, and Chromium error classes.
+            # The original TimeoutError may include the browser's call details.
+            phases = {
+                "正在向电脑核对邀请…": "checking",
+                "没能确认邀请是否有效。它可能已经用过，请生成新邀请再试。": "unavailable",
+                "邀请无法使用。如果原配对已失效，可以先清除再试；已配对则可直接打开续聊。": "denied",
+            }
+            try:
+                phase = phases.get(page.locator("#pair-status").text_content(timeout=300), "other")
+            except BrowserError:
+                phase = "unreadable"
+            raise AssertionError(f"pair claim stage={stage}; phase={phase}; started={started}; "
+                                 f"status={status}; network={network}; script_error={script_error}") from None
+        finally:
+            for name, listener in observers:
+                page.remove_listener(name, listener)
         result = response.value
         self.assertEqual(result.headers["cache-control"], "no-store")
         expect(page.locator("#invite")).to_have_value("")
