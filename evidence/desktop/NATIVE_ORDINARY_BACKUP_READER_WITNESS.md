@@ -19,3 +19,26 @@
 单提交、已固定源码 blob、干净工作树时可运行。只使用镜像已有 x64 Python
 3.12/3.13。没有手动 dispatch、重试、旧工作流重跑、依赖下载、模型调用或结果文件。
 这份候选的可移植测试使用真实 SQLite 和临时合成数据，不当作 Win32 验收。
+
+## 845db50 观察器绑定故障
+
+原生作业 156505485949 的合成夹具完成，随后返回 reader_native_scope / binding。
+在合成 ctypes 组件上，真实 user_sid() 的令牌关闭路径让 CloseHandle 原样接收
+wintypes.HANDLE。读取证据观察器此前把它也当作 CreateFileW 返回的整数文件句柄
+做集合查找，因不可哈希而产生同样的阶段与类别。修复只让观察器将成功关闭的
+整数选中文件句柄纳入统计，原始关闭调用、NTFS、ACL、文件 ID、产品读与拒绝均不变。
+纯 Windows 路径回归核对驱动器根和祖先精确拼写；异用户路径、reparse 或替换文件
+身份仍拒绝。未在原生重跑，不填写原生通过。
+
+## 纠正观察器后的独立一次性候选
+
+唯一允许的直接父提交为 845db50d30a25493c44aaa8d391a99b921667ae4，
+指定标题和准确七文件清单；历史工作流和结果不变，不复跑旧作业。
+同提交的提醒端点与浏览器原始 socket 回归只是独立测试夹具，固定源码只供
+完整变更核对，原生读取专用作业不运行浏览器、监听、测试账户或第三方。
+新结果仍只有 fixture_ready 和独立布尔终态/受限失败类别；
+只有真实原生进程返回 selected_backup_reader=true 才能证明新读取器通过。
+
+本地断网合成回归 126/126，含前述原始 socket 的 HTTP/SQLite 夹具。Chromium
+wrapper /usr/bin/chromium 存在，实际二进制 /usr/lib/chromium/chromium 缺失；
+Playwright UI 测试不能启动，未安装或下载，不能记作 Chromium 或 Edge UI 通过。

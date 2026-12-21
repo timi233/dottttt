@@ -1,13 +1,17 @@
 """Conversation drafts and unconfirmed requests stay bound to their own thread."""
+from http.client import RemoteDisconnected
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 from assistant_desktop import AssistantAPI, BASE, thread_path
-from test_task_alerts import running_service
+from evidence.browser.test_keyboard_entry_browser import LostReplyProbe, lose_tracked_turn_reply
+from test_proposal_http import request
+from test_task_alerts import running_httpd
 
 
 class ConversationDraftScopeBrowser(unittest.TestCase):
@@ -16,7 +20,8 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         if not chrome:
             self.skipTest("set CHROME to an installed Chromium")
         tmp = Path(self.enterContext(TemporaryDirectory(prefix="conversation-drafts-")))
-        port = self.enterContext(running_service(tmp / "assistant.sqlite"))
+        self.service = self.enterContext(running_httpd(tmp / "assistant.sqlite"))
+        port = self.service.server_port
         self.api = AssistantAPI(port)
         self.a, self.b = [self.api.request(BASE + "/threads", {"title": label})["id"]
                           for label in ("Synthetic scoped A", "Synthetic scoped B")]
@@ -153,30 +158,49 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         original = "Request A was saved before its connection failed"
         unrelated = "A separate message in B"
         path = self.url + thread_path(self.a) + "/turns"
-        attempts, reads = [], []
+        attempts, failures, reads = [], [], []
 
-        def first_writes_but_loses_reply(route):
-            if route.request.method != "POST":
-                return route.continue_()
-            attempts.append(route.request.post_data_json)
-            if len(attempts) == 1:
-                self.assertEqual(route.fetch().status, 200)
-                return route.abort()
-            return route.continue_()
+        def exact_write(request):
+            return request.method == "POST" and request.url == path
+
+        def requested(request):
+            if exact_write(request):
+                attempts.append(request.post_data_json)
+
+        def failed(request):
+            if exact_write(request):
+                failures.append(True)
 
         def first_status_fails(route):
             reads.append(route.request.url)
             route.fulfill(status=503, json={"error": "Synthetic status interruption"})
 
-        self.page.route(path, first_writes_but_loses_reply)
+        self.page.on("request", requested)
+        self.page.on("requestfailed", failed)
         self.page.route(path + "/*", first_status_fails)
-        self.prompt.fill(original)
-        self.page.keyboard.press("Control+Enter")
-        expect(self.page.locator("#notice")).to_contain_text("不要重复发送")
-        expect(self.page.locator("#send")).to_be_enabled()
-        expect(self.prompt).to_have_value(original)
-        self.assertEqual(len(attempts), 1)
-        self.assertEqual(reads, [path + "/" + attempts[0]["id"]])
+        probe = LostReplyProbe()
+        # There is only one browser POST socket. Lose its exact response
+        # after the actual commit, not after a separate Playwright API call.
+        with lose_tracked_turn_reply(self.service, self.a, commit=True, probe=probe) as wire:
+            self.prompt.fill(original)
+            self.page.keyboard.press("Control+Enter")
+            try:
+                # A passive banner may change. This warning belongs to the
+                # current composer and must survive until the exact receipt.
+                expect(self.page.locator("#turnReceiptStatus")).to_contain_text("不要重复发送")
+                expect(self.page.locator("#checkTurnReceipt")).to_be_enabled()
+                expect(self.page.locator("#send")).to_be_enabled()
+                expect(self.prompt).to_have_value(original)
+            except AssertionError as error:
+                error.add_note(f"Original turn POSTs={len(attempts)}, browser failures={len(failures)}, "
+                               f"wire phases={[label for label, _ in wire]!r}, status reads={len(reads)}, "
+                               f"page errors={len(self.errors)}; {probe.snapshot()}")
+                raise
+        [first] = attempts
+        self.assertEqual(failures, [True])
+        self.assertEqual(reads, [path + "/" + first["id"]])
+        self.assertEqual([label for label, _ in wire],
+                         ["dispatched", "receipt-ready", "socket-close-without-response"])
         self.assertEqual(self.users(self.a), [original])
 
         self.select("Synthetic scoped B")
@@ -192,9 +216,43 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         expect(self.prompt).to_have_value("")
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(failures, [True])
+        self.assertEqual(reads, [path + "/" + first["id"]])
+        expect(self.page.locator("#checkTurnReceipt")).to_be_hidden()
         self.assertEqual(self.users(self.a), [original])
         self.assertEqual(self.users(self.b), [unrelated])
         self.assertFalse(self.errors)
+
+
+class ScopedReplayWire(unittest.TestCase):
+    def test_lost_committed_original_has_one_message_after_explicit_replay(self):
+        with TemporaryDirectory(prefix="scoped-replay-wire-") as tmp, running_httpd(
+                Path(tmp) / "assistant.sqlite") as server:
+            port = server.server_port
+            api = AssistantAPI(port)
+            a, b = [api.request(BASE + "/threads", {"title": "Same synthetic title"})["id"]
+                    for _ in range(2)]
+            path_a, path_b = thread_path(a) + "/turns", thread_path(b) + "/turns"
+            original = {"id": str(uuid4()), "text": "Synthetic original"}
+            other = {"id": str(uuid4()), "text": "Synthetic separate conversation"}
+            # The same fault window used by the browser causes a real
+            # post-commit socket disconnect; it is over before explicit retry.
+            with lose_tracked_turn_reply(server, a, commit=True) as wire:
+                with self.assertRaises(RemoteDisconnected):
+                    request(port, path_a, original)
+                self.assertEqual([phase for phase, value in wire],
+                                 ["dispatched", "receipt-ready", "socket-close-without-response"])
+            receipt = wire[1][1]
+            self.assertEqual(receipt["id"], original["id"])
+            self.assertEqual(request(port, path_b, other)[0], 200)
+            code, resumed = request(port, path_a, original)
+            self.assertEqual(code, 200)
+            self.assertEqual(resumed["turn"]["id"], original["id"])
+            self.assertEqual(resumed["turn"]["user_message"]["id"], receipt["message_id"])
+            for thread, payload in ((a, original), (b, other)):
+                rows = api.request(thread_path(thread))["messages"]
+                self.assertEqual([row["text"] for row in rows if row["role"] == "user"], [payload["text"]])
+                self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
 
 
 if __name__ == "__main__":

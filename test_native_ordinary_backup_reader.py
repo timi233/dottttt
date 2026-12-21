@@ -1,17 +1,20 @@
 """Source acceptance controls proved independently of hosted Windows."""
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 import copy
 import ctypes as C
 from ctypes import wintypes as W
 import io
 import json
 import os
+from pathlib import PureWindowsPath
 import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from evidence.desktop import native_ordinary_backup_reader as candidate
+from mobile_windows_private_acl import _DIRECTORY, _REPARSE, _Native
+from mobile_windows_private_workspace import _held_creation_parent, _held_vendor
 import test_native_fresh_owned_runtime as prior_tests
 import windows_ordinary_backup as producer
 
@@ -104,6 +107,39 @@ class NativeReaderAdmission(unittest.TestCase):
             db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
             self.assertEqual(db.execute('PRAGMA query_only').fetchone(), (1,))
             self.assertEqual(db.execute('SELECT * FROM abi_probe').fetchone(), (23,))
+
+    def test_exact_windows_root_and_ancestors_match_unmodified_native_traversal(self):
+        vendor = PureWindowsPath(r'C:\Users\fixture\AppData\Local\Dottttt')
+        allowed = {str(vendor), *(str(p) for p in vendor.parents)}
+        opened, closed = [], []
+        sid = 'S-1-5-21-1-2-3-1001'
+
+        def open_directory(path, *, read_acl):
+            self.assertIn(path, allowed)
+            opened.append((path, read_acl))
+            return len(opened)
+
+        def fixed_ntfs(drive):
+            self.assertEqual(drive, vendor.anchor)
+            self.assertEqual(len(drive), 3)
+            return True
+
+        def close(handle):
+            closed.append(handle)
+            return True
+
+        api = SimpleNamespace(fixed_ntfs=fixed_ntfs, user_sid=lambda: sid, open_directory=open_directory,
+                              info=lambda h: (_DIRECTORY, 1), final=lambda h: '\\\\?\\' + opened[h - 1][0],
+                              identity=lambda h: (99, h), close=close,
+                              _security_parts=lambda h, *, max_aces: (sid, 4, [(0, 0x1F01FF, sid)]))
+        for parent, hold in ((vendor.parent, _held_creation_parent), (vendor, _held_vendor)):
+            with hold(api, parent, checked_close=True, create_right=4) as (owner, volume, recheck):
+                self.assertEqual((owner, volume), (sid, 99))
+                recheck()
+        parents = list(map(str, reversed(vendor.parents)))
+        self.assertEqual([p for p, _ in opened], parents + parents + [str(vendor)])
+        self.assertEqual([i for i, (_p, acl) in enumerate(opened) if acl], [len(parents) - 1, len(opened) - 1])
+        self.assertEqual(len(closed), len(opened))
 
     def test_no_operator_paths_or_restore_flag(self):
         for flag in ('--profile', '--backup', '--restore', '--skip-profile-preflight'):
@@ -231,3 +267,88 @@ class PortableReader(unittest.TestCase):
         attempted.assert_called_once()
         exercise.assert_not_called()
         self.assertFalse(self.native.paths)
+
+    def test_native_typed_token_is_closed_but_not_counted_as_a_selected_file(self):
+        # Use actual _Native.user_sid() with synthetic token calls and the
+        # real observer. Do not ask the host OS for a token or file identity.
+        api = self.native
+        token_value, pointer = 0xA11C, 0x5010
+        real_close = api.close
+        token_closes = []
+
+        def open_token(_process, rights, handle):
+            self.assertEqual(rights, 8)
+            handle._obj.value = token_value
+            return True
+
+        def token_info(handle, info, buffer, size, length):
+            self.assertEqual((type(handle), handle.value, info), (W.HANDLE, token_value, 1))
+            length._obj.value = C.sizeof(C.c_void_p)
+            if buffer is None:
+                self.assertEqual(size, 0)
+                return False
+            C.cast(buffer, C.POINTER(C.c_void_p))[0] = pointer
+            return True
+
+        def canonical_sid(raw):
+            self.assertEqual(raw, pointer)
+            return self.sid
+
+        def close(handle):
+            if type(handle) is W.HANDLE:
+                token_closes.append(handle.value)
+                return True
+            return real_close(handle)
+
+        @contextmanager
+        def anchor(native, path, **opts):
+            self.assertEqual(_Native.user_sid(native), self.sid)
+            with self._anchor(native, path, **opts) as facts:
+                yield facts
+
+        with (patch.object(api, '_process', return_value=17, create=True),
+              patch.object(api, '_token', side_effect=open_token, create=True),
+              patch.object(api, '_token_info', side_effect=token_info, create=True),
+              patch.object(api, '_canonical_sid', side_effect=canonical_sid, create=True),
+              patch.object(api, 'close', side_effect=close),
+              patch.object(candidate.reader, '_held_creation_parent', anchor),
+              patch.object(candidate.reader, '_held_vendor', anchor)):
+            candidate._run(api, self.profile)
+        self.assertEqual(token_closes, [token_value, token_value])
+        self.assertEqual(self.share_probes, [False, True, False])
+        self.assertFalse(api.paths)
+
+    def test_observer_refuses_unreviewed_profile_before_native_folder_open(self):
+        def wrong_profile(api, vendor, leaf):
+            wrong = vendor.parent.parent / 'foreign-profile' / vendor.name / leaf
+            api.open_directory(str(wrong), read_acl=True)
+
+        with (patch.object(candidate.reader, '_selected', side_effect=wrong_profile),
+              patch.object(self.native, 'open_directory', wraps=self.native.open_directory) as opened,
+              self.assertRaisesRegex(candidate.ReaderEvidenceError, '^reader_scope$')):
+            candidate._run(self.native, self.profile)
+        self.assertTrue(all('foreign-profile' not in args[0] for args, _kw in opened.call_args_list))
+        self.assertFalse(self.native.paths)
+
+    def test_selected_reparse_or_different_file_identity_is_never_read(self):
+        candidate._fixture(self.profile.vendor)
+        exercise = candidate._exercise
+        selected = self.profile.vendor / candidate._CHOSEN / candidate._APP
+        info, identity = self.native.info, self.native.identity
+
+        def attributes(handle):
+            attrs, links = info(handle)
+            return ((attrs | _REPARSE) if self.native.paths[handle] == selected else attrs, links)
+
+        def different_identity(handle):
+            volume, key = identity(handle)
+            return (volume, key + 10000) if self.native.paths[handle] == selected else (volume, key)
+
+        for method, behavior, error in (('info', attributes, candidate.ReaderDiagnostic),
+                                         ('identity', different_identity, candidate.ReaderEvidenceError)):
+            with (self.subTest(method=method), patch.object(self.native, method, side_effect=behavior),
+                  patch.object(self.native, 'read_image', wraps=self.native.read_image) as contents,
+                  self.assertRaises(error)):
+                exercise(self.native, self.profile)
+            contents.assert_not_called()
+            self.assertFalse(self.native.paths)

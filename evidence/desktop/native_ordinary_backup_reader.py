@@ -275,7 +275,10 @@ def _exercise(native, profile):
 
         def closed(handle):
             success = witness('reader_native_close', close, handle)
-            if success and handle in active:
+            # CreateFileW's c_void_p result is an integer. user_sid() also
+            # calls CloseHandle, with a typed, unhashable ctypes token HANDLE.
+            # Forward both; count only the selected integer file handles.
+            if success and type(handle) is int and handle in active:
                 active.remove(handle)
                 seen['closed'].append(handle)
             return success

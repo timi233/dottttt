@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timezone
 from http.client import HTTPConnection
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from assistant_store import AssistantStore, utc
 from assistant_desktop import AssistantAPI as DesktopClient
 from mobile_policy import plan_request
 from mobile_projection import dashboard_projected, MobileProjectionScope
+from server import Workbench
 from test_proposal_http import local_app, request
 
 
@@ -103,6 +105,8 @@ class ThreadReminderTests(unittest.TestCase):
             self.assertEqual(api.handle("GET", path), {"alerts": []})
             self.assertTrue(all(r["state"] == "scheduled" for r in store.reminders()))
             store.tick(DUE)
+            expected = {"alerts": store.thread_alerts(self.a)}
+            self.assertEqual([alert["message_id"] for alert in expected["alerts"]], [self.first["message_id"]])
             self.assertIsNone(plan_request("GET", path, session_verified=True,
                                           origin_acceptable=True, thread_allowed=lambda _: True))
             scope = MobileProjectionScope(session_verified=True, thread_ids=frozenset({self.a}))
@@ -111,9 +115,30 @@ class ThreadReminderTests(unittest.TestCase):
             for val in (None, "", "0" * 32):
                 with self.assertRaises(ValueError):
                     store.thread_alerts(val)
-        # This Windows-hosted fixture once reached its existing startup
-        # deadline during Workbench initialization, before any assertion.
+        def reminder_state():
+            with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+                return tuple(db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() for table in (
+                    "assistant_threads", "assistant_messages", "assistant_local_proposals",
+                    "assistant_reminders", "assistant_alerts"))
+
+        before = reminder_state()
+        # This case replays already-due reminder state, not first-run
+        # Workbench DDL. Finish the unrelated, empty attachment schema once
+        # on the same disposable database, with no worker or listener. The
+        # real child still takes its usual lease, runs startup and serves
+        # within the unchanged local_app deadline. Cold start is separate.
+        with closing(Workbench(self.db, _defer_worker=True)) as prepared:
+            self.assertIsNone(prepared.worker.ident)
+
+        self.assertEqual(reminder_state(), before)
         with local_app(self.db, observe_slow_startup=True) as port:
+            # The warm-up owner closed. The actual serving child must now
+            # hold its own ordinary Workbench lease; a stub cannot pass.
+            lease = self.db.with_name(self.db.name + ".service-lock")
+            with closing(sqlite3.connect(lease, timeout=0)) as contender:
+                with self.assertRaises(sqlite3.OperationalError) as denied:
+                    contender.execute("BEGIN IMMEDIATE")
+                self.assertEqual(denied.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
             self.assertEqual(request(port, path, {"dismiss": True})[0], 400)
             self.assertEqual(request(port, path + "?thread=" + self.b)[0], 400)
             self.assertEqual(request(port, route("0" * 32) + "/alerts")[0], 400)
@@ -125,8 +150,11 @@ class ThreadReminderTests(unittest.TestCase):
                     response = conn.getresponse()
                     self.assertEqual(response.status, status)
                     self.assertEqual(response.getheader("Cache-Control"), "no-store")
-                    if status != 200:
+                    if status == 200:
+                        self.assertEqual(json.loads(response.read()), expected)
+                    else:
                         self.assertNotIn(self.first["message_id"].encode(), response.read())
+        self.assertEqual(reminder_state(), before)
 
     def test_timed_followup_completion_and_cancellation_do_not_affect_other_threads(self):
         with closing(AssistantStore(self.db)) as store, patch(
