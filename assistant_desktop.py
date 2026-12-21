@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
-from assistant_store import MEMORY_CHANGED, memory_match
+from assistant_store import MEMORY_CHANGED, PROPOSAL_ID, memory_match
 from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI
 from docx_evidence import read_docx
 from inbox import _filename
@@ -530,6 +530,54 @@ def row_text(row):
     return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
 
 
+def _proposal_record(row, thread, original=None):
+    """Only render a local proposal from this thread; verify any settled receipt."""
+    def match(rx, value):
+        return isinstance(value, str) and rx.fullmatch(value) is not None
+
+    def timestamp(value):
+        try:
+            stamp = datetime.fromisoformat(value)
+            return stamp.utcoffset() is not None
+        except (TypeError, ValueError):
+            return False
+
+    if (not isinstance(row, dict) or not match(_TASK_ID, thread) or row.get("thread_id") != thread
+            or not match(PROPOSAL_ID, row.get("id")) or not match(_TASK_ID, row.get("message_id"))
+            or row.get("kind") not in ("reminder", "followup")):
+        return False
+    data = row.get("payload")
+    if (not isinstance(data, dict) or not isinstance(data.get("text"), str) or not data["text"].strip()
+            or not timestamp(row.get("created_at")) or not timestamp(row.get("expires_at"))):
+        return False
+    timed = row["kind"] == "reminder" or "due_at" in data
+    keys = {"text"} | ({"next_step"} if row["kind"] == "followup" else set()) | ({"due_at"} if timed else set())
+    if set(data) != keys or ("next_step" in data and not (isinstance(data["next_step"], str) and data["next_step"].strip())):
+        return False
+    if timed:
+        if (not timestamp(data["due_at"]) or not timestamp(row.get("preview_local_time"))
+                or datetime.fromisoformat(data["due_at"]) != datetime.fromisoformat(row["preview_local_time"])):
+            return False
+    elif row.get("preview_local_time") is not None:
+        return False
+    if original is not None and any(row.get(k) != original.get(k) for k in
+            ("id", "thread_id", "message_id", "kind", "created_at", "expires_at", "payload", "preview_local_time")):
+        return False
+    state, rec = row.get("state"), row.get("receipt")
+    if state == "pending" or (state == "expired" and rec is None):
+        return rec is None
+    if (state not in ("approved", "rejected", "expired") or not isinstance(rec, dict)
+            or rec.get("state") != state or not match(PROPOSAL_ID, rec.get("id")) or not timestamp(rec.get("decided_at"))):
+        return False
+    if state != "approved":
+        return all(k in rec and rec[k] is None for k in ("target_id", "target_kind", "reminder_id"))
+    if rec.get("target_kind") != row["kind"] or not match(_TASK_ID, rec.get("target_id")) or "reminder_id" not in rec:
+        return False
+    if row["kind"] == "reminder":
+        return rec["reminder_id"] == rec["target_id"]
+    return match(_TASK_ID, rec["reminder_id"]) if timed else rec["reminder_id"] is None
+
+
 def _chat_alert_key(row):
     if (not isinstance(row, dict) or row.get("state") != "unread"
             or any(k in row for k in ("task_id", "kind", "rule_id"))):
@@ -678,6 +726,8 @@ class AssistantWindow:
         self.proposal_reject = ttk.Button(actionbar, text="不创建",
                                           command=lambda: self.decide_chat_proposal("reject"))
         self.proposal_reject.pack(side="left", padx=(6, 0))
+        self.proposal_check = ttk.Button(actionbar, text="核对本机记录", command=self.check_chat_proposal)
+        self.uncertain_proposals = {}
         self.proposal_next = ttk.Button(actionbar, text="下一项", command=self.cycle_chat_proposal)
         self.proposal_next.pack(side="left", padx=6)
         self.chat_proposals = []
@@ -1156,7 +1206,7 @@ class AssistantWindow:
         self.attachment_notices.pop(identifier, None)
         self._paint_chat_attachments()
 
-    def _attachment_visit_current(self, identifier, revision):
+    def _thread_visit_current(self, identifier, revision):
         from tkinter import TclError
         if (getattr(self, "_attachment_selection_revision", None) != revision
                 or self.chat_id != identifier):
@@ -1177,12 +1227,12 @@ class AssistantWindow:
         if not frozen or {"send", "attach-read"} & self.active:
             return
         revision = self._attachment_selection_revision
-        if not self._attachment_visit_current(identifier, revision):
+        if not self._thread_visit_current(identifier, revision):
             return
         proceed = messagebox.askyesno(
             "解锁附件草稿", "修改后再次发送将创建新任务。原任务若已存在，仍保留已收到的附件，不会自动取消。\n\n"
                           "只想恢复原任务时，请用「重试同一任务」。仍要修改吗？", parent=self.root)
-        if (proceed and self._attachment_visit_current(identifier, revision)
+        if (proceed and self._thread_visit_current(identifier, revision)
                 and self.attachment_pending.get(identifier) is frozen):
             self.attachment_pending.pop(identifier)
             self.attachment_notices.pop(identifier, None)
@@ -1266,7 +1316,7 @@ class AssistantWindow:
         # A native dialog pumps Tk events. Coming back to the same thread ID
         # does not revive file selection or confirmation from the old visit.
         revision = self._attachment_selection_revision
-        if not self._attachment_visit_current(identifier, revision):
+        if not self._thread_visit_current(identifier, revision):
             return
         index = 0
         if len(rows) > 1:
@@ -1284,7 +1334,7 @@ class AssistantWindow:
         self._select_chat_resume_files(rows[index], (), revision)
 
     def _chat_resume_current(self, candidate, revision):
-        return (self._attachment_visit_current(candidate.thread_id, revision)
+        return (self._thread_visit_current(candidate.thread_id, revision)
                 and self.chat_id not in self.attachment_pending
                 and self.snapshot.get("inline_attachments_enabled") is True
                 and candidate in self.attachment_resume_rows.get(self.chat_id, ())
@@ -1623,7 +1673,11 @@ class AssistantWindow:
                                      before=self.compose, side="bottom", pady=(4, 0))
         checking_turn = pending_turn is not None and ("tracked-status", pending_turn.operation) in self.active
         self.turn_receipt_button.configure(state="disabled" if turn_busy or checking_turn else "normal")
-        proposal_state = "disabled" if "decide-proposal" in self.active else "normal"
+        item = self.chat_proposals[self.proposal_index] if self.chat_proposals else {}
+        unknown = (self.chat_id, item.get("id")) in self.uncertain_proposals
+        busy_proposal = bool({"decide-proposal", "check-proposal"} & self.active)
+        proposal_state = "normal" if item.get("state") == "pending" and not unknown and not busy_proposal else "disabled"
+        self.proposal_check.configure(state="normal" if unknown and not busy_proposal else "disabled")
         self.proposal_approve.configure(state=proposal_state)
         self.proposal_reject.configure(state=proposal_state)
 
@@ -1942,19 +1996,38 @@ class AssistantWindow:
             if self.chat_id != identifier or version != self.proposal_version:
                 return
             selected = self.chat_proposals[self.proposal_index]["id"] if self.chat_proposals else None
-            self.chat_proposals = [item for item in doc.get("proposals", [])
-                                   if item.get("state") == "pending"]
+            self.chat_proposals = self.visible_chat_proposals(identifier, doc)
             self.proposal_index = next((i for i, item in enumerate(self.chat_proposals)
                                         if item.get("id") == selected), 0)
             self.render_chat_proposal()
         self.run(("proposal-list", version),
                  lambda: self.api.request(thread_path(identifier) + "/proposals"), loaded)
 
+    def visible_chat_proposals(self, thread, doc):
+        guarded = [row for (owner, _), row in self.uncertain_proposals.items() if owner == thread]
+        guard_ids = {row["id"] for row in guarded}
+        rows = doc.get("proposals") if isinstance(doc, dict) else None
+        if not isinstance(rows, list):
+            return guarded
+        ids = [row.get("id") for row in rows if isinstance(row, dict)]
+        valid = [r for r in rows if _proposal_record(r, thread) and ids.count(r["id"]) == 1 and r["id"] not in guard_ids]
+        pending = [r for r in valid if r["state"] == "pending"]
+        # Only the most recent recorded outcome when no decision needs input.
+        return guarded + pending or [r for r in valid if r["state"] in ("approved", "rejected")][:1]
+
     def render_chat_proposal(self):
         if not self.chat_proposals:
             self.proposal_frame.pack_forget()
             return
         item = self.chat_proposals[self.proposal_index]
+        unknown = (self.chat_id, item["id"]) in self.uncertain_proposals
+        label = "决定待核对" if unknown else {"pending": "待确认", "approved": "已确认", "rejected": "已拒绝"}[item["state"]]
+        self.proposal_frame.configure(text=label + " · 仅本机")
+        if unknown:
+            self.proposal_check.pack(side="left", before=self.proposal_next)
+        else:
+            self.proposal_check.pack_forget()
+        self.update_controls()
         payload = item["payload"]
         lines = ["创建本机提醒" if item["kind"] == "reminder" else "记录本机跟进",
                  payload["text"]]
@@ -1965,6 +2038,12 @@ class AssistantWindow:
             lines.append("提醒时间：" + exact.replace("T", " ", 1))
         else:
             lines.append("不设置提醒时间")
+        if unknown:
+            lines.append("决定待核对；核对只读取原提议，不会重复提交。")
+        elif item["state"] == "approved":
+            lines.append("已创建提醒 · 回执已保存" if item["kind"] == "reminder" else "已记录跟进 · 回执已保存")
+        elif item["state"] == "rejected":
+            lines.append("已拒绝，没有创建事项。")
         if len(self.chat_proposals) > 1:
             lines.append(f"第 {self.proposal_index + 1}／{len(self.chat_proposals)} 项")
         self.proposal_text.set("\n".join(lines))
@@ -1977,23 +2056,84 @@ class AssistantWindow:
             self.proposal_index = (self.proposal_index + 1) % len(self.chat_proposals)
             self.render_chat_proposal()
 
-    def decide_chat_proposal(self, decision):
-        if not self.chat_id or not self.chat_proposals:
+    def check_chat_proposal(self):
+        if not self.chat_proposals or {"decide-proposal", "check-proposal"} & self.active:
             return
-        thread_id = self.chat_id
-        identifier = self.chat_proposals[self.proposal_index]["id"]
+        shown = self.chat_proposals[self.proposal_index]
+        thread = self.chat_id
+        key = (thread, shown["id"])
+        visit = self._attachment_selection_revision
+        original = self.uncertain_proposals.get(key)
+        if original is None or not self._thread_visit_current(thread, visit):
+            return
         def done(doc):
-            if self.chat_id != thread_id:
+            if self.uncertain_proposals.get(key) is not original or not self._thread_visit_current(thread, visit):
                 return
-            state = (doc.get("proposal") or {}).get("state")
-            self.status.set({"approved": "已创建，可在提醒或跟进中查看。",
-                             "rejected": "已拒绝，没有创建事项。",
-                             "expired": "提议已过期，没有创建事项。"
-                             }.get(state, "请刷新核对本机状态。"))
-            self.load_chat_proposals(thread_id)
+            rows = doc.get("proposals") if isinstance(doc, dict) else None
+            matches = [r for r in rows if isinstance(r, dict) and r.get("id") == key[1]] if isinstance(rows, list) else []
+            if len(matches) != 1 or not _proposal_record(matches[0], thread, original):
+                self.status.set("仍未核对到原提议；没有重新提交。")
+                return
+            del self.uncertain_proposals[key]
+            self.proposal_version += 1
+            self.chat_proposals = self.visible_chat_proposals(thread, doc)
+            self.proposal_index = 0
+            self.render_chat_proposal()
+            self.status.set({"approved": "已核对：本机已批准。", "rejected": "已核对：本机已拒绝。",
+                             "pending": "仍待确认；没有重新提交。", "expired": "已过期；未创建事项。"}[matches[0]["state"]])
             self.refresh()
-        self.run("decide-proposal", lambda: self.api.request(thread_path(thread_id) + "/proposals",
-                 {"id": identifier, "decision": decision}), done, notice="正在保存本机决定…")
+        self.run("check-proposal", lambda: self.api.request(thread_path(thread) + "/proposals"), done,
+                 on_error=lambda _: self.status.set("仍未能核对本机决定。")
+                 if self._thread_visit_current(thread, visit) else None)
+
+    def decide_chat_proposal(self, decision):
+        if (decision not in ("approve", "reject") or not self.chat_id or not self.chat_proposals
+                or {"decide-proposal", "check-proposal"} & self.active):
+            return
+        thread = self.chat_id
+        shown = self.chat_proposals[self.proposal_index]
+        if not _proposal_record(shown, thread) or shown["state"] != "pending":
+            return
+        key = (thread, shown["id"])
+        visit = self._attachment_selection_revision
+        if key in self.uncertain_proposals or not self._thread_visit_current(thread, visit):
+            return
+        self.proposal_version += 1
+        def uncertain(_):
+            self.uncertain_proposals[key] = shown
+            if not self._thread_visit_current(thread, visit):
+                # Never repaint another visit with the first visit's reply.
+                if self.chat_id == thread:
+                    self.load_chat_proposals(thread)
+                return
+            self.proposal_version += 1
+            self.chat_proposals = [shown] + [r for r in self.chat_proposals if r["id"] != key[1]]
+            self.proposal_index = 0
+            self.render_chat_proposal()
+            self.status.set("决定未确认，请先核对本机记录。")
+        def done(doc):
+            row = doc.get("proposal") if isinstance(doc, dict) else None
+            if (not _proposal_record(row, thread, shown) or doc.get("status") != "decided"
+                    or row["state"] not in ("approved" if decision == "approve" else "rejected", "expired")
+                    or row["receipt"] is None):
+                uncertain(None)
+                return
+            if not self._thread_visit_current(thread, visit):
+                # Never repaint another visit with the first visit's reply.
+                if self.chat_id == thread:
+                    self.load_chat_proposals(thread)
+                return
+            self.proposal_version += 1
+            self.chat_proposals = self.visible_chat_proposals(thread, {"proposals": [row] +
+                [r for r in self.chat_proposals if r["id"] != key[1]]})
+            self.proposal_index = 0
+            self.render_chat_proposal()
+            self.status.set({"approved": "已创建，可在提醒或跟进中查看。", "rejected": "已拒绝，没有创建事项。",
+                             "expired": "提议已过期，没有创建事项。"}[row["state"]])
+            self.load_chat_proposals(thread)
+            self.refresh()
+        self.run("decide-proposal", lambda: self.api.request(thread_path(thread) + "/proposals",
+                 {"id": key[1], "decision": decision}), done, on_error=uncertain, notice="正在保存本机决定…")
 
     def load_history(self, identifier, *, ready_notice="会话已就绪。", on_error=None):
         self.history_number += 1
