@@ -260,3 +260,8 @@ jobs:
           $env:PYTHONPATH = $PWD.Path
           python -B -c "import unittest; suite=unittest.defaultTestLoader.loadTestsFromNames(['evidence.browser.test_word_check_reuse_browser.WordCheckReuseBrowser','evidence.browser.test_word_check_receipt_browser.WordCheckReceiptBrowser','evidence.browser.test_word_paragraph_locator_browser.WordParagraphLocatorBrowser']); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 3 and not result.skipped else 1)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Source browser evidence; this does not exercise the installed EXE.
+      - name: Verify inline Word selection and exact-original resume with Edge
+        if: ${{ !cancelled() && (steps.mobile_edge.outcome == 'success' || steps.mobile_edge.outcome == 'failure') }}
+        timeout-minutes: 3
+        run: python -B -m evidence.browser.run_inline_word_browser

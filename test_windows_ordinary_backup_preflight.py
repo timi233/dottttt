@@ -40,6 +40,17 @@ class ReadOnlySelection(unittest.TestCase):
     def test_frozen_schema_of_real_producer_and_redacted_aggregate(self):
         self.assertEqual(asdict(self.check()), {'conversations': 2, 'messages': 2})
 
+    def test_previous_backup_is_still_readable_but_same_name_inexact_table_is_not(self):
+        before = self.main.read_bytes()
+        self.assertEqual(asdict(self.check(before)), {'conversations': 2, 'messages': 2})
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.deserialize(before)
+            db.execute('DROP TABLE workbench_word_pairs')
+            self.assertEqual(asdict(self.check(db.serialize())), {'conversations': 2, 'messages': 2})
+            db.execute('CREATE TABLE workbench_word_pairs(task_id TEXT PRIMARY KEY, first BLOB)')
+            with self.assertRaises(ValueError):
+                self.check(db.serialize())
+
     def test_exact_schema_not_just_table_names(self):
         with closing(sqlite3.connect(self.main)) as db:
             db.execute('CREATE INDEX additional_local_index ON assistant_threads(title)')

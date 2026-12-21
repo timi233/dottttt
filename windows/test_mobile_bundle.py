@@ -107,6 +107,7 @@ class TestMobileBundle(unittest.TestCase):
         self.assertIn("attachment_numeric_comparison", ATTACHMENT_MODULES)
         self.assertIn("attachment_version_changes", ATTACHMENT_MODULES)
         self.assertTrue({"xlsx_intake", "xlsx_query"} <= set(ATTACHMENT_MODULES))
+        self.assertTrue({"paired_docx", "record_word_pair"} <= set(ATTACHMENT_MODULES))
         for purpose, modules in (("model setting", LOCAL_MODEL_MODULES), ("attachment", ATTACHMENT_MODULES)):
             for missing in modules:
                 wrong = (f"Contents of 'Dottttt.exe' (PKG/CArchive):\n {missing}\n"

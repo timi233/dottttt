@@ -12,7 +12,7 @@ from mobile_windows_app_preflight import _AppNative, _clean_header, _reviewed_pa
 from mobile_windows_private_acl import _FileInfo, _INVALID_HANDLE, _local_shape, _private_sddl
 from mobile_windows_private_workspace import _APP, _checked_close, _held_creation_parent, _held_vendor, _local_vendor
 from windows_ordinary_backup import _BACKUP_NAME, _COPY_SECONDS, _MAX_BYTES, _MUST_BE_EMPTY, _backup_leaf, _schema
-from windows_ordinary_backup_schema import V1
+from windows_ordinary_backup_schema import V1, V2
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +101,7 @@ def _validated_image(image, check_time):
                     * db.execute("PRAGMA page_count").fetchone()[0] != len(image))
                 or db.execute("PRAGMA main.user_version").fetchone() != (0,)
                 or db.execute("PRAGMA main.application_id").fetchone() != (0,)
-                or _schema(db) != V1):
+                or _schema(db) not in (V1, V2)):
             raise ValueError("unsupported ordinary schema")
         if (any(db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone()
                 for table in _MUST_BE_EMPTY)

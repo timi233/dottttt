@@ -29,6 +29,7 @@ from weakref import WeakSet
 
 from inbox import Inbox, MAX_FILES, _filename, _NativeAttachmentReservation, _scope_key
 from result_export import render_markdown
+from record_word_pair import (WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, RecordedWordPair, WordPairRequest)
 from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
@@ -58,6 +59,7 @@ TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))
 SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
+CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
 CHAT_ATTACHMENT_RECOVERY_LIMIT = 8
 _SHA256_HEX = re.compile(r"[a-f0-9]{64}\Z")
@@ -156,6 +158,9 @@ def _inline_manifest(files, expected):
 
 def desktop_lookup(instruction, *, expected=None):
     """Only desktop attachment tasks, during validation and after restart."""
+    pair = WordPairRequest.parse(instruction, expected=expected)
+    if pair is not None:
+        return pair
     mention = MentionSearch.parse(instruction)
     if mention is not None:
         return mention
@@ -275,6 +280,12 @@ class _NativeAttachmentPort:
         self._take = take
 
 
+def _word_pair_binding(source, result, first, second):
+    manifest = ("desktop-word-pair/1", *source, result,
+                hashlib.sha256(first).hexdigest(), hashlib.sha256(second).hexdigest())
+    return hashlib.sha256(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).digest()
+
+
 def _chronology_binding(key, kind, result):
     # Bind the cue to the exact result bytes (including the ordered manifest)
     # and task. This detects mismatched records, not arbitrary database rewrites.
@@ -364,6 +375,13 @@ class Workbench:
             tag TEXT NOT NULL CHECK(length(tag)=64),
             task_id TEXT NOT NULL UNIQUE REFERENCES workbench_word_checks(task_id),
             PRIMARY KEY (source_task_id,tag))""")
+        self.db.execute(f"""CREATE TABLE IF NOT EXISTS workbench_word_pairs(
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_chat_batch_requests(batch_id),
+            assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id),
+            binding BLOB NOT NULL CHECK(typeof(binding)='blob' AND length(binding)=32),
+            first BLOB NOT NULL CHECK(typeof(first)='blob' AND length(first) BETWEEN 1 AND {WORD_PAIR_MAX_BYTES}),
+            second BLOB NOT NULL CHECK(typeof(second)='blob' AND length(second) BETWEEN 1 AND {WORD_PAIR_MAX_BYTES}),
+            CHECK(first<>second))""")
         self.db.execute(TASK_ALERT_SCHEMA)
         # SQLite writes the terminal result and its notification in one
         # transaction. Retrying or opening the inbox never emits a second
@@ -818,6 +836,73 @@ class Workbench:
         if self.db.execute("SELECT 1 FROM assistant_threads WHERE id=?", (thread_id,)).fetchone() is None:
             raise Problem(404, "找不到这个助理会话。")
 
+    def _word_pair_source(self, db, key, *, thread=None):
+        """One committed, first-party local batch; never a manual task link or phone/import."""
+        row = db.execute("""SELECT w.id, b.scope, w.thread, l.assistant_thread_id, r.request_id,
+                       r.instruction_sha256, b.instruction, r.expected, r.manifest,
+                       w.outcome, CASE WHEN length(CAST(w.result AS BLOB))<=32768 THEN w.result END AS result, w.error
+            FROM workbench_tasks w
+            JOIN workbench_chat_task_links l ON l.task_id=w.id
+            JOIN assistant_threads t ON t.id=l.assistant_thread_id
+            JOIN workbench_chat_batch_requests r
+              ON r.batch_id=w.id AND r.assistant_thread_id=l.assistant_thread_id
+            JOIN batches b ON b.id=w.id AND b.state='queued' AND b.expected=r.expected
+            JOIN outbox o ON o.batch_id=b.id
+            WHERE w.id=? AND (? IS NULL OR l.assistant_thread_id=?)
+              AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 1024
+              AND length(CAST(r.manifest AS BLOB)) BETWEEN 2 AND 16384
+              AND r.expected BETWEEN 2 AND 8
+              AND NOT EXISTS (SELECT 1 FROM workbench_feishu_jobs f WHERE f.id=b.id)
+              AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations n WHERE n.batch_id=b.id)""",
+                         (key, thread, thread)).fetchone()
+        if row is None:
+            return None
+        source = tuple(row)[:9]
+        task, scope, owner, conversation, rid, digest, instruction, expected, manifest = source
+        if (not all(type(value) is str and TASK_ID.fullmatch(value) for value in (task, owner, conversation, rid))
+                or scope != _scope_key(self.scope(owner))
+                or type(instruction) is not str or hashlib.sha256(instruction.encode("utf-8")).hexdigest() != digest):
+            return None
+        try:
+            if WordPairRequest.parse(instruction, expected=expected) is None:
+                return None
+            entries = _inline_manifest(json.loads(manifest, object_pairs_hook=_unique_json_object), expected)
+        except (Problem, ValueError, TypeError, RecursionError):
+            return None
+        current = db.execute("""SELECT scope,event_id,filename,digest
+            FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (key, expected + 1)).fetchall()
+        if len(current) != expected or any(
+                tuple(file) != (scope, f"{rid}:{i}", entries[i]["filename"], entries[i]["sha256"])
+                for i, file in enumerate(current)):
+            return None
+        return source, row["outcome"], row["result"], row["error"]
+
+    def _read_word_pair(self, db, thread, key):
+        row = db.execute("""SELECT binding,first,second FROM workbench_word_pairs
+             WHERE task_id=? AND assistant_thread_id=?
+               AND length(first) BETWEEN 1 AND ? AND length(second) BETWEEN 1 AND ?""",
+                          (key, thread, WORD_PAIR_MAX_BYTES, WORD_PAIR_MAX_BYTES)).fetchone()
+        if row is None:
+            return None
+        saved = self._word_pair_source(db, key, thread=thread)
+        binding, first, second = row
+        if (saved is None or saved[1] != "complete" or type(saved[2]) is not str or saved[3] is not None
+                or type(first) is not bytes or type(second) is not bytes or first == second
+                or binding != _word_pair_binding(saved[0], saved[2], first, second)):
+            return None
+        return first, second
+
+    def chat_word_result(self, thread, key, slot):
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                pair = self._read_word_pair(self.db, thread, key)
+                if pair is None or slot not in (1, 2):
+                    raise Problem(404, "在这个会话中找不到完整的 Word 交付物。")
+                return pair[slot - 1]
+            finally:
+                self.db.rollback()
+
     def chat_task_links(self, thread_id):
         with self.lock:
             # Use a single read snapshot for the thread and its linked task IDs.
@@ -838,6 +923,9 @@ class Workbench:
                     value = {"task_id": row["task_id"], "state": row["state"]}
                     if row["inline"]:
                         value["inline"] = True
+                    if row["inline"] and row["state"] == "complete" and self._read_word_pair(
+                            self.db, thread_id, row["task_id"]) is not None:
+                        value["word_pair"] = True
                     rows.append(value)
             finally:
                 self.db.rollback()
@@ -992,6 +1080,8 @@ class Workbench:
         with self.lock:
             thread = uuid4().hex
             expected, instruction = payload.get("expected"), payload.get("instruction")
+            if isinstance(instruction, str) and WordPairRequest.parse(instruction, expected=expected) is not None:
+                raise Problem(400, "请在本机助理原会话中添加附件并发送双 Word 任务。")
             text_draft = None
             if type(expected) is int and expected == 0:
                 if isinstance(instruction, str):
@@ -1332,6 +1422,18 @@ class Workbench:
                 raise Problem(400, str(exc)) from None
         if lookup is not None and not task["files"]:
             raise Problem(400, "查原文字段需要至少一份附件；不会调用模型。")
+        # Do not turn arbitrary model output, a manually linked or imported
+        # job, or a phone claim into a document-delivery result.
+        explicit_pair = WordPairRequest.parse(task["instruction"], expected=task["expected"])
+        pair_source = None
+        if explicit_pair is not None:
+            with self.lock:
+                saved = self._word_pair_source(self.db, key)
+            if (saved is None or saved[1:] != ("running", None, None) or type(lookup) is not WordPairRequest
+                    or scope != self.scope(saved[0][2])
+                    or any(Path(f["filename"]).suffix.lower() not in {".txt", ".log", ".md"} for f in task["files"])):
+                raise Problem(409, "双 Word 仅支持原会话内已收齐的 TXT、LOG 或 MD 批次。")
+            pair_source = saved[0]
         spreadsheets = any(is_xlsx(f["filename"]) for f in task["files"])
         documents = any(is_docx(f["filename"]) for f in task["files"])
         if (spreadsheets or documents) and (reservation is not None or scope != self.scope(scope[3])):
@@ -1395,6 +1497,13 @@ class Workbench:
             expected = task["expected"] if task["expected"] is not None else len(task["files"])
             if task["state"] != "queued" or task["ready"] != expected:
                 raise Problem(409, "附件清单尚未收齐，未发布字段结果。")
+            if pair_source is not None:
+                try:
+                    outputs, pending = lookup.outputs(key, expected=expected)
+                except ValueError:
+                    raise Problem(409, "无法完整生成两份 Word；未发布任何文件。") from None
+                text = f"双 Word 任务：原文核对报告、待复核清单（{pending} 项待复核）。从原会话查找下载。"
+                return {"mode": "literal-fields", "text": text, "files": manifest}, RecordedWordPair(pair_source, outputs)
             if isinstance(lookup, DocxFields):
                 text, citations = lookup.output(expected=expected)
                 word_result = {"mode": "literal-fields", "text": text, "files": manifest}
@@ -1471,7 +1580,16 @@ class Workbench:
             self.lock.release()
 
     def _settle_terminal(self, key, state, result, error, projection=None):
-        cue = None
+        cue = pair = None
+        if isinstance(projection, RecordedWordPair):
+            assert state == "complete" and type(result) is str and error is None
+            source = projection.source
+            first, second = projection.files
+            assert (first.task_id, second.task_id, first.slot, second.slot, first.title, second.title) == (
+                key, key, 1, 2, *WORD_PAIR_TITLES)
+            pair = (source[3], _word_pair_binding(source, result, first.content, second.content),
+                    first.content, second.content)
+            projection = None
         if isinstance(projection, ChronologyFormatCue):
             assert state == "complete" and type(result) is str and error is None
             cue = (projection.value, _chronology_binding(key, projection.value, result))
@@ -1481,11 +1599,21 @@ class Workbench:
             # The existing transition and alert trigger also apply to
             # mobile results. A late worker can never overwrite a terminal
             # row, republish an alert or replace a committed projection.
+            if pair is not None:
+                saved = self._word_pair_source(db, key, thread=pair[0])
+                if saved is None or saved[0] != source:
+                    raise sqlite3.IntegrityError("word pair scope changed")
+                if saved[1:] == ("complete", result, None):
+                    return self._read_word_pair(db, pair[0], key) == pair[2:]
+                if saved[1:] != ("running", None, None):
+                    return False
             count = db.execute("""
                 UPDATE workbench_tasks SET outcome=?,result=?,error=?
                 WHERE id=? AND outcome='running'
             """, (state, result, error, key)).rowcount
             if count == 1:
+                if pair is not None:
+                    db.execute("INSERT INTO workbench_word_pairs VALUES(?,?,?,?,?)", (key, *pair))
                 if projection is not None:
                     db.execute("INSERT INTO workbench_mobile_literal_results VALUES(?,?)", (key, projection))
                 if cue is not None:
@@ -1504,7 +1632,7 @@ class Workbench:
                     and (tuple(hint) if hint is not None else None) == cue)
 
         def store(db):
-            if projection is None and cue is None:
+            if projection is None and cue is None and pair is None:
                 return settle(db)  # Ordinary tasks retain the autocommit transition.
             # The terminal state, existing alert and safe projection become
             # visible together, or none are published.
@@ -1562,6 +1690,10 @@ class Workbench:
             try:
                 self._settle_terminal(key, state, result, err, projection)
             except sqlite3.IntegrityError:
+                if isinstance(projection, RecordedWordPair):
+                    # Whole pair, completion status and success alert have rolled back.
+                    self._settle_terminal(key, "failed", None, "两份 Word 未完整保存，未发布任何文件。")
+                    continue
                 if isinstance(projection, ChronologyFormatCue):
                     # An optional UI cue must not discard the original report.
                     # The first transaction, including its alert, rolled back.
@@ -1624,6 +1756,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def download_chat_word(self, slot, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        self.send_header("Content-Disposition", f"attachment; filename=document-{slot}.docx")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except ConnectionError:
+            self.close_connection = True
+
     def download_xlsx(self, name, body):
         # The validated basename is never written to disk by the service.
         # Fixed ASCII fallback; percent encoding keeps all names out of headers.
@@ -1655,6 +1802,7 @@ class Handler(BaseHTTPRequestHandler):
             match = TASK_ROUTE.fullmatch(self.path)
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
             chat_batch = CHAT_ATTACHMENT_BATCH_ROUTE.fullmatch(self.path)
+            chat_word = CHAT_WORD_RESULT_ROUTE.fullmatch(self.path)
             word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
             if self.command == "GET":
                 if word_check:
@@ -1674,6 +1822,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not approved:
                         raise Problem(404, "找不到已批准的交付物。")
                     return self.download_markdown(approved["text"].encode("utf-8"), "approved-output.md")
+                if chat_word:
+                    site = self.headers.get_all("Sec-Fetch-Site", [])
+                    if site and site != ["same-origin"]:
+                        raise Problem(403, "请从本机助理原会话下载。")
+                    thread, key, raw_slot = chat_word.groups()
+                    slot = int(raw_slot) if raw_slot in ("1", "2") else 0
+                    return self.download_chat_word(slot, wb.chat_word_result(thread, key, slot))
                 if chat_links:
                     return self.reply(200, wb.chat_task_links(chat_links[1]))
                 if chat_batch:

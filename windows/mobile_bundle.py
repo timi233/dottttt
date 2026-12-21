@@ -47,7 +47,8 @@ TRUSTED_MODULES = (
 LOCAL_MODEL_MODULES = ("desktop_local_model_settings", "desktop_local_model_dialog", "desktop_local_model_probe")
 ATTACHMENT_MODULES = ("attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
                       "attachment_mentions", "attachment_numeric_comparison", "attachment_version_changes", "literal_fields",
-                      "docx_evidence", "openqa_publication", "result_export", "xlsx_intake", "xlsx_query")
+                      "docx_evidence", "openqa_publication", "paired_docx", "record_word_pair",
+                      "result_export", "xlsx_intake", "xlsx_query")
 WEB_ASSETS = ("web.html", "assistant_web.html")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 _ENROLLED_EXPERIMENT_PREFIXES = ("mobile_enrolled_", "mobile_native_enrolled_")

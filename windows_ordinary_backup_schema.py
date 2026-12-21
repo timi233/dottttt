@@ -1,4 +1,4 @@
-"""Frozen schema of the 0e25f6f ordinary source backup, no data or authority.
+"""Frozen schemas of audited ordinary source backups, no data or authority.
 
 Compared as complete tuples (including SQL and implicit indexes); an update to
 the producer requires an explicit new format review, not a runtime schema guess.
@@ -79,3 +79,16 @@ V1 = (
     ('table', 'workbench_word_checks', 'workbench_word_checks', 'CREATE TABLE workbench_word_checks(\n            task_id TEXT PRIMARY KEY REFERENCES workbench_tasks(id),\n            source_task_id TEXT NOT NULL REFERENCES workbench_tasks(id),\n            instruction TEXT NOT NULL,\n            UNIQUE(source_task_id,instruction))'),
     ('trigger', 'workbench_terminal_alert', 'workbench_tasks', "CREATE TRIGGER workbench_terminal_alert\n            AFTER UPDATE OF outcome ON workbench_tasks\n            WHEN OLD.outcome = 'running' AND NEW.outcome IN ('complete', 'failed')\n            BEGIN\n                INSERT INTO assistant_task_alerts(id,task_id,outcome,text,created_at,state)\n                SELECT 'task:' || NEW.id, NEW.id, NEW.outcome,\n                       CASE WHEN NEW.outcome='complete' THEN '任务结果已就绪' ELSE '任务未完成' END\n                        || ' · ' || substr(trim(b.instruction), 1, 72),\n                       strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000+00:00', 'unread'\n                FROM batches b WHERE b.id=NEW.id\n                ON CONFLICT(task_id) DO NOTHING;\n            END"),
 )
+
+# V2 adds local, finalized Word outputs only. The ordinary read-only chat
+# projection continues to deny reads of this table and does not export it.
+V2 = tuple(sorted((*V1,
+    ('index', 'sqlite_autoindex_workbench_word_pairs_1', 'workbench_word_pairs', None),
+    ('table', 'workbench_word_pairs', 'workbench_word_pairs', "CREATE TABLE workbench_word_pairs(\n"
+     "            task_id TEXT PRIMARY KEY NOT NULL REFERENCES workbench_chat_batch_requests(batch_id),\n"
+     "            assistant_thread_id TEXT NOT NULL REFERENCES assistant_threads(id),\n"
+     "            binding BLOB NOT NULL CHECK(typeof(binding)='blob' AND length(binding)=32),\n"
+     "            first BLOB NOT NULL CHECK(typeof(first)='blob' AND length(first) BETWEEN 1 AND 131072),\n"
+     "            second BLOB NOT NULL CHECK(typeof(second)='blob' AND length(second) BETWEEN 1 AND 131072),\n"
+     "            CHECK(first<>second))"),
+), key=lambda item: (item[0], item[1])))

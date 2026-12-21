@@ -1,0 +1,61 @@
+"""One explicit desktop-only request for two independent, verified reports."""
+from dataclasses import dataclass
+import re
+
+from attachment_evidence_packet import EvidencePacket
+from paired_docx import WordSection, render_word_pair
+
+WORD_PAIR_EXAMPLE = "生成两份 Word：核对「负责人」"
+_PREFIX = "生成两份 Word"
+_COMMAND = re.compile(r"生成两份 Word[：:] *核对「([^「」]{1,48})」[。]?")
+WORD_PAIR_TITLES = ("原文核对报告", "待复核清单")
+WORD_PAIR_MAX_BYTES = 128 * 1024  # paired_docx has the tighter input bounds.
+_ACTION = {
+    "missing": "请补齐原件中的字段。",
+    "incomplete": "请核对空值、占位或过长内容。",
+    "conflict": "请复核原件内冲突；本次未代选。",
+    "empty_source": "请补交有正文的原件。",
+    "unsupported": "请提供普通正文 UTF-8 TXT、LOG 或 MD，再核对。",
+}
+
+
+@dataclass(frozen=True)
+class RecordedWordPair:
+    # The writer rechecks that the original thread + sealed request still own
+    # this task before the terminal transaction; this is not a public grant.
+    source: tuple
+    files: tuple
+
+
+class WordPairRequest(EvidencePacket):
+    @classmethod
+    def parse(cls, instruction, expected=None):
+        text = instruction.strip()
+        if not text.startswith(_PREFIX):
+            return None
+        match = _COMMAND.fullmatch(text)
+        if (match is None or expected is not None and (type(expected) is not int or not 2 <= expected <= 8)):
+            raise ValueError(f"请添加 2–8 份文本附件，输入：{WORD_PAIR_EXAMPLE}。")
+        return cls(match[1], expected)
+
+    def outputs(self, task_id, *, expected):
+        rows = self.rows(expected=expected)
+        report = [f"逐份核对字段「{self.field}」。仅报告原文，不推断事实。"]
+        followup = [f"以下仅列「{self.field}」待人工复核的项，不是新建待办。"]
+        for row in rows:
+            # Structured witnesses, not a split or duplicate of rendered chat prose.
+            # Unexpected characters fail closed in the bounded Word renderer.
+            label = f"附件 {row.attachment} · {row.filename or '文件名未显示'}"
+            if row.witness is None:
+                action = _ACTION[row.reason]
+                report.append(f"{label}：无法确认可引用的值。")
+                followup.append(f"{label}：{action}")
+            else:
+                hit = row.witness
+                report.append(f"{label} · 第 {hit.line} 行 · 原文字段值：{hit.value}")
+            report.append(f"原件 SHA-256：{row.sha256}")
+        if len(followup) == 1:
+            followup.append("本次没有发现需复核的项；这不代表已核实原文所述事实。")
+        sections = (WordSection(task_id, WORD_PAIR_TITLES[0], tuple(report)),
+                    WordSection(task_id, WORD_PAIR_TITLES[1], tuple(followup)))
+        return render_word_pair(task_id, sections), sum(row.witness is None for row in rows)

@@ -373,6 +373,7 @@ class _PendingChatTurn:
     text: str
     operation: str
     raw: str
+    separate: bool = False
 
 
 def _matches_chat_turn_receipt(doc, thread, operation, text):
@@ -589,7 +590,7 @@ class AssistantWindow:
         ttk.Label(footer, text="Ctrl + Enter 发送").pack(side="left")
         self.send_button = ttk.Button(footer, text="发送", command=self.send)
         self.send_button.pack(side="right")
-        self.chat_only_button = ttk.Button(footer, text="仅聊天", command=lambda: self.send(as_chat=True))
+        self.chat_only_button = ttk.Button(footer, text="仅聊天", command=self.chat_only)
         self.chat_only_button.pack(side="right", padx=(0, 8))
         self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
@@ -1182,7 +1183,14 @@ class AssistantWindow:
         self.send_button.configure(text="重试同一任务" if frozen else ("发送附件任务" if items else "发送"),
                                    state="disabled" if busy else "normal")
         self.new_button.configure(state="disabled" if {"create", "send", "attach-read"} & self.active else "normal")
-        self.chat_only_button.configure(state="disabled" if busy or items else "normal")
+        identifier = self.chat_id
+        separate = self._has_separate_attachment_context(identifier)
+        pending = self.unacknowledged_turns.get(identifier)
+        separate_ready = self._can_send_separate(identifier)
+        chat_label = "重试独立文字…" if pending and pending.separate else "另发文字…"
+        chat_only_ready = separate_ready if separate else not (busy or items or "retry-turn" in self.active)
+        self.chat_only_button.configure(text=chat_label if separate else "仅聊天",
+                                        state="normal" if chat_only_ready else "disabled")
         editable = self.chat_id is not None and not busy and not frozen
         can_attach = editable and self.snapshot.get("inline_attachments_enabled") is True
         self.attach_button.configure(state="normal" if can_attach and len(items) < ATTACHMENT_LIMIT else "disabled")
@@ -1634,7 +1642,7 @@ class AssistantWindow:
                 unknown()
                 return
             del self.unacknowledged_turns[identifier]
-            if (not self.attachment_drafts.get(identifier)
+            if (not pending.separate and not self.attachment_drafts.get(identifier)
                     and self.compose.get("1.0", "end-1c") == pending.raw):
                 self.compose.delete("1.0", "end")
             had_focus = self.root.focus_get() == self.turn_receipt_button
@@ -1651,6 +1659,125 @@ class AssistantWindow:
                      checked, on_error=unknown,
                      notice="正在核对上一条消息是否已保存，不会重新发送。" if manual else None)
 
+    def _has_separate_attachment_context(self, identifier):
+        pending = self.unacknowledged_turns.get(identifier)
+        return bool(identifier and (identifier in self.attachment_pending
+                                    or self.attachment_resume_rows.get(identifier)
+                                    or (pending and pending.separate)))
+
+    def _can_send_separate(self, identifier):
+        pending = self.unacknowledged_turns.get(identifier)
+        return (self._has_separate_attachment_context(identifier)
+                and self.snapshot.get("turn_resume_enabled") is True
+                and not ({"send", "retry-turn", "attach-read"} & self.active)
+                and not self._attachment_resume_dialog
+                and (pending is None or (pending.separate and
+                     ("tracked-status", pending.operation) not in self.active)))
+
+    def chat_only(self):
+        if self._has_separate_attachment_context(self.chat_id):
+            self.send_separate_attachment_message()
+        else:
+            self.send(as_chat=True)
+
+    def _prompt_separate_attachment_text(self, thread_label, previous):
+        from tkinter import simpledialog
+
+        class SeparateText(simpledialog.Dialog):
+            def body(dialog, frame):
+                label = ("上次保存状态未确认。只会按原编号核对或重试同一条文字，不会再发附件。"
+                         if previous else "只发送这里输入的文字，不使用附件、也不清空原来的草稿。")
+                self.ttk.Label(frame, text=thread_label, wraplength=375).pack(anchor="w")
+                self.ttk.Label(frame, text=label, wraplength=375).pack(anchor="w", pady=(4, 8))
+                dialog.entry = self.tk.Text(frame, width=45, height=5, wrap="word", padx=6, pady=6)
+                dialog.entry.pack(fill="both", expand=True)
+                dialog.hint = self.ttk.Label(frame, text="最多 8000 字")
+                dialog.hint.pack(anchor="w", pady=(3, 0))
+                if previous:
+                    dialog.entry.insert("1.0", previous.raw)
+                    dialog.entry.configure(state="disabled")
+                dialog.entry.bind("<Tab>", self.traverse_composer)
+                dialog.entry.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                if self.root.tk.call("tk", "windowingsystem") == "x11":
+                    dialog.entry.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+                # No dialog-level Return binding: on the editor it makes a newline.
+                return dialog.entry
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=(8, 0, 8, 8))
+                label = "重试同一条文字" if previous else "发送文字"
+                self.ttk.Button(bar, text="取消", command=dialog.cancel).pack(side="right")
+                send = self.ttk.Button(bar, text=label, command=dialog.ok)
+                send.pack(side="right", padx=(0, 6))
+                send.bind("<Return>", lambda _event: dialog.ok())
+                dialog.bind("<Escape>", dialog.cancel)
+                bar.pack(fill="x")
+
+            def validate(dialog):
+                raw = dialog.entry.get("1.0", "end-1c")
+                if previous and raw != previous.raw:
+                    return False
+                if not 1 <= len(raw.strip()) <= 8000:
+                    dialog.hint.configure(text="请输入 1 至 8000 字再发送。")
+                    return False
+                dialog.result = raw
+                return True
+
+        return SeparateText(self.root, title="另发一条文字消息").result
+
+    def send_separate_attachment_message(self):
+        identifier = self.chat_id
+        if not self._can_send_separate(identifier):
+            return
+        revision = self._attachment_selection_revision
+        previous = self.unacknowledged_turns.get(identifier)
+        thread = next((row for row in self.thread_rows if row_id(row) == identifier), None)
+        title = brief((thread or {}).get("title") or "未命名会话", 32)
+        self._attachment_resume_dialog = True
+        self.update_controls()
+        try:
+            raw = self._prompt_separate_attachment_text(f"当前会话：{title} · {identifier[:8]}", previous)
+        finally:
+            self._attachment_resume_dialog = False
+            self.update_controls()
+        if (raw is None or self.chat_id != identifier or revision != self._attachment_selection_revision
+                or previous is not self.unacknowledged_turns.get(identifier) or not self._can_send_separate(identifier)):
+            return
+        text = raw.strip()
+        if not 1 <= len(text) <= 8000 or (previous and previous.raw != raw):
+            return
+        # Use the normal tracked text lane, without touching the attachment
+        # composer, batch request, task IDs, proposal side path or file upload.
+        pending = previous or _PendingChatTurn(identifier, text, str(uuid4()), raw, separate=True)
+        path = thread_path(identifier) + "/turns"
+
+        def work():
+            doc = self.api.chat_post(path, {"id": pending.operation, "text": pending.text})
+            if not _matches_chat_turn_receipt(doc, identifier, pending.operation, pending.text):
+                raise ClientError("未能核对独立消息的保存回执。")
+            return doc
+
+        def received(doc):
+            if self.unacknowledged_turns.get(identifier) is pending:
+                del self.unacknowledged_turns[identifier]
+            if self.chat_id == identifier:
+                self.history_number += 1
+                self.write_history(doc.get("messages", []))
+                state = doc["turn"].get("state")
+                reply = "" if state == "complete" else " " + TURN_LABELS.get(state, "请查看回复状态。")
+                self.status.set("已保存独立文字。未发送附件。" + reply)
+                self.load_tracked_turn(identifier)
+            self.update_controls()
+
+        def failed(msg):
+            self.unacknowledged_turns[identifier] = pending
+            self.update_controls()
+            if self.chat_id == identifier:
+                self.status.set(msg + " 请先核对这条独立文字。未发送附件。")
+                self._check_turn_receipt(pending)
+
+        self.run("send", work, received, on_error=failed, notice="正在单独发送文字，不会提交附件…")
+
     def send(self, *, as_chat=False):
         if {"send", "retry-turn", "attach-read"} & self.active:
             return
@@ -1660,6 +1787,10 @@ class AssistantWindow:
         if self.attachment_drafts.get(initial):
             if not as_chat:
                 self.send_chat_attachments(initial, text)
+            return
+        previous = self.unacknowledged_turns.get(initial)
+        if previous and previous.separate:
+            self.status.set("独立消息尚未确认。请先核对，或用「重试独立文字」继续原消息。")
             return
         if not text or len(text) > 8000:
             self.status.set("请输入 1 至 8000 字再发送。")

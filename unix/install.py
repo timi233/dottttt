@@ -44,7 +44,8 @@ MODULES = """
     mobile_outbound_client mobile_outbound_desktop_controls mobile_outbound_https mobile_outbound_identity mobile_outbound_owner mobile_outbound_owner_dialog
     mobile_outbound_runtime mobile_outbound_turn mobile_outbound_workspace mobile_owner_workspace mobile_pairing_dialog mobile_pairing_owner mobile_policy
     mobile_private_phone_network mobile_private_phone_preflight mobile_projection
-    mobile_readonly_protocol mobile_sessions mobile_windows_private_acl openqa_publication result_export server unix_launcher
+    mobile_readonly_protocol mobile_sessions mobile_windows_private_acl openqa_publication
+    paired_docx record_word_pair result_export server unix_launcher
     xlsx_intake xlsx_query
 """.split()
 ASSETS = """

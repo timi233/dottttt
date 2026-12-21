@@ -21,7 +21,7 @@ assistant_reminders assistant_task_alerts assistant_threads assistant_turn_opera
 batches files local_markdown_actions native_attachment_reservations outbox
 workbench_chat_batch_requests workbench_chat_task_links workbench_chronology_format
 workbench_feishu_jobs workbench_mobile_literal_results workbench_tasks
-workbench_word_check_receipts workbench_word_checks
+workbench_word_check_receipts workbench_word_checks workbench_word_pairs
 """.split())
 _MUST_BE_EMPTY = ("assistant_mobile_turn_origins", "native_attachment_reservations",
                   "local_markdown_actions", "workbench_feishu_jobs")
