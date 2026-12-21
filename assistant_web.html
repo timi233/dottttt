@@ -228,11 +228,23 @@ async function findMemory(){
   if(rev===memoryLookupVersion){memoryLookupController=null;$('memLookupRun').disabled=memoryWrites>0}
  }
 }
+function paintEmptyHistory(){
+ const hint=$('messages').firstElementChild;
+ // Loading/error placeholders and actual messages aren't send indicators.
+ if(!hint?.hasAttribute('data-empty-history')||renderedHistory?.thread!==active)return;
+ const pending=unacknowledgedTurns.get(active);
+ const text=pending?.unverified?'上一条消息是否已保存，还未确认。':
+   sending&&pending?'正在等待本机确认消息已保存…':sending?'正在处理当前请求，请稍候。':
+   active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
+ if(hint.textContent!==text)hint.textContent=text;
+}
 function msgList(messages,scroll=false){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
  renderedHistory={thread:active,messages};
  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
- box.replaceChildren();if(!messages.length){box.append(tag('p',active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。','empty'));return}
+ box.replaceChildren();if(!messages.length){
+  const hint=tag('p',null,'empty');hint.setAttribute('data-empty-history','');box.append(hint);paintEmptyHistory();return
+ }
  for(const m of messages){
   const mine=m.role==='user'||m.role==='human',bubble=tag('div',null,'bubble'+(mine?' human':''));
   if(m.role==='user'&&isTaskId(m.id))bubble.dataset.messageId=m.id;
@@ -1687,6 +1699,7 @@ $('chatSeparateSend').onclick=async()=>{
  }
 };
 function paintTurnReceipt(){
+ paintEmptyHistory();
  const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
  const uncertain=unacknowledgedTurns.get(active)?.unverified===true&&state.turn_resume_enabled;
  const checking=checkingTurnReceipt?.thread===active;

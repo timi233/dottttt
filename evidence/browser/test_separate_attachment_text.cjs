@@ -28,6 +28,7 @@ const releaseGate=()=>{
   segment('const validChatFileName=', 'const initialAttach'),
   segment('const trackedLabels=', 'const deciding='),
   segment('async function api(', 'let memoryLookupVersion'),
+  segment('function paintEmptyHistory(', 'function msgList('),
   segment('function moveChatComposer(', 'function validResume('),
   segment('async function select(', 'function drawThreads('),
   segment('function showSavedTurn(', 'const decision='),

@@ -712,6 +712,81 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertFalse(self.errors)
 
     @trace_first_turn
+    def test_pending_first_turn_is_status_not_history(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        turn = re.compile(re.escape(self.url + BASE + "/threads/") + r"[a-f0-9]{32}/turns$")
+        held, writes = [], []
+        def pause_write(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            held.append(route)
+            writes.append(route.request.post_data_json)
+
+        page.route(turn, pause_write)
+        text = "First turn awaiting its receipt"
+        prompt, history = page.locator("#prompt"), page.locator("#messages")
+        prompt.fill(text)
+        try:
+            with page.expect_request(lambda req: req.method == "POST" and turn.fullmatch(req.url)):
+                page.keyboard.press("Control+Enter")
+            expect(history).to_have_text("正在等待本机确认消息已保存…")
+            expect(history.locator(".bubble")).to_have_count(0)
+            expect(prompt).to_have_value(text)
+            expect(page.locator("#send")).to_be_disabled()
+            page.keyboard.press("Control+Enter")
+            thread, = self.api.request(BASE)["threads"]
+            stored = BASE + "/threads/" + thread["id"]
+            self.assertEqual(self.api.request(stored)["messages"], [])
+            self.assertEqual(len(held), 1)
+            held.pop().continue_()
+            expect(history.locator(".human")).to_have_count(1)
+            expect(history.locator(".human p")).to_have_text(text)
+            expect(prompt).to_have_value("")
+            expect(page.locator("#send")).to_be_enabled()
+            rows = [m for m in self.api.request(stored)["messages"] if m["role"] == "user"]
+            self.assertEqual([m["text"] for m in rows], [text])
+            expect(history.locator(".human")).to_have_attribute("data-message-id", rows[0]["id"])
+            self.assertEqual([entry["text"] for entry in writes], [text])
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.abort()
+
+    @trace_first_turn
+    def test_rejected_preflight_returns_to_ordinary_empty_chat(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        prefix = re.escape(self.url + BASE + "/threads/") + r"[a-f0-9]{32}/"
+        writes = []
+        def observe(request):
+            if request.method == "POST" and re.fullmatch(prefix + "turns", request.url):
+                writes.append(request.url)
+
+        def reject_preview(route):
+            if route.request.method == "POST":
+                route.fulfill(status=400, json={"error": "Synthetic preflight rejected"})
+            else:
+                route.continue_()
+
+        page.on("request", observe)
+        page.route(re.compile(prefix + "proposals$"), reject_preview)
+        text = "Rejected before chat submission"
+        page.locator("#prompt").fill(text)
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#proposalNotice")).to_contain_text("Synthetic preflight rejected")
+        expect(page.locator("#send")).to_be_enabled()
+        expect(page.locator("#messages")).to_have_text("会话已就绪。发送第一条消息即可开始。")
+        expect(page.locator("#prompt")).to_have_value(text)
+        thread, = self.api.request(BASE)["threads"]
+        self.assertEqual(self.api.request(BASE + "/threads/" + thread["id"])["messages"], [])
+        self.assertEqual(writes, [])
+        self.assertFalse(self.errors)
+
+    @trace_first_turn
     def test_first_keyboard_send_does_not_wait_for_list_refresh(self):
         page = self.page
         prompt_text = "Synthetic first turn with delayed list"
@@ -807,6 +882,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         expect(page.locator("#prompt")).to_have_value(text)
         thread, = self.api.request(BASE)["threads"]
         self.assertEqual(self.api.request(BASE + "/threads/" + thread["id"])["messages"], [])
+        expect(page.locator("#messages")).to_have_text("上一条消息是否已保存，还未确认。")
         self.assertEqual([a["text"] for a in attempts], [text])
         self.assertFalse(self.errors)
 
@@ -874,6 +950,7 @@ class OrdinaryKeyboardBrowser(TestCase):
         page.locator(f"#threads button[data-thread-id='{other}']").click()
         expect(row).to_be_hidden()
         expect(text).to_have_value("")
+        expect(page.locator("#messages")).to_have_text("会话已就绪。发送第一条消息即可开始。")
         text.fill(second)
         with page.expect_event("requestfailed", predicate=lambda req: turn.fullmatch(req.url), timeout=5000):
             page.keyboard.press("Control+Enter")
