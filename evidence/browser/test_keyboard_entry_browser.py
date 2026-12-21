@@ -203,8 +203,8 @@ def trace_first_turn(test):
     return exercise
 
 
-def step_workbench_clock(page):
-    page.add_init_script("""(() => {
+def step_workbench_clock(page, *, control_deadline=True):
+    script = """(() => {
       const {setInterval, setTimeout, clearTimeout} = window;
       const deadlines = new Map();
       let nextTimer = 0;
@@ -214,6 +214,7 @@ def step_workbench_clock(page):
         window.stepWorkbenchPoll = () => callback(...args);
         return 0;
       };
+      if (!CONTROL_DEADLINE) return;
       window.setTimeout = (callback, delay, ...args) => {
         if (delay !== 8000) return setTimeout(callback, delay, ...args);
         const timer = --nextTimer;
@@ -230,7 +231,8 @@ def step_workbench_clock(page):
         const [[timer, fire]] = deadlines;
         deadlines.delete(timer); fire();
       };
-    })()""")
+    })()"""
+    page.add_init_script(script.replace("CONTROL_DEADLINE", "true" if control_deadline else "false"))
 
 
 def starts_with_existing_records(title, *collecting_tasks):
@@ -256,6 +258,24 @@ def seed_existing_records(db, title, collecting_tasks):
         tasks = tuple(wb.new({"instruction": label, "expected": None})["batch_id"]
                       for label in collecting_tasks)
     return thread, tasks
+
+
+@contextmanager
+def stale_workbench_list(server, newest):
+    """Return a test-only older list view without doing a concurrent DB write."""
+    original = Handler.reply
+
+    def filtered(handler, status, body, *args, **kwargs):
+        if (handler.server is server and handler.command == "GET"
+                and handler.path == "/api/tasks" and status == 200):
+            rows = body["tasks"]
+            if not rows or rows[0]["batch_id"] != newest or sum(row["batch_id"] == newest for row in rows) != 1:
+                raise AssertionError("staged Workbench row was not the unique newest record")
+            body = {**body, "tasks": rows[1:]}
+        return original(handler, status, body, *args, **kwargs)
+
+    with patch.object(Handler, "reply", filtered):
+        yield
 
 
 class ExistingKeyboardRecords(TestCase):
@@ -297,6 +317,25 @@ class ExistingKeyboardRecords(TestCase):
             self.assertEqual([(row["batch_id"], row["instruction"], row["state"])
                               for row in api.request("/api/tasks")["tasks"]],
                              [(unrelated, "Newer decoy", "collecting"), (key, "Hash target", "collecting")])
+
+    def test_poll_view_reveals_one_exact_staged_row_without_a_live_write(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        db = folder / "staged-insertion.sqlite"
+        _, (target, decoy, newest) = seed_existing_records(
+            db, None, ("Exact focus target", "Same-label decoy", "Same-label decoy"))
+        with fixtures.running_httpd(db) as server:
+            api = AssistantAPI(server.server_port)
+            with patch.object(server.workbench, "new", side_effect=AssertionError("unexpected live seed")):
+                with stale_workbench_list(server, newest):
+                    older = api.request("/api/tasks")["tasks"]
+                    self.assertEqual([row["batch_id"] for row in older], [decoy, target])
+                    self.assertEqual(api.request("/api/tasks")["tasks"], older)
+                    # An exact detail GET still sees the precommitted row.
+                    self.assertEqual(api.request("/api/tasks/" + newest)["batch_id"], newest)
+                current = api.request("/api/tasks")["tasks"]
+            self.assertEqual([row["batch_id"] for row in current], [newest, decoy, target])
+            self.assertEqual(current[1:], older)
+            self.assertEqual(current[0]["instruction"], older[0]["instruction"])
 
     def test_fixture_refuses_existing_database_without_touching_it(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -927,23 +966,45 @@ class OrdinaryKeyboardBrowser(TestCase):
             for route in held:
                 route.fulfill(json=self.api.request(BASE))
 
-    @starts_with_existing_records("Synthetic chosen conversation",
-                                  "Exact synthetic attachment", "Unrelated synthetic attachment")
+    @starts_with_existing_records("Synthetic chosen conversation", "Exact synthetic attachment",
+                                  "Unrelated synthetic attachment", "New unrelated task")
     def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
         page = self.page
-        thread, (task, _unrelated) = self.initial_thread, self.initial_tasks
-        page.goto(self.url + "/")
+        thread, (task, unrelated, newest) = self.initial_thread, self.initial_tasks
+        step_workbench_clock(page, control_deadline=False)
+
+        def poll_task_ids(expected):
+            # Run the real scheduled callback with no concurrent seed POST.
+            with page.expect_request_finished(
+                    lambda r: r.url == self.url + "/api/tasks" and r.method == "GET",
+                    timeout=16000) as result:
+                page.evaluate("() => { void window.stepWorkbenchPoll(); }")
+            reply = result.value.response()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual([row["batch_id"] for row in reply.json()["tasks"]], expected)
+            after_paint(page)
+
         target = page.get_by_role("button", name="收集中 · Exact synthetic attachment")
-        expect(target).to_be_visible()
-        tab_to(page, target)
-        original = target.element_handle()
-        y = page.evaluate("window.scrollY")
-        self.poll("/api/tasks")
-        expect(target).to_be_focused()
-        self.assertTrue(original.evaluate('(e) => e === document.activeElement'))
-        self.assertEqual(page.evaluate("window.scrollY"), y)
-        self.poll("/api/tasks", lambda: self.fixture.new_task(self.port, "New unrelated task", expected=None))
-        expect(page.get_by_role("button", name="收集中 · New unrelated task")).to_be_visible()
+        added = page.get_by_role("button", name="收集中 · New unrelated task")
+        # Deliberately serve the stale view until after focus and an unchanged
+        # poll. Narrowly remove the live seed, not the visible list change.
+        with stale_workbench_list(self.service, newest):
+            page.goto(self.url + "/")
+            expect(target).to_be_visible()
+            expect(added).to_have_count(0)
+            tab_to(page, target)
+            original = target.element_handle()
+            y = page.evaluate("window.scrollY")
+            poll_task_ids([unrelated, task])
+            expect(target).to_be_focused()
+            self.assertTrue(original.evaluate('(e) => e === document.activeElement'))
+            self.assertEqual(page.evaluate("window.scrollY"), y)
+            expect(added).to_have_count(0)
+
+        # Restore the unmodified real list response. It must insert a new DOM
+        # row without replacing the actual focused element or changing scope.
+        poll_task_ids([newest, unrelated, task])
+        expect(added).to_be_visible()
         expect(target).to_be_focused()
         self.assertTrue(original.evaluate('(e) => e === document.activeElement'))
         page.keyboard.press("Enter")

@@ -36,13 +36,15 @@ synthetic loopback records. The local gate uses actual X11 Tk (not a packaged
 Windows/macOS app), Chromium, and the offline service, not a real account,
 phone, screen reader, model, IME, or real user files.
 
-The mismatched-turn-receipt and Workbench-focus cases start from an existing
-conversation (and, for Workbench, two unlinked collecting tasks). Their fixture
-uses the production writers on a new synthetic database, closes them, then
-boots the ordinary service. It does not preload any turn, task link, file,
-notification or model response. These pre-boot tasks never enter model
-execution. A separate live-HTTP control still requires real chat/task create
-receipts with their original deadlines and checks the same visible state.
-The task inserted *during* the poll, keyboard link confirmation and final
-readback still use the live service. A pass isolates keyboard behavior; it does
-not establish a Windows timing fix, installed-app readiness or phone support.
+The mismatched-turn-receipt and Workbench-focus cases start from existing
+synthetic records created through the real writers before any server or
+browser starts. The Workbench focus case stages two initial collecting tasks
+and a third unrelated row in the same database. The real list GET initially
+serves a controlled older view without the third task. Both the unchanged
+poll and the unmodified three-row poll run the same real page callback, HTTP
+route and DOM renderer. The test requires that the new row was absent and
+then appears without replacing the focused node, and that keyboard linking
+still acts on the original task. There is no fixture POST during this focus
+check; creation receipts and their original deadlines remain covered by a
+separate live-HTTP test. A pass isolates focus behavior and is not evidence
+of a Windows SQLite timing fix, installed-app readiness or phone support.
