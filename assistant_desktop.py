@@ -622,7 +622,9 @@ class AssistantWindow:
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
         self.chat_title = tk.StringVar(value="开始与本地助手对话")
         ttk.Label(conv, textvariable=self.chat_title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=12, state="disabled")
+        # Let the transcript expand into spare space instead of reserving twelve
+        # lines before the attachment actions and send controls get laid out.
+        self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
         self.history.pack(fill="both", expand=True, pady=7)
         self.proposal_frame = ttk.LabelFrame(conv, text="待确认 · 仅本机", padding=10)
         self.proposal_text = tk.StringVar()
@@ -653,6 +655,22 @@ class AssistantWindow:
         self._init_chat_attachments(conv)
         self.compose = tk.Text(conv, height=4, width=28, wrap="word", padx=6, pady=4, undo=True)
         self.compose.pack(fill="x")
+
+        compact = False
+
+        def fit_chat_height(event):
+            # Keep the two Word actions, a multiline draft and Send reachable
+            # even at the supported minimum window size.
+            nonlocal compact
+            short_pane = event.height < 430
+            if compact == short_pane:
+                return
+            compact = short_pane
+            self.history.configure(pady=2 if compact else 10)
+            self.compose.configure(height=2 if compact else 4)
+            self.attachment_card.configure(height=3 if compact else 4)
+
+        conv.bind("<Configure>", fit_chat_height)
         # Chat text is multiline on Enter, but Tab must reach the other controls.
         self.compose.bind("<Tab>", self.traverse_composer)
         self.compose.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
@@ -797,8 +815,16 @@ class AssistantWindow:
             ttk.Button(self.attachment_word_actions, text=f"保存{title}（Word）…",
                        command=lambda slot=i: self.save_attachment_word(slot))
             for i, title in enumerate(WORD_PAIR_TITLES, 1))
-        for button in self.attachment_word_buttons:
-            button.pack(anchor="w", pady=(2, 0))
+        first, second = self.attachment_word_buttons
+        first.grid(row=0, column=0, sticky="w", pady=(2, 0))
+        second.grid(row=0, column=1, sticky="w", padx=(4, 0), pady=(2, 0))
+
+        def fit_word_buttons(event):
+            stacked = event.width < first.winfo_reqwidth() + second.winfo_reqwidth() + 4
+            second.grid_configure(row=int(stacked), column=0 if stacked else 1,
+                                  padx=(0, 0) if stacked else (4, 0))
+
+        self.attachment_word_actions.bind("<Configure>", fit_word_buttons)
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
@@ -1157,7 +1183,7 @@ class AssistantWindow:
         if not self._current_word_card(context):
             self._show_attachment_widget(self.attachment_word_actions, False)
             return
-        self._show_attachment_widget(self.attachment_word_actions, True, anchor="w")
+        self._show_attachment_widget(self.attachment_word_actions, True, fill="x")
         busy = self.attachment_word_dialog or ("attachment-word", *context[:2]) in self.active
         for button in self.attachment_word_buttons:
             button.configure(state="disabled" if busy else "normal")

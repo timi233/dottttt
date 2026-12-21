@@ -337,7 +337,7 @@ async function loadLinkedTasks(thread){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
- cancelTurnReceipt();clearSeparateText();
+ cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
  const previous=chatFileDraft(),text=$('prompt').value;
@@ -1589,9 +1589,23 @@ $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return
    void refresh().catch(()=>{});
   }
  }finally{button.textContent=label;threadBusy=false;draw()}};
-function clearSeparateText(){
+function clearSeparateText(park=false){
+ const editor=separateEditor,raw=$('chatSeparateText').value;
+ if(editor?.attempt&&!editor.pending){
+  if(park&&raw&&raw.length<=8000&&editor.thread===active&&editor.draft===chatFileDraft()&&
+     editor.draft.attempt===editor.attempt)
+   parkedSeparateTexts.set(editor.attempt,{thread:editor.thread,draft:editor.draft,raw});
+  else parkedSeparateTexts.delete(editor.attempt);
+ }
  separateEditor=null;$('chatSeparateText').value='';$('chatSeparateScope').textContent='';
  $('chatSeparateStatus').textContent='';
+}
+// Page memory only. A different batch, even with the same files and title,
+// cannot inherit a note. A pending send is governed by its receipt instead.
+const parkedSeparateTexts=new WeakMap();
+function retainedSeparateText(draft,attempt){
+ const entry=attempt&&parkedSeparateTexts.get(attempt);
+ return entry&&entry.thread===active&&entry.draft===draft&&draft.attempt===attempt?entry.raw:'';
 }
 function canSendSeparate(thread,pending,draft,attempt){
  return state.ready&&state.turn_resume_enabled===true&&isTaskId(thread)&&thread===active&&
@@ -1605,7 +1619,7 @@ function paintSeparateText(){
  const thread=active,pending=unacknowledgedTurns.get(thread),draft=chatFileDraft(),editor=separateEditor;
  const open=$('chatSeparateOpen'),pane=$('chatSeparatePane'),field=$('chatSeparateText');
  open.hidden=(!pending?.separate&&!draft?.attempt)||state.turn_resume_enabled!==true;
- open.textContent=pending?.separate?'重试独立文字…':'另发文字…';
+ open.textContent=pending?.separate?'重试独立文字…':retainedSeparateText(draft,draft?.attempt)?'继续写独立文字…':'另发文字…';
  open.setAttribute('aria-expanded',String(Boolean(editor)));
  open.disabled=Boolean(editor)||!canSendSeparate(thread,pending,draft,draft?.attempt);
  pane.hidden=!editor;
@@ -1622,8 +1636,9 @@ $('chatSeparateOpen').onclick=()=>{
  separateEditor={thread,pending,draft,attempt};
  const row=state.threads.find(item=>idOf(item)===thread);
  $('chatSeparateScope').textContent='当前会话：'+threadTitle(row)+' · '+thread.slice(0,8)+'。不发送附件，也不清空原草稿。';
- $('chatSeparateText').value=pending?.raw??'';
- $('chatSeparateStatus').textContent=pending?'上次保存状态未确认。再次发送只会使用原消息编号。':'';
+ $('chatSeparateText').value=pending?.raw??retainedSeparateText(draft,attempt);
+ $('chatSeparateStatus').textContent=pending?'上次保存状态未确认。再次发送只会使用原消息编号。':
+  $('chatSeparateText').value?'已找回本页未发送的文字；附件草稿没有改变。':'';
  renderChatFiles();$('chatSeparateText').focus();
 };
 $('chatSeparateText').oninput=paintSeparateText;
@@ -1655,7 +1670,7 @@ $('chatSeparateSend').onclick=async()=>{
   const saved=doc.turn.user_message;
   showSavedTurn(thread,saved);reopenHistory(thread,saved);
   const stateNote=doc.turn.state==='complete'?'':(' '+(trackedLabels[doc.turn.state]||'请查看回复状态。'));
-  say('独立文字已保存。未发送附件。'+stateNote);
+  say('独立文字已保存。本次没有补传附件。'+stateNote);
  }catch{
   if(!current())return;
   pending.unverified=true;
@@ -1698,7 +1713,7 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
   }else if(!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
   const saved=found.turn.user_message;
   showSavedTurn(thread,saved);
-  say('已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
+  say(pending.separate?'已核对：独立文字已经保存，无需重发。本次没有补传附件。':'已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
   return true;
  }catch{return false}
  finally{clearTimeout(deadline)}

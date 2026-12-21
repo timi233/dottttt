@@ -137,6 +137,52 @@ class NativePairedWord(TestCase):
                 self.assertIn(WORD_PAIR_TITLES[1], second["text"])
                 read.assert_not_called()  # simply opening the card does not fetch documents
 
+                # At the default size the old layout hid Send. At 800x600 and
+                # 700x500 it also clipped one or both Word actions.
+                app.compose.insert("1.0", "尚未发送的草稿")
+                app.compose.focus_force()
+                root.update()
+
+                def fully_visible(widget):
+                    self.assertTrue(widget.winfo_viewable(), widget.winfo_name())
+                    self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
+                    self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                    x, y = widget.winfo_rootx(), widget.winfo_rooty()
+                    for dx, dy in ((1, 1), (widget.winfo_width() - 2, widget.winfo_height() - 2)):
+                        self.assertIs(root.winfo_containing(x + dx, y + dy), widget)
+
+                for size in ("990x710", "800x600", "700x500", "990x710"):
+                    with self.subTest(size=size):
+                        root.geometry(size)
+                        root.update()
+                        for widget in (first, second, app.compose, app.send_button):
+                            fully_visible(widget)
+                        self.assertIs(root.focus_get(), app.compose)
+                        self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
+
+                # When the user widens the sidebar, retain both actions as a
+                # stack rather than cutting the second label off horizontally.
+                pane = app.compose.master.master
+                sash = pane.sashpos(0)
+                row = app.attachment_word_actions
+                narrow = max(b.winfo_reqwidth() for b in (first, second)) + 12
+                pane.sashpos(0, sash + row.winfo_width() - narrow)
+                root.update()
+                self.assertGreaterEqual(second.winfo_y(), first.winfo_y() + first.winfo_height())
+                for widget in (first, second):
+                    fully_visible(widget)
+                pane.sashpos(0, sash)
+                root.update()
+                self.assertEqual(first.winfo_y(), second.winfo_y())
+                app.attachment_card.focus_set()
+                root.update()
+                for target in (first, second, app.compose):
+                    root.focus_get().event_generate("<Tab>")
+                    root.update()
+                    self.assertIs(root.focus_get(), target)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "尚未发送的草稿")
+                read.assert_not_called()
+
                 with patch("tkinter.filedialog.asksaveasfilename", return_value=""):
                     first.invoke()
                 read.assert_not_called()

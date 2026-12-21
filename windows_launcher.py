@@ -849,6 +849,8 @@ def main(argv=None):
     if not 1 <= args.port <= 65535:
         p.error("port must be in 1..65535")
     backend = None
+    backend_ready = False
+    failure = None
     try:
         base = os.environ.get("LOCALAPPDATA")
         if not base or not Path(base).is_absolute():
@@ -875,18 +877,32 @@ def main(argv=None):
         backend = Backend(data / "assistant.sqlite", args.port, launch.name, launch.url,
                           _first_ordinary_data=first_ordinary_data)
         port = backend.start()
+        backend_ready = True
         run_gui(port, args.web, phone_setup_context=backend.phone_setup_context, model_setup=(prefs, launch))
     except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
-        note = str(exc)
-        try:
+        if backend_ready:
+            # Toolkit failures may contain private widget values or paths.
+            failure = ("Dottttt · 助手窗口异常", "助手窗口未能正常运行。")
+        else:
             title = exc.title if isinstance(exc, StartupFailure) else "Dottttt 启动失败"
-            messagebox.showerror(title, note)
+            failure = (title, str(exc))
+    finally:
+        if backend is not None:
+            # The error dialog is modal and can remain open indefinitely.
+            # First retire only our own backend, exactly once.
+            try:
+                backend.close()
+            except Exception:
+                if failure is None:
+                    raise
+                title, note = failure
+                failure = (title, note + "\n未能确认本机服务已退出，请勿再次启动或移动数据文件。")
+    if failure is not None:
+        try:
+            messagebox.showerror(*failure)
         except tk.TclError:
             pass
         return 1
-    finally:
-        if backend is not None:
-            backend.close()
     return 0
 
 

@@ -52,7 +52,7 @@ const releaseGate=()=>{
   chatFileDrafts:new Map(),unacknowledgedTurns:new Map(),checkingTurnReceipt:null,historyVersion:0,
   CHAT_FILES_MAX:8,CHAT_FILE_BYTES:256*1024,crypto:{randomUUID:()=>webcrypto.randomUUID(),subtle:webcrypto.subtle},btoa,
   paintTracked(){},draw:()=>host.renderChatFiles(),proposalHint(){},loadLinkedTasks(){},loadTracked(){},loadProposals(){},
-  localActive(){},resetTracked(){},resetProposals(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
+  confirm:()=>true,localActive(){},resetTracked(){},resetProposals(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
   tag:()=>({append(){},setAttribute(){}}),msgList(rows){
    history=rows;
    host.renderedHistory={messages:rows,thread:host.active};
@@ -103,6 +103,22 @@ const releaseGate=()=>{
   open.onclick();assert.equal(plain.value,'');assert.equal(document.activeElement,plain);
   plain.value=text;plain.oninput();assert(!send.disabled);
  }
+ const unsent='  只留在原批次的独立文字\n保留换行  ';
+ prepare(unsent);await host.select(B);
+ assert.equal(plain.value,'');assert(open.hidden);assert.equal(prompt.value,'');
+ prompt.value='同名 B 的独立主草稿';
+ await host.select(A);assert.equal(prompt.value,primary);
+ assert.equal(host.separateEditor,null);assert.equal(plain.value,'');
+ assert.equal(open.textContent,'继续写独立文字…');
+ open.onclick();assert.equal(plain.value,unsent,'unsent independent draft must survive an A/B/A switch');
+ assert.match($('chatSeparateStatus').textContent,/未发送/);
+ assert.equal(prompt.value,primary);assert(!plain.readOnly&&!send.disabled);
+ assert.equal(wire.filter(r=>r.method==='POST').length,attachmentPosts);
+ assert.deepEqual(await users(A),[]);assert.deepEqual(await users(B),[]);
+ assert.deepEqual(await endpoint('/api/tasks/'+attempt.batch),before);
+ $('chatSeparateClose').onclick();
+ await host.select(B);assert.equal(prompt.value,'同名 B 的独立主草稿');
+ await host.select(A);
  prepare('取消这条另发的文字');
  $('chatSeparateClose').onclick();assert.equal(plain.value,'');
  assert.equal(wire.filter(r=>r.method==='POST').length,attachmentPosts);
@@ -115,6 +131,7 @@ const releaseGate=()=>{
  await host.submitChatFiles(true);
  await host.select(B);assert.equal(host.active,A);
  paused.release();await writing;assert.equal(prompt.value,primary);
+ assert(notes.some(s=>s.includes('独立文字已保存。本次没有补传附件。')));
  assert.deepEqual(await users(A),[primary]);assert.deepEqual(await users(B),[]);
  assert.equal(history.filter(x=>x.text===primary).length,1);
 
@@ -132,6 +149,7 @@ const releaseGate=()=>{
  assert.equal(host.unacknowledgedTurns.get(A),unresolved);
  assert.equal(prompt.value,primary);assert(prompt.readOnly);
  await $('checkTurnReceipt').onclick();
+ assert(notes.some(s=>s.includes('独立文字已经保存，无需重发。本次没有补传附件。')));
  assert.equal(host.unacknowledgedTurns.get(A),undefined);
  assert.equal(prompt.value,primary);
 
@@ -158,5 +176,18 @@ const releaseGate=()=>{
  await host.select(B);assert.equal(prompt.value,'另外一个同名会话的草稿');
  await host.select(A);host.state.turn_resume_enabled=false;host.renderChatFiles();
  assert(open.disabled&&open.hidden);open.onclick();assert.equal(host.separateEditor,null);
+ // Discard a parked draft with its batch. Same files, instruction and title
+ // for a new real batch must not restore text from the first attempt.
+ host.state.turn_resume_enabled=true;host.renderChatFiles();
+ prepare('不能跟随重建的批次');await host.select(B);await host.select(A);
+ assert.equal(open.textContent,'继续写独立文字…');
+ $('chatDiscardFiles').onclick();assert.equal(host.chatFileDrafts.get(A),undefined);
+ host.chatFileDrafts.set(A,{thread:A,files:chosen,text:primary,note:'',attempt:null});
+ firstUpload=true;prompt.value=primary;await host.submitChatFiles();
+ const next=host.chatFileDrafts.get(A).attempt;
+ assert.notEqual(next.batch,attempt.batch);assert.notEqual(next.manifest.request_id,attempt.manifest.request_id);
+ assert.equal((await endpoint('/api/tasks/'+next.batch)).ready,2);
+ assert.equal(open.textContent,'另发文字…');open.onclick();assert.equal(plain.value,'');
+ assert.deepEqual(await users(A),[primary,unresolved.text,missed.text]);assert.deepEqual(await users(B),[]);
  console.log('4 text attempts: 3 saved turns; original 2/3 sources, manifest, thread and draft unchanged; stale read refused.');
 })().catch(e=>{console.error(e);process.exitCode=1});

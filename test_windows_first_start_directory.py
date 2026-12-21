@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from threading import current_thread
@@ -167,6 +168,71 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
         self.assertEqual(launcher.main(args), 0)
         self.assertEqual([(v["id"], v["title"]) for v in observed],
                          [(created[0]["id"], "fixture-restore-empty-primary")])
+
+    def test_failed_desktop_releases_own_port_and_store_before_modal(self):
+        # The modal may stay open indefinitely. Check the ordinary entry
+        # point's actual listener and service lease *inside* its notifier.
+        with socket.socket() as probe:
+            port = exclusive(probe)
+        self.gui.side_effect = RuntimeError("private-window-detail")
+
+        def inspect_modal(title, note):
+            available = []
+            with socket.socket() as replacement:
+                if sys.platform == "win32":
+                    replacement.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                try:
+                    replacement.bind(("127.0.0.1", port))
+                    replacement.listen(1)
+                except OSError:
+                    pass
+                else:
+                    available.append("listener")
+            lease = self.data / "assistant.sqlite.service-lock"
+            self.assertTrue(lease.is_file())
+            with closing(sqlite3.connect(lease, timeout=0)) as store:
+                try:
+                    store.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:
+                    pass
+                else:
+                    available.append("service lease")
+                    store.rollback()
+            self.assertEqual(available, ["listener", "service lease"])
+            self.assertIn("窗口", title)
+            self.assertNotIn("private-window-detail", note)
+
+        self.dialog.side_effect = inspect_modal
+        self.assertEqual(launcher.main(["--port", str(port)]), 1)
+        self.dialog.assert_called_once()
+        self.gui.assert_called_once()
+
+    def test_failed_desktop_and_close_preserve_failure_without_claiming_release(self):
+        self.gui.side_effect = RuntimeError("private-window-detail")
+        with patch.object(launcher, "Backend") as factory:
+            backend = factory.return_value
+            backend.start.return_value = 8765
+            backend.close.side_effect = OSError("private-close-detail")
+            self.assertEqual(launcher.main(["--port", "8765"]), 1)
+        backend.close.assert_called_once_with()
+        self.dialog.assert_called_once()
+        title, note = self.dialog.call_args.args
+        self.assertIn("窗口", title)
+        self.assertIn("未能确认本机服务已退出", note)
+        self.assertNotIn("private-", title + note)
+
+    def test_successful_desktop_does_not_swallow_a_close_exception(self):
+        self.gui.side_effect = None
+        with patch.object(launcher, "Backend") as factory:
+            backend = factory.return_value
+            backend.start.return_value = 8765
+            fault = RuntimeError("close not confirmed")
+            backend.close.side_effect = fault
+            with self.assertRaises(RuntimeError) as raised:
+                launcher.main(["--port", "8765"])
+        self.assertIs(raised.exception, fault)
+        backend.close.assert_called_once_with()
+        self.dialog.assert_not_called()
 
     def test_precreated_empty_directory_can_finish_a_normal_first_run(self):
         self.data.mkdir(parents=True)
