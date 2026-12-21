@@ -1,11 +1,13 @@
 """Bounded internal command tests on real, isolated SQLite owner threads."""
 from contextlib import closing, contextmanager
+import dis
 import os
 from pathlib import Path
 from queue import Queue
 import socket
 import sqlite3
 import ssl
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, current_thread
 from time import monotonic, monotonic_ns, sleep
@@ -18,6 +20,77 @@ import server
 import test_mobile_windows_owned_sqlite_scope as storage
 import test_windows_private_first_open_storage as first
 import test_windows_private_workspace_creation as provision
+
+
+# Only frozen test-code labels, never a traceback, SQL text or runtime locals.
+# The owner may have moved on by the time the already-failed assertion samples it.
+_RUN_CODE = m._PrivateOfflineSession._run.__code__
+_WB_SCHEMA = m.Workbench._initialize_schema.__code__
+_OWNER_STAGES = {cls.__init__.__code__: label for cls, label in (
+    (m.Workbench, "workbench constructor"), (server.Inbox, "inbox constructor"),
+    (m.AssistantStore, "assistant constructor"))}
+_OWNER_STAGES.update({
+    _WB_SCHEMA: "workbench schema", server.Inbox._initialize_schema.__code__: "inbox schema",
+    m.AssistantStore._initialize_schema.__code__: "assistant schema",
+    m.Workbench.close.__code__: "workbench close", m.AssistantStore.close.__code__: "assistant close",
+})
+
+
+def _statement_labels():
+    # Match only constant SQL in this reviewed function's bytecode. No source
+    # or statement/arguments from the running database are ever read or logged.
+    # Older Python or an unmapped CALL line simply falls back to "workbench schema".
+    result = {}
+    for ins in dis.get_instructions(_WB_SCHEMA):
+        pos = getattr(ins, "positions", None)
+        if ins.opname != "LOAD_CONST" or type(ins.argval) is not str or not pos:
+            continue
+        sql = ins.argval.lstrip()
+        for prefix, label in (
+                ("PRAGMA foreign_keys=ON", "foreign-key setup"),
+                ("SELECT MAX(rowid)", "batch watermark"),
+                ("CREATE TABLE IF NOT EXISTS ", "table creation"),
+                ("CREATE INDEX IF NOT EXISTS ", "index creation"),
+                ("CREATE TRIGGER IF NOT EXISTS ", "trigger creation"),
+                ("UPDATE workbench_tasks ", "interrupted-task update")):
+            if sql.startswith(prefix) and pos.lineno is not None:
+                result[pos.lineno] = "workbench schema / " + label
+                break
+    return result
+
+
+_WB_STATEMENTS = _statement_labels()
+
+
+def _native_owner_sample(session):
+    unavailable = "owner sample unavailable"
+    if type(session) is not m._PrivateOfflineSession:
+        return unavailable
+    worker = session._thread
+    if type(worker) is not Thread or not worker.is_alive() or worker.ident is None:
+        return unavailable
+    frame = None
+    try:
+        # _current_frames has no per-worker API. Drop its temporary map at
+        # once; only follow the exact, still-live owned thread. No f_locals.
+        frame = sys._current_frames().get(worker.ident)
+        label = None
+        for _ in range(48):
+            if frame is None:
+                break
+            code = frame.f_code
+            if code is _RUN_CODE:
+                return (label or "owner transition") if worker.is_alive() else unavailable
+            if label is None:
+                label = _OWNER_STAGES.get(code)
+                if code is _WB_SCHEMA:
+                    label = _WB_STATEMENTS.get(frame.f_lineno, label)
+            frame = frame.f_back
+        return unavailable
+    except Exception:
+        return unavailable
+    finally:
+        del frame
 
 
 def _wait(call, timeout=6):
@@ -60,7 +133,8 @@ class _Cases:
         session = self._new_session()
         self.addCleanup(self._retire, session)
         observed = _wait(lambda: session.status() if session.status() is not m.SessionState.STARTING else None)
-        self.assertIs(observed, m.SessionState.READY, stage() if stage is not None else None)
+        detail = stage(session) if observed is not m.SessionState.READY and stage is not None else None
+        self.assertIs(observed, m.SessionState.READY, detail)
         self.assertIsNot(session._thread, current_thread())
         return session
 
@@ -72,8 +146,8 @@ class _Cases:
         self.assertIsNone(session.poll(issued))
         return result.value
 
-    def _round_trip(self):
-        session = self._start()
+    def _round_trip(self, *, stage=None):
+        session = self._start(stage=stage)
         first = self._command(session, session.create_conversation("同名"), m.ReplyOutcome.CREATED)
         other = self._command(session, session.create_conversation("同名"), m.ReplyOutcome.CREATED)
         self.assertNotEqual(first.id, other.id)
@@ -94,6 +168,19 @@ class _Cases:
 
 
 class CommandContract(unittest.TestCase):
+    def test_sampler_does_not_attribute_a_different_live_worker(self):
+        release = Event()
+        other = Thread(target=release.wait, daemon=True)
+        session = object.__new__(m._PrivateOfflineSession)
+        session._thread = other
+        other.start()
+        try:
+            self.assertEqual(_native_owner_sample(session), "owner sample unavailable")
+        finally:
+            release.set()
+            other.join(2)
+        self.assertFalse(other.is_alive())
+
     def test_literal_opt_in_and_fixed_target_only(self):
         with patch.object(m, "_PrivateOfflineSession", side_effect=AssertionError("started")):
             for token in (False, None, 1, "created_local_only"):
@@ -168,6 +255,48 @@ class PortableCommands(_Cases, unittest.TestCase):
         # Only Windows discovery/creation is replaced. Same actual worker,
         # Workbench lease, AssistantStore SQLite and command lifecycle.
         return m._PrivateOfflineSession(confirmed=True)
+
+    def _check_sample_during_schema(self, cls, attr, expected):
+        original = cls._initialize_schema
+        entered, release = Event(), Event()
+
+        def held(owner):
+            db = getattr(owner, attr)
+            def trace(_statement):
+                if not entered.is_set():
+                    entered.set()
+                    release.wait(5)
+            db.set_trace_callback(trace)
+            try:
+                return original(owner)
+            finally:
+                db.set_trace_callback(None)
+
+        # Positive controls block a reviewed real SQLite schema operation on
+        # the actual owner (synthetic disposable directory), without touching
+        # the native case's time budget or installing a hook in that case.
+        with patch.object(cls, "_initialize_schema", held):
+            session = self._new_session()
+            self.addCleanup(self._retire, session)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(_native_owner_sample(session), expected)
+            finally:
+                release.set()
+            self._retire(session)
+            self.assertEqual(_native_owner_sample(session), "owner sample unavailable")
+
+    def test_owned_sample_in_workbench_schema(self):
+        expected = ("workbench schema / foreign-key setup"
+                    if "workbench schema / foreign-key setup" in _WB_STATEMENTS.values()
+                    else "workbench schema")
+        self._check_sample_during_schema(m.Workbench, "db", expected)
+
+    def test_owned_sample_in_inbox_schema(self):
+        self._check_sample_during_schema(server.Inbox, "_db", "inbox schema")
+
+    def test_owned_sample_in_assistant_schema(self):
+        self._check_sample_during_schema(m.AssistantStore, "_db", "assistant schema")
 
     def test_offline_create_and_exact_scope_readback(self):
         first, seen = self._round_trip()
@@ -462,7 +591,7 @@ class NativeCommands(_Cases, unittest.TestCase):
         return m.start_private_offline(confirmed=True)
 
     def test_real_no_network_api_first_success_and_exact_reopen_denial(self):
-        self._round_trip()
+        self._round_trip(stage=_native_owner_sample)
         self._no_delete(False)
         old = {p.name: p.read_bytes() for p in self.slot.iterdir()}
         repeat = self._new_session()
@@ -488,7 +617,8 @@ class NativeCommands(_Cases, unittest.TestCase):
 
         with trace_init(m.Workbench, "workbench initialization", "workbench initialized"), \
                 trace_init(m.AssistantStore, "assistant initialization", "assistant initialized; awaiting readiness"):
-            session = self._start(stage=lambda: "native startup stage: " + stages[-1])
+            session = self._start(stage=lambda s: "last startup marker: " + stages[-1]
+                                  + "; owner sample: " + _native_owner_sample(s))
         self._command(session, session.create_conversation("会退役"), m.ReplyOutcome.CREATED)
 
         guards = []

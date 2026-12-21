@@ -87,6 +87,27 @@ jobs:
             update_indexes -o Acquire::Retries=0 -o Acquire::https::No-Cache=true -o Acquire::https::Max-Age=0
           fi
           sudo apt-get "${apt_scope[@]}" -o "Dir::State::lists=$lists" install -y --no-install-recommends python3-tk openssl xvfb xauth
+      - name: Verify selected backup chat stays bound to its confirmed row on X11
+        run: |
+          xvfb-run -a /usr/bin/python3 -B - <<'PY'
+          import tkinter as tk
+          import unittest
+
+          root = tk.Tk()
+          try:
+              if root.tk.call("tk", "windowingsystem") != "x11":
+                  raise SystemExit("Expected native X11 Tk")
+          finally:
+              root.destroy()
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              "evidence.desktop.test_ordinary_backup_chat_flow",
+              "evidence.desktop.test_ordinary_backup_preview_provider_tk",
+              "evidence.desktop.test_ordinary_backup_preview_session_tk",
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun != 15 or result.skipped:
+              raise SystemExit("Expected 15 passing backup preview tests and no skips")
+          PY
       - name: Verify offline attachment coverage and claim provenance
         timeout-minutes: 2
         run: |
