@@ -44,7 +44,15 @@ class BackupChatFlow:
     """
 
     def __init__(self, parent, *, read_catalog, read_chat, scheduler=None, retire_reads=None):
-        self.window = win = tk.Toplevel(parent)
+        self.window = tk.Toplevel(parent)
+        try:
+            self._build(parent, read_catalog, read_chat, scheduler, retire_reads)
+        except BaseException:
+            self.window.destroy()  # Dispose only this partially constructed top-level.
+            raise
+
+    def _build(self, parent, read_catalog, read_chat, scheduler, retire_reads):
+        win = self.window
         win.title("聊天备份预览（只读，未恢复）")
         win.transient(parent)
         self._scheduler = win if scheduler is None else scheduler

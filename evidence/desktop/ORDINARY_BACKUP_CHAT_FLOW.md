@@ -55,3 +55,30 @@ after two read budgets plus one second; expiry does not extend a native deadline
 or prove any OS resource has already closed. No retries, fallback, restore,
 new permission, or disk writes. The application owner must define executor
 lifetime/clean shutdown separately before any real installer integration.
+
+## Explicit standalone session ownership (source-only)
+
+A trusted Tk owner may construct `BackupPreviewSession(parent, leaf,
+confirmed=True, catalog_reader=..., chat_reader=...)` for one explicitly
+approved backup. Readers are required, not ambient defaults. The constructor
+does not enumerate backups, choose a directory, or read files. The leaf is not
+proof of provenance. The caller must inject passive, bounded local readers
+scoped to that approved backup; the actual catalog and reveal buttons still
+require separate actions. Close the session if its authority is revoked. Do not
+attach the session to a product menu, profile or installer without separate
+review and native testing.
+
+Each session owns one dedicated executor. Its only worker is created lazily on
+first submission; showing the initial window does not start any worker. Parent/child window destruction or explicit `close()` on
+the Tk owner thread retires the existing bridge and shuts down submissions
+without joining an active read. A running reader is allowed to return and
+release its resources normally; its result cannot reopen the view.
+`closed_and_stopped()` is a nonblocking observation for an external supervisor:
+false is not proof of cleanup; only successful executor shutdown and the
+recorded worker's actual exit, or shutdown before any submission was attempted,
+give true. A stuck reader can keep a Python process alive; no kill, timeout-
+as-success, recovery permission, or automatic retry is implied. Keep the
+session handle to observe its lifetime; do not synchronously wait on Tk.
+
+Run `python -B -m unittest evidence.desktop.test_ordinary_backup_preview_session_tk`
+on a disposable display. The tests inject synthetic readers, never a real backup.
