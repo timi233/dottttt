@@ -7,6 +7,7 @@ and a synthetic loopback model responder. Browser scripts and wire handlers
 are the real files. No injected browser credentials/transport or user data.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -15,7 +16,8 @@ import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
@@ -38,6 +40,50 @@ ASSETS = {
 }
 CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
        "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'")
+
+
+# Fixture-only evidence. The context belongs to one parsed POST on its handler
+# thread, never to the socket in general (Chromium opens several at startup).
+_STARTUP_REQUEST = ContextVar("phone_pre_pair_observer", default=None)
+_STARTUP_NET = frozenset(("net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED",
+                          "net::ERR_EMPTY_RESPONSE", "net::ERR_CONNECTION_REFUSED",
+                          "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_TIMED_OUT",
+                          "net::ERR_ABORTED", "net::ERR_FAILED"))
+_STARTUP_NAMES = {PAGE: "document", PAGE + "mobile_first_party_phone.mjs": "phone-script",
+                  PAGE + "mobile_conversation_composer.mjs": "composer-script",
+                  PAGE + "mobile_first_party_phone.css": "phone-style",
+                  PAGE + "mobile_conversation_composer.css": "composer-style",
+                  BOOTSTRAP_ROUTE: "bootstrap"}
+
+
+def _startup_error(raw):
+    return raw if type(raw) is str and raw in _STARTUP_NET else "request-failed"
+
+
+class _StartupProbe:
+    def __init__(self):
+        self._lock = Lock()
+        self._events = []
+        self._closed = False
+
+    def claim(self):
+        with self._lock:
+            if self._closed or self._events:
+                return False
+            self._events.append("handler")
+            return True
+
+    def note(self, stage):
+        with self._lock:
+            if not self._closed and self._events and stage in (
+                    "dispatched", "returned-403", "returned-other", "prepared-403",
+                    "prepared-other", "written", "write-error") and stage not in self._events:
+                self._events.append(stage)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            return tuple(self._events)
 
 
 class Fixture(host._Fixture):
@@ -83,6 +129,14 @@ class Handler(host.Handler):
                 ("Content-Type", mime), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
                 ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
             ), data)
+        if self.command == "POST" and len(words) == 3 and words[1] == BOOTSTRAP_ROUTE:
+            probe = getattr(self.server, "startup_probe", None)
+            if probe is not None and probe.claim():
+                token = _STARTUP_REQUEST.set(probe)
+                try:
+                    return super()._request()
+                finally:
+                    _STARTUP_REQUEST.reset(token)
         return super()._request()
 
     def _write_response(self, status, headers, body):
@@ -97,6 +151,16 @@ class Handler(host.Handler):
         return super()._respond(status, headers, body)
 
     def _respond(self, status, headers, body):
+        probe = _STARTUP_REQUEST.get()
+        if probe is not None:
+            probe.note("prepared-403" if status == 403 else "prepared-other")
+            try:
+                result = self._write_response(status, headers, body)
+            except OSError:
+                probe.note("write-error")
+                raise
+            probe.note("written")
+            return result
         if self.path not in (CLAIM_ROUTE, REDEEM_ROUTE) or self.command != "POST":
             return self._write_response(status, headers, body)
         self.server.note_pair_response(self.path, status, "prepared")
@@ -212,7 +276,12 @@ class RecordedBrowserWire:
     def reply(self, **kwargs):
         with self._guard:
             handle = self._wire
+        probe = _STARTUP_REQUEST.get()
+        if probe is not None:
+            probe.note("dispatched")
         result = handle.reply(**kwargs)
+        if probe is not None:
+            probe.note("returned-403" if result.status == 403 else "returned-other")
         target = kwargs["raw_target"]
         operation_id = None
         if target in (SEND_ROUTE, REPLY_ROUTE):
@@ -283,14 +352,18 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
         # then keep the normal DOM assertion for the rendered denial.
         startup = {(origin + route, "GET"): route for route in ASSETS}
         startup[origin + BOOTSTRAP_ROUTE, "POST"] = BOOTSTRAP_ROUTE
-        seen, script_error = {}, []
+        seen, script_error, bootstrap_requests = {}, False, 0
+        probe = _StartupProbe()
 
         def phase(request):
             return startup.get((request.url, request.method))
 
         def on_request(request):
+            nonlocal bootstrap_requests
             if route := phase(request):
                 seen[route] = "pending"
+                if route == BOOTSTRAP_ROUTE:
+                    bootstrap_requests = min(bootstrap_requests + 1, 2)
 
         def on_response(response):
             if route := phase(response.request):
@@ -298,15 +371,18 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
 
         def on_failed(request):
             if route := phase(request):
-                seen[route] = "request failed"
+                seen[route] = (_startup_error(request.failure) if route == BOOTSTRAP_ROUTE
+                               else "request-failed")
 
         def on_script_error(_error):
-            script_error.append(True)
+            nonlocal script_error
+            script_error = True
 
         listeners = (("request", on_request), ("response", on_response),
                      ("requestfailed", on_failed), ("pageerror", on_script_error))
         for event, listener in listeners:
             page.on(event, listener)
+        wire.startup_probe = probe
         try:
             with page.expect_response(lambda item: phase(item.request) == BOOTSTRAP_ROUTE) as bootstrap:
                 response = page.goto(origin + PAGE, wait_until="domcontentloaded")
@@ -323,10 +399,15 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             state = {"等待连接电脑": "document only", "正在检查连接": "checking",
                      "未获得续聊权限": "denied", "暂时联系不上电脑": "offline",
                      "需要电脑提供的私有链接": "insecure", "已核对当前会话": "ready"}.get(label, "unknown")
-            summary = {path: seen.get(path, "not requested") for path in (*ASSETS, BOOTSTRAP_ROUTE)}
+            summary = {label: seen.get(path, "not requested") for path, label in _STARTUP_NAMES.items()}
+            if bootstrap_requests > 1:
+                summary["bootstrap"] = "multiple requests"
             raise AssertionError(f"pre-pair startup at width {width}: state={state}; "
-                                 f"script_error={bool(script_error)}; routes={summary}") from None
+                                 f"script_error={script_error}; routes={summary}; "
+                                 f"first_host={probe.close()}") from None
         finally:
+            wire.startup_probe = None
+            probe.close()
             for event, listener in listeners:
                 page.remove_listener(event, listener)
         return context, page, attempts
@@ -1485,6 +1566,74 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                              [("user", host.LATE)])
             self.assertEqual(len(captured()), 1)
             self.no_leak(page, attempts)
+
+
+class PrePairDiagnosticsTests(unittest.TestCase):
+    """Socket-free fixture controls. No browser run, navigation, or credentials."""
+    def exercise(self, probe, *, status=403, write_error=False, early_denial=False,
+                 target=BOOTSTRAP_ROUTE):
+        response = SimpleNamespace(status=status, headers=(), body=b"synthetic-body")
+        service = Mock()
+        service.reply.return_value = response
+        with patch.object(RecordedBrowserWire, "binding", return_value=service):
+            wire = RecordedBrowserWire(SimpleNamespace(endpoint=None), None)
+        handler = object.__new__(Handler)
+        handler.server = SimpleNamespace(startup_probe=probe, chat=wire)
+        handler.command, handler.path = "POST", target
+        handler.requestline = "POST " + target + " HTTP/1.1"
+        handler._write_response = Mock(side_effect=OSError("private error text") if write_error else None)
+
+        def dispatch(h):
+            if early_denial:
+                return h._respond(403, (), b"")
+            result = h.server.chat.reply(raw_target=h.path)
+            return h._respond(result.status, result.headers, result.body)
+
+        with patch.object(host.Handler, "_request", dispatch):
+            if write_error:
+                with self.assertRaises(OSError):
+                    handler._request()
+            else:
+                handler._request()
+        self.assertIsNone(_STARTUP_REQUEST.get())
+        self.assertEqual(service.reply.call_count, 0 if early_denial else 1)
+        handler._write_response.assert_called_once()
+
+    def test_expected_denial_response_vs_early_handler_denial(self):
+        probe = _StartupProbe()
+        self.exercise(probe)
+        self.assertEqual(probe.close(), ("handler", "dispatched", "returned-403",
+                                         "prepared-403", "written"))
+        probe = _StartupProbe()
+        self.exercise(probe, early_denial=True)
+        self.assertEqual(probe.close(), ("handler", "prepared-403", "written"))
+
+    def test_write_error_is_not_written_and_other_status_is_bounded(self):
+        probe = _StartupProbe()
+        self.exercise(probe, status=503, write_error=True)
+        self.assertEqual(probe.close(), ("handler", "dispatched", "returned-other",
+                                         "prepared-other", "write-error"))
+
+    def test_only_first_exact_request_and_no_late_or_unknown_stages(self):
+        probe = _StartupProbe()
+        self.exercise(probe, target="/unrelated")
+        self.assertTrue(probe.claim())  # unrelated request did not consume observation
+        self.assertFalse(probe.claim())
+        probe.note("private-marker")
+        self.assertEqual(probe.close(), ("handler",))
+        probe.note("written")
+        self.exercise(probe)
+        self.assertEqual(probe.close(), ("handler",))
+        self.assertEqual(_StartupProbe().close(), ())
+
+    def test_browser_failure_values_are_closed_set(self):
+        for raw in (None, "", "net::ERR_PRIVATE_MARKER", "net::ERR_ABORTED private-marker",
+                    "https://example.invalid/private-marker"):
+            self.assertEqual(_startup_error(raw), "request-failed")
+        for known in _STARTUP_NET:
+            self.assertEqual(_startup_error(known), known)
+        self.assertEqual(set(_STARTUP_NAMES), {*ASSETS, BOOTSTRAP_ROUTE})
+        self.assertFalse(any("/" in name for name in _STARTUP_NAMES.values()))
 
 
 if __name__ == "__main__":

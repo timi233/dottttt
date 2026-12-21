@@ -100,6 +100,61 @@ def poll(get, accept, wait=5):
         sleep(.01)
 
 
+class SameTitlePhoneSubmitDiagnostics(unittest.TestCase):
+    def test_empty_snapshot_and_unrelated_route_stay_empty(self):
+        from same_title_turn_fixture import PhoneSubmitObservations
+        from types import SimpleNamespace
+        stages = PhoneSubmitObservations()
+        adapter = SimpleNamespace(reply=lambda **kw: kw["body"])
+        original = adapter.reply
+        with stages.observe(adapter):
+            self.assertEqual(adapter.reply(raw_target="/unrelated", body=b"synthetic-private"), b"synthetic-private")
+            self.assertEqual(stages.snapshot(), "none")
+        self.assertIs(adapter.reply, original)
+
+    def test_host_status_and_expected_or_other_provider_are_bounded(self):
+        from same_title_turn_fixture import PhoneSubmitObservations
+        from mobile_first_party_chat import SEND_ROUTE
+        from types import SimpleNamespace
+        stages = PhoneSubmitObservations()
+        responses = [SimpleNamespace(status=v) for v in (200, 403, 529, 529)]
+        results = iter(responses)
+        forwarded = []
+        def reply(**kw):
+            forwarded.append(kw)
+            return next(results)
+        adapter = SimpleNamespace(reply=reply)
+        with stages.observe(adapter):
+            for idx, result in enumerate(responses):
+                route = BOOTSTRAP_ROUTE if not idx else SEND_ROUTE
+                original = dict(raw_target=route, headers={"Cookie": "synthetic-private"}, body=b"personal")
+                self.assertIs(adapter.reply(**original), result)
+                self.assertEqual(forwarded[-1], original)
+                stages.browser_send()
+            stages.provider(True)
+            stages.provider(False)
+        self.assertEqual(len(forwarded), len(responses))
+        self.assertEqual(stages.snapshot(), "browser-send-observed:2+,host-bootstrap-200:1,"
+                         "host-bootstrap-entered:1,host-send-403:1,host-send-entered:2+,"
+                         "host-send-other:2+,provider-expected:1,provider-other:1")
+
+    def test_in_flight_is_distinct_from_early_denial_and_exception_is_preserved(self):
+        from same_title_turn_fixture import PhoneSubmitObservations
+        from mobile_first_party_chat import SEND_ROUTE
+        from types import SimpleNamespace
+        stages = PhoneSubmitObservations()
+        original_error = AssertionError("private fixture exception details")
+        def reply(**kw):
+            self.assertEqual(stages.snapshot(), "host-send-entered:1")
+            raise original_error
+        adapter = SimpleNamespace(reply=reply)
+        with stages.observe(adapter), self.assertRaises(AssertionError) as caught:
+            adapter.reply(raw_target=SEND_ROUTE)
+        self.assertIs(caught.exception, original_error)
+        self.assertIs(adapter.reply, reply)
+        self.assertEqual(stages.snapshot(), "host-send-entered:1,host-send-raised:1")
+
+
 class DesktopFirstPartyMobileTLS(unittest.TestCase):
     browser = phone_evidence.FirstPartyListenerTLS.browser
     pair = phone_evidence.FirstPartyListenerTLS.pair
@@ -286,15 +341,20 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
 
 
     def _phone_first_scope_browser(self, same_thread):
-        from same_title_turn_fixture import exercise, LOCAL, LOCAL_REPLY, PHONE, PHONE_REPLY
+        from same_title_turn_fixture import exercise, LOCAL, LOCAL_REPLY, PHONE, PHONE_REPLY, PhoneSubmitObservations
         from mobile_first_party_chat import SEND_ROUTE
+        stages = PhoneSubmitObservations()
+
         def interact(host, speak_from_desktop, is_same):
             context, page = self.browser(host, 390)
             self.pair(host, page, context)
             sent = []
-            page.on("request", lambda req: sent.append(req.post_data_json)
-                    if req.url == host.origin + SEND_ROUTE and req.method == "POST" else None)
-            with page.expect_response(lambda r: r.url == host.origin + SEND_ROUTE) as receipt:
+            def on_request(req):
+                if req.url == host.origin + SEND_ROUTE and req.method == "POST":
+                    stages.browser_send()
+                    sent.append(req.post_data_json)
+            page.on("request", on_request)
+            with stages.observe(host._server.chat), page.expect_response(lambda r: r.url == host.origin + SEND_ROUTE) as receipt:
                 self.send(page, PHONE)
                 speak_from_desktop()
             self.assertEqual(receipt.value.status, 403 if is_same else 200)
@@ -308,7 +368,7 @@ class DesktopFirstPartyMobileTLS(unittest.TestCase):
                 self.assertNotIn(hidden, page.locator("body").inner_text())
             self.assertEqual([(p["thread_id"], p["prompt"]) for p in sent], [(self.shared, PHONE)])
             return sent[0]["operation_id"]
-        exercise(self, desktop, BASE, same_thread=same_thread, interact=interact)
+        exercise(self, desktop, BASE, same_thread=same_thread, interact=interact, stages=stages)
 
     def test_phone_first_late_answer_is_fenced_after_desktop_posts_to_original(self):
         self._phone_first_scope_browser(True)
