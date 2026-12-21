@@ -13,6 +13,49 @@ LABEL = "手机续聊设置检查(&D)"
 COMMAND = (LABEL, 0, 11, 0)
 
 
+class InstalledMonitorWorkArea(unittest.TestCase):
+    def test_signed_monitor_coordinates_and_proven_work_area_not_main_screen(self):
+        monitor = (-1500, -300, 0, 600)
+        work = (-1480, -280, -5, 550)
+        self.assertEqual(smoke._installed_work_area_state(work, work, monitor), "contained")
+        self.assertEqual(smoke._installed_work_area_state((-1450, -280, -5, 551), work, monitor),
+                         "outside_work_area")
+        self.assertEqual(smoke._installed_work_area_state(work, (-1501, -280, -5, 550), monitor),
+                         "geometry_not_proved")
+
+    def test_read_only_probe_restores_dpi_and_rechecks_process_window(self):
+        def put_rect(_hwnd, ptr):
+            rect = ptr._obj
+            rect.left, rect.top, rect.right, rect.bottom = (0, 10, 1000, 710)
+            return 1
+
+        def put_info(_monitor, ptr):
+            info = ptr._obj
+            self.assertEqual(info.size, ctypes.sizeof(info))
+            info.monitor.right, info.monitor.bottom = (1024, 768)
+            info.work.right, info.work.bottom = (1024, 720)
+            return 1
+
+        for handles, available, expected in (((57, 57), 1, "contained"),
+                                              ((57, 65), 1, "geometry_not_proved"),
+                                              ((57,), 0, "geometry_not_proved")):
+            with self.subTest(handles=handles, available=available):
+                native = SimpleNamespace(SetThreadDpiAwarenessContext=Mock(side_effect=(88, 99)),
+                                         GetWindowRect=Mock(side_effect=put_rect),
+                                         MonitorFromWindow=Mock(return_value=available),
+                                         GetMonitorInfoW=Mock(side_effect=put_info))
+                proc = SimpleNamespace(pid=123, poll=lambda: None)
+                with patch.object(smoke.sys, "platform", "win32"), \
+                     patch.object(smoke, "window", side_effect=handles) as scoped, \
+                     patch.object(ctypes, "WinDLL", return_value=native, create=True):
+                    self.assertEqual(smoke.observe_installed_work_area(proc), expected)
+                self.assertEqual([item.args for item in scoped.call_args_list],
+                                 [(123, "Dottttt · 个人助手")] * len(handles))
+                native.MonitorFromWindow.assert_called_once_with(57, 0)
+                self.assertEqual(native.SetThreadDpiAwarenessContext.call_count, 2)
+                self.assertEqual(native.SetThreadDpiAwarenessContext.call_args.args, (88,))
+
+
 class InstalledMenuMetadata(unittest.TestCase):
     def snap(self, entries, *, hwnd=(0x1234, 0x1234), status=(None, None), menus=(0x100001234,)*2):
         def read(menu, index, by_position, ptr):

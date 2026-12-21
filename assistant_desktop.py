@@ -820,6 +820,9 @@ class AssistantWindow:
             show_connection()
 
         root.bind("<Configure>", fit_window_chrome, add="+")
+        if sys.platform == "win32" and root.tk.call("tk", "windowingsystem") == "win32":
+            from windows_tk_startup_geometry import schedule_startup_fit
+            schedule_startup_fit(root)
         self.write_history([])
         self.update_controls()
         # Set the initial target inside this window; never force the OS to focus it

@@ -1,5 +1,6 @@
 """Explicit two-Word native save using real Tk and a synthetic loopback workbench."""
 import gc
+import sys
 from collections import Counter
 from email.message import Message
 from hashlib import sha256
@@ -7,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -164,12 +165,46 @@ class NativePairedWord(TestCase):
         detail = f"; {describe()}" if describe is not None else ""
         self.fail("native attachment Word controls did not settle" + detail)
 
+    @skipUnless(sys.platform == "win32", "Win32 fresh-root placement only")
+    def test_fresh_windows_root_initial_placement_and_focus_target(self):
+        # No prior mapped empty root, forced activation, sizing, sleeps or polling.
+        # This is source Tk, not evidence about an installed binary or Windows 11.
+        import tkinter as tk
+        from evidence.desktop.windows_tk_workarea_gate import WindowsGate
+
+        self.addCleanup(gc.collect)
+        root = tk.Tk()  # absence of a native desktop here is a gate failure
+        try:
+            self.assertFalse(root.winfo_ismapped())
+            # The independent cold-map case exercises product construction and
+            # the real OS compositor, not the service refresh tested below.
+            with patch.object(AssistantWindow, "refresh", autospec=True):
+                app = AssistantWindow(root, Mock(port=1))
+                root.update()
+                self.assertTrue(root.winfo_viewable())
+                gate = WindowsGate(root)
+                self.assertIs(root.focus_lastfor(), app.compose)
+                for widget in (app.compose, app.send_button):
+                    self.assertTrue(widget.winfo_viewable())
+                    x, y = widget.winfo_rootx(), widget.winfo_rooty()
+                    w, h = widget.winfo_width(), widget.winfo_height()
+                    self.assertGreaterEqual(min(w, h), 4)
+                    for px, py in ((x+1, y+1), (x+w//2, y+h//2), (x+w-2, y+h-2)):
+                        self.assertIs(root.winfo_containing(px, py), widget)
+                        gate.owned_hit((px, py))
+        finally:
+            for token in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(token)
+            root.destroy()
+
     def test_native_exact_slot_save_cancel_and_context_switch(self):
         import tkinter as tk
         from tkinter import font
         try:
             root = tk.Tk()
         except tk.TclError:
+            if sys.platform == "win32":
+                self.fail("Windows native Tk display required for Word layout acceptance")
             self.skipTest("native Tk display required")
 
         def dispose():
@@ -225,6 +260,13 @@ class NativePairedWord(TestCase):
                         wb.db.set_trace_callback(None)
             app = AssistantWindow(root, api)
             self.wait_for(root, lambda: app.chat_id == owner and app.attachment_history_rows == ((task, "complete"),))
+            win_gate = None
+            if sys.platform == "win32":
+                from evidence.desktop.windows_tk_workarea_gate import WindowsGate
+
+                self.assertEqual(root.tk.call("tk", "windowingsystem"), "win32")
+                win_gate = WindowsGate(root)  # inspect product placement, never change it
+                self.assertIs(root.focus_lastfor(), app.compose)
             app.attachment_history_button.invoke()
             first, second = app.attachment_word_buttons
             self.assertFalse(app.attachment_word_actions.winfo_manager())
@@ -248,8 +290,6 @@ class NativePairedWord(TestCase):
                     root.event_generate("<Motion>", x=10, y=10, warp=True)
                     self.wait_for(root, lambda: root.winfo_pointerxy() ==
                                   (root.winfo_rootx() + 10, root.winfo_rooty() + 10))
-                app.compose.focus_force()
-                self.wait_for(root, lambda: root.focus_get() is app.compose)
 
                 def fully_visible(widget):
                     self.assertTrue(widget.winfo_viewable(), widget.winfo_name())
@@ -279,13 +319,34 @@ class NativePairedWord(TestCase):
                                       f"screen={(root.winfo_screenwidth(), root.winfo_screenheight())}, "
                                       f"window_state={root.state()}, {describe_windows_tk_hit(root, *point)}")
 
+                        if win_gate is not None:
+                            win_gate.owned_hit(point)
+
+                controls = (app.attachment_history_button, app.attachment_read, app.attachment_card,
+                            first, second, app.compose, app.send_button)
+                if win_gate is not None:
+                    # Actual default after opening Word, not a layout fixture: no move,
+                    # resize, focus-forcing or retry may make the controls reachable.
+                    win_gate.require((990, 710))
+                    for widget in controls:
+                        fully_visible(widget)
+                app.compose.focus_force()
+                self.wait_for(root, lambda: root.focus_get() is app.compose)
+
                 def check_sizes():
                     for size in ("990x710", "800x600", "700x500", "990x710"):
-                        root.geometry(size)
+                        nominal = tuple(map(int, size.split("x")))
+                        if win_gate is not None:
+                            w, h = win_gate.initial.expected(nominal)
+                            root.geometry(f"{w}x{h}")  # no movement; small viewports must be exact
+                        else:
+                            root.geometry(size)
                         root.update()
                         viewport = (root.winfo_width(), root.winfo_height())
                         with self.subTest(requested=size, actual=viewport):
-                            if windowing == "aqua" and size == "990x710":
+                            if win_gate is not None:
+                                win_gate.require(nominal)
+                            elif windowing == "aqua" and size == "990x710":
                                 # Aqua reserves room for the menu bar and Dock
                                 # on small hosted screens; the client area is
                                 # what matters. The two smaller sizes below
@@ -295,8 +356,7 @@ class NativePairedWord(TestCase):
                                 self.assertLessEqual(viewport[1], 710)
                             else:
                                 self.assertEqual(viewport, tuple(map(int, size.split("x"))))
-                            for widget in (app.attachment_history_button, app.attachment_read,
-                                           app.attachment_card, first, second, app.compose, app.send_button):
+                            for widget in controls:
                                 fully_visible(widget)
                             for multiline in (app.attachment_card, app.compose):
                                 linespace = font.Font(root, font=multiline["font"]).metrics("linespace")

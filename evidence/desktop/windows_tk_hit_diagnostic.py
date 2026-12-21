@@ -24,6 +24,7 @@ class _User32:
 
         self._pid = fn("GetWindowThreadProcessId", W.DWORD, W.HWND, W.LPDWORD)
         self._ga = fn("GetAncestor", W.HWND, W.HWND, W.UINT)
+        self._frame = fn("GetWindowRect", W.BOOL, W.HWND, W.LPRECT)
         self._client = fn("GetClientRect", W.BOOL, W.HWND, W.LPRECT)
         self._to_screen = fn("ClientToScreen", W.BOOL, W.HWND, W.LPPOINT)
         self._metric = fn("GetSystemMetrics", C.c_int, C.c_int)
@@ -37,6 +38,12 @@ class _User32:
 
     def top(self, hwnd):
         return self._ga(hwnd, 2)  # GA_ROOT
+
+    def frame(self, top):
+        rect = W.RECT()
+        if not self._frame(top, C.byref(rect)):
+            raise OSError("outer frame unavailable")
+        return _rect(rect)
 
     def client_basis(self, hwnd):
         rect, origin = W.RECT(), W.POINT()

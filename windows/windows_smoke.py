@@ -111,6 +111,68 @@ def window(pid, title, *, window_class=None):
     return found[0] if found else None
 
 
+def _installed_work_area_state(frame, work, monitor):
+    def sane(rect):
+        left, top, right, bottom = rect
+        return left < right and top < bottom
+
+    def contains(outer, inner):
+        return all((outer[0] <= inner[0], outer[1] <= inner[1],
+                    inner[2] <= outer[2], inner[3] <= outer[3]))
+
+    if not all(sane(rect) for rect in (frame, work, monitor)) or not contains(monitor, work):
+        return "geometry_not_proved"
+    return "contained" if contains(work, frame) else "outside_work_area"
+
+
+def observe_installed_work_area(proc):
+    """Read only the first actual EXE's frame and its monitor in physical coordinates."""
+    unknown = "geometry_not_proved"
+    if sys.platform != "win32" or proc.poll() is not None:
+        return unknown
+    target = window(proc.pid, "Dottttt · 个人助手")
+    if not target:
+        return unknown
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+    def edges(rect):
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    try:
+        native = ctypes.WinDLL("user32")
+        dpi = native.SetThreadDpiAwarenessContext
+        dpi.argtypes, dpi.restype = (wintypes.HANDLE,), wintypes.HANDLE
+        native.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        native.GetWindowRect.restype = wintypes.BOOL
+        native.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+        native.MonitorFromWindow.restype = wintypes.HMONITOR
+        native.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+        native.GetMonitorInfoW.restype = wintypes.BOOL
+        old = dpi(wintypes.HANDLE(-4))  # PMv2 for this observer thread only.
+        if not old:
+            return unknown
+        try:
+            rect = wintypes.RECT()
+            info = MonitorInfo()
+            info.size = ctypes.sizeof(info)
+            monitor = native.MonitorFromWindow(target, 0)  # NULL if off all monitors.
+            if not monitor or not native.GetWindowRect(target, ctypes.byref(rect)) \
+                    or not native.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                return unknown
+            result = _installed_work_area_state(edges(rect), edges(info.work), edges(info.monitor))
+        finally:
+            if not dpi(old):
+                raise RuntimeError("could not restore the geometry observer DPI context")
+    except (OSError, AttributeError):
+        return unknown
+    if proc.poll() is not None or window(proc.pid, "Dottttt · 个人助手") != target:
+        return unknown
+    return result
+
+
 def close_owned_window(pid, title):
     hwnd = until(lambda: window(pid, title), title)
     u = ctypes.windll.user32
@@ -1371,6 +1433,10 @@ def test_install(setup, tmp):
                     print("Installed phone native menu observation: " + observe_installed_phone_menu(p))
                     check_native_entry(p, selected=False)
                     assert api(port)["threads"] == [], "opening prerequisites created a thread"
+                    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                        geometry = observe_installed_work_area(p)
+                        assert geometry == "contained", f"first installed desktop frame: {geometry}"
+                        print("First installed desktop frame: contained in its native monitor work area.")
                 submit_from_tk(port, marker, db)
             evidence = browser_flow(port, marker, phase, evidence)
             if phase == "complete":
