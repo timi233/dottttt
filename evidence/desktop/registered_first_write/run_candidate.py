@@ -16,11 +16,11 @@ from tempfile import TemporaryDirectory, gettempdir
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PRE = {
-    "assistant_store.py": "83cdb7e2b369a9f314fc402fb773d551a02cf74e",
+    "assistant_store.py": "c44bc173be0bfdfbbf62eb1eb6580415274ec43f",
     "server.py": "6c38ab2cbd4c8e35b66c02c0044e2c44c1c5c198",
 }
 POST = {
-    "assistant_store.py": "5c575b45047c6a5c180f1448de8c02911e0ba734",
+    "assistant_store.py": "14d66f0c20111c684af08b6d29c54efa2cccd46f",
     "server.py": "8d8bb4b02d0d6798e8c2ae0ec3a290c12d4bbcff",
     "mobile_windows_ordinary_connection_candidate.py": "896e7a782a196dd2f579c4ddca1b173d347739e1",
 }
@@ -53,7 +53,7 @@ def stage(overlay):
         require(blob(data) == expected, "base changed: review candidate before testing " + name)
         (overlay / name).write_bytes(data)
     for source, name, digest in (
-        ("seams.patch", "seams.patch", "7d9c5c906613856ea9ffc3d1dee2be17af62f5f124990d936e08f12ea8cf113f"),
+        ("seams.patch", "seams.patch", "65ab3fd00e3332d1baecde7cf85684e11047806ae4ab639e4a32c70c8d6e9192"),
         ("paired.py.in", "paired.py", "ea6fb993eafe9dcf7c1259b5225627923a9df7d75283228fbc060a7fdc3dddd8"),
     ):
         data = normalized(HERE / source)

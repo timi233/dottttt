@@ -966,12 +966,18 @@ class AssistantStore:
 
     def tick(self, now=None):
         moment = utc(now)
+        pending = """FROM assistant_reminders
+            WHERE state='scheduled' AND due_at<=? AND NOT EXISTS (
+                SELECT 1 FROM assistant_reminder_cancellations c
+                WHERE c.reminder_id=assistant_reminders.id)"""
+        # An idle tick must not reserve the workspace's write lock. Close
+        # this read before acquiring a writer, then recheck eligibility so
+        # another scheduler or a cancellation can win in the gap.
+        with self._tx():
+            if self._db.execute("SELECT 1 " + pending + " LIMIT 1", (moment,)).fetchone() is None:
+                return []
         with self._tx(True):
-            due = self._rows("""SELECT * FROM assistant_reminders
-                WHERE state='scheduled' AND due_at<=? AND NOT EXISTS (
-                    SELECT 1 FROM assistant_reminder_cancellations c
-                    WHERE c.reminder_id=assistant_reminders.id)
-                ORDER BY due_at,rowid""", (moment,))
+            due = self._rows("SELECT * " + pending + " ORDER BY due_at,rowid", (moment,))
             alerts = []
             for record in due:
                 alerts.append(self._insert("alerts", id=new_id(), reminder_id=record["id"],

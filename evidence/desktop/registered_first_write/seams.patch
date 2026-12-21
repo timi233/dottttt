@@ -1,5 +1,5 @@
 diff --git a/assistant_store.py b/assistant_store.py
-index 83cdb7e..5c575b4 100644
+index c44bc17..14d66f0 100644
 --- a/assistant_store.py
 +++ b/assistant_store.py
 @@ -82,9 +82,12 @@ def existing_thread_stamp(thread, rowid, created):

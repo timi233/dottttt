@@ -97,6 +97,43 @@ class AssistantStoreTests(unittest.TestCase):
         self.assertEqual(sorted(map(len, outputs)), [0, 1])
         self.assertEqual(len(self.conn().alerts()), 1)
 
+    def test_idle_tick_does_not_request_a_reserved_workspace_write_lock(self):
+        due = "2030-01-02T00:00Z"
+        reminder = self.store.schedule("synthetic reminder", due)
+        with self.store._lock:
+            self.store._db.execute("PRAGMA busy_timeout=0")
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            try:
+                self.assertEqual(self.store.tick("2030-01-01T00:00Z"), [])
+                self.assertEqual(self.store.alerts(), [])
+                with self.assertRaises(sqlite3.OperationalError) as caught:
+                    self.store.tick(due)
+                self.assertEqual(caught.exception.sqlite_errorcode & 0xff, sqlite3.SQLITE_BUSY)
+                self.assertFalse(self.store._db.in_transaction)
+            finally:
+                writer.rollback()
+        self.assertEqual([alert["reminder_id"] for alert in self.store.tick(due)], [reminder["id"]])
+        self.assertEqual(self.store.tick(due), [])
+
+    def test_tick_rechecks_cancellation_after_releasing_its_due_probe(self):
+        due = "2030-01-02T00:00Z"
+        reminder = self.store.schedule("synthetic reminder", due)
+        another = self.conn()
+        native_tx = self.store._tx
+
+        def cancel_then_write(write=False):
+            # The preflight already observed a due reminder; a competing
+            # connection now cancels it before the real write starts.
+            if write:
+                another.cancel_reminder(reminder["id"])
+            return native_tx(write)
+
+        with patch.object(self.store, "_tx", new=cancel_then_write):
+            self.assertEqual(self.store.tick(due), [])
+        self.assertEqual(self.store.reminders()[0]["state"], "cancelled")
+        self.assertEqual(self.store.alerts(), [])
+
     def test_followup_lifecycle_leaves_other_alerts_alone(self):
         due = "2030-01-02T00:00Z"
         plain = self.store.new_followup("review", "compare two synthetic drafts")

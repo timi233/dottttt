@@ -1,5 +1,6 @@
 """Explicit two-Word native save using real Tk and a synthetic loopback workbench."""
 import gc
+from collections import Counter
 from email.message import Message
 from hashlib import sha256
 from pathlib import Path
@@ -15,10 +16,76 @@ from assistant_desktop import (AssistantAPI, AssistantWindow, BASE, ChatAttachme
 from docx_evidence import read_docx
 from paired_docx import WordSection, render_word_pair
 from record_word_pair import WORD_PAIR_EXAMPLE, WORD_PAIR_TITLES
-from test_task_alerts import running_service
+from test_task_alerts import running_httpd
+
+
+class _BeforeWordUI:
+    """Categorize only fixture write attempts; never keep expanded SQL or IDs."""
+
+    PHASES = ("not-entered", "entered", "begin", "transition", "pair", "commit")
+    RESULTS = ("confirmed", "not-confirmed", "declined", "raised")
+
+    def __init__(self):
+        self.states = ("not-observed", "not-observed")
+        self.attempts = Counter()
+        self._phase = None
+
+    def trace(self, sql):
+        if self._phase is None:
+            return
+        # SQLite expands data into this string; examine only static prefixes.
+        first = sql.lstrip()
+        for prefix, phase in (("BEGIN IMMEDIATE", "begin"),
+                              ("UPDATE workbench_tasks", "transition"),
+                              ("INSERT INTO workbench_word_pairs", "pair"),
+                              ("COMMIT", "commit")):
+            if first.startswith(prefix):
+                self._phase = phase
+                return
+
+    def watch(self, run, invoke):
+        last = "not-entered"
+
+        def observed(db):
+            nonlocal last
+            self._phase = "entered"
+            try:
+                return run(db)
+            finally:
+                last = self._phase
+                self._phase = None
+
+        outcome = "raised"
+        try:
+            result = invoke(observed)
+            outcome = "confirmed" if result is True else "not-confirmed" if result is None else "declined"
+            return result
+        finally:
+            self.attempts[(last, outcome)] += 1
+
+    def describe(self):
+        counts = ",".join(f"{phase}/{result}={self.attempts[(phase, result)]}"
+                          for phase in self.PHASES for result in self.RESULTS
+                          if self.attempts[(phase, result)]) or "none"
+        return f"owner={self.states[0]}, other={self.states[1]}, terminal SQL attempts={counts}"
 
 
 class SaveWordSafety(TestCase):
+    def test_pre_ui_diagnostic_uses_only_attempt_phases(self):
+        diagnostic = _BeforeWordUI()
+
+        def settle(_db):
+            diagnostic.trace("\n UPDATE workbench_tasks SET result='synthetic private contents'")
+            diagnostic.trace("INSERT INTO workbench_word_pairs VALUES ('synthetic private contents')")
+            diagnostic.trace("COMMIT")
+            diagnostic.trace("ROLLBACK")  # do not erase the last attempted stage
+
+        self.assertIsNone(diagnostic.watch(settle, lambda action: action(None)))
+        self.assertIsNone(diagnostic.watch(settle, lambda _action: None))
+        diagnostic.trace("BEGIN IMMEDIATE")  # a readiness probe outside settlement is not counted
+        self.assertEqual(diagnostic.describe(), "owner=not-observed, other=not-observed, terminal SQL "
+                         "attempts=not-entered/not-confirmed=1,commit/not-confirmed=1")
+
     def test_no_overwrite_or_partial_named_document_on_error(self):
         with TemporaryDirectory() as td:
             directory = Path(td)
@@ -87,14 +154,15 @@ class SaveWordSafety(TestCase):
 
 
 class NativePairedWord(TestCase):
-    def wait_for(self, root, test):
+    def wait_for(self, root, test, *, describe=None):
         deadline = monotonic() + 10
         while monotonic() < deadline:
             root.update()
             if test():
                 return
             sleep(.02)
-        self.fail("native attachment Word controls did not settle")
+        detail = f"; {describe()}" if describe is not None else ""
+        self.fail("native attachment Word controls did not settle" + detail)
 
     def test_native_exact_slot_save_cancel_and_context_switch(self):
         import tkinter as tk
@@ -112,19 +180,49 @@ class NativePairedWord(TestCase):
 
         self.addCleanup(dispose)
         directory = Path(self.enterContext(TemporaryDirectory()))
-        with running_service(directory / "test.sqlite") as port, \
+        trace = _BeforeWordUI()
+        with running_httpd(directory / "test.sqlite") as httpd, \
                 patch("server.ask_model", side_effect=AssertionError("no model")) as model:
-            api = AssistantAPI(port)
+            wb = httpd.workbench
+            original = wb._short_worker_db_access
+
+            def observe(run, deadline=None):
+                if deadline is None:
+                    return original(run, deadline)
+                return trace.watch(run, lambda observed: original(observed, deadline))
+
+            with wb.lock:
+                wb.db.set_trace_callback(trace.trace)
+            api = AssistantAPI(httpd.server_port)
             foreign, owner = [api.request(BASE + "/threads", {"title":"同名会话"})["id"] for _ in range(2)]
             items = []
             for i, sentence in enumerate(("负责人：合成甲", "状态：合成缺字", "负责人：合成丙"), 1):
                 body = sentence.encode()
                 items.append(ChatAttachment(str(i), "同名.txt", body, sha256(body).hexdigest()))
-            task, _ = submit_chat_attachments(
-                api, ChatAttachmentBatch(owner, WORD_PAIR_EXAMPLE, uuid4().hex, tuple(items)), [])
-            other, _ = submit_chat_attachments(api, ChatAttachmentBatch(
-                foreign, "每份附件的负责人是谁？", uuid4().hex, tuple(items)), [])
-            self.wait_for(root, lambda: all(api.task(t)["state"] == "complete" for t in (task, other)))
+            with patch.object(wb, "_short_worker_db_access", new=observe):
+                try:
+                    task, _ = submit_chat_attachments(
+                        api, ChatAttachmentBatch(owner, WORD_PAIR_EXAMPLE, uuid4().hex, tuple(items)), [])
+                    other, _ = submit_chat_attachments(api, ChatAttachmentBatch(
+                        foreign, "每份附件的负责人是谁？", uuid4().hex, tuple(items)), [])
+
+                    def tasks_complete():
+                        # Keep the original short-circuit polling order. Knowing
+                        # the other status never warrants a new diagnostic GET.
+                        for index, task_key in enumerate((task, other)):
+                            state = api.task(task_key)["state"]
+                            allowed = ("open", "queued", "running", "complete", "failed", "cancelled")
+                            safe = state if state in allowed else "unknown"
+                            previous = trace.states
+                            trace.states = (safe, previous[1]) if index == 0 else (previous[0], safe)
+                            if state != "complete":
+                                return False
+                        return True
+
+                    self.wait_for(root, tasks_complete, describe=trace.describe)
+                finally:
+                    with wb.lock:
+                        wb.db.set_trace_callback(None)
             app = AssistantWindow(root, api)
             self.wait_for(root, lambda: app.chat_id == owner and app.attachment_history_rows == ((task, "complete"),))
             app.attachment_history_button.invoke()
