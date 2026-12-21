@@ -97,9 +97,9 @@ def _diagnose(stage):
         raise ReaderDiagnostic(stage, _category(exc)) from None
 
 
-def _matches_event(event, sha):
-    if (type(event) is not dict or not _SHA.fullmatch(sha) or sha == _PARENT
-            or (event.get('ref'), event.get('before'), event.get('after')) != (_REF, _PARENT, sha)
+def _matches_event(event, sha, *, parent=_PARENT, subject=_SUBJECT):
+    if (type(event) is not dict or not _SHA.fullmatch(sha) or sha == parent
+            or (event.get('ref'), event.get('before'), event.get('after')) != (_REF, parent, sha)
             or any(event.get(key) is not False for key in ('created', 'deleted', 'forced'))):
         return False
     repo, head, commits = (event.get(field) for field in ('repository', 'head_commit', 'commits'))
@@ -108,18 +108,18 @@ def _matches_event(event, sha):
             or type(commits[0]) is not dict or head.get('id') != sha or commits[0].get('id') != sha):
         return False
     msg = head.get('message')
-    return type(msg) is str and msg.splitlines()[:1] == [_SUBJECT] and commits[0].get('message') == msg
+    return type(msg) is str and msg.splitlines()[:1] == [subject] and commits[0].get('message') == msg
 
 
-def _admit(sha):
+def _admit(sha, *, parent=_PARENT, subject=_SUBJECT, job=_JOB, workflow=_WORKFLOW, delta=_DELTA):
     e = os.environ
     _need(os.name == 'nt' and platform.machine().lower() in ('amd64', 'x86_64')
           and not sys.flags.optimize and sys.flags.isolated and sys.flags.no_site
           and sys.dont_write_bytecode and bool(_SHA.fullmatch(sha)), 'admission')
     required = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted', 'RUNNER_OS': 'Windows',
                 'RUNNER_ARCH': 'X64', 'GITHUB_REPOSITORY': _REPO, 'GITHUB_REF': _REF, 'GITHUB_SHA': sha,
-                'GITHUB_JOB': _JOB, 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_EVENT_NAME': 'push',
-                'GITHUB_WORKFLOW_REF': f'{_REPO}/{_WORKFLOW}@{_REF}'}
+                'GITHUB_JOB': job, 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_EVENT_NAME': 'push',
+                'GITHUB_WORKFLOW_REF': f'{_REPO}/{workflow}@{_REF}'}
     version = sys.getwindowsversion()
     _need(all(e.get(k) == v for k, v in required.items()) and version.product_type == 3
           and version.build == 26100 and Path(e.get('GITHUB_WORKSPACE', '')) == _ROOT, 'admission')
@@ -129,15 +129,15 @@ def _admit(sha):
           and event.is_relative_to(temp), 'admission')
     info = prior.preflight.safe_paths(event)
     _need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 1024 * 1024
-          and _matches_event(json.loads(event.read_bytes()), sha), 'admission')
+          and _matches_event(json.loads(event.read_bytes()), sha, parent=parent, subject=subject), 'admission')
 
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=_ROOT, text=True,
                                        stderr=subprocess.DEVNULL, timeout=15).splitlines()
 
-    _need(git('rev-list', '--parents', '-n', '1', 'HEAD') == [f'{sha} {_PARENT}']
-          and git('show', '-s', '--format=%s', 'HEAD') == [_SUBJECT]
-          and set(git('diff', '--name-only', '--no-renames', _PARENT, sha)) == _DELTA
+    _need(git('rev-list', '--parents', '-n', '1', 'HEAD') == [f'{sha} {parent}']
+          and git('show', '-s', '--format=%s', 'HEAD') == [subject]
+          and set(git('diff', '--name-only', '--no-renames', parent, sha)) == delta
           and not git('status', '--porcelain=v1', '--untracked-files=normal'), 'admission')
     _need(callable(getattr(sqlite3.Connection, 'deserialize', None)), 'sqlite_image_capability')
 
@@ -328,7 +328,7 @@ def _exercise(native, profile):
         prior._same_profile(profile, native)
 
 
-def _run(native, profile):
+def _run(native, profile, *, fixture_ready=None):
     with _diagnose('profile_recheck_before'):
         prior._same_profile(profile, native)
         prior._require_unoccupied(profile)
@@ -341,8 +341,28 @@ def _run(native, profile):
                        'server.serve', 'server.ThreadingHTTPServer', 'server.ask_model'):
             stack.enter_context(patch(target, side_effect=no_runtime))
         _fixture(profile.vendor)
+        if fixture_ready is not None:
+            # The producer callback, original byte check and all its native/
+            # SQLite closes already finished. Witness only the fixed layout.
+            with _diagnose('fixture'):
+                vendor = profile.vendor
+                _need({p.name for p in vendor.iterdir()} == {'data', _CHOSEN}, 'fixture')
+                prior._require_closed_files(vendor / 'data', vendor / 'data' / _APP, vendor / 'data' / _LEASE)
+                _need({p.name for p in (vendor / _CHOSEN).iterdir()} == {_APP}, 'fixture')
+                fixture_ready()
         with _diagnose('reader_call'):
             _exercise(native, profile)
+
+
+
+def _failure_fields(exc):
+    if type(exc) is ReaderDiagnostic and len(exc.args) == 2:
+        stage, category = exc.args
+    else:
+        stage = exc.args[0] if type(exc) in (prior.Refusal, ReaderEvidenceError) and len(exc.args) == 1 else 'unexpected'
+        category = _category(exc)
+    return {'stage': stage if type(stage) is str and stage in _STAGES else 'unexpected',
+            'category': category if type(category) is str and category in _CATEGORIES else 'exception'}
 
 
 
@@ -359,14 +379,8 @@ def main(argv=None):
             native, profile = prior._native_profile()
         _run(native, profile)
     except Exception as exc:
-        if type(exc) is ReaderDiagnostic and len(exc.args) == 2:
-            stage, category = exc.args
-        else:
-            stage = exc.args[0] if type(exc) in (prior.Refusal, ReaderEvidenceError) and len(exc.args) == 1 else 'unexpected'
-            category = _category(exc)
-        print(json.dumps({'result': 'blocked', 'stage': stage if type(stage) is str and stage in _STAGES else 'unexpected',
-                          'category': category if type(category) is str and category in _CATEGORIES else 'exception',
-                          'selected_backup_reader': False, **other}), flush=True)
+        print(json.dumps({'result': 'blocked', **_failure_fields(exc), 'selected_backup_reader': False, **other}),
+              flush=True)
         return 2
     print(json.dumps({'result': 'native_selected_ordinary_backup_reader_pass', 'selected_backup_reader': True,
                       **other}), flush=True)
