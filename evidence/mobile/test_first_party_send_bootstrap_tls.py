@@ -8,6 +8,7 @@ HTTP model adapter returning only synthetic text. No real account, device,
 host listener, or private data. The fixture supplies a page shell/composer
 transport hook, not credentials; actual bootstrap HTTP provides synchronizers.
 """
+from collections import Counter, deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -43,7 +44,14 @@ MOUNT = """async ({source, boot, marker, version, csrf, send, read}) => {
   finally { URL.revokeObjectURL(url); }
   const composer = api.mountMobileConversationComposer(document.querySelector('#fixture'));
   const capability = Object.freeze(Object.create(null));
+  // Passive markers for the second touch only; never log the request or its data.
+  let clicks = 0, submissions = 0;
+  document.querySelector('#fixture').addEventListener('click', event => {
+    if (event.target.closest?.('[data-el=send]') && ++clicks === 2) console.debug('second:click');
+  }, true);
   const dispatch = async (path, req) => {
+    const second = path === send && ++submissions === 2;
+    if (second) console.debug('second:dispatch');
     if (req.capability !== capability) return {status:'denied'};
     const opts = {
       method:'POST', mode:'same-origin', credentials:'same-origin',
@@ -51,9 +59,11 @@ MOUNT = """async ({source, boot, marker, version, csrf, send, read}) => {
       headers:{'Content-Type':'application/json'}
     };
     const access = await fetch(boot, {...opts, headers:{...opts.headers, [marker]:version}, body:'{}'});
+    if (second) console.debug(access.status === 200 ? 'second:bootstrap-ok' : 'second:bootstrap-other');
     if (access.status !== 200) return {status:'denied'};
     const data = await access.json();
     const proof = path === send ? data.send_csrf : data.reply_csrf;
+    if (second) console.debug('second:send-fetch');
     const response = await fetch(path, {...opts, headers:{...opts.headers, [csrf]:proof},
       body:JSON.stringify({thread_id:data.thread_id, operation_id:req.operationId, prompt:req.text})});
     if (response.status !== 200 && response.status !== 403) throw Error('unexpected response');
@@ -113,6 +123,50 @@ def _pair_post(test, page, wire, phase, route, body):
             page.remove_listener(event, listener)
 
 
+class _SecondTapStages:
+    """Bounded fixture-only phase counts. A browser event may not have been delivered
+    to sync Playwright while its main Python thread waits; absent is not proof.
+    Server and provider events are recorded on their respective worker threads.
+    """
+    BROWSER = frozenset(("second:click", "second:dispatch", "second:bootstrap-ok",
+                         "second:bootstrap-other", "second:send-fetch"))
+
+    def __init__(self):
+        self.active = None
+
+    def arm(self):
+        self.active = deque(maxlen=32)
+
+    def browser(self, msg):
+        events = self.active
+        if events is not None and msg.type == "debug" and msg.text in self.BROWSER:
+            events.append(msg.text)
+
+    def provider(self, expected):
+        events = self.active
+        if events is not None:
+            events.append("provider:expected" if expected else "provider:other")
+
+    def route(self, target, serve):
+        events = self.active
+        phase = {BOOTSTRAP_ROUTE: "bootstrap", SEND_ROUTE: "send"}.get(target)
+        if events is None or phase is None:
+            return serve()
+        events.append(phase + ":entered")
+        try:
+            result = serve()
+        except Exception:
+            events.append(phase + ":raised")
+            raise
+        status = "200" if result.status == 200 else "403" if result.status == 403 else "other"
+        events.append(phase + ":" + status)
+        return result
+
+    def snapshot(self):
+        # No locks, browser/HTTP API calls, product state reads or second wait.
+        return dict(sorted(Counter(tuple(self.active or ())).items()))
+
+
 class BrowserSendBootstrapTLS(unittest.TestCase):
     def setUp(self):
         self.assertTrue(host.OPENSSL, "OpenSSL is required for the disposable TLS fixture")
@@ -154,7 +208,7 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
         self.assertEqual(result[1], "no-store")
         return result[0], result[2]
 
-    def setup_mux(self, wire, workspace, controls):
+    def setup_mux(self, wire, workspace, controls, *, stages=None):
         chat = wire.chat
         self.assertIsNone(open_first_party_browser_send(chat=chat, thread_id=self.shared))
         self.assertIsNone(open_first_party_browser_send(enabled=True, chat=chat, thread_id="a" * 32))
@@ -167,7 +221,11 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
             endpoint = chat.endpoint
             # Both routes remain separate in the fixture and in their proofs.
             def reply(self, **kw):
-                return (status if kw["raw_target"] == STATUS_BOOTSTRAP else wrapped).reply(**kw)
+                target = kw["raw_target"]
+                service = status if target == STATUS_BOOTSTRAP else wrapped
+                if stages is None:
+                    return service.reply(**kw)
+                return stages.route(target, lambda: service.reply(**kw))
 
         wire.chat = Mux()
         self.addCleanup(setattr, wire, "chat", chat)
@@ -333,16 +391,20 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
 
     def test_phone_composer_uses_bootstrap_without_injected_credentials_and_clears_on_revoke(self):
         entered, release = Event(), Event()
+        stages = _SecondTapStages()
         def model(args):
-            if args["messages"][-1]["content"] == host.LATE:
+            expected = args["messages"][-1]["content"] == host.LATE
+            stages.provider(expected)
+            if expected:
                 entered.set()
                 return 200 if release.wait(8) else 503
             return 200
 
         with _synthetic_provider(model) as (port, captured):
             with host.listen(self.cert, self.key, self.app, self.work, port) as (wire, workspace, controls):
-                self.setup_mux(wire, workspace, controls)
+                self.setup_mux(wire, workspace, controls, stages=stages)
                 ctx, page = self.browser_view(wire)
+                page.on("console", stages.browser)
                 phone, _ = self.pair(ctx, page, wire, workspace)
                 self.assertTrue(workspace.replace_status_scope(phone.device_id,
                                 thread_ids=frozenset({self.shared}), confirmed=True))
@@ -364,8 +426,11 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
                 box.fill(host.LATE)
                 with page.expect_response(wire.chat.endpoint.origin + SEND_ROUTE) as refused:
                     try:
+                        stages.arm()
                         button.tap()
-                        self.assertTrue(entered.wait(5), "host HTTP model adapter never reached")
+                        if not entered.wait(5):
+                            self.fail(f"second prompt did not reach expected provider input within 5s; "
+                                      f"observed stage counts={stages.snapshot()}")
                         self.assertTrue(controls.revoke(phone, self.shared, confirmed=True))
                     finally:
                         release.set()
@@ -380,6 +445,44 @@ class BrowserSendBootstrapTLS(unittest.TestCase):
                          [("user", host.PRIVATE), ("user", host.PROMPT), ("assistant", _ANSWER),
                           ("user", host.LATE)])
         self.assertEqual([row["text"] for row in self.app.history(self.other)], ["其他会话合成正文"])
+
+
+class SecondTapStageTests(unittest.TestCase):
+    def test_snapshot_keeps_only_fixed_stages_and_is_not_a_second_request(self):
+        from types import SimpleNamespace
+        stages = _SecondTapStages()
+        calls = []
+        def serve():
+            calls.append(1)
+            return SimpleNamespace(status=200, body="not for telemetry")
+        stages.route(BOOTSTRAP_ROUTE, serve)
+        stages.arm()
+        answer = stages.route(BOOTSTRAP_ROUTE, serve)
+        stages.route("/not-an-observed-route", serve)
+        stages.browser(SimpleNamespace(type="debug", text="second:click"))
+        stages.browser(SimpleNamespace(type="debug", text=answer.body))
+        stages.provider(False)
+        before = len(calls)
+        expected = {"bootstrap:entered": 1, "bootstrap:200": 1, "second:click": 1, "provider:other": 1}
+        self.assertEqual(stages.snapshot(), expected)
+        self.assertEqual(stages.snapshot(), expected)
+        self.assertEqual(len(calls), before)
+
+    def test_raised_or_unexpected_status_remains_bounded_and_redacted(self):
+        from types import SimpleNamespace
+        stages = _SecondTapStages()
+        stages.arm()
+        def rejected():
+            raise ValueError("private fixture detail")
+        with self.assertRaises(ValueError):
+            stages.route(SEND_ROUTE, rejected)
+        stages.route(SEND_ROUTE, lambda: SimpleNamespace(status=503))
+        stages.route(SEND_ROUTE, lambda: SimpleNamespace(status=403))
+        self.assertEqual(stages.snapshot(), {"send:entered": 3, "send:raised": 1,
+                                             "send:other": 1, "send:403": 1})
+        for _ in range(50):
+            stages.provider(True)
+        self.assertEqual(stages.snapshot(), {"provider:expected": 32})
 
 
 if __name__ == "__main__":

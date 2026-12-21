@@ -190,8 +190,7 @@ jobs:
             "$gitTools" >> $env:GITHUB_PATH
           }
           "CHROME=$edge" >> $env:GITHUB_ENV
-      - name: Verify native owner phone authorization, browser status and composer on disposable TLS
-        id: mobile_edge
+      - name: Verify native owner phone authorization and continuation on disposable TLS
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
@@ -201,10 +200,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/mobile/test_first_party_host_text_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # An earlier phone suite can fail without hiding this independent suite.
+      - name: Verify Edge browser send bootstrap and revoke on disposable TLS
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = $PWD.Path
           python -B evidence/mobile/test_first_party_send_bootstrap_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Edge phone page and held-shortcut draft on disposable TLS
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = $PWD.Path
           python -B evidence/mobile/test_first_party_phone_page_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify remaining host, server and pairing contracts on disposable TLS
+        if: ${{ !cancelled() && steps.edge_ready.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = $PWD.Path
           python -B evidence/mobile/test_mobile_first_party_host_tls.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B evidence/mobile/test_server_first_party_mobile_tls.py -v
