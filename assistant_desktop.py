@@ -1008,8 +1008,22 @@ class AssistantWindow:
         self._attachment_painted_thread = self.chat_id
         self._attachment_painted_keys = tuple(item.source_key for item in items)
         self.attachment_list.delete(0, "end")
+        # Duplicates keep their position in the actual upload order. Only the
+        # immediate folder name may help distinguish them; never render a path.
+        # This local display projection does not read the filesystem or change a manifest.
+        names = tuple(item.filename.casefold() for item in items)
+        parents = tuple(Path(item.source_key).parent.name for item in items)
+        source_labels = tuple((name, parent.casefold()) for name, parent in zip(names, parents))
         for index, item in enumerate(items):
-            self.attachment_list.insert("end", f"{item.filename}  ·  {len(item.data):,} B")
+            label = f"{item.filename}  ·  {len(item.data):,} B"
+            if names.count(names[index]) > 1:
+                parent = parents[index]
+                if (parent and parent not in (".", "..") and parent == parent.strip()
+                        and len(parent) <= 24 and parent.isprintable() and not any(c in parent for c in "/\\:")
+                        and source_labels.count(source_labels[index]) == 1):
+                    label = f"{parent} · {label}"
+                label = f"第 {index + 1} 份 · {label}"
+            self.attachment_list.insert("end", label)
             if item.source_key == selected:
                 self.attachment_list.selection_set(index)
                 self.attachment_list.see(index)

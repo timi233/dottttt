@@ -38,7 +38,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <nav class="inline-nav" aria-label="页面区块"><a href="#chat">对话</a><a href="#sessions">历史会话</a><a href="#desk">记忆与待办</a></nav>
 <div id="notice" class="notice" role="status" aria-live="polite"></div>
 <main>
-<aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel">会话</h2>
+<aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
 <section id="taskAttachTray" class="proposal-tray" aria-labelledby="taskAttachTitle" hidden>
@@ -89,6 +89,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
 <button type="button" id="applyOffset" class="quiet">使用此偏移</button><button type="button" id="resetOffset" class="quiet" hidden>恢复设备时区</button></div>
 <p id="zoneHint" class="meta" role="status"></p></details>
+<p id="createReceiptHelp" class="meta" hidden>不能确认是否已新建会话。消息没有发送，草稿仍在。请<a href="#sessions-title">查看会话列表</a>，选择要继续的会话，或手动新建。</p>
 <div class="proposal-help" id="checkTurnReceiptRow" hidden><p id="turnReceiptStatus" role="status"></p>
 <button type="button" id="checkTurnReceipt" class="quiet" aria-describedby="turnReceiptStatus">核对上一条消息是否已保存</button></div>
 <div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
@@ -235,6 +236,7 @@ function paintEmptyHistory(){
  const pending=unacknowledgedTurns.get(active);
  const text=pending?.unverified?'上一条消息是否已保存，还未确认。':
    sending&&pending?'正在等待本机确认消息已保存…':sending?'正在处理当前请求，请稍候。':
+   !active&&state.autoCreateUnconfirmed?'消息没有发送。请先核对会话列表。':
    active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
  if(hint.textContent!==text)hint.textContent=text;
 }
@@ -349,6 +351,7 @@ async function loadLinkedTasks(thread){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
+ if(thread&&active===null)delete state.autoCreateUnconfirmed;
  cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
@@ -1502,8 +1505,10 @@ function draw(){
  });
  drawActions(state.actions);
  drawDrafts();
- $('send').disabled=!state.ready||sending||threadBusy;$('chatOnly').disabled=sending||threadBusy;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true;
+ $('createReceiptHelp').hidden=!needsThreadChoice;
+ $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
+ $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintTurnReceipt();
 }
 async function refresh(signal){
@@ -1749,12 +1754,28 @@ $('checkTurnReceipt').onclick=async()=>{
 };
 async function sendMessage(proposeFirst){
  if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
+ if(!active&&state.autoCreateUnconfirmed){say('消息没有发送。请先核对会话列表，选择会话后再发送。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
  cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
  let checking=false,workId=null,workThread=null;
  try{
-  let id=active;if(!id)id=await makeThread(text.slice(0,36));
+  let id=active;
+  if(!id){
+   try{id=await makeThread(text.slice(0,36))}
+   catch(error){
+    // A thread request may have committed, but no message/proposal request has run.
+    // Without the create receipt, a matching title never authorizes choosing a thread.
+    if(error.serverRejection&&error.status>=400&&error.status<500&&error.status!==408){
+     say('新建会话被拒绝，消息没有发送，草稿仍在。'+error.message);
+    }else{
+     state.autoCreateUnconfirmed=true;
+     say('不能确认是否已新建会话。消息没有发送，草稿仍在，请先核对会话列表。');
+     void refresh().catch(()=>{});
+    }
+    return;
+   }
+  }
   if(proposeFirst&&state.chat_proposals_enabled){
    checking=true;++proposalRevision;
    const result=await api(proposalPath(id),{text,timezone:currentZone()});

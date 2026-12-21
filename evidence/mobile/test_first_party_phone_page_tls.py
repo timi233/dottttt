@@ -870,6 +870,50 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                     self.no_leak(page, attempts)
                     page.context.close()
 
+    def test_held_send_shortcut_does_not_resend_restored_draft_on_reconnect(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 320)
+            self.allow(context, page, wire, workspace, controls)
+            editor = self.box(page)
+            draft = "重连后保持草稿：👩‍💻\n第二行  有两个空格。"
+            editor.fill(draft)
+            page.keyboard.down("Control")
+            try:
+                context.set_offline(True)
+                try:
+                    page.keyboard.down("Enter")
+                    expect(page.locator("[data-el=state]")).to_have_text("草稿未发送")
+                    expect(editor).to_be_focused()
+                    expect(editor).to_have_value(draft)
+                    self.assertNotIn(SEND_ROUTE, attempts)
+                finally:
+                    context.set_offline(False)
+                before = list(attempts)
+                received = list(selected.record())
+                # Observe the browser's own repeat at the newly focused editor,
+                # after the product handler. Do not insert a keyup or focus it.
+                page.evaluate("""() => document.addEventListener('keydown', event => {
+                  window.heldSendObservation = [event.isTrusted, event.repeat, event.defaultPrevented,
+                    event.target.matches('[data-el=draft]'),
+                    document.querySelector('#mobile-composer [data-phase]').dataset.phase];
+                }, {once:true})""")
+                page.keyboard.down("Enter")
+                self.assertEqual(page.evaluate("window.heldSendObservation"), [True, True, True, True, "unsent"])
+                expect(editor).to_have_value(draft)
+                self.assertEqual(attempts, before)
+                self.assertEqual(list(selected.record()), received)
+                self.assertEqual(captured(), ())
+            finally:
+                page.keyboard.up("Enter")
+                page.keyboard.up("Control")
+            page.keyboard.press("Control+Enter")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            self.assertEqual([row[0] for row in selected.record()[len(received):]],
+                             [BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE])
+            self.assertEqual(len(captured()), 1)
+            self.assertEqual([row["text"] for row in self.app.history(self.shared)], [draft, _ANSWER])
+            self.no_leak(page, attempts)
+
     def test_keyboard_same_focus_after_unsent_and_failed_reply_read(self):
         with self.service() as (wire, workspace, controls, selected, captured):
             context, page, attempts = self.page(wire, 320)

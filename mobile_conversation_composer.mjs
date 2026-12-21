@@ -605,6 +605,9 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey
         || composing || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
+    // A quick preflight can restore and refocus this draft before keyup.
+    // Holding the original shortcut is not a second decision to send it.
+    if (event.repeat) return;
     if (machine.writeDraft(elements.draft.value)) {
       void actWithKeyboardFocus(event.target, machine.send);
     }

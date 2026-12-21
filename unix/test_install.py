@@ -593,7 +593,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.program.exists())
         self.assertEqual(self.db.read_bytes(), live)
         self.assertEqual((snapshot / self.db.name).read_bytes(), before_upgrade)
-        with sqlite3.connect(self.db) as database:
+        with closing(sqlite3.connect(self.db)) as database:
             self.assertEqual(database.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
 

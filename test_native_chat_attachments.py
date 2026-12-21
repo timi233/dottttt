@@ -219,6 +219,71 @@ class TestNativeChatAttachments(TestCase):
             self.assertEqual(selected.call_count, 1)
         self.pump(root, lambda: "attach-read" not in app.active)
 
+    def test_duplicate_originals_show_local_slot_and_remove_only_that_file(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "test.sqlite") as port:
+                api = RecordingAPI(port)
+                control = AssistantAPI(port)
+                other, owner = (control.request(BASE + "/threads", {"title": "同名"})["id"] for _ in range(2))
+                sources = []
+                for parent, content in zip(("北区", "南区", "西区"), (b"AAA", b"BBB", b"CCC")):
+                    path = Path(directory) / "private-ancestor" / parent / "对账单.txt"
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(content)
+                    sources.append(path)
+                app = InstalledWindow(root, api)
+                root.geometry("700x500")
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, *sources)
+                labels = app.attachment_list.get(0, "end")
+                self.assertEqual(labels, tuple(f"第 {n} 份 · {name} · 对账单.txt  ·  3 B"
+                                               for n, name in enumerate(("北区", "南区", "西区"), 1)))
+                app.attachment_list.focus_set()
+                app.attachment_list.selection_set(1)
+                app.attachment_list.event_generate("<<ListboxSelect>>")
+                root.update()
+                app._paint_chat_attachments()
+                self.assertEqual(app.attachment_list.curselection(), (1,))
+                self.assertIs(root.focus_lastfor(), app.attachment_list)
+                app.attachment_remove.invoke()
+                self.assertEqual([i.data for i in app.attachment_drafts[owner]], [b"AAA", b"CCC"])
+                self.assertEqual(app.attachment_list.curselection(), ())
+                remaining = app.attachment_list.get(0, "end")
+                self.assertEqual(remaining, ("第 1 份 · 北区 · 对账单.txt  ·  3 B", "第 2 份 · 西区 · 对账单.txt  ·  3 B"))
+                app.activate(other)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.attachment_list.get(0, "end"), ())
+                app.activate(owner)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.attachment_list.get(0, "end"), remaining)
+                self.assertFalse(api.writes)
+                app.compose.insert("1.0", "分别整理这两份附件")
+                app.send_button.invoke()
+                self.pump(root, lambda: "send" not in app.active and not app.attachment_drafts.get(owner))
+                batch, = [doc for path, doc, _ in api.writes if path.endswith("/attachment-batches")]
+                self.assertEqual(batch["files"], [{"filename": "对账单.txt", "sha256": sha256(raw).hexdigest()}
+                                                  for raw in (b"AAA", b"CCC")])
+                files = [doc for path, doc, _ in api.writes if path.endswith("/files")]
+                self.assertEqual([base64.b64decode(f["data"]) for f in files], [b"AAA", b"CCC"])
+                self.assertTrue(all(set(f) == {"event_id", "filename", "data"} for f in files))
+                for local_only in ("北区", "南区", "西区", "private-ancestor", directory):
+                    self.assertNotIn(local_only, str(api.writes))
+
+                # Source keys below are lexical fixtures, not filesystem reads. Do not show a
+                # path fragment when its immediate parent collides, is unsafe, or is absent.
+                app.attachment_drafts[owner] = tuple(
+                    ChatAttachment(str(path / "同名.txt"), "同名.txt", b"X", sha256(b"X").hexdigest())
+                    for path in (Path("private-A", "同目录"), Path("private-B", "同目录"),
+                                 Path("a\tb"), Path("a\u202eb"), Path(".")))
+                app._paint_chat_attachments()
+                self.assertEqual(app.attachment_list.get(0, "end"),
+                                 tuple(f"第 {n} 份 · 同名.txt  ·  1 B" for n in range(1, 6)))
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
     def test_two_picker_calls_remove_retry_and_cross_thread_native_round_trip(self):
         root, app = self.root(), None
         query = "每份附件的负责人是谁？"

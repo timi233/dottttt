@@ -633,6 +633,17 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         service = tk.Menu(menu, tearoff=False)
         service.add_command(label="打开 Web", command=open_web)
         service.add_command(label="收起到服务窗口", command=show_control)
+        if phone_setup_context is not None and model_setup is not None:
+            # Only the ordinary installed entry point uses this default directory.
+            # Static guidance: no discovery, profile read, backup or restore action.
+            from tkinter import messagebox
+            service.add_command(label="备份与恢复说明…", command=lambda: messagebox.showinfo(
+                "备份与恢复说明", "先退出本机服务，再手动复制整个数据目录。",
+                detail=("关闭助手主窗口只会收起服务。先选「本机服务 → 退出本机服务」，"
+                        "在任务管理器中确认当前用户的 Dottttt.exe 已全部退出。无法确认时，先不要复制。\n\n"
+                        "退出后，在资源管理器中将整个 %LOCALAPPDATA%\\Dottttt\\data 复制到新的私有位置。"
+                        "保留原目录，不要覆盖已有备份，也不要删除锁文件或数据库日志。\n\n"
+                        "这里只提供说明，不会检查备份是否存在，也不能预览或恢复聊天。"), parent=root))
         service.add_separator()
         service.add_command(label="退出本机服务", command=stop)
         menu.add_cascade(label="本机服务", menu=service)

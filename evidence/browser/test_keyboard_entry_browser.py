@@ -1126,6 +1126,91 @@ class OrdinaryKeyboardBrowser(TestCase):
             ])
         self.assertFalse(self.errors)
 
+    @trace_first_turn
+    def test_lost_automatic_create_preserves_unassigned_draft_until_explicit_choice(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        send, prompt = page.locator("#send"), page.locator("#prompt")
+        expect(send).to_be_enabled()
+        raw = "  同名的首条消息  "
+        root, create = self.url + BASE, self.url + BASE + "/threads"
+        # The list already has a same-title row, but no row was selected on first load.
+        other = self.api.request(BASE + "/threads", {"title": raw.strip()})["id"]
+        page.evaluate("() => refresh()")
+        other_button = page.locator(f"#threads button[data-thread-id='{other}']")
+        expect(other_button).to_have_attribute("aria-current", "false")
+        posted, created, held = [], [], []
+        page.on("request", lambda req: posted.append(req.url)
+                if req.method == "POST" and req.url.startswith(root) else None)
+
+        def commit_and_lose(route):
+            response = route.fetch(max_redirects=0, timeout=5000)
+            self.assertEqual(response.status, 200)
+            created.append(response.json()["id"])
+            route.abort()
+
+        page.route(create, commit_and_lose)
+        page.route(root, lambda route: held.append(route))
+        try:
+            prompt.fill(raw)
+            with page.expect_request(lambda req: req.method == "GET" and req.url == root, timeout=5000):
+                page.keyboard.press("Control+Enter")
+            help_row = page.locator("#createReceiptHelp")
+            expect(help_row).to_contain_text("消息没有发送，草稿仍在")
+            expect(send).to_be_disabled()
+            expect(prompt).to_have_value(raw)
+            expect(page.locator("#messages")).to_have_text("消息没有发送。请先核对会话列表。")
+            expect(page.locator("#checkTurnReceiptRow")).to_be_hidden()
+            # Even repeated shortcuts cannot silently create or send a second time.
+            page.keyboard.press("Control+Enter")
+            page.keyboard.press("Control+Enter")
+            self.assertEqual(posted, [create])
+            self.assertEqual(len(created), 1)
+            self.assertNotEqual(created[0], other)
+            expect(page.locator('#threads button[aria-current="true"]')).to_have_count(0)
+            # A late list response must not supersede an explicit choice or edits.
+            edited = raw + "第二稿"
+            prompt.fill(edited)
+            other_button.click()
+            expect(other_button).to_have_attribute("aria-current", "true")
+            expect(send).to_be_enabled()
+            expect(help_row).to_be_hidden()
+            with page.expect_response(lambda res: res.url == root and res.status == 200):
+                held.pop(0).continue_()
+            expect(page.locator("#threads button")).to_have_count(2)
+            expect(other_button).to_have_attribute("aria-current", "true")
+            expect(prompt).to_have_value(edited)
+            self.assertEqual(posted, [create])
+            for thread in (other, created[0]):
+                self.assertEqual(self.api.request(BASE + "/threads/" + thread)["messages"], [])
+            self.assertFalse(self.errors)
+        finally:
+            for route in held:
+                route.continue_()
+
+    @trace_first_turn
+    def test_declined_automatic_create_reports_unsent_without_unknown_receipt(self):
+        page = self.page
+        page.goto(self.url + "/assistant")
+        expect(page.locator("#send")).to_be_enabled()
+        root, create = self.url + BASE, self.url + BASE + "/threads"
+        posted = []
+        page.on("request", lambda req: posted.append(req.url)
+                if req.method == "POST" and req.url.startswith(root) else None)
+        page.route(create, lambda route: route.fulfill(status=400, json={"error": "Synthetic rejected title"}))
+        raw = "  Draft retained after a definite refusal  "
+        page.locator("#prompt").fill(raw)
+        page.keyboard.press("Control+Enter")
+        expect(page.locator("#notice")).to_contain_text("新建会话被拒绝，消息没有发送")
+        expect(page.locator("#notice")).to_contain_text("Synthetic rejected title")
+        expect(page.locator("#createReceiptHelp")).to_be_hidden()
+        expect(page.locator("#checkTurnReceiptRow")).to_be_hidden()
+        expect(page.locator("#prompt")).to_have_value(raw)
+        expect(page.locator("#send")).to_be_enabled()
+        self.assertEqual(posted, [create])
+        self.assertEqual(self.api.request(BASE)["threads"], [])
+        self.assertFalse(self.errors)
+
     def test_manual_create_uses_its_receipt_and_preserves_draft_on_failure(self):
         page = self.page
         page.goto(self.url + "/assistant")
