@@ -957,6 +957,10 @@ class AssistantWindow:
         self.panels[key] = (frame, title, box, detail)
         box.bind("<<ListboxSelect>>", lambda _event: self.panel_detail(key))
         if key == "alerts":
+            # This contextual action never replaces the ordinary task workbench link.
+            self._notice_attachment_button = self.ttk.Button(
+                frame, text="回到本会话查看附件结果", command=self._open_notice_attachment)
+            self._notice_attachment_visit = None
             frame.bind("<Unmap>", lambda _event: self._close_alert_reader())
 
     def _init_chat_attachments(self, conversation, *, history_before=None):
@@ -1551,6 +1555,8 @@ class AssistantWindow:
         self._show_attachment_widget(self.attachment_tray, self.attachment_history_open,
                                      fill="x", after=self._attachment_tray_anchor)
         self._label_attachment_history()
+        if hasattr(self, "_notice_attachment_button"):
+            self._sync_notice_attachment()
 
     def _label_attachment_history(self):
         if self._attachment_results_only and self.attachment_history_open:
@@ -1857,6 +1863,7 @@ class AssistantWindow:
                 label = "收起原消息"
                 value += "\n\n" + ("正在核对原消息…" if reader[2] is None else "原对话 · 你当时说\n" + reader[2])
             self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
+            self._sync_notice_attachment()
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
                 value = "请选择一条通知。"
@@ -2648,6 +2655,47 @@ class AssistantWindow:
 
         self.run("chat-alert-source", lambda: _read_chat_alert_source(self.api, target),
                  resolved, on_error=lambda _: resolved(None))
+
+    def _notice_attachment_target(self):
+        row = self.selected_record("alerts")
+        box = self.panels["alerts"][2]
+        if not row or row.get("state") != "unread" or row.get("outcome") != "complete":
+            return None
+        source = _alert_source(row, (), ())
+        if not source or source[0] != "task":
+            return None
+        task = source[1]
+        index = box.curselection()[0]
+        ids = getattr(box, "_row_ids", ())
+        revision = self._attachment_selection_revision
+        if (row.get("id") != "task:" + task or index >= len(ids) or ids[index] != row["id"]
+                or row.get("thread_id", self.chat_id) != self.chat_id
+                or self.attachment_history_phase != "ready"
+                or (task, "complete") not in self.attachment_history_rows
+                or not self._thread_visit_current(self.chat_id, revision)):
+            return None
+        return self.chat_id, task, revision
+
+    def _sync_notice_attachment(self):
+        target = self._notice_attachment_target()
+        self._notice_attachment_visit = target
+        self._show_attachment_widget(self._notice_attachment_button, bool(target), anchor="w",
+                                     after=self.panels["alerts"][2], pady=(6, 0))
+
+    def _open_notice_attachment(self):
+        target = self._notice_attachment_visit
+        if target is None or self._notice_attachment_target() != target:
+            self._sync_notice_attachment()
+            return
+        _, task, _ = target
+        index = self.attachment_history_rows.index((task, "complete"))
+        self.tabs.select(self.chat_tab)
+        if not self.attachment_history_open:
+            self.toggle_attachment_history()
+        self.attachment_choice.current(index)
+        self.reset_attachment_card()
+        self.attachment_choice.focus_set()
+        self.open_attachment_card()  # rechecks the scoped registration; never loads Word bytes
 
     def open_alert_source(self):
         source = _alert_source(self.selected_record("alerts"), self.snapshot.get("followups", []),
