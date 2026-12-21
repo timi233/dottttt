@@ -43,12 +43,13 @@ class BackupChatFlow:
     No native provider or worker is created or wired here.
     """
 
-    def __init__(self, parent, *, read_catalog, read_chat, scheduler=None):
+    def __init__(self, parent, *, read_catalog, read_chat, scheduler=None, retire_reads=None):
         self.window = win = tk.Toplevel(parent)
         win.title("聊天备份预览（只读，未恢复）")
         win.transient(parent)
         self._scheduler = win if scheduler is None else scheduler
         self._read_catalog, self._read_chat = read_catalog, read_chat
+        self._retire_reads = retire_reads
         self._leaf = self._catalog = self._pending = self.preview = None
         self._epoch = object()
         self._owner_thread = get_ident()
@@ -108,6 +109,8 @@ class BackupChatFlow:
         if pending is not None and pending[1] is not None:
             self._scheduler.after_cancel(pending[1])
         self._catalog = None
+        if self._retire_reads is not None:
+            self._retire_reads(closed=self.closed)
         preview, self.preview = self.preview, None
         if preview is not None:
             preview.close()
@@ -117,7 +120,7 @@ class BackupChatFlow:
             self.closed = True
             self._clear()
             self._leaf = None
-            self._read_catalog = self._read_chat = None
+            self._read_catalog = self._read_chat = self._retire_reads = None
 
     def close(self):
         if not self.closed:

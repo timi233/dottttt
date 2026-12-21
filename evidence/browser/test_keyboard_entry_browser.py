@@ -278,6 +278,32 @@ def stale_workbench_list(server, newest):
         yield
 
 
+@contextmanager
+def no_live_task_creation(server):
+    # Observe rather than block. A POST by the fixture, the browser or the
+    # product still exercises the real writer (including its original timeout).
+    # Record one bit, not arbitrary payloads. Do not hide a primary failure.
+    attempted = Event()
+    real = server.workbench.new
+
+    def observed(*args, **kwargs):
+        attempted.set()
+        return real(*args, **kwargs)
+
+    with patch.object(server.workbench, "new", observed):
+        yield
+    if attempted.is_set():
+        raise AssertionError("a read/poll scenario created a live Workbench task")
+
+
+def poll_without_task_creation(test):
+    @wraps(test)
+    def exercise(instance):
+        with no_live_task_creation(instance.service):
+            return test(instance)
+    return exercise
+
+
 class ExistingKeyboardRecords(TestCase):
     def test_preexisting_records_match_real_http_receipts(self):
         # Preserve a distinct transport gate: a stalled live create is still a
@@ -351,6 +377,16 @@ class ExistingKeyboardRecords(TestCase):
                         self.assertEqual([row["batch_id"] for row in api.request("/api/tasks")["tasks"]],
                                          expected)
                         self.assertEqual(api.request("/api/tasks/" + target)["batch_id"], target)
+
+    def test_read_poll_guard_detects_a_real_write_without_suppressing_it(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        with fixtures.running_httpd(folder / "guard.sqlite") as server:
+            with self.assertRaisesRegex(AssertionError, "created a live Workbench task"):
+                with no_live_task_creation(server), WorkbenchSeedTrace().observe() as wire:
+                    key = wire.create(server.server_port, "Observed live task", expected=None)
+            with no_live_task_creation(server):
+                row = AssistantAPI(server.server_port).request("/api/tasks/" + key)
+                self.assertEqual((row["batch_id"], row["instruction"]), (key, "Observed live task"))
 
     def test_fixture_refuses_existing_database_without_touching_it(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -994,6 +1030,7 @@ class OrdinaryKeyboardBrowser(TestCase):
 
     @starts_with_existing_records("Synthetic chosen conversation", "Exact synthetic attachment",
                                   "Unrelated synthetic attachment", "New unrelated task")
+    @poll_without_task_creation
     def test_workbench_keeps_exact_task_focus_through_poll_and_keyboard_navigation(self):
         page = self.page
         thread, (task, unrelated, newest) = self.initial_thread, self.initial_tasks
@@ -1053,23 +1090,42 @@ class OrdinaryKeyboardBrowser(TestCase):
         self.assertEqual([r["task_id"] for r in self.api.request(BASE + "/threads/" + thread + "/task-links")["tasks"]], [task])
         self.assertFalse(self.errors)
 
+    @starts_with_existing_records(None, "Selected synthetic task", "First slow-read task",
+                                  "Post-failure synthetic task")
+    @poll_without_task_creation
     def test_workbench_slow_poll_keeps_last_read_and_exact_selection(self):
         page = self.page
-        key = self.fixture.new_task(self.port, "Selected synthetic task", expected=None)
-        step_workbench_clock(page)
-        page.goto(self.url + "/")
-        target = page.get_by_role("button", name="收集中 · Selected synthetic task")
-        expect(target).to_be_visible()
-        tab_to(page, target)
-        page.keyboard.press("Enter")
-        expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
-        original = target.element_handle()
-        self.fixture.new_task(self.port, "First slow-read task", expected=None)
+        key, first, recovered = self.initial_tasks
         list_url = self.url + "/api/tasks"
-        held, methods = [], []
+        step_workbench_clock(page)
+        target = page.get_by_role("button", name="收集中 · Selected synthetic task", exact=True)
+        added = page.get_by_role("button", name="收集中 · First slow-read task", exact=True)
+        later = page.get_by_role("button", name="收集中 · Post-failure synthetic task", exact=True)
+        link = page.get_by_role("link", name="关联到会话")
 
         def list_read(req):
             return req.url == list_url and req.method == "GET"
+
+        def check_ids(request, ids):
+            res = request.response()
+            self.assertEqual(res.status, 200)
+            self.assertEqual([row["batch_id"] for row in res.json()["tasks"]], ids)
+
+        # The three genuine rows were committed before server startup. Expose
+        # earlier versions of this list only; the last GET is unmodified.
+        with passive_poll_history(self.service, first, recovered):
+            with page.expect_request_finished(list_read) as loaded:
+                page.goto(self.url + "/")
+            check_ids(loaded.value, [key])
+            expect(target).to_be_visible()
+            expect(added).to_have_count(0)
+            expect(later).to_have_count(0)
+            tab_to(page, target)
+            page.keyboard.press("Enter")
+            expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
+            expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+            original = target.element_handle()
+        held, methods = [], []
 
         def hold_list(route):
             if list_read(route.request):
@@ -1083,41 +1139,57 @@ class OrdinaryKeyboardBrowser(TestCase):
             after_paint(page)
 
         def release(status=None):
-            with page.expect_request_finished(list_read):
+            with page.expect_request_finished(list_read) as finished:
                 route = held.pop(0)
                 if status is None:
                     route.continue_()
                 else:
                     route.fulfill(status=status, json={"error": "Synthetic list failure"})
+            return finished.value
 
         page.route(list_url, hold_list)
         page.on("request", lambda req: methods.append(req.method) if
                 req.url == list_url or req.url.startswith(list_url + "/") else None)
         try:
-            step()
-            # Two more clock ticks while the first request has not completed.
-            page.evaluate("() => { window.stepWorkbenchPoll(); window.stepWorkbenchPoll(); }")
-            after_paint(page)
-            release()
-            expect(page.get_by_role("button", name="收集中 · First slow-read task")).to_be_visible()
+            with passive_poll_history(self.service, recovered):
+                step()
+                # Multiple ticks during the delayed GET must keep the last
+                # visible result, neither overlap the read nor issue a write.
+                page.evaluate("() => { window.stepWorkbenchPoll(); window.stepWorkbenchPoll(); }")
+                after_paint(page)
+                self.assertEqual(len(held), 1)
+                self.assertEqual(methods, ["GET"])
+                expect(added).to_have_count(0)
+                expect(target).to_be_focused()
+                check_ids(release(), [first, key])
+            expect(added).to_be_visible()
+            expect(later).to_have_count(0)
             self.assertEqual(methods, ["GET"])
             expect(target).to_be_focused()
             self.assertTrue(original.evaluate("(e) => e === document.activeElement"))
             expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
-            expect(page.get_by_role("link", name="关联到会话")).to_have_attribute("href", "/assistant#attach=" + key)
+            expect(link).to_have_attribute("href", "/assistant#attach=" + key)
 
-            # Recovery is the next ordinary poll tick, never an extra poll or write.
+            # A 503 leaves the already read list and selection unchanged. No
+            # recovery write or extra fetch: only the next ordinary tick reads.
             step()
-            release(status=503)
+            self.assertEqual(release(status=503).response().status, 503)
             expect(page.locator("#notice")).to_have_text("连接中断，请检查本机服务。")
+            expect(added).to_be_visible()
+            expect(later).to_have_count(0)
+            expect(link).to_have_attribute("href", "/assistant#attach=" + key)
             self.assertEqual(methods, ["GET", "GET"])
-            self.fixture.new_task(self.port, "Post-failure synthetic task", expected=None)
             step()
-            release()
-            expect(page.get_by_role("button", name="收集中 · Post-failure synthetic task")).to_be_visible()
+            check_ids(release(), [recovered, first, key])
+            expect(later).to_be_visible()
             self.assertEqual(methods, ["GET", "GET", "GET"])
             expect(target).to_be_focused()
+            self.assertTrue(original.evaluate("(e) => e === document.activeElement"))
             expect(page.locator("#instruction")).to_have_text("Selected synthetic task")
+            expect(link).to_have_attribute("href", "/assistant#attach=" + key)
+            row = self.api.request("/api/tasks/" + key)
+            self.assertEqual((row["batch_id"], row["instruction"], row["files"]),
+                             (key, "Selected synthetic task", []))
             self.assertFalse(self.errors)
         finally:
             for route in held:
@@ -1125,6 +1197,7 @@ class OrdinaryKeyboardBrowser(TestCase):
 
     @starts_with_existing_records(None, "Exact linked synthetic task",
                                   "Synthetic recovered list", "Synthetic recovered detail")
+    @poll_without_task_creation
     def test_workbench_stalled_passive_reads_abort_once_then_resume_next_tick(self):
         page = self.page
         key, first, second = self.initial_tasks
