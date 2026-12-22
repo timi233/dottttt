@@ -1092,8 +1092,12 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.no_leak(page, attempts)
 
     def test_explicit_reply_read_never_takes_back_focus_after_tab(self):
+        # Each wire is new, but both subtests use the same SQLite conversation.
+        prior = []
         for lose_read in (False, True):
             with self.subTest(lose_read=lose_read):
+                self.assertEqual(self.app.history(self.shared), prior)
+                question = "读取回执会中断，我正在看帮助。" if lose_read else "读取回执会送达，我正在看帮助。"
                 arrived, release, expired = Event(), Event(), Event()
 
                 class HoldReadReceipt(Handler):
@@ -1112,7 +1116,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                         self.allow(context, page, wire, workspace, controls)
                         start = len(selected.record())
                         wire.drop_send_ack.set()
-                        self.box(page).fill("我正在看另一个控件。")
+                        self.box(page).fill(question)
                         observation = len(attempts), start
                         self.box(page).press("Control+Enter")
                         check = self._expect_focused_after_lost_send(page, wire, attempts, observation)
@@ -1143,8 +1147,11 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                         self.assertEqual([(r, s) for r, s, _ in rows], [(SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
                         self.assertEqual(rows[0][2], rows[1][2])
                         self.assertEqual(len(captured()), 1)
-                        self.assertEqual([m["text"] for m in self.app.history(self.shared)],
-                                         ["我正在看另一个控件。", _ANSWER])
+                        history = self.app.history(self.shared)
+                        self.assertEqual(history[:len(prior)], prior)
+                        self.assertEqual([(m["role"], m["text"]) for m in history[len(prior):]],
+                                         [("user", question), ("assistant", _ANSWER)])
+                        prior = history
                     finally:
                         release.set()
                         context.close()
