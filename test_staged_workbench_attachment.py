@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from assistant_desktop import AssistantAPI, BASE, ChatAttachment, ChatAttachmentBatch, submit_chat_attachments
 from openqa_publication import ATTACHMENT_WITHHELD_MODE
-from staged_workbench_attachment import Fixture, Selection, StagedWorkbench, question_for
+from staged_workbench_attachment import Fixture, Selection, StagedWorkbench, open_private_attachment_review, question_for
 from test_task_alerts import running_httpd
 
 
@@ -266,7 +266,7 @@ class StagedWorkbenchTests(TestCase):
                   and not app.active)
             app.attachment_history_button.invoke()
             self.assertTrue(app.attachment_history_open)
-            dlg=app.open_private_attachment_review(self.stage)
+            dlg=open_private_attachment_review(app, self.stage)
             self.assertIsNotNone(dlg)
             self.assertEqual((len(self.calls),self.blob_reads()),(0,0))
             dlg.allow_button.invoke()
@@ -276,10 +276,10 @@ class StagedWorkbenchTests(TestCase):
             self.assertEqual(shown.count("同名.txt · 第 2 行"),3)
             self.assertFalse(dlg.window.winfo_exists())
             self.assertEqual((len(self.calls),self.blob_reads()),(1,2))
-            dlg=app.open_private_attachment_review(self.stage)
+            dlg=open_private_attachment_review(app, self.stage)
             dlg.allow_button.invoke()
             until(lambda:self.stage._held is not None,pump=False)  # job done; UI has not consumed it
-            newer=app.open_private_attachment_review(self.stage)  # same batch, fresh attempt
+            newer=open_private_attachment_review(app, self.stage)  # same batch, fresh attempt
             until(lambda:not app.active)
             self.assertTrue(newer.window.winfo_exists())
             self.assertEqual(app.attachment_card.get("1.0","end"),shown)

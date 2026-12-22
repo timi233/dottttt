@@ -296,7 +296,14 @@ def _read_attachment_detail(api, thread, task):
         manifest.append({"filename": name, "sha256": digest})
     answer = result.get("text")
     if (result.get("files") != manifest or type(answer) is not str or not answer.strip()
-            or len(answer) > 64000 or _unsafe(answer.replace("\n", ""))):
+            or len(answer) > 64000):
+        raise ClientError(issue)
+    # Display standard Windows newlines as one Tk line break. Keep source
+    # bytes, digests, result/export bytes and the pre-normalization cap intact.
+    # In particular do not use splitlines(): a bare CR or Unicode separator
+    # is not an authorized line break, even next to a valid CRLF.
+    answer = answer.replace("\r\n", "\n")
+    if _unsafe(answer.replace("\n", "")):
         raise ClientError(issue)
     text = f"原件清单（{expected} 份）\n" + "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
                    for i, row in enumerate(manifest, 1)) + "\n\n处理结果\n" + answer
@@ -1565,60 +1572,12 @@ class AssistantWindow:
         if dialog is not None and dialog.window.winfo_exists():
             dialog.close()
 
-    def open_private_attachment_review(self, stage):
-        """Optional trusted in-process host hook. No default binding, HTTP route, or second panel."""
-        from staged_workbench_attachment import StagedWorkbench
-        if type(stage) is not StagedWorkbench:
-            return None
-        self._retire_private_attachment_dialog()
-        self.attachment_card_revision += 1  # a new attempt, even on the same batch
-
-        def selected_card():
-            i = self.attachment_choice.current()
-            if (not self.chat_id or not self.attachment_history_open
-                    or not 0 <= i < len(self.attachment_history_rows)):
-                return None
-            task, state = self.attachment_history_rows[i]
-            if state == "complete":
-                return self.chat_id, task, self.attachment_card_revision
-        selected = selected_card()
-        if selected is None:
-            return None
-        thread, task, revision = selected
-        def allowed(ticket):
-            if selected_card() != selected:
-                stage.cancel(ticket)
-                return
-            def finished(handle):
-                live = self._private_attachment_dialog
-                if (selected_card() != selected or live is None or live.ticket is not ticket
-                        or not live.window.winfo_exists()):
-                    stage.cancel(ticket)
-                    return
-                def paint(proof):
-                    if proof.get("kind") == "source_excerpts_only":
-                        lines = ["仅列出核对过的原句；这些摘录不代表问题已有结论。"]
-                        rows = (r for s in proof["slots"] for r in s["excerpts"])
-                    else:
-                        lines = ["三份原件的指定字段一致：" + proof["value"]]
-                        rows = proof["citations"]
-                    for row in rows:
-                        lines.append(f"附件 {row['attachment']} · {row['filename']} · 第 {row['line']} 行：{row['quote']}")
-                    self._card_text("\n".join(lines))  # native plain-text widget; do not persist
-                if not stage.present(handle, paint):
-                    self._card_text("这次核对未显示结果。可重新选择原任务并核对。")
-                self._retire_private_attachment_dialog()  # let the owner see the actual result card
-            if not self.run(("private-attachment-review", thread, task, revision), lambda: stage.run_for_view(ticket),
-                            finished, on_error=lambda _: finished(None)):
-                stage.cancel(ticket)
-        dlg = stage.open_owner_dialog(self.root, thread=thread, task=task, on_allowed=allowed)
-        self._private_attachment_dialog = dlg
-        return dlg
-
     def reset_attachment_card(self):
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
         self.attachment_word_context = None
+        if before_change := getattr(self, "_attachment_card_invalidation", None):
+            before_change()  # optional local view observer; never authorizes a read
         self._refresh_word_save_controls()
         index = self.attachment_choice.current()
         state = self.attachment_history_rows[index][1] if 0 <= index < len(self.attachment_history_rows) else None
@@ -1687,6 +1646,8 @@ class AssistantWindow:
 
     def open_attachment_card(self):
         self._retire_private_attachment_dialog()
+        if before_change := getattr(self, "_attachment_card_invalidation", None):
+            before_change()  # optional local view observer; never authorizes a read
         index = self.attachment_choice.current()
         if (not self.chat_id or not self.attachment_history_open
                 or not 0 <= index < len(self.attachment_history_rows)):

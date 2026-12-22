@@ -313,3 +313,53 @@ class StagedWorkbench:
                 return False
             finally:
                 self._cancel(ticket)
+
+
+def open_private_attachment_review(window, stage):
+    """Lab adapter for the held native window; never imported by ordinary desktop packaging."""
+    if type(stage) is not StagedWorkbench:
+        return None
+    window._retire_private_attachment_dialog()
+    window.attachment_card_revision += 1  # a new attempt, even on the same batch
+
+    def selected_card():
+        i = window.attachment_choice.current()
+        if (not window.chat_id or not window.attachment_history_open
+                or not 0 <= i < len(window.attachment_history_rows)):
+            return None
+        task, state = window.attachment_history_rows[i]
+        if state == "complete":
+            return window.chat_id, task, window.attachment_card_revision
+    selected = selected_card()
+    if selected is None:
+        return None
+    thread, task, revision = selected
+    def allowed(ticket):
+        if selected_card() != selected:
+            stage.cancel(ticket)
+            return
+        def finished(handle):
+            live = window._private_attachment_dialog
+            if (selected_card() != selected or live is None or live.ticket is not ticket
+                    or not live.window.winfo_exists()):
+                stage.cancel(ticket)
+                return
+            def paint(proof):
+                if proof.get("kind") == "source_excerpts_only":
+                    lines = ["仅列出核对过的原句；这些摘录不代表问题已有结论。"]
+                    rows = (r for s in proof["slots"] for r in s["excerpts"])
+                else:
+                    lines = ["三份原件的指定字段一致：" + proof["value"]]
+                    rows = proof["citations"]
+                for row in rows:
+                    lines.append(f"附件 {row['attachment']} · {row['filename']} · 第 {row['line']} 行：{row['quote']}")
+                window._card_text("\n".join(lines))  # native plain-text widget; do not persist
+            if not stage.present(handle, paint):
+                window._card_text("这次核对未显示结果。可重新选择原任务并核对。")
+            window._retire_private_attachment_dialog()  # let the owner see the actual result card
+        if not window.run(("private-attachment-review", thread, task, revision), lambda: stage.run_for_view(ticket),
+                        finished, on_error=lambda _: finished(None)):
+            stage.cancel(ticket)
+    dlg = stage.open_owner_dialog(window.root, thread=thread, task=task, on_allowed=allowed)
+    window._private_attachment_dialog = dlg
+    return dlg

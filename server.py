@@ -1361,12 +1361,25 @@ class Workbench:
 
     def _claim(self):
         def claim(db):
+            # A fresh wake or timeout still checks the database. Do not rescan
+            # the whole task history after a proven empty result if no writer
+            # changed the workspace. Query eligibility has no clock/lease term.
+            # Capture BEFORE the SELECT: a concurrent commit can cause an extra
+            # scan later but never stamp an old empty result with a newer version.
+            # data_version covers commits by *other* connections; total_changes
+            # covers writes on this locked connection, including local enqueue.
+            version = db.execute("PRAGMA main.data_version").fetchone()[0]
+            stamp = (db, version, db.total_changes)
+            if getattr(self, "_empty_claim_stamp", None) == stamp:
+                return None
             row = db.execute("""SELECT w.id,w.thread,f.scope AS feishu_scope
                    FROM workbench_tasks w JOIN batches b ON b.id=w.id
                    LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
                    WHERE w.outcome IS NULL AND b.state='queued' ORDER BY w.rowid LIMIT 1""").fetchone()
             if not row:
+                self._empty_claim_stamp = stamp
                 return None
+            self._empty_claim_stamp = None
             scope = self._task_scope(row)
             db.execute("UPDATE workbench_tasks SET outcome='running' WHERE id=?", (row["id"],))
             return row["id"], scope

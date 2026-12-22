@@ -353,7 +353,7 @@ def _initialize_tk(record_signal, handled):
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def main(argv=None, *, desktop_outbound=None):
+def main(argv=None, *, desktop_outbound=None, attachment_review=None):
     parser = argparse.ArgumentParser(description="Dottttt Unix 本机桌面：默认离线，关窗即停止本次服务。")
     parser.add_argument("--db", required=True, metavar="ABSOLUTE_PATH", help="原数据文件的绝对路径；不选择默认工作区")
     parser.add_argument("--port", default=8765, type=int, help="本机 127.0.0.1 端口，默认 8765（0 由系统选择）")
@@ -384,7 +384,7 @@ def main(argv=None, *, desktop_outbound=None):
         except ValueError as exc:
             parser.error(str(exc))
 
-    root = app = backend = None
+    root = app = backend = review_host = review_entry = None
     check_lifetime = None
     interrupted = 0
 
@@ -399,6 +399,12 @@ def main(argv=None, *, desktop_outbound=None):
     os.umask(previous_mask | 0o077)
     try:
         db = _database(args.db)
+        if attachment_review is not None:
+            from native_attachment_review import OwnedEvaluation
+            if (type(attachment_review) is not OwnedEvaluation or desktop_outbound is not None
+                    or chat_choice is not None or args.port != 0):
+                raise ValueError("附件演练仅限独立、默认离线的隔离本机工作区。")
+            attachment_review.admit(db)
         if interrupted:
             return 128 + interrupted
         tk, root = _initialize_tk(record_signal, originals)
@@ -425,6 +431,12 @@ def main(argv=None, *, desktop_outbound=None):
             app = _window(root, port, desktop_outbound_owner=backend.desktop_outbound_owner)
         elif selection is None:
             app = _window(root, port)
+            if attachment_review is not None:
+                from native_attachment_review import install_entry
+                review_host = attachment_review.mount(backend, app)
+                review_entry = install_entry(app, review_host)
+                if review_entry is None:
+                    raise ValueError("未能绑定当前原生窗口，未启用附件演练。")
             # Do not mount transport/owner controls, open any DB, or grant this
             # view pilot provenance. Only borrow this launcher's live store.
             from mobile_desktop_phone_setup import DesktopPhoneContext
@@ -492,6 +504,10 @@ def main(argv=None, *, desktop_outbound=None):
             # The polling callback captures itself and root. Cancellation
             # removes Tk's reference, not this Python cycle; break it on Tk.
             check_lifetime = None
+            if review_entry is not None:
+                review_entry.close()
+            if review_host is not None:
+                review_host.close()
             if backend is not None:
                 backend.deactivate_chat()
             if app is not None and desktop_outbound is not None:

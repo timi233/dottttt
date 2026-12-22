@@ -26,6 +26,7 @@ from assistant_store import AssistantStore
 from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
 from evidence.browser.explicit_link_probe import ExplicitLinkProbe
+from evidence.browser.first_turn_commit_trace import AdmissionOutcome
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
 from server import Handler, Workbench
 
@@ -100,6 +101,7 @@ def trace_first_turn(test):
         wire = local()
         workers, observed, worker_guard = {"create": set(), "turn": set()}, set(), Lock()
         create_sample = None
+        admission = AdmissionOutcome()
         receive, reply = Handler.do_POST, Handler.reply
 
         def sample_create(ident):
@@ -126,6 +128,7 @@ def trace_first_turn(test):
                 return receive(handler)
             ident = get_ident()
             with worker_guard:
+                wire.first_turn = kind == "turn" and kind not in observed
                 sample_first_create = kind == "create" and kind not in observed
                 workers[kind].add(ident)
                 observed.add(kind)
@@ -143,7 +146,7 @@ def trace_first_turn(test):
                 note(kind + "-wire-exit")
                 with worker_guard:
                     workers[kind].discard(ident)
-                del wire.kind
+                del wire.first_turn, wire.kind
 
         def worker_snapshot(kind):
             with worker_guard:
@@ -178,6 +181,8 @@ def trace_first_turn(test):
             def checkpoint(*args, **kwargs):
                 if getattr(wire, "kind", None) != kind:
                     return original(*args, **kwargs)
+                if operation == "begin_turn" and wire.first_turn:
+                    return phase("store-" + operation, admission.observe, original, *args, **kwargs)
                 return phase("store-" + operation, original, *args, **kwargs)
 
             return checkpoint
@@ -196,6 +201,10 @@ def trace_first_turn(test):
                 return test(self)
             except Exception as error:
                 note("test-failed")
+                work = self.workbench_worker
+                queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
+                error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +
+                               "; first begin_turn outcome at failure: " + admission.after_failure())
                 error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "
                                f"slow create sample: {create_sample or 'not observed'}; "
                                f"create POST worker at failure: {worker_snapshot('create')}; "

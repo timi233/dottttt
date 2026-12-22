@@ -48,6 +48,27 @@ class AttachmentHistory(TestCase):
             read_attachment_card(api, owner, task)
         api.task.assert_not_called()
 
+    def test_card_normalizes_only_crlf_not_controls_and_keeps_receipt_exact(self):
+        task, owner = "3"*32, "4"*32
+        files = [{"filename": "同名.txt", "sha256": c*64} for c in "abc"]
+        api = Mock()
+        api.request.return_value = {"tasks": [{"task_id": task, "state": "complete", "inline": True}]}
+        text = "甲\r\n\r\n乙\n丙\r\n"
+        doc = {"batch_id": task, "state":"complete", "ready":3, "expected":3,
+               "files":[dict(f,status="ready") for f in files],
+               "result":{"files": files, "mode":"offline", "text":text}}
+        api.task.return_value = doc
+        before = deepcopy(doc)
+        self.assertTrue(read_attachment_card(api, owner, task).endswith("甲\n\n乙\n丙\n"))
+        self.assertEqual(doc, before)
+        for bad in ("\r", "\r\r\n", "\x00", "\x1b", "\u202e", "\u2028", "\u2029", "\x85", "\b"):
+            doc["result"]["text"] = "开头\r\n正文" + bad + "结尾"
+            with self.subTest(control=repr(bad)), self.assertRaises(ClientError):
+                read_attachment_card(api, owner, task)
+        doc["result"]["text"] = "a" + "\r\n"*32000
+        with self.assertRaises(ClientError):
+            read_attachment_card(api, owner, task)
+
     def test_two_batches_exact_same_title_right_result_and_stale_read_cannot_paint(self):
         import tkinter as tk
         from uuid import uuid4

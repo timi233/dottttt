@@ -17,15 +17,15 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 # paired.py.in documents the experiment's historical origin. The exact
 # reviewed inputs below supersede that historical checkout: only worker
-# result processing and later store operations changed; startup, first DDL,
+# result processing, idle scans, HTTP and later store operations changed; startup, first DDL,
 # the seams, and the NTFS witness itself did not. Never derive pins at run time.
 PRE = {
     "assistant_store.py": "9993f641d986398707cc0834ae14d5cd1b7cc6d6",
-    "server.py": "b06e25dd3c787f5982c8bdd6e3338929d655c0bb",
+    "server.py": "caadf42e93fcf654a881d06c84c6031d76b050d5",
 }
 POST = {
     "assistant_store.py": "e472be80799083cacd306d8948d038507c5a19b0",
-    "server.py": "5677891c0c5586c713db0db8c4273d67e837aeb1",
+    "server.py": "f03d7ecf1b66af196438a7d468a2eaae170c6722",
     "mobile_windows_ordinary_connection_candidate.py": "896e7a782a196dd2f579c4ddca1b173d347739e1",
 }
 BASE_HELPERS = (
