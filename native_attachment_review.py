@@ -209,6 +209,7 @@ class CandidateInput:
     field: str
     question: str
     originals: tuple
+    claim_send: object = None
 
 
 def question_for(field):
@@ -229,7 +230,7 @@ def snapshot(wb, *, write=False):
             wb.db.rollback()
 
 
-def receipt(wb, thread, task, revision, gen, field, manifest):
+def receipt(wb, thread, task, revision, gen, field, manifest, *, frozen_question=None):
     # Caller holds one snapshot. Resolve original registration, never derive
     # authorization from filenames, task title, HTTP origin, or caller's request id.
     check(type(thread) is str and re.fullmatch("[a-f0-9]{32}",thread) and type(task) is str and
@@ -245,9 +246,9 @@ def receipt(wb, thread, task, revision, gen, field, manifest):
           AND NOT EXISTS(SELECT 1 FROM workbench_feishu_jobs f WHERE f.id=w.id)
           AND length(CAST(r.manifest AS BLOB)) BETWEEN 2 AND 8192
           AND length(CAST(o.payload AS BLOB)) BETWEEN 2 AND 16384
-          AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 512""",(task,thread)).fetchone()
+          AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND ?""",(task,thread,4096 if frozen_question is not None else 512)).fetchone()
     check(r is not None and wb.core._reservation_row(wb.db, task) is None)
-    rid, q = r["request_id"],question_for(field)
+    rid, q = r["request_id"],question_for(field) if frozen_question is None else frozen_question
     check(type(rid) is str and re.fullmatch("[a-f0-9]{32}",rid) and r["instruction"]==q and
           r["instruction_sha256"]==digest(q.encode()) and r["scope"]==_scope_key(wb.scope(r["thread"])))
     files=[{"filename":n,"sha256":d} for n,d in manifest]
@@ -361,7 +362,7 @@ def _valid(r):
               for x in (r.thread,r.task,r.request))
             and type(r.revision) is int and r.revision >= 0
             and type(r.generation) is str and bool(re.fullmatch("[0-9a-f]{32}|[0-9a-f]{64}",r.generation))
-            and type(r.question) is str and 0 < len(r.question.encode("utf-8")) <= 512
+            and type(r.question) is str and 0 < len(r.question.encode("utf-8")) <= 4096
             and type(r.slots) is tuple and len(r.slots) == 3
             and all(type(x) is tuple and len(x) == 2 and type(x[0]) is str
                     and 0 < len(x[0]) <= 100 and x[0] == x[0].strip() and x[0].lower().endswith(".txt")
@@ -430,7 +431,7 @@ class NativeAttachmentConsent:
             return self._review.status_for(lease._ticket) in (
                 ReviewStatus.REVIEW,ReviewStatus.ALLOWED,ReviewStatus.USED,ReviewStatus.RECHECKED)
 
-    def open(self, receipt, on_allowed, *, readback=False):
+    def open(self, receipt, on_allowed, *, readback=False, heldout=False):
         """Open a no-action-by-default native panel. Caller does not receive a grant."""
         import tkinter as tk
         from tkinter import ttk
@@ -439,7 +440,7 @@ class NativeAttachmentConsent:
         if self._active is not None:
             self._active.close()
         r = self._live()
-        if r is None or type(receipt) is not Receipt or r != receipt or not callable(on_allowed) or type(readback) is not bool:
+        if r is None or type(receipt) is not Receipt or r != receipt or not callable(on_allowed) or type(readback) is not bool or type(heldout) is not bool or (readback and heldout):
             return None
         lease = _Lease(self,r,readback)
         with self._lock:
@@ -455,11 +456,17 @@ class NativeAttachmentConsent:
             def line(s):
                 ttk.Label(panel,text=s,wraplength=440,justify="left").pack(fill="x",pady=(0,5))
             line(_TITLE)
-            line(_MODEL)
-            for i,(name,_) in enumerate(r.slots,1):
-                line(f"原件 {i}：{name}")
-            line(_READ if readback else _NEW)
-            line(_RESTART)
+            line("隔离评测 · 本机 Qwen3-4B Q4_K_M（须另行批准模型运行）" if heldout else _MODEL)
+            for i,(name,sha) in enumerate(r.slots,1):
+                line(f"原件 {i}：{name}" + (f" · SHA-256 {sha[:16]}" if heldout else ""))
+            if heldout:
+                line("本题：" + r.question)
+                line("允许后只读这三份原件一次，向本次独立批准的本机评测模型发送此题和三份原文一次。收到候选后再读原件核对。")
+                line("候选原文仅交给私有离线评分器；本卡只显示可核实的引用原句或暂不显示。不会把模型判断写入普通聊天或导出，不会重试。")
+                line("发送前取消可阻止发送；发送后无法收回已传给本机模型的原件。已记录的私有评测不会因关闭卡片而删除。")
+            else:
+                line(_READ if readback else _NEW)
+                line(_RESTART)
             detail = tk.StringVar(w,value="尚未授权。")
             ttk.Label(panel,textvariable=detail,wraplength=440).pack(fill="x",pady=4)
             actions=ttk.Frame(panel)
@@ -478,7 +485,7 @@ class NativeAttachmentConsent:
                     on_allowed(lease._ticket)
                 except Exception:
                     lease.close()
-            lease._allow_button = ttk.Button(actions,text="只读复核一次" if readback else "仅允许本次核对",command=allowed)
+            lease._allow_button = ttk.Button(actions,text="允许本题本机推理一次" if heldout else "只读复核一次" if readback else "仅允许本次核对",command=allowed)
             lease._allow_button.pack(side="right")
             w.protocol("WM_DELETE_WINDOW",lease.close)
             w.bind("<Escape>",lambda _: (lease.close(),"break")[-1])
@@ -537,6 +544,16 @@ class NativeAttachmentConsent:
 
     def consume(self,ticket,receipt):
         return self._advance(ticket,receipt,self._review.consume,readback=False)
+
+    def _dispatch_current(self,ticket,receipt):
+        # Worker-side metadata check only. The host serializes the unique
+        # commitment at the already verified transport's last pre-POST edge.
+        with self._lock:
+            lease=self._active
+            return (not self._closed and lease is not None and not lease._readback
+                    and ticket is lease._ticket and type(receipt) is Receipt and receipt==lease._receipt
+                    and self._review.status_for(ticket) is ReviewStatus.USED
+                    and self._review.still_current(ticket,lease._scope))
 
     def consume_verification(self,ticket,receipt):
         return self._advance(ticket,receipt,self._review.consume_verification,readback=False)
@@ -781,6 +798,15 @@ def identity(p, *, directory=False):
     return st.st_dev,st.st_ino
 
 
+@dataclass(frozen=True, repr=False)
+class EvaluationObservation:
+    """Private supervisor result only. Never serialized by ordinary chat or export."""
+    registration: Receipt
+    raw: bytes
+    projected: tuple
+    card: str
+
+
 class OwnedEvaluation:
     """New private workspace only. The trusted QA process may restart its own service here.
     No arbitrary DB path, env var, user-supplied endpoint, or package/provider auto-selection.
@@ -798,9 +824,33 @@ class OwnedEvaluation:
         self.database=root/"assistant.sqlite"
         self._db_id=None
         self._field,self._manifest,self._exchange=field,manifest,exchange
+        self._question=self._project=self._observation=None
+        self._spent=False
         self._host=None
         self._ended=False
         self._started=False
+
+    @classmethod
+    def _from_heldout(cls, question, manifest, originals, exchange, project, *, parent_netns_fd):
+        # Trusted same-process composition only. No ordinary setting, endpoint,
+        # CLI plugin/import, provider discovery, or caller-selectable database.
+        # The evidence supervisor also binds a separately approved live process
+        # and frozen requests. This private method is not a Python sandbox.
+        check(type(question) is str and question==question.strip() and
+              0<len(question.encode("utf-8"))<=4096 and question.isprintable() and
+              type(parent_netns_fd) is int and callable(project))
+        check(type(originals) is tuple and len(originals)==3 and all(type(body) is bytes and
+              0<len(body)<=8192 and digest(body)==pin[1] for body,pin in zip(originals,manifest,strict=True)))
+        instance=cls("heldout",manifest,exchange,parent_netns_fd=parent_netns_fd)
+        instance._fixture=originals
+        instance._question,instance._project=question,project
+        return instance
+
+    def take_observation(self):
+        # The invocation owner, not the HTTP service, receives this once.
+        check(self._question is not None and current_thread() is main_thread())
+        value,self._observation=self._observation,None
+        return value
 
     def __enter__(self):
         return self
@@ -809,6 +859,7 @@ class OwnedEvaluation:
         self._ended=True
         if self._host:
             self._host.close()
+        self._observation=None
         self._tmp.cleanup()
         if self._parent is not None:
             os.close(self._parent)
@@ -845,6 +896,39 @@ class _Host:
               self._server.server_address[0]=="127.0.0.1" and self._server.server_port==app.api.port
               and not hasattr(self._server,"desktop_outbound_owner"))
         self._owner=NativeAttachmentConsent(app,self._inspect)
+        self._seed_button=None
+        if approval._question is not None:
+            from tkinter import ttk
+            self._seed_button=ttk.Button(app.attachment_bar,text="载入本题草稿（3 份）",command=self._seed)
+            self._seed_button.pack(side="left",padx=4)
+
+    def _seed(self):
+        # This only stages the already frozen, public synthetic question and
+        # bytes. File selection, registration, send and native model consent
+        # stay separate. Do not replace anyone's existing draft.
+        from assistant_desktop import BASE, ChatAttachment, row_id
+        a=self._app
+        if not self.owns(a) or self._launch._spent or a.active or a.compose.get("1.0","end-1c").strip():
+            return
+        def fill():
+            if (not self.owns(a) or not a.chat_id or a.attachment_drafts.get(a.chat_id)
+                    or a.compose.get("1.0","end-1c").strip()):return
+            a.attachment_drafts[a.chat_id]=tuple(ChatAttachment(f"frozen-slot:{i}",name,body,sha)
+                for i,((name,sha),body) in enumerate(zip(self._launch._manifest,self._launch._fixture,strict=True),1))
+            a.compose.insert("1.0",self._launch._question)
+            a._paint_chat_attachments()
+            a.status.set("本题原件已加入草稿，尚未发送。发送后请打开本会话附件记录，另行批准本机评测。")
+            self._seed_button.state(["disabled"])
+        if a.chat_id:
+            fill()
+        else:
+            def created(doc):
+                if not self.owns(a) or a.chat_id:return
+                a.activate(row_id(doc.get("thread",doc)))
+                fill()
+                a.refresh()
+            a.run("create",lambda:a.api.request(BASE+"/threads",{"title":"隔离附件评测"}),created)
+
 
     def _alive(self):
         try:
@@ -861,7 +945,8 @@ class _Host:
                 and self._server.server_port==app.api.port)
 
     def _expected(self,thread,task,revision):
-        return receipt(self._wb,thread,task,revision,self._epoch,self._launch._field,self._launch._manifest)
+        return receipt(self._wb,thread,task,revision,self._epoch,self._launch._field,self._launch._manifest,
+                       frozen_question=self._launch._question)
 
     def _inspect(self):
         app=self._app
@@ -897,7 +982,64 @@ class _Host:
                 check(allow(ticket,r))
                 docs=originals(w,r)
                 version=self._version()
-            if readback:
+            if launch._question is not None:
+                check(not readback)
+                with self._lock:
+                    check(self._active is ticket and not launch._spent and not self._closed)
+                    launch._spent=True  # one provider attempt even on exception, withdrawal or restart
+                sent=False
+                retired=False
+                def claim_send():
+                    nonlocal sent
+                    try:
+                        # Native cancellation can happen while process/peer
+                        # identification is still running; do not release any
+                        # HTTP body until this one-use commitment succeeds.
+                        with snapshot(w):
+                            self._require(r)
+                            check(self._version()==version)  # no intervening source writes since approved read
+                            with self._lock:
+                                if (retired or sent or self._active is not ticket or
+                                        not owner._dispatch_current(ticket,r)):return False
+                                sent=True
+                                return True
+                    except (ValueError,sqlite3.Error,TypeError,KeyError):
+                        return False
+                try:
+                    raw=launch._exchange(CandidateInput("",r.question,docs,claim_send))
+                finally:
+                    with self._lock:
+                        retired=True
+                check(sent)
+                # Keep exact valid UTF-8 bytes even for malformed JSON/incorrect answers.
+                check(type(raw) is bytes and len(raw)<=16384)
+                text=raw.decode("utf-8","strict")
+                with snapshot(w):
+                    self._require(r)
+                    check(owner.consume_verification(ticket,r))
+                    after=originals(w,r)
+                    check(docs==after and saved(w.db,r) is None)
+                    version=self._version()
+                try:
+                    proposed=launch._project(r,after,text)
+                    # A bad/unrenderable projection does not erase the private
+                    # raw reply; these are two distinct observations.
+                    check(type(proposed) is tuple and len(proposed)<=32)
+                    locations=[]; rendered=[]
+                    for item in proposed:
+                        check(type(item) is tuple and len(item)==2)
+                        slot,line=item
+                        check(type(slot) is int and 1<=slot<=3 and type(line) is int and line>=1)
+                        name,body,sha=after[slot-1]
+                        lines=body.decode("utf-8","strict").removesuffix("\n").split("\n")
+                        check(line<=len(lines))
+                        excerpt=lines[line-1]
+                        check(excerpt and len(excerpt.encode())<=1024 and excerpt.isprintable() and item not in locations)
+                        locations.append(item); rendered.append((slot,line,name,sha,excerpt))
+                    proof=(raw,tuple(rendered))
+                except (ValueError,TypeError,KeyError,IndexError,RecursionError):
+                    proof=(raw,())  # do not publish even a valid partial prefix
+            elif readback:
                 proof=recover(launch._field,docs,loc)
             else:
                 raw=launch._exchange(CandidateInput(launch._field,r.question,docs))
@@ -943,6 +1085,23 @@ class _Host:
         try:
             _,_,_,proof,version,readback=row
             check(self._inspect()==r and self._owner.still_current(ticket,r))
+            if self._launch._question is not None:
+                # No private candidate, score or excerpt is written to the DB.
+                with self._immediate(write=False):
+                    self._require(r)
+                    check(self._version()==version)
+                check(self._inspect()==r and self._owner.still_current(ticket,r))
+                raw,lines=proof
+                card=("只核实了以下原件行的位置；未核实模型结论、完整性或是否存在冲突。" if lines else
+                      "未显示模型结论：没有可独立核实并展示的原件引用。")
+                card+="".join(f"\n附件 {slot} · {name} · 第 {line} 行：{quote}"
+                              for slot,line,name,_sha,quote in lines)
+                check(self._app.attachment_card.winfo_viewable())
+                self._app._card_text(card)
+                shown=self._app.attachment_card.get("1.0","end-1c")
+                check(shown==card and self._app.attachment_card.winfo_viewable())
+                self._launch._observation=EvaluationObservation(r,raw,lines,shown)
+                return True
             with self._immediate(write=not readback):
                 self._require(r)
                 check(self._version()==version)
@@ -961,7 +1120,7 @@ class _Host:
             return False
 
     def open(self,app,thread,task,revision):
-        if not self.owns(app):
+        if not self.owns(app) or (self._launch._question is not None and self._launch._spent):
             return None
         r=self._inspect()
         if r is None or (r.thread,r.task,r.revision)!=(thread,task,revision):
@@ -982,13 +1141,14 @@ class _Host:
                 self._active=ticket
             def finish(handle):
                 if self._deliver(handle,ticket,r):
-                    app.status.set("已从原会话核对三份附件。")
+                    app.status.set("已记录私有评测，未发布模型判断。关闭本窗口可继续下一题。"
+                                   if self._launch._question is not None else "已从原会话核对三份附件。")
                 elif lease.current() and self._inspect()==r:
                     app.status.set("来源或许可已变化，未显示结果。")
             if not app.run(("owned-attachment-review",thread,task,revision),lambda:self._prepare(ticket,r,readback),
                            finish,on_error=lambda _:finish(None)):
                 lease.close()
-        lease=self._owner.open(r,allowed,readback=readback)
+        lease=self._owner.open(r,allowed,readback=readback,heldout=self._launch._question is not None)
         return lease
 
     def close(self):
@@ -996,6 +1156,9 @@ class _Host:
             return
         self._closed=True
         self._owner.close()
+        if self._seed_button is not None:
+            self._seed_button.destroy()
+            self._seed_button=None
         with self._lock:
             self._pending=self._active=None
         self._launch._host=None
