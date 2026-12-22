@@ -60,7 +60,7 @@ class FrozenBuildTests(unittest.TestCase):
             self.assertNotIn("--onefile", argv)
             self.assertNotIn("--codesign-identity", argv)
             self.assertNotIn("--noconfirm", argv)
-            self.assertIn(str(stage / "unix_frozen_entry.py"), argv)
+            self.assertIn(str(stage / (builder.entry_name(target) + ".py")), argv)
             self.assertIn(f"{stage / 'assistant_web.html'}:.", argv)
             self.assertIn("server", argv)
             if target == "darwin":
@@ -69,6 +69,18 @@ class FrozenBuildTests(unittest.TestCase):
             else:
                 self.assertNotIn("--windowed", argv)
                 self.assertEqual(argv[argv.index("--contents-directory") + 1], "_internal")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux build inputs")
+    def test_only_linux_archives_recovery_and_only_once(self):
+        files, _, modules, _ = builder.take_sources(builder.ROOT, target="linux")
+        for name in ("linux_recover_chat", builder.ENTRY, "windows_ordinary_backup_chat_projection"):
+            self.assertIn(name, modules)
+            self.assertEqual(files[name + ".py"], (builder.ROOT / (name + ".py")).read_bytes())
+        self.assertNotIn(builder.LINUX_ENTRY, modules)
+        self.assertIn(builder.LINUX_ENTRY + ".py", files)
+        mac, _, mac_modules, _ = builder.take_sources(builder.ROOT, target="darwin")
+        self.assertNotIn("linux_recover_chat", mac_modules)
+        self.assertNotIn(builder.LINUX_ENTRY + ".py", mac)
 
     def test_linux_resources_require_exact_set_and_original_bytes(self):
         top, exe, runtime, resources = self.layout("linux")
@@ -141,19 +153,19 @@ class FrozenBuildTests(unittest.TestCase):
         modules.mkdir(parents=True)
         (modules / "_tkinter.fixture.so").write_bytes(b"fixture")
         pyz = SimpleNamespace(toc={"server": None, "tkinter": None, "tkinter.ttk": None})
-        archive = SimpleNamespace(toc={builder.ENTRY: (0, 8, 16, 1, "s")},
+        archive = SimpleNamespace(toc={builder.LINUX_ENTRY: (0, 8, 16, 1, "s")},
                                   open_embedded_archive=lambda _: pyz)
         mock = SimpleNamespace(PKG_ITEM_PYSOURCE="s", CArchiveReader=lambda _: archive)
         with patch.dict(sys.modules, {"PyInstaller.archive.readers": mock}):
-            builder.verify_archive(exe, top, runtime, ("server",))
+            builder.verify_archive(exe, top, runtime, ("server",), target="linux")
             archive.toc["server"] = (0, 8, 16, 1, "s")
             del pyz.toc["server"]
             with self.assertRaisesRegex(ValueError, "missing from PYZ"):
-                builder.verify_archive(exe, top, runtime, ("server",))
+                builder.verify_archive(exe, top, runtime, ("server",), target="linux")
             pyz.toc["server"] = None
             (runtime / "_tk_data" / "tk.tcl").unlink()
             with self.assertRaisesRegex(ValueError, "Tcl/Tk runtime incomplete"):
-                builder.verify_archive(exe, top, runtime, ("server",))
+                builder.verify_archive(exe, top, runtime, ("server",), target="linux")
 
 
 if __name__ == "__main__":

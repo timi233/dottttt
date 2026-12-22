@@ -1,11 +1,15 @@
 """A synthetic answer key tests the scorer, never the provider's knowledge."""
+import io
 import json
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 from unittest import TestCase
 
 from openqa_publication import ATTACHMENT_WITHHELD_TEXT
 from evidence.desktop.attachment_open_replay import (
-    GOLD, deck, digest, first_line_control, packets, replay, score, unique,
+    GOLD, deck, digest, first_line_control, main, packets, probe_disposition, replay, score, unique,
 )
 
 
@@ -88,3 +92,28 @@ class AttachmentOpenReplay(TestCase):
                                               malformed_packets=0))
         self.assertEqual(stored, dict.fromkeys(controls, ATTACHMENT_WITHHELD_TEXT))
         self.assertEqual(score(stored)["passed_packets"], 0)
+
+    def test_perfect_external_answers_cannot_clear_first_party_delivery_preflight(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            path = Path(tmp) / "candidates.json"
+            path.write_text(json.dumps(reference()), encoding="utf-8")
+            self.assertIsNone(main(["--replies", str(path)]))
+            candidate = json.loads(output.getvalue())
+        self.assertEqual((candidate["score_scope"], candidate["passed_packets"]),
+                         ("supplied_candidates_only", 4))
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as stopped:
+            main(["--app-preflight"])
+        self.assertEqual(stopped.exception.code, 3)
+        self.assertEqual(json.loads(output.getvalue()), {
+            "scope": "synthetic-workbench-preflight", "status": "blocked_before_model_dispatch",
+            "batches": 4, "reopened_originals": 12, "withheld_batches": 4,
+            "published_test_replies": 0, "provider_requests": 0, "model_run": False})
+
+    def test_partial_dispatch_or_unsolicited_output_cannot_clear_transport_gate(self):
+        for dispatched, published in ((0, 4), (3, 3), (4, 0), (4, 3)):
+            self.assertEqual(probe_disposition(4, {"provider_requests": dispatched,
+                             "published_test_replies": published, "withheld_batches": 0}),
+                             ("synthetic_roundtrip_incomplete", 3))
+        self.assertEqual(probe_disposition(4, {"provider_requests": 4,
+                         "published_test_replies": 4, "withheld_batches": 0}),
+                         ("synthetic_transport_only", 0))

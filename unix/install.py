@@ -36,7 +36,7 @@ MODULES = """
     desktop desktop_local_model_settings docx_evidence feishu_intake file_watch file_watch_workbench inbox
     literal_fields managed_memory_lookup mobile_attachment_owner_dialog mobile_backend_local
     mobile_coordinator_device_proof mobile_coordinator_mailbox mobile_coordinator_service
-    mobile_desktop_operation_permit mobile_desktop_phone_setup mobile_first_party_attachment_protocol mobile_first_party_attachments
+    mobile_desktop_operation_permit mobile_desktop_phone_setup mobile_desktop_phone_setup_dialog mobile_first_party_attachment_protocol mobile_first_party_attachments
     mobile_first_party_chat mobile_first_party_context mobile_first_party_host
     mobile_first_party_send_bootstrap mobile_gateway_core mobile_grants mobile_local_operation_ipc mobile_local_stage_ipc mobile_loopback_text_provider
     mobile_model_call mobile_model_consent_dialog mobile_model_context mobile_model_coordinator
@@ -53,8 +53,8 @@ ASSETS = """
     mobile_first_party_phone.html mobile_first_party_phone.css mobile_first_party_phone.mjs
     mobile_conversation_composer.css mobile_conversation_composer.mjs
 """.split()
-# The optional Linux source-install entry has a separate, verified dependency
-# closure. Never add its imports to the frozen app or macOS product by accident.
+# The opt-in Linux recovery entry has a separate, verified dependency closure.
+# Linux bundle builds may request it explicitly. Never include it on macOS.
 RECOVERY_MODULES = (
     "linux_recover_chat", "mobile_windows_app_preflight", "mobile_windows_private_workspace",
     "unix_frozen_dialogs", "unix_frozen_entry", "windows_ordinary_backup",

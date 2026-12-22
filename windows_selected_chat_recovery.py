@@ -1,7 +1,8 @@
 """Opt-in native-source candidate: recover ONE selected chat to a NEW workspace.
 
-No launcher, HTTP service, scheduler or CLI calls this function. It is neither a
-whole-profile restore nor an assertion of cold-start custody. Only the explicit
+Only the separately invoked Windows source wizard calls this from UI; neither the
+installed launcher nor HTTP or scheduler routes call it. It is not a whole-profile
+restore or an assertion of cold-start custody. Only the explicit
 catalog selection's literal thread/message rows enter the freshly built schema.
 """
 from contextlib import closing, contextmanager

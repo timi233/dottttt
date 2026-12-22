@@ -2,6 +2,19 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 22 日同一提交的托管验收
+
+[开发提交 `1b54e85`](https://github.com/timi233/dottttt/commit/1b54e851057924b448ae555fcc4b2c7cd0539c0f) 的四平台标准任务 **8/8** 通过。旧的一次性 Windows 候选作业按配置跳过，不计入通过数。以下证据只绑定该提交，不构成正式发行判定。
+
+| 环境 | 已核实证据 |
+| --- | --- |
+| Windows 源码 | [源码与独立注册首写候选](https://github.com/timi233/dottttt/actions/runs/51002710463/job/157459421448)：全组 1688 项，431 个平台条件跳过，0 失败；另在独立可丢弃 NTFS 上确认空库、首个 DDL 拒绝、另一个明确准许的对照。 |
+| Windows 安装 | [托管实际 EXE 与 Edge](https://github.com/timi233/dottttt/actions/runs/51002710463/job/157459422017) 通过；手机准备度仍为 `workspace_not_proved`，未创建配对、TLS 监听或新数据库。 |
+| Ubuntu、Arch、macOS 源码 | [Ubuntu](https://github.com/timi233/dottttt/actions/runs/51002710617/job/157459421736) 1575 项、71 跳过；[Arch](https://github.com/timi233/dottttt/actions/runs/51002710617/job/157459422137) 1575 项、81 跳过；[macOS](https://github.com/timi233/dottttt/actions/runs/51002710617/job/157459422093) 1673 项、229 跳过，均 0 失败。 |
+| 原生包 | [Ubuntu .deb](https://github.com/timi233/dottttt/actions/runs/51002710564/job/157459422081) 与 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/51002710564/job/157459422621) 首次安装及卸载后再装均核对全部包内资源，分别 402、439 个路径条目。 [macOS Apple silicon .app](https://github.com/timi233/dottttt/actions/runs/51002710470/job/157459421533) 验证可见 Aqua、Launch Services、三次进程、原会话三条消息及占用端口保护。 |
+
+**独立交付闸门仍未通过。** Windows Server 2025 托管运行器及注册首写可选候选不是普通 Windows 11 非管理员的真实安装和持续工作区保管。Linux 用户目录安装恢复指定会话不是四平台完整恢复。Linux WebKitGTK 私有回环的配对、断线草稿与单次发送不是 iPhone 真机。真实本地模型开放附件问答最后留出分数仍为 2/18；确定性原文字段及数量合计测试不改变分数。未生成可正式分发的签名/公证包或授予发行许可。
+
 ## 12 月 21 日原生专项更新
 
 - [Windows 备份读取 `3235cc7`](https://github.com/timi233/dottttt/actions/runs/50712153775/job/156484865108)是不同于复制的原生验收，结果为未验证；原日志只给出泛化失败，没有证据归因于某个句柄、SQLite 或共享权限。后续细分诊断不改变拒绝门槛，不重跑这个一次性作业。聊天提取仅在明确选择、验完结构的内存副本中保留准确会话 ID 和原消息顺序，未写出文件，也未接入恢复或普通安装。

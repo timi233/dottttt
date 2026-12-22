@@ -311,14 +311,38 @@ _SWIFT_MARK = re.compile(r"PA_SAFARI_UI:([a-z]+):([0-9]{1,12}\.[0-9]{1,18})")
 _UI_MARK_NAMES = frozenset(UI_PREFLIGHT + UI_PHASES)
 
 
+def _case_names(selected_test):
+    if selected_test not in ("testHTTPPreflight", "testDeniedBootstrap"):
+        return ()
+    return tuple(f"Test Case '-[{suite} {selected_test}]'"
+                 for suite in ("SafariUITests", "SafariUITests.SafariUITests"))
+
+
+def _completed_selected_case(output, selected_test):
+    # Keep partial Swift/UI receipts for timeout diagnostics, but never use
+    # a successful xcodebuild exit as the selected test's own result.
+    starts = {name + " started.": name for name in _case_names(selected_test)}
+    active, passed = None, False
+    for line in output.splitlines():
+        if line.startswith("Test Suite ") and active is not None:
+            return False  # case result cannot cross a suite boundary
+        if not line.startswith("Test Case "):
+            continue
+        if active is None and not passed and line in starts:
+            active = starts[line]
+        elif active is not None and re.fullmatch(
+                re.escape(active) + r" passed \([0-9]{1,6}(?:\.[0-9]{1,6})? seconds?\)\.", line):
+            active, passed = None, True
+        else:
+            return False  # wrong, skipped, failed, duplicate or another case
+    return passed
+
+
 def _selected_records(output, selected_test):
     """Xcode serial test stream; any other case or suite closes local ownership."""
-    if selected_test not in ("testHTTPPreflight", "testDeniedBootstrap"):
+    case_prefixes = tuple(name + " started." for name in _case_names(selected_test))
+    if not case_prefixes:
         return
-    case_prefixes = (
-        f"Test Case '-[SafariUITests.SafariUITests {selected_test}]' started.",
-        f"Test Case '-[SafariUITests {selected_test}]' started.",
-    )
     active = False
     for line in output.splitlines():
         if line.startswith("Test Suite "):
@@ -422,6 +446,8 @@ def xcode(folder, target, udid, action, timeout, *, test=None):
                         log("xcode.diagnostic", found=message)
         if proc.returncode != 0:
             raise XcodeExitError(f"{action} exited {proc.returncode}")
+        if test is not None and not _completed_selected_case(contents, test):
+            raise RuntimeError("No unique passing result for the selected XCTest")
         return phases
 
 

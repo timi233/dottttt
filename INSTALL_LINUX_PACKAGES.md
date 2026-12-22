@@ -79,6 +79,15 @@ test -f "$db" && /opt/dottttt/Dottttt --db "$db"
 
 正常退出后，备份**整个数据目录**（包括 SQLite 附属文件），不要只复制正在使用的数据库，也不要用备份覆盖原位置。取回时先在另一个私有目录验证副本。
 
+新版候选支持从**指定的单文件冷备份**取回一段聊天，而不用另装 Python 或从源码运行脚本。菜单普通启动不查找备份。关闭原工作区后，请确认备份与新工作区的父目录各自私有、彼此不同；目标目录必须不存在。不要复制运行中的数据库，也不要删除日志或锁。
+
+```sh
+/opt/dottttt/Dottttt recover-chat --help
+/opt/dottttt/Dottttt recover-chat --backup "/home/me/备份/assistant.sqlite" --new-workspace "/home/me/工作区/recovered-weekend"
+```
+
+先确认查看会话目录，再按原 ID（相同标题也能区别）选择并确认写入。只取回所选会话的文字，不还原附件、任务、批准、配对或凭据；不会自动运行助手。成功后可用上面的 `--db` 显式打开新目录中的 `assistant.sqlite`。[详细要求与失败处理](unix/RECOVER_SELECTED_CHAT.md)。旧包如不识别子命令，不要用原工作区作目标。
+
 同一开发版本可能有不同构建，显示的包版本号相同不等于资源已经更新。正常退出助手后，按上文核对候选来源、摘要和安装计划。安装后可用源码内的只读命令比较实际文件；Ubuntu 例子如下，Arch 将 `"$deb"` 换为 `"$pkg"`。用普通用户执行，不需要启动助手或读取工作区。
 
 ```sh

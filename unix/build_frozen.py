@@ -19,6 +19,7 @@ PIN = "6.16.0"
 APP = "Dottttt"
 BUNDLE_ID = "com.dottttt.local"
 ENTRY = "unix_frozen_entry"
+LINUX_ENTRY = "unix_frozen_linux_entry"
 FROZEN_ONLY = ("unix_frozen_dialogs",)
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_EXTENSIONS = {".html", ".css", ".mjs"}
@@ -35,20 +36,33 @@ def fresh_output(path):
     return output
 
 
-def take_sources(root):
+def entry_name(target):
+    if target not in {"linux", "darwin"}:
+        raise ValueError("unsupported frozen platform")
+    return LINUX_ENTRY if target == "linux" else ENTRY
+
+
+def take_sources(root, *, target):
     spec = runpy.run_path(str(root / "unix" / "install.py"))
     _, manager, contents, _ = spec["payload"](root, core_only=True)
-    with spec["directory"](root) as source:
-        added = {name + ".py": spec["file_bytes"](source, name + ".py") for name in (ENTRY, *FROZEN_ONLY)}
+    entry = entry_name(target)
+    extras = FROZEN_ONLY
+    if target == "linux":
+        # Reuse the source installer's reviewed, Linux-only closure. The old
+        # desktop entry becomes an importable module, never a second main.
+        extras = tuple(spec["RECOVERY_MODULES"])
+        if not {ENTRY, *FROZEN_ONLY, "linux_recover_chat"} <= set(extras):
+            raise ValueError("Linux recovery inputs unavailable on this build host")
     assets, modules = tuple(spec["ASSETS"]), tuple(spec["MODULES"])
-    if (len(set(assets)) != len(assets) or len(set(modules)) != len(modules)
-            or set(modules) & {ENTRY, *FROZEN_ONLY}
+    names = (entry, *modules, *extras)
+    if (len(set(assets)) != len(assets) or len(set(names)) != len(names)
             or set(contents) != set(assets) | {name + ".py" for name in modules}):
         raise ValueError("source and frozen product allowlists differ")
+    with spec["directory"](root) as source:
+        added = {name + ".py": spec["file_bytes"](source, name + ".py") for name in (entry, *extras)}
     files = contents | added
-    # Keep the builder's source contract tied to the input bytes it copied.
     manifest = spec["encoded"]({name: sha256(value).hexdigest() for name, value in files.items()})
-    return files, assets, modules + FROZEN_ONLY, sha256(manager + manifest).hexdigest()
+    return files, assets, modules + extras, sha256(manager + manifest).hexdigest()
 
 
 def build_command(python, stage, output, assets, modules, *, target):
@@ -69,7 +83,7 @@ def build_command(python, stage, output, assets, modules, *, target):
         argv += ["--add-data", f"{stage / name}:."]
     for name in modules:
         argv += ["--hidden-import", name]
-    return argv + [str(stage / (ENTRY + ".py"))]
+    return argv + [str(stage / (entry_name(target) + ".py"))]
 
 
 def plain(path, kind):
@@ -122,13 +136,14 @@ def verify_assets(bundle, expected, *, target):
     return exe, runtime
 
 
-def verify_archive(exe, bundle, runtime, modules):
+def verify_archive(exe, bundle, runtime, modules, *, target):
     from PyInstaller.archive.readers import CArchiveReader, PKG_ITEM_PYSOURCE
 
     archive = CArchiveReader(str(exe))
     pyz = archive.open_embedded_archive("PYZ.pyz")
-    entry = archive.toc.get(ENTRY)
-    if (entry is None or entry[-1] != PKG_ITEM_PYSOURCE or ENTRY in pyz.toc
+    script = entry_name(target)
+    entry = archive.toc.get(script)
+    if (entry is None or entry[-1] != PKG_ITEM_PYSOURCE or script in pyz.toc
             or not 1 <= entry[2] <= 256 * 1024):
         raise ValueError("expected one bounded frozen Unix entry in CArchive")
     if not (set(modules) | {"tkinter", "tkinter.ttk"}) <= pyz.toc.keys():
@@ -183,7 +198,7 @@ def build(destination):
     target = sys.platform
     if target not in {"darwin", "linux"} or (target == "darwin" and platform.machine() != "arm64"):
         raise ValueError("build on Apple-silicon macOS or build a Linux analog on Linux")
-    files, assets, modules, source_sha = take_sources(ROOT)
+    files, assets, modules, source_sha = take_sources(ROOT, target=target)
     output = fresh_output(destination)
     stage = output / "source"
     if ":" in str(stage):
@@ -200,7 +215,7 @@ def build(destination):
                    cwd=stage, env=env, check=True, timeout=240)
     bundle = output / "bundle" / (f"{APP}.app" if target == "darwin" else APP)
     exe, runtime = verify_assets(bundle, {name: files[name] for name in assets}, target=target)
-    verify_archive(exe, bundle, runtime, modules)
+    verify_archive(exe, bundle, runtime, modules, target=target)
     if target == "darwin":
         verify_macos(exe, bundle)
     print(f"Verified {len(assets)} byte-identical assets and {len(modules)} archived product modules.")

@@ -26,6 +26,7 @@ class DesktopPhoneSetupTarget:
     context: DesktopPhoneContext
     selection_generation: int
     title: str = field(compare=False)
+    ordinary_unix: bool = field(default=False, kw_only=True)
 
 
 def _short_title(value):
@@ -35,7 +36,7 @@ def _short_title(value):
     return safe.strip() or "当前会话"
 
 
-def show_phone_setup_prerequisites(parent, *, has_conversations):
+def show_phone_setup_prerequisites(parent, *, has_conversations, ordinary_unix=False):
     """One app-local, non-blocking help sheet. Opening it is not authorization."""
     import tkinter as tk
     from tkinter import ttk
@@ -61,9 +62,12 @@ def show_phone_setup_prerequisites(parent, *, has_conversations):
 
     selected = ("请选择一条已有的本机会话。" if has_conversations else
                 "如果想做检查，请先在左栏用「新建会话」建立一条本机会话。")
+    if ordinary_unix and not has_conversations:
+        selected = "如果想做检查，先点左栏的「＋ 新会话」建立本机会话。"
     wrap = min(480, max(240, parent.winfo_screenwidth() - 88))
     sections = (
-        ("summary", "当前 Windows 安装版尚不能配对或连接真机。"),
+        ("summary", "当前启动仅限这台电脑，手机不能连接。" if ordinary_unix else
+         "当前 Windows 安装版尚不能配对或连接真机。"),
         ("instructions", selected + " 然后打开「手机续聊设置检查」，点「检查本机工作区」。"),
         ("local", "这一步只核对当前会话和本机工作区，不需要证书或本机模型，也不会开通手机续聊。"),
         ("future", "以后验收真机，还需获准的私有连接、核对设备身份，并能明确授权和撤回会话。"),
@@ -96,7 +100,7 @@ def show_phone_setup_prerequisites(parent, *, has_conversations):
         raise
 
 
-def _readiness_checklist(view, *, model_missing):
+def _readiness_checklist(view, *, model_missing, ordinary_unix=False):
     state = view.workspace_state
     # Only fixed facts from the explicit local verdict. Never format the
     # workspace path, thread identity/title, user content or TLS filenames.
@@ -115,6 +119,11 @@ def _readiness_checklist(view, *, model_missing):
         next_step = "下一步：请确认当前会话仍在列表中，稍后再试。不要改动或替换原工作区。"
     else:
         return None
+    if ordinary_unix:
+        # This is the ordinary offline Unix launcher, not an enrolled pilot.
+        # Report only what this check observed, never a green security gate.
+        return "\n".join(("本次本机核对", workspace, "手机连接：未启用。手机不能发送消息、查看回复或上传附件。",
+                          "继续使用电脑上的本地会话即可，本次检查不会生成邀请码。"))
     model = "本机模型：未配置。" if model_missing else "本机模型：已配置，未验证可用性。"
     return "\n".join(("本机核对清单（不代表手机已连接）", workspace, model,
                       DesktopPhoneReadiness(state, "").detail, next_step))
@@ -142,6 +151,7 @@ class DesktopPhoneSetupPreview:
         self._paths = {}
         self._pending = self.checklist = None
         self._model_missing = not target.context.model
+        self.ordinary_unix = target.ordinary_unix
         self.closed = self.stale = False
         self.notice = _START
 
@@ -155,7 +165,7 @@ class DesktopPhoneSetupPreview:
 
     @property
     def can_choose(self):
-        return not (self.closed or self.stale or self.busy or self._model_missing)
+        return not (self.closed or self.stale or self.busy or self._model_missing or self.ordinary_unix)
 
     @property
     def can_check(self):
@@ -267,7 +277,8 @@ class DesktopPhoneSetupPreview:
         if view is None:
             self.notice = _FAILED
         elif type(view) is DesktopPhoneReadiness:
-            self.checklist = _readiness_checklist(view, model_missing=self._model_missing)
+            self.checklist = _readiness_checklist(view, model_missing=self._model_missing,
+                                                   ordinary_unix=self.ordinary_unix)
             self.notice = (view.title, self.checklist or view.detail)
         elif view.state == "validated_local_only":
             self.notice = ("只完成检查 · 尚未配对", view.detail)
@@ -346,7 +357,8 @@ class DesktopPhoneSetupDialog:
                                 wraplength=390, justify="left")
         self._intro.pack(anchor="w", pady=(4, 10))
         self._advanced_toggle = ttk.Button(body, command=self._toggle_advanced)
-        self._advanced_toggle.pack(anchor="w")
+        if not target.ordinary_unix:
+            self._advanced_toggle.pack(anchor="w")
         self._advanced_panel = ttk.Frame(body)
         ttk.Label(self._advanced_panel, text=_TLS_HELP if self.preview.can_choose else _NO_MODEL,
                   wraplength=390, justify="left").pack(anchor="w", pady=(4, 6))
@@ -372,7 +384,7 @@ class DesktopPhoneSetupDialog:
         self._timer = win.after(100, self._pump)
 
     def _toggle_advanced(self):
-        if self.preview.closed or self.preview.stale or self.preview.busy:
+        if self.preview.closed or self.preview.stale or self.preview.busy or self.preview.ordinary_unix:
             return
         self._advanced_visible = not self._advanced_visible
         self._render()

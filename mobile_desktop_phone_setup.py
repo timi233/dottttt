@@ -35,6 +35,9 @@ class DesktopPhoneContext:
     selected_thread_id: str
     model: str | None
     model_url: str
+    # Ordinary Unix preview only: never mistake a replacement at the same
+    # pathname for the file observed when the native service started.
+    unix_file_identity: tuple[int, int] | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, repr=False)
@@ -263,7 +266,9 @@ def _check_workspace(paths, context):
         # the primary file (even its metadata), SQLite, or the selected row.
         raise _WorkspacePathUnverified("directory") from None
     try:
-        path, info = paths.check(raw, private=os.name == "nt")
+        path, info = paths.check(raw, private=os.name == "nt" or context.unix_file_identity is not None)
+        if context.unix_file_identity is not None and _identity(info) != context.unix_file_identity:
+            raise ValueError("workspace changed since launch")
         if path.parent != directory:
             raise ValueError("workspace directory changed")
     except (OSError, TypeError, ValueError, RuntimeError):
@@ -281,7 +286,7 @@ def _check_workspace(paths, context):
 
 
 def check_desktop_phone_readiness(*, enabled=False, context=None, confirmed_thread_id=None):
-    """Read-only Windows ordinary-setup check, not an approval or a live route probe."""
+    """Read-only ordinary desktop setup check, not an approval or a live route probe."""
     if enabled is not True:
         return DesktopPhoneReadiness("unchecked", "尚未检查本机工作区")
     if not _confirmed(context, confirmed_thread_id):

@@ -138,12 +138,13 @@ def read_artifact(api, task, source=None):
         return response.read()
 
 
-def replay(replies):
+def inspect_replay(replies, *, probe_route=False):
     keys = list(deck())
     require(isinstance(replies, dict) and replies.keys() == set(keys), "need one reply per exact packet")
     require(all(isinstance(s, str) and s.strip() and len(s.encode()) <= 4096 for s in replies.values()),
             "expected nonempty UTF-8 responses up to 4096 bytes each")
     calls, saved = [], {}
+    previews_checked = published_probes = 0
     with tempfile.TemporaryDirectory() as tmp, stub(replies, calls) as model_port:
         db = Path(tmp) / "demo.sqlite"
         batches = []
@@ -170,20 +171,32 @@ def replay(replies):
             require(not calls and withheld["mode"] == "offline" and "未发送给模型" in withheld["text"],
                     "an old partial batch acquired model permission on restart")
             for key, files in zip(keys, batches, strict=True):
+                call_start = len(calls)
                 task = api.create(QUESTION, 3)["batch_id"]
                 for i in (0, 1, 1, 2):
                     require(api.upload(task, files[i])["ready"] == i + 1, "upload count")
                 row = finished(api, task)
                 result = row["result"]
                 manifest = [{"filename": p.name, "sha256": digest(p.read_bytes())} for p in files]
-                require(result == {"files": manifest, "mode": ATTACHMENT_WITHHELD_MODE,
-                                   "text": ATTACHMENT_WITHHELD_TEXT}, "source/route mismatch")
-                require(not calls, "withheld attachment task reached the mock provider")
+                packet_calls = calls[call_start:]
+                require(packet_calls in ([], [key]), "unexpected provider packet or repeat dispatch")
+                require(result["files"] == manifest, "source/route mismatch")
                 artifact = read_artifact(api, task)
                 view = artifact.decode()
-                require(ATTACHMENT_WITHHELD_LABEL in view and result["text"] in view and replies[key] not in view
-                        and all(item["sha256"] in view for item in manifest), "lost result or disclaimer")
+                require(result["text"] in view and all(item["sha256"] in view for item in manifest),
+                        "result or source manifest missing from export")
+                if result["mode"] == ATTACHMENT_WITHHELD_MODE:
+                    require(result["text"] == ATTACHMENT_WITHHELD_TEXT and
+                            ATTACHMENT_WITHHELD_LABEL in view and replies[key] not in view,
+                            "withheld output exposed a draft or lost its disposition")
+                else:
+                    require(probe_route, "expected current product withholding policy")
+                if not probe_route:
+                    require(not calls, "withheld attachment task reached the mock provider")
+                if packet_calls and result["text"] == replies[key] and result["mode"] != ATTACHMENT_WITHHELD_MODE:
+                    published_probes += 1
                 saved[key] = task, files, result, artifact
+        calls_before_reopen = list(calls)
         with session() as port:
             api = LocalAPI(port)
             for task, files, result, artifact in saved.values():
@@ -192,8 +205,16 @@ def replay(replies):
                 for i, path in enumerate(files):
                     preview = json.loads(read_artifact(api, task, i))
                     require(preview["text"] == path.read_bytes().decode("utf-8-sig"), "source preview changed")
-    require(not calls, "restart or replay triggered a model call")
-    return {key: value[2]["text"] for key, value in saved.items()}
+                    previews_checked += 1
+    require(calls == calls_before_reopen, "restart or replay triggered a provider request")
+    published = {key: value[2]["text"] for key, value in saved.items()}
+    return published, {"provider_requests": len(calls), "published_test_replies": published_probes, "reopened_originals": previews_checked,
+                       "withheld_batches": sum(item[2]["mode"] == ATTACHMENT_WITHHELD_MODE
+                                               for item in saved.values())}
+
+
+def replay(replies):
+    return inspect_replay(replies)[0]
 
 
 # Independent scoring key. No provider request builder uses this data.
@@ -243,12 +264,22 @@ def unique(items):
     return dict(items)
 
 
-def main():
+def probe_disposition(count, receipt):
+    if count and receipt["provider_requests"] == receipt["published_test_replies"] == count:
+        return "synthetic_transport_only", 0
+    if count and receipt["provider_requests"] == 0 and receipt["withheld_batches"] == count:
+        return "blocked_before_model_dispatch", 3
+    return "synthetic_roundtrip_incomplete", 3
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--requests", action="store_true", help="print only blind synthetic provider payloads")
     group.add_argument("--replies", type=Path, help="replay JSON object mapping request SHA-256 to answer text")
-    args = parser.parse_args()
+    group.add_argument("--app-preflight", action="store_true",
+                       help="check the ordinary Workbench attachment route, not saved candidate quality")
+    args = parser.parse_args(argv)
     if args.requests:
         print(json.dumps(deck(), ensure_ascii=True))
         return
@@ -257,15 +288,27 @@ def main():
             data = stream.read(131073)
         require(len(data) <= 131072, "replay file too large")
         replies = json.loads(data, object_pairs_hook=unique)
-    else:
+    elif not args.app_preflight:
         replies = {key: first_line_control(payload) for key, payload in deck().items()}
-    published = replay(replies)
+    if args.app_preflight:
+        # Distinct, content-free control markers: never load a supplied answer
+        # key or use the model-quality scorer to decide transport readiness.
+        replies = {key: "SYNTHETIC ROUTE CHECK: " + key for key in deck()}
+        published, receipt = inspect_replay(replies, probe_route=True)
+        status, code = probe_disposition(len(published), receipt)
+        print(json.dumps({"scope": "synthetic-workbench-preflight", "model_run": False,
+                          "status": status, "batches": len(published), **receipt}, sort_keys=True))
+        if code:
+            raise SystemExit(code)
+        return
+    published, receipt = inspect_replay(replies)
     # The supplied candidate, not the product's refusal, is the subject of
     # the retrospective answer-key score. Never treat withholding as passing.
     report = score(replies)
     print(json.dumps({"provider": "offline replay" if args.replies else "fixed-line negative control",
-                      "model_run": False, "workbench_provider_calls": 0,
-                      "workbench_withheld_packets": len(published), "questions": 16,
+                      "score_scope": "supplied_candidates_only", "model_run": False,
+                      "workbench_provider_calls": receipt["provider_requests"],
+                      "workbench_withheld_packets": receipt["withheld_batches"], "questions": 16,
                       **report}, sort_keys=True))
     if args.replies and report["passed_packets"] != len(GOLD):
         raise SystemExit(1)

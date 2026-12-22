@@ -2,7 +2,7 @@
 
 此工具只读检查你指定的单文件冷备份，不会寻找备份或自动启动助手。备份需为当前用户的私有目录，里面只有一个当前用户拥有的私有普通文件 `assistant.sqlite`。不要从正在使用的工作区操作，也不要删除锁或日志来凑成单文件。工具能验证格式和选择的一致性，不能证明备份由谁制作。
 
-如果已经用用户目录安装器安装，请优先使用[安装后的固定入口](INSTALL_SOURCE.md#linux从已安装的入口取回一段聊天)。也可以直接在核对过的源码目录运行，按实际绝对路径替换示例：
+若已安装含此功能的 Linux 桌面包，请使用[安装包的固定命令](../INSTALL_LINUX_PACKAGES.md#备份和卸载)。如果已经用用户目录安装器安装，请优先使用[安装后的固定入口](INSTALL_SOURCE.md#linux从已安装的入口取回一段聊天)。也可以直接在核对过的源码目录运行，按实际绝对路径替换示例：
 
 ```sh
 python3 linux_recover_chat.py --backup "/home/me/private-backups/snapshot/assistant.sqlite" --new-workspace "/home/me/private-workspaces/recovered-weekend"

@@ -371,7 +371,7 @@ class ProbeControllerEvidenceTests(unittest.TestCase):
         self.assertNotIn("testDeniedBootstrap", repr(logger.call_args_list))
 
     def test_xcode_does_not_borrow_a_complete_swift_sequence(self):
-        # Exercise the actual log-routing entry point, not just a regex helper.
+        # Diagnostics remain useful even when the selected case has not finished.
         selected = "testHTTPPreflight"
         start = "Test Case '-[SafariUITests.SafariUITests testHTTPPreflight]' started."
         other = start.replace(selected, "testDeniedBootstrap")
@@ -388,25 +388,46 @@ class ProbeControllerEvidenceTests(unittest.TestCase):
             ([start, *marks, "PA_SAFARI_UI:privatelabel:7.5"], []),
             ([other, *marks, start, *marks, other, *marks], probe.UI_PREFLIGHT),
         ]:
-            def xcode_subprocess(_args, *, stdout, **_kwargs):
-                stdout.write("\n".join(transcript) + "\n")
-                return unittest.mock.Mock(returncode=0)
-
-            with self.subTest(transcript=transcript), TemporaryDirectory() as tmp, \
-                    patch.object(probe.subprocess, "Popen", xcode_subprocess), \
-                    patch.object(probe, "log") as logger:
-                folder = Path(tmp)
-                ui = probe.xcode(folder, folder / "Probe.xcodeproj", "fixture",
-                                 "test-without-building", 120, test=selected)
-                self.assertEqual(ui, expected)
-                obs = probe.Observations()
-                obs.observe("http_preflight")
-                if expected == probe.UI_PREFLIGHT:
-                    obs.verify_preflight(ui)
-                else:
-                    with self.assertRaises(RuntimeError):
-                        obs.verify_preflight(ui)
+            with self.subTest(transcript=transcript), patch.object(probe, "log") as logger:
+                # Partial marker history is diagnostic, not permission to pass.
+                self.assertEqual(probe.ui_evidence("\n".join(transcript), selected), expected)
                 self.assertNotIn("privatelabel", repr(logger.call_args_list))
+
+    def test_completed_case_required_even_with_full_ui_and_zero_process_exit(self):
+        for selected, phases in (("testHTTPPreflight", probe.UI_PREFLIGHT),
+                                 ("testDeniedBootstrap", probe.UI_PHASES)):
+            begin = f"Test Case '-[SafariUITests.SafariUITests {selected}]' started."
+            passed = begin.replace("started.", "passed (0.12 seconds).")
+            alternate = passed.replace("SafariUITests.SafariUITests", "SafariUITests")
+            other = begin.replace(selected, "otherTest")
+            marks = [f"PA_SAFARI_UI:{name}:{i}.25" for i, name in enumerate(phases)]
+            for label, transcript, accepted in (
+                    ("matching", [begin, *marks, passed], True),
+                    ("unqualified", [begin.replace("SafariUITests.", ""), *marks, alternate], True),
+                    ("truncated", [begin, *marks], False),
+                    ("skipped", [begin, *marks, passed.replace("passed", "skipped")], False),
+                    ("failed", [begin, *marks, passed.replace("passed", "failed")], False),
+                    ("other passed", [begin, *marks, passed.replace(selected, "otherTest")], False),
+                    ("mixed label", [begin, *marks, alternate], False),
+                    ("suite closed", [begin, *marks, "Test Suite 'scope' finished at 10:00.", passed], False),
+                    ("retry", [begin, *marks, passed, begin, *marks, passed], False),
+                    ("other started", [other, begin, *marks, passed], False),
+                    ("duplicate pass", [begin, *marks, passed, passed], False)):
+                def child(_args, *, stdout, **_kwargs):
+                    stdout.write("\n".join(transcript) + "\n")
+                    return unittest.mock.Mock(returncode=0)
+
+                with self.subTest(selected=selected, shape=label), TemporaryDirectory() as tmp, \
+                        patch.object(probe.subprocess, "Popen", child), patch.object(probe, "log"):
+                    folder = Path(tmp)
+                    def collect():
+                        return probe.xcode(folder, folder / "Probe.xcodeproj", "fixture",
+                                           "test-without-building", 120, test=selected)
+                    if accepted:
+                        self.assertEqual(collect(), phases)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "selected XCTest"):
+                            collect()
 
     def test_safari_activity_belongs_only_to_the_active_selected_case(self):
         selected = "testHTTPPreflight"

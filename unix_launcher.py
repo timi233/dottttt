@@ -223,11 +223,51 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
         files_window = None
         files_view = None
         _outbound_ui = None
+        _phone_readiness = _readiness_dialog = None
+
+        def open_mobile_devices(self):
+            # Only the ordinary launcher supplies this local, read-only source.
+            # Do not identify the window as an approved native enrolled host.
+            if self._phone_readiness is None:
+                return super().open_mobile_devices()
+            from mobile_desktop_phone_setup_dialog import (
+                DesktopPhoneSetupDialog, DesktopPhoneSetupTarget, show_phone_setup_prerequisites,
+            )
+
+            def target():
+                tid = self.chat_id
+                if not tid or not any(row.get("id") == tid for row in self.thread_rows):
+                    return None
+                context = self._phone_readiness(tid)
+                if context is None:
+                    return None
+                return DesktopPhoneSetupTarget(context, self._attachment_selection_revision,
+                                              self.chat_title.get(), ordinary_unix=True)
+
+            current = target()
+            old = self._readiness_dialog
+            if old is not None and not old.preview.closed:
+                old.refresh_scope()
+                if current is not None and not old.preview.stale:
+                    old.window.deiconify()
+                    old.window.lift()
+                    return
+                old.close()
+            self._readiness_dialog = None
+            if current is None:
+                if self.chat_id and any(row.get("id") == self.chat_id for row in self.thread_rows):
+                    self.status.set("暂时无法核对本机会话；本次未配对，也未共享。")
+                else:
+                    show_phone_setup_prerequisites(self.root, has_conversations=bool(self.thread_rows), ordinary_unix=True)
+                return
+            self._readiness_dialog = DesktopPhoneSetupDialog(self.root, current, target)
 
         def activate(self, identifier):
             if identifier and identifier != self.chat_id and self._outbound_ui is not None:
                 self._outbound_ui.selection_changed()
             super().activate(identifier)
+            if self._readiness_dialog is not None and not self._readiness_dialog.preview.closed:
+                self._readiness_dialog.refresh_scope()
 
         def close_outbound_controls(self):
             if self._outbound_ui is not None:
@@ -385,6 +425,24 @@ def main(argv=None, *, desktop_outbound=None):
             app = _window(root, port, desktop_outbound_owner=backend.desktop_outbound_owner)
         elif selection is None:
             app = _window(root, port)
+            # Do not mount transport/owner controls, open any DB, or grant this
+            # view pilot provenance. Only borrow this launcher's live store.
+            from mobile_desktop_phone_setup import DesktopPhoneContext
+            try:
+                original = db.lstat()
+                identity = (original.st_dev, original.st_ino) if stat.S_ISREG(original.st_mode) else None
+            except OSError:
+                identity = None  # Readiness is optional and must not break ordinary chat.
+
+            def readiness(thread_id):
+                if (identity is None or backend.finished.is_set() or not backend.worker.is_alive()
+                        or backend.server is None or backend.server.server_port != port):
+                    return None
+                return DesktopPhoneContext(backend.server.assistant.store, db, thread_id, None, _MODEL_URL,
+                                           unix_file_identity=identity)
+
+            app._phone_readiness = readiness
+            app.mobile_button.configure(text="手机续聊设置检查")
         else:
             app = _window(root, port, native_chat=(selection, backend.server.unix_chat_model,
                                                    backend.server.assistant))

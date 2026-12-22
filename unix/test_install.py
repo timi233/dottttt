@@ -150,6 +150,16 @@ class InstallerTests(unittest.TestCase):
                          all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
                          "private X11 Linux acceptance namespace required")
     def test_installed_recovery_two_consents_and_readback(self):
+        self._exercise_recovery_entry(frozen_inputs=False)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
+                         all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
+                         "private X11 Linux acceptance namespace required")
+    def test_staged_linux_bundle_inputs_two_consents_and_readback(self):
+        # Verifies staged runtime source bytes offline; not a native ELF run.
+        self._exercise_recovery_entry(frozen_inputs=True)
+
+    def _exercise_recovery_entry(self, *, frozen_inputs):
         # Observe only our exact child PID in a fresh, private X server; never
         # enumerate a user's desktop or install a product-side testing hook.
         import tkinter as tk
@@ -164,7 +174,21 @@ class InstallerTests(unittest.TestCase):
         original.chmod(0o600)
         before = original.read_bytes()
         target = self.home / "recovered-shift"
-        args = (str(self.entry), "recover-chat", "--backup", str(original), "--new-workspace", str(target))
+        args = ("recover-chat", "--backup", str(original), "--new-workspace", str(target))
+        if frozen_inputs:
+            from unix import build_frozen
+            staged = self.work / "reviewed-linux-inputs"
+            staged.mkdir(mode=0o700)
+            inputs, _, _, _ = build_frozen.take_sources(ROOT, target="linux")
+            for name, data in inputs.items():
+                (staged / name).write_bytes(data)
+            # Simulate only the isolated import search path, not a frozen binary.
+            command = (sys.executable, "-IBS", "-c",
+                       "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                       "runpy.run_module('unix_frozen_linux_entry',run_name='__main__',alter_sys=True)",
+                       str(staged), *args)
+        else:
+            command = (str(self.entry), *args)
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
@@ -172,7 +196,7 @@ class InstallerTests(unittest.TestCase):
         decoy = self.home / "linux_recover_chat.py"
         decoy.write_text("raise AssertionError('untrusted current directory')")
         env = {**os.environ, "PATH": "/usr/bin:/bin", "HOME": str(self.home), "PYTHONPATH": str(self.home)}
-        proc = subprocess.Popen(args, cwd=self.home, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(command, cwd=self.home, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def cleanup():
             if proc.poll() is None:
                 proc.kill()
@@ -212,7 +236,8 @@ class InstallerTests(unittest.TestCase):
         wait_for(dialog + ".ok")
         self.assertEqual(call("wm", "title", dialog), "查看备份的会话目录？")
         self.assertFalse(target.exists())
-        self.check(self.managed("remove"), code=1, detail="正在使用")
+        if not frozen_inputs:  # the user-directory installer holds its own installation lease
+            self.check(self.managed("remove"), code=1, detail="正在使用")
         click(dialog + ".ok")
         box, button = ".!frame.chats", ".!frame.!frame.confirm"
         wait_for(box)
@@ -223,9 +248,22 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(len(wanted), 1)
         self.assertTrue(any(row.startswith(_FIRST) for row in rows))
         self.assertFalse(target.exists())
-        call(box, "selection", "set", wanted[0])
-        call("event", "generate", box, "<<ListboxSelect>>")
-        click(button)
+        # "exists" alone races Tk's first map: a programmatic selection can
+        # change while its synthetic virtual event is dropped before display.
+        # Click the visible row as a person would, and verify the actual
+        # ID and enabled confirmation control before clicking that control.
+        until(lambda: int(call("winfo", "viewable", box)) and int(call("winfo", "viewable", button)))
+        call(box, "see", wanted[0])
+        rect = until(lambda: root.tk.splitlist(call(box, "bbox", wanted[0])))
+        x, y, w, h = map(int, rect)
+        def user_click(widget, x, y):
+            for edge in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                call("event", "generate", widget, edge, "-x", x, "-y", y)
+        user_click(box, x + w//2, y + h//2)
+        until(lambda: str(call(button, "cget", "-state")) == "normal")
+        self.assertEqual(root.tk.splitlist(call(box, "curselection")), (str(wanted[0]),))
+        user_click(button, int(call("winfo", "width", button))//2,
+                   int(call("winfo", "height", button))//2)
         wait_for(dialog + ".ok")
         self.assertEqual(call("wm", "title", dialog), "已取回一段聊天")
         click(dialog + ".ok")
