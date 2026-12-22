@@ -1,5 +1,6 @@
 """Native launch notices for the packaged desktop app; no workspace I/O."""
 from os import fsdecode
+import sys
 
 
 _ERROR_TEXT = {
@@ -19,19 +20,20 @@ _ERROR_TEXT = {
 
 
 def confirm_new_workspace(path):
-    """Show the caller's exact destination and authorize only an affirmative action."""
-    return _show(
+    """Only True authorizes creation. Linux distinguishes an unavailable prompt from Cancel."""
+    choice = _show(
         "创建本地工作区",
         "新工作区会保存在这台电脑上。请核对下面的位置。",
         "不会搜索或迁移旧数据。点取消或关闭窗口，不会创建工作区。",
         location=fsdecode(path),
     )
+    return choice if sys.platform == "linux" else choice is True
 
 
 def show_startup_error(kind="startup"):
     """Show fixed recovery advice; never pass exception contents to the dialog."""
     title, advice = _ERROR_TEXT.get(kind, _ERROR_TEXT["startup"]) if type(kind) is str else _ERROR_TEXT["startup"]
-    return _show(title, advice)
+    return _show(title, advice) is True
 
 
 def _show(title, message, footnote="", *, location=None):
@@ -40,12 +42,12 @@ def _show(title, message, footnote="", *, location=None):
         import tkinter as tk
         from tkinter import font, ttk
     except ImportError:
-        return False
+        return None
 
     try:
         root = tk.Tk(className="Dottttt")
     except (tk.TclError, OSError, RuntimeError):
-        return False
+        return None
 
     first_run = location is not None
     accepted = False
@@ -122,7 +124,7 @@ def _show(title, message, footnote="", *, location=None):
         shown = True
         root.mainloop()
     except (tk.TclError, OSError, RuntimeError):
-        return False
+        return None
     finally:
         try:
             root.destroy()

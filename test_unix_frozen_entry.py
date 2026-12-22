@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -35,6 +36,31 @@ class FrozenUnixEntryTests(TestCase):
         with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("CREATE TABLE synthetic_fixture(value TEXT)")
             conn.execute("INSERT INTO synthetic_fixture VALUES('only this file')")
+
+    @skipUnless(sys.platform == "linux", "requires Linux no-display startup")
+    def test_no_display_first_run_is_not_a_cancel_and_existing_workspace_is_not_reset(self):
+        # Run the packaged entry module with its actual Tk, no display, no other
+        # profiles, and no redirected mocks inherited by the child.
+        env = {"HOME": str(self.home), "PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+        db = self.expected("linux")
+
+        def start():
+            proc = subprocess.run([sys.executable, "-B", entry.__file__], cwd=self.home,
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(entry._NOTES["display"], proc.stderr)
+            self.assertNotIn(entry._NOTES["startup"], proc.stderr)
+            self.assertNotIn(str(self.home), proc.stderr + proc.stdout)
+            self.assertEqual(proc.stdout, "")
+
+        start()
+        self.assertEqual(list(self.home.iterdir()), [])
+        db.parent.mkdir(parents=True, mode=0o700)
+        self.make_db(db)
+        before = db.read_bytes()
+        start()
+        self.assertEqual(db.read_bytes(), before)
+        self.assertEqual(list(db.parent.iterdir()), [db])
 
     def test_default_declines_without_directory_creation_or_old_workspace_search_in_both_layouts(self):
         old = self.home / "known-other.sqlite"

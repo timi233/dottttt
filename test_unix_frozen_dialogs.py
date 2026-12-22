@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipIf, skipUnless
@@ -23,7 +24,7 @@ class NoDisplay(TestCase):
             out = io.StringIO()
             with patch.object(tk, "Tk", side_effect=tk.TclError("synthetic-private-error")):
                 with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
-                    self.assertFalse(dialogs.confirm_new_workspace(db))
+                    self.assertIs(dialogs.confirm_new_workspace(db), None if sys.platform == "linux" else False)
                     self.assertFalse(dialogs.show_startup_error("synthetic-private-error"))
             self.assertEqual(out.getvalue(), "")
             self.assertFalse(db.parent.exists())

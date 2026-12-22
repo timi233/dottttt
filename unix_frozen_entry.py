@@ -67,7 +67,9 @@ class _LaunchStream(io.TextIOBase):
             self.kind = "port"
         elif "该数据库正被另一服务占用" in text:
             self.kind = "locked"
-        elif "无法创建 Tk 桌面" in text:
+        elif ("无法创建 Tk 桌面" in text or
+              (sys.platform == "linux" and text.startswith(
+                  ("启动失败：无法打开 Tk 窗口。", "启动失败：此 Python 没有 Tcl/Tk。")))):
             self.kind = "display"
         elif "SQLite 无法读取该数据文件" in text:
             self.kind = "recovery"
@@ -231,7 +233,13 @@ def main(argv=None):
                 if args.db is None:
                     db, home = _default_db(sys.platform)
                     if not _workspace_exists(db, home):
-                        if confirm_new_workspace(db) is not True:
+                        choice = confirm_new_workspace(db)
+                        if choice is None and sys.platform == "linux":
+                            # Tk could not show the prompt. No decision was made.
+                            # Do not try another window on the same broken display.
+                            _report("display", False)
+                            return 1
+                        if choice is not True:
                             return 0
                         if _workspace_exists(db, home, created=created):
                             raise _WorkspaceError("locked")
