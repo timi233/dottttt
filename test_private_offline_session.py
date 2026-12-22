@@ -9,7 +9,7 @@ import sqlite3
 import ssl
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread, current_thread
+from threading import Event, Lock, Thread, current_thread
 from time import monotonic, monotonic_ns, sleep
 import unittest
 from unittest.mock import patch
@@ -56,6 +56,10 @@ def _statement_labels():
             if sql.startswith(prefix) and pos.lineno is not None:
                 result[pos.lineno] = "workbench schema / " + label
                 break
+    # Use a fixed source-site ordinal, never the runtime SQL or its arguments.
+    for ordinal, line in enumerate(sorted(line for line, value in result.items()
+                                          if value == "workbench schema / table creation"), 1):
+        result[line] += " #" + str(ordinal)
     return result
 
 
@@ -91,6 +95,42 @@ def _native_owner_sample(session):
         return unavailable
     finally:
         del frame
+
+
+@contextmanager
+def _workbench_schema_span():
+    """Test-only phase timestamps. No hooks on SQLite, files, or product deadlines."""
+    origin = monotonic_ns()
+    spans, lock = {}, Lock()
+    original = m.Workbench._initialize_schema
+
+    def timed(work):
+        owner = current_thread()
+        with lock:
+            spans[owner] = (monotonic_ns(), None)
+        try:
+            return original(work)
+        finally:
+            with lock:
+                spans[owner] = (spans[owner][0], monotonic_ns())
+
+    def detail(session):
+        sample = _native_owner_sample(session)
+        with lock:
+            span = spans.get(session._thread)
+            at = monotonic_ns()
+        if span is None:
+            return sample + "; owned Workbench schema entry not observed"
+        enter, leave = span
+        # Wall time, including OS scheduling. Neither a lock identity nor
+        # the amount of time spent at the source line sampled after expiry.
+        ms = 1_000_000
+        return (f"{sample}; before owned Workbench schema={(enter-origin)//ms}ms; "
+                f"within owned schema={((at if leave is None else leave)-enter)//ms}ms; "
+                + ("exit not observed" if leave is None else "exit observed"))
+
+    with patch.object(m.Workbench, "_initialize_schema", timed):
+        yield detail
 
 
 def _wait(call, timeout=6):
@@ -291,6 +331,41 @@ class PortableCommands(_Cases, unittest.TestCase):
                     if "workbench schema / foreign-key setup" in _WB_STATEMENTS.values()
                     else "workbench schema")
         self._check_sample_during_schema(m.Workbench, "db", expected)
+
+    def test_workbench_schema_phase_sample_uses_only_exact_owner(self):
+        entered, release = Event(), Event()
+        original = m.Workbench._initialize_schema
+
+        def controlled(work):
+            def trace(statement):
+                if statement.startswith("CREATE TABLE IF NOT EXISTS workbench_tasks("):
+                    entered.set()
+                    release.wait(3)
+            work.db.set_trace_callback(trace)
+            try:
+                return original(work)
+            finally:
+                work.db.set_trace_callback(None)
+
+        with patch.object(m.Workbench, "_initialize_schema", controlled), _workbench_schema_span() as detail:
+            session = self._new_session()
+            self.addCleanup(self._retire, session)
+            try:
+                self.assertTrue(entered.wait(2))
+                note = detail(session)
+                self.assertIn("before owned Workbench schema=", note)
+                self.assertIn("within owned schema=", note)
+                self.assertIn("exit not observed", note)
+                if "workbench schema / table creation #1" in _WB_STATEMENTS.values():
+                    self.assertIn("workbench schema / table creation #1;", note)
+                other = object.__new__(m._PrivateOfflineSession)
+                other._thread = current_thread()
+                self.assertEqual(detail(other), "owner sample unavailable; owned Workbench schema entry not observed")
+            finally:
+                release.set()
+            _wait(lambda: session.status() is m.SessionState.READY)
+            self.assertIn("exit observed", detail(session))
+            self._retire(session)
 
     def test_owned_sample_in_inbox_schema(self):
         self._check_sample_during_schema(server.Inbox, "_db", "inbox schema")
@@ -591,7 +666,8 @@ class NativeCommands(_Cases, unittest.TestCase):
         return m.start_private_offline(confirmed=True)
 
     def test_real_no_network_api_first_success_and_exact_reopen_denial(self):
-        self._round_trip(stage=_native_owner_sample)
+        with _workbench_schema_span() as detail:
+            self._round_trip(stage=detail)
         self._no_delete(False)
         old = {p.name: p.read_bytes() for p in self.slot.iterdir()}
         repeat = self._new_session()

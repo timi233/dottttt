@@ -70,6 +70,7 @@ class MountedPairingAssets(unittest.TestCase):
     def test_default_posts_only_does_not_even_load_assets(self):
         with patch("mobile_enrolled_pairing_listener._load_pairing_assets", side_effect=AssertionError("asset read")):
             self.start()
+        self.assertIsNone(self.handle.pairing_page())
         for action, _, _, _, mode, dest in _ASSET_SPECS:
             self.assertEqual(self.request(action.value, mode, dest), b"")
         self.assertEqual(self.request("/mobile/pair/"), b"")
@@ -104,6 +105,110 @@ class MountedPairingAssets(unittest.TestCase):
         self.assertEqual(before, self.stored())
         _, paired = self.unpack(self.wire(CONFIRM_ROUTE, prepared["attempt"], Cookie=cookie))
         self.assertEqual(json.loads(paired), {"state":"paired", "attempt":prepared["attempt"]})
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "private native X11 desktop")
+    def test_desktop_invitation_names_only_its_live_enrolled_page_then_retires_card(self):
+        import gc
+        import tkinter as tk
+        from time import monotonic, sleep
+        from urllib.parse import urlsplit
+
+        from mobile_enrolled_conversation_scope import open_enrolled_conversation_owner
+        from mobile_native_enrolled_desktop import open_enrolled_desktop_pilot
+        from mobile_readonly_protocol import CLAIM_ROUTE
+        from server import LoopbackPortUnavailable, serve
+        from unix_launcher import _OwnedService
+
+        def wait(pred):
+            until = monotonic() + 5
+            while not pred():
+                self.assertLess(monotonic(), until)
+                root.update()
+                sleep(.015)
+
+        self.start(presenter_confirmed=True)
+        app_dir = Path(self.enterContext(TemporaryDirectory())).resolve()
+        db = app_dir / "ordinary.sqlite"
+        os.close(os.open(db, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        svc = _OwnedService(db, 0, serve, LoopbackPortUnavailable)
+        svc.worker.start()
+        self.addCleanup(svc.close)
+        self.assertTrue(svc.available.wait(8))
+        owner = open_enrolled_conversation_owner(enabled=True, confirmed=True, listener=self.handle,
+                    assistant=svc.server.assistant.store, workbench=svc.server.workbench)
+        self.assertIsNotNone(owner)
+        self.addCleanup(owner.close)
+        root = tk.Tk()
+        app = open_enrolled_desktop_pilot(enabled=True, root=root, service=svc, owner=owner,
+                                         pairing_listener=self.handle)
+        try:
+            wait(lambda: root.winfo_viewable() and not app.active)
+            root.clipboard_clear()
+            root.clipboard_append("unchanged synthetic clipboard")
+            app.mobile_button.invoke()
+            panel = app._outbound_ui._pairing_view
+            wait(panel.winfo_viewable)
+            self.assertEqual(panel._pairing_page.get(), "")
+            self.assertFalse(panel._address.winfo_viewable())
+            self.assertIsNone(self.handle.latest())  # Opening the panel did not navigate.
+            panel._make_invite.invoke()
+            wait(panel._address.winfo_viewable)
+            shown, secret = panel._pairing_page.get(), panel._invite.get()
+            self.assertEqual(len(secret), 43)
+            self.assertEqual(shown, self.endpoint.origin + Action.ENROLLED_PAIR_PAGE.value)
+            self.assertNotIn(secret, shown)
+            url = urlsplit(shown)
+            self.assertEqual(url.netloc, self.endpoint.authority)
+            self.assertEqual((url.query, url.fragment), ("", ""))
+            self.assertEqual(root.clipboard_get(), "unchanged synthetic clipboard")
+            self.assertIsNone(self.handle.latest())
+            self.assertIsNone(owner.phone())
+            panel._copy_page.invoke()
+            self.assertEqual(root.clipboard_get(), shown)
+            self.assertNotIn(secret, root.clipboard_get())
+            self.assertEqual(panel._copy_page.cget("text"), "已复制地址")
+            self.assertIsNone(self.handle.latest())
+            before = self.stored()
+            headers, body = self.unpack(self.request(url.path))
+            self.assertEqual(headers[b"Cache-Control"], b"no-store")
+            self.assertIn(b'data-enrolled-origin="' + self.endpoint.origin.encode("ascii") + b'"', body)
+            self.assertNotIn(secret.encode(), body)
+            self.assertNotIn(b"Set-Cookie", headers)
+            self.assertEqual(self.stored(), before)
+            self.assertEqual(self.request(url.path, client=self.client_for("probe")), b"")
+
+            # An explicit handset claim is still not a completed pair. After
+            # the claim the old card disappears; stale endpoints cannot linger.
+            _, body = self.unpack(self.wire(CLAIM_ROUTE, secret))
+            code = json.loads(body)["code"]
+            wait(lambda: panel._comparison is not None)
+            self.assertTrue(panel._desktop_code.get().endswith(code))
+            self.assertFalse(panel._address.winfo_manager())
+            self.assertEqual((panel._pairing_page.get(), panel._invite.get()), ("", ""))
+            panel._decline.invoke()
+            self.assertIsNone(owner.phone())
+            self.assertIsNone(owner._grant)
+            panel._make_invite.invoke()
+            wait(panel._address.winfo_viewable)
+            with closing(sqlite3.connect(self.sessions._path, isolation_level=None)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                wait(lambda: "暂时无法核对" in panel._state.get())
+                self.assertEqual((panel._pairing_page.get(), panel._invite.get()), ("", ""))
+                writer.rollback()
+            wait(lambda: panel._state.get() == "尚未配对")
+            self.assertFalse(panel._address.winfo_viewable())
+            root.clipboard_clear()
+            root.clipboard_append("preserve after invalidation")
+            panel._copy_page.invoke()
+            self.assertEqual(root.clipboard_get(), "preserve after invalidation")
+            self.assertEqual(svc.server.assistant.store.threads(), [])
+        finally:
+            app.close_outbound_controls()
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.tk.call("after", "cancel", timer)
+            root.destroy()
+            app.release_native_view()
+            gc.collect()
 
     def test_wrong_leaf_metadata_and_unreviewed_routes_send_zero_bytes(self):
         self.start(presenter_confirmed=True)

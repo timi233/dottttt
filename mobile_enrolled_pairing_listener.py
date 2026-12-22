@@ -114,6 +114,16 @@ class _EnrolledPairingListener:
         except (OSError, TypeError, ValueError):
             return False
 
+    def pairing_page(self):
+        """Canonical path from this live preflight, never a user URL or invite."""
+        action = Action.ENROLLED_PAIR_PAGE
+        asset = self._assets.get(action.value)
+        if (asset is None or asset.action is not action or not self._current()
+                or self._endpoint is not self._pairing.endpoint
+                or self._endpoint.origin != self._pairing._phone_pin.origin):
+            return None
+        return self._endpoint.origin + action.value
+
     def latest(self):
         """Read the latest native disposition. Never served on the network."""
         if os.getpid() != self._pid:

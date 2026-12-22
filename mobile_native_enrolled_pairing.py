@@ -24,6 +24,7 @@ _DELAY_MS = 500
 @dataclass(frozen=True, slots=True)
 class _PairingView:
     state: str
+    pairing_page: str | None = field(default=None, repr=False, kw_only=True)
     comparison: OwnerComparison | None = field(default=None, repr=False)
     phone: PairedPhone | None = None
     abandonment: _Candidate | None = field(default=None, repr=False)
@@ -67,7 +68,7 @@ def _read_view(owner, listener):
             elif not pairing._recovery_available(db):
                 view = _PairingView("budget_exhausted")
             else:
-                view = _PairingView("idle")
+                view = _PairingView("idle", pairing_page=listener.pairing_page())
         return view
     except _REFUSED:
         return _UNAVAILABLE
@@ -89,6 +90,7 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._notice = tk.StringVar(self)
         self._invite = tk.StringVar(self)
         self._countdown = tk.StringVar(self)
+        self._pairing_page = tk.StringVar(self)
         self._desktop_code = tk.StringVar(self)
         self._phone_code = tk.StringVar(self)
         self._paired_phone = tk.StringVar(self)
@@ -106,8 +108,19 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._make_invite.pack(anchor="w")
 
         self._invite_frame = ttk.LabelFrame(outer, text="一次性邀请码", padding=(9, 7))
-        ttk.Entry(self._invite_frame, textvariable=self._invite, state="readonly", exportselection=False,
-                  font="TkFixedFont", width=35).pack(fill="x")
+        self._address = ttk.Frame(self._invite_frame)
+        ttk.Label(self._address, text="在已登记的本机测试浏览器打开：").pack(anchor="w")
+        address_row = ttk.Frame(self._address)
+        address_row.pack(fill="x")
+        ttk.Entry(address_row, textvariable=self._pairing_page, state="readonly", exportselection=False,
+                  width=32).pack(side="left", fill="x", expand=True)
+        self._copy_page = ttk.Button(address_row, text="复制地址", command=self._copy_pairing_page)
+        self._copy_page.pack(side="right", padx=(4, 0))
+        ttk.Label(self._address, text="仅限本机回环，另一台手机不能直接使用这个地址。打开页面后，再输入下方的邀请码。",
+                  wraplength=wrap - 15, justify="left").pack(fill="x", pady=(2, 7))
+        self._invite_box = ttk.Entry(self._invite_frame, textvariable=self._invite, state="readonly", exportselection=False,
+                  font="TkFixedFont", width=35)
+        self._invite_box.pack(fill="x")
         ttk.Label(self._invite_frame, textvariable=self._countdown, wraplength=wrap - 15,
                   justify="left").pack(fill="x", pady=(5, 0))
 
@@ -156,7 +169,27 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._deadline = None
         self._invite.set("")
         self._countdown.set("")
+        self._pairing_page.set("")
+        self._address.pack_forget()
+        self._copy_page.configure(text="复制地址")
         self._invite_frame.pack_forget()
+
+    def _copy_pairing_page(self):
+        # Clipboard changes only on the user's click, after rereading the
+        # exact live pairing view. Never copy the invite or any session data.
+        if not self._visible() or self._deadline is None:
+            return
+        address = self._pairing_page.get()
+        if (not address or self._refresh().pairing_page != address
+                or self._deadline is None or self._pairing_page.get() != address):
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(address)
+        except tk.TclError:
+            self._copy_page.configure(text="未能复制")
+        else:
+            self._copy_page.configure(text="已复制地址")
 
     def _show_comparison(self, comparison):
         if comparison is not self._comparison:
@@ -213,7 +246,16 @@ class _EnrolledPairingDialog(tk.Toplevel):
             if state != "idle" or remaining <= 0:
                 self._clear_invite()
             else:
-                self._countdown.set(f"{int(remaining + .999)} 秒后失效。仅在你自己的手机配对页面输入，不要转发。")
+                if view.pairing_page is not None:
+                    self._pairing_page.set(view.pairing_page)
+                    if not self._address.winfo_manager():
+                        self._address.pack(fill="x", before=self._invite_box)
+                    hint = "只在上面的配对页输入，不要转发。"
+                else:
+                    self._address.pack_forget()
+                    self._pairing_page.set("")
+                    hint = "本次没有配对网页入口，仅供已配置的配对客户端使用。不要转发。"
+                self._countdown.set(f"{int(remaining + .999)} 秒后失效。" + hint)
         return view
 
     def _visible(self):

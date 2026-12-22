@@ -12,6 +12,12 @@ def main(argv=None):
         print("用法：Dottttt recover-chat --backup /绝对路径/assistant.sqlite "
               "--new-workspace /私有目录/recovered-名称\n只取回确认选择的一段聊天，不会启动助手。")
         return 0
+    # This recovery flow is Linux-only, even on hosts whose native paths
+    # also start with "/". Reject before inspecting paths or importing Tk
+    # and recovery code. Help above is informational on every platform.
+    if sys.platform != "linux":
+        print("仅支持在 Linux 上取回聊天；未读取备份或创建工作区。", file=sys.stderr)
+        return 2
     # Accept only the two literal switches (each once). Do not echo strings
     # from rejected argv, create a window, or examine any filesystem paths.
     if len(args) == 5 and set(args[1::2]) == {"--backup", "--new-workspace"}:

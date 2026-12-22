@@ -39,3 +39,11 @@ A full direct-browser check needs working lawful loopback routing, trust for
 the selected server CA, and the independently enrolled handset certificate.
 No ignore-certificate-errors option, proxy cert substitution, network
 exposure, native user credential, or real phone is required for these tests.
+
+With that separately approved presenter mounted, the native **手机与设备**
+invitation shows its exact HTTPS pairing address separately from the code.
+The separate optional **复制地址** copies only this URL; nothing opens, copies, grants a scope, or
+sends the code automatically. A POST-only listener shows no browser address.
+The link and code disappear together when the invitation expires, is claimed,
+or can no longer be verified. The URL alone is not an enrollment credential
+and does not establish phone reachability outside the approved environment.
