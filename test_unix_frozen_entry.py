@@ -125,6 +125,33 @@ class FrozenUnixEntryTests(TestCase):
             self.confirm.assert_not_called()
             launch.assert_not_called()
 
+    def test_owner_readwrite_required_before_launch_even_for_existing_side_files(self):
+        db = self.expected(sys.platform)
+        db.parent.mkdir(mode=0o700, parents=True)
+        self.make_db(db)
+        before = db.read_bytes()
+        with patch("unix_frozen_entry.unix_launcher.main") as launch:
+            for suffix, mode in (("", 0o400), ("", 0o200), (".service-lock", 0o400),
+                                 ("-wal", 0o400), ("-shm", 0o400), ("-journal", 0o400)):
+                with self.subTest(suffix=suffix, mode=mode):
+                    file = db.with_name(db.name + suffix)
+                    if suffix:
+                        file.write_bytes(b"synthetic side file")
+                    file.chmod(mode)
+                    original_names = set(db.parent.iterdir())
+                    self.alert.reset_mock()
+                    self.assertEqual(entry.main([]), 1)
+                    self.alert.assert_called_once_with("access")
+                    launch.assert_not_called()
+                    self.confirm.assert_not_called()
+                    self.assertEqual(set(db.parent.iterdir()), original_names)
+                    self.assertEqual(stat.S_IMODE(file.stat().st_mode), mode)
+                    file.chmod(0o600)
+                    if suffix:
+                        self.assertEqual(file.read_bytes(), b"synthetic side file")
+                        file.unlink()
+                    self.assertEqual(db.read_bytes(), before)
+
     def test_existing_profile_appearing_after_confirmation_is_not_silently_adopted(self):
         db = self.expected(sys.platform)
 

@@ -1392,8 +1392,26 @@ class Workbench:
 
     def _process(self, key, scope):
         task = self.core.status(scope, key)
+        first_party = scope == self.scope(scope[3])
+        if first_party:
+            # Compare against the original enqueue receipt, not just today's
+            # file count. A manual batch restored without one row must never
+            # shrink, renumber its citations, or become a pure-text job.
+            selected = [{k: f[k] for k in ("event_id", "filename", "sha256")}
+                        for f in task["files"]]
+            actual = {"batch_id": key, "instruction": task["instruction"], "files": selected}
+            expected = task["expected"]
+            with self.lock:
+                sealed = self.db.execute("""SELECT 1 FROM batches b JOIN outbox o ON o.batch_id=b.id
+                    WHERE b.id=? AND b.scope=? AND b.state='queued' AND b.expected IS ?
+                      AND o.payload=?""",
+                    (key, _scope_key(scope), expected, json.dumps(actual, ensure_ascii=False))).fetchone()
+            if (not sealed or task["ready"] != len(selected)
+                    or (expected is None and not selected)
+                    or (expected is not None and expected != len(selected))):
+                raise Problem(409, "附件与已封存的任务清单不符，未处理或发布结果。请核对完整备份或重新提交全部原件。")
         try:
-            keys = requested_fields(task["instruction"]) if scope == self.scope(scope[3]) else None
+            keys = requested_fields(task["instruction"]) if first_party else None
         except ValueError as exc:
             raise Problem(400, str(exc)) from None
         # A reserved batch must still match the original literal instruction
@@ -1438,21 +1456,6 @@ class Workbench:
         documents = any(is_docx(f["filename"]) for f in task["files"])
         if (spreadsheets or documents) and (reservation is not None or scope != self.scope(scope[3])):
             raise Problem(409, "Office 原件只支持本机工作台，不通过手机或外部渠道处理。")
-        if isinstance(lookup, VersionChanges):
-            # Even a manually started, uncounted batch has an ordered seal.
-            # A lost DOCX must not turn a mixed task into a shorter TXT task.
-            with self.lock:
-                seal = self.db.execute("""SELECT b.expected,o.payload
-                    FROM batches b JOIN outbox o ON o.batch_id=b.id
-                    WHERE b.id=? AND b.scope=? AND b.state='queued' AND length(o.payload)<=65536""",
-                    (key, _scope_key(scope))).fetchone()
-            selected = [{"event_id": f["event_id"], "filename": f["filename"], "sha256": f["sha256"]}
-                        for f in task["files"]]
-            actual = {"batch_id": key, "instruction": task["instruction"], "files": selected}
-            # Inbox uses this canonical serialization when it queues a task.
-            if (seal is None or seal[0] != task["expected"] or task["ready"] != len(selected)
-                    or seal[1] != json.dumps(actual, ensure_ascii=False)):
-                raise Problem(409, "附件与已封存的任务清单不符，未发布版本变化。")
         mixed_versions = (documents and isinstance(lookup, VersionChanges)
                           and lookup.mixed_formats(file["filename"] for file in task["files"]))
         office_requires_instruction = (documents and not (isinstance(lookup, DocxFields) or mixed_versions)

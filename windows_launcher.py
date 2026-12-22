@@ -551,7 +551,11 @@ def _clear_owned_timers(root):
 
 
 def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_context=None, model_setup=None,
-            desktop_outbound_owner=None, _ordinary_shutdown=None):
+            desktop_outbound_owner=None, _ordinary_shutdown=None, _review_backup_preview=False):
+    if type(_review_backup_preview) is not bool or (_review_backup_preview and (web is not False
+            or phone_setup_context is None or model_setup is None or _ordinary_shutdown is not None
+            or mobile_owner is not None or desktop_outbound_owner is not None)):
+        raise ValueError("backup preview review requires a separate ordinary desktop")
     if _ordinary_shutdown is not None:
         from ordinary_shutdown_ui import OrdinaryShutdownDialog, OrdinaryShutdownSignal
 
@@ -563,8 +567,12 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk() if root is None else root
-    app = None
+    app = backup_entry = None
+    waiting_for_backup = False
     try:
+        if _review_backup_preview:
+            from windows_ordinary_backup_desktop_entry import LocalBackupPreviewEntry
+            backup_entry = LocalBackupPreviewEntry(root)
         control = tk.Toplevel(root)
         control.withdraw()
         control.title(CONTROL_TITLE)
@@ -590,7 +598,7 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         shutdown_view = None
 
         def show_desktop():
-            if shutdown_view is not None:
+            if shutdown_view is not None or waiting_for_backup:
                 return
             control.withdraw()
             root.deiconify()
@@ -600,6 +608,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         def show_control():
             if shutdown_view is not None:
                 return
+            if backup_entry is not None:
+                backup_entry.close()
             outbound_status = app.close_outbound_controls()
             if mobile_status is not None:
                 mobile_status.configure(text=outbound_status)
@@ -614,11 +624,21 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
             control.lift()
 
         def open_web():
-            if shutdown_view is None:
+            if shutdown_view is None and not waiting_for_backup:
                 webbrowser.open(web_url, new=2)
 
         def stop():
-            nonlocal shutdown_view
+            nonlocal shutdown_view, waiting_for_backup
+            if waiting_for_backup:
+                return
+            if backup_entry is not None:
+                backup_entry.close(seal=True)
+                if not backup_entry.stopped():
+                    waiting_for_backup = True
+                    show_control()
+                    ttk.Label(box, text="正在结束只读预览，读取结束后将退出。").pack(anchor="w")
+                    root.after(75, backup_entry.quit_when_stopped)
+                    return
             if _ordinary_shutdown is None:
                 root.quit()
             elif shutdown_view is None:
@@ -644,6 +664,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
                         "退出后，在资源管理器中将整个 %LOCALAPPDATA%\\Dottttt\\data 复制到新的私有位置。"
                         "保留原目录，不要覆盖已有备份，也不要删除锁文件或数据库日志。\n\n"
                         "这里只提供说明，不会检查备份是否存在，也不能预览或恢复聊天。"), parent=root))
+        if backup_entry is not None:
+            service.add_command(label="预览指定聊天备份（只读）…", command=backup_entry.open)
         service.add_separator()
         service.add_command(label="退出本机服务", command=stop)
         menu.add_cascade(label="本机服务", menu=service)
@@ -657,6 +679,8 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         root.mainloop()
     finally:
         try:
+            if backup_entry is not None:
+                backup_entry.close(seal=True)
             if app is not None:
                 app.close_outbound_controls()
                 app.close_model_setup()

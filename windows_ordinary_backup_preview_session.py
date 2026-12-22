@@ -81,6 +81,16 @@ class BackupPreviewSession:
                 pool.close()
             raise
 
+    def present(self):
+        """Bring an existing, explicitly reopened preview to the front; never re-read."""
+        if get_ident() != self._owner:
+            raise RuntimeError("preview window belongs to its owner thread")
+        if self._flow is None:
+            return False
+        self._flow.window.deiconify()
+        self._flow.window.lift()
+        return True
+
     def close(self):
         if get_ident() != self._owner:
             raise RuntimeError("preview window must close on its owner thread")

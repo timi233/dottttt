@@ -55,3 +55,15 @@ poll this method to a finite deadline but cannot convert expiry to success,
 force termination, reopen files, or switch to the ordinary backend. The Tk
 loop does not call or wait on it. The result is neither a native process exit
 sample nor permission to reopen the workspace.
+
+The fresh runtime also passes its own one-way retirement event into staging.
+The owner checks it just before admitting the no-replace publish, after the
+move returns and before admitting the final SQLite phase. A close observed
+while the local schema is still staging leaves that stage untouched and the
+conventional data path absent. Once a move was admitted, close is not a
+rollback: a complete pair may remain, and no new live SQLite phase is admitted
+if the event is already set. A phase already admitted may finish. No caller
+waits on a filesystem call to request close; no cleanup deletion, forced close
+or adoption on retry is introduced. The race tests compare exact file identity
+and contents and observe the original listener and SQLite connections. The
+POSIX fixture does not establish Windows ACLs or installed-profile behavior.

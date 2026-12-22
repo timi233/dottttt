@@ -29,6 +29,7 @@ _SIDECARS = ("-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal
 _NOTES = {
     "workspace": "工作区路径不安全或不可用。请选择归当前用户所有、不含链接的私有目录和普通数据文件。",
     "recovery": "找不到或无法读取工作区数据库。未新建或重置数据，请保留原数据库及所有辅助文件，再从完整备份恢复。",
+    "access": "工作区文件未同时允许当前账号读取和写入。未启动服务；请保留原件，在另一私有目录准备可读写的完整副本再打开。",
     "display": "无法打开桌面窗口。请从已登录、支持 Tk 的桌面会话启动。",
     "port": "本机所需端口已被占用。请回到原窗口，或明确另选一个本机端口。",
     "locked": "工作区正在使用。请先正常退出原窗口，不要删除数据库或锁文件。",
@@ -171,6 +172,10 @@ def _workspace_exists(db, home=None, *, created=None):
             raise _WorkspaceError()
         if members[""].st_size == 0:
             raise _WorkspaceError("recovery")
+        # This desktop opens a writable workspace, not a read-only preview.
+        # Refuse before SQLite can create a service lock alongside a backup.
+        if any(info.st_mode & 0o600 != 0o600 for info in members.values()):
+            raise _WorkspaceError("access")
         return True
 
 

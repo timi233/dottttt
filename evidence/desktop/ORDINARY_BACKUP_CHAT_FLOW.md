@@ -16,8 +16,8 @@ the Tk owner thread with `done(result)`, or `done(None)` on failure. The Tk
 scheduler starts the request on idle; it does **not** make blocking I/O safe.
 A production adapter must keep native reads off the UI thread, bound and
 cancel its work, and route results to the original completion. A source-only bridge now exists (see below); the view alone
-creates no adapter or worker. There is still no launcher wiring, filesystem
-picker, or native end-to-end backup reading proof. Never relabel callbacks with another source or accept
+creates no adapter or worker. There is no default launcher wiring, filesystem
+picker, or native end-to-end menu reading proof. Never relabel callbacks with another source or accept
 external receipts. The view reuses the exact catalog object for the exact
 selected ID; the future production adapter must retain the native
 snapshot binding verification at reveal.
@@ -82,3 +82,27 @@ session handle to observe its lifetime; do not synchronously wait on Tk.
 
 Run `python -B -m unittest evidence.desktop.test_ordinary_backup_preview_session_tk`
 on a disposable display. The tests inject synthetic readers, never a real backup.
+
+
+## Isolated ordinary-desktop menu review (default off)
+
+Only an in-process reviewer calling the real Windows launcher's ordinary
+desktop with `_review_backup_preview=True` can see **本机服务 → 预览指定聊天备份（只读）…**.
+No installed launch, CLI option, environment variable, network endpoint,
+or automatic discovery enables it. Ordinary installs still offer the static
+backup instructions only. A hand-copied data folder is not a supported snapshot.
+
+The operator explicitly types one known private snapshot leaf (not a path);
+no filesystem listing, file chooser, remembered name, or default source.
+“继续” opens a blank offer. “查看会话目录” reads only its bounded metadata;
+confirming a single selected row reveals messages under the original verified
+binding. Cancel, invalid names, changing rows, hiding the main window, and
+closing never initiate a new read. Previously authorized reads may finish on
+their one worker, but no late content is displayed. An active reader blocks
+opening another session and application exit until it actually stops; no
+timeout is treated as cleanup and no read is restarted automatically.
+
+Run `python -B -m unittest evidence.desktop.test_backup_menu_review_tk` on
+an isolated display. This exercises the actual Tk service menu, offline
+loopback service, and SQLite in memory, with synthetic NTFS observations.
+Not a Windows native installed test, recovery, or distribution approval.

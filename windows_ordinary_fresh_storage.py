@@ -7,7 +7,7 @@ witness is local and does not span the directory move.
 from contextlib import ExitStack, contextmanager
 import os
 import sqlite3
-from threading import Lock, current_thread
+from threading import Event, Lock, current_thread
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
@@ -189,7 +189,8 @@ def _observe_closed_ordinary_workspace(observation, *, confirmed=False):
 
 
 @contextmanager
-def _open_new_ordinary_storage(*, confirmed=False, observe_close=None, _backup_after_drain=None):
+def _open_new_ordinary_storage(*, confirmed=False, observe_close=None, _backup_after_drain=None,
+                               _owner_retired=None):
     """Build clean ordinary storage off-path, publish without replacement, then reopen."""
     if confirmed is not True or os.name != "nt":
         raise ValueError("explicit Windows fresh workspace creation required")
@@ -197,6 +198,14 @@ def _open_new_ordinary_storage(*, confirmed=False, observe_close=None, _backup_a
         raise TypeError("ordinary close observer must be callable")
     if _backup_after_drain is not None and not callable(_backup_after_drain):
         raise TypeError("ordinary backup callback must be callable")
+    if _owner_retired is not None and type(_owner_retired) is not Event:
+        raise TypeError("ordinary startup retirement requires its owner's event")
+
+    def require_starting_owner():
+        if _owner_retired is not None and _owner_retired.is_set():
+            raise RuntimeError("fresh ordinary startup retired")
+
+    require_starting_owner()
     vendor = _local_vendor()
     data = vendor / "data"
     _local_shape(str(data / _LEASE))
@@ -214,9 +223,14 @@ def _open_new_ordinary_storage(*, confirmed=False, observe_close=None, _backup_a
         owner[2]()
         # The no-delete child handles must close for MoveFileEx. A vendor
         # guard still holds, but this is not continuous child custody.
+        # Phase admissions only: never block a caller's exit on native I/O.
+        # If the move already won the race, leave the complete pair in place.
+        require_starting_owner()
         api.publish(str(stage), str(data))
+        require_starting_owner()
         with _held_pair(api, data, owner, expected=identities) as (db, review, _):
             _complete_primary(api, db, identities[2])
+            require_starting_owner()
             with _ordinary_stores(db, review) as stores:
                 if _backup_after_drain is not None:
                     from windows_ordinary_backup import _schema, _snapshot_main

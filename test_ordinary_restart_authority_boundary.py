@@ -128,9 +128,9 @@ def _second(profile):
         original_listener = runtime._FreshOrdinaryListener.__init__
 
         @contextmanager
-        def observe_refusal(*, confirmed):
+        def observe_refusal(*, confirmed, _owner_retired):
             try:
-                with original_provider(confirmed=confirmed) as stores:
+                with original_provider(confirmed=confirmed, _owner_retired=_owner_retired) as stores:
                     yield stores
             except FileExistsError as exc:
                 if exc.args != ("ordinary data path already exists",):

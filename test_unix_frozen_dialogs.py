@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -103,6 +104,35 @@ class NativeLaunchDialog(TestCase):
 
                     self.assertIs(self.drive(lambda: dialogs.confirm_new_workspace(db), interact), expected)
                     self.assertEqual(list(Path(folder).iterdir()), [], "confirmation must not touch the workspace")
+
+    @skipUnless(sys.platform == "linux", "requires the Linux default desktop layout")
+    def test_readonly_default_shows_recovery_instead_of_reinstall_and_never_adds_lock(self):
+        import unix_frozen_entry as entry
+        from assistant_store import AssistantStore
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": str(Path(folder).resolve())}):
+            db, _ = entry._default_db("linux")
+            db.parent.mkdir(parents=True, mode=0o700)
+            with contextlib.closing(AssistantStore(db)) as store:
+                thread = store.new_thread("synthetic conversation")["id"]
+            db.chmod(0o400)
+            original = db.read_bytes()
+
+            def read_dialog(root, widgets):
+                self.assertEqual(root.title(), dialogs._ERROR_TEXT["access"][0] + " · 小蛙")
+                joined = "\n".join(w.cget("text") for w in widgets if w.winfo_class() == "TLabel")
+                self.assertIn("完整副本", joined)
+                self.assertNotIn("重新安装", joined)
+                self.assertNotIn(str(db), joined)
+                next(w for w in widgets if w.winfo_name() == "cancel").invoke()
+
+            with patch.object(entry, "_DEFAULT_PORT", 0):
+                self.assertEqual(self.drive(lambda: entry.main([]), read_dialog), 1)
+            self.assertEqual(list(db.parent.iterdir()), [db])
+            self.assertEqual(db.read_bytes(), original)
+            self.assertEqual(db.stat().st_mode & 0o777, 0o400)
+            with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+                self.assertEqual(con.execute("SELECT id FROM assistant_threads").fetchall(), [(thread,)])
 
     def test_error_copy_actionable_but_never_shows_argument_or_path(self):
         for kind, clue in (("workspace", "读写"), ("locked", "已有"), ("port", "端口"),

@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 from hashlib import sha256
 from http.client import HTTPConnection
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -152,6 +153,54 @@ class GroundedAttachmentAnswer(TestCase):
                     for value in ("CEDAR-503", "FLINT-963", self.draft):
                         self.assertNotIn(value, result["text"])
                         self.assertNotIn(value, export)
+        self.model.assert_not_called()
+
+    def test_unreadable_source_cannot_hide_or_create_independent_conflict(self):
+        # All uploads use the same basename; positions are the sealed original
+        # slots, not names, and the unsupported source cannot contribute a hit.
+        a = "Note: synthetic-A\nOwner: CEDAR-503"
+        b = "Owner: FLINT-963"
+        unsupported = "Owner: NOT-A-WITNESS\n> older quoted record"
+        stored = []
+        with live(self.db, model="synthetic") as port:
+            api = LocalAPI(port)
+            for docs in (*permutations((a, b, unsupported)), (a, a, unsupported),
+                         ("Old Owner: NEVER-A-VALUE", "Owner: (unknown)", unsupported)):
+                with self.subTest(docs=docs):
+                    task = api.create(EN, 3)["batch_id"]
+                    for i, doc in enumerate(docs, 1):
+                        self.upload(api, task, i, doc)
+                    row = self.finish(api, task)
+                    result, text = row["result"], row["result"]["text"]
+                    self.assertEqual(result["mode"], "literal-fields")
+                    self.assertIn(f"附件 {1 + docs.index(unsupported)} 无法核对", text)
+                    if b in docs:
+                        self.assertIn("的值不同", text)
+                        self.assertIn(f"附件 {1 + docs.index(a)} 第 2 行", text)
+                        self.assertIn(f"附件 {1 + docs.index(b)} 第 1 行", text)
+                    else:
+                        self.assertNotIn("的值不同", text)
+                    if "Owner: (unknown)" in docs:
+                        self.assertIn("附件 1 缺少该字段", text)
+                        self.assertIn("附件 2 第 1 行 为空、占位或过长", text)
+                    self.assertIn(text, details(row))
+                    self.assertTrue(text.startswith("未给出已核对的值"))
+                    self.assertIn("未调用模型", text)
+                    self.assertEqual(result["files"], [
+                        {"filename": "same.txt", "sha256": sha256(doc.encode()).hexdigest()}
+                        for doc in docs])
+                    document = self.download(port, task).decode()
+                    self.assertIn(text, document)
+                    for value in ("CEDAR-503", "FLINT-963", "NOT-A-WITNESS", "NEVER-A-VALUE", self.draft):
+                        self.assertNotIn(value, document)
+                    for slot, doc in enumerate(docs):
+                        self.assertEqual(api.preview_source(task, slot), doc)
+                    stored.append((task, result, document))
+        with live(self.db) as port:
+            api = LocalAPI(port)
+            for task, result, document in stored:
+                self.assertEqual(api.task(task)["result"], result)
+                self.assertEqual(self.download(port, task).decode(), document)
         self.model.assert_not_called()
 
     def test_bracketed_template_values_are_not_people_but_real_labels_survive(self):

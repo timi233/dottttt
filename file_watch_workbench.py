@@ -62,6 +62,8 @@ class WorkbenchFileWatch:
 
     def change(self, p):
         try:
+            if set(p) == {"action", "receipt_id", "rule_id"} and p["action"] == "inspect":
+                return {"receipt": self._watch.unread_source(p["receipt_id"], p["rule_id"])}
             if p == {"action": "prepare"}:
                 self._watch.prepare_folder()
                 return {"ok": True}

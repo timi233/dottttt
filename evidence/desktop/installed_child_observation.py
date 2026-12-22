@@ -15,6 +15,7 @@ import re
 from mobile_windows_app_preflight import _AppNative, _reviewed_path
 from mobile_windows_private_acl import _bind, _local_shape
 from evidence.desktop.installed_first_run_evidence import _file_id, _positive
+from evidence.desktop import windows_standard_target_gate as standard
 
 
 class ObservationUnavailable(ValueError):
@@ -106,7 +107,7 @@ class _Windows(_AppNative):
         return buf.raw[:n.value], C.addressof(buf)
 
 
-def _token_fields(api, child):
+def _token_fields(api, child, *, standard_context=False):
     with api.query_token(child) as token:
         def dword(kind):
             b, _ = api.raw(token, kind)
@@ -120,13 +121,18 @@ def _token_fields(api, child):
         session, elevation, elevation_type = dword(12), dword(20), dword(18)
         _need(session > 0 and elevation == 0 and elevation_type in (1, 3))
         _need(sid(25) == (16, (8192,)))  # S-1-16-8192, not just a matching last RID.
+        if standard_context:
+            # Inspect this exact primary process token, not the controller token.
+            # Neither non-elevation nor a previous generic ChildSample suffices.
+            _need(session < 0xffffffff and elevation_type == 1 and
+                  standard._token_match(lambda kind: api.raw(token, kind), session))
         authority, subs = sid(1)
         _need(authority == 5)
         user = "S-1-5-" + "-".join(map(str, subs))
         return user, session, elevation, elevation_type, 8192
 
 
-def _sample(api, child, image_pin, pid, creation, name, file_id, user_sid, session):
+def _sample(api, child, image_pin, pid, creation, name, file_id, user_sid, session, *, standard_context=False):
     _need(_positive(child) and _positive(image_pin) and child != image_pin and
           max(child, image_pin) < 2**63 and type(name) is str and
           type(user_sid) is str and re.fullmatch(r"S-1-5(?:-[0-9]{1,10}){1,15}", user_sid) and
@@ -144,9 +150,9 @@ def _sample(api, child, image_pin, pid, creation, name, file_id, user_sid, sessi
         return stamp, identity
 
     stamp, identity = bound()
-    observed = _token_fields(api, child)
+    observed = _token_fields(api, child, standard_context=standard_context)
     _need(observed[:2] == (user_sid, session))
-    _need(_token_fields(api, child) == observed)  # Two newly opened query handles.
+    _need(_token_fields(api, child, standard_context=standard_context) == observed)  # Two query handles.
     _need(bound() == (stamp, identity))
     return ChildSample(stamp, identity, *observed, 0x8664)
 
@@ -159,3 +165,32 @@ def observe_pinned_child(child_handle, image_handle, *, pid, creation_filetime, 
                        image_path, image_file_id, user_sid, session_id)
     except (OSError, ValueError, TypeError, AttributeError):
         raise ObservationUnavailable("installed child observation unavailable") from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StandardChildContext:
+    """A bounded primary-token/host sample; not an account or custody verdict."""
+    child: ChildSample
+    workstation_build: int
+
+
+def observe_pinned_standard_child(child_handle, image_handle, *, pid, creation_filetime, image_path,
+                                  image_file_id, user_sid, session_id):
+    """QA-only stronger sample. No launch, PID lookup, token mutation or grant.
+
+    Requires the same prelaunch image pin and retained child handle as
+    observe_pinned_child. The independent controller must separately screen
+    its own process and know the account/desktop provenance.
+    """
+    try:
+        api = _Windows()
+        host = standard._Windows.platform()
+        product, version, width = host
+        _need(product == 1 and width == 8 and len(version) == 3 and
+              version[:2] == (10, 0) and version[2] in standard.BUILDS)
+        child = _sample(api, child_handle, image_handle, pid, creation_filetime,
+                        image_path, image_file_id, user_sid, session_id, standard_context=True)
+        _need(standard._Windows.platform() == host)
+        return StandardChildContext(child, version[2])
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
+        raise ObservationUnavailable("installed child standard context unavailable") from None

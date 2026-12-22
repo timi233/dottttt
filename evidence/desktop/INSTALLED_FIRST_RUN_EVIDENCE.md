@@ -74,3 +74,28 @@ it. Only synthetic tests are included.
 
 Win32 reference: [WaitForSingleObject](https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
 and [GetExitCodeProcess](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess).
+
+### Screening the installed child rather than its controller
+
+For an independently approved disposable Windows 11 x64 desktop only, the QA
+controller can call `observe_pinned_standard_child` with the same retained
+process/image handles and binding as `observe_pinned_child`. Use it instead
+of combining the controller's own [target precheck](WINDOWS_STANDARD_TARGET_GATE.md)
+with a generic child sample: the latter correctly accepts a non-elevated,
+filtered administrator for the narrower purpose of observing a child.
+
+The stricter call checks the workstation build before/after and uses the
+existing reviewed target policy on two separately opened query handles to
+the **child's primary token**. Each query checks the bound SID/session as well
+as integrity, token type, elevation, restrictions, UIAccess, AppContainer,
+and local/interactive group membership including deny-only admin groups.
+PID/creation time, image pin and native x64 architecture must stay bound.
+A malformed, missing, oversized or changing observation yields no sample.
+There is no PID lookup, profile traversal, account lookup, thread-token
+enumeration, installer invocation or production caller. The result is a
+short-lived match on the observed child primary-token context only. It does
+not establish prior launch history, child thread impersonation state, account
+provisioning, first SQLite-write custody, or continuity between observations.
+
+Portable control: `python -B -m unittest evidence.desktop.test_installed_standard_child`.
+The adapter has not been verified on an authorized ordinary Windows 11 desktop.

@@ -97,9 +97,11 @@ async function request(path, data, headers = {}) {
   current = controller;
   const timer = setTimeout(() => controller.abort(), REQUEST_MS);
   try {
+    // On WebKit no-referrer can also suppress Origin on same-origin POST.
+    // Send only the origin to this fixed same-origin route, never page paths.
     const response = await fetch(path, {
       method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store',
-      redirect:'error', signal:controller.signal, headers:{'Content-Type':'application/json', ...headers},
+      redirect:'error', referrerPolicy:'strict-origin', signal:controller.signal, headers:{'Content-Type':'application/json', ...headers},
       body:JSON.stringify(data),
     });
     if (current !== controller || hidden) return {state:'ignored'};

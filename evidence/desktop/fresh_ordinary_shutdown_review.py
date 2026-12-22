@@ -50,10 +50,10 @@ class FreshOrdinaryShutdownReview:
 
                     self.RequestHandlerClass = ObservedHandler
 
-        def explicit_fixture(*, confirmed):
+        def explicit_fixture(*, confirmed, _owner_retired):
             if confirmed is not True:
                 raise AssertionError("candidate did not explicitly request fresh storage")
-            return self._fixture_storage()
+            return self._fixture_storage(_owner_retired=_owner_retired)
 
         with patch.object(runtime, "_FreshOrdinaryListener", ObservedListener), \
                 patch.object(runtime, "_open_new_ordinary_storage", new=explicit_fixture):

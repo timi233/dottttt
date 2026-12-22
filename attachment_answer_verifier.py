@@ -83,8 +83,9 @@ def verify_answer(field, admitted, proposal, *, expected):
         return _withhold("incomplete_batch", "附件数量与任务清单不符，请先核对全部原件。")
     lines = _proposal_lines(proposal, expected)
     candidate = proposal["value"] if lines else None
-    first = conflict = incomplete = bad_line = None
-    next_step = "请补齐后再核对"
+    first = conflict = bad_line = None
+    limitations = []
+    unsupported = False
     citations = []
     # Never reduce the source group to the cited rows, even if the proposal
     # looks incomplete. A source conflict is more useful than a syntax error.
@@ -94,16 +95,19 @@ def verify_answer(field, admitted, proposal, *, expected):
         except ValueError:
             return _withhold("invalid_source", f"附件 {index} 原件或校验值无效，请重新核对原文件。")
         if blank_field_original(entry[0], entry[1]):
-            if not incomplete:
-                incomplete, next_step = f"附件 {index} 没有正文", "请补传有正文的原件"
+            limitations.append(f"附件 {index} 没有正文，请补传有正文的原件")
             continue
         if hits is None:
-            return _withhold("unsupported", f"附件 {index} 无法核对。请用每行一个“字段：值”的 UTF-8 TXT、LOG 或 MD。")
+            # Never use a partially parsed file as a witness, but do not
+            # discard a conflict independently established in other originals.
+            unsupported = True
+            limitations.append(f"附件 {index} 无法核对")
+            continue
         if not hits.count:
-            incomplete = incomplete or f"附件 {index} 缺少该字段"
+            limitations.append(f"附件 {index} 缺少该字段")
             continue
         if hits.incomplete:
-            incomplete = incomplete or f"{_where(hits.incomplete)} 为空、占位或过长"
+            limitations.append(f"{_where(hits.incomplete)} 为空、占位或过长")
         if hits.conflict:
             conflict = conflict or (hits.first, hits.second)
         if hits.first.value is not None:
@@ -118,12 +122,16 @@ def verify_answer(field, admitted, proposal, *, expected):
             citations.append({"attachment": index, "filename": hit.filename, "line": hit.line,
                               "byte_start": hit.left, "byte_end": hit.right,
                               "sha256": hit.digest, "quote": hit.original})
+    # At most one limitation per original; preserve physical slot order.
+    notes = "；".join(limitations) + "。" if limitations else ""
+    if unsupported:
+        notes += "格式不支持的原件请提供每行一个“字段：值”的 UTF-8 TXT、LOG 或 MD。"
     if conflict:
         a, b = conflict
-        other = f"另有缺项：{incomplete}。" if incomplete else ""
-        return _withhold("conflict", f"{_where(a)} 和 {_where(b)} 的值不同。{other}请核对原件，不代选。")
-    if incomplete or first is None:
-        return _withhold("incomplete", f"{incomplete or '无有效记录'}，{next_step}。")
+        return _withhold("conflict", f"{_where(a)} 和 {_where(b)} 的值不同。{notes}请核对原件，不代选。")
+    if limitations or first is None:
+        return _withhold("unsupported" if unsupported else "incomplete",
+                         (notes or "无有效记录。") + "请补齐后再核对。")
     if not lines:
         return _withhold("invalid_proposal", "候选答复格式或引用不完整，请为每份附件各指定一行原文。")
     if bad_line:

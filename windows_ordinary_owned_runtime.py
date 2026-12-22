@@ -169,7 +169,7 @@ class WindowsFreshOrdinaryRuntime:
                 # Only now create storage. Existing conventional data is
                 # refused by the fixed provider; there is no legacy fallback.
                 options = {"_backup_after_drain": self._capture_after_drain} if self._enable_backup else {}
-                with _open_new_ordinary_storage(confirmed=True, **options) as (work, assistant, actions):
+                with _open_new_ordinary_storage(confirmed=True, _owner_retired=self._retire, **options) as (work, assistant, actions):
                     if self._retire.is_set():
                         return
                     if work.worker.ident is not None or not work.owner.in_transaction:

@@ -399,6 +399,18 @@ class FileWatch:
             """, (rule_id, rule_id, unread_only, limit)).fetchall()
         return list(map(dict, rows))
 
+    def unread_source(self, receipt_id, rule_id):
+        """Inspect one original receipt, not the active rule or the current file."""
+        _record_id(receipt_id)
+        _record_id(rule_id)
+        with self._lock:
+            row = self._db.execute("""
+                SELECT p.receipt_id, p.rule_id, r.filename, p.revision
+                  FROM dot_file_watch_receipts p JOIN dot_file_watch_rules r USING(rule_id)
+                 WHERE p.receipt_id=? AND p.rule_id=? AND p.acknowledged_ns IS NULL
+            """, (receipt_id, rule_id)).fetchone()
+        return dict(row) if row is not None else None
+
     def ack(self, receipt_id):
         """Idempotent acknowledgement; returns whether this is a known receipt."""
         _record_id(receipt_id)

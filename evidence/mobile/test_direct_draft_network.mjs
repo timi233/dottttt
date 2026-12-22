@@ -11,26 +11,30 @@ const source = readFileSync(new URL('../../mobile_first_party_phone.mjs', import
 const boot = '/api/mobile/chat/bootstrap', send = '/api/mobile/chat/send', reply = '/api/mobile/chat/reply';
 const original = '第一份草稿', edited = '编辑后的草稿';
 
-async function mount() {
+async function mount({coordinated=false} = {}) {
   const events = new EventTarget(), doc = new EventTarget(), nodes = new Map();
   doc.getElementById = id => {
     if (!nodes.has(id)) nodes.set(id, Object.assign(new EventTarget(), {
-      closest: () => ({dataset: {}}), setAttribute() {}, removeAttribute() {},
+      closest: () => ({dataset: coordinated ? {chatMode:"coordinator"} : {}}), setAttribute() {}, removeAttribute() {},
     }));
     return nodes.get(id);
   };
   const navigator = {onLine: true}, requests = [], now = 1700000000000;
+  let generation = 'd'.repeat(32);
   let thread = 'a'.repeat(32), available = true, denied = false, loseReceipt = false;
   let op = 0;
   const id = () => '12345678-1234-4123-8123-' + String(++op).padStart(12,'0');
   const composer = createMobileComposerState({newId: id});
   const fetch = async (path, opts) => {
+    assert.equal(opts.mode,'same-origin'); assert.equal(opts.redirect,'error');
+    assert.equal(opts.referrerPolicy,'strict-origin');
     const data = JSON.parse(opts.body);
     requests.push({path, data});
     if (!available || (loseReceipt && path === send)) throw new Error('synthetic transport interruption');
     const body = path === boot ? {thread_id: thread, expires_at: now/1000+55,
-      send_csrf:'a'.repeat(66), reply_csrf:'b'.repeat(66)}
-      : path === send ? {state: 'complete'} : {text:'合成回复'};
+      send_csrf:'a'.repeat(66), reply_csrf:'b'.repeat(66),
+      ...(coordinated ? {generation,ack_csrf:'c'.repeat(66)} : {})}
+      : path === send ? {state: coordinated ? 'waiting' : 'complete'} : {text:'合成回复'};
     return {status:denied ? 403 : 200, type:'basic', headers:new Headers({
       'Content-Type':'application/json', Date:new Date(now).toUTCString()}), json:async () => body};
   };
@@ -50,7 +54,7 @@ async function mount() {
   return {composer, requests, routes:()=>requests.map(r=>r.path), navigator, events,
     title:()=>doc.getElementById('connection-title').textContent,
     available:v=>{available=v;}, denied:v=>{denied=v;}, loseReceipt:v=>{loseReceipt=v;},
-    change:()=>{thread='b'.repeat(32);}};
+    newGrant:()=>{generation='e'.repeat(32);}, change:()=>{thread='b'.repeat(32);}};
 }
 
 test('known-offline first send with fresh connection stays editable; same page sends edited text only after explicit tap', async () => {
@@ -90,4 +94,25 @@ test('a lost real send receipt never becomes an editable offline draft', async (
   assert.deepEqual(h.routes(),[boot,send,send]); assert.equal(c.getView().draft,'');
   assert.equal(c.getView().question,original);
   assert.equal(h.requests[1].data.operation_id,h.requests[2].data.operation_id);
+});
+
+test('relay offline before the first send keeps a correctable draft; online does not submit it', async () => {
+  const h=await mount({coordinated:true}), c=h.composer;
+  h.available(false); h.navigator.onLine=false; c.writeDraft(original); await c.send();
+  assert.deepEqual(h.routes(),[boot,boot]); assert.deepEqual(h.requests[1].data,{});
+  assert.equal(c.getView().phase,'unsent'); assert.equal(c.getView().draft,original);
+  c.writeDraft(edited);
+  h.available(true); h.navigator.onLine=true; h.events.dispatchEvent(new Event('online'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.routes(),[boot,boot]); await c.send();
+  assert.deepEqual(h.routes(),[boot,boot,boot,send]);
+  assert.equal(h.requests[3].data.prompt,edited); assert.equal(c.getView().phase,'queued');
+});
+
+test('relay rechecks grant generation even for the same thread; old offline draft cannot transfer', async () => {
+  const h=await mount({coordinated:true}), c=h.composer;
+  h.available(false); h.navigator.onLine=false; c.writeDraft(original); await c.send();
+  h.available(true); h.navigator.onLine=true; h.newGrant(); await c.send();
+  assert.deepEqual(h.routes(),[boot,boot,boot]); assert.equal(c.getView().phase,'revoked');
+  assert.equal(c.getView().draft,''); assert.equal(c.getView().question,'');
 });

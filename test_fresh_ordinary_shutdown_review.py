@@ -81,11 +81,11 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         self.api.close.side_effect = capture_close
         self.enterContext(patch.object(sqlite3, "connect", side_effect=capture_connect))
 
-    def fixture_storage(self):
+    def fixture_storage(self, *, _owner_retired=None):
         # Fail before construction if either the fixed native KnownFolder
         # check or the portable stand-in resolves anything but this fixture.
         self.assertEqual(storage._local_vendor(), self.vendor)
-        return storage._open_new_ordinary_storage(confirmed=True)
+        return storage._open_new_ordinary_storage(confirmed=True, _owner_retired=_owner_retired)
 
     @staticmethod
     def connection_closed(connection):
@@ -281,8 +281,8 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         workers, replies = [], []
 
         @contextmanager
-        def staged_scope():
-            with self.fixture_storage() as stores:
+        def staged_scope(*, _owner_retired):
+            with self.fixture_storage(_owner_retired=_owner_retired) as stores:
                 workers.append(stores[0].worker)
                 entered.set()
                 if not continue_startup.wait(5):
@@ -321,6 +321,75 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         self.assertEqual(len(self.opened), 10)
         self.assertTrue(all(self.connection_closed(connection) for _, connection in self.opened))
         self.assertEqual(self.handles, {})
+
+    def _retire_at_completed_header(self, *, after_move):
+        # Pause on each side of the one no-replace move, before first live SQL.
+        # Observe the actual files/SQLite/listener; only block an observation.
+        entered, release = Event(), Event()
+        snapshot, attempts = [], []
+        complete = storage._complete_primary
+        fixture = FreshOrdinaryShutdownReview(self.fixture_storage)
+
+        def files(folder):
+            info = folder.stat()
+            pair = []
+            for name in (native._APP, native._LEASE):
+                path = folder / name
+                entry = path.stat()
+                pair.append((name, entry.st_dev, entry.st_ino, path.read_bytes()))
+            return (info.st_dev, info.st_ino), tuple(pair)
+
+        def observe_header(api, path, expect):
+            complete(api, path, expect)
+            if (path.parent == self.data) == after_move:
+                snapshot.append((path.parent, files(path.parent)))
+                entered.set()
+                if not release.wait(8):
+                    raise AssertionError("test checkpoint did not resume")
+
+        def start():
+            try:
+                attempts.append(fixture.start())
+            except RuntimeError as exc:
+                attempts.append(str(exc))
+
+        with patch.object(storage, "_complete_primary", observe_header):
+            controller = Thread(target=start)
+            controller.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(len(self.opened), 5)
+                self.assertTrue(all(self.connection_closed(c) for _, c in self.opened))
+                listener = fixture.bound_listener.socket
+                self.assertEqual(listener.getsockname(), ("127.0.0.1", fixture.bound_listener.server_port))
+                self.assertIsNone(fixture.signal)
+                self.assertTrue(fixture.request_close())
+                self.assertFalse(fixture.request_close())
+            finally:
+                release.set()
+                controller.join(8)
+                if fixture.thread.ident is not None:
+                    fixture.thread.join(8)
+        self.assertFalse(controller.is_alive() or fixture.thread.is_alive())
+        self.assertEqual(attempts, ["the fresh ordinary service did not become ready"])
+        self.assertIsNone(fixture.signal)
+        self.assertFalse(fixture._runtime.closed_and_stopped())
+        self.assertEqual(listener.fileno(), -1)
+        self.assertEqual(self.handles, {})
+        self.assertEqual(self.api.publish.call_count, int(after_move))
+        self.assertEqual(len(self.opened), 5, "retirement must not reopen the published SQLite pair")
+        self.assertTrue(all(self.connection_closed(c) for _, c in self.opened))
+        (folder, original), = snapshot
+        self.assertEqual(set(self.vendor.iterdir()), {folder})
+        self.assertEqual(self.data.exists(), after_move)
+        self.assertEqual(files(folder), original)
+        self.assertEqual({p.name for p in folder.iterdir()}, {native._APP, native._LEASE})
+
+    def test_retire_before_publish_keeps_staged_pair_off_conventional_path(self):
+        self._retire_at_completed_header(after_move=False)
+
+    def test_retire_after_publish_keeps_exact_pair_without_starting_live_sqlite(self):
+        self._retire_at_completed_header(after_move=True)
 
     def _race_background_start(self, paused_name, *, retire):
         in_start, continue_start, close_done = Event(), Event(), Event()
@@ -422,8 +491,8 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
         finished = []
 
         @contextmanager
-        def uncertain_close():
-            with self.fixture_storage() as stores:
+        def uncertain_close(*, _owner_retired):
+            with self.fixture_storage(_owner_retired=_owner_retired) as stores:
                 yield stores
             finished.append(current_thread())
             raise OSError("synthetic protected-scope close receipt failure")

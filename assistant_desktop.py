@@ -586,6 +586,35 @@ def _chat_alert_key(row):
     return ids if all(isinstance(v, str) and _TASK_ID.fullmatch(v) for v in ids) else None
 
 
+def _watch_alert_key(row):
+    if (not isinstance(row, dict) or row.get("kind") != "file-watch" or row.get("state") != "unread"
+            or any(k in row for k in ("task_id", "thread_id", "message_id", "reminder_id"))):
+        return None
+    rid = row.get("id")
+    rule = row.get("rule_id")
+    if (isinstance(rid, str) and re.fullmatch(r"watch:[0-9a-f]{32}", rid)
+            and isinstance(rule, str) and _TASK_ID.fullmatch(rule)):
+        return rid[6:], rule
+    return None
+
+
+def _read_watch_alert_source(api, target):
+    receipt, rule = target
+    doc = api.request(BASE + "/file-watch", {"action": "inspect", "receipt_id": receipt, "rule_id": rule})
+    row = doc.get("receipt") if isinstance(doc, dict) else None
+    if (not isinstance(row, dict) or set(row) != {"receipt_id", "rule_id", "filename", "revision"}
+            or (row["receipt_id"], row["rule_id"]) != target or type(row["revision"]) is not int
+            or row["revision"] < 1):
+        return None
+    # The file is never opened here. Only a confirmed snapshot basename may be displayed.
+    from file_watch import _filename as watch_filename
+    try:
+        name = watch_filename(row["filename"])
+    except ValueError:
+        return None
+    return f"{name} · 第 {row['revision']} 次确认变更。仅为当时的记录，未打开当前文件。"
+
+
 def _read_chat_alert_source(api, target):
     """Explicit, local-owner read only; never resolve a reminder by title or text."""
     _, _, thread, message = target
@@ -614,6 +643,9 @@ def _alert_source(row, followups, reminders=()):
     """Only link existing local records, never guess by caption or list order."""
     if not row or row.get("state") != "unread":
         return None
+    if row.get("kind") == "file-watch":
+        target = _watch_alert_key(row)
+        return ("file-watch", target) if target else None
     if "task_id" in row:
         task = row["task_id"]
         if isinstance(task, str) and re.fullmatch(r"[a-f0-9]{32}", task) and "reminder_id" not in row:
@@ -1762,11 +1794,7 @@ class AssistantWindow:
                 self.tz_row.pack_forget()
             mode = local_model_status(snapshot.get("model_enabled"))
             self.connection.set(f"127.0.0.1:{self.api.port}  ·  {mode}")
-            self.thread_rows = snapshot.get("threads") or []
-            self.threads.delete(0, "end")
-            for row in self.thread_rows:
-                self.threads.insert("end", brief(row.get("title") or "新会话", 32))
-            self.mark_thread()
+            self.refresh_thread_list(snapshot.get("threads") or [])
             for key in self.panels:
                 self.fill_panel(key)
             alerts = {row_id(r) for r in snapshot.get("alerts", []) if not r.get("dismissed")}
@@ -1855,13 +1883,17 @@ class AssistantWindow:
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
             reader = self._alert_reader
-            if reader and source != ("chat", reader[1]):
+            if reader and source not in (("chat", reader[1]), ("file-watch", reader[1])):
                 self._alert_reader = reader = None
             label = {"task": "打开任务", "followup": "查看跟进", "reminder": "查看提醒计划",
-                     "chat": "查看原消息"}[source[0]] if source else "查看来源"
+                     "chat": "查看原消息", "file-watch": "查看变更回执"}[source[0]] if source else "查看来源"
             if reader:
-                label = "收起原消息"
-                value += "\n\n" + ("正在核对原消息…" if reader[2] is None else "原对话 · 你当时说\n" + reader[2])
+                watch_receipt = source[0] == "file-watch"
+                label = "收起变更回执" if watch_receipt else "收起原消息"
+                if watch_receipt:
+                    value += "\n\n" + ("正在核对变更回执…" if reader[2] is None else reader[2])
+                else:
+                    value += "\n\n" + ("正在核对原消息…" if reader[2] is None else "原对话 · 你当时说\n" + reader[2])
             self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
             self._sync_notice_attachment()
             if row is None and self.snapshot.get("alerts"):
@@ -1869,7 +1901,7 @@ class AssistantWindow:
                 value = "请选择一条通知。"
             watch = self.snapshot.get("file_watch") or {}
             active = watch.get("active")
-            if watch.get("enabled"):
+            if watch.get("enabled") and not (row and row.get("kind") == "file-watch"):
                 value += ("\n\n当前只监视 dot-watch 中的 " + active["filename"] if active
                           else "\n\n没有启用文件监视。")
         if row and key == "followups":
@@ -1915,12 +1947,35 @@ class AssistantWindow:
         return tuple(row.get(key) for key in ("id", "binding", "state", "title", "destination", "text",
                                               "kind", "created_at", "content_sha256"))
 
-    def mark_thread(self):
+    def refresh_thread_list(self, rows):
+        box = self.threads
+        previous = self.thread_rows
+        selected = box.curselection()
+        browsing = bool(selected and selected[0] < len(previous)
+                        and row_id(previous[selected[0]]) == self.chat_id
+                        and box.bbox(selected[0]) is None)
+        self.thread_rows = rows
+        if rows != previous:
+            top = row_id(previous[box.nearest(0)]) if previous and box.size() else None
+            box.delete(0, "end")
+            for row in rows:
+                box.insert("end", brief(row.get("title") or "新会话", 32))
+            if top:
+                anchor = next((i for i, row in enumerate(rows) if row_id(row) == top), None)
+                if anchor is not None:
+                    box.yview(anchor)
+        self.mark_thread(reveal=not browsing)
+
+    def mark_thread(self, *, reveal=True):
         self.threads.selection_clear(0, "end")
         for i, row in enumerate(self.thread_rows):
             if row_id(row) == self.chat_id:
                 self.threads.selection_set(i)
-                self.threads.see(i)
+                # Tk moves from the active row on Up/Down, not from the selection.
+                self.threads.activate(i)
+                self.threads.selection_anchor(i)
+                if reveal:
+                    self.threads.see(i)
                 self.chat_title.set(brief(row.get("title") or "新会话"))
                 break
         if self.chat_proposals:
@@ -2625,14 +2680,14 @@ class AssistantWindow:
             self._alert_reader = None
             self.panel_detail("alerts")
 
-    def _open_chat_alert(self, target):
+    def _open_receipt_reader(self, target, *, watch):
         if self._alert_reader is not None:
             self._close_alert_reader()
             return
         frame = self.panels["alerts"][0]
         if self.tabs.select() != str(frame) or "change-alerts" in self.active:
             return
-        if "chat-alert-source" in self.active:
+        if "alert-source-reader" in self.active:
             self.status.set("上一条通知仍在核对，请稍后再点查看。")
             return
         token = object()
@@ -2644,16 +2699,19 @@ class AssistantWindow:
                 return
             # Consult the live Tk row as well as the last rendered selection.
             # A queued ListboxSelect must not expose a previous row's text.
-            if (self.tabs.select() != str(frame) or _chat_alert_key(self.selected_record("alerts")) != target
+            if (self.tabs.select() != str(frame) or key(self.selected_record("alerts")) != target
                     or "change-alerts" in self.active):
                 self._close_alert_reader()
                 return
             self._alert_reader = (token, target, text) if text is not None else None
             self.panel_detail("alerts")
-            self.status.set("仅查看原消息，通知仍未读。" if text is not None
-                            else "未能核对原消息，请刷新通知后再试。")
+            noun = "变更回执" if watch else "原消息"
+            self.status.set(f"仅查看{noun}，通知仍未读。" if text is not None
+                            else f"未能核对{noun}，请刷新通知后再试。")
 
-        self.run("chat-alert-source", lambda: _read_chat_alert_source(self.api, target),
+        key = _watch_alert_key if watch else _chat_alert_key
+        read = _read_watch_alert_source if watch else _read_chat_alert_source
+        self.run("alert-source-reader", lambda: read(self.api, target),
                  resolved, on_error=lambda _: resolved(None))
 
     def _notice_attachment_target(self):
@@ -2703,8 +2761,8 @@ class AssistantWindow:
         if not source:
             return
         kind, target = source
-        if kind == "chat":
-            self._open_chat_alert(target)
+        if kind in ("chat", "file-watch"):
+            self._open_receipt_reader(target, watch=kind == "file-watch")
             return
         if kind == "task":
             self._open_workbench_task(target)
