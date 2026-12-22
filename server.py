@@ -1797,7 +1797,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _finish_early_forbidden(self):
+        # A status sent while a small POST body is still in flight can be lost
+        # to an immediate full TCP close. The refusal has already been sent:
+        # never parse, dispatch, log, or wait indefinitely for these bytes.
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1
+                or re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0]) is None):
+            return
+        remaining = int(lengths[0])
+        if remaining > 4096:
+            return
+        # Only the plain local HTTP listener uses this handler. A future TLS
+        # transport must own its own close-notify rather than raw half-close.
+        if isinstance(self.connection, ssl.SSLSocket):
+            return
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = monotonic() + .2
+            while remaining:
+                budget = deadline - monotonic()
+                if budget <= 0:
+                    break
+                self.connection.settimeout(budget)
+                received = self.rfile.read1(remaining)
+                if not received:
+                    break
+                remaining -= len(received)
+        except OSError:
+            pass  # Final response only; never write or retry another status.
+
     def serve(self):
+        body_started = False
         try:
             hosts = {f"{h}:{self.server.server_port}" for h in ("127.0.0.1", "localhost")}
             if self.server.server_port == 80:
@@ -1891,6 +1923,7 @@ class Handler(BaseHTTPRequestHandler):
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= BODY_LIMIT:
                     raise Problem(413, "请求过大或为空。")
+                body_started = True
                 data = self.rfile.read(size)
                 p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch or source or word_check else None)
                 if not isinstance(p, dict):
@@ -1928,6 +1961,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, wb.start(match[1]))
             raise Problem(404, "未找到此接口。")
         except Problem as exc:
+            if exc.status == 403 and self.command == "POST" and not body_started:
+                self.close_connection = True
+                self.reply(403, {"error": exc.text})
+                self._finish_early_forbidden()
+                return
             return self.reply(exc.status, {"error": exc.text})
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return self.reply(400, {"error": "输入无效：请核对任务、文件数、文件名或任务状态。"})

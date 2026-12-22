@@ -41,13 +41,14 @@ class OwnerReviewDialog:
     longer matches, explicit consent is refused. Keep the window open to retain
     the review; Escape/WM close/parent destruction cancels even after consent.
     """
-    def __init__(self, parent, review, snapshot):
+    def __init__(self, parent, review, snapshot, *, on_allowed=None):
         import tkinter as tk
         from tkinter import ttk
 
-        if type(review) is not OwnerReview or not callable(snapshot):
+        if type(review) is not OwnerReview or not callable(snapshot) or (on_allowed is not None and not callable(on_allowed)):
             raise TypeError("expected a local owner review and metadata-only snapshot")
         self._review, self._snapshot = review, snapshot
+        self._on_allowed = on_allowed
         self._card = self._read_card()
         self.ticket = None
         if self._card is None:
@@ -116,9 +117,14 @@ class OwnerReviewDialog:
         self._render()
 
     def allow(self):
-        if self.ticket is not None:
-            self._review.allow_once(self.ticket, self._current())
+        granted = self.ticket is not None and self._review.allow_once(self.ticket, self._current())
         self._render()
+        if granted and self._on_allowed is not None:
+            try:
+                self._on_allowed(self.ticket)  # only tells the trusted host to schedule; no data or 2nd ticket
+            except Exception:
+                self.cancel()  # never echo host/provider exceptions into Tk
+
 
     def cancel(self):
         self._review.cancel(self.ticket)
@@ -127,6 +133,7 @@ class OwnerReviewDialog:
     def _destroyed(self, event):
         if event.widget is self.window:
             self._review.cancel(self.ticket)
+            self._on_allowed = None  # drop any host/UI closure on its owning Tk thread
 
     def _escape(self, _event):
         self.close()

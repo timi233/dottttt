@@ -174,3 +174,130 @@ class StagedWorkbenchTests(TestCase):
         self.assertTrue(stage.allow_once(again))
         self.assertIsNone(stage.run(again))
         self.assertEqual(self.api.task(batch)["result"]["mode"],ATTACHMENT_WITHHELD_MODE)
+
+    def test_opaque_owner_thread_receipt_single_paint_and_no_additional_source_reads(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            t = self.grant()
+            self.assertIsNone(worker.submit(self.stage.run, t).result(5))
+            handle = worker.submit(self.stage.run_for_view, t).result(5)
+            self.assertIs(type(handle), object)
+            painted = []
+            self.assertFalse(worker.submit(self.stage.present, handle, painted.append).result(5))
+            self.assertFalse(self.stage.present(object(), painted.append))
+            self.assertTrue(self.stage.present(handle, painted.append))
+            self.assertFalse(self.stage.present(handle, painted.append))
+        self.assertEqual([r["value"] for r in painted], ["R17"])
+        self.assertEqual((len(self.calls), self.blob_reads()), (1, 2))
+
+    def test_revoked_superseded_or_changed_receipts_cannot_paint(self):
+        painted = []
+        for action in ("cancel", "epoch", "replace", "closed"):
+            t = self.grant()
+            old = self.pick
+            handle = self.stage.run_for_view(t)
+            self.assertIsNotNone(handle)
+            if action == "cancel":
+                self.stage.cancel(t)
+            elif action == "epoch":
+                self.pick = replace(self.pick,generation="f"*64)
+            elif action == "replace":
+                self.assertIsNotNone(self.stage.begin())
+            else:
+                self.pick = None
+            self.assertFalse(self.stage.present(handle,painted.append))
+            self.pick = old
+            self.assertFalse(self.stage.present(handle,painted.append))
+        self.assertEqual(painted,[])
+        self.assertEqual((len(self.calls), self.blob_reads()), (4, 8))
+
+    def test_database_write_while_queued_invalidates_including_other_sqlite_connection(self):
+        from contextlib import closing
+        import sqlite3
+        painted = []
+        wb = self.app.workbench
+        for external in (False, True):
+            t = self.grant()
+            h = self.stage.run_for_view(t)
+            self.assertIsNotNone(h)
+            # Change source bytes without changing claims or metadata. Reject
+            # even if bytes are restored before paint; no third BLOB read.
+            def change(db):
+                for body in (b"other", self.docs[0][1]):
+                    db.execute("UPDATE files SET content=? WHERE batch_id=? AND event_id=?",
+                               (body,self.task,self.rid+":0"))
+                    db.commit()
+            if external:
+                with closing(sqlite3.connect(wb.db_path)) as db:
+                    change(db)
+            else:
+                with wb.lock:
+                    change(wb.db)
+            self.assertFalse(self.stage.present(h,painted.append))
+        self.assertEqual(painted,[])
+        self.assertEqual((len(self.calls),self.blob_reads()),(2,4))
+
+    def test_existing_native_history_card_one_consent_and_queued_close(self):
+        import tkinter as tk
+        from assistant_desktop import row_id
+        from windows_launcher import InstalledWindow, _clear_owned_timers
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display is required")
+        app = None
+        def until(check, *, pump=True):
+            end = monotonic()+8
+            while monotonic()<end:
+                if pump:
+                    root.update()
+                if check():
+                    return
+                sleep(.01)
+            self.fail("native history card did not reach the expected state")
+        try:
+            app=InstalledWindow(root,self.api)
+            until(lambda: len(app.thread_rows)==2 and not app.active)
+            i=next(i for i,t in enumerate(app.thread_rows) if row_id(t)==self.thread)
+            app.threads.selection_clear(0,"end")
+            app.threads.selection_set(i)
+            app.threads.event_generate("<<ListboxSelect>>")
+            until(lambda: app.chat_id==self.thread and app.attachment_history_rows==((self.task,"complete"),)
+                  and not app.active)
+            app.attachment_history_button.invoke()
+            self.assertTrue(app.attachment_history_open)
+            dlg=app.open_private_attachment_review(self.stage)
+            self.assertIsNotNone(dlg)
+            self.assertEqual((len(self.calls),self.blob_reads()),(0,0))
+            dlg.allow_button.invoke()
+            until(lambda:"R17" in app.attachment_card.get("1.0","end"))
+            shown=app.attachment_card.get("1.0","end")
+            self.assertIn("三份原件的指定字段一致：R17",shown)
+            self.assertEqual(shown.count("同名.txt · 第 2 行"),3)
+            self.assertFalse(dlg.window.winfo_exists())
+            self.assertEqual((len(self.calls),self.blob_reads()),(1,2))
+            dlg=app.open_private_attachment_review(self.stage)
+            dlg.allow_button.invoke()
+            until(lambda:self.stage._held is not None,pump=False)  # job done; UI has not consumed it
+            newer=app.open_private_attachment_review(self.stage)  # same batch, fresh attempt
+            until(lambda:not app.active)
+            self.assertTrue(newer.window.winfo_exists())
+            self.assertEqual(app.attachment_card.get("1.0","end"),shown)
+            newer.allow_button.invoke()
+            until(lambda:self.stage._held is not None,pump=False)
+            app.attachment_history_button.invoke()  # ordinary card reset invalidates its queued receipt
+            until(lambda:not app.active)
+            self.assertFalse(app.attachment_history_open)
+            self.assertNotIn("R17",app.attachment_card.get("1.0","end"))
+            self.assertEqual((len(self.calls),self.blob_reads()),(3,6))
+            self.assertEqual(self.api.task(self.task)["result"],self.original)
+        finally:
+            _clear_owned_timers(root)
+            if app:
+                app._release_native_view()
+            root.destroy()
+            # As in other InstalledWindow fixtures, release all Tcl/UI objects
+            # here, not during a later service worker's cyclic collection.
+            app = root = dlg = newer = None
+            import gc
+            gc.collect()

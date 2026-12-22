@@ -10,7 +10,7 @@ from hashlib import sha256
 import json
 import re
 import sqlite3
-from threading import RLock
+from threading import RLock, current_thread
 from uuid import uuid4
 
 from inbox import _scope_key
@@ -102,7 +102,7 @@ class StagedWorkbench:
         self._fixture, self._selected, self._fake = fixture, selection, fake_provider
         self._review, self._lock = OwnerReview(), RLock()
         self._session = uuid4().hex
-        self._ticket = None
+        self._ticket = self._origin = self._held = None
         if self._enabled:
             _check(type(fixture) is Fixture and type(fixture.manifest) is tuple and
                    len(fixture.manifest) == 3 and callable(selection) and callable(fake_provider))
@@ -153,7 +153,7 @@ class StagedWorkbench:
                            _key(instruction, row["manifest"], row["payload"]))
         return scope, row["scope"]
 
-    def _snapshot(self, *, grant=None):
+    def _snapshot(self, *, grant=None, stamp=False):
         _check(self._enabled)
         w = self._wb
         with w.lock:
@@ -161,8 +161,12 @@ class StagedWorkbench:
             w.db.execute("BEGIN")
             try:
                 scope, inbox_scope = self._metadata(self._selected())
+                # SQLite versions are invalidation hints, never identity/access. An
+                # unrelated commit can conservatively retire a queued UI result.
+                if stamp:
+                    version = (w.db.total_changes, w.db.execute("PRAGMA data_version").fetchone()[0])
                 if grant is None:
-                    return scope, ()
+                    return (scope, (), version) if stamp else (scope, ())
                 ticket, consume = grant
                 check = self._review.consume if consume else self._review.consume_verification
                 _check(check(ticket, scope))  # no SELECT of source BLOBs before this point
@@ -175,13 +179,16 @@ class StagedWorkbench:
                 _check(len(rows) == 3)
                 originals = tuple(tuple(r) for r in rows)
                 _check(all(type(raw) is bytes and _hash(raw)==digest for _,raw,digest in originals))
-                return scope, originals
+                return (scope, originals, version) if stamp else (scope, originals)
             finally:
                 w.db.rollback()
 
     def _cancel(self, ticket):
         if ticket is not None:
-            self._review.cancel(ticket)
+            if ticket is self._ticket:
+                self._held = None
+            return self._review.cancel(ticket)
+        return False
 
     def begin(self):
         with self._lock:
@@ -190,6 +197,7 @@ class StagedWorkbench:
                 scope, _ = self._snapshot()
             except (ValueError, TypeError, Problem, sqlite3.Error, RecursionError):
                 return None
+            self._origin = current_thread()
             self._ticket = self._review.begin(scope)
             return self._ticket
 
@@ -207,12 +215,44 @@ class StagedWorkbench:
 
     def cancel(self, ticket):
         with self._lock:
-            return self._review.cancel(ticket) if ticket is not None else False
+            return self._cancel(ticket)
+
+    def open_owner_dialog(self, parent, *, thread, task, on_allowed):
+        """Optional private host only. One Tk dialog and one ticket; no inference on open."""
+        from openqa_owner_review_dialog import OwnerReviewDialog, ReviewCard
+        with self._lock:
+            self._cancel(self._ticket)
+            def card():
+                pick = self._selected() if self._enabled else None
+                _check(type(pick) is Selection and (pick.thread, pick.task) == (thread, task))
+                scope, _ = self._snapshot()
+                _check(self._selected() == pick)
+                return ReviewCard(scope, "当前会话 · 三份演练原件", "in-process-fixture",
+                                  tuple(name for name, _ in self._fixture.manifest))
+            try:
+                card()  # metadata only; don't offer an action for an ineligible selection
+            except (ValueError, TypeError, Problem, sqlite3.Error, RecursionError):
+                return None
+            dlg = OwnerReviewDialog(parent, self._review, card, on_allowed=on_allowed)
+            self._ticket, self._origin = dlg.ticket, current_thread()
+            dlg.window.bind("<Destroy>", lambda event: self.cancel(dlg.ticket)
+                            if event.widget is dlg.window else None, add="+")
+            return dlg
 
     def run(self, ticket):
-        """Return verified read-only view data to the initiating owner only; never commit it."""
+        """Synchronous owner only. Do not queue this proof for delayed display."""
+        if current_thread() is not self._origin:
+            return None
+        return self._run(ticket, for_view=False)
+
+    def run_for_view(self, ticket):
+        """Worker entry. Pass the opaque handle, NOT proof bytes, through the GUI event queue."""
+        return self._run(ticket, for_view=True)
+
+    def _run(self, ticket, *, for_view):
+        holding = False
         with self._lock:
-            if ticket is None or ticket is not self._ticket:
+            if ticket is None or ticket is not self._ticket or self._held is not None:
                 return None
             try:
                 scope, prior = self._snapshot(grant=(ticket, True))
@@ -224,7 +264,7 @@ class StagedWorkbench:
             if type(reply) is not bytes or len(reply) > 32768:
                 return None
             with self._lock:
-                final_scope, after = self._snapshot(grant=(ticket, False))
+                final_scope, after, version = self._snapshot(grant=(ticket, False), stamp=True)
                 if final_scope != scope or prior != after:
                     return None
                 if self._fixture.field is None:
@@ -232,11 +272,44 @@ class StagedWorkbench:
                 else:
                     proof = verify_staged(self._fixture.field, after, reply, sealed_manifest=self._fixture.manifest)
                 now, _ = self._snapshot()
-                return proof if self._review.still_current(ticket, now) else None
+                if proof is None or not self._review.still_current(ticket, now):
+                    return None
+                if not for_view:
+                    return proof
+                handle = object()
+                self._held = (handle, ticket, scope, version, proof)
+                holding = True
+                return handle
         except Exception:
             # Provider and malformed input exceptions can contain originals or
             # proposals; do not expose their messages to the owner.
             return None
         finally:
-            with self._lock:
+            if not holding:
+                with self._lock:
+                    self._cancel(ticket)
+
+    def present(self, handle, show):
+        """Use only in the owner's synchronous UI callback; never save/requeue the proof.
+
+        The host selection callback must return a thread-safe authoritative
+        snapshot, not touch Tk from a worker. Close/reselect the host to retire
+        outstanding work. This method does no body read or provider dispatch.
+        """
+        with self._lock:
+            row = self._held
+            if (row is None or row[0] is not handle or current_thread() is not self._origin
+                    or not callable(show)):
+                return False
+            _, ticket, claimed, then, proof = row
+            self._held = None  # one-shot even on refusal or presenter failure
+            try:
+                now, _, version = self._snapshot(stamp=True)
+                if now != claimed or then != version or not self._review.still_current(ticket, now):
+                    return False
+                show(proof)  # trusted immediate paint on owner thread (not a transport callback)
+                return True
+            except Exception:
+                return False
+            finally:
                 self._cancel(ticket)
