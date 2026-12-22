@@ -53,7 +53,16 @@ ASSETS = """
     mobile_first_party_phone.html mobile_first_party_phone.css mobile_first_party_phone.mjs
     mobile_conversation_composer.css mobile_conversation_composer.mjs
 """.split()
-FILES = tuple(sorted([name + ".py" for name in MODULES] + ASSETS))
+# The optional Linux source-install entry has a separate, verified dependency
+# closure. Never add its imports to the frozen app or macOS product by accident.
+RECOVERY_MODULES = (
+    "linux_recover_chat", "mobile_windows_app_preflight", "mobile_windows_private_workspace",
+    "unix_frozen_dialogs", "unix_frozen_entry", "windows_ordinary_backup",
+    "windows_ordinary_backup_chat_catalog", "windows_ordinary_backup_chat_projection",
+    "windows_ordinary_backup_preflight", "windows_ordinary_backup_schema",
+) if sys.platform == "linux" else ()
+CORE_FILES = tuple(sorted([name + ".py" for name in MODULES] + ASSETS))
+FILES = tuple(sorted((*CORE_FILES, *(name + ".py" for name in RECOVERY_MODULES))))
 REQUIRED = {"unix_launcher.py", "server.py", "desktop.py", "assistant_desktop.py", "web.html", "assistant_web.html"}
 
 
@@ -233,10 +242,10 @@ def locked(root, *, shared=False):
         os.close(fd)
 
 
-def payload(source):
+def payload(source, *, core_only=False):
     with directory(source) as root:
         contents, total = {}, 0
-        for name in FILES:
+        for name in (CORE_FILES if core_only else FILES):
             contents[name] = file_bytes(root, name)
             total += len(contents[name])
             if total > MAX_PAYLOAD:
@@ -431,6 +440,32 @@ def launch(home, root, state, lease, args):
         os.execv(sys.executable, argv)
 
 
+def launch_recovery(home, root, state, lease, args):
+    # Only an explicit subcommand can reach this entry. No backup discovery,
+    # workspace initialization, path resolution or service startup here.
+    installation = home / PROGRAM
+    backup, dest = Path(args.backup[0]), Path(args.new_workspace[0])
+    for path in (backup, dest):
+        if (path.anchor != "/" or path == Path("/") or ".." in path.parts
+                or path.is_relative_to(installation)):
+            bad("请明确指定程序目录之外的物理绝对路径。")
+    files = valid_release(root, state["active"])
+    if any(module + ".py" not in files for module in RECOVERY_MODULES):
+        bad("当前安装版本没有完整的聊天恢复工具；请先从核对过的源码更新。")
+    program = installation / ("v-" + state["active"])
+    with directory(home, owner=True) as reopened, subdir(root, program.name) as payload_fd:
+        if not same_inode(reopened, PROGRAM, root) or not same_inode(root, program.name, payload_fd):
+            bad("程序安装路径在准备恢复期间发生变化；没有运行。")
+        # -I ignores CWD, user site and PYTHON*; -S also skips system site
+        # startup hooks. Only explicitly insert this validated release path.
+        bootstrap = ("import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                     "runpy.run_module('linux_recover_chat',run_name='__main__',alter_sys=True)")
+        argv = [sys.executable, "-IBS", "-c", bootstrap, str(program),
+                "--backup", str(backup), "--new-workspace", str(dest)]
+        os.set_inheritable(lease, True)
+        os.execv(sys.executable, argv)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     command = parser.add_subparsers(dest="command", required=True)
@@ -439,12 +474,19 @@ def main(argv=None):
         action.add_argument("--expect-source-sha256", help="可信构建记录中的源码摘要（64 位小写十六进制）")
     for name in ("source-id", "status", "rollback", "remove"):
         command.add_parser(name)
+    if sys.platform == "linux":
+        recovery = command.add_parser("recover-chat", allow_abbrev=False,
+                                      help="仅取回所选会话到新私有目录，不启动服务")
+        recovery.add_argument("--backup", required=True, action="append")
+        recovery.add_argument("--new-workspace", required=True, action="append")
     run = command.add_parser("run", allow_abbrev=False)
     run.add_argument("--db", required=True)
     run.add_argument("--port", type=int, default=8765)
     run.add_argument("--chat-model", action="append", help="仅本次桌面新消息的本机模型名，仍需窗口确认")
     run.add_argument("--chat-model-port", action="append", help="本机模型数字端口，不接受网址")
     args = parser.parse_args(argv)
+    if args.command == "recover-chat" and (len(args.backup) != 1 or len(args.new_workspace) != 1):
+        recovery.error("来源和新目标各自只能指定一次")
     if args.command == "run" and (args.chat_model or args.chat_model_port):
         if not args.chat_model or not args.chat_model_port:
             run.error("--chat-model 与 --chat-model-port 必须一起指定")
@@ -471,7 +513,7 @@ def main(argv=None):
                 print('已安装离线程序。启动时使用 "$HOME/.dottttt-program/dottttt" run --db /资料的绝对路径。')
                 return 0
             with subdir(home_fd, PROGRAM) as root:
-                with locked(root, shared=args.command in ("status", "run")) as lease:
+                with locked(root, shared=args.command in ("status", "run", "recover-chat")) as lease:
                     state = state_doc(root)
                     if args.command in ("install", "update"):
                         changed = update(root, state, package, only_if_same=args.command == "install")
@@ -489,6 +531,8 @@ def main(argv=None):
                     elif args.command == "remove":
                         uninstall(home_fd, root, state)
                         print("只移除了已核对的程序文件。SQLite 与资料未修改。")
+                    elif args.command == "recover-chat":
+                        launch_recovery(home, root, state, lease, args)
                     elif args.command == "run":
                         launch(home, root, state, lease, args)
     except KeyboardInterrupt:

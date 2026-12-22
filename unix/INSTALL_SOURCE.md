@@ -42,6 +42,20 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 
 **旧版升级：** `update` 不替换固定入口。若 `"$HOME/.dottttt-program/dottttt" run --help` 没有这两个选项，先按下文备份、更新，再从同一份已核对的新源码目录把上例中的 `"$HOME/.dottttt-program/dottttt" run` 换成 `python3 -IB unix/install.py run`，仍启动已安装的程序。不必删除旧入口或移动资料。
 
+## Linux：从已安装的入口取回一段聊天
+
+此命令需要 Python 3.11+、Tk 图形桌面和本机 Linux 文件系统。必须由你明确启动，普通打开助理不会检查备份。先退出助理，准备已经按一致性要求生成的单文件冷备份，再指定不存在的新目录，例如：
+
+```sh
+"$HOME/.dottttt-program/dottttt" recover-chat \
+  --backup "/home/me/private-backups/snapshot/assistant.sqlite" \
+  --new-workspace "/home/me/private-workspaces/recovered-weekend"
+```
+
+先确认只读查看备份目录，再按会话 ID 选择并确认写入。即使标题相同也不会合并。取消不写入；目标已存在则拒绝，不覆盖。成功不自动运行。需要续聊时用同一安装入口的 `run --db "/home/me/private-workspaces/recovered-weekend/assistant.sqlite"`。只取回所选聊天的文字，不带附件、审批、任务或设备授权。
+
+使用旧的固定入口时，`update` 不会替换入口本身。若安装入口的 `--help` 没有 `recover-chat`，先按下文从可信的新源码完成更新，再以 `python3 -IB unix/install.py recover-chat` 代替示例的第一段命令；仍只运行已安装且核验过的版本。旧版或回退版缺模块会拒绝。详细备份和目标要求见 [单会话恢复](RECOVER_SELECTED_CHAT.md)。系统 .deb/Arch 包及 macOS 不提供此命令。
+
 ## 升级、回退、卸载
 
 - **升级：**正常退出原助理（源码方式运行的也要退出），将整个资料目录备份到另一个私有目录。进入核对过的新源码目录，运行 `python3 -B unix/install.py update`。再次用原数据库绝对路径启动。安装器只切换程序代码，不接触数据库、不自动迁移资料。新版本第一次打开数据库时可能执行应用升级；先检查旧记录，再继续工作。

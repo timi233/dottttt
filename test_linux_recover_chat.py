@@ -143,13 +143,16 @@ class PersonalRecovery(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
     def test_tk_selection_then_two_offline_service_lifetimes(self):
+        import gc
         import tkinter as tk
+        from weakref import ref
         original_tk = tk.Tk
         row = next(i for i, r in enumerate(self.page.rows) if r.id == _SECOND)
         source_before = self.state(self.source)
-        choices, errors = [], []
+        choices, errors, owners, notices = [], [], [], []
         def make_root():
             win = original_tk()
+            owners.append(ref(win))
             def choose():
                 try:
                     items = {x.winfo_name(): x for x in self.walk(win)}
@@ -171,14 +174,26 @@ class PersonalRecovery(unittest.TestCase):
                 except BaseException as e:
                     errors.append(str(e))
                     win.quit()
+                finally:
+                    # quit leaves the Tcl event loop, not its pending timers.
+                    # Do not leave a stale command for the next test's Tk root.
+                    win.after_cancel(watchdog)
+            watchdog = win.after(3000, win.quit)
             win.after(80, choose)
-            win.after(3000, win.quit)
             return win
-        with patch("tkinter.Tk", side_effect=make_root), patch("tkinter.messagebox.askokcancel", return_value=True), \
-                patch("tkinter.messagebox.showinfo") as done, patch("tkinter.messagebox.showerror") as fail:
-            self.assertEqual(flow.main(["--backup", str(self.source), "--new-workspace", str(self.target)]), 0)
+        # The fixture needs the notices, not mock call records containing a
+        # strong parent=root reference after the owning thread destroys it.
+        with patch("tkinter.Tk", new=make_root), \
+                patch("tkinter.messagebox.askokcancel", new=lambda *a, **kw: True), \
+                patch("tkinter.messagebox.showinfo", new=lambda *a, **kw: notices.append("done")), \
+                patch("tkinter.messagebox.showerror", new=lambda *a, **kw: notices.append("fail")):
+            try:
+                self.assertEqual(flow.main(["--backup", str(self.source), "--new-workspace", str(self.target)]), 0)
+            finally:
+                gc.collect()
+        self.assertTrue(all(owner() is None for owner in owners), "recovery fixture retained its Tk root")
         self.assertEqual(errors, [])
-        self.assertEqual((len(choices), done.call_count, fail.call_count), (1, 1, 0))
+        self.assertEqual((len(choices), notices), (1, ["done"]))
         db = self.target / "assistant.sqlite"
         self.assertEqual((self.target.stat().st_mode & 0o777, db.stat().st_mode & 0o777), (0o700, 0o600))
         with closing(sqlite3.connect(db)) as check:

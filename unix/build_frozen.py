@@ -37,7 +37,7 @@ def fresh_output(path):
 
 def take_sources(root):
     spec = runpy.run_path(str(root / "unix" / "install.py"))
-    _, manager, contents, _ = spec["payload"](root)
+    _, manager, contents, _ = spec["payload"](root, core_only=True)
     with spec["directory"](root) as source:
         added = {name + ".py": spec["file_bytes"](source, name + ".py") for name in (ENTRY, *FROZEN_ONLY)}
     assets, modules = tuple(spec["ASSETS"]), tuple(spec["MODULES"])

@@ -1,5 +1,6 @@
 """First-run ordinary desktop model setup remains discoverable at large text sizes."""
 import gc
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -9,13 +10,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import assistant_api
-from desktop_local_model_settings import DEFAULT_MODEL_URL, LocalModelPreferences, ModelLaunch
+from desktop_local_model_settings import LocalModelPreferences, choose_model_launch
 from test_task_alerts import running_service
 import windows_launcher as launcher
 
 
 class InstalledModelOnboarding(TestCase):
-    def exercise(self, *, ordinary):
+    def exercise(self, *, ordinary, rejected_profile=False):
         try:
             root = tk.Tk()
         except tk.TclError:
@@ -55,6 +56,7 @@ class InstalledModelOnboarding(TestCase):
                     service.invoke(label)
                     dialog = view._model_setup_dialog
                     self.assertEqual(dialog.window.title(), "本机模型设置")
+                    self.assertEqual(dialog.preview.saved, before)
                     self.assertFalse(dialog.enabled.get())
                     service.invoke(label)
                     self.assertIs(dialog, view._model_setup_dialog)
@@ -64,27 +66,59 @@ class InstalledModelOnboarding(TestCase):
                     dialog.check_button.invoke()
                     self.assertIn("格式正确", dialog.detail.get())
                     self.assertTrue(dialog.test_button.instate(["!disabled"]))
+                    if rejected_profile:
+                        self.assertIn("仅预览", dialog.detail.get())
+                        self.assertTrue(dialog.save_button.instate(["disabled"]))
+                    else:
+                        self.assertTrue(dialog.save_button.instate(["!disabled"]))
                     view.close_model_setup()
                     self.assertEqual(view.compose.get("1.0", "end-1c"), "这是一条尚未发送的草稿")
-                    self.assertEqual(prefs.load().status, "missing")
+                    self.assertEqual(prefs.load(), before)
             except BaseException as exc:
                 failures.append(str(exc) or type(exc).__name__)
             root.quit()
 
         try:
-            with TemporaryDirectory() as tmp, running_service(Path(tmp) / "fixture.sqlite") as port:
-                prefs = LocalModelPreferences(Path(tmp))
-                setup = (prefs, ModelLaunch(None, DEFAULT_MODEL_URL, "missing")) if ordinary else None
+            with TemporaryDirectory() as tmp, running_service(Path(tmp).resolve() / "fixture.sqlite") as port:
+                # macOS may expose the test runner's temporary directory via an
+                # alias. Canonicalize ONLY our synthetic parent, never user input.
+                base = Path(tmp).resolve(strict=True)
+                owned = base / "profile"
+                owned.mkdir(mode=0o700)
+                selected = owned
+                if rejected_profile:
+                    selected = base / "not-an-approved-profile"
+                    if os.name == "nt":
+                        # No symlink privilege is needed for the Windows fixture.
+                        selected.write_bytes(b"ordinary file, not a profile directory")
+                    else:
+                        selected.symlink_to(owned, target_is_directory=True)
+                prefs = LocalModelPreferences(selected)
+                before = prefs.load()
+                expected = "unavailable" if rejected_profile else "missing"
+                self.assertEqual(before.status, expected)
+                launch = choose_model_launch(prefs, assistant_port=port, cli_model=None, cli_url=None)
+                self.assertEqual((launch.name, launch.source), (None, expected))
+                setup = (prefs, launch) if ordinary else None
                 font.nametofont("TkDefaultFont", root=root).configure(size=18)
                 with patch.object(launcher, "InstalledWindow", side_effect=create), \
                         patch("desktop_local_model_dialog.read_model_availability") as provider_probe, \
-                        patch.object(assistant_api.AssistantAPI, "_model_response") as inference:
+                        patch.object(assistant_api.AssistantAPI, "_model_response") as inference, \
+                        patch.object(prefs, "save", side_effect=AssertionError("unexpected save")) as save:
                     root.after(20, inspect)
                     launcher.run_gui(port, root=root, model_setup=setup,
                                      phone_setup_context=(lambda *_: None) if ordinary else None)
                     provider_probe.assert_not_called()
                     inference.assert_not_called()
+                    save.assert_not_called()
                 self.assertEqual(failures, [])
+                self.assertEqual(list(owned.iterdir()), [])
+                if rejected_profile:
+                    if os.name == "nt":
+                        self.assertEqual(selected.read_bytes(), b"ordinary file, not a profile directory")
+                    else:
+                        self.assertTrue(selected.is_symlink())
+                        self.assertEqual(selected.readlink(), owned)
         finally:
             try:
                 root.destroy()
@@ -95,6 +129,9 @@ class InstalledModelOnboarding(TestCase):
 
     def test_offline_new_user_reaches_real_settings_without_probe_or_write(self):
         self.exercise(ordinary=True)
+
+    def test_unavailable_profile_stays_read_only_not_missing(self):
+        self.exercise(ordinary=True, rejected_profile=True)
 
     def test_separate_mode_without_setup_has_no_dead_end_instruction(self):
         self.exercise(ordinary=False)

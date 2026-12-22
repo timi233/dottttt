@@ -132,6 +132,113 @@ class InstallerTests(unittest.TestCase):
                 proc.kill()
                 proc.communicate(timeout=5)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux recovery entry")
+    def test_recovery_flags_tampered_install_and_display_failure_stay_closed(self):
+        self.check(self.source("install"))
+        args = ("recover-chat", "--backup", str(self.data / "assistant.sqlite"),
+                "--new-workspace", str(self.home / "recovered-weekend"))
+        self.check(self.managed(*args, "--backup", "/other"), code=2, detail="各自")
+        self.check(self.managed(*args[:4], str(self.program / "recovered-test")), code=1, detail="程序目录之外")
+        self.check(self.managed(*args, display=False), code=2, detail="未读取备份")
+        tool = self.installed_version() / "linux_recover_chat.py"
+        tool.write_bytes(tool.read_bytes() + b"# unverified bytes")
+        self.check(self.managed(*args, display=False), code=1, detail="校验失败")
+        self.assertEqual(list(self.data.iterdir()), [])
+        self.assertFalse((self.home / "recovered-weekend").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
+                         all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
+                         "private X11 Linux acceptance namespace required")
+    def test_installed_recovery_two_consents_and_readback(self):
+        # Observe only our exact child PID in a fresh, private X server; never
+        # enumerate a user's desktop or install a product-side testing hook.
+        import tkinter as tk
+        from time import sleep
+        from test_windows_ordinary_backup_chat_projection import _FIRST, _SECOND, _MSGS, _fixture
+        for kind in ("net", "mnt"):
+            self.assertNotEqual(os.readlink("/proc/self/ns/" + kind),
+                                os.environ["DOT_TEST_PARENT_" + kind.upper() + "NS"])
+        self.check(self.source("install"))
+        original = self.data / "assistant.sqlite"
+        original.write_bytes(_fixture())
+        original.chmod(0o600)
+        before = original.read_bytes()
+        target = self.home / "recovered-shift"
+        args = (str(self.entry), "recover-chat", "--backup", str(original), "--new-workspace", str(target))
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        # Untrusted working directory/PYTHONPATH must not shadow installed code.
+        decoy = self.home / "linux_recover_chat.py"
+        decoy.write_text("raise AssertionError('untrusted current directory')")
+        env = {**os.environ, "PATH": "/usr/bin:/bin", "HOME": str(self.home), "PYTHONPATH": str(self.home)}
+        proc = subprocess.Popen(args, cwd=self.home, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+        self.addCleanup(cleanup)
+        def until(fn):
+            start = monotonic()
+            while monotonic() < start + 8:
+                root.update()
+                result = fn()
+                if result:
+                    return result
+                if proc.poll() is not None:
+                    self.fail(f"early recovery exit: {proc.communicate(timeout=1)!r}")
+                sleep(.03)
+            self.fail("timed out waiting for our installed child's UI")
+        def name_of_child():
+            for name in root.tk.splitlist(root.tk.call("winfo", "interps")):
+                if str(name) == str(root.tk.call("tk", "appname")):
+                    continue
+                try:
+                    if int(root.tk.call("send", name, "pid")) == proc.pid:
+                        return name
+                except tk.TclError:
+                    continue
+            return None
+        name = until(name_of_child)
+        def call(*parts):
+            return root.tk.call("send", name, *parts)
+        # Button paths are standard Tcl/Tk widgets, not mocked message boxes.
+        def wait_for(widget):
+            until(lambda: int(call("winfo", "exists", widget)))
+        def click(widget):
+            wait_for(widget)
+            call("after", "idle", (widget, "invoke"))
+        dialog = ".__tk__messagebox"
+        wait_for(dialog + ".ok")
+        self.assertEqual(call("wm", "title", dialog), "查看备份的会话目录？")
+        self.assertFalse(target.exists())
+        self.check(self.managed("remove"), code=1, detail="正在使用")
+        click(dialog + ".ok")
+        box, button = ".!frame.chats", ".!frame.!frame.confirm"
+        wait_for(box)
+        self.assertEqual(str(call(box, "curselection")), "")
+        self.assertEqual(str(call(button, "cget", "-state")), "disabled")
+        rows = root.tk.splitlist(call(box, "get", 0, "end"))
+        wanted = [i for i, row in enumerate(rows) if row.split("  ·  ")[0] == _SECOND]
+        self.assertEqual(len(wanted), 1)
+        self.assertTrue(any(row.startswith(_FIRST) for row in rows))
+        self.assertFalse(target.exists())
+        call(box, "selection", "set", wanted[0])
+        call("event", "generate", box, "<<ListboxSelect>>")
+        click(button)
+        wait_for(dialog + ".ok")
+        self.assertEqual(call("wm", "title", dialog), "已取回一段聊天")
+        click(dialog + ".ok")
+        out, err = proc.communicate(timeout=6)
+        self.assertEqual((proc.returncode, out, err), (0, b"", b""))
+        self.assertEqual(list(target.iterdir()), [target / "assistant.sqlite"])
+        with self.app(target / "assistant.sqlite") as port:
+            self.assertEqual([t["id"] for t in query(port, BASE)["threads"]], [_SECOND])
+            chat = query(port, BASE + "/threads/" + _SECOND)
+            self.assertEqual([m["id"] for m in chat["messages"]], [_MSGS[1]])
+        self.assertEqual(original.read_bytes(), before)
+        self.check(self.managed("status"))
+
     def test_installed_chat_flags_reject_partial_duplicate_and_invalid_choices_before_launch(self):
         self.check(self.source("install"))
         name, port = ("--chat-model", "synthetic:2"), ("--chat-model-port", "11434")
@@ -231,7 +338,7 @@ class InstallerTests(unittest.TestCase):
     def test_packaged_runtime_is_explicit_and_matches_product_dependencies(self):
         local = {path.stem for path in ROOT.glob("*.py")}
         actual = {Path(name).stem for name in FILES if name.endswith(".py")}
-        waiting, implied = ["unix_launcher"], set()
+        waiting, implied = ["unix_launcher", *(["linux_recover_chat"] if sys.platform == "linux" else [])], set()
         while waiting:
             module = waiting.pop()
             if module not in implied:

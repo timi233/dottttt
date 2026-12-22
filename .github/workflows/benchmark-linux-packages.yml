@@ -194,16 +194,19 @@ jobs:
               ubuntu)
                 dpkg --install "$package"
                 test "$(dpkg-query -W -f='${Status}' dottttt-desktop)" = 'install ok installed'
+                test "$(dpkg-query -W -f='${Version}' dottttt-desktop)" = "$(dpkg-deb --field "$package" Version)"
                 test "$(dpkg-query -S "$exe")" = "dottttt-desktop: $exe"
                 ;;
               arch)
                 pacman -U --noconfirm "$package"
-                test "$(pacman -Q dottttt-desktop)" = 'dottttt-desktop 0.1.0-1'
+                test "$(pacman -Q dottttt-desktop)" = "$(pacman -Qp "$package")"
                 pacman -Qk dottttt-desktop
                 ;;
             esac
             test -f "$menu" && test -f "$icon" || exit 1
             test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+            # The executable alone cannot identify stale bundled web/runtime assets.
+            HOME="$inspect_home" /usr/bin/python3 -IB /qa/linux_package_acceptance.py --verify-installed "$package"
           }
           require_absent
           baseline="$(package_inventory)"

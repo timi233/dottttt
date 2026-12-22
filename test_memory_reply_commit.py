@@ -88,7 +88,9 @@ class MemoryReplyCommit(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "native X11 display required")
     def test_rendered_desktop_edits_pending_answer(self):
+        import gc
         import tkinter as tk
+        from weakref import ref
         import traceback
         import windows_launcher
         from evidence.desktop.test_ordinary_memory_native import OrdinaryMemoryNative
@@ -101,11 +103,13 @@ class MemoryReplyCommit(unittest.TestCase):
                 identifier = client.request(ROOT + "/threads", {"title": "fixture"})["id"]
                 path = ROOT + "/threads/" + identifier
                 root = tk.Tk()
+                owners = [ref(root)]
                 errors, step = [], [0]
                 real = windows_launcher.InstalledWindow
                 with hold_reply(True) as (ready, resume):
                     def construct(*args, **kwargs):
                         app = real(*args, **kwargs)
+                        owners.append(ref(app))
                         until = monotonic() + 10
 
                         def poll():
@@ -123,21 +127,34 @@ class MemoryReplyCommit(unittest.TestCase):
                                 elif step[0] == 2 and [n["text"] for n in client.request(ROOT)["memory"]] == [EDIT]:
                                     resume.set()
                                     step[0] = 3
-                                elif step[0] == 3 and CHANGED in app.history.get("1.0", "end-1c"):
+                                elif (step[0] == 3 and not app.active
+                                      and CHANGED in app.history.get("1.0", "end-1c")):
                                     self.assertNotIn(OLD, app.history.get("1.0", "end-1c"))
                                     step[0] = 4
                                     root.quit()
                                     return
-                                root.after(35, poll)
+                                root.after(35, poll_ref())
                             except Exception:
                                 errors.append(traceback.format_exc())
                                 resume.set()
                                 root.quit()
+                        # The registered event owns its callback until it fires. Do not
+                        # retain the view/root in a self-recursive function cell.
+                        poll_ref = ref(poll)
                         root.after(50, poll)
                         return app
 
-                    with patch.object(windows_launcher, "InstalledWindow", construct):
-                        windows_launcher.run_gui(port, root=root)
+                    try:
+                        with patch.object(windows_launcher, "InstalledWindow", construct):
+                            windows_launcher.run_gui(port, root=root)
+                    finally:
+                        # Tcl widgets/dialogs may contain cycles after destroy. Retire
+                        # them here on their creating thread, before a restarted service
+                        # (or another test's HTTP worker) gets a chance to run GC.
+                        root = None
+                        gc.collect()
+                self.assertTrue(all(owner() is None for owner in owners),
+                                "destroyed memory fixture still owns a Tcl window")
                 self.assertEqual(errors, [])
                 self.assertEqual(step, [4])
             with running_service(db) as port:

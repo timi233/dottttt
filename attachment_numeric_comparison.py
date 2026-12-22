@@ -1,4 +1,4 @@
-"""Compare exact numbers written by the originals, never a quote's merits."""
+"""Compare exact source numbers, or add one explicit count from each original."""
 from decimal import Decimal
 import re
 
@@ -39,6 +39,78 @@ def _quantity(value):
     return Decimal(matched["number"].replace(",", "")), units
 
 
+_COUNT_FIELDS = frozenset(("数量", "设备数量", "人数", "件数", "count", "quantity", "headcount"))
+_COUNT_FIELD = rf"(?:{_NAT_QUOTED.pattern}|{'|'.join(sorted(_COUNT_FIELDS))})"
+_TOTAL_HELP = ("请一次合计所有原件中的一个计数字段，例如：这三份附件的「设备数量」合计是多少？"
+               "不筛选、不推算金额或其他条件。")
+_TOTAL_QUESTIONS = (
+    (re.compile(rf"(?:请问[，, ]*)?{_ZH_FILES}(?:[里中]的?|的)[，, ]*(?P<field>{_COUNT_FIELD})"
+                r" *(?:合计|加起来|一共|总共)(?:是多少|有多少|多少)?"), _MATCH_ZH_END),
+    (re.compile(rf"(?:请)?(?:把|将){_ZH_FILES}(?:里|中)?的 *(?P<field>{_COUNT_FIELD})"
+                r" *(?:加起来|加在一起|相加|加一下)"), _MATCH_ZH_END),
+    (re.compile(rf"what is (?:the )?total(?: for)? (?P<field>{_NAT_QUOTED.pattern})"
+                rf" across {_EN_FILES}", re.I | re.ASCII), _EN_END),
+    (re.compile(rf"(?:please )?sum (?P<field>{_NAT_QUOTED.pattern}) across {_EN_FILES}",
+                re.I | re.ASCII), re.compile(r"[.]?")),
+)
+_COUNT = re.compile(rf"(?P<count>{_INTEGER})(?: *(?P<unit>台|件|人|个|份))?")
+
+
+class CountTotal(EvidencePacket):
+    """No cost/percentage/unit conversion, no partial subtotal or silent deduplication."""
+
+    @classmethod
+    def parse(cls, text):
+        for head, end in _TOTAL_QUESTIONS:
+            if matched := head.match(text):
+                if not end.fullmatch(text, matched.end()):
+                    raise ValueError(_TOTAL_HELP)
+                try:
+                    label = _natural_label(matched["field"], _COUNT_FIELDS)
+                    if label.casefold() not in _COUNT_FIELDS:
+                        raise ValueError()
+                    return cls(label, _source_count(matched["count"]))
+                except ValueError:
+                    raise ValueError(_TOTAL_HELP) from None
+        return None
+
+    def report(self, *, expected):
+        try:
+            rows = self.rows(expected=expected)
+        except ValueError as exc:
+            return f"未合计：{exc} 未调用模型。"
+        if expected < 2:
+            return "未合计：至少需要两份不同的原件。未调用模型。"
+
+        values, problems, seen = [], [], {}
+        for row, (_, raw, _) in zip(rows, self.admitted):
+            # Index exact bytes (not filenames). Two distinct files might still
+            # cover the same people/items: never claim real-world uniqueness.
+            first = seen.setdefault(raw, row.attachment)
+            if first != row.attachment:
+                problems.append(f"附件 {first} 和附件 {row.attachment} 原件内容完全相同，"
+                                f"请核对是否重复提交。\nSHA-256：{row.sha256}")
+            if row.witness is None:
+                problems.append(row.render(self.field))
+            elif row.occurrences != 1:
+                problems.append(f"{row.witness.reference()} · 同一字段出现 {row.occurrences} 次，"
+                                f"不能确定应计几次。\nSHA-256：{row.sha256}")
+            elif not (value := _COUNT.fullmatch(row.witness.value)):
+                problems.append(f"{row.witness.reference()} · 不是支持的非负整数计数。\nSHA-256：{row.sha256}")
+            else:
+                values.append((row, int(value["count"].replace(",", "")), value["unit"]))
+        if len({unit for _, _, unit in values}) > 1:
+            problems.append("单位不一致，不自动换算或补全：" +
+                            "；".join(f"附件 {r.attachment}（{unit or '未标注'}）" for r, _, unit in values))
+        if problems:
+            return "\n\n".join(["未合计：请先核对以下原件，不给出部分合计。", *problems, "未调用模型。"])
+        unit = values[0][2]
+        amount = f"{sum(n for _, n, _ in values):,}" + (f" {unit}" if unit else "（原文均未标单位）")
+        return "\n\n".join([f"「{self.field}」合计：{amount}。已核对 {expected} 份附件，每份计一次。",
+                             "只合计原文数字，不判断不同文件是否涵盖同一批对象。未调用模型。",
+                             *(row.render(self.field) for row, _, _ in values)])
+
+
 class NumericComparison(EvidencePacket):
     @classmethod
     def parse(cls, instruction):
@@ -47,6 +119,9 @@ class NumericComparison(EvidencePacket):
         text = instruction.strip(" \t\r\n\u3000")
         if len(text) > 256 or _unsafe(text):
             return None
+        total = CountTotal.parse(text)
+        if total is not None:
+            return total
         for head, end in ((_ZH, _MATCH_ZH_END), (_EN, _EN_END)):
             matched = head.match(text)
             if not matched:

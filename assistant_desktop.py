@@ -639,6 +639,25 @@ def _read_chat_alert_source(api, target):
     return hits[0]["text"]
 
 
+_FOLLOWUP_UNCONFIRMED = "跟进完成未确认，请刷新核对。"
+
+
+def _same_followup(target, row):
+    fields = ("id", "created_at", "text", "next_step", "due_at", "reminder_id")
+    return isinstance(row, dict) and all(k in target and k in row and target[k] == row[k] for k in fields)
+
+
+def _completed_followup_receipt(target, receipt):
+    if not _same_followup(target, receipt) or receipt.get("state") != "done":
+        return False
+    stamp = receipt.get("completed_at")
+    try:
+        return (isinstance(stamp, str) and stamp.endswith("+00:00")
+                and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+    except ValueError:
+        return False
+
+
 def _alert_source(row, followups, reminders=()):
     """Only link existing local records, never guess by caption or list order."""
     if not row or row.get("state") != "unread":
@@ -694,6 +713,8 @@ class AssistantWindow:
         self.chat_id, self.history_number = None, 0
         self.snapshot = {}
         self._memory_revision = 0
+        self._followup_revision = 0
+        self._unverified_followups = {}
         self.thread_rows = []
         self.typed = {}
         self.panels = {}
@@ -1768,6 +1789,7 @@ class AssistantWindow:
 
     def refresh(self, explicit=False):
         memory_revision = self._memory_revision
+        followup_revision = self._followup_revision
         alert_revision = self._alert_revision
         write_revision = self._write_revision
 
@@ -1779,6 +1801,21 @@ class AssistantWindow:
                 snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
             elif self._unverified_writes:
                 snapshot = {**snapshot, "actions": self._check_writes(snapshot.get("actions") or [])}
+            was_checking_followups = bool(self._unverified_followups)
+            stale_followups = followup_revision != self._followup_revision
+            if stale_followups:
+                snapshot = {**snapshot, "followups": self.snapshot.get("followups", [])}
+            else:
+                # Only a fresh authoritative list can unblock a lost receipt.
+                for row in snapshot.get("followups", []):
+                    target = self._unverified_followups.get(row_id(row))
+                    if target is None or not _same_followup(target, row):
+                        continue
+                    done = _completed_followup_receipt(target, row)
+                    if done or (row.get("state") == "open" and row.get("completed_at") is None):
+                        del self._unverified_followups[row_id(row)]
+                        if self.status.get() == _FOLLOWUP_UNCONFIRMED:
+                            self.status.set("已核对：跟进已完成。" if done else "已核对：这条跟进仍待完成。")
             stale_memory = memory_revision != self._memory_revision
             stale_alerts = alert_revision != self._alert_revision
             if stale_alerts:
@@ -1805,7 +1842,8 @@ class AssistantWindow:
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
                 self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
-            if (explicit and not stale_memory and not stale_alerts and not stale_writes
+            if (explicit and not was_checking_followups and not stale_followups
+                    and not stale_memory and not stale_alerts and not stale_writes
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
@@ -1815,12 +1853,13 @@ class AssistantWindow:
                 self.load_chat_attachment_links(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
-            if stale_memory or stale_alerts or stale_writes:
+            if stale_followups or stale_memory or stale_alerts or stale_writes:
                 self.refresh()
         def disconnected(msg):
             self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
-            if (memory_revision != self._memory_revision or alert_revision != self._alert_revision
+            if (followup_revision != self._followup_revision or memory_revision != self._memory_revision
+                    or alert_revision != self._alert_revision
                     or write_revision != self._write_revision):
                 self.refresh()
             elif explicit:
@@ -2634,9 +2673,37 @@ class AssistantWindow:
         r = self.require_selection("followups")
         if not r or r.get("state") != "open":
             return
-        if messagebox.askyesno("完成跟进", "确认完成？该事项未响的提醒会撤回。",
-                               parent=self.root):
-            self.mutate("followups", {"id": row_id(r), "complete": True})
+        key = row_id(r)
+        if key in self._unverified_followups:
+            self.status.set(_FOLLOWUP_UNCONFIRMED)
+            self.refresh()
+            return
+        if "change-followups" in self.active or not messagebox.askyesno(
+                "完成跟进", "确认完成？该事项未响的提醒会撤回。", parent=self.root):
+            return
+
+        def resolved(receipt):
+            self._followup_revision += 1
+            self._alert_revision += 1
+            # An acknowledgement for a same-name sibling (or an unbound
+            # success flag) cannot settle this operation.
+            if not _completed_followup_receipt(r, receipt):
+                self._unverified_followups[key] = r
+                self.status.set(_FOLLOWUP_UNCONFIRMED)
+            else:
+                self.snapshot["followups"] = [
+                    receipt if _same_followup(r, row) else row for row in self.snapshot.get("followups", [])]
+                rid = r.get("reminder_id")
+                if rid:
+                    self.snapshot["alerts"] = [row for row in self.snapshot.get("alerts", [])
+                                               if (row.get("reminder_id"), row.get("due_at")) != (rid, r["due_at"])]
+                self.fill_panel("followups")
+                self.fill_panel("alerts")
+                self.status.set("跟进已完成。")
+            self.refresh()
+
+        self.run("change-followups", lambda: self.api.request(BASE + "/followups", {"id": key, "complete": True}),
+                 resolved, on_error=lambda _: resolved(None), notice="正在完成跟进…")
 
     def watch_settings(self):
         settings = self.snapshot.get("file_watch") or {}

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import sys
@@ -18,7 +19,9 @@ from windows_ordinary_backup_chat_catalog import _catalog_rows
 from windows_ordinary_backup_chat_projection import _project_rows
 from windows_ordinary_backup_preflight import _validated_image
 from windows_ordinary_backup_schema import V2
-from windows_selected_chat_recovery import _TARGET
+
+# The Linux tool never imports a Windows write/restore entry.
+_TARGET = re.compile(r"recovered-[a-z0-9][a-z0-9-]{0,39}")
 
 _MAIN = "assistant.sqlite"
 _ERRORS = (ValueError, OSError, RuntimeError, sqlite3.Error, AttributeError, OverflowError)
