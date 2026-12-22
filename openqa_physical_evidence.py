@@ -102,7 +102,7 @@ def _sources(originals, sealed):
     return by_ref
 
 
-def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256):
+def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256, distinguish_missing=False):
     """Project a strict, complete set of references or withhold as a whole.
 
     originals: immutable tuples (basename, bytes, lower-case SHA-256);
@@ -130,6 +130,8 @@ def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
         _require(type(status) is str and status in ("answer", "missing", "conflict") and type(claims) is list)
         if status == "missing":
             # Even an ordinary, syntactically valid 'missing' is not proof of absence.
+            if distinguish_missing is True and not claims:
+                return SourceEvidence("no_citations_proposed", ())
             return _WITHHELD
         _require((2 if status == "conflict" else 1) <= len(claims) <= 8)
         values, rows = set(), {}

@@ -10,7 +10,7 @@ Run with the repo and evidence/local-model on PYTHONPATH.
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import json
 import math
 import os
@@ -18,10 +18,10 @@ from pathlib import Path
 import re
 import socket
 import subprocess
-from threading import Lock, Timer
+from threading import Event, Lock, Timer
 from time import monotonic, sleep
 
-from native_attachment_review import isolated
+from native_attachment_review import isolated, SubmittedResponseDeadline, SubmittedResponseIncomplete
 from openqa_runner import canonical
 from openqa_slot_identity_v2 import prepare_case
 from openqa_source_pack import SourceReceipt, SourceBytes, manifest_identity
@@ -46,7 +46,7 @@ def _hash(data):
     return sha256(data).hexdigest()
 
 
-def _packet(request, question, manifest, request_pin):
+def _packet(request, question, manifest, request_pin, *, structured_wire_pin=None):
     _need(request.question == question and type(request.originals) is tuple and
           len(request.originals) == len(manifest) == 3)
     receipts, blobs = [], []
@@ -59,6 +59,11 @@ def _packet(request, question, manifest, request_pin):
         receipts.append(SourceReceipt(slot,name,len(raw),digest))
         blobs.append(SourceBytes(slot,raw))
     source_manifest=tuple(receipts)
+    if structured_wire_pin is not None:
+        from openqa_slot_gbnf_profile import frozen_bytes
+        return frozen_bytes(question, source_manifest, tuple(blobs),
+                            expected_manifest_sha256=manifest_identity(source_manifest),
+                            expected_logical_sha256=request_pin, expected_wire_sha256=structured_wire_pin)
     packet=prepare_case(question, source_manifest, tuple(blobs),
                         expected_manifest_sha256=manifest_identity(source_manifest))
     _need(packet["request_sha256"] == request_pin)
@@ -190,7 +195,9 @@ class _ConnectedHTTP(HTTPConnection):
 def _exchange(sock, data, end, claim_send, case):
     left = end-monotonic()
     _need(left > 0)
+    expired = Event()
     def interrupt():
+        expired.set()
         try:
             sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -209,15 +216,27 @@ def _exchange(sock, data, end, claim_send, case):
             # sendall returned on the one pinned socket. This attests body
             # submission, not receipt/answer. A partial I/O error is unknown.
             case.raw_request=data
-            res = http.getresponse()
-            lengths = res.headers.get_all("Content-Length",[])
-            _need(res.status==200 and not res.chunked and len(lengths)==1 and
-                  re.fullmatch(r"[1-9][0-9]{0,6}",lengths[0]) and int(lengths[0])<=_LIMIT
-                  and res.headers.get_all("Content-Type") in (["application/json"],["application/json; charset=utf-8"])
-                  and not any(res.headers.get_all(k) for k in ("Location","Transfer-Encoding","Content-Encoding")))
-            raw = res.read(int(lengths[0]))
-            _need(len(raw)==int(lengths[0]) and monotonic() < end)
-            return raw
+            try:
+                res = http.getresponse()
+                lengths = res.headers.get_all("Content-Length",[])
+                _need(res.status==200 and not res.chunked and len(lengths)==1 and
+                      re.fullmatch(r"[1-9][0-9]{0,6}",lengths[0]) and int(lengths[0])<=_LIMIT
+                      and res.headers.get_all("Content-Type") in (["application/json"],["application/json; charset=utf-8"])
+                      and not any(res.headers.get_all(k) for k in ("Location","Transfer-Encoding","Content-Encoding")))
+                raw = res.read(int(lengths[0]))
+                if monotonic() >= end:
+                    raise SubmittedResponseDeadline()
+                if len(raw) != int(lengths[0]):
+                    raise SubmittedResponseIncomplete()
+                return raw
+            except (SubmittedResponseDeadline, SubmittedResponseIncomplete):
+                raise
+            except (OSError, HTTPException) as exc:
+                # Only classify *after* sendall succeeded, and never infer a
+                # timeout from an arbitrary early EOF or peer error message.
+                if expired.is_set() or isinstance(exc, TimeoutError) and monotonic() >= end:
+                    raise SubmittedResponseDeadline() from None
+                raise SubmittedResponseIncomplete() from None
     finally:
         timer.cancel()
         timer.join()
@@ -236,18 +255,36 @@ class Receipt:
     completion_tokens: int
 
 
+@dataclass(frozen=True)
+class StructuredReceipt:
+    slots: tuple
+    structured_request_sha256: str
+    request_sha256: str
+    envelope_sha256: str
+    candidate_sha256: str
+    envelope_bytes: int
+    candidate_bytes: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
 class PinnedSession:
     """Private supervisor-owned, bounded session; no endpoints taken from UI.
 
     The explicit caller must already hold genuine approval. Supplying hashes
     or a Popen object is not itself user consent. Does not start or stop it.
     """
-    def __init__(self, child, assets, *, request_pins, deadline, parent_netns_fd):
+    def __init__(self, child, assets, *, request_pins, deadline, parent_netns_fd, structured_wire_pins=None):
         _need(__debug__ and isolated(parent_netns_fd) and parent_netns_fd is not None
               and type(child) is subprocess.Popen and child.poll() is None and type(request_pins) is tuple
               and 1 <= len(request_pins) <= 18 and all(type(p) is str and _HEX.fullmatch(p) for p in request_pins)
               and len(set(request_pins)) == len(request_pins) and type(deadline) in (float,int)
               and monotonic() < deadline <= monotonic()+1500)
+        _need(structured_wire_pins is None or (type(structured_wire_pins) is tuple
+              and len(structured_wire_pins) == len(request_pins) == 18
+              and all(type(p) is str and _HEX.fullmatch(p) for p in structured_wire_pins)
+              and len(set(structured_wire_pins)) == 18))
+        self._structured_pins = structured_wire_pins
         # This deliberately requires reading the pinned assets only when a
         # separately authorized supervisor explicitly binds an existing child.
         assets = Path(assets)
@@ -261,6 +298,13 @@ class PinnedSession:
 
     def matches_plan(self, request_pins):
         """Full 18-case approval, pristine, exactly ordered; no probes or dispatch."""
+        return self._structured_pins is None and self._pristine_plan(request_pins)
+
+    def matches_structured_plan(self, request_pins, wire_pins):
+        return (self._structured_pins is not None and type(wire_pins) is tuple
+                and self._structured_pins == wire_pins and self._pristine_plan(request_pins))
+
+    def _pristine_plan(self, request_pins):
         with self._lock:
             return (self._net is not None and type(request_pins) is tuple and len(request_pins)==18
                     and request_pins == self._plan and len(self._pending)==18 and not self._issued
@@ -313,6 +357,8 @@ class PinnedCase:
     def __init__(self, session, question, manifest, pin):
         _need(type(session) is PinnedSession)
         self._s,self._q,self._m,self._pin = session,question,manifest,pin
+        self._structured_wire = (None if session._structured_pins is None else
+                                 session._structured_pins[session._plan.index(pin)])
         self._lock,self._used=Lock(),False
         self.receipt=self.raw_request=self.raw_envelope=self.raw_content=None
 
@@ -321,13 +367,14 @@ class PinnedCase:
         with self._lock:
             _need(not self._used)
             self._used=True
-        data=_packet(request,self._q,self._m,self._pin)
+        data=_packet(request,self._q,self._m,self._pin,structured_wire_pin=self._structured_wire)
         claim_send=getattr(request,"claim_send",None)
         _need(callable(claim_send))
         raw=self._s._send(self,data,claim_send)
         self.raw_envelope=raw  # private QA collection only, including invalid JSON
         content,prompt_tokens,generated=_content(raw)
         self.raw_content=content
-        self.receipt=Receipt(tuple((i,*row) for i,row in enumerate(self._m,1)),self._pin,
+        receipt_type=Receipt if self._structured_wire is None else StructuredReceipt
+        self.receipt=receipt_type(tuple((i,*row) for i,row in enumerate(self._m,1)),self._pin,
                              _hash(data),_hash(raw),_hash(content),len(raw),len(content),prompt_tokens,generated)
         return content

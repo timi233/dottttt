@@ -174,6 +174,16 @@ class OwnerReview:
 
 # Authoritative registration and original-source locators
 
+# Transport signals only for an already submitted request with no timely,
+# complete HTTP response. No text or bytes from the peer are public reasons.
+class SubmittedResponseDeadline(TimeoutError):
+    pass
+
+
+class SubmittedResponseIncomplete(OSError):
+    pass
+
+
 class Unavailable(ValueError):
     pass
 
@@ -297,6 +307,59 @@ def _binding(r):
                              ensure_ascii=False).encode())
 
 
+_TERMINAL_TABLE = "native_review_terminal_receipts"
+_TERMINAL_DDL = ("CREATE TABLE native_review_terminal_receipts(task TEXT PRIMARY KEY, "
+                 "binding TEXT NOT NULL, reason TEXT NOT NULL)")
+_NO_ANSWER = {
+    "deadline": "本次核对超时，未取得完整答复。没有可显示的答案，也不会自动重试。",
+    "incomplete": "本次核对未取得可核对的完整答复。没有可显示的答案，也不会自动重试。",
+}
+
+
+def _terminal_schema(db):
+    found = db.execute("SELECT type,sql FROM sqlite_schema WHERE tbl_name=? AND type!='index'",
+                       (_TERMINAL_TABLE,)).fetchall()
+    if not found:
+        return False
+    check(len(found) == 1 and tuple(found[0]) == ("table", _TERMINAL_DDL))
+    return True
+
+
+def _terminal_reason(db, r):
+    if not _terminal_schema(db):
+        return None
+    row = db.execute("SELECT binding,reason FROM native_review_terminal_receipts WHERE task=?", (r.task,)).fetchone()
+    if row is None:
+        return None
+    check(row[0] == _binding(r) and type(row[1]) is str and row[1] in _NO_ANSWER)
+    return row[1]
+
+
+def _save_terminal(db, r, reason):
+    check(reason in _NO_ANSWER and _terminal_reason(db,r) is None)
+    if not _terminal_schema(db):
+        db.execute(_TERMINAL_DDL)
+    db.execute("INSERT INTO native_review_terminal_receipts VALUES (?,?,?)", (r.task, _binding(r), reason))
+
+
+@dataclass(frozen=True, repr=False)
+class _NoAnswer:
+    reason: str
+    version: tuple
+
+
+class _TerminalView:
+    """An already-consented status only, not a source or transport lease."""
+    def __init__(self, host, r):
+        self.host, self.r = host, r
+
+    def current(self):
+        return self.host is not None and self.host._inspect() == self.r
+
+    def close(self):
+        self.host = None
+
+
 def _schema(db):
     rows=db.execute("SELECT type,sql FROM sqlite_schema WHERE tbl_name=? AND type!='index'",(_TABLE,)).fetchall()
     if len(rows)==0:
@@ -378,6 +441,7 @@ def _pin(*v):
 class _Lease:
     def __init__(self, owner, receipt, readback):
         self._owner, self._receipt, self._readback = owner, receipt, readback
+        self._show_suggestions = False
         self._scope = OwnerScope(_pin(receipt.thread,receipt.task,receipt.request,receipt.slots),
                                  _pin(receipt.generation,receipt.revision,readback),
                                  _pin(receipt.request,receipt.question,receipt.slots))
@@ -459,10 +523,15 @@ class NativeAttachmentConsent:
             line("隔离评测 · 本机 Qwen3-4B Q4_K_M（须另行批准模型运行）" if heldout else _MODEL)
             for i,(name,sha) in enumerate(r.slots,1):
                 line(f"原件 {i}：{name}" + (f" · SHA-256 {sha[:16]}" if heldout else ""))
+            suggestion_var = suggestion_choice = None
             if heldout:
                 line("本题：" + r.question)
                 line("允许后只读这三份原件一次，向本次独立批准的本机评测模型发送此题和三份原文一次。收到候选后再读原件核对。")
-                line("候选原文仅交给私有离线评分器；本卡只显示可核实的引用原句或暂不显示。不会把模型判断写入普通聊天或导出，不会重试。")
+                line("候选原文仅交给私有离线评分器；默认只显示核对过的原句。可选看模型建议，供你对照原文判断。不会写入普通聊天或导出。关闭后不能恢复建议，也不会重试。")
+                suggestion_var = tk.BooleanVar(w, value=False)
+                suggestion_choice = ttk.Checkbutton(panel, text="同时查看待核对的模型建议", variable=suggestion_var)
+                suggestion_choice.pack(anchor="w")
+                line("请求已发送但未取得完整答复时，只在这个隔离工作区保存本批次的失败状态。重开此批可查看，不再读取原文或重新发送。")
                 line("发送前取消可阻止发送；发送后无法收回已传给本机模型的原件。已记录的私有评测不会因关闭卡片而删除。")
             else:
                 line(_READ if readback else _NEW)
@@ -479,6 +548,10 @@ class NativeAttachmentConsent:
                 if not self._current(lease) or not self._review.allow_once(lease._ticket,lease._scope):
                     detail.set("无法再核对原批次或设置，本次未授权。")
                     return
+                # This grants a presentation choice, never another read or request.
+                if suggestion_choice is not None:
+                    lease._show_suggestions = suggestion_var.get() is True
+                    suggestion_choice.state(["disabled"])
                 lease._allow_button.state(["disabled"])
                 detail.set("已允许本次只读复核。" if readback else "已允许本批次的一次处理和一次复核。")
                 try:
@@ -544,6 +617,15 @@ class NativeAttachmentConsent:
 
     def consume(self,ticket,receipt):
         return self._advance(ticket,receipt,self._review.consume,readback=False)
+
+    def _suggestions_allowed(self, ticket):
+        # Only on the Tk thread at final display, under the existing scope checks.
+        if current_thread() is not self._thread:
+            return False
+        with self._lock:
+            return (self._active is not None and ticket is self._active._ticket and
+                    self._active._show_suggestions is True and
+                    self._review.status_for(ticket) is ReviewStatus.RECHECKED)
 
     def _dispatch_current(self,ticket,receipt):
         # Worker-side metadata check only. The host serializes the unique
@@ -798,6 +880,83 @@ def identity(p, *, directory=False):
     return st.st_dev,st.st_ino
 
 
+def _literal_excerpt(quote, value):
+    """Copy a complete literal span from *this* source; don't invent or repair a value."""
+    # Avoid extracting an ASCII identifier/number fragment such as 20 from
+    # 120, A7 from A7b or 5 from -5/5.4. The full line remains available
+    # when this conservative check rejects a legitimate span. A word-boundary
+    # check cannot establish relevance, truth, completeness, or agreement.
+    import unicodedata
+    def joined(ch):
+        return ch.isascii() and (ch.isalnum() or ch == "_")
+    def adjacent(s, i):
+        return s[i] if 0 <= i < len(s) else ""
+    for m in re.finditer(re.escape(value),quote):
+        start,end=m.span()
+        left,right=adjacent(quote,start-1),adjacent(quote,end)
+        if (left and ((joined(left) and joined(value[0])) or
+                      (value[0].isdigit() and (left in "+-−" or
+                        left in ".," and adjacent(quote,start-2).isdigit())))):
+            continue
+        if right and ((joined(right) and joined(value[-1])) or
+                      (value[-1].isdigit() and right in ".," and adjacent(quote,end+1).isdigit())):
+            continue
+        if any(unicodedata.category(c).startswith("M") for c in (right,) if c):
+            continue
+        return quote[start:end]
+    return None
+
+
+def _suggestion_header(raw, lines, *, missing):
+    """Only for a separately chosen *non-authoritative* candidate presentation.
+    The supervisor checked the complete ordered source set, strict response
+    grammar and locators. Re-bind every proposed value to the independently
+    reopened source lines in the current receipt. No I/O, model, or actions.
+    Never present a model-selected value as independently answering the question.
+    """
+    plain=("source_lines_only" if lines else "withheld",None)
+    try:
+        doc=json.loads(raw.decode("utf-8","strict"),object_pairs_hook=unique)
+        check(type(doc) is dict and doc.keys()=={"status","claims"})
+        status,claims=doc["status"],doc["claims"]
+        if missing and not lines and status=="missing" and claims==[]:
+            return "candidate_insufficient",("模型未能给出有出处的答案。\n"
+                "这不证明三份材料里没有答案。可以查看原件，或把问题限定到具体对象、日期或字段。")
+        check(lines and status in ("answer","conflict") and type(claims) is list and
+              (2 if status=="conflict" else 1)<=len(claims)<=8)
+        by_ref={(slot,line):quote for slot,line,_name,_sha,quote in lines}
+        used=set()
+        suggestions=[]
+        values=set()
+        for claim in claims:
+            check(type(claim) is dict and claim.keys()=={"value","citations"})
+            value,refs=claim["value"],claim["citations"]
+            check(type(value) is str and 0<len(value.encode())<=256 and value==value.strip() and
+                  value.isprintable() and value not in values and type(refs) is list and 1<=len(refs)<=8)
+            values.add(value)
+            locations=[]; found=None
+            for ref in refs:
+                check(type(ref) is dict and ref.keys()=={"slot","line"})
+                key=(ref["slot"],ref["line"])
+                check(all(type(x) is int for x in key) and key in by_ref and key not in locations)
+                locations.append(key)
+                literal=_literal_excerpt(by_ref[key],value)
+                if literal is not None:
+                    found=literal
+            check(found is not None)
+            used.update(locations)
+            source="、".join(f"附件 {slot} 第 {line} 行" for slot,line in locations)
+            suggestions.append(f"「{found}」 · {source}")
+        check(used==set(by_ref))
+        intro=("模型建议（待核对）" if status=="answer" else
+               "模型列出不同的候选值（未确认是同一对象的冲突，未代选）")
+        return ("candidate_answer" if status=="answer" else "candidate_conflict",
+                "\n".join([intro,*suggestions,
+                "已核对引文和候选值的原文位置，未核实模型是否答对或引全。请对照上下文："]))
+    except (ValueError,TypeError,KeyError,IndexError,RecursionError):
+        return plain
+
+
 @dataclass(frozen=True, repr=False)
 class EvaluationObservation:
     """Private supervisor result only. Never serialized by ordinary chat or export."""
@@ -805,6 +964,7 @@ class EvaluationObservation:
     raw: bytes
     projected: tuple
     card: str
+    display_kind: str
 
 
 class OwnedEvaluation:
@@ -1007,6 +1167,11 @@ class _Host:
                         return False
                 try:
                     raw=launch._exchange(CandidateInput("",r.question,docs,claim_send))
+                except (SubmittedResponseDeadline, SubmittedResponseIncomplete) as exc:
+                    # A disconnected worker or generic clock outside the send
+                    # boundary is not evidence of a post-send model timeout.
+                    check(sent)
+                    return _NoAnswer("deadline" if type(exc) is SubmittedResponseDeadline else "incomplete",version)
                 finally:
                     with self._lock:
                         retired=True
@@ -1024,6 +1189,9 @@ class _Host:
                     proposed=launch._project(r,after,text)
                     # A bad/unrenderable projection does not erase the private
                     # raw reply; these are two distinct observations.
+                    missing = proposed is None  # verified originals + explicit no-citation response only
+                    if missing:
+                        proposed = ()
                     check(type(proposed) is tuple and len(proposed)<=32)
                     locations=[]; rendered=[]
                     for item in proposed:
@@ -1036,9 +1204,9 @@ class _Host:
                         excerpt=lines[line-1]
                         check(excerpt and len(excerpt.encode())<=1024 and excerpt.isprintable() and item not in locations)
                         locations.append(item); rendered.append((slot,line,name,sha,excerpt))
-                    proof=(raw,tuple(rendered))
+                    proof=(raw,tuple(rendered),missing)
                 except (ValueError,TypeError,KeyError,IndexError,RecursionError):
-                    proof=(raw,())  # do not publish even a valid partial prefix
+                    proof=(raw,(),False)  # do not publish even a valid partial prefix
             elif readback:
                 proof=recover(launch._field,docs,loc)
             else:
@@ -1091,16 +1259,21 @@ class _Host:
                     self._require(r)
                     check(self._version()==version)
                 check(self._inspect()==r and self._owner.still_current(ticket,r))
-                raw,lines=proof
+                raw,lines,missing=proof
                 card=("只核实了以下原件行的位置；未核实模型结论、完整性或是否存在冲突。" if lines else
                       "未显示模型结论：没有可独立核实并展示的原件引用。")
+                kind="source_lines_only" if lines else "withheld"
+                if self._owner._suggestions_allowed(ticket):
+                    kind,prefix=_suggestion_header(raw,lines,missing=missing)
+                    if prefix is not None:
+                        card=prefix
                 card+="".join(f"\n附件 {slot} · {name} · 第 {line} 行：{quote}"
                               for slot,line,name,_sha,quote in lines)
                 check(self._app.attachment_card.winfo_viewable())
                 self._app._card_text(card)
                 shown=self._app.attachment_card.get("1.0","end-1c")
                 check(shown==card and self._app.attachment_card.winfo_viewable())
-                self._launch._observation=EvaluationObservation(r,raw,lines,shown)
+                self._launch._observation=EvaluationObservation(r,raw,lines,shown,kind)
                 return True
             with self._immediate(write=not readback):
                 self._require(r)
@@ -1119,8 +1292,26 @@ class _Host:
         except (ValueError,sqlite3.Error,KeyError,TypeError,RecursionError):
             return False
 
+    def _finish_no_answer(self, ticket, r, terminal):
+        # UI thread: commit a fixed failure code only while the original
+        # selection AND the original consent (USED, not RECHECKED) are live.
+        # No new access to the source bodies and no successful observation.
+        try:
+            check(self._inspect()==r and self._owner._dispatch_current(ticket,r))
+            with self._immediate(write=True):
+                self._require(r)
+                check(self._version()==terminal.version and self._owner._dispatch_current(ticket,r))
+                check(saved(self._wb.db,r) is None)
+                _save_terminal(self._wb.db,r,terminal.reason)
+            check(self._inspect()==r and self._owner._dispatch_current(ticket,r))
+            self._app._card_text(_NO_ANSWER[terminal.reason])
+            self._app.status.set("本批核对已结束，可重开查看本次状态。")
+            return True
+        except (ValueError,sqlite3.Error,KeyError,TypeError,RecursionError):
+            return False
+
     def open(self,app,thread,task,revision):
-        if not self.owns(app) or (self._launch._question is not None and self._launch._spent):
+        if not self.owns(app):
             return None
         r=self._inspect()
         if r is None or (r.thread,r.task,r.revision)!=(thread,task,revision):
@@ -1128,7 +1319,15 @@ class _Host:
         try:
             with self._immediate(write=False):
                 self._require(r)
+                reason=_terminal_reason(self._wb.db,r) if self._launch._question is not None else None
                 readback=saved(self._wb.db,r) is not None
+            if reason is not None:
+                check(not readback and self._inspect()==r)
+                app._card_text(_NO_ANSWER[reason])
+                app.status.set("显示本批上次核对的状态；未重读原文或重试。")
+                return _TerminalView(self,r)
+            if self._launch._question is not None and self._launch._spent:
+                return None
         except (ValueError,sqlite3.Error,KeyError,TypeError,RecursionError):
             return None
         with self._lock:
@@ -1140,11 +1339,15 @@ class _Host:
             with self._lock:
                 self._active=ticket
             def finish(handle):
+                if type(handle) is _NoAnswer:
+                    if not self._finish_no_answer(ticket,r,handle) and lease.current() and self._inspect()==r:
+                        app.status.set("本次未取得可核对的结果或状态回执，未重试。")
+                    return
                 if self._deliver(handle,ticket,r):
                     app.status.set("已记录私有评测，未发布模型判断。关闭本窗口可继续下一题。"
                                    if self._launch._question is not None else "已从原会话核对三份附件。")
                 elif lease.current() and self._inspect()==r:
-                    app.status.set("来源或许可已变化，未显示结果。")
+                    app.status.set("本次未能核对结果，未显示答案或重试。")
             if not app.run(("owned-attachment-review",thread,task,revision),lambda:self._prepare(ticket,r,readback),
                            finish,on_error=lambda _:finish(None)):
                 lease.close()

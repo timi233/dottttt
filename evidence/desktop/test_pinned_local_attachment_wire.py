@@ -135,7 +135,7 @@ class LocalWire(TestCase):
         self.addCleanup(clean)
         return p,int(p.stdout.readline().strip())
 
-    def setup_session(self,p,pinned_port,pins=(PIN,)):
+    def setup_session(self,p,pinned_port,pins=(PIN,),*,structured_wire_pins=None):
         # Only these two checks and the command/executable/model identities
         # are substituted for this fake server. No real model files are used.
         # Actual namespace, kernel TCP peer ownership, one-shot checks, HTTP,
@@ -144,6 +144,7 @@ class LocalWire(TestCase):
         self.enterContext(patch.object(w.pinned,"verified_assets"))
         self.enterContext(patch.object(w,"_inspect_child",return_value=pinned_port))
         s=w.PinnedSession(p,Path("/synthetic-only"),request_pins=pins,deadline=monotonic()+8,
+                          structured_wire_pins=structured_wire_pins,
                           parent_netns_fd=int(os.environ["DOT_TEST_REVIEW_PARENT_NETNS_FD"]))
         self.addCleanup(s.close)
         return s

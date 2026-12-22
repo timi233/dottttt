@@ -14,7 +14,7 @@ import openqa_runner as canonical
 from openqa_slot_batch import plans
 from openqa_physical_evidence import inspect_reply
 from native_attachment_review import OwnedEvaluation, isolated
-from evidence.desktop.pinned_local_attachment_wire import PinnedSession, PinnedCase
+from evidence.desktop.pinned_local_attachment_wire import PinnedSession, PinnedCase, Receipt, StructuredReceipt
 import unix_launcher
 
 
@@ -49,7 +49,9 @@ def prepare(public_bytes, *, expected_inputs_sha256):
 
 def _locations(r,docs,text):
     verified=inspect_reply(r.question.encode("utf-8"),docs,text,sealed_manifest=r.slots,
-                           question_sha256=sha256(r.question.encode("utf-8")).hexdigest())
+                           question_sha256=sha256(r.question.encode("utf-8")).hexdigest(),distinguish_missing=True)
+    if verified.kind=="no_citations_proposed":
+        return None  # checked inputs + exact missing, not evidence of absence
     if verified.kind!="source_lines_only":
         return ()
     return tuple((s.slot,s.line) for s in verified.lines)
@@ -85,7 +87,7 @@ def run_authorized_batch(public_bytes, *, expected_inputs_sha256, request_pins, 
         session.close()  # revoke abandoned pins; caller owns child termination
 
 
-def _one(session,row,parent_netns_fd):
+def _one(session,row,parent_netns_fd, *, structured_wire_pin=None):
     peer=session.for_case(row.question,row.manifest,row.request_pin)
     _need(type(peer) is PinnedCase and session.owns_case(peer))
     try:
@@ -93,13 +95,18 @@ def _one(session,row,parent_netns_fd):
         if obs is None:return None
         wire=peer.receipt
         reg=obs.registration
+        if structured_wire_pin is None:
+            _need(type(wire) is Receipt and wire.v2_request_sha256 == row.request_pin)
+        else:
+            _need(type(wire) is StructuredReceipt and wire.structured_request_sha256 == row.request_pin
+                  and wire.request_sha256 == structured_wire_pin)
         _need(wire and type(peer.raw_request) is bytes and wire.request_sha256==sha256(peer.raw_request).hexdigest() and
               peer.raw_content==obs.raw and reg.question==row.question and reg.slots==row.manifest and
               wire.slots==tuple((i,*s) for i,s in enumerate(row.manifest,1)) and
-              wire.v2_request_sha256==row.request_pin and wire.candidate_sha256==sha256(obs.raw).hexdigest() and
+              wire.candidate_sha256==sha256(obs.raw).hexdigest() and
               wire.candidate_bytes==len(obs.raw) and type(peer.raw_envelope) is bytes and
               wire.envelope_sha256==sha256(peer.raw_envelope).hexdigest() and wire.envelope_bytes==len(peer.raw_envelope))
-        display={"kind":"source_lines_only" if obs.projected else "withheld","card":obs.card,
+        display={"kind":obs.display_kind,"card":obs.card,
                  "locations":obs.projected,"verified_semantic_answer":False}
         record={"registration":asdict(reg),"manifest_sha256":row.manifest_pin,"transport":asdict(wire),
                 "private_http_request":peer.raw_request,"private_http_envelope":peer.raw_envelope}

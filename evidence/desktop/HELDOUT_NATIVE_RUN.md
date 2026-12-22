@@ -34,9 +34,19 @@ Choose “载入本题草稿（3 份）”; this never submits. Send the draft n
 the completed attachment batch in that conversation, then “核对本批原件…”.
 The native consent describes the actual question, three slots/digest prefixes,
 local model processing and retention of its private raw reply. Only “允许本题本机推理一次”
-consumes that case. After source reread, the card shows at most exact original
-lines with physical slots, **never a verified semantic answer**. Close the
-window to proceed; an incomplete/withdrawn case stops the run and unattempted
+consumes that case. By default the card shows only verified original lines or
+withholds. Before approving, the operator may separately select “同时查看待核对的模型建议”.
+The choice is off on every new panel and is locked at approval. It changes no
+read, call, retention or export permission. The temporary card groups suggested
+literal values with their own cited slots/lines and prints the actual lines for
+comparison. It labels a conflict as competing proposals, not a verified
+contradiction; a well-formed missing result says the model could not provide
+support, not that the originals lack the answer. Invalid, partial or unbound
+output never becomes a semantic answer. Even an exact copied span can be
+irrelevant, negated or obsolete: **no verified semantic answer is claimed**.
+Closing the card discards this private display; reopening the same ordinary
+conversation after restart retains its original task, not the suggestion or
+a new model grant. Close the window to proceed; an incomplete/withdrawn case stops the run and unattempted
 rows stay in the denominator. No second dispatch or automatic grant.
 
 The trusted caller receives `raw_replies` in normal slot-v2 scorer format,
@@ -54,3 +64,10 @@ pre-frozen private scorer: each completed row contains only `id`,
 `user_visible_reply` read back from the visible native card. Unobserved or
 withdrawn cases are omitted from this compact journal but remain in the
 explicit full-denominator sidecars. A row is never fabricated from the plan.
+
+
+For a future authorized benchmark, freeze the intended presentation choice and
+independent UI grading method **before inference**. Grade only actual observed
+card content, separate from provider content. A new opt-in interface does not
+change a historical blinded score. The default-off private route is not a
+production chat integration.
