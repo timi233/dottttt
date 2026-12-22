@@ -571,15 +571,11 @@ function mountAttachmentPanel() {
     if (chosen.some(file => !safeName(file.name) || file.size < 1 || file.size > MAX_FILE)) {
       message = '仅接受不超过 256 KiB 的 .txt / .log，请重新选择。';
     } else {
-      const seen = new Set(files.map(({file}) => JSON.stringify([file.name, file.size, file.lastModified])));
-      const proposed = chosen.map(file => JSON.stringify([file.name, file.size, file.lastModified]));
-      if (proposed.some(item => seen.has(item)) || new Set(proposed).size !== proposed.length) {
-        message = '同一份文件已在本页选择，请选择其他文件。';
-      } else {
-        files.push(...chosen.map(file => ({file, id: crypto.randomUUID(), acknowledged: false})));
-        message = '';
-        phase = 'review';
-      }
+      // Folder names aren't exposed by the system picker. Equal public metadata
+      // does not prove the originals are the same. Do not read bytes on selection.
+      files.push(...chosen.map(file => ({file, id: crypto.randomUUID(), acknowledged: false})));
+      message = '';
+      phase = 'review';
     }
     render();
     if (!ui.upload.hidden) ui.upload.focus();
@@ -685,6 +681,19 @@ function mountAttachmentPanel() {
             render();
             ui.cancel.focus();
           }
+          return;
+        }
+        if (current.signal.aborted || transfer !== current) return;
+        // The scoped upload click already read every remaining payload. Before
+        // its very first write, distinguish same-metadata originals by exact
+        // bytes; keep the former duplicate guard for actual repeated files.
+        if (!started && pending.some((part, i) => pending.slice(0, i).some((prior, j) =>
+          prior.filename === part.filename && files[j].file.lastModified === files[i].file.lastModified
+          && prior.data === part.data))) {
+          phase = 'review';
+          message = '有两份附件同名，修改时间和内容也完全相同。尚未上传，请取消选择后更换。';
+          render();
+          ui.cancel.focus();
           return;
         }
         for (let index = 0; index < pending.length; index++) {

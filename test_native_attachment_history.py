@@ -48,6 +48,22 @@ class AttachmentHistory(TestCase):
             read_attachment_card(api, owner, task)
         api.task.assert_not_called()
 
+    def test_withheld_status_appears_before_all_three_sources_without_fetching_originals(self):
+        from openqa_publication import withhold_attachment_draft
+        task, owner = "5"*32, "6"*32
+        files = [{"filename": "同名.txt", "sha256": c*64} for c in "abc"]
+        api = Mock()
+        api.request.return_value = {"tasks": [{"task_id": task, "state":"complete","inline":True}]}
+        api.task.return_value = {"batch_id": task, "state":"complete", "ready":3, "expected":3,
+                                 "files":[dict(f,status="ready") for f in files],
+                                 "result":withhold_attachment_draft(files)}
+        card = read_attachment_card(api, owner, task)
+        self.assertTrue(card.startswith("未给出结论 · 3 份附件\n这次没有给出结论"))
+        sources = card.split("原件清单（3 份）\n",1)[1].splitlines()
+        self.assertEqual(sources, [f"附件 {i} · 同名.txt · {c*12}" for i,c in enumerate("abc",1)])
+        api.request.assert_called_once_with(thread_path(owner) + "/task-links")
+        api.task.assert_called_once_with(task)
+
     def test_card_normalizes_only_crlf_not_controls_and_keeps_receipt_exact(self):
         task, owner = "3"*32, "4"*32
         files = [{"filename": "同名.txt", "sha256": c*64} for c in "abc"]
@@ -59,7 +75,8 @@ class AttachmentHistory(TestCase):
                "result":{"files": files, "mode":"offline", "text":text}}
         api.task.return_value = doc
         before = deepcopy(doc)
-        self.assertTrue(read_attachment_card(api, owner, task).endswith("甲\n\n乙\n丙\n"))
+        self.assertIn("离线核对 · 3 份附件\n甲\n\n乙\n丙\n\n\n原件清单（3 份）",
+                      read_attachment_card(api, owner, task))
         self.assertEqual(doc, before)
         for bad in ("\r", "\r\r\n", "\x00", "\x1b", "\u202e", "\u2028", "\u2029", "\x85", "\b"):
             doc["result"]["text"] = "开头\r\n正文" + bad + "结尾"
@@ -114,8 +131,8 @@ class AttachmentHistory(TestCase):
                     return app.attachment_card.get("1.0","end-1c")
                 app.attachment_read.invoke()
                 wait(lambda: "甲1" in card())
-                self.assertTrue(card().startswith("原件清单（2 份）\n"))
-                self.assertIn("\n\n处理结果\n", card())
+                self.assertTrue(card().startswith("原文核对 · 2 份附件\n"))
+                self.assertLess(card().index("甲1"), card().index("原件清单（2 份）"))
                 self.assertNotIn("乙1", card())
                 self.assertLess(card().index("甲1"), card().index("甲2"))
                 self.assertIs(root.focus_get(), app.compose)

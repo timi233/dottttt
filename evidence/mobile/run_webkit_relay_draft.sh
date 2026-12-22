@@ -2,7 +2,12 @@
 # Opt-in fixture only. No package installation or display/host network fallback.
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
-exec env -i PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
+case "${1:-relay-draft}" in
+  relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
+  matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
+  *) echo 'expected relay-draft or matching-originals' >&2; exit 2 ;;
+esac
+exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
   DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
   DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)" \
   timeout --kill-after=5 90 unshare -Urnm bash -se <<'PRIVATE'
@@ -59,7 +64,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for _ in {1..50}; do
   if xdpyinfo >/dev/null 2>&1; then
-    python3 -sB -m evidence.mobile.run_webkit_relay_draft
+    python3 -sB -m "$DOT_WEBKIT_FIXTURE" || exit $?
     exit 0
   fi
   kill -0 "$pid" 2>/dev/null || break

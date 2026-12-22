@@ -305,8 +305,13 @@ def _read_attachment_detail(api, thread, task):
     answer = answer.replace("\r\n", "\n")
     if _unsafe(answer.replace("\n", "")):
         raise ClientError(issue)
-    text = f"原件清单（{expected} 份）\n" + "\n".join(f"附件 {i} · {row['filename']} · {row['sha256'][:12]}"
-                   for i, row in enumerate(manifest, 1)) + "\n\n处理结果\n" + answer
+    # The compact native card shows only 2–4 lines. Lead with the actual
+    # outcome, not a wall of same-name digests. Keep the complete ordered
+    # manifest available below; the stored result and export are unchanged.
+    label = {"literal-fields": "原文核对", "offline": "离线核对",
+             "attachment-withheld": "未给出结论"}[result["mode"]]
+    text = f"{label} · {expected} 份附件\n{answer}\n\n原件清单（{expected} 份）\n" + "\n".join(
+        f"附件 {i} · {row['filename']} · {row['sha256'][:12]}" for i, row in enumerate(manifest, 1))
     word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
     return _AttachmentDetail(text, word_pair)
 
@@ -700,6 +705,154 @@ def _alert_source(row, followups, reminders=()):
     return None
 
 
+def _style_native_workspace(app, outer, top, side, conv, connection, status):
+    """Style the ordinary light X11 shell only. Never replace a system theme.
+
+    Aqua/Windows render their native controls; custom/dark/high-contrast X11
+    palettes are left alone. Named ttk styles are scoped to this window's
+    widgets, not all buttons or dialogs in the Tcl interpreter.
+    """
+    root, tk, ttk = app.root, app.tk, app.ttk
+    style = ttk.Style(root)
+    if (root.tk.call("tk", "windowingsystem") != "x11" or style.theme_use() != "default"
+            or "contrast" in os.environ.get("GTK_THEME", "").lower()):
+        return False
+    try:
+        stock = root.winfo_rgb("#d9d9d9")
+        if (root.winfo_rgb(root["background"]) != stock or root.winfo_rgb(style.lookup("TFrame", "background")) != stock
+                or root.winfo_rgb(style.lookup("TLabel", "foreground")) != (0, 0, 0)):
+            return False
+    except tk.TclError:
+        return False  # custom or platform color name: don't guess an accessible replacement
+
+    # Use the same forest, warm paper and ink as the first-party mobile view.
+    forest, leaf, ink, muted = "#16382b", "#205b43", "#193529", "#506459"
+    paper, canvas, rail, line = "#fffdfa", "#f4f7f2", "#edf3ec", "#d0dcd1"
+    focus, active, selected = "#216b4c", "#d7e7d8", "#d7e9d7"
+    disabled, disabled_bg = "#526158", "#e4e9e2"
+    style.configure("Work.TNotebook", background=canvas, borderwidth=0, tabmargins=0)
+    style.configure("Work.TNotebook.Tab", padding=(8, 4), borderwidth=0, relief="flat", focuscolor=focus)
+    style.map("Work.TNotebook.Tab", background=[("selected", forest), ("active", active), ("!selected", canvas)],
+              foreground=[("selected", paper), ("!selected", muted)],
+              focuscolor=[("selected", paper), ("!selected", focus)])
+    style.configure("Work.TPanedwindow", background=line)
+    for key, bg, fg in (("Outer",canvas,muted), ("Head",forest,paper), ("Side",rail,ink), ("Page",paper,ink)):
+        for cl in ("TFrame", "TLabel", "TLabelframe", "TLabelframe.Label"):
+            style.configure("Work" + key + "." + cl, background=bg, foreground=fg)
+    for key, bg, fg, hover, down, ring in (
+        ("Quiet",rail,ink,active,selected,focus), ("Result",rail,ink,active,selected,focus),
+        ("SideAction","#dae8dc",ink,"#d0e3d4",selected,focus), ("Head","#28503e",paper,"#365e4c",forest,"#eef7df"),
+        ("Primary",leaf,paper,"#174b36",forest,"#f8f5dd")):
+        name = "Work" + key + ".TButton"
+        style.configure(name, background=bg, foreground=fg, padding=(8, 2 if key == "Result" else 4), borderwidth=0,
+                        relief="flat", focuscolor=ring, focusthickness=2, anchor="center")
+        style.map(name, foreground=[("disabled",disabled)], background=[("disabled",disabled_bg),
+                  ("pressed",down), ("active",hover)], relief=[("pressed","flat")])
+
+    from weakref import ref
+    originals = []
+    def set_native(w, **opts):
+        originals.append((ref(w), {key: str(root.tk.call("format", "%s", w.cget(key))) for key in opts}))
+        w.configure(**opts)
+
+    # Do not use a recursive closure: it could retain the Tk application
+    # until a background HTTP worker's GC after a launcher restart.
+    pending = [(outer, "Outer")]
+    while pending:
+        w, zone = pending.pop()
+        if w is top: zone = "Head"
+        elif w is side: zone = "Side"
+        elif w is app.tabs: zone = "Page"
+        bg = {"Outer":canvas,"Head":forest,"Side":rail,"Page":paper}[zone]
+        cl = w.winfo_class()
+        if cl in ("TFrame", "TLabel", "TLabelframe"):
+            set_native(w, style="Work" + zone + "." + cl)
+        elif cl == "TButton":
+            button = "Result" if w.cget("style") == "AttachmentResult.TButton" else ("Head" if zone == "Head" else "Quiet")
+            set_native(w, style="Work" + button + ".TButton")
+        elif cl == "TNotebook":
+            set_native(w, style="Work.TNotebook")
+        elif cl == "TPanedwindow":
+            set_native(w, style="Work.TPanedwindow")
+        elif cl in ("Text", "Listbox"):
+            set_native(w, background=bg, foreground=ink, relief="flat", borderwidth=0,
+                        highlightthickness=1, highlightbackground=bg, highlightcolor=focus,
+                        selectbackground=selected, selectforeground=ink)
+            if cl == "Text":
+                set_native(w, insertbackground=ink)
+            else:
+                set_native(w, activestyle="dotbox")
+        elif cl == "Frame":
+            set_native(w, background=bg)
+        elif cl == "Scrollbar":
+            set_native(w, background=line, troughcolor=bg, activebackground="#a6bfab",
+                        highlightthickness=0, borderwidth=0, elementborderwidth=0, width=11)
+        pending.extend((child, zone) for child in w.winfo_children())
+
+    set_native(root, background=canvas)
+    set_native(top, padding=(14, 7))
+    set_native(side, padding=(9, 6, 9, 8))
+    set_native(conv, padding=(14, 5, 4, 0))
+    split = side.master
+    # Keep the manually draggable sash, but let extra wide-screen space go to
+    # reading/writing instead of stretching empty conversation-list rows.
+    split.pane(side, weight=0)
+    set_native(app.threads, width=19, selectborderwidth=0)
+    set_native(app.chat_tab, padding=(8, 7))
+    set_native(app.new_button, style="WorkSideAction.TButton")
+    rail_label = ttk.Label(side, text="最近会话", style="WorkSide.TLabel", font="TkHeadingFont")
+    rail_label.pack(anchor="w", before=app.threads, pady=(6, 5))
+    # A native vector mark scales with the user's text metrics, with no icon font or asset load.
+    unit = max(2, int(float(root.tk.call("tk", "scaling"))) * 3)
+    mark = tk.Canvas(top, width=unit * 8, height=unit * 8, background=forest,
+                     borderwidth=0, highlightthickness=0, takefocus=False)
+    for i,(h,color) in enumerate(((4,"#bbd7b0"), (6,"#f4e3ae"), (3,"#bbd7b0"))):
+        x = (2*i+1)*unit
+        mark.create_line(x,(8-h)*unit/2,x,(8+h)*unit/2,fill=color,width=unit,capstyle="round")
+    mark.pack(side="left", before=top.pack_slaves()[0], padx=(0, 8))
+    set_native(app.send_button, style="WorkPrimary.TButton")
+    set_native(app.compose, background="#f7faf6", highlightbackground=line,
+                          highlightthickness=2, padx=9, insertbackground=ink, font="TkDefaultFont")
+    set_native(app.history, background=paper, font="TkDefaultFont")
+    tag_opts = {"speaker": ("foreground","font","spacing1","spacing3"), "intro-title": ("foreground",), "intro-body": ("foreground",)}
+    old_tags = {tag: {key: app.history.tag_cget(tag, key) for key in opts} for tag,opts in tag_opts.items()}
+    app.history.tag_configure("speaker", foreground=leaf, font="TkHeadingFont", spacing1=10, spacing3=3)
+    app.history.tag_configure("intro-title", foreground=forest)
+    app.history.tag_configure("intro-body", foreground=muted)
+    # Keep an error's actionable address; a healthy port is telemetry rather
+    # than a user's next action. The underlying diagnostic value is unchanged.
+    connection.configure(textvariable="", text=app.connection.get())
+    set_native(status, foreground=muted)
+
+    owner, extras, rail_pane, service_label = ref(app), (ref(mark),ref(rail_label)), ref(side), ref(connection)
+    def restore_system_theme(event):
+        view = owner()
+        if (view is None or event.widget is not getattr(view, "root", None)
+                or not getattr(view, "_workspace_style", False) or view.ttk.Style(event.widget).theme_use() == "default"):
+            return
+        # If the owner opts into another system theme at runtime, let it win.
+        # Retain no strong reference to a Tk widget in this callback's closure.
+        view._workspace_style = False
+        for widget_ref, options in reversed(originals):
+            widget = widget_ref()
+            if widget is not None and widget.winfo_exists():
+                widget.configure(**options)
+        for widget_ref in extras:
+            if (widget := widget_ref()) is not None:
+                widget.destroy()
+        rail = rail_pane()
+        if rail is not None:
+            rail.master.pane(rail, weight=1)
+        for tag, options in old_tags.items():
+            view.history.tag_configure(tag, **options)
+        if view._intro_button is not None:
+            view._intro_button.configure(style="TButton")
+        if (label := service_label()) is not None:
+            label.configure(textvariable=view.connection)
+    root.bind("<<ThemeChanged>>", restore_system_theme, add="+")
+    return True
+
+
 class AssistantWindow:
     def __init__(self, root, api, *, mobile_pairing=None, mobile_thread_access=None):
         import tkinter as tk
@@ -801,6 +954,19 @@ class AssistantWindow:
         ttk.Label(self.tracked_frame, textvariable=self.tracked_text, wraplength=460).pack(anchor="w")
         self.retry_button = ttk.Button(self.tracked_frame, text="继续这条回复", command=self.retry_turn)
         self.retry_button.pack(anchor="w", pady=(4, 0))
+        # Use the user's native text metrics/colors, including high-contrast themes.
+        # These tags only render an empty transcript; stored messages are untouched.
+        from tkinter import font as tkfont
+        base_font = tkfont.nametofont("TkDefaultFont", root=root)
+        size = int(base_font.cget("size"))
+        heading_size = size + (1 if size >= 0 else -1) * max(3, abs(size) // 2)
+        margin = max(8, base_font.measure("M"))
+        self.history.tag_configure("intro-title", font=(base_font.actual("family"), heading_size, "bold"),
+                                   spacing1=margin, spacing3=margin, lmargin1=margin, lmargin2=margin)
+        self.history.tag_configure("intro-body", font="TkDefaultFont", spacing3=margin,
+                                   lmargin1=margin, lmargin2=margin, rmargin=margin)
+        self._intro_snapshot_ok = False
+        self._intro_key = self._intro_owner = self._intro_button = None
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self._init_chat_attachments(conv, history_before=chat_title_label)
         self.compose = tk.Text(conv, height=4, width=22, wrap="word", padx=6, pady=4, undo=True)
@@ -908,7 +1074,7 @@ class AssistantWindow:
                        self.attachment_word_actions, *self.attachment_word_buttons, self.compose, footer):
             widget.bind("<Configure>", schedule_chat_layout, add="+")
 
-        self.make_panel("memory", "记忆", "仅记录你明确保存的内容。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
+        self.make_panel("memory", "记忆", "这里是你主动保存的本机记忆。修改或删除不会改写已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
         self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
@@ -925,12 +1091,17 @@ class AssistantWindow:
         status_label = ttk.Label(outer, textvariable=self.status, wraplength=860)
         status_label.pack(side="bottom", anchor="w", pady=(7, 0), before=self.tabs)
 
+        self._workspace_style = _style_native_workspace(self, outer, top, side, conv, connection_label, status_label)
         tight_chrome = False
 
         def show_connection(*_):
             # In a short connected window, the address is redundant. Keep
             # offline mode in the title and keep full connection errors visible.
             connected = self.connection.get().startswith("127.0.0.1:")
+            if self._workspace_style:
+                display = self.connection.get()
+                connection_label.configure(text=("本机服务已连接  ·  " + display.partition("  ·  ")[2]
+                                                 if connected else display))
             if tight_chrome and connected:
                 model = self.snapshot.get("model_enabled")
                 title_label.configure(text="Dottttt · " + ("本机" if model is not False else "离线"))
@@ -957,6 +1128,8 @@ class AssistantWindow:
             if short_window == tight_chrome:
                 return
             tight_chrome = short_window
+            if self._workspace_style:
+                top.configure(padding=(10 if tight_chrome else 14, 2 if tight_chrome else 7))
             outer.configure(padding=(14, 3 if tight_chrome else 14))
             self.chat_tab.configure(padding=(8, 4 if tight_chrome else 8))
             if connection_label.winfo_manager():
@@ -996,6 +1169,34 @@ class AssistantWindow:
         frame = self.ttk.Frame(self.tabs, padding=12)
         self.tabs.add(frame, text=f" {title} ")
         self.ttk.Label(frame, text=hint).pack(anchor="w")
+        if key == "memory":
+            search_bar = self.ttk.Frame(frame)
+            search_bar.pack(fill="x", pady=(8, 0))
+            self.ttk.Label(search_bar, text="查找记忆").pack(side="left", padx=(0, 6))
+            self._memory_query = self.tk.StringVar(master=frame)
+            self._memory_search_entry = self.ttk.Entry(search_bar, textvariable=self._memory_query, width=20)
+            self._memory_search_entry.pack(side="left", fill="x", expand=True)
+            self.ttk.Button(search_bar, text="清除查找", command=lambda: self._memory_query.set("")).pack(side="left", padx=4)
+            self._memory_count = self.ttk.Label(search_bar)
+            self._memory_count.pack(side="left")
+            self._memory_rows = []
+            from weakref import ref
+            query, owner = self._memory_query, ref(self)
+            def redraw(*_):
+                view = owner()
+                if view is not None:
+                    view.fill_panel("memory")
+            trace = query.trace_add("write", redraw)
+            def stop_search():
+                # The host may release the view before destroying its widgets,
+                # or destroy the widgets first. Unregister exactly once on Tk.
+                nonlocal query
+                if query is not None:
+                    query.trace_remove("write", trace)
+                    query = None
+            self._stop_memory_search = stop_search
+            path = str(frame)
+            frame.bind("<Destroy>", lambda event: stop_search() if str(event.widget) == path else None)
         bar = self.ttk.Frame(frame)
         bar.pack(fill="x", pady=8)
         buttons = []
@@ -1003,6 +1204,10 @@ class AssistantWindow:
             button = self.ttk.Button(bar, text=text, command=fn)
             button.pack(side="left", padx=(0, 6))
             buttons.append(button)
+        if key == "memory":
+            self._memory_buttons = buttons[1:]
+            for button in self._memory_buttons:
+                button.configure(state="disabled")
         if key == "alerts":
             self._open_alert_button = buttons[0]
             self._open_alert_button.configure(state="disabled")
@@ -1624,6 +1829,7 @@ class AssistantWindow:
         self._show_attachment_widget(self.attachment_tray, self.attachment_history_open,
                                      fill="x", after=self._attachment_tray_anchor)
         self._label_attachment_history()
+        self._refresh_empty_intro()
         if hasattr(self, "_notice_attachment_button"):
             self._sync_notice_attachment()
 
@@ -1756,7 +1962,8 @@ class AssistantWindow:
         busy_proposal = bool({"decide-proposal", "check-proposal"} & self.active)
         selected = bool(item) and self._thread_visit_current(self.chat_id, self._attachment_selection_revision)
         if item:
-            label = "决定待核对" if unknown else {"pending": "待确认", "approved": "已确认", "rejected": "已拒绝"}[item["state"]]
+            label = "决定待核对" if unknown else {"pending": "待确认", "approved": "已确认",
+                                                  "rejected": "已拒绝", "expired": "已过期"}[item["state"]]
             if not selected and (unknown or item["state"] == "pending"):
                 label = "等待会话同步"
             self.proposal_frame.configure(text=label + " · 仅本机")
@@ -1845,6 +2052,8 @@ class AssistantWindow:
                 # write. Keep its other panels, but never restore that old list.
                 snapshot = {**snapshot, "memory": self.snapshot["memory"]}
             self.snapshot = snapshot
+            self._intro_snapshot_ok = True
+            self._refresh_empty_intro()
             self._update_attachment_summary()
             self.update_controls()
             if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
@@ -1875,6 +2084,8 @@ class AssistantWindow:
             if stale_followups or stale_memory or stale_alerts or stale_writes:
                 self.refresh()
         def disconnected(msg):
+            self._intro_snapshot_ok = False
+            self._refresh_empty_intro()
             self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
             if (followup_revision != self._followup_revision or memory_revision != self._memory_revision
@@ -1886,8 +2097,14 @@ class AssistantWindow:
         self.run("snapshot", lambda: self.api.request(BASE), applied,
                  on_error=disconnected, notice="正在刷新…" if explicit else None)
 
+    def _detach_memory_search(self):
+        stop = vars(self).pop("_stop_memory_search", None)
+        if stop is not None:
+            stop()
+
     def selected_record(self, key):
-        rows = self.snapshot.get(key) or []
+        # Memory list indices belong to its currently rendered local search, not the full snapshot.
+        rows = self._memory_rows if key == "memory" else self.snapshot.get(key) or []
         index = self.panels[key][2].curselection()
         return rows[index[0]] if index and index[0] < len(rows) else None
 
@@ -1895,7 +2112,14 @@ class AssistantWindow:
         frame, title, box, detail = self.panels[key]
         rows = self.snapshot.get(key) or []
         previous = getattr(box, "_focus_id", None)
-        anchored = key in ("alerts", "reminders")
+        searching = False
+        if key == "memory":
+            query = self._memory_query.get().strip().casefold()
+            searching = bool(query)
+            total = len(rows)
+            self._memory_rows = rows = [r for r in rows if query in row_text(r).casefold()] if searching else rows
+            self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
+        anchored = key in ("alerts", "reminders", "memory")
         top_row, selected_visible = None, False
         if anchored:
             # Rebuilding a Tk Listbox resets both its viewport and its active
@@ -1908,7 +2132,7 @@ class AssistantWindow:
             box._row_ids = [row_id(r) for r in rows]
         box.delete(0, "end")
         # A disappeared alert must not transfer a second click to its neighbor.
-        choice = None if key == "alerts" and previous is not None else 0
+        choice = None if searching or (key == "alerts" and previous is not None) else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -1932,6 +2156,8 @@ class AssistantWindow:
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
         if key == "followups":
             count = sum(r.get("state") == "open" for r in rows)
+        if key == "memory":
+            count = total  # Tab count is the saved total; the field shows local matches.
         self.tabs.tab(frame, text=f" {title} ({count}) ")
 
     def panel_detail(self, key):
@@ -1939,6 +2165,12 @@ class AssistantWindow:
         row = self.selected_record(key)
         box._focus_id = row_id(row) if row else None
         value = row_text(row) if row else "暂无记录。"
+        if key == "memory":
+            for button in self._memory_buttons:
+                button.configure(state="normal" if row else "disabled")
+            if not row and self._memory_query.get().strip():
+                value = ("请选择一条匹配的记忆。" if self._memory_rows
+                         else "没有匹配的记忆。可以换个关键词，或清除查找。")
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
@@ -1990,7 +2222,7 @@ class AssistantWindow:
             value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
         # An unchanged seven-second poll should not jump back to the top
         # while the owner is reading a long preview.
-        if key != "actions" or detail.get("1.0", "end-1c") != value:
+        if key not in ("actions", "memory") or detail.get("1.0", "end-1c") != value:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
@@ -2144,8 +2376,8 @@ class AssistantWindow:
         ids = [row.get("id") for row in rows if isinstance(row, dict)]
         valid = [r for r in rows if _proposal_record(r, thread) and ids.count(r["id"]) == 1 and r["id"] not in guard_ids]
         pending = [r for r in valid if r["state"] == "pending"]
-        # Only the most recent recorded outcome when no decision needs input.
-        return guarded + pending or [r for r in valid if r["state"] in ("approved", "rejected")][:1]
+        # With no actionable decision, show the latest outcome, including expiry.
+        return guarded + pending or [r for r in valid if r["state"] in ("approved", "rejected", "expired")][:1]
 
     def render_chat_proposal(self):
         if not self.chat_proposals:
@@ -2174,6 +2406,10 @@ class AssistantWindow:
             lines.append("已创建提醒 · 回执已保存" if item["kind"] == "reminder" else "已记录跟进 · 回执已保存")
         elif item["state"] == "rejected":
             lines.append("已拒绝，没有创建事项。")
+        elif item["state"] == "expired":
+            subject = "提醒" if item["kind"] == "reminder" else "跟进"
+            lines[0] = "原请求：" + subject
+            lines.append(f"确认期限已过，没有创建{subject}。如仍需要，请发一条新的请求。")
         if len(self.chat_proposals) > 1:
             lines.append(f"第 {self.proposal_index + 1}／{len(self.chat_proposals)} 项")
         self.proposal_text.set("\n".join(lines))
@@ -2275,7 +2511,73 @@ class AssistantWindow:
                     self.status.set(ready_notice)
         self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show, on_error=on_error)
 
-    def write_history(self, messages, empty="当前没有消息。输入问题，即可开始。"):
+    def _open_intro_memory(self):
+        # Reuse the ordinary explicit entry form. Merely opening or cancelling
+        # it must not create a memory, create a conversation, or touch a draft.
+        if (self.chat_id is None and self._intro_owner == (None,) and self._intro_snapshot_ok
+                and self.snapshot.get("model_enabled") is False and isinstance(self.snapshot.get("memory"), list)
+                and not self.active & {"send", "create", "change-memory"}):
+            self.add_memory()
+
+    def _refresh_empty_intro(self):
+        # Only a successfully loaded, actually empty text history can show the
+        # hint. A delayed settings/attachment refresh must not replace real
+        # messages, a loading/error notice, or a different conversation.
+        owner = getattr(self, "_intro_owner", None)
+        if owner is None or owner != (self.chat_id,):
+            return
+        ready = self._intro_snapshot_ok
+        rows = self.attachment_history_rows if self.chat_id and self.attachment_history_phase == "ready" else ()
+        model = self.snapshot.get("model_enabled") if ready else None
+        offer_memory = False
+        if rows and ready:
+            title = f"这段会话有 {len(rows)} 批附件"
+            body = "文字消息会显示在这里。打开「本会话的附件记录」，可以逐批查看状态和已有的结果。"
+        elif not ready:
+            title, body = "本机助手", "尚未确认服务状态。你可以先写下想做的事。"
+        elif self.chat_id:
+            title = "会话里的文字会显示在这里"
+            body = ("用下方的「＋ 附件」把多份文件放进同一条任务。"
+                    if self.snapshot.get("inline_attachments_enabled") is True else "可以在下方写第一条消息。")
+        elif model is False:
+            offer_memory = isinstance(self.snapshot.get("memory"), list)
+            title = "有什么偏好，希望助手记住？" if offer_memory else "先在本机记下想法"
+            body = ("当前是离线模式，普通问题暂不生成模型回答。你可以先保存一条偏好，之后在「记忆」里查看或修改。"
+                    if offer_memory else "普通问题暂不生成模型回答。在下方写一条记录，发送后会保存在本机会话。")
+        elif model is True:
+            title, body = "今天想做什么？", "在下方写第一条消息，就会自动新建会话。本机模型已配置，连接尚未核实。"
+        else:
+            title, body = "从一条消息开始", "在下方写下想做的事。模型状态尚未确认。"
+        key = (self.chat_id, title, body, offer_memory)
+        if self._intro_key == key:
+            return
+        self._intro_key = key
+        self._remove_intro_button()
+        self.history.configure(state="normal")
+        self.history.delete("1.0", "end")
+        self.history.insert("end", title + "\n", "intro-title")
+        self.history.insert("end", body, "intro-body")
+        if offer_memory:
+            self.history.insert("end", "\n", "intro-body")
+            self._intro_button = self.ttk.Button(self.history, text="记下我的偏好…", command=self._open_intro_memory)
+            if getattr(self, "_workspace_style", False):
+                self._intro_button.configure(style="WorkPrimary.TButton")
+            self.history.window_create("end", window=self._intro_button, padx=8, pady=3)
+        self.history.configure(state="disabled")
+        self.history.yview_moveto(0)
+
+    def _remove_intro_button(self):
+        if self._intro_button is not None:
+            self._intro_button.destroy()
+            self._intro_button = None
+
+    def write_history(self, messages, empty=None):
+        if not messages and empty is None:
+            self._intro_owner = (self.chat_id,)
+            self._refresh_empty_intro()
+            return
+        self._intro_owner = self._intro_key = None
+        self._remove_intro_button()
         self.history.configure(state="normal")
         self.history.delete("1.0", "end")
         if not messages:
@@ -2524,6 +2826,8 @@ class AssistantWindow:
                     return
                 self.chat_id = identifier
                 if proposal_state == "clarify":
+                    if initial is None:
+                        self.write_history([])  # A first clarification created a conversation, not a message.
                     self.status.set(doc.get("message") or "请补充时间或下一步。")
                 else:
                     if self.compose.get("1.0", "end-1c").strip() == text:
@@ -2552,6 +2856,7 @@ class AssistantWindow:
         def failed(msg):
             if created and self.chat_id is None:
                 self.chat_id = created[0]
+                self.write_history([], empty="消息状态尚未确认。请先核对本机会话。")
             self.status.set(msg)
             if tracked:
                 identifier, op = tracked[0]
@@ -2630,7 +2935,7 @@ class AssistantWindow:
         r = self.require_selection("memory")
         if r:
             key, old = row_id(r), row_text(r)
-            value = self.prompt_text("编辑记忆", "修改后会用于接下来的回答：", old)
+            value = self.prompt_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
             if value and value != old:
                 self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)})
 
@@ -2639,7 +2944,8 @@ class AssistantWindow:
         r = self.require_selection("memory")
         if r:
             key, old = row_id(r), row_text(r)
-            if messagebox.askyesno("删除记忆", f"删除这条记忆？\n\n{brief(old, 100)}", parent=self.root):
+            if messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{brief(old, 100)}",
+                                   parent=self.root, default="no"):
                 self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)})
 
     def add_reminder(self):

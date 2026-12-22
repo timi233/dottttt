@@ -392,6 +392,7 @@ class InstalledWindow(AssistantWindow):
         self.status.set(message)
 
     def _release_native_view(self):
+        self._detach_memory_search()
         if self._files_view is not None:
             _release_tk_view(self._files_view, {"api", "events"})
         _release_tk_view(self, {"api", "inbox"})

@@ -109,6 +109,94 @@ class ModelSetupPreview:
         self.invalidate()
 
 
+class _SettingsLayout:
+    """Keep actions on-screen; only the explanation/form may need scrolling."""
+    def __init__(self, window, tk, ttk):
+        self.window = window
+        usable_w = max(1, window.winfo_screenwidth() - 48)
+        usable_h = max(1, window.winfo_screenheight() - 96)
+        window.minsize(min(420, usable_w), min(320, usable_h))
+        window.geometry(f"{min(620, usable_w)}x{min(490, usable_h)}")
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(0, weight=1)
+        frame = ttk.Frame(window)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        bg = ttk.Style(window).lookup("TFrame", "background") or window.cget("background")
+        self.canvas = tk.Canvas(frame, background=bg, borderwidth=0, highlightthickness=0,
+                                width=1, height=1, takefocus=False)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=self.canvas.yview)
+        bar.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=bar.set)
+        self.body = ttk.Frame(self.canvas, padding=(14, 12))
+        self._body_id = self.canvas.create_window(0, 0, anchor="nw", window=self.body)
+        self.labels = []
+        self.body.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", self._resize_body)
+        self.footer = ttk.Frame(window, padding=(10, 4, 10, 8))
+        self.footer.grid(row=1, column=0, sticky="ew")
+        self._columns = None
+        window.bind("<FocusIn>", self._focus, add="+")
+        window.bind("<MouseWheel>", self._wheel, add="+")
+        window.bind("<Button-4>", self._wheel, add="+")
+        window.bind("<Button-5>", self._wheel, add="+")
+
+    def _resize_body(self, event):
+        self.canvas.itemconfigure(self._body_id, width=event.width)
+        for label in self.labels:
+            label.configure(wraplength=max(1, event.width - 32))
+
+    def _in_body(self, widget):
+        while widget is not None and widget is not self.window:
+            if widget is self.body or widget is self.canvas:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _focus(self, event):
+        if not self._in_body(event.widget):
+            return
+        widget = event.widget
+        top = widget.winfo_rooty() - self.body.winfo_rooty()
+        low = self.canvas.canvasy(0)
+        height = self.canvas.winfo_height()
+        bottom = top + widget.winfo_height()
+        target = top if top < low else bottom - height if bottom > low + height else None
+        if target is not None:
+            self.canvas.yview_moveto(max(0, target) / max(1, self.body.winfo_height()))
+
+    def _wheel(self, event):
+        if not self._in_body(event.widget):
+            return
+        delta = getattr(event, "delta", 0)
+        if event.num in (4, 5) or delta:
+            upward = event.num == 4 if event.num in (4, 5) else delta > 0
+            step = -1 if upward else 1
+            self.canvas.yview_scroll(step, "units")
+            return "break"
+
+    def place_actions(self, buttons):
+        def arrange(event):
+            width = event.width - 20
+            # Measure the actual theme and scaled text, not a platform breakpoint.
+            columns = next((n for n in (4, 2) if sum(
+                max(b.winfo_reqwidth() for b in buttons[col::n]) + 4 for col in range(n)
+            ) <= width), 1)
+            if columns == self._columns:
+                return
+            self._columns = columns
+            for col in range(4):
+                self.footer.columnconfigure(col, weight=int(col < columns))
+            for i, btn in enumerate(buttons):
+                btn.grid(row=i // columns, column=i % columns, sticky="ew", padx=2, pady=2)
+        self.footer.bind("<Configure>", arrange)
+        # Give the footer its initial size before the WM's first configure.
+        for i, btn in enumerate(buttons):
+            btn.grid(row=0, column=i, sticky="ew", padx=2, pady=2)
+
+
 class LocalModelDialog:
     def __init__(self, parent, prefs, launch, assistant_port):
         import tkinter as tk
@@ -120,14 +208,14 @@ class LocalModelDialog:
         self.window = tk.Toplevel(parent)
         self.window.transient(parent)
         self.window.title("本机模型设置")
-        self.window.minsize(460, 320)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Escape>", lambda _event: self.close())
-        body = ttk.Frame(self.window, padding=18)
-        body.pack(fill="both", expand=True)
+        self.layout = _SettingsLayout(self.window, tk, ttk)
+        body = self.layout.body
 
         def label(text, *, style=None):
             widget = ttk.Label(body, text=text, wraplength=460, justify="left", style=style)
+            self.layout.labels.append(widget)
             widget.pack(fill="x", anchor="w", pady=(0, 6))
             return widget
 
@@ -162,17 +250,17 @@ class LocalModelDialog:
         self.port_field = ttk.Entry(form, textvariable=self.port, width=8)
         self.port_field.grid(row=1, column=1, sticky="w", pady=5)
         label("地址固定为本机 127.0.0.1。请从你已运行的模型服务里复制名称和端口。")
-        ttk.Label(body, textvariable=self.detail, wraplength=460, justify="left").pack(fill="x", pady=5)
-        ttk.Label(body, textvariable=self.service_detail, wraplength=460, justify="left").pack(fill="x", pady=(0, 5))
-        actions = ttk.Frame(body)
-        actions.pack(side="bottom", fill="x", pady=(8, 0))
-        self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check)
-        self.check_button.pack(side="left")
-        self.test_button = ttk.Button(actions, text="测试连接", command=self.test_connection, state="disabled")
-        self.test_button.pack(side="left", padx=(8, 0))
-        self.save_button = ttk.Button(actions, text="保存到下次启动", command=self.apply, state="disabled")
-        self.save_button.pack(side="left", padx=8)
-        ttk.Button(actions, text="关闭", command=self.close).pack(side="right")
+        for var in (self.detail, self.service_detail):
+            widget = ttk.Label(body, textvariable=var, wraplength=460, justify="left")
+            widget.pack(fill="x", pady=5)
+            self.layout.labels.append(widget)
+        actions = self.layout.footer
+        self.check_button = ttk.Button(actions, text="仅检查设置", command=self.check, width=0)
+        self.test_button = ttk.Button(actions, text="测试连接", command=self.test_connection,
+                                      state="disabled", width=0)
+        self.save_button = ttk.Button(actions, text="保存到下次启动", command=self.apply, state="disabled", width=0)
+        close_button = ttk.Button(actions, text="关闭", command=self.close, width=0)
+        self.layout.place_actions((self.check_button, self.test_button, self.save_button, close_button))
 
         for variable in (self.enabled, self.name, self.port):
             variable.trace_add("write", self.changed)

@@ -39,7 +39,7 @@ class NativeKeyboardEntry(TestCase):
                 pump(lambda: bool(app.snapshot))
                 self.assertEqual(local.request(BASE)["threads"], [])
                 self.assertIs(root.focus_get(), app.compose)
-                self.assertIn("输入问题", app.history.get("1.0", "end"))
+                self.assertIn("暂不生成模型回答", app.history.get("1.0", "end"))
                 key("<KeyPress-a>"); key("<Return>"); key("<KeyPress-b>")
                 self.assertEqual(app.compose.get("1.0", "end-1c"), "a\nb")
                 key("<Tab>")

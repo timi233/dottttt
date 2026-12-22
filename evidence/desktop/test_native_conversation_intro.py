@@ -1,0 +1,126 @@
+"""What an ordinary offline owner can actually do from the empty desktop.
+
+Opening the existing preference form is not a write or a chat turn.
+The current thread's attachment listing is metadata, not an answer.
+"""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from assistant_desktop import BASE, thread_path
+from evidence.desktop import test_ordinary_memory_native as native
+from evidence.desktop.test_owned_attachment_independent_receipt import make_originals
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "isolated Linux desktop")
+class ConversationIntro(unittest.TestCase):
+    def test_actual_first_run_form_cancel_then_save_no_thread_or_lost_draft(self):
+        note = "讨论方案时，请先列出分歧。"
+        step = 0
+        def open_form(app, *, cancel):
+            seen = []
+            def edit():
+                for dialog in app.root.winfo_children():
+                    if dialog.winfo_class() == "Toplevel" and dialog.title() == "新增记忆":
+                        seen.append(dialog.entry.get())
+                        if cancel:
+                            dialog.cancel()
+                        else:
+                            dialog.entry.insert(0,note)
+                            dialog.ok()
+                        return
+                app.root.after(15, edit)
+            app.root.after(15, edit)
+            def stop_if_missing():
+                for child in app.root.winfo_children():
+                    if child.winfo_class() == "Toplevel":
+                        child.destroy()
+            timeout = app.root.after(2500, stop_if_missing)
+            try:
+                app._intro_button.invoke()
+            finally:
+                app.root.after_cancel(timeout)
+            self.assertEqual(seen, [""])
+        def visit(app):
+            nonlocal step
+            if app.active or not app.snapshot:
+                return False
+            history = app.history.get("1.0", "end-1c")
+            self.assertIn("暂不生成模型回答", history)
+            self.assertIsNone(app.chat_id)
+            self.assertEqual(app.api.request(BASE)["threads"], [])
+            if step == 0:
+                button = app._intro_button
+                self.assertIsNotNone(button)
+                app.root.update_idletasks()
+                if not button.winfo_ismapped():
+                    return False
+                x = button.winfo_rootx() + button.winfo_width() // 2
+                y = button.winfo_rooty() + button.winfo_height() // 2
+                self.assertIs(app.root.winfo_containing(x,y), button)
+                app.compose.insert("1.0", "我自己的草稿")
+                open_form(app, cancel=True)
+                self.assertEqual(app.api.request(BASE)["memory"], [])
+                self.assertEqual(app.compose.get("1.0","end-1c"), "我自己的草稿")
+                open_form(app, cancel=False)
+                step = 1
+            elif step == 1:
+                if not app.snapshot["memory"]: return False
+                self.assertEqual([m["text"] for m in app.api.request(BASE)["memory"]], [note])
+                self.assertEqual(app.compose.get("1.0","end-1c"), "我自己的草稿")
+                self.assertEqual(app.api.tasks(), [])
+                return True
+            return False
+        with TemporaryDirectory() as d:
+            native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit)
+
+    def test_attachment_only_then_plain_thread_never_paints_the_other_thread(self):
+        step, first = 0, None
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            paths = make_originals(root)
+            def visit(app):
+                nonlocal step, first
+                if app.active or not app.snapshot:
+                    return False
+                history = app.history.get("1.0", "end-1c")
+                if step == 0:
+                    with patch("tkinter.simpledialog.askstring", lambda *a,**kw: "附件专用"):
+                        app.new_button.invoke()
+                    step = 1
+                elif step == 1:
+                    if not app.chat_id: return False
+                    first = app.chat_id
+                    with patch("tkinter.filedialog.askopenfilenames", lambda **kw: paths):
+                        app.attach_button.invoke()
+                    step = 2
+                elif step == 2:
+                    if app.attachment_list.size() != 3: return False
+                    app.compose.insert("1.0","汇总这三份演练材料");app.send_button.invoke()
+                    step = 3
+                elif step == 3:
+                    if not app.attachment_history_rows: return False
+                    self.assertIn("1 批附件", history)
+                    self.assertIn("本会话的附件记录", history)
+                    self.assertNotIn("当前没有消息", history)
+                    self.assertEqual(app.api.request(thread_path(first))["messages"], [])
+                    self.assertEqual(len(app.api.tasks()), 1)
+                    with patch("tkinter.simpledialog.askstring", lambda *a,**kw: "只有文字"):
+                        app.new_button.invoke()
+                    step = 4
+                elif step == 4:
+                    if app.chat_id == first: return False
+                    self.assertNotIn("批附件", history)
+                    app.compose.insert("1.0","消息仍归新会话");app.send_button.invoke()
+                    step = 5
+                elif step == 5:
+                    self.assertIn("消息仍归新会话", history)
+                    self.assertNotIn("批附件", history)
+                    self.assertNotIn("会话里的文字会显示在这里", history)
+                    self.assertIsNone(app._intro_button)
+                    return True
+                return False
+            native.OrdinaryMemoryNative().run_app(root/"owned.sqlite", visit)

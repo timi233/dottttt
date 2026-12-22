@@ -283,6 +283,7 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
             self.status.set(message)
 
         def release_native_view(self):
+            self._detach_memory_search()
             if self.files_view is not None:
                 release_view(self.files_view, {"api", "events"})
             dialog = self._mobile_dialog
