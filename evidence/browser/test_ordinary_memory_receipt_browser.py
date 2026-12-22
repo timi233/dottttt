@@ -44,8 +44,12 @@ def _dir_identity(path):
 def _closed_schema_evidence(work, owned, child):
     """Only durable catalog sentinels after the old failure and full child reap."""
     try:
-        if owned is None or child.returncode is None or _dir_identity(work) != owned:
-            return "not-inspected"
+        if owned is None:
+            return "not-inspected (fresh empty workspace not proved)"
+        if child.returncode is None:
+            return "not-inspected (child not reaped)"
+        if _dir_identity(work) != owned:
+            return "not-inspected (directory identity changed or unavailable)"
         db = work / "ordinary.sqlite"
         # Never inspect/recover a live, redirected, oversized or journaled file.
         for suffix in ("-journal", "-wal", "-shm"):
@@ -55,10 +59,15 @@ def _closed_schema_evidence(work, owned, child):
                 continue
             return "sidecar-present/not-inspected"
         info = db.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 2 * 1024 * 1024
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                or db.resolve(strict=True) != db):
-            return "not-inspected"
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return "not-inspected (database file identity not proved)"
+        if info.st_size == 0:
+            return "empty database file/not-inspected"
+        if not 0 < info.st_size <= 2 * 1024 * 1024:
+            return "not-inspected (database outside evidence size limit)"
+        if db.resolve(strict=True) != db:
+            return "not-inspected (database file identity not proved)"
         # No user tables or row values. The closed, private, clean fixture may
         # only be opened read-only. None of these bits prove where it paused.
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)) as con:
@@ -69,8 +78,10 @@ def _closed_schema_evidence(work, owned, child):
         return "inbox/workbench/terminal/assistant/actions=" + "".join("1" if k in seen else "0" for k in keys)
     except FileNotFoundError:
         return "not-present"
-    except (OSError, ValueError, RuntimeError, sqlite3.Error):
-        return "not-inspected"
+    except sqlite3.Error:
+        return "not-inspected (catalog query unavailable)"
+    except (OSError, ValueError, RuntimeError):
+        return "not-inspected (filesystem evidence unavailable)"
 
 
 @contextmanager

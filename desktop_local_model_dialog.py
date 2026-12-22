@@ -133,20 +133,32 @@ class _SettingsLayout:
         self.body = ttk.Frame(self.canvas, padding=(14, 12))
         self._body_id = self.canvas.create_window(0, 0, anchor="nw", window=self.body)
         self.labels = []
-        self.body.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self._body_size = None
+        self._reveal_job = None
+        self.body.bind("<Configure>", self._body_configured)
         self.canvas.bind("<Configure>", self._resize_body)
         self.footer = ttk.Frame(window, padding=(10, 4, 10, 8))
         self.footer.grid(row=1, column=0, sticky="ew")
         self._columns = None
-        window.bind("<FocusIn>", self._focus, add="+")
+        window.bind("<FocusIn>", self._focus_changed, add="+")
         window.bind("<MouseWheel>", self._wheel, add="+")
         window.bind("<Button-4>", self._wheel, add="+")
         window.bind("<Button-5>", self._wheel, add="+")
+
+    def _body_configured(self, event):
+        size = (event.width, event.height)
+        # Scrolling also moves the canvas window and generates Configure.
+        # Only text reflow/size changes should reveal keyboard focus again.
+        if size != self._body_size:
+            self._body_size = size
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._queue_reveal()
 
     def _resize_body(self, event):
         self.canvas.itemconfigure(self._body_id, width=event.width)
         for label in self.labels:
             label.configure(wraplength=max(1, event.width - 32))
+        self._queue_reveal()
 
     def _in_body(self, widget):
         while widget is not None and widget is not self.window:
@@ -155,10 +167,27 @@ class _SettingsLayout:
             widget = getattr(widget, "master", None)
         return False
 
-    def _focus(self, event):
-        if not self._in_body(event.widget):
+    def _focus_changed(self, event):
+        if self._in_body(event.widget):
+            self._queue_reveal()
+
+    def _queue_reveal(self):
+        if self._reveal_job is None:
+            self._reveal_job = self.window.after_idle(self._reveal_focus)
+
+    def cancel_reveal(self):
+        if self._reveal_job is not None:
+            self.window.after_cancel(self._reveal_job)
+            self._reveal_job = None
+
+    def _reveal_focus(self):
+        self._reveal_job = None
+        widget = self.window.focus_get()
+        if (widget is self.body or widget is self.canvas
+                or not self._in_body(widget) or not widget.winfo_ismapped()):
             return
-        widget = event.widget
+        # Resolve the focused control only after wrapped labels and the fixed
+        # footer have laid out. Initial FocusIn can precede their final size.
         top = widget.winfo_rooty() - self.body.winfo_rooty()
         low = self.canvas.canvasy(0)
         height = self.canvas.winfo_height()
@@ -356,4 +385,5 @@ class LocalModelDialog:
             if self._focus_job is not None:
                 self.window.after_cancel(self._focus_job)
                 self._focus_job = None
+            self.layout.cancel_reveal()
             self.window.destroy()
