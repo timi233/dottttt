@@ -15,13 +15,17 @@ from tempfile import TemporaryDirectory, gettempdir
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+# paired.py.in documents the experiment's historical origin. The exact
+# reviewed inputs below supersede that historical checkout: only worker
+# result processing and later store operations changed; startup, first DDL,
+# the seams, and the NTFS witness itself did not. Never derive pins at run time.
 PRE = {
-    "assistant_store.py": "c44bc173be0bfdfbbf62eb1eb6580415274ec43f",
-    "server.py": "6c38ab2cbd4c8e35b66c02c0044e2c44c1c5c198",
+    "assistant_store.py": "9993f641d986398707cc0834ae14d5cd1b7cc6d6",
+    "server.py": "df2284ca70d4825fe1cec0dce637a36f17dfcc41",
 }
 POST = {
-    "assistant_store.py": "14d66f0c20111c684af08b6d29c54efa2cccd46f",
-    "server.py": "8d8bb4b02d0d6798e8c2ae0ec3a290c12d4bbcff",
+    "assistant_store.py": "e472be80799083cacd306d8948d038507c5a19b0",
+    "server.py": "dd3add68d79c0577bec413245945d1c04fec908a",
     "mobile_windows_ordinary_connection_candidate.py": "896e7a782a196dd2f579c4ddca1b173d347739e1",
 }
 BASE_HELPERS = (

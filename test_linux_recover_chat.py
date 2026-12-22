@@ -1,0 +1,204 @@
+"""Synthetic data; Linux no-replace + actual X11/Tk and HTTP/SQLite service."""
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import linux_recover_chat as flow
+from test_windows_ordinary_backup_chat_projection import _FIRST, _SECOND, _TITLE, _MSGS, _fixture
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux native no-replace publication")
+class PersonalRecovery(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        src, dst = self.home / "备份", self.home / "目标"
+        src.mkdir(mode=0o700)
+        dst.mkdir(mode=0o700)
+        self.source = src / "assistant.sqlite"
+        self.source.write_bytes(_fixture())  # V1, includes real-shaped unrelated and pending records.
+        self.source.chmod(0o600)
+        self.target = dst / "recovered-weekend"
+        self.page = flow.inspect(self.source, self.target)
+
+    def copy(self, **kwargs):
+        return flow.recover(self.page, _SECOND, **kwargs)
+
+    def test_no_confirmation_or_unknown_id_writes_nothing(self):
+        for value in (False, None, 1):
+            self.assertFalse(self.copy(confirmed=value))
+        self.assertFalse(flow.recover(self.page, "nonexistent", confirmed=True))
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_changed_source_and_changed_destination_parent_are_refused(self):
+        (self.source.parent / "assistant.sqlite-wal").write_text("never open")
+        self.assertFalse(self.copy(confirmed=True))
+        (self.source.parent / "assistant.sqlite-wal").unlink()
+        copy = self.source.with_suffix(".tmp")
+        copy.write_bytes(self.source.read_bytes())
+        copy.chmod(0o600)
+        copy.replace(self.source)
+        self.assertFalse(self.copy(confirmed=True))
+        self.page = flow.inspect(self.source, self.target)
+        self.target.parent.rename(self.home / "old")
+        self.target.parent.mkdir(mode=0o700)
+        self.assertFalse(self.copy(confirmed=True))
+        self.assertFalse(self.target.exists())
+
+    def test_nonprivate_and_aliased_source_refused(self):
+        self.source.chmod(0o640)
+        with self.assertRaises(ValueError):
+            flow.inspect(self.source, self.target)
+        self.source.chmod(0o600)
+        (self.home / "alias").symlink_to(self.source.parent, target_is_directory=True)
+        with self.assertRaises((ValueError, OSError)):
+            flow.inspect(self.home / "alias" / "assistant.sqlite", self.target)
+        os.link(self.source, self.home / "second-name")
+        with self.assertRaises(ValueError):
+            flow.inspect(self.source, self.target)
+
+    def test_collision_never_replaces_even_empty_target(self):
+        publish = flow._publish
+        def collide(parent, stage, target):
+            self.target.mkdir(mode=0o700)
+            publish(parent, stage, target)
+        with patch.object(flow, "_publish", side_effect=collide):
+            self.assertFalse(self.copy(confirmed=True))
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_source_changed_during_write_does_not_publish(self):
+        save = flow._save
+        def change(plan, data, check):
+            (self.source.parent / "extra").write_text("new")
+            save(plan, data, check)
+        with patch.object(flow, "_save", side_effect=change):
+            self.assertFalse(self.copy(confirmed=True))
+        self.assertFalse(self.target.exists())
+
+    def test_changed_publication_never_reports_success(self):
+        publish = flow._publish
+        def change(parent, stage, target):
+            publish(parent, stage, target)
+            with closing(sqlite3.connect(self.target / "assistant.sqlite")) as db:
+                db.execute("DELETE FROM assistant_messages")
+                db.commit()
+        with patch.object(flow, "_publish", side_effect=change):
+            self.assertFalse(self.copy(confirmed=True))
+        self.assertTrue(self.target.is_dir())
+
+    def start(self, path):
+        from assistant_desktop import AssistantAPI
+        from unix_launcher import _OwnedService
+        from server import serve, LoopbackPortUnavailable
+        service = _OwnedService(path, 0, serve, LoopbackPortUnavailable)
+        service.worker.start()
+        self.assertTrue(service.available.wait(5))
+        self.assertIsNotNone(service.server)
+        return service, AssistantAPI(service.server.server_port)
+
+    @staticmethod
+    def state(path):
+        return flow._stamp(path.stat()), path.read_bytes()
+
+    def test_current_linux_producer_then_readback_from_new_workspace(self):
+        live = self.home / "live.sqlite"
+        service, api = self.start(live)
+        try:
+            route = "/api/assistant/threads"
+            a, b = (api.request(route, {"title": "同名"})["id"] for _ in range(2))
+            api.request(route + "/" + a, {"text": "只在另一条"})
+            expected = api.request(route + "/" + b, {"text": "取回这条"})["messages"]
+        finally:
+            service.close()
+        before_live = self.state(live)
+        fresh = self.home / "current-backup"
+        fresh.mkdir(mode=0o700)
+        source = fresh / "assistant.sqlite"
+        with closing(sqlite3.connect(live.as_uri() + "?mode=ro", uri=True)) as orig, \
+                closing(sqlite3.connect(source)) as backup:
+            orig.backup(backup)
+        source.chmod(0o600)
+        before_backup = self.state(source)
+        plan = flow.inspect(source, self.target)
+        self.assertEqual({r.id for r in plan.rows}, {a, b})
+        self.assertTrue(flow.recover(plan, b, confirmed=True))
+        restored, api = self.start(self.target / "assistant.sqlite")
+        try:
+            self.assertEqual([t["id"] for t in api.request("/api/assistant")["threads"]], [b])
+            self.assertEqual(api.request(route + "/" + b)["messages"], expected)
+        finally:
+            restored.close()
+        self.assertEqual(before_live, self.state(live))
+        self.assertEqual(before_backup, self.state(source))
+
+    @staticmethod
+    def walk(root):
+        for child in root.winfo_children():
+            yield child
+            yield from PersonalRecovery.walk(child)
+
+    @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
+    def test_tk_selection_then_two_offline_service_lifetimes(self):
+        import tkinter as tk
+        original_tk = tk.Tk
+        row = next(i for i, r in enumerate(self.page.rows) if r.id == _SECOND)
+        source_before = self.state(self.source)
+        choices, errors = [], []
+        def make_root():
+            win = original_tk()
+            def choose():
+                try:
+                    items = {x.winfo_name(): x for x in self.walk(win)}
+                    box, button = items["chats"], items["confirm"]
+                    self.assertTrue(button.instate(["disabled"]))
+                    self.assertEqual(box.curselection(), ())
+                    self.assertIn(_SECOND, box.get(row))
+                    self.assertIn(_TITLE.splitlines()[0], box.get(row))
+                    box.see(row)
+                    win.update_idletasks()
+                    _, y, _, h = box.bbox(row)
+                    box.focus_force()
+                    box.event_generate("<ButtonPress-1>", x=8, y=y+h//2)
+                    box.event_generate("<ButtonRelease-1>", x=8, y=y+h//2)
+                    win.update()
+                    self.assertFalse(button.instate(["disabled"]))
+                    choices.append(box.get(row))
+                    button.invoke()
+                except BaseException as e:
+                    errors.append(str(e))
+                    win.quit()
+            win.after(80, choose)
+            win.after(3000, win.quit)
+            return win
+        with patch("tkinter.Tk", side_effect=make_root), patch("tkinter.messagebox.askokcancel", return_value=True), \
+                patch("tkinter.messagebox.showinfo") as done, patch("tkinter.messagebox.showerror") as fail:
+            self.assertEqual(flow.main(["--backup", str(self.source), "--new-workspace", str(self.target)]), 0)
+        self.assertEqual(errors, [])
+        self.assertEqual((len(choices), done.call_count, fail.call_count), (1, 1, 0))
+        db = self.target / "assistant.sqlite"
+        self.assertEqual((self.target.stat().st_mode & 0o777, db.stat().st_mode & 0o777), (0o700, 0o600))
+        with closing(sqlite3.connect(db)) as check:
+            for typ, name, _, _ in flow.V2:
+                if typ == "table" and name not in ("assistant_threads", "assistant_messages"):
+                    self.assertEqual(check.execute(f"SELECT count(*) FROM main.{name}").fetchone(), (0,))
+        expected = None
+        for turn in range(2):
+            service, api = self.start(db)
+            try:
+                route = "/api/assistant/threads/" + _SECOND
+                overview = api.request("/api/assistant")
+                self.assertFalse(overview["model_enabled"])
+                self.assertEqual([t["id"] for t in overview["threads"]], [_SECOND])
+                messages = api.request(route)["messages"]
+                if turn == 0:
+                    self.assertEqual([m["id"] for m in messages], [_MSGS[1]])
+                    expected = api.request(route, {"text": "继续恢复后的同一段聊天"})["messages"]
+                else:
+                    self.assertEqual(messages, expected)
+            finally:
+                service.close()
+        self.assertEqual(source_before, self.state(self.source))

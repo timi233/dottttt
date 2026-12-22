@@ -7,6 +7,7 @@ numbers nor the surviving values can identify the original selection.
 from contextlib import closing, nullcontext
 from http.client import HTTPConnection
 from pathlib import Path
+import json
 import sqlite3
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -57,6 +58,14 @@ class RestoredWorkbenchEvidence(TestCase):
                     dst.execute("UPDATE files SET seq=? WHERE seq=?", (third + 1, first))
                 elif fault == "no-seal":
                     dst.execute("DELETE FROM outbox WHERE batch_id=?", (task,))
+                elif fault == "duplicate-field":
+                    receipt = dst.execute("SELECT payload FROM outbox WHERE batch_id=?", (task,)).fetchone()[0]
+                    # Duplicate the same value: a permissive JSON parser
+                    # would otherwise silently treat this as intact.
+                    duplicate = '{"batch_id":' + json.dumps(task) + ',' + receipt[1:]
+                    dst.execute("UPDATE outbox SET payload=? WHERE batch_id=?", (duplicate, task))
+                elif fault == "oversized-receipt":
+                    dst.execute("UPDATE outbox SET payload=payload || ? WHERE batch_id=?", (" " * 100000, task))
                 else:
                     raise AssertionError(fault)
                 dst.commit()
@@ -94,7 +103,7 @@ class RestoredWorkbenchEvidence(TestCase):
 
     def test_equal_count_wrong_slot_or_missing_seal_cannot_issue_citations(self):
         original, task = self._queued("每份附件的「报价」是多少？", 3)
-        for fault in ("order", "no-seal"):
+        for fault in ("order", "no-seal", "duplicate-field", "oversized-receipt"):
             with self.subTest(fault=fault):
                 status, code, content = self._restore(original, task, fault, fault)
                 self.assertEqual(status["state"], "failed", status.get("result"))

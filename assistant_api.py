@@ -10,6 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
+from assistant_store import MODEL_NOTE_LIMIT
 
 ROOT = "/api/assistant"
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
@@ -256,7 +257,7 @@ class AssistantAPI:
     def _answer(self, history, memory):
         notes = []
         remaining = 4096
-        for item in memory[:32]:
+        for item in memory[:MODEL_NOTE_LIMIT]:
             note = item["text"][:min(remaining, 1024)]
             if not note:
                 break
@@ -361,6 +362,14 @@ class AssistantAPI:
                 deadline.cancel()
             conn.close()
 
+    @staticmethod
+    def _note_guard(memory, question):
+        if memory is None:
+            return None
+        changed = ("回答期间记忆已变更，请重新查询。" if re.search(r"[\u3400-\u9fff]", question) else
+                   "Saved notes changed while I was answering. Please ask again.")
+        return memory[:MODEL_NOTE_LIMIT + 1], changed
+
     def _thread_lock(self, key):
         bucket = int.from_bytes(hashlib.sha256(key.encode()).digest()[:2], "big") % len(self._locks)
         return self._locks[bucket]
@@ -382,11 +391,13 @@ class AssistantAPI:
             raise ValueError("此对话正有请求在处理，请稍后再试")
         try:
             self.store.append(key, "user", text)
+            memory = self.store.memory() if self.model else None
             if self.model:
-                reply = self._answer(self.store.history(key), self.store.memory())
+                reply = self._answer(self.store.history(key), memory)
             else:
                 reply = OFFLINE
-            self.store.append(key, "assistant", reply)
+            self.store.append(key, "assistant", reply,
+                              _note_guard=self._note_guard(memory, text) if reply != MODEL_ERROR else None)
             return {"messages": self.store.history(key)}
         finally:
             lock.release()
@@ -439,16 +450,19 @@ class AssistantAPI:
                     if reply == MODEL_ERROR:
                         return self.store.fail_turn(key, op, attempt, unknown=True)
                     return self.store.complete_turn_fenced(key, op, attempt, reply)
-            reply = self._answer(claim["history"], self.store.memory()) if self.model else OFFLINE
+            memory = self.store.memory() if self.model else None
+            reply = self._answer(claim["history"], memory) if self.model else OFFLINE
             if reply == MODEL_ERROR:
                 # The provider may have worked even though no usable answer
                 # was received. Never announce success or log a fake reply.
                 if _legacy_fence:
                     return self.store.fail_turn(key, op, attempt, unknown=True, _legacy_desktop=True)
                 return self.store.fail_turn(key, op, attempt, unknown=True)
+            guard = self._note_guard(memory, claim["history"][-1]["text"]) if self.model else None
             if _legacy_fence:
-                return self.store.complete_turn_fenced(key, op, attempt, reply, _legacy_desktop=True)
-            return self.store.complete_turn(key, op, attempt, reply)
+                return self.store.complete_turn_fenced(key, op, attempt, reply,
+                                                       _legacy_desktop=True, _note_guard=guard)
+            return self.store.complete_turn(key, op, attempt, reply, _note_guard=guard)
         finally:
             lock.release()
 
@@ -482,6 +496,9 @@ class AssistantAPI:
         proposal_match = PROPOSALS.fullmatch(path)
         turn_match = TRACKED_TURNS.fullmatch(path)
         if method == "GET":
+            exact = re.fullmatch(r"/api/assistant/threads/([0-9a-f]{32})/proposals/([A-Za-z0-9_-]{43})", path)
+            if exact:
+                return {"proposal": proposal_wire(s.proposal(*exact.groups()))}
             notices = THREAD_ALERTS.fullmatch(path)
             if notices:
                 return {"alerts": s.thread_alerts(notices[1])}

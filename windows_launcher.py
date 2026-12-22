@@ -418,6 +418,11 @@ class InstalledWindow(AssistantWindow):
             0, state="disabled" if self.mobile_button.instate(["disabled"]) else "normal"))
         menubar.add_cascade(label="设备(D)", underline=3, menu=devices)
 
+    def _empty_chat_status(self, snapshot):
+        if self._model_setup is not None and snapshot.get("model_enabled") is False:
+            return "当前离线。要使用模型，请打开「本机服务 → 本机模型设置」。"
+        return super()._empty_chat_status(snapshot)
+
     def open_model_setup(self):
         if self._model_setup is None:
             return
@@ -653,6 +658,11 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
         service = tk.Menu(menu, tearoff=False)
         service.add_command(label="打开 Web", command=open_web)
         service.add_command(label="收起到服务窗口", command=show_control)
+        if model_setup is not None:
+            # The toolbar's last button can disappear at large text sizes.
+            # Reuse the ordinary owner's dialog; opening it must not probe a model.
+            label = "本机模型设置(M)…"
+            service.add_command(label=label, underline=label.index("M"), command=app.open_model_setup)
         if phone_setup_context is not None and model_setup is not None:
             # Only the ordinary installed entry point uses this default directory.
             # Static guidance: no discovery, profile read, backup or restore action.

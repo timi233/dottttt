@@ -5,10 +5,13 @@ Usage: python -IB evidence/desktop/linux_package_acceptance.py /absolute/file.de
 
 The default runs the real packaged Tk/HTTP lifecycle gate in the caller's
 verified private display/network context. --inspect-only labels just format
-and extraction evidence, not install, distro, or runtime certification.
+and extraction evidence. --verify-installed is a read-only comparison of the
+actual product paths with a trusted local candidate, not a package-manager,
+signature, workspace, or runtime certification.
 """
 import argparse
 from collections import deque
+from contextlib import contextmanager
 import configparser
 from gzip import GzipFile
 from hashlib import file_digest, sha256
@@ -346,7 +349,79 @@ def check_mtree(archive, members, payload, files):
     need(seen == expected.keys(), "Arch inventory is incomplete")
 
 
-def inspect(path, work):
+@contextmanager
+def installed_fd(name, parent=None, *, directory=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else os.O_NONBLOCK)
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def verify_installed(root, payload, files):
+    """Compare the product's installed files only. Never start or repair them."""
+    children = {}
+    for name in payload:
+        prefix, _, leaf = name.rpartition("/")
+        children.setdefault(prefix, set()).add(leaf)
+
+    def signature(st):
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    def visit(fd, prefix):
+        expected = children.get(prefix, set())
+        if prefix == APP or prefix.startswith(APP + "/"):
+            # Reject residual files inside our runtime; never list shared system
+            # directories (or follow symlinks to the user's workspace).
+            with os.scandir(fd) as scan:
+                for entry in scan:
+                    need(entry.name in expected, "unexpected entry in installed application")
+        for leaf in sorted(expected):
+            name = prefix + "/" + leaf if prefix else leaf
+            item = payload[name]
+            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            private = name == APP or name.startswith(APP + "/") or name in STATIC
+            if private:
+                need(stat.S_IMODE(st.st_mode) == item.mode, f"installed mode mismatch: {name}")
+            if item.isdir():
+                need(stat.S_ISDIR(st.st_mode), f"installed directory mismatch: {name}")
+                with installed_fd(leaf, fd, directory=True) as sub:
+                    need(os.path.samestat(st, os.fstat(sub)), "installed directory changed")
+                    visit(sub, name)
+            elif item.issym():
+                need(stat.S_ISLNK(st.st_mode) and os.readlink(leaf, dir_fd=fd) == item.linkname,
+                     f"installed link mismatch: {name}")
+            else:
+                need(stat.S_ISREG(st.st_mode) and st.st_size == item.size,
+                     f"installed file mismatch: {name}")
+                with installed_fd(leaf, fd) as real:
+                    need(signature(st) == signature(os.fstat(real)), "installed file changed")
+                    digest = sha256()
+                    remaining = item.size
+                    while remaining:
+                        data = os.read(real, min(1 << 20, remaining))
+                        need(data, "installed file shortened")
+                        digest.update(data)
+                        remaining -= len(data)
+                    need(not os.read(real, 1) and digest.hexdigest() == files[name],
+                         f"installed content mismatch: {name}")
+            # Do not reject unrelated churn in shared system directories.
+            after = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            need((signature(st) == signature(after)) if private else os.path.samestat(st, after),
+                 "installed tree changed during verification")
+
+    with installed_fd(root, directory=True) as start:
+        visit(start, "")
+
+
+def inspect(path, work, *, installed_root=None):
+    # Both the control and payload readers use the selected filename. Refuse
+    # a positive receipt if that candidate changed during the comparison.
+    def identity(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    original = identity(path.lstat())
     if path.name.endswith(".deb"):
         kind = "deb"
         control = work / "control.tar"
@@ -371,15 +446,22 @@ def inspect(path, work):
         digest, files = stage(archive, payload, extracted)
         if kind == "arch":
             check_mtree(archive, members, payload, files)
+        if installed_root is not None:
+            verify_installed(installed_root, payload, files)
     with path.open("rb") as source:
+        need(identity(os.fstat(source.fileno())) == original, "candidate changed during verification")
         package_sha = file_digest(source, "sha256").hexdigest()
+    need(identity(path.lstat()) == original, "candidate changed during verification")
     return metadata | {"package_sha256": package_sha} | {"payload_entries": len(payload), "payload_sha256": digest, "icon_sha256": icon_digest}, extracted / EXE
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
-    parser.add_argument("--inspect-only", action="store_true", help="validate and extract without starting the runtime")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--verify-installed", action="store_true",
+                       help="compare the package against the installed product files; do not launch")
+    modes.add_argument("--inspect-only", action="store_true", help="validate and extract without starting the runtime")
     args = parser.parse_args()
     need(sys.platform.startswith("linux"), "Linux evidence only")
     need(args.package.is_absolute() and args.package.is_file() and not args.package.is_symlink(),
@@ -387,7 +469,13 @@ def main():
     need(args.package.stat().st_size <= ARCHIVE_BYTES, "generated package is too large")
     with TemporaryDirectory(prefix="dottttt-native-package-", dir=Path.home().resolve(strict=True)) as directory:
         work = Path(directory).resolve(strict=True)
-        metadata, executable = inspect(args.package, work)
+        try:
+            metadata, executable = inspect(args.package, work, installed_root="/" if args.verify_installed else None)
+        except (OSError, RuntimeError) as exc:
+            parser.exit(1, f"Package verification failed: {exc}\n")
+        if args.verify_installed:
+            print(json.dumps(metadata | {"evidence": "installed_payload_matches_package"}, sort_keys=True))
+            return
         print(json.dumps(metadata | {"evidence": "format_and_private_extraction", "system_install": False},
                          sort_keys=True), flush=True)
         if not args.inspect_only:

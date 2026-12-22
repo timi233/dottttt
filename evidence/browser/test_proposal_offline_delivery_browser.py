@@ -119,6 +119,9 @@ class OfflineProposalDelivery(TestCase):
             [committed] = local.request(path)["proposals"]
             [reminder] = local.request(BASE)["reminders"]
             self.assertEqual(reminder["id"], committed["receipt"]["target_id"])
+            for _ in range(50):
+                local.request(path, {"text": SOURCE, "timezone":"+08:00"})
+            self.assertNotIn(committed["id"], [r["id"] for r in local.request(path)["proposals"]])
             check.click()
             expect(page.locator("#proposalList")).to_contain_text("已创建提醒 · 回执已保存")
             self.assertEqual(local.request(BASE)["reminders"], [reminder])
@@ -207,11 +210,11 @@ class OfflineProposalDelivery(TestCase):
 
             def edited_proof(route):
                 response = route.fetch(timeout=5000, max_redirects=0)
-                [row] = response.json()["proposals"]
+                row = response.json()["proposal"]
                 row["payload"]["text"] = "另一份不匹配的提议"
-                route.fulfill(json={"proposals": [row]})
+                route.fulfill(json={"proposal": row})
 
-            page.route(origin + paths[b], edited_proof, times=1)
+            page.route(origin + paths[b] + "/" + attempts[-1][1]["id"], edited_proof, times=1)
             check.click()
             expect(page.locator("#notice")).to_contain_text("仍未能核对原提议")
             expect(page.get_by_role("button", name=APPROVE, exact=True)).to_have_count(0)

@@ -1236,12 +1236,11 @@ async function checkProposalDecision(thread,id){
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),8000);
  ++proposalRevision;deciding.add(lock);paintProposals();
  try{
-  const result=await api(proposalPath(thread),undefined,controller.signal);
+  const result=await api(proposalPath(thread)+'/'+encodeURIComponent(id),undefined,controller.signal);
   if(!current())return;
-  const matching=Array.isArray(result?.proposals)?result.proposals.filter(row=>row?.id===id):[];
-  if(controller.signal.aborted||matching.length!==1||!checkedProposal(matching[0],check.row,thread))
+  const saved=result?.proposal;
+  if(controller.signal.aborted||!checkedProposal(saved,check.row,thread))
    throw Error('无法核对原提议。');
-  const saved=matching[0];
   ++proposalRevision;uncheckedProposals.delete(lock);putProposal(thread,saved);
   if(saved.state==='pending')say('已核对：这条提议仍待确认，没有重新提交决定。');
   else if(saved.state==='expired')say('已核对：这条提议已过期。');

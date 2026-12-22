@@ -41,19 +41,19 @@ def lifetime(folder, phase, live=False, before=False):
             dropped = True
             raise ClientError("合成已落库但未收到回执")
         result = request(api, path, data)
-        if dropped and data is None and path == thread_path(proof["owner"]) + "/proposals":
+        if dropped and data is None and path == thread_path(proof["owner"]) + "/proposals/" + proof["proposal"]:
             after_loss_reads.append(path)
             if mutate_read == "offline":
                 raise ClientError("合成读取中断")
             if mutate_read == "wrong":
-                return {"proposals": [{**row, "message_id": "0" * 32} for row in result["proposals"]]}
+                return {"proposal": {**result["proposal"], "message_id": "0" * 32}}
         return result
 
     def items(app, key):
         return request(app.api, thread_path(key) + "/proposals")["proposals"]
 
     def verify_records(app):
-        original, = items(app, proof["owner"])
+        original = request(app.api, thread_path(proof["owner"]) + "/proposals/" + proof["proposal"])["proposal"]
         decoy, = items(app, proof["decoy"])
         follow, = request(app.api, BASE)["followups"]
         case.assertEqual((original["id"],original["message_id"],original["state"],original["receipt"]),
@@ -104,6 +104,11 @@ def lifetime(folder, phase, live=False, before=False):
             if not live:
                 proof_path.write_text(json.dumps(proof), encoding="utf-8")
                 return True
+            if not before:
+                path = thread_path(proof["owner"]) + "/proposals"
+                for _ in range(50):
+                    request(app.api, path, {"text":PROMPT,"timezone":"+08:00"})
+                case.assertNotIn(proof["proposal"], [r["id"] for r in items(app,proof["owner"])])
             mutate_read = None
             app.proposal_check.invoke()
         elif step == 7:

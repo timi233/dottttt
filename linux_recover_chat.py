@@ -1,0 +1,307 @@
+"""Recover one chosen conversation into a NEW private Linux workspace. Offline, opt-in."""
+import argparse
+from contextlib import closing, contextmanager
+import ctypes
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+from time import monotonic
+from uuid import uuid4
+
+from unix_frozen_entry import _absolute, _identity, _parent
+from windows_ordinary_backup import _COPY_SECONDS, _MAX_BYTES, _schema
+from windows_ordinary_backup_chat_catalog import _catalog_rows
+from windows_ordinary_backup_chat_projection import _project_rows
+from windows_ordinary_backup_preflight import _validated_image
+from windows_ordinary_backup_schema import V2
+from windows_selected_chat_recovery import _TARGET
+
+_MAIN = "assistant.sqlite"
+_ERRORS = (ValueError, OSError, RuntimeError, sqlite3.Error, AttributeError, OverflowError)
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError("目录、文件或会话选择未通过核对")
+
+
+def _timer():
+    end = monotonic() + _COPY_SECONDS
+    def check():
+        if monotonic() >= end:
+            raise TimeoutError("超出恢复时间限制")
+    return check
+
+
+def _paths(source, target):
+    _require(sys.platform == "linux" and os.name == "posix")
+    source, target = _absolute(Path(source)), _absolute(Path(target))
+    _require(source.name == _MAIN and _TARGET.fullmatch(target.name)
+             and all(c.isprintable() for c in str(source) + str(target)))
+    return source, target
+
+
+def _stamp(s):
+    return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_nlink, s.st_size,
+            s.st_mtime_ns, s.st_ctime_ns)
+
+
+@contextmanager
+def _fd(name, flags, parent):
+    f = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
+    try:
+        yield f
+    finally:
+        os.close(f)
+
+
+def _only_db(folder):
+    with os.scandir(folder) as members:
+        first = next(members, None)
+        return first is not None and first.name == _MAIN and next(members, None) is None
+
+
+def _absent(folder, name):
+    try:
+        os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise ValueError("目标已经存在")
+
+
+def _read(fd, check):
+    s = os.fstat(fd)
+    _require(stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and s.st_nlink == 1
+             and s.st_mode & 0o400 and not (s.st_mode & 0o077) and 100 <= s.st_size <= _MAX_BYTES)
+    buf = bytearray()
+    while len(buf) < s.st_size:
+        check()
+        chunk = os.read(fd, min(1024 * 1024, s.st_size - len(buf)))
+        _require(chunk)
+        buf.extend(chunk)
+    _require(not os.read(fd, 1) and _stamp(os.fstat(fd)) == _stamp(s))
+    return buf, _stamp(s)
+
+
+@contextmanager
+def _image(source, target):
+    check = _timer()
+    with _parent(source) as src, _parent(target) as dst:
+        ids = _identity(os.fstat(src)), _identity(os.fstat(dst))
+        _require(ids[0] != ids[1] and _only_db(src))
+        _absent(dst, target.name)
+        with _fd(_MAIN, os.O_RDONLY, src) as f:
+            image, state = _read(f, check)
+            def review():
+                check()
+                with _parent(source) as s, _parent(target) as d:
+                    _require((_identity(os.fstat(s)), _identity(os.fstat(d))) == ids
+                             and _only_db(s) and _stamp(os.fstat(f)) == state
+                             and _stamp(os.stat(_MAIN, dir_fd=s, follow_symlinks=False)) == state)
+            review()
+            yield image, (*ids, state, sha256(image).digest()), check, review
+            review()
+
+
+@dataclass(frozen=True, repr=False)
+class Selection:
+    source: Path
+    target: Path
+    binding: tuple
+    rows: tuple
+    more: bool
+
+
+def inspect(source, target):
+    source, target = _paths(source, target)
+    with _image(source, target) as (image, binding, check, _):
+        with _validated_image(image, check) as db:
+            rows, more = _catalog_rows(db, check)
+    return Selection(source, target, binding, rows, more)
+
+
+def _clean_copy(rows, check):
+    # Create only the application's audited schema, never DDL from the source.
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN")
+        for kind in ("table", "index", "trigger"):
+            for typ, _, _, sql in V2:
+                if kind == typ and sql is not None:
+                    db.execute(sql)
+        _require(_schema(db) == V2)
+        (t,) = rows.threads
+        db.execute("INSERT INTO assistant_threads(rowid,id,title,created_at) VALUES(?,?,?,?)",
+                   (t.rowid, t.id, t.title, t.created_at))
+        db.executemany("INSERT INTO assistant_messages(rowid,id,thread_id,role,text,created_at) "
+                       "VALUES(?,?,?,?,?,?)", ((m.rowid, m.id, m.thread_id, m.role, m.text, m.created_at)
+                                              for m in rows.messages))
+        db.commit()
+        result = db.serialize()
+    with _validated_image(result, check) as db:
+        for typ, name, _, _ in V2:
+            if typ == "table" and name not in ("assistant_threads", "assistant_messages"):
+                _require(db.execute(f"SELECT 1 FROM main.{name} LIMIT 1").fetchone() is None)
+        _require(db.execute("SELECT count(*) FROM assistant_threads").fetchone() == (1,)
+                 and db.execute("SELECT count(*) FROM assistant_messages").fetchone() == (len(rows.messages),)
+                 and _project_rows(db, (t.id,), check) == rows)
+    return result
+
+
+def _publish(parent, stage, target):
+    # Never fall back to plain rename, which can replace even a directory on Unix.
+    fn = ctypes.CDLL(None, use_errno=True).renameat2
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    if fn(parent, os.fsencode(stage), parent, os.fsencode(target), 1) != 0:  # RENAME_NOREPLACE
+        raise OSError(ctypes.get_errno(), "未发布")
+
+
+def _save(plan, data, check_source):
+    check = _timer()
+    with _parent(plan.target) as parent:
+        _require(_identity(os.fstat(parent)) == plan.binding[1])
+        _absent(parent, plan.target.name)
+        stage = ".chat-recovery-stage-" + uuid4().hex
+        os.mkdir(stage, 0o700, dir_fd=parent)
+        with _fd(stage, os.O_DIRECTORY | os.O_RDONLY, parent) as folder:
+            def check_name(name):
+                with _parent(plan.target) as visible:
+                    a = os.fstat(folder)
+                    b = os.stat(name, dir_fd=visible, follow_symlinks=False)
+                    _require(_identity(os.fstat(visible)) == plan.binding[1] and _identity(a) == _identity(b)
+                             and a.st_uid == os.geteuid() and stat.S_IMODE(a.st_mode) == 0o700)
+            check_name(stage)
+            with _fd(_MAIN, os.O_RDWR | os.O_CREAT | os.O_EXCL, folder) as f:
+                buf = memoryview(data)
+                while buf:
+                    check()
+                    n = os.write(f, buf[:1024*1024])
+                    _require(n > 0)
+                    buf = buf[n:]
+                os.fsync(f)
+                def verify():
+                    os.lseek(f, 0, os.SEEK_SET)
+                    actual, mark = _read(f, check)
+                    _require(actual == data and _only_db(folder)
+                             and mark == _stamp(os.stat(_MAIN, dir_fd=folder, follow_symlinks=False)))
+                verify()
+                os.fsync(folder)
+                check_name(stage)
+                check_source()
+                _publish(parent, stage, plan.target.name)
+                os.fsync(parent)
+                check_name(plan.target.name)
+                verify()
+    # No cleanup of uncertain names and no automatic launch/retry.
+
+
+def recover(plan, ident, *, confirmed=False):
+    if confirmed is not True or type(plan) is not Selection:
+        return False
+    row = next((r for r in plan.rows if r.id == ident), None)
+    if row is None:
+        return False
+    try:
+        _paths(plan.source, plan.target)
+        with _image(plan.source, plan.target) as (data, binding, check, review):
+            _require(binding == plan.binding)
+            with _validated_image(data, check) as db:
+                rows = _project_rows(db, (ident,), check)
+                (t,) = rows.threads
+                _require((t.id, t.title, t.created_at, len(rows.messages)) ==
+                         (row.id, row.title, row.created_at, row.message_count))
+            output = _clean_copy(rows, check)
+            review()
+            _save(plan, output, review)
+    except _ERRORS:
+        return False
+    return True
+
+
+def _label(text):
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def select(root, plan):
+    import tkinter as tk
+    from tkinter import ttk
+    root.title("Dottttt · 取回一段聊天")
+    frame = ttk.Frame(root, padding=16)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="从备份取回聊天", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
+    notice = (f"只读来源：{plan.source}\n新工作区：{plan.target}\n只恢复所选会话的文字，"
+              "不恢复附件、任务或批准，不替换现有工作区，不自动启动。"
+              + ("\n仅显示最近 16 段会话。" if plan.more else ""))
+    ttk.Label(frame, text=notice, wraplength=600, justify="left").pack(anchor="w", pady=8)
+    box = tk.Listbox(frame, name="chats", width=74, height=8, exportselection=False)
+    box.pack(fill="both", expand=True)
+    for row in plan.rows:
+        box.insert("end", f"{row.id}  ·  {row.message_count} 条  ·  {_label(row.title)[:54]}")
+    choice = None
+    def submit():
+        nonlocal choice
+        selected = box.curselection()
+        if len(selected) == 1:
+            choice = plan.rows[selected[0]].id
+            root.quit()
+    bar = ttk.Frame(frame)
+    bar.pack(fill="x", pady=(12, 0))
+    cancel = ttk.Button(bar, text="取消", command=root.quit)
+    cancel.pack(side="left")
+    ok = ttk.Button(bar, name="confirm", text="仅将所选聊天写入上述新目录", state="disabled", command=submit)
+    ok.pack(side="right")
+    box.bind("<<ListboxSelect>>", lambda _: ok.configure(state="normal" if box.curselection() else "disabled"))
+    root.protocol("WM_DELETE_WINDOW", root.quit)
+    root.bind("<Escape>", lambda _: root.quit())
+    cancel.focus_set()
+    root.mainloop()
+    return choice
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Linux 桌面：从私有单文件冷备份取回一段聊天")
+    p.add_argument("--backup", required=True, type=Path)
+    p.add_argument("--new-workspace", required=True, type=Path)
+    args = p.parse_args(argv)
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+    except ImportError:
+        print("本机 Python 缺少 Tk；未读取备份或创建工作区。", file=sys.stderr)
+        return 2
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        print("无法打开桌面；未读取备份或创建工作区。", file=sys.stderr)
+        return 2
+    try:
+        root.withdraw()
+        if not messagebox.askokcancel("查看备份的会话目录？", f"将读取：{_label(str(args.backup))}\n"
+                                      "只列出会话，不会自动恢复。", parent=root, default="cancel"):
+            return 0
+        plan = inspect(args.backup, args.new_workspace)
+        root.deiconify()
+        chosen = select(root, plan)
+        if chosen is None:
+            return 0
+        root.withdraw()
+        if not recover(plan, chosen, confirmed=True):
+            raise ValueError("未通过核对")
+        messagebox.showinfo("已取回一段聊天", f"新工作区：{plan.target}\n未启动服务。", parent=root)
+        return 0
+    except (*_ERRORS, tk.TclError):
+        messagebox.showerror("未确认恢复成功", "请保留原件和可能的暂存目录，不要启动未确认的副本。", parent=root)
+        return 2
+    finally:
+        root.destroy()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

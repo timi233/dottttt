@@ -1763,6 +1763,9 @@ class AssistantWindow:
             self.load_chat_attachment_links(self.chat_id)
         self.root.after(7000, self.tick)
 
+    def _empty_chat_status(self, snapshot):
+        return "工作台已就绪。输入第一条消息即可新建会话。"
+
     def refresh(self, explicit=False):
         memory_revision = self._memory_revision
         alert_revision = self._alert_revision
@@ -1804,7 +1807,7 @@ class AssistantWindow:
             self.last_alerts = alerts
             if (explicit and not stale_memory and not stale_alerts and not stale_writes
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
-                self.status.set("工作台已就绪。输入第一条消息即可新建会话。")
+                self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
                 self.activate(row_id(self.thread_rows[0]))
             elif explicit and self.chat_id and not active_chat:
@@ -2138,20 +2141,20 @@ class AssistantWindow:
         def done(doc):
             if self.uncertain_proposals.get(key) is not original or not self._thread_visit_current(thread, visit):
                 return
-            rows = doc.get("proposals") if isinstance(doc, dict) else None
-            matches = [r for r in rows if isinstance(r, dict) and r.get("id") == key[1]] if isinstance(rows, list) else []
-            if len(matches) != 1 or not _proposal_record(matches[0], thread, original):
+            row = doc.get("proposal") if isinstance(doc, dict) else None
+            if not _proposal_record(row, thread, original):
                 self.status.set("仍未核对到原提议；没有重新提交。")
                 return
             del self.uncertain_proposals[key]
             self.proposal_version += 1
-            self.chat_proposals = self.visible_chat_proposals(thread, doc)
+            # Only this card was read. Preserve other displayed cards and their guards.
+            self.chat_proposals = [row] + [r for r in self.chat_proposals if r["id"] != key[1]]
             self.proposal_index = 0
             self.render_chat_proposal()
             self.status.set({"approved": "已核对：本机已批准。", "rejected": "已核对：本机已拒绝。",
-                             "pending": "仍待确认；没有重新提交。", "expired": "已过期；未创建事项。"}[matches[0]["state"]])
+                             "pending": "仍待确认；没有重新提交。", "expired": "已过期；未创建事项。"}[row["state"]])
             self.refresh()
-        self.run("check-proposal", lambda: self.api.request(thread_path(thread) + "/proposals"), done,
+        self.run("check-proposal", lambda: self.api.request(thread_path(thread) + "/proposals/" + key[1]), done,
                  on_error=lambda _: self.status.set("仍未能核对本机决定。")
                  if self._thread_visit_current(thread, visit) else None)
 

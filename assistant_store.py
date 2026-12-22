@@ -18,6 +18,7 @@ PROPOSAL_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 TURN_TTL = timedelta(hours=24)
 TURN_LEASE = timedelta(seconds=120)
 MAX_TURN_ATTEMPTS = 3
+MODEL_NOTE_LIMIT = 32
 TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 
 
@@ -255,11 +256,25 @@ class AssistantStore:
             return self._rows("SELECT * FROM assistant_messages WHERE thread_id=? ORDER BY rowid",
                               (thread_id,))
 
-    def append(self, thread_id, role, text):
+    def _reply_with_current_notes(self, text, guard):
+        # Compare under the same BEGIN IMMEDIATE as publication. A provider
+        # request never keeps a DB transaction open. The extra row distinguishes
+        # a complete note snapshot from a truncated one (saved-only answers).
+        if guard is not None:
+            prior, changed = guard
+            current = self._rows("SELECT * FROM assistant_memory ORDER BY rowid DESC LIMIT ?",
+                                 (MODEL_NOTE_LIMIT + 1,))
+            if current != prior:
+                return changed
+        return text
+
+    def append(self, thread_id, role, text, *, _note_guard=None):
         if role not in ("user", "assistant"):
             raise ValueError("role must be user or assistant")
         with self._tx(True):
             self._one("threads", thread_id)
+            if role == "assistant":
+                text = self._reply_with_current_notes(text, _note_guard)
             return self._insert("messages", id=new_id(), thread_id=thread_id, role=role,
                                 text=field(text, 32768), created_at=utc())
 
@@ -694,13 +709,13 @@ class AssistantStore:
             raise ValueError("unknown or superseded turn attempt")
         return self._turn_supersede(row, moment)
 
-    def complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now=None):
+    def complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now=None, _note_guard=None):
         """Append and receipt one real validated local reply (legacy local behavior)."""
         return self._complete_turn(thread_id, operation_id, attempt_id, reply,
-                                   now=now, require_live_lease=False)
+                                   now=now, require_live_lease=False, _note_guard=_note_guard)
 
     def complete_turn_fenced(self, thread_id, operation_id, attempt_id, reply, *, now=None,
-                             _legacy_desktop=False):
+                             _legacy_desktop=False, _note_guard=None):
         """Opt-in completion for a worker: publish only while this attempt is live.
 
         Callers must not fall back to legacy completion after a lost lease.
@@ -708,15 +723,17 @@ class AssistantStore:
         An already committed reply stays idempotent for its original attempt.
         """
         return self._complete_turn(thread_id, operation_id, attempt_id, reply,
-                                   now=now, require_live_lease=True, _legacy_desktop=_legacy_desktop)
+                                   now=now, require_live_lease=True, _legacy_desktop=_legacy_desktop,
+                                   _note_guard=_note_guard)
 
     def _complete_turn(self, thread_id, operation_id, attempt_id, reply, *, now, require_live_lease,
-                       _legacy_desktop=False):
+                       _legacy_desktop=False, _note_guard=None):
         reply = field(reply, 16000)
         with self._tx(True):
             moment = utc(now)
             row = self._turn_attempt(thread_id, operation_id, attempt_id, moment,
                                      _legacy_desktop=_legacy_desktop)
+            reply = self._reply_with_current_notes(reply, _note_guard)
             return self._turn_view(self._commit_turn_attempt(row, reply, moment,
                                                               require_live_lease=require_live_lease),
                                    moment)
@@ -864,6 +881,18 @@ class AssistantStore:
                 SELECT * FROM assistant_local_proposals WHERE thread_id=?
                 ORDER BY rowid DESC LIMIT 50
             """, (thread_id,))]
+
+    def proposal(self, thread_id, proposal_id, *, now=None):
+        """Reconcile one known proposal in its original thread without listing or deciding."""
+        if not isinstance(proposal_id, str) or not PROPOSAL_ID.fullmatch(proposal_id):
+            raise ValueError("expected the complete proposal ID")
+        with self._tx():
+            row = self._db.execute("""
+                SELECT * FROM assistant_local_proposals WHERE id=? AND thread_id=?
+            """, (proposal_id, thread_id)).fetchone()
+            if row is None:
+                raise ValueError("unknown proposal in this conversation")
+            return self._proposal_view(row, utc(now))
 
     def decide_proposal(self, thread_id, proposal_id, approve, *, now=None):
         """The independent operator action; execute only the stored exact local effect."""

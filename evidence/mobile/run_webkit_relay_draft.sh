@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Opt-in fixture only. No package installation or display/host network fallback.
+set -euo pipefail
+cd "$(dirname -- "$0")/../.."
+exec env -i PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
+  DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
+  DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)" \
+  timeout --kill-after=5 90 unshare -Urnm bash -se <<'PRIVATE'
+set -euo pipefail
+umask 077
+ulimit -c 0
+[[ "$(readlink /proc/self/ns/net)" != "$DOT_TEST_PARENT_NETNS" &&
+   "$(readlink /proc/self/ns/mnt)" != "$DOT_TEST_PARENT_MNTNS" ]]
+PYTHONPATH="$PWD" python3 -sB evidence/local-model/qwen_pinned_compare.py --prepare-loopback
+mount --make-rprivate /
+exec 9<"$PWD"
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mkdir -p /tmp/source /tmp/home /tmp/runtime /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
+mount --no-canonicalize --bind "/proc/$$/fd/9" /tmp/source
+mount -o remount,bind,ro /tmp/source
+cd /tmp/source
+exec 9<&-
+export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/runtime XAUTHORITY=/tmp/xauth DISPLAY=:321
+export GDK_BACKEND=x11 NO_AT_BRIDGE=1 XDG_CACHE_HOME=/tmp/home/.cache
+: >"$XAUTHORITY"
+xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(openssl rand -hex 16)"
+if command -v Xvfb >/dev/null; then
+  Xvfb "$DISPLAY" -screen 0 1280x860x24 -noreset -nolisten tcp -auth "$XAUTHORITY" >/tmp/display.log 2>&1 &
+else
+  cat >/tmp/dummy.conf <<'XCONF'
+Section "Device"
+ Identifier "dummy"
+ Driver "dummy"
+ VideoRam 16384
+EndSection
+Section "Monitor"
+ Identifier "fixture"
+ HorizSync 28.0-96.0
+ VertRefresh 48.0-75.0
+EndSection
+Section "Screen"
+ Identifier "Private"
+ Device "dummy"
+ Monitor "fixture"
+ DefaultDepth 24
+EndSection
+Section "ServerFlags"
+ Option "AutoAddDevices" "false"
+ Option "AutoEnableDevices" "false"
+ Option "AllowEmptyInput" "true"
+EndSection
+XCONF
+  export DISPLAY=127.0.0.1:321
+  xauth -q -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(openssl rand -hex 16)"
+  Xorg ":321" -config /tmp/dummy.conf -logfile /tmp/Xorg.log -nolisten unix -nolisten local -listen tcp -noreset -auth "$XAUTHORITY" >/tmp/display.log 2>&1 &
+fi
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+for _ in {1..50}; do
+  if xdpyinfo >/dev/null 2>&1; then
+    python3 -sB -m evidence.mobile.run_webkit_relay_draft
+    exit 0
+  fi
+  kill -0 "$pid" 2>/dev/null || break
+  sleep .1
+done
+tail -18 /tmp/display.log >&2
+echo 'Private X11 did not start (Xvfb or Xorg with dummy driver required).' >&2
+exit 1
+PRIVATE
