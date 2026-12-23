@@ -2,7 +2,7 @@
 import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from time import monotonic, sleep
 import tkinter as tk
 from tkinter import ttk
@@ -107,6 +107,27 @@ class InstalledMenuReview(TestCase):
         tree, = self.widgets(ttk.Treeview, win)
         self.until(lambda: _SECOND in tree.get_children())
         return win, tree
+
+    def test_os_refused_first_preview_worker_does_not_trap_service_exit(self):
+        def exercise():
+            self.choose(_LEAF)
+            win = self.top("聊天备份预览（只读，未恢复）")
+            start = Thread.start
+            attempts = []
+            def reject_preview(thread):
+                if thread.name.startswith("backup-preview"):
+                    attempts.append(thread)
+                    raise RuntimeError("synthetic native thread capacity exhausted")
+                return start(thread)
+            with patch.object(Thread, "start", reject_preview):
+                self.button("查看会话目录", win).invoke()
+                self.until(lambda: self.widgets(ttk.Label, win, "无法查看这份备份的目录。请重新确认；工作区未更改。"))
+                self.menu.invoke("退出本机服务")
+            self.assertEqual(len(attempts), 1)
+            self.assertFalse(attempts[0].is_alive())
+            self.cat.assert_not_called()
+            self.project.assert_not_called()
+        self.run_desktop(exercise)
 
     def test_review_never_on_in_ordinary_default(self):
         def exercise():

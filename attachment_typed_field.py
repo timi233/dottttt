@@ -6,14 +6,19 @@ model, fallback, or partial answers. Only present-day literal agreement or
 difference across these records is reported, never that one source is right.
 """
 from dataclasses import dataclass, field as private
+from hashlib import sha256
 from io import BytesIO
 import json
 import re
-from xml.etree.ElementTree import fromstring
-from zipfile import ZipFile
+from struct import error as StructError
+from xml.etree.ElementTree import ParseError, fromstring
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZipError
 
 from attachment_typed_sources import (TextLine, WordParagraph, XlsxCell, TypedSourceError,
-                                      pack_sources)
+                                      TypedUnit, _office_units, _pack)
+from attachment_office_sources import _SECTION, _WORD_DEFAULTS, _W, _SPACE
+from docx_evidence import _MAIN, _MC, _known_parts
 from literal_fields import _KEY, _literal_value, _record_parts
 
 
@@ -34,6 +39,131 @@ def _quote(value):
 
 def _label(src):
     return f"附件 {src.slot} · {_quote(src.name)}"
+
+
+@dataclass(frozen=True, slots=True)
+class _WordTableCell:
+    table: int
+    row: int
+    column: int
+
+
+def _stock_table_cells(raw, slot):
+    """Field-only: complete default python-docx package, table-only main body.
+
+    No dependency on a Word engine. Compare exact two-column geometry and the
+    plain text element hierarchy, not a recursive search for some matching rows.
+    TableNormal and document defaults are fixed by the known part digests.
+    """
+    def need(ok):
+        if not ok:
+            raise TypedSourceError("unsupported_layout", slot)
+
+    def node(el, tag, attrs=None):
+        need(el.tag == _W + tag and el.attrib == {_W + k:v for k,v in (attrs or {}).items()}
+             and not (el.text or "").strip() and all(not (c.tail or "").strip() for c in el))
+        return list(el)
+
+    def leaf(el, tag, attrs):
+        need(not node(el, tag, attrs))
+
+    # Caller only enters after the ordinary, bounded parser rejected the DOCX.
+    # Re-run the same validated bounded ZIP/part/relations/XML checks. Never
+    # unpack files or use arbitrary relationship targets or alternate renderers.
+    doc = _known_parts(raw)[_MAIN]
+    with ZipFile(BytesIO(raw)) as z:
+        extra = {n for n in z.namelist() if n.startswith("word/") and n != _MAIN}
+        need(extra == _WORD_DEFAULTS.keys()
+             and all(sha256(z.read(n)).hexdigest() == h for n,h in _WORD_DEFAULTS.items()))
+    need(doc.attrib == {_MC+"Ignorable":"w14 wp14"} and len(doc) == 1
+         and not (doc.text or "").strip() and not (doc[0].tail or "").strip())
+    body = node(doc[0], "body")
+    need(len(body) >= 2)
+    sect = body[-1]
+    need(sect.tag == _W+"sectPr" and len(sect) == len(_SECTION)
+         and not (sect.text or "").strip() and all(not (c.tail or "").strip() for c in sect)
+         and all(k in {_W+"rsidR",_W+"rsidRPr",_W+"rsidSect"} and re.fullmatch("[0-9A-Fa-f]{8}",v)
+                 for k,v in sect.attrib.items()))
+    for el,(tag,attrs) in zip(sect,_SECTION.items()):
+        leaf(el,tag,attrs)
+    for tn, tbl in enumerate(body[:-1],1):
+        parts = node(tbl,"tbl")
+        need(len(parts) >= 4)  # properties, grid, header, at least one record
+        props = node(parts[0],"tblPr")
+        need(len(props) == 2)
+        leaf(props[0],"tblW",{"type":"auto","w":"0"})
+        leaf(props[1],"tblLook",{"firstColumn":"1","firstRow":"1","lastColumn":"0",
+              "lastRow":"0","noHBand":"0","noVBand":"1","val":"04A0"})
+        grid = node(parts[1],"tblGrid")
+        need(len(grid) == 2)
+        for col in grid:
+            leaf(col,"gridCol",{"w":"4320"})
+        for rn,tr in enumerate(parts[2:],1):
+            cells = node(tr,"tr")
+            need(len(cells) == 2)
+            for cn,tc in enumerate(cells,1):
+                content = node(tc,"tc")
+                need(len(content)==2)
+                prop = node(content[0],"tcPr")
+                need(len(prop)==1)
+                leaf(prop[0],"tcW",{"type":"dxa","w":"4320"})
+                chunks = []
+                for run in node(content[1],"p"):
+                    for el in node(run,"r"):
+                        txt = el.text or ""
+                        need(el.tag==_W+"t" and not len(el)
+                             and el.attrib in ({},{_SPACE:"preserve"})
+                             and (not txt or txt.isprintable())
+                             and (txt == txt.strip(" ") or el.attrib == {_SPACE:"preserve"}))
+                        chunks.append(txt)
+                yield TypedUnit(_WordTableCell(tn,rn,cn),"".join(chunks))
+
+
+def _field_units(row, pin, slot):
+    try:
+        yield from _office_units(row,pin,slot)
+        return
+    except TypedSourceError as error:
+        if error.reason != "unsupported_original" or not row[0].lower().endswith(".docx"):
+            raise
+    try:
+        yield from _stock_table_cells(row[1],slot)
+    except TypedSourceError:
+        raise
+    except (ValueError, OSError, KeyError, OverflowError, BadZipFile, ParseError, StructError, ZipError):
+        raise TypedSourceError("unsupported_original",slot) from None
+
+
+def _word_rows(src):
+    # Reader emitted exactly two coordinates per row, including empty cells.
+    for i in range(0,len(src.units),2):
+        a,b = src.units[i:i+2]
+        pos = a.locator
+        if pos.row == 1:
+            if (a.literal,b.literal) not in (("字段","值"),("Field","Value")):
+                raise _Layout
+        else:
+            if not _KEY.fullmatch(a.literal) or a.literal != a.literal.strip():
+                raise _Layout
+            yield a.literal,b.literal,f"正文第 {pos.table} 张表，第 {pos.row} 行（字段第 1 列 / 值第 2 列）"
+
+
+def field_table_batch(names):
+    """Format capability only; never a read grant or substitute for the sealed manifest."""
+    suffixes = {name.lower().rsplit(".",1)[-1] for name in names}
+    return 2 <= len(names) <= 8 and "docx" in suffixes and len(suffixes)>1 and suffixes <= {"txt","docx","xlsx"}
+
+
+def is_field_table(name, raw):
+    """Intake shape check only. No content escapes; full batch rechecked on owner action."""
+    if type(raw) is not bytes or not raw or len(raw)>256*1024:
+        return False
+    digest = sha256(raw).hexdigest()
+    try:
+        src, = _pack(((name,raw,digest),),((name,digest),),lambda row,pin,slot:_stock_table_cells(row[1],slot))
+        return src.format == "docx" and all(_KEY.fullmatch(key) for key,_value,_where in _word_rows(src))
+    except (ValueError,OSError,KeyError,OverflowError,BadZipFile,ParseError,StructError,ZipError):
+        return False
 
 
 def _text_records(src):
@@ -108,7 +238,7 @@ def check_typed_field(field, originals, *, sealed_manifest):
     if type(field) is not str or not _KEY.fullmatch(field) or field != field.strip():
         return FieldCheck("unavailable", "请指定一个完整的原文字段名，不使用模糊匹配。")
     try:
-        sources = pack_sources(originals, sealed_manifest=sealed_manifest)
+        sources = _pack(originals, sealed_manifest, _field_units)
     except TypedSourceError as e:
         if e.reason in ("changed_original", "invalid_original", "incomplete_batch"):
             return FieldCheck("unavailable", "附件与原登记清单不匹配，未生成字段核对结果。")
@@ -117,23 +247,27 @@ def check_typed_field(field, originals, *, sealed_manifest):
 
     issues, confirmed = [], []
     for src in sources:
-        records = _sheet_records(src, originals[src.slot - 1][1]) if src.format == "xlsx" else _text_records(src)
+        word_table = type(src.units[0].locator) is _WordTableCell
+        tabular = word_table or src.format == "xlsx"
+        records = (_word_rows(src) if word_table else _sheet_records(src, originals[src.slot - 1][1])
+                   if src.format == "xlsx" else _text_records(src))
         hits = []
         try:
             for label, literal, where in records:
-                if label != field and src.format == "xlsx" and not literal:
+                if label != field and tabular and not literal:
                     raise _Layout  # unpaired table record; no partial lookup
                 if label == field:
                     value = _literal_value(literal, len(literal.encode()) <= 256, comparison=True)
                     # A sheet value has no field separator/padding. Never strip
                     # a meaningful leading/trailing space to manufacture agreement.
-                    if value and (not value.isprintable() or src.format == "xlsx" and value != literal):
+                    if value and (not value.isprintable() or tabular and value != literal):
                         value = None
                     hits.append((value, where))
         except _Layout:
             issues.append(("unsupported", _label(src) + "：格式不支持。"
                            + ("每张非空工作表须用 A/B 两列文本单元格，首行为「字段 / 值」或「Field / Value」。"
-                              if src.format == "xlsx" else "每个非空行或正文段落都须为「字段：值」。")))
+                              if src.format == "xlsx" else "每张 Word 表须为「字段 / 值」或「Field / Value」两列表。"
+                              if word_table else "每个非空行或正文段落都须为「字段：值」。")))
             continue
         if not hits:
             issues.append(("missing", _label(src) + "：在受支持的字段记录中未找到这个完整字段名。"))

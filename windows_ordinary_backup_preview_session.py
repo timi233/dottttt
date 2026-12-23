@@ -1,47 +1,101 @@
 """One approved, standalone Tk preview lifetime; no default entry or native reader."""
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock, current_thread, get_ident
+import atexit
+from concurrent.futures import Future
+from queue import Empty, SimpleQueue
+from threading import Lock, Thread, get_ident
 
 from windows_ordinary_backup import _BACKUP_NAME
 from windows_ordinary_backup_chat_flow import BackupChatFlow
 from windows_ordinary_backup_preview_provider import BackupPreviewProvider
 
 
-class _ReadPool:
-    """Exactly one dedicated stdlib executor. Its optional worker sees no Tk objects."""
+class _PreviewWorker(Thread):
+    """One identifiable thread. Only the passive read payload crosses into it."""
 
     def __init__(self):
-        self._lock = Lock()
-        self._attempted = self._closed = False
-        self._worker = None
-        # A ThreadPoolExecutor creates no worker until its first submit.
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backup-preview",
-                                        initializer=self._record_worker)
+        super().__init__(name="backup-preview", daemon=True)
+        self.jobs = SimpleQueue()
+        self._exiting = False
 
-    def _record_worker(self):
-        with self._lock:
-            self._worker = current_thread()
+    def stop(self):
+        # The existing running job may own native handles. Only cancel queued jobs.
+        while True:
+            try:
+                job = self.jobs.get_nowait()
+            except Empty:
+                break
+            if job is not None:
+                job[0].cancel()
+        self.jobs.put(None)
+
+    def _shutdown_at_exit(self):
+        self._exiting = True
+        self.stop()
+        if self.ident is not None:
+            self.join()  # Interpreter exit only, never called by Tk.
+
+    @staticmethod
+    def _execute(job):
+        future, fn, args = job
+        if future.set_running_or_notify_cancel():
+            try:
+                result = fn(*args)
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+
+    def run(self):
+        # Match the executor's graceful interpreter exit without involving Tk.
+        try:
+            while (job := self.jobs.get()) is not None:
+                self._execute(job)
+                del job
+        finally:
+            if not self._exiting:
+                atexit.unregister(self._shutdown_at_exit)
+
+
+class _ReadPool:
+    def __init__(self):
+        self._lock = Lock()
+        self._closed = False
+        self._worker = None
 
     def submit(self, fn, *args):
-        # All submissions and close() are serial on the Tk owner thread.
+        # Submit and close are serialized by the owner. Publish the exact Thread
+        # before start, and enqueue no read until start succeeds. A refused start
+        # cannot leave an orphan job for a later explicit selection.
         with self._lock:
             if self._closed:
                 raise RuntimeError("preview session is closed")
-            # Set before submit: a worker which has not yet run its initializer
-            # must not be mistaken for a session which never submitted.
-            self._attempted = True
-        return self._pool.submit(fn, *args)
+            if self._worker is None:
+                worker = self._worker = _PreviewWorker()
+                atexit.register(worker._shutdown_at_exit)
+                try:
+                    worker.start()
+                except BaseException:
+                    worker.stop()
+                    if worker.is_alive():
+                        self._closed = True  # Uncertain start: retire, never reuse.
+                    else:
+                        atexit.unregister(worker._shutdown_at_exit)
+                        self._worker = None
+                    raise
+            future = Future()
+            self._worker.jobs.put((future, fn, args))
+            return future
 
     def close(self):
-        self._pool.shutdown(wait=False, cancel_futures=True)
         with self._lock:
-            self._closed = True
+            if not self._closed:
+                self._closed = True
+                if self._worker is not None:
+                    self._worker.stop()
 
     def closed_and_stopped(self):
-        # Pure observation, including from outside Tk. No join/wait/pumping.
         with self._lock:
-            return (self._closed and (not self._attempted or
-                    (self._worker is not None and not self._worker.is_alive())))
+            return self._closed and (self._worker is None or not self._worker.is_alive())
 
 
 class BackupPreviewSession:

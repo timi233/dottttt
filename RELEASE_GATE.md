@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 7bd9561 同提交跨平台复核
+
+[`7bd9561`](https://github.com/timi233/dottttt/commit/7bd95615ccce03783885b03e51c6ae6fe0d6b34b) 的标准托管作业 **7/8** 通过。[Windows 安装版](https://github.com/timi233/dottttt/actions/runs/51245211889/job/158291028495) 的实际 Edge `test_keyboard_same_focus_after_unsent_and_failed_reply_read` 已通过；Windows 源码与 Ubuntu、Arch 的源码及原生安装包均通过。[Apple silicon 原生 `.app`](https://github.com/timi233/dottttt/actions/runs/51245211692/job/158291028407) 通过普通离线启动与同一会话重开等检查。macOS 源码作业未被托管 arm64 运行器分配，GitHub 记录容量/队列原因；无执行步骤，因此非产品测试失败，也不能算通过。没有改变工作流或重新运行。原生包仍未签名公证或发行，真实设备、真实模型及 Win11 普通用户的工作区门槛不变。
+
 ## 12 月 23 日离线附件核对版本后续验收
 
 [`c4f23cf`](https://github.com/timi233/dottttt/commit/c4f23cfb90d27cea3cbb023416ff611c6bea8523) 的标准托管作业 **5/8** 通过：Windows 源码、Ubuntu 与 Arch 的源码及原生安装包；两项 macOS 作业执行前取消，未验。Windows 安装版作业中，构建、安装、清单及相关附件/模型/键盘步骤通过，但 [Edge 手机页面专项](https://github.com/timi233/dottttt/actions/runs/51240560147/job/158275699474) 的 33 项中 1 项失败，不能计为整个作业通过。新流程将过期发送许可的只读刷新提前至用户点击「继续提问」时；旧测试在此动作之后才开始统计，仍期待下一次发送前再刷新。后续验收分别核对该动作的唯一空 bootstrap，以及之后显式发送、同 ID 重试和读取的准确顺序与焦点；不降低撤权、重复发送或数据范围控制。修正后的 Linux 私有 WebKit 合成回放不能替代新版 Windows Edge 或真机通过证据。

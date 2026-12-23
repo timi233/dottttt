@@ -75,8 +75,8 @@ without joining an active read. A running reader is allowed to return and
 release its resources normally; its result cannot reopen the view.
 `closed_and_stopped()` is a nonblocking observation for an external supervisor:
 false is not proof of cleanup; only successful executor shutdown and the
-recorded worker's actual exit, or shutdown before any submission was attempted,
-give true. A stuck reader can keep a Python process alive; no kill, timeout-
+exact worker's actual exit, or shutdown when no worker ever started,
+give true. The owner records the thread before starting it and queues no read until start succeeds. A rejected native start leaves nothing for later actions to replay. A stuck reader can keep a Python process alive; no kill, timeout-
 as-success, recovery permission, or automatic retry is implied. Keep the
 session handle to observe its lifetime; do not synchronously wait on Tk.
 

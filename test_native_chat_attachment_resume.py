@@ -157,6 +157,51 @@ class NativeChatResume(TestCase):
     close = existing_tk.TestNativeChatAttachments.close
     pick = existing_tk.TestNativeChatAttachments.pick
 
+    def test_no_local_field_entry_rejects_table_in_picker_and_missing_file_picker(self):
+        from test_word_table_offline_field import DOCX_AVAILABLE, stock_table
+        if not DOCX_AVAILABLE:
+            self.skipTest("pinned python-docx writer unavailable")
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                value = stock_table((("字段","值"),("班组","一组")))
+                target = folder/"记录.docx"
+                target.write_bytes(value)
+                with running_service(folder/"resume.sqlite") as port:
+                    control = AssistantAPI(port)
+                    owner = control.request(BASE+"/threads", {"title":"收件"})["id"]
+                    names = (("先收.txt",b"known"),(target.name,value))
+                    registration = {"request_id":"d"*32,"instruction":"核对附件","expected":2,
+                        "files":[{"filename":n,"sha256":sha256(raw).hexdigest()} for n,raw in names]}
+                    task = control.request(thread_path(owner)+"/attachment-batches",registration,source_preview=True)["batch_id"]
+                    control.request(control.path(task)+"/files",{"event_id":"d"*32+":0","filename":names[0][0],
+                                            "data":base64.b64encode(names[0][1]).decode()},source_preview=True)
+                    api = RecordingAPI(port)
+                    # The actual installed Windows window class, not a mocked OS;
+                    # Linux Tk display here does not attest native Windows custody.
+                    app = InstalledWindow(root,api)
+                    self.pump(root,lambda:app.chat_id == owner and not app.active
+                                         and app.attachment_resume.winfo_manager())
+                    self.assertFalse(app._field_table_picker_ready())
+                    with patch("attachment_typed_field.is_field_table",side_effect=AssertionError) as read:
+                        with self.assertRaisesRegex(ClientError,"当前客户端支持的普通 Word 正文"):
+                            read_chat_attachments((target,),())
+                        self.pick(root,app,target)
+                        self.assertIn("当前客户端支持的普通 Word 正文",app.status.get())
+                        self.assertEqual(app.attachment_list.size(),0)
+                        with recorded_native_dialog("tkinter.filedialog.askopenfilenames",return_value=(str(target),)), \
+                             recorded_native_dialog("tkinter.messagebox.askyesno") as consent:
+                            app.attachment_resume.invoke()
+                            self.pump(root,lambda:not app.active)
+                            consent.assert_not_called()
+                        self.assertIn("当前客户端支持的普通 Word 正文",app.status.get())
+                        self.assertEqual(api.writes,[])
+                        self.assertEqual(control.task(task)["ready"],1)
+                        read.assert_not_called()
+        finally:
+            self.close(root,app)
+
     def test_native_reopen_exact_thread_confirm_only_remaining_after_wrong_and_declined(self):
         root, app = self.root(), None
         native_parent = ref(root)

@@ -542,8 +542,13 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             return f'<c r="{col}{r}" t="inlineStr"><is><t>{value}</t></is></c>'
         table = ('<row r="1">'+c('A',1,'字段')+c('B',1,'值')+'</row><row r="2">'
                  +c('A',2,'交接编号')+c('B',2,'Hazel-63')+'</row>')
+        if mode == "word-table":
+            from test_word_table_offline_field import stock_table
+            word_raw = stock_table((("字段","值"),("地区","水桥"),("交接编号","Hazel-63")))
+        else:
+            word_raw = document("交接编号：Hazel-63" if mode != "missing" else "地区：水桥")
         self.stage_files((("交接.txt", "备注：月末\n交接编号：Hazel-63\n".encode(), []),
-                          ("交接.docx", document("交接编号：Hazel-63" if mode != "missing" else "地区：水桥"), []),
+                          ("交接.docx", word_raw, []),
                           ("工作表.xlsx", packed(parts(sheet(table))), [])))
         release, running = Event(), Event()
         if mode == "stale":
@@ -609,7 +614,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                     self.assertNotIn("Hazel-63",text)
                     self.assertIn("附件 2",text)
                 else:
-                    for needle in ("3 份原件均记录为", "Hazel-63","第 2 行","正文第 1 段","字段 A2 / 值 B2"):
+                    word_location = ("正文第 1 张表，第 3 行（字段第 1 列 / 值第 2 列）"
+                                     if mode == "word-table" else "正文第 1 段")
+                    for needle in ("3 份原件均记录为", "Hazel-63","第 2 行",word_location,"字段 A2 / 值 B2"):
                         self.assertIn(needle,text)
                     self.assertNotIn("月末",text)
                     self.assertIn("不判断实际情况",text)
@@ -636,7 +643,29 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertEqual(self.reads,[])
             return True
 
-        self.drive(self.new,self.attach,self.send_task,self.history,task_setup,
+        def pick_table_alone(app):
+            if not app.chat_id:
+                return False
+            with patch("tkinter.filedialog.askopenfilenames",return_value=(self.paths[1],)):
+                app.attach_button.invoke()
+            return True
+
+        def reject_pure(app):
+            self.assertEqual(app.attachment_list.size(),1)
+            app.compose.insert("1.0",self.question)
+            app.send_button.invoke()
+            self.assertIn("未提交任务",app.status.get())
+            self.assertEqual(app.api.tasks(),[])
+            app.compose.delete("1.0","end")
+            app.attachment_list.selection_set(0)
+            app.attachment_list.event_generate("<<ListboxSelect>>")
+            app.update_controls()
+            app.attachment_remove.invoke()
+            self.assertEqual(app.attachment_list.size(),0)
+            return True
+
+        before=(pick_table_alone,reject_pure) if mode=="word-table" else ()
+        self.drive(self.new,*before,self.attach,self.send_task,self.history,task_setup,
                    lambda app:field(app,"cancel"),lambda app:field(app,"invalid"),
                    lambda app:field(app,"check"),result,reopen_empty)
         self.assertEqual(self.reads,[(False,self.task)])
@@ -648,6 +677,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_local_field_action_fresh_mixed_result_without_model(self):
         self.check_offline_field_action("good")
+
+    def test_local_field_action_default_word_table_without_model(self):
+        from test_word_table_offline_field import DOCX_AVAILABLE
+        if not DOCX_AVAILABLE:
+            self.skipTest("pinned python-docx writer unavailable")
+        self.check_offline_field_action("word-table")
 
     def test_local_field_action_missing_word_never_exposes_sibling_values(self):
         self.check_offline_field_action("missing")

@@ -151,8 +151,8 @@ def _ask_field(parent, names):
                 guide = (f"将逐份核对这 {len(self.names)} 个工作簿。每张非空工作表须为 A/B 两列文本，"
                          "首行为「字段 / 值」或「Field / Value」。同一字段在每份原件中仅出现一次。")
             else:
-                guide = ("TXT / Word：每行或每个正文段落为「字段：值」。Excel：A/B 两列文本，"
-                         "首行为「字段 / 值」或「Field / Value」。")
+                guide = ("TXT / Word 段落：每条写成「字段：值」。Word 也支持只含默认两列表的文档；"
+                         "Excel 使用 A/B 两列文本。表格首行须为「字段 / 值」或「Field / Value」。")
             ttk.Label(master,text=guide,wraplength=width).pack(anchor="w")
             ttk.Label(master,text="完整字段名（例如：负责人）").pack(anchor="w",pady=(6,0))
             self.field = ttk.Entry(master, width=chars)
@@ -233,6 +233,14 @@ class ProductEntry:
                                   (app.tabs, "<<NotebookTabChanged>>", lambda _: self.refresh())):
             self.bindings.append((widget, event, widget.bind(event, cb, add="+")))
         self.tick()
+
+    def local_field_intake_ready(self, app):
+        """No content read: does THIS window still own the offline field action?"""
+        from attachment_model_workbench import ProductAttachmentBackend
+        return (current_thread() is main_thread() and not self.closed and self.app is app
+                and getattr(app,"_product_attachment_entry",None) is self
+                and self.field_button is not None and self.field_button.winfo_exists()
+                and type(self.backend) is ProductAttachmentBackend and self.backend._alive())
 
     def selected(self):
         app = self.app

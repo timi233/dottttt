@@ -1160,6 +1160,7 @@ class Workbench:
             raise Problem(409, "已保存的附件无法与这次提交核对，未收件。")
         if index > len(prefix):
             raise Problem(409, "请按确认过的清单顺序添加附件。")
+        return manifest
 
     def upload(self, key, p):
         with self.lock:
@@ -1169,11 +1170,31 @@ class Workbench:
             except (KeyError, ValueError, TypeError, binascii.Error):
                 raise Problem(400, "data 必须是有效的 Base64。") from None
             name = p.get("filename")
-            self._check_inline_attachment(key, scope, p, name, b)
+            registered = self._check_inline_attachment(key, scope, p, name, b)
             if is_xlsx(name):
                 xlsx_file(name, b)
             elif is_docx(name):
-                docx_file(name, b)
+                try:
+                    docx_file(name, b)
+                except Problem as err:
+                    # Only the confirmed first-party mixed batch may store this
+                    # separate field-only format. The model, paragraph and
+                    # phone readers remain unchanged and reject Word tables.
+                    if err.status != 400 or not registered:
+                        raise
+                    from attachment_typed_field import field_table_batch, is_field_table
+                    files = _inline_manifest(registered,len(registered))
+                    if (not field_table_batch(tuple(f["filename"] for f in files)) or
+                            self.db.execute("""SELECT 1 FROM workbench_chat_batch_requests r
+                               JOIN workbench_chat_task_links l ON l.task_id=r.batch_id
+                                    AND l.assistant_thread_id=r.assistant_thread_id
+                               JOIN assistant_threads t ON t.id=l.assistant_thread_id
+                               JOIN batches b ON b.id=r.batch_id AND b.expected=r.expected AND b.scope=?
+                               WHERE r.batch_id=? AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations n
+                                                                  WHERE n.batch_id=r.batch_id)""",
+                                            (_scope_key(scope),key)).fetchone() is None
+                            or not is_field_table(name,b)):
+                        raise
             else:
                 text_file(name, b)
             # No collector can share a scope with another task, even across restarts.

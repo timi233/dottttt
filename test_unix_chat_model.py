@@ -290,6 +290,118 @@ class UnixChatModelNativeTest(unittest.TestCase):
             self.no_calls(seen_model)
         self.assertFalse((self.directory / "model-preferences").exists())
 
+    def check_interleaved_text_receipt(self, *, lose_ack=False):
+        # Stock first-party Send, owned service, actual synthetic HTTP peer.
+        # A succeeds in SQLite even when its returned acknowledgment is lost.
+        thread, other, _prior, _queued = self.seed()
+        entered, release = Event(), Event()
+        stage, op = 0, None
+        marker = "正在 B 会话编辑另一条文字"
+        with model_fixture(entered=entered, release=release) as (provider, records):
+            def drive(seen):
+                nonlocal stage, op
+                app, root = seen["app"], seen["root"]
+                if not app.snapshot:
+                    return False
+                if stage == 0:
+                    if "offer" not in seen:
+                        return False
+                    self.no_calls(records)
+                    self.check_button(seen["offer"], "仅本次启用")
+                    app.activate(thread)
+                    stage = 1
+                elif stage == 1:
+                    if app.active:
+                        return False
+                    if lose_ack:
+                        post = app.api.chat_post
+
+                        def lost(path, payload):
+                            nonlocal op
+                            reply = post(path, payload)
+                            if path == thread_path(thread) + "/turns":
+                                op = payload["id"]
+                                raise ClientError("A 的测试回执在返回窗口前中断。")
+                            return reply
+
+                        app.api.chat_post = lost
+                    self.no_calls(records)
+                    app.compose.insert("1.0", ASK)
+                    app.send_button.invoke()
+                    stage = 2
+                elif stage == 2:
+                    if not entered.is_set():
+                        return False
+                    method, path, body = records.get_nowait()
+                    self.assertEqual((method, path), ("POST", "/v1/chat/completions"))
+                    self.assertEqual(
+                        json.loads(body)["messages"],
+                        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": ASK}],
+                    )
+                    app.activate(other)
+                    stage = 3
+                elif stage == 3:
+                    if any(isinstance(k, tuple) and k[0] == "history" for k in app.active):
+                        return False
+                    self.assertEqual(app.chat_id, other)
+                    self.assertEqual(app.status.get(), "会话已就绪。")
+                    app.activate(thread)
+                    stage = "back-to-A"
+                elif stage == "back-to-A":
+                    if any(isinstance(k, tuple) and k[0] == "history" for k in app.active):
+                        return False
+                    self.assertIn("正在等待本机助手回复", app.status.get())
+                    app.activate(other)
+                    stage = "back-to-B"
+                elif stage == "back-to-B":
+                    if any(isinstance(k, tuple) and k[0] == "history" for k in app.active):
+                        return False
+                    self.assertEqual(app.status.get(), "会话已就绪。")
+                    app.compose.insert("1.0", marker)
+                    app.status.set(marker)
+                    release.set()
+                    stage = 4
+                elif stage == 4:
+                    if "send" in app.active:
+                        return False
+                    self.assertEqual(app.status.get(), marker)
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), marker)
+                    self.assertNotIn(REPLY, app.history.get("1.0", "end-1c"))
+                    self.assertNotIn(ASK, app.history.get("1.0", "end-1c"))
+                    self.assertNotIn(other, app.unacknowledged_turns)
+                    self.no_calls(records)
+                    app.activate(thread)
+                    stage = 5
+                elif stage == 5:
+                    if REPLY not in app.history.get("1.0", "end-1c") or app.active:
+                        return False
+                    self.assertEqual(app.history.get("1.0", "end-1c").count(REPLY), 1)
+                    if lose_ack:
+                        self.assertEqual(app.unacknowledged_turns[thread].operation, op)
+                        self.assertTrue(app.turn_receipt_button.winfo_viewable())
+                        app.turn_receipt_button.invoke()  # status read, never POST
+                    stage = 6
+                else:
+                    if thread in app.unacknowledged_turns or app.active:
+                        return False
+                    self.assertIn(REPLY, app.history.get("1.0", "end-1c"))
+                    self.assertNotIn(marker, app.history.get("1.0", "end-1c"))
+                    self.no_calls(records)
+                    root.quit()
+                    return True
+                return False
+            try:
+                self.run_native(provider, drive)
+            finally:
+                release.set()
+        self.assertEqual(stage, 6)
+
+    def test_late_saved_reply_does_not_replace_other_conversation_notice(self):
+        self.check_interleaved_text_receipt()
+
+    def test_lost_native_ack_is_reconciled_in_originating_conversation(self):
+        self.check_interleaved_text_receipt(lose_ack=True)
+
     def test_fresh_owned_profile_decline_close_and_no_decision_stay_offline(self):
         with model_fixture() as (provider, seen_model):
             for decision in ("decline", "dialog-close", "desktop-close"):
@@ -414,6 +526,70 @@ class UnixChatModelNativeTest(unittest.TestCase):
                 with closing(sqlite3.connect(expected_db.as_uri() + "?mode=ro", uri=True)) as read:
                     self.assertEqual(read.execute("SELECT role,text FROM assistant_messages WHERE thread_id=? ORDER BY rowid",
                                                   (thread,)).fetchall(), [("user", OLD_USER), ("user", ASK)])
+
+    def test_retirement_during_connect_admits_no_http_bytes(self):
+        # Real native launch, approval, composer and real loopback connection.
+        # Hold only the return from TCP connect. The witness never runs a
+        # model, stores a prompt or sends an HTTP response.
+        import socket
+        for condition in ("close", "replace"):
+            with self.subTest(condition=condition), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+                self.path = self.directory / (condition + "-wire.sqlite")
+                thread, _other, _prior, _queued = self.seed()
+                peer.bind(("127.0.0.1", 0))
+                peer.listen(1)
+                peer.settimeout(10)
+                provider = peer.getsockname()[1]
+                connected, release, delivered = Event(), Event(), []
+                real_connect = HTTPConnection.connect
+                phase = []
+
+                def witness():
+                    with peer.accept()[0] as incoming:
+                        incoming.settimeout(10)
+                        delivered.append(len(incoming.recv(1)))
+
+                def held_connect(conn):
+                    real_connect(conn)
+                    if (conn.host, conn.port) == ("127.0.0.1", provider):
+                        connected.set()
+                        if not release.wait(10):
+                            raise TimeoutError("fixture: missed owner decision")
+
+                def drive(seen):
+                    app, root = seen["app"], seen["root"]
+                    if not phase and app.snapshot and seen.get("offer"):
+                        self.check_button(seen["offer"], "仅本次启用")
+                        app.activate(thread)
+                        app.compose.insert("1.0", ASK)
+                        app.chat_only_button.invoke()
+                        phase.append("sent")
+                    elif phase == ["sent"] and connected.is_set():
+                        phase.append(condition)
+                        if condition == "close":
+                            root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                            return True
+                        backup = self.path.with_suffix(".original")
+                        self.path.rename(backup)
+                        # Permissions and contents unchanged; identity differs.
+                        self.path.write_bytes(backup.read_bytes())
+                        self.path.chmod(0o600)
+                        release.set()
+                    elif phase == ["sent", "replace"] and delivered and "send" not in app.active:
+                        root.quit()
+                        return True
+                    return False
+
+                observer = Thread(target=witness, daemon=True)
+                observer.start()
+                try:
+                    with patch.object(HTTPConnection, "connect", held_connect):
+                        self.run_native(provider, drive)
+                finally:
+                    release.set()
+                    observer.join(10)
+                self.assertEqual(phase, ["sent", condition])
+                self.assertEqual(delivered, [0], "HTTP data sent after native owner scope retired")
 
     def test_approved_profile_changed_before_send_goes_offline_without_falling_back(self):
         thread, _other, _prior, _queued = self.seed()

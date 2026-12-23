@@ -26,6 +26,7 @@ from literal_fields import _unsafe
 from record_word_pair import WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES
 
 BASE = "/api/assistant"
+TEXT_SEND_PENDING = "正在等待本机助手回复，可切换标签查看其他内容…"
 TURN_LABELS = {"pending": "消息已保存，尚未开始回复。", "running": "本机正在生成回复。",
                "failed": "消息已保存，但没有生成回复。", "unknown": "没有收到可确认的回复。",
                "expired": "已过恢复期限。", "superseded": "之后已有新消息，不会补插旧回复。"}
@@ -45,6 +46,7 @@ class ChatAttachment:
     filename: str
     data: bytes
     sha256: str
+    field_table: bool = False  # local-only selection capability, not a transport flag
 
     @property
     def manifest(self):
@@ -135,7 +137,7 @@ def resume_chat_attachments(api, candidate, selected):
 
 
 
-def read_chat_attachments(paths, existing):
+def read_chat_attachments(paths, existing, *, field_tables=False):
     """Snapshot only explicitly selected regular files, never send a path."""
     new = []
     seen = {item.source_key for item in existing}
@@ -172,6 +174,7 @@ def read_chat_attachments(paths, existing):
             raise ClientError(f"无法完整读取「{name}」，请选择未在修改的普通文件；未加入这次选择。") from None
         if len(raw) > LIMIT:
             raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
+        field_table = False
         try:
             if suffix == ".xlsx":
                 from xlsx_intake import read_workbook
@@ -183,15 +186,20 @@ def read_chat_attachments(paths, existing):
                 except DocxLimitError as exc:
                     raise ClientError(f"「{name}」超出 Word 正文核对范围：{exc}未加入这次选择。") from None
                 except ValueError:
-                    raise ClientError(f"无法核对「{name}」的 Word 正文。请选择普通正文，不含表格、修订、"
-                                      "隐藏文本或外链的 DOCX；未加入这次选择。") from None
+                    if field_tables is not True:
+                        raise ClientError(f"「{name}」不是当前客户端支持的普通 Word 正文，未加入这次选择。") from None
+                    from attachment_typed_field import is_field_table
+                    if not is_field_table(name,raw):
+                        raise ClientError(f"无法核对「{name}」的 Word 内容。仅支持普通正文，或默认两列字段表；"
+                                          "不支持修订、隐藏文本和外链，未加入这次选择。") from None
+                    field_table = True
             else:
                 text = raw.decode("utf-8-sig")
                 if any(ord(c) < 32 and c not in "\r\n\t" for c in text):
                     raise ValueError()
         except ValueError:
             raise ClientError(f"无法核对「{name}」的文本或 XLSX 内容；未加入这次选择。") from None
-        new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest()))
+        new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest(), field_table))
         seen.add(source_key)
     return tuple(new)
 
@@ -1430,6 +1438,15 @@ class AssistantWindow:
         self.attachment_notice.set(note)
         self._show_attachment_widget(self.attachment_notice_label, bool(note), fill="x", pady=(3, 0))
 
+    def _field_table_picker_ready(self):
+        entry = getattr(self, "_product_attachment_entry", None)
+        if entry is None:
+            return False
+        # Only a genuinely mounted local owner entry can opt this picker in,
+        # never a platform name, HTTP capability flag, or model configuration.
+        from ordinary_attachment_model_entry import ProductEntry
+        return type(entry) is ProductEntry and entry.local_field_intake_ready(self)
+
     def choose_chat_attachments(self):
         from tkinter import filedialog
         identifier = self.chat_id
@@ -1454,8 +1471,12 @@ class AssistantWindow:
         if isinstance(paths, str):
             paths = self.root.tk.splitlist(paths)
         paths = tuple(paths)
+        field_tables = self._field_table_picker_ready()
 
         def ready(new):
+            if any(f.field_table for f in new) and not self._field_table_picker_ready():
+                self.status.set("本机字段核对入口不可用，未加入这次选择。")
+                return
             if new:
                 self.attachment_drafts[identifier] = existing + new
             self.attachment_notices.pop(identifier, None)
@@ -1467,7 +1488,7 @@ class AssistantWindow:
             if self.chat_id == identifier:
                 self.status.set(message)
 
-        self.run("attach-read", lambda: read_chat_attachments(paths, existing), ready,
+        self.run("attach-read", lambda: read_chat_attachments(paths, existing, field_tables=field_tables), ready,
                  on_error=failed, notice="正在读取你选择的文件；尚未提交…")
 
     def remove_chat_attachment(self):
@@ -1531,12 +1552,23 @@ class AssistantWindow:
             files = self.attachment_drafts.get(identifier)
             if not identifier or not files:
                 return
+            if any(f.field_table for f in files):
+                if not self._field_table_picker_ready():
+                    self.status.set("本机字段核对入口不可用；未提交任务。")
+                    return
+                from attachment_typed_field import field_table_batch
+                if not field_table_batch(tuple(f.filename for f in files)):
+                    self.status.set("此类 Word 表须和 TXT 或 XLSX 一起核对字段。请调整附件；未提交任务。")
+                    return
             batch = ChatAttachmentBatch(identifier, text, uuid4().hex, files)
             # The receipt container holds only the task ID returned for THIS
             # frozen request, and is carried across ambiguous retry attempts.
             frozen = batch, []
             self.attachment_pending[identifier] = frozen
         batch, verified_receipt = frozen
+        if any(f.field_table for f in batch.files) and not self._field_table_picker_ready():
+            self.status.set("本机字段核对入口不可用，未续传。")
+            return
         self.attachment_link_version += 1
         self.attachment_notices[identifier] = "正在提交这组附件…"
         self._update_attachment_summary()
@@ -1635,11 +1667,12 @@ class AssistantWindow:
         if not paths or not self._chat_resume_current(candidate, revision):
             return
         paths = tuple(self.root.tk.splitlist(paths) if isinstance(paths, str) else paths)
+        field_tables = self._field_table_picker_ready()
 
         def verify():
             if len(paths) > len(remaining):
                 raise ClientError("请只选择仍缺少的原件，按清单顺序选择。没有上传文件。")
-            files = read_chat_attachments(paths, selected)
+            files = read_chat_attachments(paths, selected, field_tables=field_tables)
             if len(files) != len(paths):
                 raise ClientError("请按顺序选择不同的原文件。没有上传文件。")
             return verified_missing_prefix(candidate, selected, files)
@@ -1683,6 +1716,9 @@ class AssistantWindow:
 
     def _resume_verified_chat_attachments(self, candidate, verified):
         identifier = candidate.thread_id
+        if any(f.field_table for f in verified) and not self._field_table_picker_ready():
+            self.status.set("本机字段核对入口不可用，未续传。")
+            return
         self.attachment_link_version += 1
         self.attachment_notices[identifier] = "只续传本任务尚未收到的原件…"
         self._update_attachment_summary()
@@ -2562,8 +2598,13 @@ class AssistantWindow:
         def show(doc):
             if self.chat_id == identifier and self.history_number == version:
                 self.write_history(doc.get("messages", []))
+                # A text turn in another conversation must not leave its
+                # “waiting for reply” notice on this already loaded history.
+                owner = getattr(self, "_ordinary_send_owner", None)
                 if "send" not in self.active:
                     self.status.set(ready_notice)
+                elif owner is not None:
+                    self.status.set(TEXT_SEND_PENDING if owner == (identifier,) else ready_notice)
         self.run(("history", version), lambda: self.api.request(thread_path(identifier)), show, on_error=on_error)
 
     def _open_intro_memory(self):
@@ -2872,6 +2913,7 @@ class AssistantWindow:
                 return identifier, response
             return identifier, self.api.chat(identifier, text)
         def received(pair):
+            self._ordinary_send_owner = None
             identifier, doc = pair
             proposal_state = doc.get("status")
             if tracked:
@@ -2903,16 +2945,17 @@ class AssistantWindow:
                 self.write_history(doc.get("messages", []))
             elif self.typed.get(initial, "").strip() == text:
                 self.typed.pop(initial, None)
-            result_state = (doc.get("turn") or {}).get("state", "complete")
-            self.status.set("回复已保存至本机会话。" if result_state == "complete" else TURN_LABELS.get(result_state, "请核对回复状态。"))
             if self.chat_id == identifier:
+                result_state = (doc.get("turn") or {}).get("state", "complete")
+                self.status.set("回复已保存至本机会话。" if result_state == "complete"
+                                else TURN_LABELS.get(result_state, "请核对回复状态。"))
                 self.load_tracked_turn(identifier)
             self.refresh()
         def failed(msg):
+            self._ordinary_send_owner = None
             if created and self.chat_id is None:
                 self.chat_id = created[0]
                 self.write_history([], empty="消息状态尚未确认。请先核对本机会话。")
-            self.status.set(msg)
             if tracked:
                 identifier, op = tracked[0]
                 awaiting = _PendingChatTurn(identifier, text, op, raw)
@@ -2922,8 +2965,13 @@ class AssistantWindow:
                     return
                 self.status.set(msg + " 请先核对已存消息或待继续回复，不要重复发送。")
                 self._check_turn_receipt(awaiting)
+            elif self.chat_id == (created[0] if created else initial):
+                self.status.set(msg)
             self.refresh()
-        self.run("send", work, received, on_error=failed, notice="正在等待本机助手回复，可切换标签查看其他内容…")
+        # A tuple distinguishes “first message, no thread yet” from other
+        # send workflows which have their own status/attachment policy.
+        self._ordinary_send_owner = (initial,)
+        self.run("send", work, received, on_error=failed, notice=TEXT_SEND_PENDING)
 
     def mutate(self, area, data):
         def unconfirmed(message=None):

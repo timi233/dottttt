@@ -1,4 +1,6 @@
 """Standalone Tk ownership; real stdlib worker, synthetic readers, no local backups."""
+import subprocess
+import sys
 from threading import Event, Thread, current_thread
 from time import monotonic, sleep
 import tkinter as tk
@@ -97,7 +99,7 @@ class StandalonePreviewSession(TestCase):
 
     def test_pending_initializer_is_not_a_stopped_worker_or_a_reader(self):
         entered, allow = Event(), Event()
-        original = sessions._ReadPool._record_worker
+        original = sessions._PreviewWorker.run
 
         def late_initializer(pool):
             entered.set()
@@ -105,7 +107,7 @@ class StandalonePreviewSession(TestCase):
                 self.expired.set()
             original(pool)
 
-        with patch.object(sessions._ReadPool, "_record_worker", late_initializer):
+        with patch.object(sessions._PreviewWorker, "run", late_initializer):
             s = self.session()
             self.addCleanup(allow.set)
             s._flow.action.invoke()
@@ -118,6 +120,67 @@ class StandalonePreviewSession(TestCase):
             self.wait(s.closed_and_stopped, pump=False)
             self.assertEqual(self.calls, [])
             self.assertEqual(self.errors, [])
+
+    def test_rejected_start_queues_no_read_and_explicit_retry_reads_once(self):
+        s = self.session()
+        v = s._flow
+        with patch.object(Thread, "start", side_effect=RuntimeError("no thread")):
+            v.action.invoke()
+            self.wait(lambda: "请重新确认" in v.note.cget("text"))
+        self.assertEqual(self.calls, [])
+        v.action.invoke()
+        self.wait(lambda: v.tree.get_children() == (A, B))
+        self.assertEqual([r[0] for r in self.calls], [("catalog", "backup-a")])
+        s.close()
+        self.wait(s.closed_and_stopped, pump=False)
+
+    def test_abnormal_start_that_launched_a_worker_never_admits_or_replays_a_read(self):
+        entered, release = Event(), Event()
+        real_start, real_run = Thread.start, sessions._PreviewWorker.run
+        def late(worker):
+            entered.set()
+            if not release.wait(4):
+                self.expired.set()
+            real_run(worker)
+        def uncertain(worker):
+            real_start(worker)
+            raise RuntimeError("launch result lost")
+        s = self.session()
+        self.addCleanup(release.set)
+        with patch.object(Thread, "start", uncertain), patch.object(sessions._PreviewWorker, "run", late):
+            s._flow.action.invoke()
+            self.wait(lambda: "请重新确认" in s._flow.note.cget("text"))
+        self.assertTrue(entered.is_set())
+        s.close()
+        self.assertFalse(s.closed_and_stopped())
+        release.set()
+        self.wait(s.closed_and_stopped, pump=False)
+        self.assertFalse(self.expired.is_set())
+        self.assertEqual(self.calls, [])
+
+    def test_interpreter_exit_drains_an_already_running_read_without_tk(self):
+        # No GUI event loop or test-side join: the source-only process itself exits.
+        script = """
+import atexit, os
+from threading import Event
+from windows_ordinary_backup_preview_session import _ReadPool
+entered, release, done = Event(), Event(), Event()
+def check():
+    if not done.is_set():
+        os._exit(12)
+atexit.register(check)
+def admitted():
+    entered.set()
+    if release.wait(3):
+        done.set()
+pool = _ReadPool()
+pool.submit(admitted)
+assert entered.wait(2)
+atexit.register(release.set)
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script],
+                                capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_exact_choice_uses_one_thread_then_wm_close_retires_it(self):
         s = self.session()

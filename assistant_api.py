@@ -315,7 +315,7 @@ class AssistantAPI:
             return _checked_form(reply, form[0], notes, zh)
         return reply
 
-    def _model_response(self, model, port, prompt):
+    def _model_response(self, model, port, prompt, *, _before_native_write=None):
         data = json.dumps({"model": model, "messages": prompt,
                            "stream": False, "max_tokens": 1536}, ensure_ascii=False).encode()
         if len(data) > BODY_LIMIT:
@@ -337,6 +337,12 @@ class AssistantAPI:
             deadline = threading.Timer(40, expire)
             deadline.daemon = True
             deadline.start()
+            # The native launch or its private DB identity can retire while
+            # connecting. Recheck the very same approved setting at admission
+            # to the HTTP write, without holding the UI owner across network I/O.
+            # A write already admitted cannot be recalled by a later close.
+            if _before_native_write is not None and _before_native_write() is not True:
+                return MODEL_ERROR
             conn.request("POST", "/v1/chat/completions", body=data,
                          headers={"Content-Type": "application/json"})
             response = conn.getresponse()
@@ -445,7 +451,7 @@ class AssistantAPI:
                 reply = self._model_response(setting.name, setting.port, [
                     {"role": "system", "content": SYSTEM},
                     {"role": "user", "content": text},
-                ])
+                ], _before_native_write=lambda: _native_chat.setting() is setting)
                 with _native_chat.completion(self.store):
                     if reply == MODEL_ERROR:
                         return self.store.fail_turn(key, op, attempt, unknown=True)
