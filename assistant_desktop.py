@@ -2678,6 +2678,10 @@ class AssistantWindow:
             self._intro_button = None
 
     def write_history(self, messages, empty=None):
+        archive = getattr(self, "_native_history_archive", None)
+        if archive is not None:
+            archive.invalidate_render()
+        seen = [] if archive is not None and messages and len(messages) <= 500 else None
         if not messages and empty is None:
             self._intro_owner = (self.chat_id,)
             self._refresh_empty_intro()
@@ -2693,9 +2697,19 @@ class AssistantWindow:
             role = speakers.get(m.get("role"), "消息")
             stamp = local_stamp(m.get("created_at"))
             self.history.insert("end", role + ("   " + stamp if stamp else "") + "\n", "speaker")
-            self.history.insert("end", row_text(m) + "\n\n")
+            body = row_text(m)
+            self.history.insert("end", body + "\n\n")
+            if seen is not None:
+                if m.get("thread_id") != self.chat_id:
+                    seen = None
+                elif m.get("role") in ("user", "assistant") and m.get("text") == body:
+                    seen.append((m["role"], body))
+                elif m.get("role") != "system":
+                    seen = None
         self.history.configure(state="disabled")
         self.history.see("end")
+        if seen:
+            archive.rendered(seen)
 
     def new_thread(self):
         from tkinter import simpledialog

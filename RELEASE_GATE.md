@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 da9a451 后续托管复核
+
+[`da9a451`](https://github.com/timi233/dottttt/commit/da9a451839be1d779513a14d8a7bacf68caa3a47) 的标准托管作业 **7/8** 通过：macOS 源码与原生冻结 `.app`、Ubuntu/Arch 源码及原生包、Windows 安装版。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51259217878/job/158337010515) 的常规 1939 项回归、真实 HTTP 和桌面启动步骤通过；固定首写候选仍因 `assistant_store.py` 新结构改变而拒绝启动，不能算作 Windows 标准用户工作区验收。没有改写校验、补跑特殊工作流或发布。Linux 已安装源码载荷逐条模型目标保存/清除的合成验收不是实际模型、真实手机或原生冻结包中该操作的证据。
+
 ## 12 月 23 日 8b2dbe9 后续托管复核
 
 [`8b2dbe9`](https://github.com/timi233/dottttt/commit/8b2dbe9d77ba5b7ba8ec9c199da23e03eb588c42) 截至本轮已验证 **5/8**：Ubuntu/Arch 源码及两套原生包、Windows 安装版均通过；两个 macOS 作业仍排队。Ubuntu 备份计数错误已实际通过 20/20。Windows 源码 [固定首写候选检查](https://github.com/timi233/dottttt/actions/runs/51255893812/job/158326097723) 因 `assistant_store.py` 新 V3 结构改变而拒绝启动旧固定候选；常规源码回归没有断言失败，但不能将整个作业计为通过。现有 Windows 安装候选不含新增 Unix 单条模型入口。两个 Linux 原生包验证了归档模块及离线界面，而不是新增按钮的实际模型请求；私有 Linux 安装源码的独立逐条合成实测见对应验收，不能替真实模型或冻结包的按钮运行证据。

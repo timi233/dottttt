@@ -44,7 +44,7 @@ def _database(value):
 class _OwnedService:
     def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None, desktop_outbound=None, ordinary_text=False):
         self._text_db = db if ordinary_text is True and chat_selection is None and desktop_outbound is None else None
-        self._text_entry = self._text_owner = self._text_ended = None
+        self._text_entry = self._text_owner = self._text_ended = self._archive_entry = None
         self.available = threading.Event()
         self.finished = threading.Event()
         self.server = None
@@ -143,9 +143,27 @@ class _OwnedService:
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             self.close_text()
 
+    def _mount_archive(self, app):
+        # The attachment controls install the final service menu. Append to
+        # that very menubar, only after all ordinary controls have been mounted.
+        owner, entry = self._text_owner, self._text_entry
+        if (sys.platform != "linux" or owner is None or entry is None or entry.app is not app
+                or getattr(app, "_native_text_entry", None) is not entry or not owner._profile()):
+            return
+        from ordinary_history_snapshot import NativeHistorySnapshotSource
+        from ordinary_native_text_entry import NativeHistoryArchiveEntry
+        try:
+            self._archive_entry = NativeHistoryArchiveEntry(
+                app, lambda selected: NativeHistorySnapshotSource(owner, selected=selected), alive=owner._profile)
+        except (OSError, ValueError, RuntimeError, app.tk.TclError):
+            pass  # Failure here cannot disable ordinary text or attachment settings.
+
     def close_text(self):
         if self._text_ended is not None:
             self._text_ended.set()
+        archive, self._archive_entry = self._archive_entry, None
+        if archive is not None:
+            archive.close()
         entry, self._text_entry = self._text_entry, None
         owner, self._text_owner = self._text_owner, None
         try:
@@ -526,6 +544,7 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
                     app._product_attachment_controls = product_controls
                 except (OSError, ValueError, RuntimeError):
                     pass  # A workspace without private ownership stays offline.
+                backend._mount_archive(app)
             # Do not mount transport/owner controls, open any DB, or grant this
             # view pilot provenance. Only borrow this launcher's live store.
             from mobile_desktop_phone_setup import DesktopPhoneContext

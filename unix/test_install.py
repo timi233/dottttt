@@ -413,8 +413,8 @@ from unittest.mock import patch
 base=Path(sys.argv.pop(1)).resolve(); sys.path.insert(0,str(base))
 import unix_frozen_entry as package, unix_launcher, ordinary_native_text_owner as own
 from assistant_store import AssistantStore
-import ordinary_native_text_entry as view
-assert all(Path(mod.__file__).resolve().parent==base for mod in (package,unix_launcher,own,view))
+import ordinary_native_text_entry as view, ordinary_history_archive as archive, ordinary_history_snapshot as snapshot
+assert all(Path(mod.__file__).resolve().parent==base for mod in (package,unix_launcher,own,view,archive,snapshot))
 assert sys.argv==['-c']
 errors=[]; marks=[]; old_loop=tk.Tk.mainloop; old_window=unix_launcher._window
 old_close=own.NativeTextOwner.close; old_pin_close=own.NativeWorkspacePin.close
@@ -441,6 +441,19 @@ def snapshot(root,port,**kw):
             assert type(entry) is view.NativeTextEntry and type(entry.owner) is own.NativeTextOwner
             assert entry.button.winfo_viewable() and entry.button.cget('text')=='本机模型目标…'
             assert entry.dialog is None and not hasattr(app,'_owned_window_identity')
+            # On a stock first launch these must coexist on the *visible* menubar:
+            # merely constructing a codec or creating a subsequently replaced menu isn't usable.
+            bar=root.nametowidget(str(root.cget('menu')))
+            cascades=[(str(bar.entrycget(i,'label')),root.nametowidget(str(bar.entrycget(i,'menu'))))
+                      for i in range((bar.index('end') or 0)+1) if bar.type(i)=='cascade']
+            for section, required in (('聊天存档',('导出当前聊天记录…','打开聊天存档（只读）…')),
+                                      ('本机服务',('本机模型设置…',))):
+                matches=[menu for label,menu in cascades if label==section]
+                assert len(matches)==1,(section,[label for label,_ in cascades])
+                menu=matches[0]
+                labels=[str(menu.entrycget(i,'label')) for i in range((menu.index('end') or 0)+1)
+                        if menu.type(i)=='command']
+                assert all(labels.count(label)==1 for label in required),(section,labels)
             entry.button.invoke()
             assert entry.dialog.title()=='本机模型目标' and entry.offer is None
             assert (entry.model_var.get(), entry.port_var.get()) == ('','')
@@ -732,6 +745,7 @@ print('installed-no-argument-native-text-offline')
         # Synthetic old-format manager with the former 96-file cap and no
         # capacity declaration. Its own installed payload fits that cap.
         text = text.replace("MAX_RELEASE_FILES = 112\n", "").replace("MAX_RELEASE_FILES", "96")
+        text = text.replace("    ordinary_history_archive ordinary_history_snapshot\n", "")
         text = text.replace("    ordinary_native_text_entry ordinary_native_text_owner\n", "")
         text = text.replace("    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench\n"
             "    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence\n"

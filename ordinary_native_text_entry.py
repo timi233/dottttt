@@ -498,3 +498,268 @@ class NativeTextEntry:
             pass
         if getattr(a, "_ordinary_native_text", None) is self:
             a._ordinary_native_text = None
+
+
+class NativeHistoryArchiveEntry:
+    """Explicit Linux-only native archive UI; never a chat input or a restore path."""
+    def __init__(self, app, source_factory, *, alive):
+        import sys
+        if sys.platform != "linux":
+            raise ValueError("此平台尚未核对本地卷与权限，不启用存档文件读写。")
+        self.app, self.alive = app, alive
+        self.closed = False
+        self.review = self.viewer = self.visible = self.busy = None
+        self.serial = 0
+        self._source_factory = source_factory
+        root, tk = app.root, app.tk
+        menuname = str(root.cget("menu"))
+        self.created_bar = not menuname
+        self.bar = root.nametowidget(menuname) if menuname else tk.Menu(root, tearoff=False)
+        self.menu = tk.Menu(self.bar, tearoff=False)
+        self.menu.add_command(label="导出当前聊天记录…", command=self.export)
+        self.menu.add_command(label="打开聊天存档（只读）…", command=self.open_file)
+        self.bar.add_cascade(label="聊天存档", menu=self.menu)
+        if self.created_bar:
+            root.configure(menu=self.bar)
+        self._destroy_bind = root.bind("<Destroy>", self._destroyed, add="+")
+        app._native_history_archive = self
+
+    def _destroyed(self, event):
+        if event.widget is self.app.root:
+            self.close()
+
+    def _live(self):
+        if self.closed:
+            return False
+        try:
+            return (self.app.root.winfo_exists() and self.alive() is True
+                    and getattr(self.app, "_native_history_archive", None) is self)
+        except (self.app.tk.TclError, OSError, RuntimeError, ValueError):
+            return False
+
+    def invalidate_render(self):
+        self.serial += 1
+        self.visible = None
+
+    def rendered(self, entries):
+        # Called only after the stock text widget displayed exactly those
+        # bodies. No result cards, fallback fields, timestamps or system text.
+        a = self.app
+        if self._live() and 0 < len(entries) <= 500 and a.chat_id:
+            self.visible = (a.chat_id, a._attachment_selection_revision, tuple(entries))
+
+    def _nontext(self):
+        a, thread = self.app, self.app.chat_id
+        return bool(thread and (a.attachment_history_rows or a.attachment_links.get(thread)
+                    or a.attachment_drafts.get(thread) or thread in a.attachment_pending
+                    or a.attachment_resume_rows.get(thread) or a.chat_proposals or a.tracked_turn
+                    or a.unacknowledged_turns.get(thread) or "send" in a.active))
+
+    def selection(self):
+        if not self._live() or self.visible is None or self._nontext():
+            return None
+        a = self.app
+        thread, visit, rows = self.visible
+        try:
+            if (a.tabs.select() != str(a.chat_tab) or a.history.cget("state") != "disabled"
+                    or not a._thread_visit_current(thread, visit)):
+                return None
+            selected, = a.threads.curselection()
+            title = a.thread_rows[selected].get("title")
+            # Never expose an unseen tail of a shortened title or silently
+            # replace the true title with a clipped/skipped display string.
+            if (type(title) is not str or not 0 < len(title) <= 160
+                    or not title.isprintable() or a.chat_title.get() != title):
+                return None
+            return (thread, self.serial, title, rows)
+        except (self.app.tk.TclError, IndexError, TypeError, ValueError):
+            return None
+
+    def _available(self):
+        if not self._live() or self.busy is not None:
+            return False
+        for win in (self.review, self.viewer):
+            if win is not None:
+                win.lift()
+                return False
+        return True
+
+    def export(self):
+        if not self._available():
+            return
+        a = self.app
+        if self._nontext():
+            a.status.set("本版只导出纯文字会话；这段会话含附件、任务、提议或未完成的回复，未导出。")
+            return
+        scope = self.selection()
+        if scope is None:
+            a.status.set("请选择已完整显示标题及文字的会话；空会话、截断标题和未读完整的聊天不能导出。")
+            return
+        win = self.review = a.tk.Toplevel(a.root)
+        win.title("导出当前聊天记录")
+        win.transient(a.root)
+        win.protocol("WM_DELETE_WINDOW", self._close_review)
+        win.bind("<Escape>", lambda _event: self._close_review())
+        win.bind("<Destroy>", lambda event: self._lost(win, "review") if event.widget is win else None)
+        body = a.ttk.Frame(win, padding=14)
+        body.pack(fill="both", expand=True)
+        for line in (f"当前会话：{scope[2]}（{len(scope[3])} 条文字）",
+                     "仅复制当前会话已显示的用户原话和助手回复。不导出附件、系统记录、设置或授权。",
+                     "这是未加密的明文文件。正文中已有的私人信息也会保留，请选择只有获准人员能访问的位置。",
+                     "这不是工作区备份，不能恢复或续聊。只创建新文件，不覆盖已有文件。"):
+            a.ttk.Label(body, text=line, wraplength=445, justify="left").pack(anchor="w", fill="x", pady=(2, 5))
+        bar = a.ttk.Frame(body)
+        bar.pack(fill="x", pady=(6, 0))
+        a.ttk.Button(bar, text="另存为…", command=lambda: self._save(win, scope)).pack(side="right")
+        cancel = a.ttk.Button(bar, text="取消", command=self._close_review)
+        cancel.pack(side="right", padx=(0, 6))
+        cancel.focus_set()
+        win.grab_set()
+
+    def _lost(self, win, which):
+        if getattr(self, which) is win:
+            setattr(self, which, None)
+
+    def _close_review(self):
+        win, self.review = self.review, None
+        if win is not None:
+            win.destroy()
+
+    def _save(self, win, scope):
+        if self.busy is not None or self.review is not win or not self._live():
+            return
+        a = self.app
+        if self.selection() != scope:
+            self._close_review()
+            a.status.set("原会话或可见内容已变化，没有导出。")
+            return
+        from tkinter import filedialog
+        from ordinary_history_archive import encode_history, write_archive
+        token = self.busy = object()
+        source = None
+        try:
+            path = filedialog.asksaveasfilename(
+                parent=win, title="另存聊天存档（勿覆盖已有文件）", initialfile="聊天存档.json",
+                defaultextension=".json", filetypes=[("聊天存档", "*.json")], confirmoverwrite=False)
+            if not self._live() or self.review is not win or self.busy is not token:
+                return
+            if not path:
+                a.status.set("已取消导出，没有写入文件。")
+                return
+            if self.selection() != scope:
+                a.status.set("原会话或可见内容已变化，没有导出。")
+                return
+            source = self._source_factory(self.selection)
+            try:
+                snap = source.capture()
+            except (ValueError, OSError, sqlite3.Error):
+                a.status.set("未能核对完整的纯文字会话。有关联附件、提议、未完成操作或超限记录时不能导出。")
+                return
+            if (snap.title != scope[2] or snap.messages != scope[3] or self.selection() != scope):
+                raise ValueError()
+            try:
+                data = encode_history(snap.title, snap.messages)
+            except ValueError:
+                a.status.set("标题或正文不符合纯文字存档格式，或超过大小限制。没有截断或写入文件。")
+                return
+            if not source.current(snap) or self.selection() != scope:
+                a.status.set("原会话、工作区或可见内容已变化，没有创建存档。")
+                return
+            # Synchronous, codec-capped operation, no Tk reentry between
+            # final scope check and exclusive no-overwrite publication.
+            write_archive(path, data)
+            a.status.set(f"已创建明文存档（{len(snap.messages)} 条）；原会话未改变。")
+        except FileExistsError:
+            if self._live():
+                a.status.set("目标已存在，未覆盖。请重新选择一个新文件名。")
+        except (a.tk.TclError, OSError, ValueError, RuntimeError, sqlite3.Error):
+            if self._live():
+                a.status.set("未能确认导出成功。请核对选中会话、目标目录权限与存档限制。")
+        finally:
+            if source is not None:
+                source.close()
+            if self.busy is token:
+                self.busy = None
+            if self.review is win:
+                self._close_review()
+
+    def open_file(self):
+        if not self._available():
+            return
+        a = self.app
+        visit = (a.chat_id, a._attachment_selection_revision, a.tabs.select())
+        from tkinter import filedialog
+        from ordinary_history_archive import read_archive
+        token = self.busy = object()
+        def current():
+            return (self._live() and self.busy is token and a.root.winfo_viewable() and visit ==
+                    (a.chat_id, a._attachment_selection_revision, a.tabs.select()) and
+                    (a._thread_visit_current(visit[0], visit[1]) if visit[0] else not a.threads.curselection()))
+        try:
+            path = filedialog.askopenfilename(parent=a.root, title="选择要只读查看的聊天存档",
+                                               filetypes=[("聊天存档", "*.json")])
+            if not path or not current():
+                return
+            title, messages = read_archive(path)
+            if current():
+                self._view(title, messages)
+        except (a.tk.TclError, OSError, ValueError, RuntimeError):
+            if self._live():
+                a.status.set("未能只读打开：请选择受支持且完整的本机聊天存档；不会修改当前会话。")
+        finally:
+            if self.busy is token:
+                self.busy = None
+
+    def _view(self, title, messages):
+        from tkinter.scrolledtext import ScrolledText
+        a = self.app
+        win = self.viewer = a.tk.Toplevel(a.root)
+        win.title("聊天存档 · 只读")
+        win.transient(a.root)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.bind("<Destroy>", lambda event: self._lost(win, "viewer") if event.widget is win else None)
+        body = a.ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        a.ttk.Label(body, text="外部明文文件可能被改动，不证明作者身份或内容真实。仅供阅读；"
+                    "不会导入、续聊、连接模型或执行其中的内容。", wraplength=475,
+                    justify="left").pack(anchor="w", fill="x")
+        a.ttk.Button(body, text="关闭", command=win.destroy).pack(side="bottom", anchor="e", pady=(6, 0))
+        text = ScrolledText(body, width=50, height=13, wrap="word", exportselection=False,
+                            takefocus=True, undo=False)
+        text.pack(fill="both", expand=True, pady=(6, 0))
+        text.tag_configure("heading", font="TkHeadingFont", spacing1=5)
+        text.tag_configure("body", lmargin1=12, lmargin2=12)
+        text.insert("end", title + "\n", "heading")
+        for role, message in messages:
+            text.insert("end", ("用户" if role == "user" else "助手") + "\n", "heading")
+            text.insert("end", message + "\n\n", "body")
+        text.configure(state="disabled")
+        text.yview_moveto(0)
+        win.grab_set()
+        text.focus_set()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.visible = self.busy = None
+        self._source_factory = None
+        a = self.app
+        if getattr(a, "_native_history_archive", None) is self:
+            a._native_history_archive = None
+        try:
+            a.root.unbind("<Destroy>", self._destroy_bind)
+            self._close_review()
+            if self.viewer is not None:
+                self.viewer.destroy()
+            for i in range(int(self.bar.index("end")) + 1) if self.bar.index("end") is not None else ():
+                if self.bar.type(i) == "cascade" and str(self.bar.entrycget(i, "menu")) == str(self.menu):
+                    self.bar.delete(i)
+                    break
+            self.menu.destroy()
+            if self.created_bar and self.bar.index("end") is None:
+                a.root.configure(menu="")
+                self.bar.destroy()
+        except a.tk.TclError:
+            pass
