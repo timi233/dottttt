@@ -121,6 +121,39 @@ class ProductAttachmentBackend:
         except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
             return "unavailable"
 
+    def field_preview(self, thread, task, revision):
+        self._field_offer = None
+        if current_thread() is not main_thread() or not self._alive():
+            return None
+        from attachment_model_owner import native_field_preview
+        try:
+            self._field_offer = native_field_preview(self._wb, thread, task, revision)
+            return self._field_offer
+        except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+            return None
+
+    def field_material(self, offer):
+        # Only a field explicitly entered on this exact stock native view.
+        # No HTTP, model permission or durable record, including on success.
+        if (current_thread() is not main_thread() or offer is None or
+                offer is not getattr(self, "_field_offer", None) or not self._alive()):
+            return None
+        self._field_offer = None
+        from attachment_model_owner import native_field_material
+        try:
+            return native_field_material(self._wb, offer)
+        except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+            return None
+
+    def field_unchanged(self, offer, stamp):
+        if current_thread() is not main_thread() or not self._alive():
+            return False
+        from attachment_model_owner import native_field_unchanged
+        try:
+            return native_field_unchanged(self._wb, offer, stamp)
+        except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+            return False
+
     def setup_needed(self):
         return (self._alive() and self._config is None and not self._retired_config
                 and self._snapshot.status in ("missing", "offline", "configured"))

@@ -5,8 +5,9 @@ cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
+  expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
-  *) echo 'expected relay-draft, matching-originals or attachment-read-retry' >&2; exit 2 ;;
+  *) echo 'expected relay-draft, matching-originals, expired-followup or attachment-read-retry' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
   DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" \

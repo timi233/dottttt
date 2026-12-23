@@ -227,6 +227,21 @@ def details(t, *, word_available=False):
     return "\n".join(lines)
 
 
+def _workbench_text_traversal(widget):
+    """Tab moves to another control, never appending an invisible tab to a task."""
+    def move(event, reverse=False):
+        current = event.widget
+        target = current.tk_focusPrev() if reverse else current.tk_focusNext()
+        if target is not None:
+            target.focus_set()
+        return "break"
+
+    widget.bind("<Tab>", move)
+    widget.bind("<Shift-Tab>", lambda event: move(event, True))
+    if widget.tk.call("tk", "windowingsystem") == "x11":
+        widget.bind("<ISO_Left_Tab>", lambda event: move(event, True))
+
+
 class Desktop:
     word_available = False
 
@@ -296,6 +311,7 @@ class Desktop:
         authoring.bind("<Configure>", fit_examples)
 
         self.prompt = tk.Text(form, height=3, width=20, wrap="word", undo=True)
+        _workbench_text_traversal(self.prompt)
         self.prompt.pack(fill="x", pady=4)
         self.text_only = tk.BooleanVar(value=False)
         ttk.Checkbutton(form, text="纯文本任务（需本地模型，不收附件）", variable=self.text_only,
@@ -325,7 +341,8 @@ class Desktop:
         self.add_btn.pack(side="left")
         self.start_btn = ttk.Button(actions, text="开始处理", command=self.start)
         self.start_btn.pack(side="left", padx=6)
-        self.output = ScrolledText(right, wrap="word", height=8, width=20, padx=8, pady=8)
+        self.output = ScrolledText(right, wrap="word", height=8, width=20, padx=8, pady=8, takefocus=True)
+        _workbench_text_traversal(self.output)
         self.output.pack(fill="both", expand=True)
         self._painted_output = None
         self.status = tk.StringVar(value="正在连接本机服务…")
@@ -441,7 +458,8 @@ class Desktop:
             ttk.Label(popup, text=f"附件 {index + 1} / {len(files)} · {name}",
                       wraplength=560).pack(anchor="w", padx=10, pady=6)
             ttk.Label(popup, text="已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
-            view = ScrolledText(popup, wrap="word", padx=6, pady=6)
+            view = ScrolledText(popup, wrap="word", padx=6, pady=6, takefocus=True)
+            _workbench_text_traversal(view)
             line_entry = None
             if text and Path(name).suffix.lower() in (".txt", ".log", ".md"):
                 # These are LF-delimited original records, not wrapped display

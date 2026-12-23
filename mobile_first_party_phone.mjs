@@ -67,7 +67,7 @@ const button = document.getElementById('connection-action');
 const pairLink = document.getElementById('connection-pair');
 const guide = document.getElementById('connection-guide');
 const composer = mountMobileConversationComposer(root, {
-  prepareNewMessage: coordinated ? recheckContinuation : undefined,
+  prepareNewMessage: recheckContinuation,
   onReturnToEditor: coordinated ? (key, canSend) => {
     if (key === 'again' && link) link.recovering = null;
     render(key !== 'revise' ? 'ready' : canSend ? 'relayDraft' : 'relayDraftHeld');
@@ -941,14 +941,17 @@ const canContinue = current => current.operation ? current.operation.ordinaryRel
 
 async function recheckContinuation() {
   const current = link;
-  if (!current || !canContinue(current)) return false;
+  if (!current || (coordinated && !canContinue(current))) return false;
   // A normal same-page confirmed ACK needs no extra check. After an
   // unconfirmed ACK or cold recovery, recheck the existing scope before
   // dropping the shown reply or opening a new editor.
   const operation = current.operation;
   const recoveryId = operation ? (operation.replyAckPending ? operation.id : null)
     : current.recovering?.operation_id;
-  if (!recoveryId) return true;
+  // A long read can outlast the direct phone's SEND proof. Keep the
+  // displayed reply until an empty bootstrap confirms this exact conversation,
+  // instead of letting the person compose a draft that cannot be delivered.
+  if (!recoveryId && (coordinated || live(current.send))) return true;
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');
@@ -973,6 +976,7 @@ async function recheckContinuation() {
   current.send = refreshed.send;
   current.reply = refreshed.reply;
   current.ack = refreshed.ack;
+  if (!coordinated) render('ready');
   return true;
 }
 

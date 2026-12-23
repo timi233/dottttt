@@ -2108,7 +2108,7 @@ class AssistantWindow:
         index = self.panels[key][2].curselection()
         return rows[index[0]] if index and index[0] < len(rows) else None
 
-    def fill_panel(self, key):
+    def fill_panel(self, key, *, locally_deleted_memory=None):
         frame, title, box, detail = self.panels[key]
         rows = self.snapshot.get(key) or []
         previous = getattr(box, "_focus_id", None)
@@ -2131,8 +2131,12 @@ class AssistantWindow:
                 selected_visible = bool(selected and box.bbox(selected[0]))
             box._row_ids = [row_id(r) for r in rows]
         box.delete(0, "end")
-        # A disappeared alert must not transfer a second click to its neighbor.
-        choice = None if searching or (key == "alerts" and previous is not None) else 0
+        # A background removal must not hand an edit/delete button to another
+        # memory, even if its abbreviated label looks identical. Only a confirmed
+        # local delete of the exact current selection may advance the list.
+        hold_memory = (key == "memory" and previous is not None and previous != locally_deleted_memory
+                       and (previous == "" or all(row_id(r) != previous for r in self.snapshot.get("memory", ()))))
+        choice = None if searching or hold_memory or (key == "alerts" and previous is not None) else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -2152,6 +2156,8 @@ class AssistantWindow:
             if key == "followups":
                 box.activate(choice)
                 box.see(choice)
+        if hold_memory and choice is None:
+            box._focus_id = ""  # Retain a lost selection across polls until the owner picks.
         self.panel_detail(key)
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
         if key == "followups":
@@ -2163,7 +2169,8 @@ class AssistantWindow:
     def panel_detail(self, key):
         _, _, box, detail = self.panels[key]
         row = self.selected_record(key)
-        box._focus_id = row_id(row) if row else None
+        waiting_memory = key == "memory" and getattr(box, "_focus_id", None) == ""
+        box._focus_id = row_id(row) if row else ("" if waiting_memory else None)
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             for button in self._memory_buttons:
@@ -2171,6 +2178,8 @@ class AssistantWindow:
             if not row and self._memory_query.get().strip():
                 value = ("请选择一条匹配的记忆。" if self._memory_rows
                          else "没有匹配的记忆。可以换个关键词，或清除查找。")
+            elif not row and waiting_memory and self._memory_rows:
+                value = "请选择一条记忆，再编辑或删除。"
         if row and key == "reminders":
             value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
         if key == "alerts":
@@ -2911,7 +2920,7 @@ class AssistantWindow:
             rows = [receipt, *rows]
         self._memory_revision += 1
         self.snapshot["memory"] = rows
-        self.fill_panel("memory")
+        self.fill_panel("memory", locally_deleted_memory=identifier if deleting else None)
         self.status.set("记忆已删除。" if deleting else "记忆已更新。" if requested else "记忆已保存。")
         return True
 

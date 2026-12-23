@@ -529,3 +529,131 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,check)
         self.assertEqual(len(self.posts()),1)
         self.assertEqual(self.attempts(),[(self.task,"received")])
+
+    def check_offline_field_action(self, mode):
+        # Three new originals, including two different formats sharing one stem.
+        # Use the real ordinary stock app/SQLite and retain a loopback trap for
+        # any (forbidden) model POST. Either missing config or explicitly off.
+        from threading import Event
+        from attachment_typed_field import check_typed_field
+        prefs = LocalModelPreferences(self.folder)
+        prefs.save(None, checked=prefs.load(), confirmed=True)
+        def c(col, r, value):
+            return f'<c r="{col}{r}" t="inlineStr"><is><t>{value}</t></is></c>'
+        table = ('<row r="1">'+c('A',1,'字段')+c('B',1,'值')+'</row><row r="2">'
+                 +c('A',2,'交接编号')+c('B',2,'Hazel-63')+'</row>')
+        self.stage_files((("交接.txt", "备注：月末\n交接编号：Hazel-63\n".encode(), []),
+                          ("交接.docx", document("交接编号：Hazel-63" if mode != "missing" else "地区：水桥"), []),
+                          ("工作表.xlsx", packed(parts(sheet(table))), [])))
+        release, running = Event(), Event()
+        if mode == "stale":
+            def wait_field(*args, **kw):
+                running.set()
+                if not release.wait(3):
+                    raise RuntimeError("controlled pause exceeded")
+                return check_typed_field(*args, **kw)
+            self.enterContext(patch("attachment_typed_field.check_typed_field",new=wait_field))
+            self.addCleanup(release.set)
+
+        def field(app, action):
+            entry = app._product_attachment_entry
+            if not entry.field_button.winfo_viewable():
+                return False
+            # Drive the actual modal field input rather than invoking a backend.
+            witness = []
+            def respond():
+                dlg, = [v for v in app.root.winfo_children()
+                        if v.winfo_class()=="Toplevel" and v.title()=="逐份核对原文字段"]
+                witness.append((dlg.winfo_width(),dlg.winfo_height()))
+                if action == "cancel":
+                    self.fixture.click(dlg,"取消")
+                    return
+                dlg.field.insert(0,"交接编号" if action != "invalid" else "哪份比较新？")
+                if mode == "corrupt" and action == "check":
+                    # Digest pinned, length unchanged; never return the old field
+                    # or accept a new value found by unchecked raw SQL/path access.
+                    with closing(sqlite3.connect(self.db)) as db:
+                        raw, = db.execute("SELECT content FROM files WHERE filename='交接.txt'").fetchone()
+                        db.execute("UPDATE files SET content=? WHERE filename='交接.txt'",
+                                   (raw.replace(b"Hazel-63",b"Hazel-91"),))
+                        db.commit()
+                self.fixture.click(dlg,"只在本机核对")
+            app.root.after(50, respond)
+            entry.field_button.invoke()
+            self.assertEqual(len(witness),1)
+            self.assertGreater(witness[0][0],80)
+            self.assertLessEqual(witness[0][0],app.root.winfo_screenwidth())
+            self.assertFalse(entry.dialog)
+            if action in ("cancel","invalid"):
+                self.assertEqual(self.reads,[])
+                self.assertEqual(self.posts(),[])
+            return True
+
+        def result(app):
+            text = app.attachment_card.get("1.0","end-1c")
+            if mode == "stale":
+                if not running.is_set():
+                    return False
+                app.toggle_attachment_history()
+                release.set()
+                self.assertFalse(app.attachment_history_open)
+                self.assertNotIn("Hazel-63",app.attachment_card.get("1.0","end-1c"))
+            elif mode=="corrupt":
+                self.assertIn("暂无法核实",text)
+                self.assertNotIn("Hazel-",text)
+            else:
+                if "本机原文字段核对 · 未调用模型" not in text:
+                    return False
+                if mode=="missing":
+                    self.assertIn("不显示部分值",text)
+                    self.assertNotIn("Hazel-63",text)
+                    self.assertIn("附件 2",text)
+                else:
+                    for needle in ("3 份原件均记录为", "Hazel-63","第 2 行","正文第 1 段","字段 A2 / 值 B2"):
+                        self.assertIn(needle,text)
+                    self.assertNotIn("月末",text)
+                    self.assertIn("不判断实际情况",text)
+                    app.toggle_attachment_history()
+                    self.assertNotIn("Hazel-63",app.attachment_card.get("1.0","end-1c"))
+            self.assertEqual(self.posts(),[])
+            self.assertEqual(self.attempts(),[])
+            self.assertEqual(app.api.task(self.task)["result"],self.ordinary_result)
+            return True
+
+        def reopen_empty(app):
+            if mode != "stale":
+                return True
+            if not app.attachment_history_open:
+                app.toggle_attachment_history()
+            self.assertNotIn("Hazel-63",app.attachment_card.get("1.0","end-1c"))
+            return True
+
+        def task_setup(app):
+            # Fingerprints/metadata may be inspected to show the field action;
+            # the first-party protected reader is never called before submit.
+            if not app._product_attachment_entry.field_button.winfo_viewable():
+                return False
+            self.assertEqual(self.reads,[])
+            return True
+
+        self.drive(self.new,self.attach,self.send_task,self.history,task_setup,
+                   lambda app:field(app,"cancel"),lambda app:field(app,"invalid"),
+                   lambda app:field(app,"check"),result,reopen_empty)
+        self.assertEqual(self.reads,[(False,self.task)])
+        self.assertEqual((self.posts(),self.attempts()),([],[]))
+        with closing(sqlite3.connect(self.db)) as db:
+            dump="\n".join(db.iterdump())
+            self.assertNotIn("本机原文字段核对",dump)
+            self.assertNotIn("原件均记录为",dump)
+
+    def test_local_field_action_fresh_mixed_result_without_model(self):
+        self.check_offline_field_action("good")
+
+    def test_local_field_action_missing_word_never_exposes_sibling_values(self):
+        self.check_offline_field_action("missing")
+
+    def test_local_field_action_changed_bytes_rejected(self):
+        self.check_offline_field_action("corrupt")
+
+    def test_local_field_action_late_result_does_not_reappear(self):
+        self.check_offline_field_action("stale")

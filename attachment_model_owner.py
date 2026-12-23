@@ -228,6 +228,32 @@ def source_eligibility(wb, thread, task, revision):
         return "unavailable"
 
 
+def _field_receipt(wb, thread, task, revision):
+    """Sealed first-party registration only. Mixed exact-field lookup is local."""
+    check(type(thread) is str and _ID.fullmatch(thread) and type(task) is str and _ID.fullmatch(task)
+          and type(revision) is int and revision >= 0)
+    rid, question, pins = _inspect_sources(wb, thread, task)
+    check(len({name.lower().rsplit(".", 1)[-1] for name, _, _ in pins}) > 1)
+    return Receipt(thread, task, rid, revision, question, tuple((n,h) for n,_,h in pins), "field/read")
+
+
+def native_field_preview(wb, thread, task, revision):
+    with _workbench_snapshot(wb):
+        return _field_receipt(wb, thread, task, revision)
+
+
+def native_field_material(wb, observed):
+    with _workbench_snapshot(wb) as db:
+        check(_field_receipt(wb, observed.thread, observed.task, observed.revision) == observed)
+        return originals(wb, observed), _version(db)
+
+
+def native_field_unchanged(wb, observed, stamp):
+    with _workbench_snapshot(wb) as db:
+        return (_version(db) == stamp and
+                _field_receipt(wb, observed.thread, observed.task, observed.revision) == observed)
+
+
 def _metadata(wb, s):
     rid, q, pins = _inspect_sources(wb, s.thread_id, s.task_id)
     return (Receipt(s.thread_id,s.task_id,rid,s.selection_generation,q,tuple((n,d) for n,_,d in pins),

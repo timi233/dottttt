@@ -652,7 +652,7 @@ class InstallerTests(unittest.TestCase):
         text = text.replace("MAX_RELEASE_FILES = 112\n", "").replace("MAX_RELEASE_FILES", "96")
         text = text.replace("    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench\n"
             "    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence\n"
-            "    attachment_office_sources attachment_typed_sources attachment_typed_projection\n"
+            "    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field\n"
             "    desktop_local_model_dialog desktop_local_model_probe\n", "    native_attachment_review\n")
         manager.write_text(text)
         self.db.write_bytes(b"untouched legacy profile")

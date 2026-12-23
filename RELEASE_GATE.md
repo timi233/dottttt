@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日范围保护与跨平台后续验收
+
+[`53ab27f`](https://github.com/timi233/dottttt/commit/53ab27f8301c870b115a6441e5fa3cd4308a1073) 的标准托管作业 **7/8** 通过：Windows 源码及安装版、Ubuntu 与 Arch 的源码及原生安装包，以及 Apple silicon 冻结 `.app`。macOS 源码作业在执行步骤前取消，未验证。Mac 冻结包验证真实 Aqua 启动、三次进程的同一离线会话与占用端口保护，不是普通混合附件模型或真机通信验收。[Mac 原生包日志](https://github.com/timi233/dottttt/actions/runs/51235600837/job/158259292210)、[Windows 安装版日志](https://github.com/timi233/dottttt/actions/runs/51235600889/job/158259291736)。
+
 ## 12 月 23 日普通桌面路径与独立盲测
 
 开发提交 [`1c2b4c9`](https://github.com/timi233/dottttt/commit/1c2b4c96aefa380b1d20dc02d2256dfa80d444cb) 的标准托管作业 **6/8** 通过：Ubuntu 与 Arch 各源码和原生包、Windows 源码和已安装应用。两个 macOS 作业在排队后被取消，未执行步骤，不算通过也不能归因于产品代码。Windows 已安装应用的真实 Edge `test_first_turn_receipt_survives_failed_root_read` [本轮通过](https://github.com/timi233/dottttt/actions/runs/51229396484/job/158238691357)。

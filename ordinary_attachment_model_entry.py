@@ -129,6 +129,59 @@ def _work(lease, output):
         output.put(_FIXED["unavailable"])
 
 
+def _ask_field(parent, names):
+    # Keep long names and eight-file batches inside a scrollable area, rather
+    # than giving a stock message box a giant single-line label.
+    from tkinter import simpledialog, ttk, font
+    from tkinter.scrolledtext import ScrolledText
+    class FieldPrompt(simpledialog.Dialog):
+        def __init__(self, owner, items):
+            self.names = items
+            super().__init__(owner, "逐份核对原文字段")
+        def body(self, master):
+            width = max(100, min(450, self.parent.winfo_width()-56, self.parent.winfo_screenwidth()-64))
+            char_width = max(1, font.nametofont("TkDefaultFont", root=self.parent).measure("0"))
+            chars = max(6, min(50, width//char_width))
+            ttk.Label(master, text="只读取下列原件；不调用模型，不保存查询或结果。", wraplength=width).pack(anchor="w")
+            files = ScrolledText(master, width=chars, height=3, wrap="char", font="TkDefaultFont")
+            files.insert("1.0", "\n".join(f"{i}. {n}" for i,n in enumerate(self.names,1)))
+            files.configure(state="disabled")
+            files.pack(fill="both",expand=True,pady=4)
+            ttk.Label(master,text="TXT / Word：每行或每个正文段落为「字段：值」。Excel：A/B 两列文本，"
+                          "首行为「字段 / 值」或「Field / Value」。",wraplength=width).pack(anchor="w")
+            ttk.Label(master,text="完整字段名（例如：负责人）").pack(anchor="w",pady=(6,0))
+            self.field = ttk.Entry(master, width=chars)
+            self.field.pack(fill="x")
+            return self.field
+        def buttonbox(self):
+            bar=ttk.Frame(self)
+            bar.pack(fill="x",padx=6,pady=6)
+            ttk.Button(bar,text="取消",command=self.cancel).pack(side="left")
+            ttk.Button(bar,text="只在本机核对",command=self.ok).pack(side="right")
+            self.bind("<Return>",self.ok)
+            self.bind("<Escape>",self.cancel)
+        def apply(self):
+            self.result = self.field.get()
+        def destroy(self):
+            self.field = self.parent = None
+            super().destroy()
+    return FieldPrompt(parent, names).result
+
+
+def _field_work(field, sources, sealed, output):
+    # No Tk references, sockets or callbacks are passed to this worker.
+    try:
+        from attachment_typed_field import check_typed_field
+        result = check_typed_field(field, sources, sealed_manifest=sealed)
+        safe = result.kind in ("agreement","different","missing","ambiguous","incomplete","unsupported","unavailable")
+        if safe and _plain(result.owner_text, 16384, lines=True):
+            output.put(result.owner_text)
+            return
+    except Exception:
+        pass
+    output.put("无法完整核对这批原件，未显示部分结果。")
+
+
 def _close(lease):
     if lease is not None:
         try:
@@ -163,6 +216,8 @@ class ProductEntry:
         self.timer = self.scope = self.lease = self.dialog = self.out = self.snap = None
         self.allow_button = self.reader = None
         self.checked_scope = self.eligibility = None
+        self.field_scope = self.field_offer = self.field_run = self.field_paint = None
+        self.field_button = app.ttk.Button(app.attachment_picker_bar, text="本机查原文字段…", command=self.open_field)
         self.hint = app.ttk.Label(app.attachment_picker_bar, anchor="w", justify="left", width=1)
         self.button = app.ttk.Button(app.attachment_picker_bar, text="用本机模型核对…", command=self.open)
         app._attachment_card_invalidation = self.dismiss
@@ -213,10 +268,78 @@ class ProductEntry:
                     pass
         return self.eligibility
 
+    def clear_field(self):
+        self.field_run = None
+        if self.field_paint is not None:
+            card = self.app.attachment_card
+            if card.winfo_exists() and card.get("1.0","end-1c") == self.field_paint:
+                self.app._card_text("点「查看结果」查看原附件任务。")
+            self.field_paint = None
+
+    def field_text(self,text):
+        self.field_paint = text
+        self.app._card_text(text)
+
+    def refresh_field(self, scope):
+        if scope != self.field_scope:
+            self.clear_field()
+            self.field_scope, self.field_offer, self.field_run = scope, None, None
+            preview = getattr(self.backend, "field_preview", None)
+            if scope is not None and callable(preview):
+                self.field_offer = preview(*scope[:3])
+        if self.field_offer is not None:
+            if not self.field_button.winfo_manager():
+                self.field_button.grid(row=3,column=0,columnspan=2,sticky="w",pady=(2,0))
+        elif self.field_button.winfo_manager():
+            self.field_button.grid_remove()
+        if self.field_run is not None:
+            pin, stamp, out = self.field_run
+            try:
+                rendered = out.get_nowait()
+            except Empty:
+                return
+            self.field_run = None
+            if self.selected() == scope and self.backend.field_unchanged(pin, stamp):
+                self.field_text("本机原文字段核对 · 未调用模型\n" + rendered)
+            elif self.selected() == scope:
+                self.field_text("附件记录已变更或暂无法核实，未显示核对结果。")
+
+    def open_field(self):
+        from literal_fields import _KEY
+        scope, pin = self.selected(), self.field_offer
+        if (scope is None or scope != self.field_scope or pin is None
+                or not self.field_button.winfo_viewable() or self.field_run is not None):
+            return
+        self.dismiss()
+        field = _ask_field(self.app.root, tuple(name for name,_ in pin.slots))
+        if field is None or self.closed or self.selected() != scope:
+            return
+        if not isinstance(field, str) or not _KEY.fullmatch(field) or field != field.strip():
+            self.app.status.set("请输入一个完整的字段名，不附加问题或条件。")
+            return
+        # Invalidate an older asynchronous “查看结果” read *before* painting
+        # this inline result. An A→B→A during the field dialog cannot match.
+        self.app.reset_attachment_card()
+        renewed = self.selected()
+        if renewed is None or renewed[:2] != scope[:2] or renewed[3] != scope[3]:
+            return
+        material = self.backend.field_material(pin)
+        self.field_scope = renewed
+        self.field_offer = self.backend.field_preview(*renewed[:3])
+        if material is None:
+            self.field_text("附件记录已变更或暂无法核实，未显示核对结果。")
+            return
+        docs, stamp = material
+        out = SimpleQueue()
+        self.field_run = (pin, stamp, out)
+        self.field_text("正在本机逐份核对原文字段…")
+        Thread(target=_field_work, args=(field,docs,pin.slots,out), daemon=True).start()
+
     def refresh(self):
         if self.closed:
             return
         scope = self.selected()
+        self.refresh_field(scope)
         if self.lease is not None and not self.current():
             self.dismiss()
         setup = scope is not None and self.lease is None and self.needs_setup()
@@ -268,6 +391,7 @@ class ProductEntry:
         scope = self.selected()
         if scope is None or not self.button.winfo_viewable():
             return
+        self.clear_field()
         if self.dialog is not None:
             if self.current():
                 self.dialog.lift()
@@ -385,6 +509,7 @@ class ProductEntry:
             self.dismiss()
 
     def dismiss(self):
+        self.clear_field()
         lease, self.lease = self.lease, None
         self.out = self.scope = self.snap = None
         self.used = False
@@ -411,10 +536,12 @@ class ProductEntry:
             for widget, event, binding in self.bindings:
                 widget.unbind(event, binding)
             self.button.destroy()
+            self.field_button.destroy()
             self.hint.destroy()
         if getattr(app, "_attachment_card_invalidation", None) == self.dismiss:
             app._attachment_card_invalidation = None
         if getattr(app, "_product_attachment_entry", None) is self:
             app._product_attachment_entry = None
         self.bindings = ()
+        self.field_offer = self.field_scope = self.field_button = None
         self.app = self.settings = self.backend = self.button = self.hint = None
