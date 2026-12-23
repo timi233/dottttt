@@ -634,7 +634,8 @@ class NativeHistoryArchiveEntry:
             a.status.set("原会话或可见内容已变化，没有导出。")
             return
         from tkinter import filedialog
-        from ordinary_history_archive import encode_history, write_archive
+        from ordinary_history_archive import (ArchiveLocationRefused, ArchivePublicationUnconfirmed,
+                                             encode_history, write_archive)
         token = self.busy = object()
         source = None
         try:
@@ -669,6 +670,12 @@ class NativeHistoryArchiveEntry:
             # final scope check and exclusive no-overwrite publication.
             write_archive(path, data)
             a.status.set(f"已创建明文存档（{len(snap.messages)} 条）；原会话未改变。")
+        except ArchiveLocationRefused:
+            if self._live():
+                a.status.set("未创建存档。请另选本人可写、其他人不能写入的本机文件夹；不要选共享目录或链接。")
+        except ArchivePublicationUnconfirmed:
+            if self._live():
+                a.status.set("请先核对所选文件：新文件可能已经保存。未自动重试，不要直接再次导出。")
         except FileExistsError:
             if self._live():
                 a.status.set("目标已存在，未覆盖。请重新选择一个新文件名。")
@@ -689,7 +696,7 @@ class NativeHistoryArchiveEntry:
         a = self.app
         visit = (a.chat_id, a._attachment_selection_revision, a.tabs.select())
         from tkinter import filedialog
-        from ordinary_history_archive import read_archive
+        from ordinary_history_archive import ArchiveLocationRefused, read_archive
         token = self.busy = object()
         def current():
             return (self._live() and self.busy is token and a.root.winfo_viewable() and visit ==
@@ -703,6 +710,9 @@ class NativeHistoryArchiveEntry:
             title, messages = read_archive(path)
             if current():
                 self._view(title, messages)
+        except ArchiveLocationRefused:
+            if self._live():
+                a.status.set("未打开存档。请选择本人独享的本机存档原文件，不要选共享副本或链接。")
         except (a.tk.TclError, OSError, ValueError, RuntimeError):
             if self._live():
                 a.status.set("未能只读打开：请选择受支持且完整的本机聊天存档；不会修改当前会话。")

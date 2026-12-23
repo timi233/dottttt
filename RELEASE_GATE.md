@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 bd555e4 后续托管复核
+
+[`bd555e4`](https://github.com/timi233/dottttt/commit/bd555e489c766bce7f5a82a7db49ebeaf9890245) 的标准托管作业 **7/8** 通过：Ubuntu/Arch 源码和原生包、macOS 源码与冻结 `.app`、Windows 安装版。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51264448469/job/158354054645) 的常规 1970 项回归（526 条平台条件跳过）通过；固定首写候选仍未启动，不能将此视为目标 Windows 普通用户工作区验收。Linux [普通纯文字聊天存档](evidence/desktop/ORDINARY_HISTORY_ARCHIVE.md) 源码及实际安装源码产品路径已验证；冻结包内新控件的点击与保存/读取行为仍需要独立的实际安装包测试。完整备份、真实模型和真实手机门槛不变。
+
 ## 12 月 23 日 da9a451 后续托管复核
 
 [`da9a451`](https://github.com/timi233/dottttt/commit/da9a451839be1d779513a14d8a7bacf68caa3a47) 的标准托管作业 **7/8** 通过：macOS 源码与原生冻结 `.app`、Ubuntu/Arch 源码及原生包、Windows 安装版。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51259217878/job/158337010515) 的常规 1939 项回归、真实 HTTP 和桌面启动步骤通过；固定首写候选仍因 `assistant_store.py` 新结构改变而拒绝启动，不能算作 Windows 标准用户工作区验收。没有改写校验、补跑特殊工作流或发布。Linux 已安装源码载荷逐条模型目标保存/清除的合成验收不是实际模型、真实手机或原生冻结包中该操作的证据。

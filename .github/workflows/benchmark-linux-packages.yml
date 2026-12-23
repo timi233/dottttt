@@ -140,7 +140,9 @@ jobs:
           # tools; it never mounts the source checkout or build environment.
           replay="$DOT_PACKAGE_ROOT/replay"
           install -m 0644 evidence/desktop/linux_package_acceptance.py evidence/desktop/linux_menu_acceptance.py \
-            evidence/desktop/frozen_unix_acceptance.py evidence/desktop/linux_package_display.sh "$replay/"
+            evidence/desktop/frozen_unix_acceptance.py evidence/desktop/linux_package_display.sh \
+            evidence/desktop/linux_frozen_feature_receipts.sh evidence/desktop/private_x11_controls.py \
+            evidence/desktop/frozen_archive_x11_acceptance.py evidence/desktop/linux_native_one_shot_external.py "$replay/"
           export DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)"
           export DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)"
           docker run --rm -i --platform linux/amd64 --network none \
@@ -253,5 +255,16 @@ jobs:
             DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
             bash /qa/linux_package_display.sh /usr/bin/python3 -IB /qa/linux_menu_acceptance.py </dev/null
           test "$(sha256sum "$exe" | awk '{print $1}')" = "$expected"
+          # Separate, unprivileged feature replay against the installed ELF, not source
+          # fixtures. The runtime has no network route beyond loopback and no checkout.
+          feature_home="$(mktemp -d /tmp/dottttt-installed-features.XXXXXX)"
+          chown dottttt-ci "$feature_home"
+          (
+            cd "$feature_home"
+            exec runuser -u dottttt-ci -- env -i \
+              PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$feature_home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+              DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+              bash /qa/linux_frozen_feature_receipts.sh "$expected" </dev/null
+          )
           VERIFY
           test -z "$(git status --porcelain --untracked-files=all)"

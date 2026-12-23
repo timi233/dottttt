@@ -1,5 +1,7 @@
 """Native renderer/menu and choosers (dialog return patched) over a synthetic offline chat."""
 import gc
+import os
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -116,6 +118,60 @@ class NativeArchiveUITest(unittest.TestCase):
             self.click(self.entry.review, "另存为…")
             self.assertEqual(self.path.read_bytes(), b"intact")
             self.assertIn("未覆盖", self.app.status.get())
+
+    def test_unsafe_destination_has_a_concrete_next_step_without_retry(self):
+        shared = self.dir / "private-marker-do-not-echo"
+        shared.mkdir(mode=0o700)
+        shared.chmod(0o770)
+        dest = shared / "private-name.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(dest)) as chooser:
+            self.entry.menu.invoke(0)
+            self.click(self.entry.review, "另存为…")
+        chooser.assert_called_once()
+        self.assertFalse(dest.exists())
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o770)
+        self.assertIn("未创建存档", self.app.status.get())
+        self.assertIn("本人", self.app.status.get())
+        self.assertNotIn(shared.name, self.app.status.get())
+        self.assertNotIn("未能确认导出成功", self.app.status.get())
+        self.assertEqual(self.events, ["create", "capture", "revalidate", "released"])
+
+    def test_refused_copy_is_not_misreported_as_corrupt_or_read(self):
+        self.path.write_bytes(encode_history(self.title, (("user", "私有正文"),)))
+        self.path.chmod(0o644)
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(self.path)), \
+                patch("ordinary_history_archive._read_fd", side_effect=AssertionError("public copy read")):
+            self.entry.menu.invoke(1)
+        self.assertIsNone(self.entry.viewer)
+        self.assertIn("本人独享", self.app.status.get())
+        self.assertNotIn(self.path.name, self.app.status.get())
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
+        self.assertEqual(self.events, [])
+        # A private but malformed record has a different diagnosis.
+        self.path.chmod(0o600)
+        self.path.write_bytes(b"not an archive")
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(self.path)):
+            self.entry.menu.invoke(1)
+        self.assertIsNone(self.entry.viewer)
+        self.assertNotIn("本人独享", self.app.status.get())
+        self.assertIn("完整", self.app.status.get())
+
+    def test_uncertain_final_sync_does_not_report_definite_refusal_or_auto_retry(self):
+        real = os.fsync
+        def fail_directory_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("do-not-show-raw-marker")
+            return real(fd)
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(self.path)) as chooser, \
+                patch("os.fsync", side_effect=fail_directory_sync):
+            self.entry.menu.invoke(0)
+            self.click(self.entry.review, "另存为…")
+        self.assertTrue(self.path.is_file())
+        self.assertEqual(read_archive(self.path)[0], self.title)
+        chooser.assert_called_once()
+        self.assertIn("先核对", self.app.status.get())
+        for disallowed in ("未创建存档", "do-not-show-raw-marker", str(self.path)):
+            self.assertNotIn(disallowed, self.app.status.get())
 
     def test_changed_and_returned_selection_inside_destination_chooser(self):
         def change(**_):

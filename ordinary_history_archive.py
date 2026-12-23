@@ -23,6 +23,14 @@ FILE_IO_SUPPORTED = (sys.platform == "linux" and
                                                   "O_CLOEXEC", "O_NONBLOCK", "geteuid")))
 
 
+class ArchiveLocationRefused(ValueError):
+    """Private local filesystem requirements failed; do not present any content."""
+
+
+class ArchivePublicationUnconfirmed(OSError):
+    """An exclusive link succeeded, but its final location/durability was not proved."""
+
+
 def _invalid():
     raise ValueError("不是受支持的会话文字归档，或内容超出限制。")
 
@@ -159,10 +167,10 @@ def _fs(fd):
     from file_watch import _mount, _mount_type, _LOCAL_FS, WatchUnavailable
     try:
         if _mount_type(fd) not in _LOCAL_FS:
-            raise ValueError("请选择受支持的本机文件系统。")
+            raise ArchiveLocationRefused("请选择受支持的本机文件系统。")
         return _mount(fd)
     except (WatchUnavailable, OSError):
-        raise ValueError("无法核对本机文件系统。") from None
+        raise ArchiveLocationRefused("无法核对本机文件系统。") from None
 
 
 @contextmanager
@@ -188,7 +196,7 @@ def _destination(path):
                 if (not _guarded_dir(info, final=i == len(parts) - 1)
                         or i and not os.path.samestat(info, os.stat(parts[i-1], dir_fd=fds[i-1],
                                                                     follow_symlinks=False))):
-                    raise ValueError("所选目录已变化，或不是本人可核对的本机目录。")
+                    raise ArchiveLocationRefused("所选目录已变化，或不是本人可核对的本机目录。")
         check()
         mount = _fs(fds[0])
         for part in parts[:-1]:
@@ -248,8 +256,10 @@ def read_archive(path):
         def leaf():
             return os.stat(name, dir_fd=parent, follow_symlinks=False)
         original = leaf()
-        if not _file(original, links=1) or not 1 <= original.st_size <= MAX_FILE_BYTES:
-            raise ValueError("请选择本人拥有的私有普通归档文件，且大小不超过 1 MiB。")
+        if not _file(original, links=1):
+            raise ArchiveLocationRefused("请选择本人独享、未链接的普通存档文件。")
+        if not 1 <= original.st_size <= MAX_FILE_BYTES:
+            raise ValueError("请选择非空且不超过 1 MiB 的存档文件。")
         _not_in_use(original)
         # An O_PATH pin cannot open a FIFO/device for data, even if the entry
         # changed between lstat and open. Read from that same verified inode.
@@ -282,7 +292,12 @@ def write_archive(path, data):
             raise FileExistsError("目标已存在，请换一个新文件名。")
         # No visible stage at all. Unsupported O_TMPFILE/hard-link filesystem:
         # fail closed, never use a permissive temp or an overwrite fallback.
-        fd = os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        try:
+            fd = os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        except OSError as exc:
+            if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EROFS, errno.EACCES, errno.EPERM):
+                raise ArchiveLocationRefused("本机目录不支持创建私有暂存文件。") from None
+            raise
         try:
             held = os.fstat(fd)
             if not _file(held, links=0) or stat.S_IMODE(held.st_mode) != 0o600 or _fs(fd) != mount:
@@ -310,6 +325,6 @@ def write_archive(path, data):
                         or not os.path.samestat(leaf, held)):
                     raise ValueError()
             except (OSError, ValueError):
-                raise OSError("无法确认新归档的保存结果，请先核对目标文件。") from None
+                raise ArchivePublicationUnconfirmed("无法确认新归档的保存结果，请先核对目标文件。") from None
         finally:
             os.close(fd)
