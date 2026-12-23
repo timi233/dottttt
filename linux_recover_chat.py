@@ -239,28 +239,66 @@ def select(root, plan):
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="从备份取回聊天", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
-    notice = (f"只读来源：{plan.source}\n新工作区：{plan.target}\n只恢复所选会话的文字，"
-              "不恢复附件、任务或批准，不替换现有工作区，不自动启动。"
+    notice = (f"只读备份：{plan.source}\n新工作区：{plan.target}\n"
+              "这会从冷备份创建可单独打开的新工作区，不是打开只读聊天存档。"
+              "只复制所选聊天文字，不复制附件、任务或批准；不覆盖原工作区，不自动启动。"
               + ("\n仅显示最近 16 段会话。" if plan.more else ""))
     ttk.Label(frame, text=notice, wraplength=600, justify="left").pack(anchor="w", pady=8)
-    box = tk.Listbox(frame, name="chats", width=74, height=8, exportselection=False)
+    # Keep Cancel and the explicit write action on screen on short displays.
+    bar = ttk.Frame(frame)
+    bar.pack(side="bottom", fill="x", pady=(8, 0))
+    detail_panel = ttk.Frame(frame)
+    detail_panel.pack(side="bottom", fill="x", pady=(6, 0))
+    detail = tk.Text(detail_panel, name="selected_chat", height=4, width=1, wrap="char",
+                     exportselection=False, takefocus=True, undo=False)
+    scroll = ttk.Scrollbar(detail_panel, orient="vertical", command=detail.yview)
+    scroll.pack(side="right", fill="y")
+    detail.configure(yscrollcommand=scroll.set)
+    detail.pack(fill="both", expand=True)
+    box = tk.Listbox(frame, name="chats", width=74, height=6, exportselection=False)
     box.pack(fill="both", expand=True)
-    for row in plan.rows:
-        box.insert("end", f"{row.id}  ·  {row.message_count} 条  ·  {_label(row.title)[:54]}")
-    choice = None
+    for i, row in enumerate(plan.rows):
+        title = _label(row.title)
+        short = title if len(title) <= 20 else title[:19] + "…"
+        # Same titles/timestamps/counts are legal. Page ordinal distinguishes
+        # them without claiming that a partial opaque ID is unique.
+        when = row.created_at[:16].replace("T", " ")
+        box.insert("end", f"{short}  ·  {row.message_count} 条  ·  {when} UTC  ·  #{i+1:02d}")
+    choice = reviewed = None
+    def render_selected(row):
+        nonlocal reviewed
+        reviewed = row.id if row is not None else None
+        detail.configure(state="normal")
+        detail.delete("1.0", "end")
+        if row is not None:
+            text = (f"完整标题：{_label(row.title)}\n创建时间：{row.created_at}  ·  {row.message_count} 条"
+                    f"\n完整会话编号：{row.id}")
+        else:
+            text = ("请选择一段聊天，可在这里核对完整标题、创建时间和编号。" if plan.rows
+                    else "备份目录中没有会话；可以取消，不会创建新工作区。")
+        detail.insert("1.0", text)
+        detail.configure(state="disabled")
+        detail.yview_moveto(0)
+        ok.configure(state="normal" if reviewed is not None else "disabled")
+    def selection():
+        index = box.curselection()
+        return plan.rows[index[0]] if len(index) == 1 and 0 <= index[0] < len(plan.rows) else None
     def submit():
         nonlocal choice
-        selected = box.curselection()
-        if len(selected) == 1:
-            choice = plan.rows[selected[0]].id
+        row = selection()
+        if row is not None and row.id == reviewed:
+            choice = reviewed
             root.quit()
-    bar = ttk.Frame(frame)
-    bar.pack(fill="x", pady=(12, 0))
-    cancel = ttk.Button(bar, text="取消", command=root.quit)
+        else:
+            # Never act on a stale detail after a selection change. Require
+            # another deliberate selection and confirmation, not a fallback.
+            render_selected(None)
+    cancel = ttk.Button(bar, name="cancel", text="取消", command=root.quit)
     cancel.pack(side="left")
     ok = ttk.Button(bar, name="confirm", text="仅将所选聊天写入上述新目录", state="disabled", command=submit)
     ok.pack(side="right")
-    box.bind("<<ListboxSelect>>", lambda _: ok.configure(state="normal" if box.curselection() else "disabled"))
+    box.bind("<<ListboxSelect>>", lambda _: render_selected(selection()))
+    render_selected(None)
     root.protocol("WM_DELETE_WINDOW", root.quit)
     root.bind("<Escape>", lambda _: root.quit())
     cancel.focus_set()

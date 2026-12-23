@@ -244,24 +244,36 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(str(call(box, "curselection")), "")
         self.assertEqual(str(call(button, "cget", "-state")), "disabled")
         rows = root.tk.splitlist(call(box, "get", 0, "end"))
-        wanted = [i for i, row in enumerate(rows) if row.split("  ·  ")[0] == _SECOND]
-        self.assertEqual(len(wanted), 1)
-        self.assertTrue(any(row.startswith(_FIRST) for row in rows))
+        detail = ".!frame.!frame2.selected_chat"
+        wait_for(detail)
+        self.assertEqual(str(call(detail, "cget", "-state")), "disabled")
         self.assertFalse(target.exists())
         # "exists" alone races Tk's first map: a programmatic selection can
         # change while its synthetic virtual event is dropped before display.
         # Click the visible row as a person would, and verify the actual
         # ID and enabled confirmation control before clicking that control.
         until(lambda: int(call("winfo", "viewable", box)) and int(call("winfo", "viewable", button)))
-        call(box, "see", wanted[0])
-        rect = until(lambda: root.tk.splitlist(call(box, "bbox", wanted[0])))
-        x, y, w, h = map(int, rect)
         def user_click(widget, x, y):
             for edge in ("<ButtonPress-1>", "<ButtonRelease-1>"):
                 call("event", "generate", widget, edge, "-x", x, "-y", y)
-        user_click(box, x + w//2, y + h//2)
-        until(lambda: str(call(button, "cget", "-state")) == "normal")
-        self.assertEqual(root.tk.splitlist(call(box, "curselection")), (str(wanted[0]),))
+        def choose(i):
+            call(box, "see", i)
+            rect = until(lambda: root.tk.splitlist(call(box, "bbox", i)))
+            x, y, w, h = map(int, rect)
+            user_click(box, x + w//2, y + h//2)
+            until(lambda: str(call(button, "cget", "-state")) == "normal"
+                  and root.tk.splitlist(call(box, "curselection")) == (str(i),))
+            text = str(call(detail, "get", "1.0", "end-1c"))
+            self.assertIn("完整标题：", text)
+            return text.splitlines()[-1]
+        # Same titles can be legitimate. Click each row and use precisely the
+        # full ID shown in the review pane (not a list prefix or opaque index).
+        reviewed = [choose(i) for i in range(len(rows))]
+        wanted_id = "完整会话编号：" + _SECOND
+        self.assertEqual(reviewed.count(wanted_id), 1)
+        self.assertIn("完整会话编号：" + _FIRST, reviewed)
+        self.assertEqual(choose(reviewed.index(wanted_id)), wanted_id)
+        self.assertFalse(target.exists())
         user_click(button, int(call("winfo", "width", button))//2,
                    int(call("winfo", "height", button))//2)
         wait_for(dialog + ".ok")
@@ -488,6 +500,56 @@ print('installed-no-argument-native-text-offline')
 """
         run=command((sys.executable,"-IBS","-c",script,version),self.home,timeout=24)
         self.check(run,detail="installed-no-argument-native-text-offline")
+
+    @unittest.skipUnless(sys.platform == "linux", "ordinary Linux recovery distribution")
+    def test_installed_recovery_keeps_live_v3_separate_from_inert_candidate(self):
+        # Verify through an isolated installed import path, not a checkout
+        # import. A staged experiment is not permission to change the old reader.
+        self.check(self.source("install"))
+        release = self.installed_version()
+        from unix import build_frozen
+        candidates = ("linux_inert_chat_recovery", "inert_history_store")
+        for platform in ("linux", "darwin"):
+            files, _, hidden, _ = build_frozen.take_sources(ROOT, target=platform)
+            for candidate in candidates:
+                self.assertNotIn(candidate + ".py", files)
+                self.assertNotIn(candidate, hidden)
+        script = r"""
+from contextlib import closing
+from importlib.util import find_spec
+from pathlib import Path
+import os,sqlite3,sys,uuid
+base=Path(sys.argv.pop(1)).resolve(); sys.path.insert(0,str(base)); os.umask(0o077)
+assert all(find_spec(n) is None for n in ("linux_inert_chat_recovery","inert_history_store"))
+import linux_recover_chat as flow
+from server import Workbench, AssistantStore, MarkdownActions
+from windows_ordinary_backup import _schema
+from windows_ordinary_backup_schema import V3
+assert Path(flow.__file__).resolve().parent==base
+home=Path.home(); live=home/"live.sqlite"; cold=home/"cold"; cold.mkdir(mode=0o700)
+src=cold/"assistant.sqlite"; target=home/"recovered-example"
+with closing(Workbench(live, _defer_worker=True)) as wb, closing(AssistantStore(live)) as st, closing(MarkdownActions(live)):
+    assert _schema(wb.db)==V3
+    assert all(name!="assistant_inert_history_v1" for _,name,_,_ in V3)
+    thread=st.new_thread("same title")["id"]
+    st.append(thread, "user", "ordinary synthetic row")
+    with closing(sqlite3.connect(src)) as con: wb.db.backup(con)
+    clean=flow.inspect(src,target)
+    assert [r.id for r in clean.rows]==[thread]
+    op=str(uuid.uuid4()); k=b"X"*32
+    assert st.begin_native_model_turn(thread,op,"one-shot text",origin_binding=k)["created"]
+    attempt=st.claim_native_model_turn(thread,op,origin_binding=k)["attempt_id"]
+    st.complete_native_model_turn(thread,op,attempt,"synthetic answer",origin_binding=k)
+    with closing(sqlite3.connect(src)) as con: wb.db.backup(con)
+    raw=src.read_bytes()
+    try: flow.inspect(src,target)
+    except ValueError: pass
+    else: raise AssertionError("legacy recovery accepted nonempty native origins")
+    assert src.read_bytes()==raw and not target.exists()
+print("installed-v3-inert-boundary")
+"""
+        run = command((sys.executable, "-IBS", "-c", script, release), self.home, timeout=20)
+        self.check(run, detail="installed-v3-inert-boundary")
 
     def test_first_install_and_unchanged_install_writes_no_profile_or_unrelated_entry(self):
         self.db.write_bytes(b"synthetic existing bytes, not opened by installer")

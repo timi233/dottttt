@@ -21,3 +21,5 @@
 macOS 的正常源码 CI 独立加入 APFS 目录/ACL/身份的原生 SDK 元数据探针和匿名文件克隆的能力前提测试。无已启用的 Darwin 存档读写路径；Linux 不运行这些原生探针，缺真实内核证据或明确 NO-GO 时保持关闭。即使探针通过，也不代表完整读取/发布安全或真实 Aqua 文件选择器的产品验收通过。
 
 组合回归：普通全量 1973 条（1912 通过、61 跳过、0 失败，419.209 秒）；加入 Mac 原生专项目录后，隔离 Linux 组合专项 49 条（41 通过、8 Darwin 专项跳过、0 失败）。未在 Linux 执行 Darwin API，也没有依据真实模型质量改变默认行为。
+
+**实际包专项后续结果（提交 874233d）**：Ubuntu [job 158368414955](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368414955)、Arch [job 158368415643](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368415643) 在已安装并重装核验的原生 ELF 中均输出两条精确 installed frozen PASS 收据。Apple silicon [原生源码 job 158368415182](https://github.com/timi233/dottttt/actions/runs/51268822165/job/158368415182) 实际 8/8 独立文件系统/ACL 与关闭入口锁保护专项通过，仍不能据此开放 Mac GUI 或声称完整读写/恢复安全。真实模型与真实手机仍不在这些专项的证明范围。

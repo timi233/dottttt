@@ -2,6 +2,12 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 874233d 后续托管复核
+
+[`874233d`](https://github.com/timi233/dottttt/commit/874233d99ec889a915e8fa7d3f5e24210253abbc) 的八项标准托管作业 **7/8** 通过。Ubuntu [实际安装 `.deb`](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368414955) 和 Arch [实际安装 `.pkg.tar.zst`](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368415643) 均明确输出 `PASS: installed frozen archive controls` 及 `PASS: installed frozen one-shot controls`；实际重装后 ELF、受控 Xvfb、鼠标键盘、文件选择器、独立进程及 SQLite 数据核对通过；逐条模型使用合成回环 peer，不是真实模型问答正确率。
+
+[macOS Apple silicon 源码](https://github.com/timi233/dottttt/actions/runs/51268822165/job/158368415182) 实际原生目录核验 5/5 及 APFS clone/ACL/关闭入口时 SQLite 锁保护 3/3 通过；还不是 Mac 存档 GUI、完整安全发布与读取协议或恢复验收，入口保持关闭。Mac 冻结 `.app` 的可见 Aqua 离线烟测通过。Windows 安装版通过；[源码](https://github.com/timi233/dottttt/actions/runs/51268822204/job/158368415637) 1981 项普通回归通过，固定首写候选依然因 `assistant_store.py` 哈希变化在执行前拒绝，不能作为真实 Win11 标准用户验收。未变更安全校验或启动特殊工作流。
+
 ## 12 月 23 日 bd555e4 后续托管复核
 
 [`bd555e4`](https://github.com/timi233/dottttt/commit/bd555e489c766bce7f5a82a7db49ebeaf9890245) 的标准托管作业 **7/8** 通过：Ubuntu/Arch 源码和原生包、macOS 源码与冻结 `.app`、Windows 安装版。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51264448469/job/158354054645) 的常规 1970 项回归（526 条平台条件跳过）通过；固定首写候选仍未启动，不能将此视为目标 Windows 普通用户工作区验收。Linux [普通纯文字聊天存档](evidence/desktop/ORDINARY_HISTORY_ARCHIVE.md) 源码及实际安装源码产品路径已验证；冻结包内新控件的点击与保存/读取行为仍需要独立的实际安装包测试。完整备份、真实模型和真实手机门槛不变。

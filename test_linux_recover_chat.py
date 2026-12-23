@@ -142,6 +142,61 @@ class PersonalRecovery(unittest.TestCase):
             yield from PersonalRecovery.walk(child)
 
     @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
+    def test_recovery_picker_reviews_whole_title_and_exact_current_row_before_write(self):
+        import tkinter as tk
+        from test_windows_ordinary_backup_chat_projection import _DECOY
+        same = "很长的会话标题" * 13 + "最终需要核对的末尾\n下一行"
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE assistant_threads SET title=? WHERE id IN (?,?)", (same, _SECOND, _DECOY))
+            db.commit()
+        before = self.state(self.source)
+        plan = flow.inspect(self.source, self.target)
+        root = tk.Tk()
+        errors = []
+        def act():
+            try:
+                w = {c.winfo_name(): c for c in self.walk(root)}
+                box, field, ok = w["chats"], w["selected_chat"], w["confirm"]
+                self.assertEqual(box.curselection(), ())
+                self.assertTrue(ok.instate(["disabled"]))
+                i, j = [next(i for i,r in enumerate(plan.rows) if r.id == ident) for ident in (_SECOND,_DECOY)]
+                for ix, ident in ((i,_SECOND), (j,_DECOY)):
+                    box.selection_clear(0, "end")
+                    box.selection_set(ix)
+                    box.event_generate("<<ListboxSelect>>")
+                    row = plan.rows[ix]
+                    self.assertTrue(box.get(ix).startswith("很长的会话标题"))
+                    self.assertNotEqual(box.get(i), box.get(j))
+                    self.assertNotIn(ident, box.get(ix))
+                    self.assertEqual(field.cget("state"), "disabled")
+                    detail = field.get("1.0", "end-1c")
+                    self.assertIn(flow._label(same), detail)
+                    self.assertIn(row.created_at, detail)
+                    self.assertIn(ident, detail)
+                    self.assertNotIn("只在第二条里", detail)
+                # A selection change whose event has not arrived cannot act on an earlier review.
+                box.selection_clear(0, "end")
+                box.selection_set(i)
+                ok.invoke()
+                self.assertTrue(ok.instate(["disabled"]))
+                w["cancel"].invoke()
+            except BaseException as exc:
+                errors.append(exc)
+                root.quit()
+        root.after(100, act)
+        timer = root.after(3000, root.quit)
+        try:
+            with patch.object(flow, "_image", side_effect=AssertionError("selection re-read backup")):
+                self.assertIsNone(flow.select(root, plan))
+            if errors:
+                raise errors[0]
+        finally:
+            root.after_cancel(timer)
+            root.destroy()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(before, self.state(self.source))
+
+    @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
     def test_tk_selection_then_two_offline_service_lifetimes(self):
         import gc
         import tkinter as tk
@@ -159,8 +214,8 @@ class PersonalRecovery(unittest.TestCase):
                     box, button = items["chats"], items["confirm"]
                     self.assertTrue(button.instate(["disabled"]))
                     self.assertEqual(box.curselection(), ())
-                    self.assertIn(_SECOND, box.get(row))
-                    self.assertIn(_TITLE.splitlines()[0], box.get(row))
+                    self.assertTrue(box.get(row).startswith(_TITLE))
+                    self.assertNotIn(_SECOND, box.get(row))
                     box.see(row)
                     win.update_idletasks()
                     _, y, _, h = box.bbox(row)
@@ -169,6 +224,11 @@ class PersonalRecovery(unittest.TestCase):
                     box.event_generate("<ButtonRelease-1>", x=8, y=y+h//2)
                     win.update()
                     self.assertFalse(button.instate(["disabled"]))
+                    detail = items["selected_chat"].get("1.0", "end-1c")
+                    self.assertIn(_SECOND, detail)
+                    self.assertIn(_TITLE, detail)
+                    self.assertIn(self.page.rows[row].created_at, detail)
+                    self.assertIn("1 条", detail)
                     choices.append(box.get(row))
                     button.invoke()
                 except BaseException as e:
