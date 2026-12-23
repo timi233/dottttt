@@ -467,6 +467,42 @@ def macos_reopen(binary, helper, root, env, db, port, thread, messages, previous
             await_condition(lambda: no_listener(port), "bundle to release local port", 5)
 
 
+def macos_archive_distribution_boundary(bundle, scripts, modules):
+    """Only inspect installed member names; never import source/experimental code."""
+    require("unix_frozen_entry" in scripts and
+            {"unix_launcher", "ordinary_history_archive", "ordinary_native_text_entry"} <= modules.keys(),
+            "expected normal desktop archive/UI modules in the installed frozen application")
+
+    def checked(name):
+        # PYZ dotted-module names, CArchive hierarchy, loose helpers/data and
+        # case-insensitive APFS: check name components, not just the directory.
+        require(not re.search(r"(?:^|[./\\])(?:test_)?macos_archive_", name.casefold()),
+                "the hosted-only macOS archive experiment appeared in the installed .app")
+
+    for toc in (scripts, modules):
+        for name in toc:
+            checked(name)
+
+    def fail(error):
+        raise error
+
+    for _, dirs, files in os.walk(bundle, followlinks=False, onerror=fail):
+        for name in (*dirs, *files):
+            checked(name)
+
+
+def verify_macos_archive_distribution(binary):
+    # This reader lives only in the existing routine build QA venv. The app
+    # has no PyInstaller or compiler dependency at runtime.
+    import PyInstaller
+    from PyInstaller.archive.readers import CArchiveReader
+    require(PyInstaller.__version__ == "6.16.0", "unexpected hosted build reader")
+    archive = CArchiveReader(str(binary))
+    pyz = archive.open_embedded_archive("PYZ.pyz")
+    macos_archive_distribution_boundary(binary.parents[2], archive.toc, pyz.toc)
+    print("PASS: hosted macOS archive experiment absent from installed .app", flush=True)
+
+
 def hosted_macos_helper(binary, helper):
     require(sys.platform == "darwin" and platform.machine() == "arm64"
             and os.environ.get("GITHUB_ACTIONS") == "true"
@@ -572,6 +608,7 @@ def main():
                                 b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf"), "not a native packaged executable")
     if args.macos_launch_services:
         hosted_macos_helper(binary, args.macos_launch_services)
+        verify_macos_archive_distribution(binary)
     report = exercise(binary, reinstall=args.linux_reinstall, macos_helper=args.macos_launch_services)
     print(json.dumps(report, sort_keys=True), file=sys.stderr if args.linux_reinstall else sys.stdout)
 

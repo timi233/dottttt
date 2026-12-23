@@ -82,6 +82,37 @@ class FrozenBuildTests(unittest.TestCase):
         self.assertNotIn("linux_recover_chat", mac_modules)
         self.assertNotIn(builder.LINUX_ENTRY + ".py", mac)
 
+    def test_macos_candidate_absent_in_real_staging_and_frozen_member_gate(self):
+        from evidence.desktop.frozen_unix_acceptance import macos_archive_distribution_boundary as check
+
+        files, _, hidden, _ = builder.take_sources(builder.ROOT, target="darwin")
+        self.assertIn("ordinary_history_archive.py", files)
+        self.assertIn("ordinary_native_text_entry", hidden)
+        self.assertFalse(any("macos_archive_" in name for name in (*files, *hidden)))
+        bundle, _, _, resources = self.layout("darwin")
+        scripts, modules = {builder.ENTRY: ()}, dict.fromkeys(hidden)
+        check(bundle, scripts, modules)
+        # A missing shipped UI/codec is not a clean distribution either.
+        with self.assertRaisesRegex(RuntimeError, "expected normal desktop"):
+            check(bundle, scripts, {k: v for k, v in modules.items() if k != "ordinary_history_archive"})
+        for bad_scripts, bad_modules in (
+            (scripts, modules | {"evidence.desktop.macos_archive_writer": None}),
+            (scripts | {r"_internal\evidence\desktop\macos_archive_writer_helper": None}, modules),
+            (scripts | {"qa/test_macos_archive_custody_candidate.pyc": None}, modules),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "experiment appeared"):
+                check(bundle, bad_scripts, bad_modules)
+        nested = resources / "subdirectory"
+        nested.mkdir()
+        for name in ("MACOS_ARCHIVE_WRITER_HELPER", "macos_archive_custody.h"):
+            loose = nested / name
+            loose.touch()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "experiment appeared"):
+                    check(bundle, scripts, modules)
+            finally:
+                loose.unlink()
+
     def test_linux_resources_require_exact_set_and_original_bytes(self):
         top, exe, runtime, resources = self.layout("linux")
         self.assertEqual(builder.verify_assets(top, ASSETS, target="linux"), (exe, runtime))

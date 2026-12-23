@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 130a470 后续托管复核
+
+[`130a470`](https://github.com/timi233/dottttt/commit/130a47071a125d396ccbbe47cb8897d25331615d) 的标准托管作业 **6/8** 通过：Linux 四项和 Mac 两项。Ubuntu [job 158387037299](https://github.com/timi233/dottttt/actions/runs/51274519141/job/158387037299)、Arch [job 158387036778](https://github.com/timi233/dottttt/actions/runs/51274519141/job/158387036778) 再次各有归档和逐条模型两个已安装 ELF 精确 PASS 收据。[Mac 源码](https://github.com/timi233/dottttt/actions/runs/51274519092/job/158387037647) 独立目录/ACL/clone/关闭入口锁保护 8/8 实际通过；Mac 归档读写仍未开放。Windows [已安装任务](https://github.com/timi233/dottttt/actions/runs/51274519085/job/158387036154) 在使用同提交 Web 服务的真实 Edge 键盘回归中 31/32；首次文字发送在挂起列表刷新时未于 5 秒内显示确认正文。日志明确显示 UI 已启动独立创建及发送，页面异常为 0，最后仍在 SQLite 提交回复。不能据此宣称整个安装验收通过、定位具体外部锁持有者或认定列表刷新阻塞。保持原时限、原件核对和不重复发送条件。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51274519085/job/158387036633) 的常规 2000 项测试通过，既有固定首写候选依然执行前拒绝旧哈希，不能替代 Win11 标准用户证据。新版本已针对普通离线首发合并事务，[真实 Linux WebKitGTK 慢盘对照](evidence/browser/OFFLINE_FIRST_TURN_COMMIT.md) 通过原 5 秒条件，仍待同提交 Windows Edge 作业。
+
 ## 12 月 23 日 874233d 后续托管复核
 
 [`874233d`](https://github.com/timi233/dottttt/commit/874233d99ec889a915e8fa7d3f5e24210253abbc) 的八项标准托管作业 **7/8** 通过。Ubuntu [实际安装 `.deb`](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368414955) 和 Arch [实际安装 `.pkg.tar.zst`](https://github.com/timi233/dottttt/actions/runs/51268822244/job/158368415643) 均明确输出 `PASS: installed frozen archive controls` 及 `PASS: installed frozen one-shot controls`；实际重装后 ELF、受控 Xvfb、鼠标键盘、文件选择器、独立进程及 SQLite 数据核对通过；逐条模型使用合成回环 peer，不是真实模型问答正确率。

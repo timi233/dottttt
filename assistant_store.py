@@ -19,6 +19,7 @@ TURN_TTL = timedelta(hours=24)
 TURN_LEASE = timedelta(seconds=120)
 MAX_TURN_ATTEMPTS = 3
 MODEL_NOTE_LIMIT = 32
+OFFLINE = "当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。"
 TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 
 
@@ -376,8 +377,13 @@ class AssistantStore:
             attempt_id=None, lease_until=None, created_at=moment, updated_at=moment,
             expires_at=utc(datetime.fromisoformat(moment) + TURN_TTL))
 
-    def begin_turn(self, thread_id, operation_id, text, *, now=None, _legacy_desktop=False):
-        """Store explicit user text once. The caller must get a separate claim."""
+    def begin_turn(self, thread_id, operation_id, text, *, now=None, _legacy_desktop=False,
+                   _fixed_offline=False):
+        """Admit once; worker paths claim separately. Only the plain offline route
+        may atomically finish a *new* turn with the store's fixed receipt.
+        """
+        if type(_fixed_offline) is not bool or (_fixed_offline and _legacy_desktop):
+            raise ValueError("invalid offline receipt policy")
         operation_id = _operation_id(operation_id, _legacy_desktop=_legacy_desktop)
         text = field(text, 8000)
         with self._tx(True):
@@ -393,6 +399,12 @@ class AssistantStore:
                     raise ValueError("turn ID cannot be reused with this conversation or message")
                 return {"created": False, "turn": self._turn_view(row, moment)}
             row = self._insert_pending_turn(thread_id, operation_id, text, moment)
+            if _fixed_offline:
+                # No external work, user-supplied reply, or history/memory read.
+                # No competing writer can supersede this row within our BEGIN
+                # IMMEDIATE. Replays above stay read-only, including old pending turns.
+                row = self._reserve_turn(row, moment)
+                row = self._commit_turn_attempt(row, OFFLINE, moment, require_live_lease=True)
             return {"created": True, "turn": self._turn_view(row, moment)}
 
     def begin_mobile_model_turn(self, thread_id, operation_id, text, *, origin_binding, now=None):

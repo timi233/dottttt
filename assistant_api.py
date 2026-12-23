@@ -10,7 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
-from assistant_store import MODEL_NOTE_LIMIT
+from assistant_store import MODEL_NOTE_LIMIT, OFFLINE
 
 ROOT = "/api/assistant"
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
@@ -19,7 +19,6 @@ THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
 PROPOSALS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/proposals\Z")
 ZONE_OFFSET = re.compile(r"([+-])(0[0-9]|1[0-4]):([0-5][0-9])\Z")
 ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*\Z")
-OFFLINE = "当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。"
 MODEL_ERROR = "本机模型未能返回完整回答。这条消息已保存；请检查模型服务和模型名后再试。未执行任何外部操作。"
 SYSTEM = ("你是本机个人助理，以用户当前的语言简洁回应。你只能生成文本，没有执行、发送、"
           "记忆或安排提醒的工具。不要声称执行了外部操作。以下单独标记的记忆是用户明确保存的"
@@ -422,7 +421,7 @@ class AssistantAPI:
         return {"turn": turn, "messages": self.store.history(key)}
 
     def _tracked_turn(self, key, op, *, text=None, retry=False, expected_attempts=None,
-                      _legacy_fence=False, _native_chat=None):
+                      _legacy_fence=False, _native_chat=None, _ordinary_post=False):
         lock = self._thread_lock(key)
         if not lock.acquire(timeout=5):
             raise ValueError("此对话正有请求在处理。先查看已有状态，不要重复发送。")
@@ -430,6 +429,11 @@ class AssistantAPI:
             if _native_chat is not None and (_native_chat is not self._native_chat_only
                     or retry or _legacy_fence or _native_chat.setting() is None):
                 raise ValueError("本次原生会话未启用或已失效，未发送到本机模型。")
+            if (_ordinary_post and self.model is None and not retry and not _legacy_fence
+                    and _native_chat is None):
+                # Only the ordinary new-turn POST opts in; private mobile,
+                # legacy and native callers and explicit retries keep their fences.
+                return self.store.begin_turn(key, op, text, _fixed_offline=True)["turn"]
             if not retry:
                 started = (self.store.begin_turn(key, op, text, _legacy_desktop=True)
                            if _legacy_fence else self.store.begin_turn(key, op, text))
@@ -534,7 +538,7 @@ class AssistantAPI:
         if turn_match and turn_match[2] is None:
             key = turn_match[1]
             if set(p) == {"id", "text"}:
-                turn = self._tracked_turn(key, field(p, "id", 36), text=field(p, "text", 8000))
+                turn = self._tracked_turn(key, field(p, "id", 36), text=field(p, "text", 8000), _ordinary_post=True)
             elif (set(p) == {"id", "retry", "expected_attempts"} and p["retry"] is True
                   and type(p["expected_attempts"]) is int and 0 <= p["expected_attempts"] < 3):
                 turn = self._tracked_turn(key, field(p, "id", 36), retry=True,

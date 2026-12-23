@@ -207,3 +207,77 @@ else:
             writer_is_locked()
             conn.rollback()
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sample").fetchone()[0], 0)
+
+    def test_preheld_descriptor_closed_by_child_preserves_parent_sqlite_writer(self):
+        # A synthetic descriptor-transfer boundary, NOT an Aqua picker or Mac
+        # reader. Both original FDs come directly from O_CREAT|O_EXCL in this
+        # dedicated fixture before the parent starts its SQLite transaction.
+        archive_path, db_path = self.root / "preheld.json", self.root / "live.sqlite"
+        def fresh(path):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            self.addCleanup(os.close, fd)  # Runs after rollback and sqlite close.
+            return fd
+        text_fd, db_fd = fresh(archive_path), fresh(db_path)
+        self.assertEqual(os.write(text_fd, self.raw), len(self.raw))
+        db_identity = os.fstat(db_fd)
+        self.assertNotEqual(os.fstat(text_fd).st_ino, db_identity.st_ino)
+        # Only inspect an already-transferred FD. Never open the selected leaf
+        # in the working process, or reinterpret the check as picker authority.
+        inspect_held = """
+import os, stat, sys
+sys.path.insert(0, sys.argv[1])
+from ordinary_history_archive import MAX_FILE_BYTES, decode_history
+fd, db_dev, db_ino = map(int, sys.argv[2:])
+try:
+    before = os.fstat(fd)
+    if (before.st_dev, before.st_ino) == (db_dev, db_ino):
+        print('active-refused-without-read')
+    else:
+        assert stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid()
+        assert stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1
+        assert 0 < before.st_size <= MAX_FILE_BYTES
+        raw = os.pread(fd, before.st_size + 1, 0)
+        assert len(raw) == before.st_size
+        assert decode_history(raw) == ('合成记录', (('user', '仅用于本机受控验收'),))
+        after = os.fstat(fd)
+        assert (before.st_size, before.st_ctime_ns, before.st_mtime_ns) == (
+                after.st_size, after.st_ctime_ns, after.st_mtime_ns)
+        print('held-synthetic-archive-only')
+finally:
+    os.close(fd)
+"""
+        contender = """
+import sqlite3, sys
+db=sqlite3.connect(sys.argv[1],timeout=0)
+try:
+    try: db.execute('BEGIN IMMEDIATE')
+    except sqlite3.OperationalError as exc:
+        assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        print('busy')
+    else:
+        db.rollback()
+        print('available')
+finally:
+    db.close()
+"""
+        def writer_state():
+            return subprocess.run([sys.executable, "-IB", "-c", contender, str(db_path)], check=True,
+                                  capture_output=True, timeout=10).stdout.strip()
+        with closing(sqlite3.connect(db_path,timeout=0)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            db.execute("CREATE TABLE example(note)")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO example VALUES ('pending')")
+            self.assertEqual(writer_state(), b"busy")
+            for fd, expected in ((text_fd, b"held-synthetic-archive-only"),
+                                 (db_fd, b"active-refused-without-read")):
+                with self.subTest(expected=expected):
+                    result = subprocess.run([sys.executable, "-IB", "-c", inspect_held,
+                            str(Path(__file__).resolve().parent), str(fd), str(db_identity.st_dev),
+                            str(db_identity.st_ino)], close_fds=True, pass_fds=(fd,),
+                            check=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.stdout.strip(), expected)
+                    self.assertEqual(writer_state(), b"busy")
+            db.commit()
+            self.assertEqual(db.execute("SELECT note FROM example").fetchall(), [("pending",)])
+        self.assertEqual(writer_state(), b"available")
