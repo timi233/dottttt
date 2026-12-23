@@ -233,7 +233,8 @@ function mountAttachmentPanel() {
   let phase = 'hidden', message = '', paused = false, probe = null, transfer = null;
   let poll = 0, expiry = 0;
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
-  let openingResult = false;
+  // A failed read keeps only an in-page pointer, never a proof or a field value.
+  let resultRetry = null, openingResult = false;
   const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields']
     .map(name => [name, document.getElementById('attachment-' + name)]));
   const resultStatus = {'missing': '未找到精确匹配', 'ambiguous': '找到多处，无法唯一确定',
@@ -244,14 +245,20 @@ function mountAttachmentPanel() {
       && resultAccess.viewScope === access.scope && performance.now() < resultAccess.deadline;
   }
 
+  function retryableResult() {
+    return resultRetry && phase === 'done' && liveAccess() && !document.hidden
+      && resultRetry.viewScope === access.scope;
+  }
+
   function paintResult() {
     const box = resultUI.result;
-    const visible = !!resultAllowed();
+    const retry = !!retryableResult();
+    const visible = !!resultAllowed() || retry;
     const fields = resultUI['result-fields'];
     const focused = box.contains(document.activeElement);
     box.hidden = !visible;
     if (phase === 'done' && liveAccess() && !ui.panel.hidden && !message) {
-      ui.status.textContent = '电脑已收齐 ' + access.expected + ' 个附件。' + (visible
+      ui.status.textContent = '电脑已收齐 ' + access.expected + ' 个附件。' + (retry ? '无需再次上传。' : visible
         ? '已授权查看本批次结果。' : '收齐不代表处理完成，电脑端可以查看任务状态。');
     }
     fields.replaceChildren();
@@ -262,13 +269,15 @@ function mountAttachmentPanel() {
       if (focused && !ui.panel.hidden) ui.status.focus({preventScroll: true});
       return;
     }
-    const shown = disclosed && disclosed.generation === resultAccess.generation
+    const shown = !retry && disclosed && disclosed.generation === resultAccess?.generation
       && performance.now() < disclosed.deadline;
     resultUI['open-result'].hidden = !!shown;
     resultUI['open-result'].disabled = openingResult;
+    resultUI['open-result'].textContent = retry ? '重新查看结果' : '查看结果';
     resultUI['result-status'].textContent = shown
       ? '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
-      : openingResult ? '正在核对授权…' : '只显示电脑授权的字段和来源位置。';
+      : openingResult ? '正在核对授权…' : retry ? '结果暂未取回。连接恢复后点「重新查看结果」，只读取这一批的结果，不会重传附件。'
+      : '只显示电脑授权的字段和来源位置。';
     if (shown) {
       fields.replaceChildren(...disclosed.fields.map(row => {
         const item = document.createElement('li');
@@ -286,7 +295,8 @@ function mountAttachmentPanel() {
     }
   }
 
-  function clearResult() {
+  function clearResult(retry = null) {
+    resultRetry = retry;
     const pending = resultRequest;
     resultRequest = resultAccess = disclosed = null;
     pending?.abort();
@@ -338,18 +348,26 @@ function mountAttachmentPanel() {
       if (!open || openingResult) return;
       resultRequest.abort();
     }
-    if (open && !resultAllowed()) { clearResult(); return; }
+    if (open && !resultAllowed() && !retryableResult()) { clearResult(); return; }
     const current = new AbortController();
     resultRequest = current;
     openingResult = open;
     const bound = access.scope;
-    const currentGeneration = resultAccess?.generation;
+    const currentGeneration = resultRetry?.generation ?? resultAccess?.generation;
+    const interrupted = () => {
+      // Transient loss isn't evidence that the batch was unprocessed, nor that
+      // access is still allowed. A new click must acquire a new proof.
+      if (currentGeneration && (open || resultRetry || disclosed)) {
+        clearResult({viewScope: bound, generation: currentGeneration});
+      } else clearResult();
+    };
     const active = () => resultRequest === current && !current.signal.aborted && !document.hidden
       && phase === 'done' && liveAccess() && bound === access.scope;
     paintResult();
     try {
       const boot = await request(RESULT_BOOT, {}, {[RESULT_MARKER]: 'v1'}, current.signal, 4500, 1024);
       if (!active()) return;
+      if (boot.kind === 'offline') { interrupted(); return; }
       const entry = boot.payload;
       const left = entry?.expires_at * 1000 - Date.parse(boot.serverDate || '') - 1000;
       if (boot.kind !== 'ok' || !exactFields(entry, ['expires_at', 'result_proof', 'result_scope', 'view_scope'])
@@ -360,12 +378,15 @@ function mountAttachmentPanel() {
       const grant = {deadline: performance.now() + Math.min(44000, left),
         generation: entry.result_scope, viewScope: bound, expected: access.expected};
       if (resultAccess?.generation !== grant.generation) disclosed = null;
+      if (resultRetry?.generation !== grant.generation) resultRetry = null;
       resultAccess = grant;
       armResult();
       if (!open || currentGeneration !== grant.generation) return; // New generation requires a new click.
       const answer = await request(RESULT_READ, {}, {[RESULT_PROOF]: entry.result_proof}, current.signal, 4500, 8192);
       if (!active()) return;
+      if (answer.kind === 'offline') { interrupted(); return; }
       if (!resultAllowed() || answer.kind !== 'ok' || !validResult(answer.payload, grant)) { clearResult(); return; }
+      resultRetry = null;
       disclosed = {generation: grant.generation, deadline: grant.deadline, fields: answer.payload.fields};
       paintResult();
       resultUI['result-title'].focus();
@@ -532,6 +553,11 @@ function mountAttachmentPanel() {
       } else if (output.kind === 'ok') {
         adopt(output.view);
         if (phase === 'done') void syncResult();
+      } else if (phase === 'done' && liveAccess() && (retryableResult() || openingResult || disclosed)) {
+        // A status poll must not turn an interrupted read into an upload retry.
+        const generation = resultRetry?.generation ?? resultAccess?.generation;
+        clearResult(generation ? {viewScope: access.scope, generation} : null);
+        arm();
       } else {
         // Do not upload from an unknown or stale view. Keep an original
         // in-memory selection only for a later exact-scope retry.

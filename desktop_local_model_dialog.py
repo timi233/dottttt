@@ -6,6 +6,12 @@ from desktop_local_model_probe import ModelAvailability, read_model_availability
 from desktop_local_model_settings import LocalModelPreferences, ModelLaunch, ModelSetting, preview_model_setting
 
 
+_REVIEW_LABELS = {
+    "off": "关闭",
+    "json": "普通 JSON",
+    "gbnf": "llama.cpp 语法约束（GBNF）",
+}
+
 _CONNECTION_TEXT = {
     ModelAvailability.NOT_CHECKED: "未测试连接。",
     ModelAvailability.CHECKING: "正在读取本机模型列表…",
@@ -91,21 +97,24 @@ class ModelSetupPreview:
     def invalidate(self):
         self._proposal = None
 
-    def check(self, enabled, name, port):
+    def check(self, enabled, name, port, attachment_review_mode="off"):
         self.invalidate()
-        value = preview_model_setting(enabled=enabled, name=name.strip(), port=port.strip(), assistant_port=self.port)
-        self._proposal = (enabled, name, port, value)
+        value = preview_model_setting(enabled=enabled, name=name.strip(), port=port.strip(),
+                                      assistant_port=self.port, attachment_review_mode=attachment_review_mode)
+        self._proposal = ((enabled, name, port, attachment_review_mode), value)
         return value
 
-    def reviewed_model(self, enabled, name, port):
+    def reviewed_model(self, enabled, name, port, attachment_review_mode="off"):
         p = self._proposal
-        return p[3] if p is not None and p[:3] == (enabled, name, port) else None
+        fields = (enabled, name, port, attachment_review_mode)
+        return p[1] if p is not None and p[0] == fields else None
 
-    def apply(self, enabled, name, port, *, confirmed):
+    def apply(self, enabled, name, port, attachment_review_mode="off", *, confirmed):
         proposal = self._proposal
-        if confirmed is not True or proposal is None or proposal[:3] != (enabled, name, port):
+        fields = (enabled, name, port, attachment_review_mode)
+        if confirmed is not True or proposal is None or proposal[0] != fields:
             raise ValueError("未保存，请先检查现在显示的设置。")
-        self.prefs.save(proposal[3], checked=self.saved, confirmed=True)
+        self.prefs.save(proposal[1], checked=self.saved, confirmed=True)
         self.invalidate()
 
 
@@ -265,6 +274,7 @@ class LocalModelDialog:
         self.enabled = tk.BooleanVar(self.window, value=model is not None)
         self.name = tk.StringVar(self.window, value=model.name if model else "")
         self.port = tk.StringVar(self.window, value=str(model.port) if model else "11434")
+        self.review_mode = tk.StringVar(self.window, value=model.attachment_review_mode if model else "off")
         self.detail = tk.StringVar(self.window, value="尚未检查格式。不会改变当前运行状态。")
         self.service_detail = tk.StringVar(self.window, value=_CONNECTION_TEXT[self.service_check.state])
         self.toggle = ttk.Checkbutton(body, text="下次启动时启用本机模型", variable=self.enabled)
@@ -279,6 +289,14 @@ class LocalModelDialog:
         self.port_field = ttk.Entry(form, textvariable=self.port, width=8)
         self.port_field.grid(row=1, column=1, sticky="w", pady=5)
         label("地址固定为本机 127.0.0.1。请从你已运行的模型服务里复制名称和端口。")
+        label("附件问答")
+        self.review_choices = []
+        for key, text in _REVIEW_LABELS.items():
+            button = ttk.Radiobutton(body, text=text, value=key, variable=self.review_mode)
+            button.pack(anchor="w")
+            self.review_choices.append(button)
+        label("只为上面的模型和端口选择请求格式；仅确认服务支持 GBNF 时才选语法约束。"
+              "保存不会发送附件；每批附件仍需你单独允许。仅已接入的私有桌面生效；Windows 当前尚未开放。")
         for var in (self.detail, self.service_detail):
             widget = ttk.Label(body, textvariable=var, wraplength=460, justify="left")
             widget.pack(fill="x", pady=5)
@@ -292,7 +310,8 @@ class LocalModelDialog:
         self.layout.place_actions((self.check_button, self.test_button, self.save_button, close_button))
 
         for variable in (self.enabled, self.name, self.port):
-            variable.trace_add("write", self.changed)
+            variable.trace_add("write", self._endpoint_changed)
+        self.review_mode.trace_add("write", self.changed)
         self.changed()
         self._focus_job = self.window.after_idle(self._focus_first)
 
@@ -301,7 +320,14 @@ class LocalModelDialog:
         (self.name_field if self.enabled.get() else self.toggle).focus_set()
 
     def _fields(self):
-        return self.enabled.get(), self.name.get(), self.port.get()
+        return self.enabled.get(), self.name.get(), self.port.get(), self.review_mode.get()
+
+    def _endpoint_changed(self, *_args):
+        # Never carry opt-in to a different model, port, or re-enabled form.
+        if self.review_mode.get() != "off":
+            self.review_mode.set("off")  # this trace calls changed()
+        else:
+            self.changed()
 
     def changed(self, *_args):
         self.preview.invalidate()
@@ -309,6 +335,8 @@ class LocalModelDialog:
         state = "normal" if self.enabled.get() else "disabled"
         self.name_field.configure(state=state)
         self.port_field.configure(state=state)
+        for button in self.review_choices:
+            button.configure(state=state)
         self.save_button.configure(state="disabled")
         self.detail.set("尚未检查格式。不会改变当前运行状态。")
         self._render_service_check()
@@ -347,13 +375,17 @@ class LocalModelDialog:
         if self.preview.saved.status not in {"missing", "configured", "offline"}:
             self.detail.set(suffix + " 原设置无法安全核对，仅预览，不会覆盖。")
             return
-        self.detail.set(suffix + " 保存后仅在下次手动启动时生效。")
+        review = (" 附件问答：" + _REVIEW_LABELS[value.attachment_review_mode] + "。") if value else ""
+        self.detail.set(suffix + review + " 保存后仅在下次手动启动时生效。")
         self.save_button.configure(state="normal")
 
     def apply(self):
         fields = self._fields()
+        model = self.preview.reviewed_model(*fields)
+        detail = (f"{model.name} · 127.0.0.1:{model.port}\n附件问答：{_REVIEW_LABELS[model.attachment_review_mode]}"
+                  if model else "下次保持离线。")
         if not self._messagebox.askyesno("确认下次启动设置",
-            "只保存在本机。当前会话和服务不变，不会自动退出或重启。保存吗？",
+            detail + "\n只保存在本机，下次手动启动时生效。不会发送附件，每批仍须单独允许。保存吗？",
             parent=self.window, default=self._messagebox.NO):
             return
         if self._fields() != fields:
@@ -373,6 +405,8 @@ class LocalModelDialog:
         self.toggle.configure(state="disabled")
         self.name_field.configure(state="disabled")
         self.port_field.configure(state="disabled")
+        for button in self.review_choices:
+            button.configure(state="disabled")
         self.detail.set("已保存。想现在切换时，请先从「本机服务」退出，再手动打开助理。")
 
     def close(self):

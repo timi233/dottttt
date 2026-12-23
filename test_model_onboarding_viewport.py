@@ -123,3 +123,76 @@ class ModelSetupViewport(TestCase):
                 finally:
                     dialog.close()
                     root.update()
+
+    def test_large_text_review_choice_confirmation_reopen_and_endpoint_change(self):
+        import tkinter as tk
+        from tkinter import font, messagebox
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("requires an actual Tk display")
+        self.addCleanup(root.destroy)
+        prev = root.tk.call("tk", "scaling")
+        self.addCleanup(lambda: root.tk.call("tk", "scaling", prev))
+        root.tk.call("tk", "scaling", 2.0)
+        default_font = font.nametofont("TkDefaultFont", root=root)
+        old_size = default_font.cget("size")
+        self.addCleanup(lambda: default_font.configure(size=old_size))
+        default_font.configure(size=18)
+        root.geometry("440x400+0+0")
+        root.update()
+        root.focus_force()
+        with TemporaryDirectory() as tmp, mock.patch("desktop_local_model_dialog.read_model_availability") as probe:
+            prefs = LocalModelPreferences(Path(tmp).resolve())
+            from desktop_local_model_settings import choose_model_launch
+            def open_dialog():
+                d = LocalModelDialog(root, prefs, choose_model_launch(
+                    prefs, assistant_port=8765, cli_model=None, cli_url=None), 8765)
+                d.window.geometry("440x400+0+0")
+                root.update()
+                return d
+            d = open_dialog()
+            try:
+                d.toggle.invoke()
+                d.name.set("fixture-a")
+                button = d.review_choices[2]
+                button.focus_force()
+                root.update()
+                x, y = button.winfo_rootx() + button.winfo_width() // 2, button.winfo_rooty() + button.winfo_height() // 2
+                self.assertIs(d.window.winfo_containing(x, y), button)
+                self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                     d.window.winfo_rootx() + d.window.winfo_width())
+                x -= button.winfo_rootx()
+                y -= button.winfo_rooty()
+                button.event_generate("<ButtonPress-1>", x=x, y=y)
+                button.event_generate("<ButtonRelease-1>", x=x, y=y)
+                root.update()
+                self.assertEqual(d.review_mode.get(), "gbnf")
+                self.assertEqual(prefs.load().status, "missing")
+                d.check_button.invoke()
+                with mock.patch.object(messagebox, "askyesno", return_value=False) as confirm:
+                    d.save_button.invoke()
+                self.assertIn("GBNF", confirm.call_args.args[1])
+                self.assertIn("每批仍须单独允许", confirm.call_args.args[1])
+                self.assertEqual(prefs.load().status, "missing")
+                with mock.patch.object(messagebox, "askyesno", return_value=True):
+                    d.save_button.invoke()
+            finally:
+                d.close()
+            d = open_dialog()
+            try:
+                self.assertEqual(d.preview.launch.attachment_review_mode, "gbnf")
+                self.assertEqual(d.review_mode.get(), "gbnf")
+                d.name.set("fixture-b")
+                self.assertEqual(d.review_mode.get(), "off")
+                d.review_choices[1].invoke()
+                d.port.set("31213")
+                self.assertEqual(d.review_mode.get(), "off")
+                d.review_choices[1].invoke()
+                d.toggle.invoke()
+                self.assertEqual(d.review_mode.get(), "off")
+                self.assertTrue(all(b.instate(["disabled"]) for b in d.review_choices))
+                self.assertEqual(prefs.load().selection.name, "fixture-a")
+                probe.assert_not_called()
+            finally:
+                d.close()

@@ -95,6 +95,13 @@ class TestExplicitLocalModelProbe(TestCase):
                 self.assertNotIn(_MARKER, _CONNECTION_TEXT[Available.LISTED])
             self.assertEqual(visits, [])
 
+    def test_optional_review_formats_never_change_the_metadata_only_probe(self):
+        with provider(http(catalog({"id": _SELECTED}))) as (port, received, _):
+            for mode in ("gbnf", "json"):
+                self.assertIs(read_model_availability(ModelSetting(_SELECTED, port, mode), assistant_port=1,
+                                                      canceled=Event()), Available.LISTED)
+            self.assertEqual(received, [_EXPECTED_REQUEST.format(port=port).encode()] * 2)
+
     def test_exact_case_sensitive_alias_only_not_a_display_name_or_substring(self):
         body = catalog({"id": _SELECTED.lower(), "display_name": _SELECTED},
                        {"id": _SELECTED + "-extra", "description": _SELECTED})

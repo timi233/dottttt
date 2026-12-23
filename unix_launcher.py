@@ -385,7 +385,7 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
         except ValueError as exc:
             parser.error(str(exc))
 
-    root = app = backend = review_host = review_entry = None
+    root = app = backend = review_host = review_entry = product_controls = None
     check_lifetime = None
     interrupted = 0
 
@@ -438,6 +438,16 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
                 review_entry = install_entry(app, review_host)
                 if review_entry is None:
                     raise ValueError("未能绑定当前原生窗口，未启用附件演练。")
+            else:
+                # Ordinary native attachment suggestions are separate from
+                # the private evaluator and from the HTTP/chat model path.
+                # Merely opening this controls panel never contacts a model.
+                from attachment_model_workbench import NativeProductControls
+                try:
+                    product_controls = NativeProductControls(app, backend, db)
+                    app._product_attachment_controls = product_controls
+                except (OSError, ValueError, RuntimeError):
+                    pass  # A workspace without private ownership stays offline.
             # Do not mount transport/owner controls, open any DB, or grant this
             # view pilot provenance. Only borrow this launcher's live store.
             from mobile_desktop_phone_setup import DesktopPhoneContext
@@ -505,6 +515,8 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
             # The polling callback captures itself and root. Cancellation
             # removes Tk's reference, not this Python cycle; break it on Tk.
             check_lifetime = None
+            if product_controls is not None:
+                product_controls.close()
             if review_entry is not None:
                 review_entry.close()
             if review_host is not None:

@@ -1,0 +1,273 @@
+"""Ordinary Workbench registration/ingest/completion; no model, external I/O or customer data."""
+from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+import sqlite3
+import tempfile
+from threading import Event
+from time import monotonic,sleep
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import attachment_model_owner as owners
+from assistant_store import AssistantStore
+from server import Workbench
+
+QUESTION = "这三份附件的负责人是谁？"
+DOCS = (("记录.txt","负责人：雪松".encode()), ("记录.txt","负责人：蓝杉".encode()),
+        ("第三份.txt","负责人：白桦".encode()))
+def hash_(raw):
+    return sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True)
+class Intent:
+    model: str
+    port: int
+    question_sha256: str
+    sources: tuple
+    request_sha256: str
+    grammar: bool
+
+
+@dataclass(frozen=True)
+class Request:
+    intent: Intent
+
+
+def build(review, question, docs):
+    # Synthetic transport boundary. Never opens a model port.
+    return Request(Intent(review.model, review.port, hash_(question.encode()),
+                          tuple((n,len(b),d) for n,b,d in docs), hash_(b"test-body"), review.grammar))
+
+
+class OwnerTests(unittest.TestCase):
+    def setUp(self):
+        path = self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "fresh.sqlite"
+        self.model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no inference")))
+        self.store = self.enterContext(closing(AssistantStore(str(path))))
+        self.wb = Workbench(path)
+        self.addCleanup(lambda: self.wb.close())
+        self.thread = self.store.new_thread("同名会话")["id"]
+        self.task = self.batch(self.thread)
+        self.s = owners.DesktopSelection(self.thread,self.task,1,"fixture/model",11434,"upload-1")
+        self.o = owners.AttachmentModelOwner(self.wb,lambda: self.s)
+
+    def batch(self, thread, docs=DOCS):
+        req = uuid4().hex
+        code, row = self.wb.new_chat_batch(thread, {"request_id":req, "instruction":QUESTION if len(docs)==3 else "这些附件的负责人是谁？", "expected":len(docs),
+                            "files":[{"filename":n, "sha256":hash_(b)} for n,b in docs]})
+        self.assertEqual(code,201)
+        t = row["batch_id"]
+        for i,(name,raw) in enumerate(docs):
+            self.wb.upload(t, {"event_id":f"{req}:{i}", "filename":name, "data":b64encode(raw).decode()})
+        deadline = monotonic()+5
+        while self.wb.status(t)["state"] != "complete":
+            self.assertLess(monotonic(),deadline)
+            sleep(.008)
+        return t
+
+    def grant(self, owner=None):
+        o = owner or self.o
+        r = o.begin()
+        self.assertIsNotNone(r)
+        p = o.allow(r, confirmed=True)
+        self.assertIsNotNone(p)
+        return r,p
+
+    def prepared(self, owner=None):
+        o = owner or self.o
+        r,p = self.grant(o)
+        proof = o.prepare(p, build)
+        self.assertIsNotNone(proof)
+        return r,p,proof
+
+    def test_metadata_only_then_exact_one_read_each_side_of_claim(self):
+        with patch.object(owners,"originals",wraps=owners.originals) as read:
+            r = self.o.begin()
+            self.assertEqual((r.question,r.sources,r.prior_status),
+                             (QUESTION, tuple((n,len(b),hash_(b)) for n,b in DOCS),None))
+            self.assertTrue(self.o.current(r))
+            self.assertIsNone(self.o.allow(r))
+            self.assertIsNone(self.o.allow(replace(r),confirmed=True))
+            p = self.o.allow(r,confirmed=True)
+            self.assertIsNone(self.o.allow(r,confirmed=True))
+            self.assertIsNone(self.o.verify(p,build))
+            self.assertFalse(self.o.finish(p,"deadline"))
+            self.assertEqual(read.call_count,0)
+            self.assertIsNone(self.wb.db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (owners._TABLE,)).fetchone())
+            seen = []
+            def builder(r,q,docs):
+                seen.append((q,docs))
+                return build(r,q,docs)
+            proof = self.o.prepare(p,builder)
+            triple = tuple((n,b,hash_(b)) for n,b in DOCS)
+            self.assertEqual(seen,[(QUESTION,triple)])
+            self.assertIsNone(self.o.prepare(p,builder))
+            self.assertFalse(proof.claim_send(replace(proof.request.intent)))
+            self.assertTrue(proof.claim_send(proof.request.intent))
+            self.assertFalse(proof.claim_send(proof.request.intent))
+            self.assertEqual(self.wb.db.in_transaction,False)
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(self.o.verify(p,lambda rr,q,docs: (rr is r,q,docs)),(True,QUESTION,triple))
+            self.assertIsNone(self.o.verify(p,build))
+            self.assertEqual(read.call_count,2)
+            self.assertFalse(self.o.finish(p,'private raw answer'))
+            self.assertTrue(self.o.finish(p,'received'))
+            self.assertFalse(self.o.finish(p,'deadline'))
+            self.assertTrue(self.o.current(r))
+            self.assertEqual(self.o.begin().prior_status,'received')
+            self.assertIsNone(self.o.allow(self.o.begin(),confirmed=True))
+            self.assertEqual(read.call_count,2)
+            self.model.assert_not_called()
+
+    def test_wrong_thread_unsupported_or_modified_metadata_no_source_read(self):
+        other = self.store.new_thread("同名会话")["id"]
+        base = self.s
+        wrong_type = self.batch(self.thread,(("third.log",b"holder: aa"),)+DOCS[1:])
+        two = self.batch(self.thread,DOCS[:2])
+        with patch.object(owners,"originals",side_effect=AssertionError("no access")):
+            for s in (None,replace(base,thread_id=other),replace(base,task_id=two),replace(base,task_id=wrong_type),
+                      replace(base,port=True), replace(base,model="https://not-an-endpoint"),
+                      replace(base,grammar=1)):
+                self.s=s
+                self.assertIsNone(self.o.begin())
+            self.s=base
+            r,p=self.grant()
+            with self.wb.lock:
+                self.wb.db.execute("UPDATE workbench_chat_batch_requests SET manifest='[]' WHERE batch_id=?",(self.task,))
+            self.assertFalse(self.o.current(r))
+            self.assertIsNone(self.o.prepare(p,build))
+
+    def test_changed_body_on_same_or_other_connection_stops_prepared_claim(self):
+        for external in (False,True):
+            with self.subTest(external=external):
+                r,p,proof = self.prepared()
+                with closing(sqlite3.connect(self.path)) as other:
+                    db = other if external else self.wb.db
+                    with self.wb.lock,db:
+                        db.execute("UPDATE files SET content=? WHERE batch_id=? AND event_id LIKE '%:0'",
+                                   (b"p"*len(DOCS[0][1]), self.task))
+                self.assertFalse(proof.claim_send(proof.request.intent))
+                self.assertIsNone(self.o.verify(p,build))
+                with self.wb.lock:
+                    self.wb.db.execute("UPDATE files SET content=? WHERE batch_id=? AND event_id LIKE '%:0'",
+                                       (DOCS[0][1], self.task))
+                self.assertFalse(proof.claim_send(proof.request.intent))
+
+    def test_switches_revoke_entry_and_in_flight_callbacks(self):
+        r,p = self.grant()
+        self.s=replace(self.s,selection_generation=2)
+        self.assertIsNone(self.o.prepare(p,build))
+        self.assertFalse(self.o.current(r))
+        r,p = self.grant()
+        entered,release=Event(),Event()
+        def delay(rr,q,d):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return build(rr,q,d)
+        with ThreadPoolExecutor(1) as pool:
+            future=pool.submit(self.o.prepare,p,delay)
+            self.assertTrue(entered.wait(2))
+            self.o.revoke(p)
+            release.set()
+            self.assertIsNone(future.result(timeout=3))
+        r2,p2,proof=self.prepared()
+        self.assertFalse(self.o.revoke(p))
+        self.assertTrue(self.o.current(r2))
+        self.s=replace(self.s,model_generation="upload-2")
+        self.assertFalse(proof.claim_send(proof.request.intent))
+        self.assertFalse(self.o.current(r2))
+
+    def test_racing_two_owners_same_task_at_most_one_durable_commit(self):
+        a,b = self.o,owners.AttachmentModelOwner(self.wb,lambda:self.s)
+        first,second=self.prepared(a),self.prepared(b)
+        def claim(entry):
+            proof=entry[2]
+            return proof.claim_send(proof.request.intent)
+        with ThreadPoolExecutor(8) as pool:
+            results=list(pool.map(claim, [first,second]*8))
+        self.assertEqual(results.count(True),1)
+        for o in (a,b):
+            r=o.begin()
+            self.assertEqual(r.prior_status,"attempted")
+            self.assertIsNone(o.allow(r,confirmed=True))
+        # The tombstone only stores immutable local registration and an enum.
+        with closing(sqlite3.connect(self.path)) as db:
+            [(task,rid,status)] = db.execute(f"SELECT * FROM {owners._TABLE}").fetchall()
+            self.assertEqual((task,status),(self.task,"attempted"))
+            self.assertRegex(rid,r"^[a-f0-9]{32}$")
+
+    def test_close_during_verify_withholds_projection_but_can_finish_old_status(self):
+        r,p,proof=self.prepared()
+        self.assertTrue(proof.claim_send(proof.request.intent))
+        started,release=Event(),Event()
+        def projector(*_):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return "private rendering"
+        with ThreadPoolExecutor(1) as pool:
+            f=pool.submit(self.o.verify,p,projector)
+            self.assertTrue(started.wait(2))
+            self.o.close()
+            release.set()
+            self.assertIsNone(f.result(timeout=3))
+        self.assertFalse(self.o.current(r))
+        self.assertTrue(self.o.finish(p,"withheld"))
+        self.assertIsNone(self.o.begin())
+
+    def test_after_process_restart_and_config_change_old_task_never_resends(self):
+        r,p,proof=self.prepared()
+        self.assertTrue(proof.claim_send(proof.request.intent))
+        self.o.close()
+        self.wb.close()
+        self.wb=Workbench(self.path)
+        self.s=replace(self.s,port=41000,grammar=True,model_generation="new-service")
+        new=owners.AttachmentModelOwner(self.wb,lambda:self.s)
+        with patch.object(owners,"originals",side_effect=AssertionError("no read on reopen")):
+            recovered=new.begin()
+            self.assertEqual(recovered.prior_status,"attempted")
+            self.assertIsNone(new.allow(recovered,confirmed=True))
+            self.assertIsNone(new.prepare(p,build))
+        self.s=replace(self.s,task_id=self.batch(self.thread),selection_generation=3)
+        self.assertIsNone(new.begin().prior_status)
+
+    def test_metadata_current_cannot_be_forged_and_bad_binds_never_send(self):
+        r,p=self.grant()
+        self.assertFalse(self.o.current(replace(r)))
+        for key,value in (("question_sha256","a"*64),("sources",()),("port",43210),("grammar",True),("request_sha256","?")):
+            with self.subTest(key=key):
+                r,p=self.grant()
+                def bad(r,q,docs):
+                    return Request(replace(build(r,q,docs).intent,**{key:value}))
+                self.assertIsNone(self.o.prepare(p,bad))
+                self.assertIsNone(self.o.prepare(p,build))
+                self.assertIsNone(self.o.verify(p,build))
+
+    def test_foreign_writelock_never_held_across_network_or_long_ui_wait(self):
+        r,p,proof=self.prepared()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            start=monotonic()
+            self.assertFalse(proof.claim_send(proof.request.intent))
+            self.assertLess(monotonic()-start,.75)
+            db.rollback()
+        self.assertEqual(self.wb.db.execute("PRAGMA busy_timeout").fetchone()[0],20000)
+        self.assertTrue(proof.claim_send(proof.request.intent))
+        self.assertTrue(self.o.finish(p,"deadline"))
+        self.assertEqual(self.o.begin().prior_status,"deadline")
+
+    def test_after_send_mismatching_raw_blocks_verifier_execution(self):
+        r,p,proof=self.prepared()
+        self.assertTrue(proof.claim_send(proof.request.intent))
+        with self.wb.lock:
+            self.wb.db.execute("UPDATE files SET content=? WHERE batch_id=? AND event_id LIKE '%:0'",
+                               (b"p"*len(DOCS[0][1]), self.task))
+        verifier=Mock(side_effect=AssertionError("never accept changed bytes"))
+        self.assertIsNone(self.o.verify(p,verifier))
+        verifier.assert_not_called()
+        self.assertTrue(self.o.finish(p,"withheld"))

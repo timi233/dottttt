@@ -641,6 +641,27 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(self.installed_version().is_dir())
         self.assertFalse(self.db.exists())
 
+    def test_update_refuses_older_entry_capacity_without_touching_program_or_data(self):
+        if len(FILES) <= 96:
+            self.skipTest("the full Linux payload exceeds the historical manager limit")
+        legacy = self.release_source("legacy-capacity")
+        manager = legacy / "unix" / "install.py"
+        text = manager.read_text()
+        # Synthetic old-format manager with the former 96-file cap and no
+        # capacity declaration. Its own installed payload fits that cap.
+        text = text.replace("MAX_RELEASE_FILES = 112\n", "").replace("MAX_RELEASE_FILES", "96")
+        text = text.replace("    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench\n"
+            "    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence\n"
+            "    desktop_local_model_dialog desktop_local_model_probe\n", "    native_attachment_review\n")
+        manager.write_text(text)
+        self.db.write_bytes(b"untouched legacy profile")
+        self.check(self.source("install", root=legacy))
+        before = self.dist_tree()
+        self.check(self.source("update"), code=1, detail="清单容量")
+        self.assertEqual(self.dist_tree(), before)
+        self.assertEqual(self.db.read_bytes(), b"untouched legacy profile")
+        self.check(self.managed("status"))
+
     def test_rollback_from_damaged_current_code_only_if_previous_bytes_are_verified(self):
         new = self.release_source("updated source", altered=True)
         self.check(self.source("install"))

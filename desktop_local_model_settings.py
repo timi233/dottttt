@@ -26,6 +26,7 @@ _KEY_LIKE = re.compile(r"(?:sk[-_]|rk[-_]|hf_|gh[pousr]_|xox[baprs]-|AKIA[0-9A-Z
 class ModelSetting:
     name: str
     port: int
+    attachment_review_mode: str = "off"
 
     @property
     def url(self):
@@ -44,11 +45,14 @@ class ModelLaunch:
     name: str | None
     url: str
     source: str
+    attachment_review_mode: str = "off"
 
 
-def preview_model_setting(*, enabled, name, port, assistant_port):
+def preview_model_setting(*, enabled, name, port, assistant_port, attachment_review_mode="off"):
     if type(enabled) is not bool or type(assistant_port) is not int:
         raise ValueError("无法检查本机模型设置。")
+    if type(attachment_review_mode) is not str or attachment_review_mode not in ("off", "json", "gbnf"):
+        raise ValueError("请选择列表中的附件问答模式。")
     if not enabled:
         return None
     if (type(name) is not str or not 1 <= len(name) <= 96 or _NAME.fullmatch(name) is None
@@ -58,7 +62,7 @@ def preview_model_setting(*, enabled, name, port, assistant_port):
         raise ValueError("端口应为 1 到 65535 的整数，例如 11434。")
     if int(port) == assistant_port:
         raise ValueError("模型端口不能与当前助理端口相同。请核对模型服务显示的端口。")
-    return ModelSetting(name, int(port))
+    return ModelSetting(name, int(port), attachment_review_mode)
 
 
 def choose_model_launch(prefs, *, assistant_port, cli_model, cli_url):
@@ -67,7 +71,8 @@ def choose_model_launch(prefs, *, assistant_port, cli_model, cli_url):
         return ModelLaunch(cli_model, DEFAULT_MODEL_URL if cli_url is None else cli_url, "cli")
     saved = prefs.load()
     if saved.selection is not None and saved.selection.port != assistant_port:
-        return ModelLaunch(saved.selection.name, saved.selection.url, "saved")
+        return ModelLaunch(saved.selection.name, saved.selection.url, "saved",
+                           saved.selection.attachment_review_mode)
     source = "port_conflict" if saved.selection is not None else saved.status
     return ModelLaunch(None, DEFAULT_MODEL_URL, source)
 
@@ -83,14 +88,18 @@ def _unique_pairs(rows):
 
 def _decode(raw):
     value = json.loads(raw, object_pairs_hook=_unique_pairs)
-    if type(value) is not dict or type(value.get("version")) is not int or value["version"] != 1:
+    if type(value) is not dict or type(value.get("version")) is not int or value["version"] not in (1, 2):
         raise ValueError("unknown model preference format")
-    if set(value) == {"version", "mode"} and value["mode"] == "offline":
+    v2 = value["version"] == 2
+    if not v2 and set(value) == {"version", "mode"} and value["mode"] == "offline":
         return None
-    if (set(value) != {"version", "mode", "model", "port"} or value["mode"] != "local"
-            or type(value["port"]) is not int):
+    keys = {"version", "mode", "model", "port"}
+    if v2:
+        keys.add("attachment_review_mode")
+    if set(value) != keys or value["mode"] != "local" or type(value["port"]) is not int:
         raise ValueError("invalid model preference")
-    return preview_model_setting(enabled=True, name=value["model"], port=str(value["port"]), assistant_port=0)
+    return preview_model_setting(enabled=True, name=value["model"], port=str(value["port"]), assistant_port=0,
+                                 attachment_review_mode=value.get("attachment_review_mode", "off"))
 
 
 def _encode(selection):
@@ -99,6 +108,8 @@ def _encode(selection):
         if type(selection) is not ModelSetting or type(selection.port) is not int:
             raise ValueError("expected checked local model")
         value.update(mode="local", model=selection.name, port=selection.port)
+        if selection.attachment_review_mode != "off":
+            value.update(version=2, attachment_review_mode=selection.attachment_review_mode)
     raw = json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
     if len(raw) > _MAX_BYTES or _decode(raw) != selection:
         raise ValueError("invalid local model preference")

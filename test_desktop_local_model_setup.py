@@ -90,6 +90,50 @@ class TestLocalModelSetup(TestCase):
         self.assertEqual(self.prefs.load().status, "offline")
         self.assertEqual(json.loads(self.file.read_bytes()), {"version": 1, "mode": "offline"})
 
+    def test_attachment_format_roundtrip_next_launch_only_and_cli_never_inherits(self):
+        def start(port=8765, model=None, url=None):
+            return choose_model_launch(LocalModelPreferences(self.data), assistant_port=port,
+                                       cli_model=model, cli_url=url)
+
+        with patch("socket.socket", side_effect=AssertionError("settings must not connect")):
+            current = start()
+            for mode in ("off", "gbnf", "json", "off"):
+                proposal = ModelSetupPreview(self.prefs, current, 8765)
+                value = proposal.check(True, "fixture", "31194", mode)
+                before = self.prefs.load()
+                with self.assertRaises(ValueError):
+                    proposal.apply(True, "fixture", "31194", "json" if mode != "json" else "off", confirmed=True)
+                self.assertEqual(self.prefs.load(), before)
+                proposal.apply(True, "fixture", "31194", mode, confirmed=True)
+                self.assertEqual(self.prefs.load().selection, value)
+                self.assertEqual(current.attachment_review_mode, "off")
+                self.assertEqual(start().attachment_review_mode, mode)
+                self.assertEqual(start(31194).attachment_review_mode, "off")
+                self.assertEqual(start(model="fixture", url=value.url).attachment_review_mode, "off")
+                profile = json.loads(self.file.read_bytes())
+                self.assertEqual(profile["version"], 1 if mode == "off" else 2)
+                if mode != "off":
+                    self.assertEqual(profile["attachment_review_mode"], mode)
+
+    def test_attachment_format_corrupt_or_unreviewed_never_loads_or_overwrites(self):
+        self.prefs.save(ModelSetting("sample", 31194, "gbnf"), checked=self.prefs.load(), confirmed=True)
+        profile = json.loads(self.file.read_bytes())
+        with patch("desktop_local_model_settings.os.replace", side_effect=OSError("synthetic write failure")):
+            with self.assertRaises(ValueError):
+                self.prefs.save(ModelSetting("sample", 31194, "json"), checked=self.prefs.load(), confirmed=True)
+        self.assertEqual(json.loads(self.file.read_bytes()), profile)
+        self.assertEqual(list(self.folder.iterdir()), [self.file])
+        for changes in ({"version": 1}, {"attachment_review_mode": True}, {"attachment_review_mode": None},
+                        {"attachment_review_mode": "GBNF"}, {"attachment_review_mode": ["json"]},
+                        {"grammar": True}, {"mode": "offline"}):
+            self.file.write_text(json.dumps({**profile, **changes}))
+            self.assertEqual(self.prefs.load().status, "invalid")
+            launch = choose_model_launch(self.prefs, assistant_port=8765, cli_model=None, cli_url=None)
+            self.assertIsNone(launch.name)
+            self.assertEqual(launch.attachment_review_mode, "off")
+        self.file.write_text(json.dumps({k: v for k, v in profile.items() if k != "attachment_review_mode"}))
+        self.assertEqual(self.prefs.load().status, "invalid")
+
     def test_invalid_configuration_never_probes_or_gets_overwritten(self):
         self.prefs.save(None, checked=self.prefs.load(), confirmed=True)
         bad_values = (b'{"version":1,"mode":"local","port":8100,"model":"ok","key":"private"}',

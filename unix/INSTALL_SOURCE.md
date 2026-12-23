@@ -67,3 +67,7 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 目录核对使用 POSIX 所有权与权限；不要使用另有 ACL 允许其他用户更换目录的 HOME。内容校验用于区分本次安装的代码与其他文件，不是发布者签名。只安装来自可信来源、已核对的源码；不要把资料存进程序目录。
 
 开发验收：在可打开 Tk 窗口的环境运行 `python3 -B -m unittest -v unix.test_install`。测试会创建独立临时 HOME、两份本地代码快照及合成 SQLite，不会使用真实资料。另运行 `python3 -B evidence/desktop/installed_local_acceptance.py` 检查三附件、跨重启导出及卸载后的数据。托管检查不代替目标电脑或真实模型验收。
+
+### 旧程序入口的清单容量
+
+如果更新提示旧入口不支持新版清单容量，新版本没有写入、旧程序和用户 SQLite 数据均不变。请先正常关闭旧助手、核对资料备份，再使用原入口卸载**程序**并按文档安装新版本；用户资料在程序目录之外，不会自动迁移、删除或重置。

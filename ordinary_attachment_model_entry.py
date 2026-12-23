@@ -1,0 +1,335 @@
+"""Native, owner-injected, one-shot attachment Q&A. No endpoint discovery or storage here."""
+from dataclasses import dataclass
+from enum import Enum
+from queue import Empty, SimpleQueue
+from threading import Thread, current_thread, main_thread
+import re
+
+
+@dataclass(frozen=True)
+class AttachmentModelPreview:
+    question: str
+    files: tuple  # ordered (original filename, sha256)
+    model: str
+    port: int
+    grammar: bool = False
+
+
+_PRIOR = {
+    "attempted": "这批附件已有一次请求记录，未确认收到结果。",
+    "received": "已收到过这批附件的结果；这里不保存或恢复模型回复。",
+    "incomplete": "上次接收中断，结果不完整。",
+    "deadline": "上次请求超时，未收到完整结果。",
+    "invalid_response": "上次回复无法核对，没有可展示的结论。",
+    "unavailable": "上次未能完成本机模型请求。",
+    "withheld": "上次回复的依据不足，未展示结论。",
+}
+_FIXED = {
+    "candidate_answer": "没有带出处的可展示内容。",
+    "conflict": "模型提示有不同说法，缺少可展示的出处；请核对原件。",
+    "insufficient": "依据不足，不能下结论。",
+    "timeout": "等待超时，未收到完整结果。",
+    "unavailable": "本机模型暂不可用。",
+    "incomplete": "未收到可核对的完整结果。",
+    "revoked": "本次授权已失效，不展示结果。",
+    "already_attempted": "这批附件已有一次请求记录。",
+}
+
+
+def _plain(s, limit, *, lines=False):
+    return (type(s) is str and bool(s.strip()) and len(s) <= limit
+            and all(c.isprintable() or (lines and c in "\r\n\t") for c in s))
+
+
+def _preview(p):
+    try:
+        if (not _plain(p.question, 32768, lines=True) or not _plain(p.model, 256)
+                or type(p.port) is not int or not 1 <= p.port <= 65535
+                or type(p.grammar) is not bool or type(p.files) is not tuple or len(p.files) != 3):
+            return None
+        if not all(type(row) is tuple and len(row) == 2 and _plain(row[0], 255)
+                   and type(row[1]) is str and re.fullmatch(r"[a-f0-9]{64}", row[1]) for row in p.files):
+            return None
+        return AttachmentModelPreview(p.question, p.files, p.model, p.port, p.grammar)
+    except (AttributeError, TypeError):
+        return None
+
+
+def _result(result):
+    # Only this typed owner projection can carry visible text. Do not render
+    # response objects, errors, or transport metadata via str()/repr().
+    pick = result.get if type(result) is dict else lambda k: getattr(result, k, None)
+    kind = pick("kind")
+    if isinstance(kind, Enum):
+        kind = kind.value
+    if type(kind) is str:
+        kind = {"candidate_conflict": "conflict", "candidate_insufficient": "insufficient"}.get(kind, kind)
+    if type(kind) is not str or kind not in _FIXED:
+        return _FIXED["incomplete"]
+    if kind in ("candidate_answer", "conflict", "insufficient"):
+        text = pick("owner_text")
+        if _plain(text, 32768, lines=True):
+            return {"candidate_answer": "模型建议 · 请对照原件",
+                    "conflict": "可能有冲突 · 请核对候选出处",
+                    "insufficient": "未找到足够依据 · 不代表原件中一定没有"}[kind] + "\n\n" + text
+    return _FIXED[kind]
+
+
+def _work(lease, output):
+    try:
+        output.put(_result(lease.run_once()))
+    except Exception:
+        output.put(_FIXED["unavailable"])
+
+
+def _close(lease):
+    if lease is not None:
+        try:
+            lease.close()
+        except Exception:
+            pass
+
+
+def install_product_attachment_entry(app, backend, *, open_settings=None):
+    """Only the ordinary launcher injects its owned backend; never infer one from UI/URL."""
+    from assistant_desktop import AssistantWindow
+    if (current_thread() is not main_thread() or not isinstance(app, AssistantWindow)
+            or not callable(getattr(backend, "open", None))
+            or getattr(app, "_attachment_card_invalidation", None) is not None):
+        return None
+    try:
+        owns = getattr(backend, "owns", None)
+        if (owns is not None and owns(app) is not True) or not app.root.winfo_exists():
+            return None
+    except Exception:
+        return None
+    entry = ProductEntry(app, backend, open_settings)
+    app._product_attachment_entry = entry
+    return entry
+
+
+class ProductEntry:
+    def __init__(self, app, backend, settings):
+        self.app, self.backend, self.settings = app, backend, settings
+        self.closed = self.used = False
+        self.timer = self.scope = self.lease = self.dialog = self.out = self.snap = None
+        self.allow_button = self.reader = None
+        self.button = app.ttk.Button(app.attachment_picker_bar, text="用本机模型核对…", command=self.open)
+        app._attachment_card_invalidation = self.dismiss
+        self.bindings = []
+        for widget, event, cb in ((app.root, "<Destroy>", self.destroyed),
+                                  (app.root, "<Unmap>", self.unmapped),
+                                  (app.attachment_tray, "<Unmap>", self.unmapped),
+                                  (app.tabs, "<<NotebookTabChanged>>", lambda _: self.refresh())):
+            self.bindings.append((widget, event, widget.bind(event, cb, add="+")))
+        self.tick()
+
+    def selected(self):
+        app = self.app
+        if (self.closed or not app.chat_id or not app.attachment_history_open or app.attachment_history_phase != "ready"
+                or str(app.tabs.select()) != str(app.chat_tab) or not app.attachment_picker_bar.winfo_viewable()):
+            return None
+        idx = app.attachment_choice.current()
+        if 0 <= idx < len(app.attachment_history_rows):
+            task, state = app.attachment_history_rows[idx]
+            if state == "complete":
+                return app.chat_id, task, app.attachment_card_revision, app._attachment_selection_revision
+        return None
+
+    def current(self):
+        try:
+            return (self.lease is not None and self.selected() == self.scope and self.lease.current() is True)
+        except Exception:
+            return False
+
+    def needs_setup(self):
+        check = getattr(self.backend, "setup_needed", None)
+        try:
+            return callable(check) and check() is True
+        except Exception:
+            return True
+
+    def refresh(self):
+        if self.closed:
+            return
+        scope = self.selected()
+        if self.lease is not None and not self.current():
+            self.dismiss()
+        setup = scope is not None and self.lease is None and self.needs_setup()
+        available = getattr(self.backend, "available", None)
+        try:
+            active = not callable(available) or available() is True
+        except Exception:
+            active = False
+        if scope is not None and (active or setup and callable(self.settings)):
+            label = "设置本机附件模型…" if setup else "用本机模型核对…"
+            if self.button.cget("text") != label:
+                self.button.configure(text=label)
+            if not self.button.winfo_manager():
+                self.button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        elif self.button.winfo_manager():
+            self.button.grid_remove()
+
+    def tick(self):
+        self.timer = None
+        self.refresh()
+        if self.closed:
+            return
+        if self.out is not None:
+            try:
+                result = self.out.get_nowait()
+            except Empty:
+                pass
+            else:
+                self.out = None
+                if self.current():
+                    self.show(result + "\n\n本次已结束，不会自动重发。")
+                else:
+                    self.dismiss()
+        self.timer = self.app.root.after(120, self.tick)
+
+    def open(self):
+        scope = self.selected()
+        if scope is None or not self.button.winfo_viewable():
+            return
+        if self.dialog is not None:
+            if self.current():
+                self.dialog.lift()
+            else:
+                self.dismiss()
+            return
+        if self.needs_setup():
+            if callable(self.settings):
+                self.settings()
+            return
+        app = self.app
+        try:
+            lease = self.backend.open(*scope[:3])
+        except Exception:
+            lease = None
+        if lease is None or self.selected() != scope:
+            _close(lease)
+            app.status.set("这批附件目前不能用本机模型核对；可以用「查看结果」查看已有结果。")
+            return
+        self.lease, self.scope = lease, scope
+        try:
+            prior = getattr(lease, "prior_status", None)
+            if isinstance(prior, Enum):
+                prior = prior.value
+            p = _preview(lease.preview) if prior is None else None
+        except Exception:
+            prior, p = None, None
+        if not self.current() or (prior is None and p is None):
+            self.dismiss()
+            app.status.set("当前批次信息未核实，未发送任何内容。")
+            return
+        self.snap = p
+        self.make_dialog()
+        if prior is not None:
+            text = _PRIOR.get(prior, "已有状态记录，不能再发起请求。") if type(prior) is str else "无法核实旧记录。"
+            self.show(text + "\n\n仅查看状态，不会重新发送。")
+        else:
+            lines = [f"本机模型：{p.model}  ·  127.0.0.1:{p.port}",
+                     "输出格式：" + ("本机语法约束" if p.grammar else "JSON"), "", "本次问题", p.question, "",
+                     "将发送以下三份原件的文本，顺序如下："]
+            for i, (name, digest) in enumerate(p.files, 1):
+                lines += [f"{i}. {name}", "SHA-256  " + digest]
+            lines += ["", "仅同意本次：读取并核对这三份原件，再向上面的本机模型发送问题及其文本一次。"
+                      "只展示带出处的候选，不把模型原始回复写入聊天。设备保留本次请求状态；不会自动重试。"
+                      "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。"
+                      "关闭可撤回尚未使用的授权，已发出的内容无法收回。"]
+            self.show("\n".join(lines))
+            self.allow_button.pack(side="right", padx=(6, 0))
+
+    def make_dialog(self):
+        from tkinter.scrolledtext import ScrolledText
+        app = self.app
+        win = self.dialog = app.tk.Toplevel(app.root)
+        win.title("让本机模型核对附件")
+        win.transient(app.root)
+        win.protocol("WM_DELETE_WINDOW", self.dismiss)
+        win.bind("<Escape>", lambda _: self.dismiss())
+        win.bind("<Destroy>", self.dialog_destroyed, add="+")
+        body = app.ttk.Frame(win, padding=12)
+        body.pack(fill="both", expand=True)
+        bar = app.ttk.Frame(body)
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        cancel = app.ttk.Button(bar, text="关闭", command=self.dismiss)
+        cancel.pack(side="left")
+        self.allow_button = app.ttk.Button(bar, text="同意本次并发送", command=self.approve)
+        self.reader = ScrolledText(body, height=15, width=44, padx=8, pady=8, wrap="char", state="disabled")
+        self.reader.pack(fill="both", expand=True)
+        self.reader.bind("<Tab>", lambda _: (self.reader.tk_focusNext().focus_set(), "break")[1])
+        cancel.focus_set()
+
+    def show(self, text):
+        self.reader.configure(state="normal")
+        self.reader.delete("1.0", "end")
+        self.reader.insert("1.0", text)
+        self.reader.yview_moveto(0)
+        self.reader.configure(state="disabled")
+
+    def approve(self):
+        if self.used or not self.current() or not self.allow_button.winfo_ismapped():
+            if not self.current():
+                self.dismiss()
+            return
+        self.used = True
+        self.allow_button.pack_forget()
+        lease = self.lease
+        try:
+            ok = (getattr(lease, "prior_status", None) is None and _preview(lease.preview) == self.snap
+                  and lease.approve() is True)
+        except Exception:
+            ok = False
+        if not ok or not self.current():
+            self.dismiss()
+            if not self.closed:
+                self.app.status.set("本次授权未生效，未发起核对。")
+            return
+        self.show("正在本机核对本批附件…\n\n关闭可撤回未用授权；不会自动重试。")
+        self.out = SimpleQueue()
+        Thread(target=_work, args=(lease, self.out), daemon=True).start()
+
+    def unmapped(self, event):
+        if not self.closed and event.widget in (self.app.root, self.app.attachment_tray):
+            self.dismiss()
+
+    def dialog_destroyed(self, event):
+        if event.widget is self.dialog:
+            self.dialog = None
+            self.dismiss()
+
+    def dismiss(self):
+        lease, self.lease = self.lease, None
+        self.out = self.scope = self.snap = None
+        self.used = False
+        _close(lease)
+        win, self.dialog = self.dialog, None
+        self.reader = self.allow_button = None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def destroyed(self, event):
+        if not self.closed and event.widget is self.app.root:
+            self.close(destroying=True)
+
+    def close(self, *, destroying=False):
+        if self.closed:
+            return
+        self.closed = True
+        self.dismiss()
+        app = self.app
+        if self.timer is not None:
+            app.root.after_cancel(self.timer)
+            self.timer = None
+        if not destroying:
+            for widget, event, binding in self.bindings:
+                widget.unbind(event, binding)
+            self.button.destroy()
+        if getattr(app, "_attachment_card_invalidation", None) == self.dismiss:
+            app._attachment_card_invalidation = None
+        if getattr(app, "_product_attachment_entry", None) is self:
+            app._product_attachment_entry = None
+        self.bindings = ()
+        self.app = self.settings = self.backend = self.button = None

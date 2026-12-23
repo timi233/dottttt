@@ -127,7 +127,7 @@ def read_model_availability(setting, *, assistant_port, canceled):
         return ModelAvailability.UNKNOWN
     try:
         checked = preview_model_setting(enabled=True, name=setting.name, port=str(setting.port),
-                                        assistant_port=assistant_port)
+                                        assistant_port=assistant_port, attachment_review_mode=setting.attachment_review_mode)
     except (ValueError, OverflowError):
         return ModelAvailability.UNKNOWN
     if checked != setting:

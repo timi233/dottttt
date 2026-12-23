@@ -19,6 +19,7 @@ MARKER = b"Dottttt user source distribution lock v1\n"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PAYLOAD = 8 * 1024 * 1024
 MAX_RELEASES = 32
+MAX_RELEASE_FILES = 112
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,79}\.(?:py|html|css|mjs)\Z")
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -30,7 +31,9 @@ SYSTEM_STICKY_TEMP = {Path(p) for p in (
 # This is a source-distribution allowlist, not a scan of a user's checkout.
 # It includes the runtime dependency closure, not tests, models, configs, or data.
 MODULES = """
-    native_attachment_review
+    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench
+    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence
+    desktop_local_model_dialog desktop_local_model_probe
     approved_action assistant_api assistant_desktop assistant_proposal assistant_store
     attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions
     attachment_numeric_comparison attachment_version_changes
@@ -278,7 +281,7 @@ def valid_release(root, version):
         manifest = file_bytes(release, MANIFEST, mode=0o600)
         try:
             names = json.loads(manifest)
-            if (digest(manifest) != version or not isinstance(names, dict) or not len(REQUIRED) <= len(names) <= 96
+            if (digest(manifest) != version or not isinstance(names, dict) or not len(REQUIRED) <= len(names) <= MAX_RELEASE_FILES
                     or not REQUIRED <= names.keys() or raw_names_invalid(names) or manifest != encoded(names)):
                 raise ValueError
         except (TypeError, ValueError):
@@ -384,6 +387,16 @@ def update(root, state, package, *, only_if_same=False):
         return False
     if only_if_same:
         bad("已有其他版本；请从核对过的新源码明确执行 update。")
+    # Updates deliberately keep the original installed entry. An earlier
+    # entry accepted at most 96 files and could not launch a larger release.
+    # Verify its bytes and declared format limit before materializing anything.
+    manager = file_bytes(root, ENTRY, mode=0o700)
+    if digest(manager) != state["manager"]:
+        bad("安装入口内容已变；未更新。")
+    limits = re.findall(rb"^MAX_RELEASE_FILES = ([0-9]{1,3})$", manager, re.M)
+    limit = min(int(limits[0]), MAX_RELEASE_FILES) if len(limits) == 1 else 96
+    if len(contents) > limit:
+        bad("现有程序入口不支持新版清单容量。请核对资料备份并正常卸载旧程序后重新安装；未改动程序或数据。")
     previous = state["active"]
     known = version in state["versions"]
     if known:
