@@ -1,5 +1,8 @@
 """Offline checks for the source-backed keyboard suite's failure diagnostic."""
+from contextlib import closing, contextmanager
+from multiprocessing import get_context
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -10,6 +13,16 @@ from unittest.mock import patch
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace
 from server import Handler
 import test_task_alerts as fixtures
+
+
+def _external_reader(path, ready, release):
+    with closing(sqlite3.connect(path)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM batches").fetchone()
+        ready.set()
+        if not release.wait(30):
+            raise AssertionError("reader not released")
+        reader.rollback()
 
 
 class SeedWireDiagnostic(unittest.TestCase):
@@ -90,6 +103,81 @@ class SeedWireDiagnostic(unittest.TestCase):
                 self.assertIn("handler not observed", note)
                 self.assertNotIn("workbench_new_enter=", note)
                 self.assertNotIn(self.exact, note)
+            finally:
+                release.set()
+            self.assert_one_committed_task()
+
+    def test_external_process_reader_and_late_sqlite_busy_are_not_an_internal_lock_verdict(self):
+        # A separate SQLite process owns a real read snapshot in rollback journal mode.
+        ctx = get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        child = ctx.Process(target=_external_reader, args=(self.folder / "synthetic.sqlite", ready, release))
+        child.start()
+        try:
+            self.assertTrue(ready.wait(10))
+            wb = self.service.workbench
+            with wb.lock:
+                previous = wb.db.execute("PRAGMA busy_timeout").fetchone()[0]
+                wb.db.execute("PRAGMA busy_timeout=2000")  # test only, shorter than production
+            try:
+                with WorkbenchSeedTrace().observe() as probe:
+                    done, seen = Event(), []
+                    finish = probe._finish
+                    def capture(trace, label):
+                        finish(trace, label)
+                        seen.append(label)
+                        done.set()
+                    with patch.object(probe, "_finish", capture), self.assertRaises(TimeoutError) as failed:
+                        # Keep instrumentation until the handler reports the original attempt.
+                        with patch("evidence.browser.workbench_seed_trace.print", create=True) as output:
+                            try:
+                                probe.create(self.port, self.exact, _client_timeout=.6)
+                            finally:
+                                self.assertTrue(done.wait(5))
+                                output.assert_any_call("Source Workbench seed 1 late outcome: SQLITE_BUSY", flush=True)
+                    note, = failed.exception.__notes__
+                    self.assertIn("create outcome: not returned; not waiting", note)
+                    self.assertIn("same-service background: queue=", note)
+                    self.assertIn("stack samples, not lock ownership", note)
+                    self.assertEqual(seen, ["SQLITE_BUSY"])
+                    self.assertNotIn(self.exact, note)
+                    self.assertNotIn(str(self.folder), note)
+            finally:
+                with wb.lock:
+                    wb.db.execute(f"PRAGMA busy_timeout={previous}")
+        finally:
+            release.set()
+            child.join(10)
+            if child.is_alive():
+                child.terminate()
+                child.join(5)
+        self.assertEqual(child.exitcode, 0)
+        self.assertEqual(self.request(self.port, "/api/tasks")["tasks"], [])
+
+    def test_exact_reminder_reader_observed_then_same_post_commits_once(self):
+        entered, release = Event(), Event()
+        store = self.service.assistant.store
+        tx = store._tx
+
+        @contextmanager
+        def held_read(write=False):
+            with tx(write) as value:
+                yield value
+                # tick has already stepped the real SELECT and still holds a read transaction.
+                if not write:
+                    entered.set()
+                    if not release.wait(6):
+                        raise AssertionError("reader not released")
+
+        with patch.object(store, "_tx", held_read), WorkbenchSeedTrace().observe() as probe:
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(TimeoutError) as failed:
+                    probe.create(self.port, self.exact, _client_timeout=.5)
+                note, = failed.exception.__notes__
+                self.assertIn("reminder=", note)
+                self.assertIn(" tick", note.split("reminder=", 1)[1])
+                self.assertIn("create outcome: not returned; not waiting", note)
             finally:
                 release.set()
             self.assert_one_committed_task()

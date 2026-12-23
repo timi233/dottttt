@@ -25,19 +25,87 @@ from attachment_model_transport import LocalModelConfig, prepare_request
 Q = "Which shelf marker belongs to the confirmed shipment?"
 MODEL = "dot-isolated-qwen-fixture"
 DOCS = (b"Archive: Gray 32\n", b"Confirmed shelf: Copper 51\n", b"Draft only: Birch 20\n")
-RAW = '{"status":"answer","claims":[{"value":"Copper 51","citations":[{"slot":2,"line":1}]}]}'
 
 
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY")
                      and os.getenv("DOT_TEST_REVIEW_PARENT_NETNS_FD"),
                      "private Linux X11 and isolated network required")
 class ProductAttachmentOrdinaryUnix(unittest.TestCase):
+    def test_single_original_visible_suggestion_restart_no_resend(self):
+        self.check_count(1)
+
     def test_confirmed_saved_local_setting_one_visible_suggestion_restart_no_resend(self):
+        self.check_count(3)
+
+    def test_eight_same_named_originals_grammar_and_same_conversation_restart(self):
+        self.check_count(8, grammar=True)
+
+    def test_oversize_completed_txt_keeps_ordinary_result_without_model_action(self):
+        child, port = synthetic.LocalWire.child(self)
+        fixture = native.OrdinaryMemoryNative()
+        with TemporaryDirectory(prefix="ordinary-attachment-unsupported-") as tmp:
+            folder = Path(tmp).resolve()
+            db, source = folder / "assistant.sqlite", folder / "over.txt"
+            source.write_bytes(b"X" * 8193)
+            prefs = LocalModelPreferences(folder)
+            config = preview_model_setting(enabled=True, name=MODEL, port=str(port),
+                                           assistant_port=0, attachment_review_mode="json")
+            prefs.save(config, checked=prefs.load(), confirmed=True)
+            step = 0
+            def drive(app):
+                nonlocal step
+                if not app.snapshot or app.active:
+                    return False
+                entry = app._product_attachment_entry
+                if step == 0:
+                    with patch("tkinter.simpledialog.askstring", new=lambda *a, **kw: "合成超限附件"):
+                        app.new_button.invoke()
+                elif step == 1:
+                    if not app.chat_id:
+                        return False
+                    with patch("tkinter.filedialog.askopenfilenames", new=lambda *a, **kw: (str(source),)):
+                        app.attach_button.invoke()
+                elif step == 2:
+                    self.assertEqual(app.attachment_list.size(), 1)
+                    app.compose.insert("1.0", Q)
+                    app.send_button.invoke()
+                elif step == 3:
+                    if not app.attachment_history_rows or app.attachment_history_rows[0][1] != "complete":
+                        return False
+                    if not app.attachment_history_open:
+                        app.attachment_history_button.invoke()
+                else:
+                    if not entry.hint.winfo_viewable():
+                        return False
+                    self.assertIn("这批附件不符合核对条件", entry.hint.cget("text"))
+                    self.assertIn("单份最多 8 KiB", entry.hint.cget("text"))
+                    self.assertEqual(entry.button.winfo_manager(), "")
+                    self.assertIsNone(entry.dialog)
+                    self.assertEqual(select([child.stdout], [], [], 0)[0], [])
+                    self.assertFalse(app.attachment_read.instate(["disabled"]))
+                    return True
+                step += 1
+                return False
+            fixture.run_app(db, drive)
+            self.assertEqual(select([child.stdout], [], [], 0)[0], [])
+            with closing(sqlite3.connect(db)) as stored:
+                self.assertIsNone(stored.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='native_attachment_model_attempt_v1'").fetchone())
+
+    def check_count(self, count, *, grammar=False):
+        if count == 3:
+            bodies, target = DOCS, 2
+        else:
+            bodies = tuple(f"Earlier draft {i}: Marker {i}X\n".encode()
+                           for i in range(1, count)) + (b"Confirmed shelf: Copper 51\n",)
+            target = count
+        raw = json.dumps({"status":"answer","claims":[{"value":"Copper 51",
+                         "citations":[{"slot":target,"line":1}]}]}, separators=(",",":"))
         envelope = synthetic.envelope()
-        envelope["choices"][0]["message"]["content"] = RAW
+        envelope["choices"][0]["message"]["content"] = raw
         child, port = synthetic.LocalWire.child(self, synthetic.canonical(envelope))
-        files = tuple(("same.txt", body, sha256(body).hexdigest()) for body in DOCS)
-        expected = prepare_request(LocalModelConfig(MODEL, port), Q, files).intent.request_sha256
+        files = tuple(("same.txt", body, sha256(body).hexdigest()) for body in bodies)
+        expected = prepare_request(LocalModelConfig(MODEL, port, grammar), Q, files).intent.request_sha256
 
         def no_post():
             self.assertEqual(select([child.stdout], [], [], 0)[0], [])
@@ -55,7 +123,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                 paths.append(str(path))
             prefs = LocalModelPreferences(folder)
             config = preview_model_setting(enabled=True, name=MODEL, port=str(port),
-                                           assistant_port=0, attachment_review_mode="json")
+                                           assistant_port=0, attachment_review_mode="gbnf" if grammar else "json")
             prefs.save(config, checked=prefs.load(), confirmed=True)
             step, thread, task = 0, None, None
 
@@ -76,7 +144,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                     with patch("tkinter.filedialog.askopenfilenames", new=lambda *a, **kw: tuple(paths)):
                         app.attach_button.invoke()
                 elif step == 2:
-                    self.assertEqual(app.attachment_list.size(), 3)
+                    self.assertEqual(app.attachment_list.size(), count)
                     no_post()
                     app.compose.insert("1.0", Q)
                     app.send_button.invoke()
@@ -100,7 +168,12 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                         return False
                     no_post()
                     self.assertEqual(entry.dialog.title(), "让本机模型核对附件")
-                    self.assertIn("不能验证服务内部是否转发", entry.reader.get("1.0", "end-1c"))
+                    preview = entry.reader.get("1.0", "end-1c")
+                    self.assertIn("不能验证服务内部是否转发", preview)
+                    for slot, (name, _, digest) in enumerate(files, 1):
+                        self.assertIn(f"{slot}. {name}", preview)
+                        self.assertIn(digest, preview)
+                    self.assertEqual(preview.count("SHA-256"), count)
                     # An actual cancellation before approval cannot submit
                     # or consume this batch. A later explicit click is new.
                     fixture.click(entry.dialog, "关闭")
@@ -122,8 +195,8 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                     if "模型建议（待核对）" not in text:
                         return False
                     self.assertIn("Copper 51", text)
-                    self.assertIn("附件 2 第 1 行", text)
-                    self.assertNotIn(RAW, text)
+                    self.assertIn(f"附件 {target} 第 1 行", text)
+                    self.assertNotIn(raw, text)
                     self.assertTrue(select([child.stdout], [], [], 1)[0])
                     self.assertEqual(child.stdout.readline().strip(), "/v1/chat/completions " + expected)
                     no_post()

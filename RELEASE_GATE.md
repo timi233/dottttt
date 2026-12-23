@@ -205,6 +205,8 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 
 [普通本机桌面附件建议](evidence/desktop/ORDINARY_ATTACHMENT_MODEL.zh-CN.md)：独立于评测窗口，已通过 Linux 私有工作区实际原生入口 + 合成回环服务的一次用户同意、三份同名原件、严格回包与可见来源建议、重启状态零重发。配置默认关闭，仅支持三份限定 TXT；Windows 普通入口尚未开通，手机只读重查不扩大原授权。真实模型尚未复测，不代表开放语义答案已通过。
 
+普通产品扩展：1–8 份限定 TXT 均支持完整清单核对，实际普通 Linux 原生入口复验 1、3、8 份及超限拒绝，提问/总字节预算与单次授权边界不放宽。另有独立 [Word/Excel 位置适配器](evidence/desktop/OFFICE_SOURCE_ADAPTER.zh-CN.md) 已核对部分默认模板，未接入模型；[iOS 模拟器诊断及 Safari 拒绝访问验收计划](evidence/mobile/IOS_SAFARI_ACCEPTANCE_NEXT.md) 未执行 Xcode，不构成产品模拟器或真机通过。Windows 旧版工作台 seed 的 COMMIT 超时仍未证实锁持有者，只补充失败诊断，原测试期限、重试与数据策略不变。
+
 ### 12 月 15 日本机 Excel 核对候选
 
 - [本机 XLSX](evidence/office/XLSX_INTAKE_READINESS.md)：指定一个工作表、一列常量等于给定值，再列出匹配行的另一列。结果列出原工作簿 SHA-256 和两格的地址、原值。只处理本机明确投递的一份兼容工作簿，不计算公式，不编造缺项，不给混合文件批次输出部分答案。Markdown 和原件可分开下载并核对；不生成、修改或自动打开 Excel 文档，不用于手机、不发送给模型。

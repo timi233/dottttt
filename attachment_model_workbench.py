@@ -108,6 +108,17 @@ class ProductAttachmentBackend:
     def available(self):
         return self._config is not None and not self._retired_config and self._alive()
 
+    def source_eligibility(self, thread, task, revision):
+        # Metadata-only optional affordance: independent of model settings.
+        # It does not create or replace an active owner lease.
+        if current_thread() is not main_thread() or not self._alive():
+            return "unavailable"
+        from attachment_model_owner import source_eligibility
+        try:
+            return source_eligibility(self._wb, thread, task, revision)
+        except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+            return "unavailable"
+
     def setup_needed(self):
         return (self._alive() and self._config is None and not self._retired_config
                 and self._snapshot.status in ("missing", "offline", "configured"))

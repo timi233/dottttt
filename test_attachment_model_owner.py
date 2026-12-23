@@ -5,6 +5,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+import json
 import sqlite3
 import tempfile
 from threading import Event
@@ -129,9 +130,8 @@ class OwnerTests(unittest.TestCase):
         other = self.store.new_thread("同名会话")["id"]
         base = self.s
         wrong_type = self.batch(self.thread,(("third.log",b"holder: aa"),)+DOCS[1:])
-        two = self.batch(self.thread,DOCS[:2])
         with patch.object(owners,"originals",side_effect=AssertionError("no access")):
-            for s in (None,replace(base,thread_id=other),replace(base,task_id=two),replace(base,task_id=wrong_type),
+            for s in (None,replace(base,thread_id=other),replace(base,task_id=wrong_type),
                       replace(base,port=True), replace(base,model="https://not-an-endpoint"),
                       replace(base,grammar=1)):
                 self.s=s
@@ -271,3 +271,117 @@ class OwnerTests(unittest.TestCase):
         self.assertIsNone(self.o.verify(p,verifier))
         verifier.assert_not_called()
         self.assertTrue(self.o.finish(p,"withheld"))
+
+    def test_all_supported_counts_preserve_order_and_duplicate_names(self):
+        for count in range(1,9):
+            with self.subTest(count=count):
+                docs = tuple(("同名.txt", f"slot {i}".encode()) for i in range(count))
+                self.s = replace(self.s, task_id=self.batch(self.thread,docs), selection_generation=count+1)
+                with patch.object(owners,"originals",wraps=owners.originals) as read:
+                    r,p = self.grant()
+                    self.assertEqual(read.call_count,0)
+                    self.assertEqual(r.sources,tuple((n,len(b),hash_(b)) for n,b in docs))
+                    expected = tuple((n,b,hash_(b)) for n,b in docs)
+                    def builder(review,q,actual):
+                        self.assertEqual(actual,expected)
+                        return build(review,q,actual)
+                    proof = self.o.prepare(p,builder)
+                    self.assertTrue(proof.claim_send(proof.request.intent))
+                    self.assertFalse(proof.claim_send(proof.request.intent))
+                    self.assertEqual(self.o.verify(p,lambda r,q,actual:actual),expected)
+                    self.assertEqual(read.call_count,2)
+                    self.assertTrue(self.o.finish(p,"received"))
+                    self.assertEqual(self.o.begin().prior_status,"received")
+        self.model.assert_not_called()
+
+    def test_duplicate_name_batch_never_uses_prefix_or_drifts_to_other_registration(self):
+        docs = (("same.txt",b"one"),("same.txt",b"two"))
+        mutations = ("inbox_count","registration_count","outbox_order","manifest_order","slot_order",
+                     "missing_last","extra_slot","wrong_thread","phone_reservation","connector")
+        for change in mutations:
+            with self.subTest(change=change):
+                task = self.batch(self.thread,docs)
+                self.s = replace(self.s, task_id=task, selection_generation=self.s.selection_generation+1)
+                r,p = self.grant()
+                with self.wb.lock, self.wb.db as db:
+                    rid = db.execute("SELECT request_id FROM workbench_chat_batch_requests WHERE batch_id=?",(task,)).fetchone()[0]
+                    if change == "inbox_count":
+                        db.execute("UPDATE batches SET expected=1 WHERE id=?",(task,))
+                    elif change == "registration_count":
+                        db.execute("UPDATE workbench_chat_batch_requests SET expected=1 WHERE batch_id=?",(task,))
+                    elif change == "outbox_order":
+                        receipt = json.loads(db.execute("SELECT payload FROM outbox WHERE batch_id=?",(task,)).fetchone()[0])
+                        receipt["files"].reverse()
+                        db.execute("UPDATE outbox SET payload=? WHERE batch_id=?",(json.dumps(receipt),task))
+                    elif change == "manifest_order":
+                        manifest = json.loads(db.execute("SELECT manifest FROM workbench_chat_batch_requests WHERE batch_id=?",(task,)).fetchone()[0])
+                        db.execute("UPDATE workbench_chat_batch_requests SET manifest=? WHERE batch_id=?",(json.dumps(manifest[::-1]),task))
+                    elif change == "slot_order":
+                        db.execute("UPDATE files SET seq=(SELECT MAX(seq)+1 FROM files) WHERE batch_id=? AND event_id=?",(task,f"{rid}:0"))
+                    elif change == "missing_last":
+                        db.execute("DELETE FROM files WHERE batch_id=? AND event_id=?",(task,f"{rid}:1"))
+                    elif change == "extra_slot":
+                        db.execute("INSERT INTO files(scope,event_id,batch_id,filename,digest,content) SELECT scope,?,batch_id,filename,digest,content FROM files WHERE batch_id=? AND event_id=?",(f"{rid}:2",task,f"{rid}:1"))
+                    elif change == "wrong_thread":
+                        other = self.store.new_thread("同名会话")["id"]
+                        db.execute("UPDATE workbench_chat_task_links SET assistant_thread_id=? WHERE task_id=?",(other,task))
+                    elif change == "phone_reservation":
+                        db.execute("INSERT INTO native_attachment_reservations SELECT id,scope,?,expected,zeroblob(32),zeroblob(32) FROM batches WHERE id=?",(self.thread,task))
+                    else:
+                        db.execute("INSERT INTO workbench_feishu_jobs(id,scope) VALUES(?,?)",(task,'scope:'+rid))
+                with patch.object(owners,"originals",side_effect=AssertionError("no read")):
+                    self.assertFalse(self.o.current(r))
+                    self.assertIsNone(self.o.prepare(p,build))
+                    self.assertIsNone(self.o.begin())
+
+    def test_byte_budgets_apply_to_complete_batch_without_silent_truncation(self):
+        for sizes,eligible in [((8192,8192),True),((8193,),False),((8192,8192,1),False)]:
+            with self.subTest(sizes=sizes):
+                docs = tuple(("预算.txt",bytes([65+i])*n) for i,n in enumerate(sizes))
+                self.s = replace(self.s,task_id=self.batch(self.thread,docs))
+                with patch.object(owners,"originals",side_effect=AssertionError("no read during selection")):
+                    self.assertEqual(self.o.begin() is not None,eligible)
+
+    def test_variable_batch_revocation_and_reopen_never_regrant_a_claim(self):
+        docs = tuple(("duplicate.txt",b"identical") for _ in range(8))
+        self.s = replace(self.s,task_id=self.batch(self.thread,docs))
+        r,p,first = self.prepared()
+        self.assertTrue(self.o.revoke(r))
+        self.assertFalse(first.claim_send(first.request.intent))
+        r,p,second = self.prepared()
+        self.assertTrue(second.claim_send(second.request.intent))
+        self.assertTrue(self.o.revoke(p))
+        self.assertIsNone(self.o.verify(p,build))
+        self.o.close()
+        self.wb.close()
+        self.wb=Workbench(self.path)
+        new=owners.AttachmentModelOwner(self.wb, lambda:self.s)
+        with patch.object(owners,"originals",side_effect=AssertionError("no read during recovery")):
+            self.assertEqual(new.begin().prior_status,"attempted")
+            self.assertIsNone(new.allow(new.begin(),confirmed=True))
+        row = self.wb.db.execute(f"SELECT * FROM {owners._TABLE}").fetchone()
+        self.assertEqual(tuple(row.keys()),("task","registration","status"))
+        self.assertEqual(row["task"],self.s.task_id)
+
+    def test_source_eligibility_is_metadata_only_and_does_not_replace_consent(self):
+        other = self.store.new_thread("同名会话")["id"]
+        mixed = self.batch(self.thread,(("a.txt",b"one"),("b.log",b"two")))
+        rg,p = self.grant()
+        with patch.object(owners,"originals",side_effect=AssertionError("no body read")):
+            probe = lambda thread,task: owners.source_eligibility(self.wb,thread,task,77)
+            self.assertEqual(probe(self.thread,self.task),"eligible")
+            self.assertEqual(probe(self.thread,mixed),"unsupported")
+            self.assertEqual(probe(other,mixed),"unavailable")
+            self.assertEqual(owners.source_eligibility(self.wb,self.thread,self.task,True),"unavailable")
+            with self.wb.lock:
+                self.wb.db.execute("UPDATE outbox SET payload='{}' WHERE batch_id=?",(mixed,))
+            self.assertEqual(probe(self.thread,mixed),"unavailable")
+            with closing(sqlite3.connect(self.path)) as external:
+                external.execute("BEGIN EXCLUSIVE")
+                start=monotonic()
+                self.assertEqual(probe(self.thread,self.task),"unavailable")
+                self.assertLess(monotonic()-start,.75)
+                external.rollback()
+            self.assertEqual(self.wb.db.execute("PRAGMA busy_timeout").fetchone()[0],20000)
+            self.assertTrue(self.o.current(rg))
+        self.assertIsNotNone(self.o.prepare(p,build))

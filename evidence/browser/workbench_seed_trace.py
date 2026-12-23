@@ -8,12 +8,13 @@ from http.client import HTTPConnection, HTTPException
 from itertools import count
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from threading import Lock, get_ident, local
 from time import monotonic
 from unittest.mock import patch
 
-from server import Handler, Workbench
+from server import Handler, Workbench, serve
 
 
 _TOKEN = "X-Keyboard-Fixture-Trace"
@@ -31,6 +32,36 @@ def _stack(ident):
     return " <- ".join(trail) or "handler exited"
 
 
+def _background_sample(service):
+    """Failure only: match the exact service, never query SQLite or acquire application locks."""
+    if service is None:
+        return "not observed"
+    wb = service.workbench
+    queue = _stack(wb.worker.ident) if wb.worker.is_alive() else "stopped"
+    store = service.assistant.store
+    scheduler = "not observed"
+    for ident, frame in sys._current_frames().items():
+        current = frame
+        while current is not None:
+            if (current.f_code.co_name == "background" and current.f_globals is serve.__globals__
+                    and current.f_locals.get("store") is store):
+                scheduler = _stack(ident)
+                break
+            current = current.f_back
+        if scheduler != "not observed":
+            break
+    return f"queue={queue}; reminder={scheduler} (stack samples, not lock ownership)"
+
+
+def _new_outcome(error):
+    if not isinstance(error, sqlite3.Error):
+        return "non-SQLite exception"
+    code = getattr(error, "sqlite_errorcode", None)
+    return {sqlite3.SQLITE_BUSY: "SQLITE_BUSY", sqlite3.SQLITE_LOCKED: "SQLITE_LOCKED",
+            sqlite3.SQLITE_IOERR: "SQLITE_IOERR"}.get(code & 0xff if type(code) is int else None,
+                                                    "other SQLite error")
+
+
 class WorkbenchSeedTrace:
     def __init__(self):
         self._active, self._guard = {}, Lock()
@@ -43,6 +74,16 @@ class WorkbenchSeedTrace:
                 if handler is not None:
                     trace["handler"] = handler
 
+    def _finish(self, trace, outcome):
+        if trace is not None:
+            with self._guard:
+                trace["outcome"] = outcome
+                late = trace["failed"]
+            if late:
+                # A timed-out HTTP client cannot tell whether the existing
+                # write later succeeded. No waiting, new reads or POST retries.
+                print(f"Source Workbench seed {trace['token']} late outcome: {outcome}", flush=True)
+
     @contextmanager
     def observe(self):
         receive, new, reply = Handler.do_POST, Workbench.new, Handler.reply
@@ -52,6 +93,10 @@ class WorkbenchSeedTrace:
             if handler.path == "/api/tasks":
                 with self._guard:
                     trace = self._active.get(handler.headers.get(_TOKEN))
+                    if trace is not None and trace["port"] != handler.server.server_port:
+                        trace = None
+                    if trace is not None:
+                        trace["service"] = handler.server
             self._thread.trace = trace
             self._phase(trace, "handler_dispatch", handler=get_ident())
             try:
@@ -63,7 +108,12 @@ class WorkbenchSeedTrace:
         def create(workbench, payload):
             trace = getattr(self._thread, "trace", None)
             self._phase(trace, "workbench_new_enter")
-            receipt = new(workbench, payload)
+            try:
+                receipt = new(workbench, payload)
+            except Exception as exc:
+                self._finish(trace, _new_outcome(exc))
+                raise
+            self._finish(trace, "workbench_new_returned")
             self._phase(trace, "workbench_new_returned")
             return receipt
 
@@ -82,7 +132,8 @@ class WorkbenchSeedTrace:
 
     def create(self, port, label="核对合成资料", expected=1, *, _client_timeout=5):
         token = str(next(self._sequence))
-        trace = {"start": monotonic(), "phases": [], "handler": None}
+        trace = {"start": monotonic(), "phases": [], "handler": None, "token": token,
+                 "port": port, "service": None, "outcome": None, "failed": False}
         with self._guard:
             self._active[token] = trace
         try:
@@ -101,8 +152,12 @@ class WorkbenchSeedTrace:
         except (OSError, HTTPException) as error:
             with self._guard:
                 phases = ", ".join(f"{name}={elapsed:.3f}s" for name, elapsed in trace["phases"])
+                trace["failed"] = True
                 stack = _stack(trace["handler"])
-            error.add_note(f"Source Workbench seed {token}: {phases}; thread at failure: {stack}")
+                service, outcome = trace["service"], trace["outcome"] or "not returned; not waiting"
+            background = _background_sample(service)
+            error.add_note(f"Source Workbench seed {token}: {phases}; thread at failure: {stack}; "
+                           f"create outcome: {outcome}; same-service background: {background}")
             raise
         finally:
             with self._guard:

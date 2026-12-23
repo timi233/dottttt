@@ -41,13 +41,21 @@ def _plain(s, limit, *, lines=False):
             and all(c.isprintable() or (lines and c in "\r\n\t") for c in s))
 
 
+_SCOPE_HINT = ("本机核对支持 1–8 份完整的 UTF-8 TXT，单份最多 8 KiB，"
+               "合计最多 16 KiB，问题最多 4 KiB。")
+_UNSUPPORTED_HINT = "这批附件不符合核对条件。" + _SCOPE_HINT
+
+
 def _preview(p):
     try:
-        if (not _plain(p.question, 32768, lines=True) or not _plain(p.model, 256)
+        if (not _plain(p.question, 4096, lines=True) or len(p.question.encode()) > 4096
+                or not _plain(p.model, 256)
                 or type(p.port) is not int or not 1 <= p.port <= 65535
-                or type(p.grammar) is not bool or type(p.files) is not tuple or len(p.files) != 3):
+                or type(p.grammar) is not bool or type(p.files) is not tuple or not 1 <= len(p.files) <= 8):
             return None
-        if not all(type(row) is tuple and len(row) == 2 and _plain(row[0], 255)
+        if not all(type(row) is tuple and len(row) == 2 and _plain(row[0], 100)
+                   and row[0] == row[0].strip() and 4 < len(row[0].encode()) <= 160
+                   and row[0].casefold().endswith(".txt") and not any(c in row[0] for c in "/\\:")
                    and type(row[1]) is str and re.fullmatch(r"[a-f0-9]{64}", row[1]) for row in p.files):
             return None
         return AttachmentModelPreview(p.question, p.files, p.model, p.port, p.grammar)
@@ -95,6 +103,7 @@ def install_product_attachment_entry(app, backend, *, open_settings=None):
     from assistant_desktop import AssistantWindow
     if (current_thread() is not main_thread() or not isinstance(app, AssistantWindow)
             or not callable(getattr(backend, "open", None))
+            or not callable(getattr(backend, "source_eligibility", None))
             or getattr(app, "_attachment_card_invalidation", None) is not None):
         return None
     try:
@@ -114,6 +123,8 @@ class ProductEntry:
         self.closed = self.used = False
         self.timer = self.scope = self.lease = self.dialog = self.out = self.snap = None
         self.allow_button = self.reader = None
+        self.checked_scope = self.eligibility = None
+        self.hint = app.ttk.Label(app.attachment_picker_bar, anchor="w", justify="left", width=1)
         self.button = app.ttk.Button(app.attachment_picker_bar, text="用本机模型核对…", command=self.open)
         app._attachment_card_invalidation = self.dismiss
         self.bindings = []
@@ -149,6 +160,20 @@ class ProductEntry:
         except Exception:
             return True
 
+    def source_state(self, scope, *, recheck=False):
+        # Read only registration metadata once per view generation, never the
+        # original bytes here. The owner validates again on open and consent.
+        if scope != self.checked_scope or recheck:
+            self.checked_scope, self.eligibility = scope, "unavailable"
+            if scope is not None:
+                try:
+                    result = self.backend.source_eligibility(*scope[:3])
+                    if type(result) is str and result in ("eligible", "unsupported"):
+                        self.eligibility = result
+                except Exception:
+                    pass
+        return self.eligibility
+
     def refresh(self):
         if self.closed:
             return
@@ -161,14 +186,26 @@ class ProductEntry:
             active = not callable(available) or available() is True
         except Exception:
             active = False
-        if scope is not None and (active or setup and callable(self.settings)):
-            label = "设置本机附件模型…" if setup else "用本机模型核对…"
+        state = self.source_state(scope) if scope is not None and (active or setup) else None
+        if scope is None:
+            self.checked_scope = self.eligibility = None
+        if state in ("eligible", "unavailable") and (active or setup and callable(self.settings)):
+            label = ("暂未核实 · 重新检查附件条件" if state == "unavailable" else
+                     "设置本机附件模型…" if setup else "用本机模型核对…")
             if self.button.cget("text") != label:
                 self.button.configure(text=label)
             if not self.button.winfo_manager():
                 self.button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
         elif self.button.winfo_manager():
             self.button.grid_remove()
+        if state == "unsupported":
+            wrap = max(64, self.app.attachment_picker_bar.winfo_width() - 6)
+            if self.hint.cget("text") != _UNSUPPORTED_HINT or int(str(self.hint.cget("wraplength"))) != wrap:
+                self.hint.configure(text=_UNSUPPORTED_HINT, wraplength=wrap)
+            if not self.hint.winfo_manager():
+                self.hint.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        elif self.hint.winfo_manager():
+            self.hint.grid_remove()
 
     def tick(self):
         self.timer = None
@@ -197,6 +234,15 @@ class ProductEntry:
                 self.dialog.lift()
             else:
                 self.dismiss()
+            return
+        if self.checked_scope != scope:
+            self.refresh()
+            return
+        was_eligible = self.eligibility == "eligible"
+        if self.source_state(scope, recheck=True) != "eligible" or not was_eligible:
+            # A manual retry checks registration metadata only. Even when it
+            # succeeds it must not open settings or read files in this click.
+            self.refresh()
             return
         if self.needs_setup():
             if callable(self.settings):
@@ -229,14 +275,16 @@ class ProductEntry:
             text = _PRIOR.get(prior, "已有状态记录，不能再发起请求。") if type(prior) is str else "无法核实旧记录。"
             self.show(text + "\n\n仅查看状态，不会重新发送。")
         else:
-            lines = [f"本机模型：{p.model}  ·  127.0.0.1:{p.port}",
-                     "输出格式：" + ("本机语法约束" if p.grammar else "JSON"), "", "本次问题", p.question, "",
-                     "将发送以下三份原件的文本，顺序如下："]
+            count = len(p.files)
+            lines = [f"将发送 {count} 份原件及下面的问题，仅此一次。",
+                     f"本机模型：{p.model}  ·  127.0.0.1:{p.port}",
+                     "输出格式：" + ("本机语法约束" if p.grammar else "JSON"),
+                     "", "本次问题", p.question, "", f"本次原件（共 {count} 份，按发送顺序）："]
             for i, (name, digest) in enumerate(p.files, 1):
                 lines += [f"{i}. {name}", "SHA-256  " + digest]
-            lines += ["", "仅同意本次：读取并核对这三份原件，再向上面的本机模型发送问题及其文本一次。"
-                      "只展示带出处的候选，不把模型原始回复写入聊天。设备保留本次请求状态；不会自动重试。"
-                      "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。"
+            lines += ["", f"同意后，程序会核对以上 {count} 份原件，并将问题与这些原件的文本发送给所选模型。"
+                      "只展示带出处的候选，不把模型原始回复写入聊天。设备保留本次请求状态；不会自动重试。",
+                      "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。",
                       "关闭可撤回尚未使用的授权，已发出的内容无法收回。"]
             self.show("\n".join(lines))
             self.allow_button.pack(side="right", padx=(6, 0))
@@ -257,9 +305,17 @@ class ProductEntry:
         cancel = app.ttk.Button(bar, text="关闭", command=self.dismiss)
         cancel.pack(side="left")
         self.allow_button = app.ttk.Button(bar, text="同意本次并发送", command=self.approve)
-        self.reader = ScrolledText(body, height=15, width=44, padx=8, pady=8, wrap="char", state="disabled")
+        self.reader = ScrolledText(body, height=15, width=44, padx=8, pady=8, wrap="char", state="disabled",
+                                   font="TkTextFont", takefocus=True, exportselection=False)
         self.reader.pack(fill="both", expand=True)
         self.reader.bind("<Tab>", lambda _: (self.reader.tk_focusNext().focus_set(), "break")[1])
+        # A high-DPI font can make the natural Text size larger than the
+        # whole parent. Constrain the initial client size; only the text area
+        # scrolls while both actions stay on screen. Never force a minimum.
+        root = app.root
+        width = max(1, min(root.winfo_width(), root.winfo_screenwidth()) - 16)
+        height = max(1, min(root.winfo_height(), root.winfo_screenheight()) - 36)
+        win.geometry(f"{min(600, width)}x{min(460, height)}")
         cancel.focus_set()
 
     def show(self, text):
@@ -327,9 +383,10 @@ class ProductEntry:
             for widget, event, binding in self.bindings:
                 widget.unbind(event, binding)
             self.button.destroy()
+            self.hint.destroy()
         if getattr(app, "_attachment_card_invalidation", None) == self.dismiss:
             app._attachment_card_invalidation = None
         if getattr(app, "_product_attachment_entry", None) is self:
             app._product_attachment_entry = None
         self.bindings = ()
-        self.app = self.settings = self.backend = self.button = None
+        self.app = self.settings = self.backend = self.button = self.hint = None

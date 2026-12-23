@@ -38,7 +38,7 @@ class Projection:
 
 _UNAVAILABLE = Projection("unavailable", "这次无法核对模型给出的出处，没有可展示的候选答案。")
 _INSUFFICIENT = Projection("candidate_insufficient",
-                           "模型没有找到有出处的候选答案。这不代表三份原件中没有答案。")
+                           "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。")
 
 
 def _word(c):
@@ -102,9 +102,13 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     *each* of its own cited lines. Additional context-only references cause
     withholding, not fabricated source support. Plain text only, not HTML.
     """
+    # The owner registration (never the model reply or the reread subset)
+    # determines how many originals must be rechecked before showing anything.
+    if type(sealed_manifest) is not tuple:
+        return _UNAVAILABLE
     verified = inspect_reply(question_utf8, originals, raw_reply,
                              sealed_manifest=sealed_manifest, question_sha256=question_sha256,
-                             distinguish_missing=True)
+                             distinguish_missing=True, expected_count=len(sealed_manifest))
     if verified.kind == "no_citations_proposed":
         return _INSUFFICIENT
     if verified.kind != "source_lines_only":

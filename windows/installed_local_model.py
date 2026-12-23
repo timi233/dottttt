@@ -142,6 +142,7 @@ def exercise_frozen(executable, sandbox, port, model_port, phase):
     prefs = LocalModelPreferences(data)
     launch = choose_model_launch(prefs, assistant_port=port, cli_model=None, cli_url=None)
     assert launch.source == ("saved" if configured else expected_state)
+    assert launch.attachment_review_mode == "off", "ordinary Windows attachment model remains unavailable by default"
     client = AssistantAPI(port)
 
     def labels(widget):
@@ -186,6 +187,7 @@ def exercise_frozen(executable, sandbox, port, model_port, phase):
                 assert any(label.winfo_viewable() and label.cget("text") == headline
                            for label in labels(dialog.window))
                 assert dialog.save_button.instate(["disabled"])
+                assert dialog.review_mode.get() == "off", "attachment model must remain explicitly disabled"
                 assert dialog.test_button.instate(["disabled"]), "an unchecked setting allowed a connection test"
                 assert any(label.winfo_viewable() and str(label.cget("textvariable")) == str(dialog.service_detail)
                            for label in labels(dialog.window)), "connection status was not visible"
@@ -198,7 +200,7 @@ def exercise_frozen(executable, sandbox, port, model_port, phase):
                     dialog.port_field.insert(0, str(model_port))
                 dialog.check_button.invoke()
                 preview = ("格式正确：下次保持离线。" if configured else
-                           "格式正确。连接测试为选做，不影响保存。")
+                           "格式正确。连接测试为选做，不影响保存。 附件问答：关闭。")
                 assert dialog.detail.get() == preview + " 保存后仅在下次手动启动时生效。", (
                     f"{phase}: wrong next-launch format preview")
                 assert dialog.test_button.instate(["disabled"] if configured else ["!disabled"]), (

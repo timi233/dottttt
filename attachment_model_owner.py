@@ -7,6 +7,7 @@ each switch, including A -> B -> A. Only the trusted desktop owns this object.
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import re
 import sqlite3
 from threading import RLock
@@ -14,7 +15,8 @@ import unicodedata
 from weakref import WeakKeyDictionary
 
 from desktop_local_model_settings import preview_model_setting
-from native_attachment_review import check, originals, receipt, snapshot
+from inbox import _scope_key
+from native_attachment_review import Receipt, check, snapshot, unique
 
 
 @dataclass(frozen=True, repr=False)
@@ -90,24 +92,103 @@ def _selection(s):
     return s
 
 
-def _metadata(wb, s):
+class _Unsupported(ValueError):
+    """Intact and owned but outside the supported file or byte budget."""
+
+
+def _inspect_sources(wb, thread, task):
     db = wb.db
-    # The caller cannot supply an instruction, filenames, or a manifest.
-    row = db.execute("""SELECT b.instruction FROM workbench_chat_batch_requests r
-             JOIN batches b ON b.id=r.batch_id
-             WHERE r.batch_id=? AND r.assistant_thread_id=? AND r.expected=3
-             AND typeof(b.instruction)='text' AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 4096""",
-             (s.task_id, s.thread_id)).fetchone()
-    check(row and row[0].strip())
-    pins = tuple(tuple(x) for x in db.execute("""SELECT filename,length(content),digest FROM files
-           WHERE batch_id=? AND typeof(content)='blob' ORDER BY seq LIMIT 4""", (s.task_id,)))
-    check(len(pins) == 3 and all(_bounded_label(name) and len(name)<=100 and name.lower().endswith(".txt")
-          and name == name.strip() and "/" not in name and "\\" not in name
-          and 1 <= length <= 8192 and type(d) is str and _SHA.fullmatch(d) for name,length,d in pins)
-          and sum(length for _,length,_ in pins)<=16384)
-    rec = receipt(wb, s.thread_id, s.task_id, s.selection_generation, s.model_generation, "",
-                  tuple((n,d) for n,_,d in pins), frozen_question=row[0])
-    return rec, pins
+    # The ordinary Workbench registration, its thread link, the sealed outbox,
+    # and every physical slot must all describe the same complete batch.
+    # Select only metadata: SQLite obtains length(BLOB) without loading the BLOB.
+    row = db.execute("""SELECT w.thread,b.scope,b.instruction,r.request_id,r.expected,
+                    r.manifest,r.instruction_sha256,o.payload
+             FROM workbench_chat_batch_requests r
+             JOIN workbench_chat_task_links l ON l.task_id=r.batch_id AND l.assistant_thread_id=r.assistant_thread_id
+             JOIN assistant_threads t ON t.id=r.assistant_thread_id
+             JOIN workbench_tasks w ON w.id=r.batch_id JOIN batches b ON b.id=w.id
+             JOIN outbox o ON o.batch_id=b.id
+             WHERE r.batch_id=? AND r.assistant_thread_id=? AND typeof(r.expected)='integer'
+               AND r.expected BETWEEN 1 AND 8 AND b.expected=r.expected AND b.state='queued'
+               AND w.outcome='complete' AND w.error IS NULL AND w.result IS NOT NULL
+               AND NOT EXISTS(SELECT 1 FROM workbench_feishu_jobs f WHERE f.id=w.id)
+               AND NOT EXISTS(SELECT 1 FROM native_attachment_reservations n WHERE n.batch_id=w.id)
+               AND typeof(r.manifest)='text' AND length(CAST(r.manifest AS BLOB)) BETWEEN 2 AND 8192
+               AND typeof(o.payload)='text' AND length(CAST(o.payload AS BLOB)) BETWEEN 2 AND 16384
+               AND typeof(b.instruction)='text' AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 4096""",
+             (task, thread)).fetchone()
+    check(row is not None)
+    owner,scope,q,rid,expected,manifest,qsha,payload = tuple(row)
+    check(type(owner) is str and _ID.fullmatch(owner) and type(rid) is str and _ID.fullmatch(rid)
+          and scope == _scope_key(wb.scope(owner)) and q.strip() and sha256(q.encode()).hexdigest() == qsha)
+    actual = db.execute("""SELECT scope,event_id,filename,digest,
+               CASE WHEN typeof(content)='blob' THEN length(content) END AS size
+             FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (task, expected + 1)).fetchall()
+    check(len(actual) == expected)
+    pins = []
+    for index, (file_scope,event_id,name,d,length) in enumerate(actual):
+        check(file_scope == scope and event_id == f"{rid}:{index}" and _bounded_label(name)
+              and len(name) <= 100 and name == name.strip()
+              and "/" not in name and "\\" not in name and type(d) is str and _SHA.fullmatch(d)
+              and type(length) is int and length >= 0)
+        pins.append((name,length,d))
+    files = [{"filename":n, "sha256":d} for n,_,d in pins]
+    sealed = [dict(f, event_id=f"{rid}:{i}") for i,f in enumerate(files)]
+    check(json.loads(manifest, object_pairs_hook=unique) == files and
+          json.loads(payload, object_pairs_hook=unique) == {"batch_id":task,"instruction":q,"files":sealed})
+    if (not all(n.lower().endswith(".txt") and 1 <= length <= 8192 for n,length,_ in pins)
+            or sum(length for _,length,_ in pins) > 16384):
+        raise _Unsupported()
+    return rid, q, tuple(pins)
+
+
+@contextmanager
+def _workbench_snapshot(w, *, write=False):
+    check(not w.stop.is_set() and w.lock.acquire(timeout=0.025))
+    try:
+        db = w.db
+        old = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            db.execute("PRAGMA busy_timeout=0")
+            with snapshot(w, write=write):
+                yield db
+        finally:
+            db.execute(f"PRAGMA busy_timeout={int(old)}")
+    finally:
+        w.lock.release()
+
+
+def source_eligibility(wb, thread, task, revision):
+    """Read only sealed metadata for the selected ordinary task; never issue/revoke a lease."""
+    try:
+        check(type(thread) is str and _ID.fullmatch(thread) and type(task) is str and _ID.fullmatch(task)
+              and type(revision) is int and revision >= 0)
+        with _workbench_snapshot(wb):
+            _inspect_sources(wb, thread, task)
+        return "eligible"
+    except _Unsupported:
+        return "unsupported"
+    except _ERRORS:
+        return "unavailable"
+
+
+def _metadata(wb, s):
+    rid, q, pins = _inspect_sources(wb, s.thread_id, s.task_id)
+    return (Receipt(s.thread_id,s.task_id,rid,s.selection_generation,q,tuple((n,d) for n,_,d in pins),
+                    s.model_generation), pins)
+
+
+def originals(wb, rec):
+    # Called only after consent, in the same snapshot as the complete metadata
+    # check. Never truncate a larger batch to an apparent authorized prefix.
+    count = len(rec.slots)
+    check(1 <= count <= 8)
+    rows = tuple(tuple(r) for r in wb.db.execute("""SELECT filename,
+        CASE WHEN typeof(content)='blob' AND length(content) BETWEEN 1 AND 8192 THEN content END,digest
+        FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (rec.task, count + 1)))
+    check(len(rows) == count and all(type(body) is bytes and sha256(body).hexdigest() == d and (n,d) == pin
+          for (n,body,d),pin in zip(rows,rec.slots,strict=True)) and sum(len(b) for _,b,_ in rows) <= 16384)
+    return rows
 
 
 def _version(db):
@@ -136,21 +217,8 @@ class AttachmentModelOwner:
         self._review = self._rec = self._scope = self._permit = self._stamp = None
         self._phase = "idle"
 
-    @contextmanager
     def _snapshot(self, *, write=False):
-        w = self._wb
-        check(not w.stop.is_set() and w.lock.acquire(timeout=0.025))
-        try:
-            db = w.db
-            old = db.execute("PRAGMA busy_timeout").fetchone()[0]
-            try:
-                db.execute("PRAGMA busy_timeout=0")
-                with snapshot(w, write=write):
-                    yield db
-            finally:
-                db.execute(f"PRAGMA busy_timeout={int(old)}")
-        finally:
-            w.lock.release()
+        return _workbench_snapshot(self._wb, write=write)
 
     def _live(self, r):
         check(not self._closed and r is not None and r is self._review)

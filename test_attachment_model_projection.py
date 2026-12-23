@@ -59,12 +59,87 @@ class AttachmentProjection(unittest.TestCase):
         self.assertEqual(p.receipt()["groups"], [])
 
     def test_missing_requires_complete_current_three_sources(self):
-        cases = [(self.origin[:2], self.pins[:2]), (tuple(reversed(self.origin)), self.pins),
+        cases = [(self.origin[:2], self.pins), (tuple(reversed(self.origin)), self.pins),
                  (self.origin[:2] + ((self.origin[2][0], b"edited", self.origin[2][2]),), self.pins)]
         for sources, pins in cases:
             with self.subTest(pins=pins):
                 self.assertEqual(self.see(reply(status="missing"), sources=sources, pins=pins).kind,
                                  "unavailable")
+
+
+    def test_all_registered_counts_same_name_distinct_bytes(self):
+        # Cite the last of N; no fabricated extra slots and no requirement to
+        # quote unrelated originals from the same registration.
+        for count in range(1, 9):
+            with self.subTest(count=count):
+                values = [f"栀子-{i:02}" for i in range(1, count + 1)]
+                rows = originals([f"第 {i} 版\n标签：{value}。" for i, value in enumerate(values, 1)])
+                pins = tuple((n, h) for n, _, h in rows)
+                raw = reply(claim(values[-1], (count, 2)))
+                card = self.see(raw, sources=rows, pins=pins)
+                self.assertEqual(card.kind, "candidate_answer")
+                self.assertIn("未确认", card.owner_text)
+                self.assertEqual(card.owner_text.count("第 2 行："), 1)
+                (anchor,) = card.receipt()["groups"][0]
+                self.assertEqual((anchor["slot"], anchor["line"], anchor["sha256"]),
+                                 (count, 2, rows[-1][2]))
+                self.assertEqual(rows[-1][1][anchor["byte_start"]:anchor["byte_end"]], values[-1].encode())
+
+    def test_all_slot_presence_order_and_content_including_uncited_rows(self):
+        rows = originals([f"pallet: JP-{i}." for i in range(8)])
+        pins = tuple((n, h) for n, _, h in rows)
+        n, data, h = rows[-1]
+        for raw in (reply(claim("JP-0", (1, 1))), reply(status="missing")):
+            for changed in (rows[:-1], rows[0:1] + rows[2:3] + rows[1:2] + rows[3:],
+                            rows[:-1] + ((n, data + b" edited", h),),
+                            rows[:-1] + (rows[-2],)):
+                with self.subTest(reply=raw, changed=changed):
+                    card = self.see(raw, sources=changed, pins=pins)
+                    self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+                    self.assertNotIn("JP-0", card.owner_text)
+
+    def test_count_limits_and_manifest_shape_fail_closed(self):
+        for count in (0, 9):
+            rows = originals(["present"] * count)
+            self.assertEqual(self.see(reply(status="missing"), sources=rows,
+                                      pins=tuple((n, h) for n, _, h in rows)).kind, "unavailable")
+        for pins in (list(self.pins), ("not a pin",), (("name.txt",),)):
+            self.assertEqual(self.see(reply(status="missing"), pins=pins).kind, "unavailable")
+
+    def test_locator_cannot_invent_unused_slot_or_line_or_match_partial_value(self):
+        rows = originals(["record: OR-6", "record: OR-64"])
+        pins = tuple((n, h) for n, _, h in rows)
+        for bad in (claim("OR-64", (3, 1)), claim("OR-64", (2, 2)),
+                    claim("OR-6", (2, 1)), claim("OR-64", (True, 1))):
+            p = self.see(reply(bad), sources=rows, pins=pins)
+            self.assertEqual((p.kind, p.receipt()["groups"]), ("unavailable", []))
+
+    def test_byte_budgets_include_uncited_originals_and_use_bytes_not_characters(self):
+        # 8192 bytes of valid UTF-8 per source (8192+8192 is exactly in budget).
+        first = "id: WK-9\n" + "x" * 8183
+        second = "暖" * 2730 + "OK"
+        self.assertEqual([len(s.encode()) for s in (first, second)], [8192, 8192])
+        for texts, expected in (([first, second], "candidate_answer"),
+                                ([first + "z"], "unavailable"),
+                                ([first, second, "x"], "unavailable")):
+            rows = originals(texts)
+            p = self.see(reply(claim("WK-9", (1, 1))), sources=rows,
+                         pins=tuple((n, h) for n, _, h in rows))
+            self.assertEqual(p.kind, expected)
+
+    def test_variable_counts_missing_conflict_and_malformed_reply(self):
+        rows = originals(["route: Alder", "route: Elm"])
+        pins = tuple((n, h) for n, _, h in rows)
+        missing = self.see(reply(status="missing"), sources=rows[:1], pins=pins[:1])
+        self.assertEqual(missing.kind, "candidate_insufficient")
+        self.assertIn("不代表", missing.owner_text)
+        self.assertNotIn("三份", missing.owner_text)
+        p = self.see(reply(claim("Alder", (1, 1)), claim("Elm", (2, 1)), status="conflict"),
+                     sources=rows, pins=pins)
+        self.assertEqual(p.kind, "candidate_conflict")
+        self.assertIn("还不能确认", p.owner_text)
+        for bad in ('{"status":"missing","claims":', '{"status":"missing","claims":[],"count":1}'):
+            self.assertEqual(self.see(bad, sources=rows[:1], pins=pins[:1]).kind, "unavailable")
 
     def test_sha_and_name_rebinding_rejected_even_with_correct_value(self):
         raw = reply(claim("鸢紫", (1, 2)))

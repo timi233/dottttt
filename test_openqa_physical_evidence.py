@@ -148,6 +148,25 @@ class PhysicalV2(unittest.TestCase):
         out=self.run_raw(raw("answer",claim("A17",*self.refs),claim("B20",self.refs[1],self.refs[2])))
         self.assertEqual(len(out.lines),3)
 
+
+    def test_default_remains_exact_three_despite_valid_single_ref(self):
+        for count in (1, 2, 4, 8):
+            rows = tuple(original("label.txt", f"rev: AC-{i}") for i in range(count))
+            pins = tuple((n, h) for n, _, h in rows)
+            args = dict(originals=rows, sealed_manifest=pins)
+            candidate = raw("answer", claim("AC-0", (1, 1)))
+            self.withheld(self.run_raw(candidate, **args))
+            self.assertEqual(self.run_raw(candidate, expected_count=count, **args).kind, "source_lines_only")
+            self.withheld(self.run_raw(candidate, expected_count=3, **args))
+
+    def test_explicit_expected_count_is_strict_and_independent_of_references(self):
+        candidate = raw("answer", claim("A17",(1,1)))
+        for count in (False, True, 0, 1, 2, 4, 9, 3.0, "3", None):
+            self.withheld(self.run_raw(candidate, expected_count=count))
+        self.assertEqual(self.run_raw(candidate).kind, "source_lines_only")
+        self.withheld(self.run_raw(candidate, originals=self.docs[:1], sealed_manifest=self.seal[:1],
+                                  expected_count=2))
+
     def test_original_only_widget_projection_is_not_a_workbench_result(self):
         o=self.run_raw(self.yes())
         manifest=[{"filename":x,"sha256":s} for x,s in self.seal]

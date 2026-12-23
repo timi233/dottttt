@@ -70,8 +70,6 @@ def peer(emit):
                         emit(conn)
                     else:
                         conn.sendall(emit)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
             except Exception as e:
                 errors.append(e)
         thread = threading.Thread(target=run, daemon=True)
@@ -106,7 +104,7 @@ class TransportTests(unittest.TestCase):
         cfg = LocalModelConfig("test", 11434)
         docs = originals()
         def src(n,b): return (n,b,sha(b))
-        bad = [(), docs[:2], list(docs), (("same.txt",b"x","0"*64),*docs[1:]),
+        bad = [(), docs * 3, list(docs), (("same.txt",b"x","0"*64),*docs[1:]),
                (src("bad.bin",b"x"),*docs[1:]), (src("../f.txt",b"x"),*docs[1:]),
                (src("x.txt",b" \n"),*docs[1:]), (src("x.txt",b"\xff"),*docs[1:]),
                (src("x.txt",b"a\r\nb"),*docs[1:]), (src("x.txt",b"a"*8193),*docs[1:]),
@@ -144,6 +142,70 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(logical["originals"][0]["lines"], ["一号","","二号"])
             self.assertEqual([r["slot"] for r in logical["originals"]],[1,2,3])
             self.assertEqual([r["name"] for r in logical["originals"]], ["同名.txt","同名.txt","other.txt"])
+
+    def test_one_to_eight_ordered_originals_with_count_scoped_grammar(self):
+        # Same display name in every slot; only exact bytes+order distinguish them.
+        for count, word in enumerate(("one", "two", "three", "four", "five", "six", "seven", "eight"), 1):
+            docs = tuple(("同名.txt", b, sha(b)) for b in
+                         (f"第 {n} 份\n\nend\n".encode() for n in range(1, count + 1)))
+            with self.subTest(count=count), peer(response(payload())) as (port, captured):
+                cfg = LocalModelConfig("demo/model:tiny", port, True)
+                req = prepare_request(cfg, "where?", docs)
+                self.assertEqual(req.intent.sources, tuple((n, len(b), d) for n, b, d in docs))
+                self.assertEqual(req.send(lambda intent: intent is req.intent).state, "received")
+                self.assertEqual(req.send(lambda _: self.fail("second claim")).state, "already_used")
+            self.assertEqual(len(captured), 1)
+            head, body = captured[0]
+            self.assertTrue(head.startswith(b"POST /v1/chat/completions HTTP/1.1"))
+            self.assertEqual(sha(body), req.intent.request_sha256)
+            obj = json.loads(body)
+            system, message = [m["content"] for m in obj["messages"]]
+            noun = "original" if count == 1 else "originals"
+            self.assertIn(f"the {word} complete {noun} as data", system)
+            slot_rule = next(x for x in obj["grammar"].splitlines() if x.startswith("citation ::="))
+            expected_slot = '"1"' if count == 1 else f"[1-{count}]"
+            self.assertEqual(slot_rule.split(" ")[3], expected_slot)
+            self.assertEqual(json.loads(message), {"question": "where?", "originals": [
+                {"slot": i, "name": name, "lines": raw.decode().removesuffix("\n").split("\n")}
+                for i, (name, raw, _) in enumerate(docs, 1)]})
+
+    def test_bad_count_and_individual_pin_drift_have_zero_connections(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(.05)
+            cfg = LocalModelConfig("demo/model:tiny", listener.getsockname()[1])
+            docs = originals()
+            bad_pin = (docs[0][0], docs[0][1], docs[1][2])
+            for invalid in ((), docs * 3, (bad_pin,), (*docs, bad_pin)):
+                with self.assertRaises(ValueError):
+                    prepare_request(cfg, "q", invalid)
+            with self.assertRaises(TimeoutError):
+                listener.accept()
+
+    def test_same_name_reorder_or_extra_original_revokes_at_last_boundary(self):
+        docs = originals()[:2]
+        for changed in (docs[::-1], docs[:1], originals()):
+            with peer(b"unused") as (port, captured):
+                cfg = LocalModelConfig("demo/model:tiny", port)
+                approved = prepare_request(cfg, "q", docs).intent
+                request = prepare_request(cfg, "q", changed)
+                self.assertNotEqual(approved.sources, request.intent.sources)
+                self.assertNotEqual(approved.request_sha256, request.intent.request_sha256)
+                result = request.send(lambda intent: intent == approved)
+                self.assertEqual(request.send(lambda _: True).state, "already_used")
+            self.assertEqual((result.state, result.attempted, captured), ("not_authorized", False, [b""]))
+
+    def test_byte_limits_are_independent_of_arity(self):
+        cfg = LocalModelConfig("demo/model:tiny", 11434)
+        def src(n):
+            b = b"x" * n
+            return ("same.txt", b, sha(b))
+        for sizes in [(8192,), (8192, 8192), (2048,) * 8]:
+            self.assertEqual(len(prepare_request(cfg, "q", tuple(map(src, sizes))).intent.sources), len(sizes))
+        for sizes in [(8193,), (8192, 8192, 1), (*((2048,) * 7), 2049)]:
+            with self.assertRaises(ValueError):
+                prepare_request(cfg, "q", tuple(map(src, sizes)))
 
     def test_revocation_reentrancy_and_exception_send_zero_http_bytes(self):
         for denial in (False, 1, "yes", None, RuntimeError()):
@@ -227,7 +289,12 @@ class TransportTests(unittest.TestCase):
             self.assertEqual((result.state,result.attempted,result.raw_reply),("incomplete",True,None))
         def trickle(s):
             for c in response(payload()):
-                s.sendall(bytes([c]))
+                try:
+                    s.sendall(bytes([c]))
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    # Only this deliberately slow response expects the client
+                    # to close the socket while the peer is still writing.
+                    return
                 time.sleep(.007)
         with peer(trickle) as (port,_):
             r=ready(port).send(lambda _:True,timeout_s=.08)
@@ -243,6 +310,21 @@ class TransportTests(unittest.TestCase):
                 for bad in [0,-2,True,91,float("nan"),None]:
                     r=ready(port).send(lambda _:True, bad)
                     self.assertEqual((r.state,r.attempted),("not_authorized",False))
+
+    def test_connect_timeout_no_claim_no_write_no_retry(self):
+        class TimedOutConnect(socket.socket):
+            def connect(self, addr):
+                addresses.append(addr)
+                raise TimeoutError("connect timed out before handshake")
+            def sendall(self, data):
+                raise AssertionError("no HTTP write permitted after failed connect")
+        addresses = []
+        req = ready(1234)
+        with patch("socket.socket", TimedOutConnect):
+            r = req.send(lambda _: self.fail("no claim permitted before connect"))
+            self.assertEqual(req.send(lambda _: self.fail("duplicate claim")).state, "already_used")
+        self.assertEqual((r.state, r.attempted, r.raw_reply, addresses),
+                         ("unavailable", False, None, [("127.0.0.1", 1234)]))
 
     def test_claim_after_deadline_cannot_emit(self):
         with peer(b"unused") as (port,captures):

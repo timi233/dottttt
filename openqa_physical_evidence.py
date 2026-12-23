@@ -1,4 +1,4 @@
-"""Physical evidence projection for the existing slot-line-v2, three-file OpenQA protocol.
+"""Physical evidence projection for slot-line-v2 (three originals by default).
 
 A faithful quotation proves neither relevance nor the truth of an answer.
 Return no model-authored values, verdict, confidence, or interpretation. Even
@@ -73,15 +73,17 @@ def _reject(_):
     raise ValueError("invalid number")
 
 
-def _sources(originals, sealed):
-    _require(type(originals) is tuple and type(sealed) is tuple and len(originals) == len(sealed) == 3)
+def _sources(originals, sealed, expected_count):
+    _require(type(expected_count) is int and 1 <= expected_count <= 8)
+    _require(type(originals) is tuple and type(sealed) is tuple
+             and len(originals) == len(sealed) == expected_count)
     size, by_ref = 0, {}
     for slot, (row, pin) in enumerate(zip(originals, sealed, strict=True), 1):
         _require(type(row) is tuple and len(row) == 3 and type(pin) is tuple and len(pin) == 2)
         name, data, digest = row
         _text(name, 160)
         _require(_NAME.fullmatch(name) and _printable(name) and name == name.strip())
-        # Basenames are display only. Two or three identical names remain distinct slots.
+        # Basenames are display only. Identical names remain distinct slots.
         _require(type(digest) is str and _HEX.fullmatch(digest)
                  and all(type(a) is str for a in pin) and pin == (name, digest)
                  and type(data) is bytes and 0 < len(data) <= 8192
@@ -102,7 +104,8 @@ def _sources(originals, sealed):
     return by_ref
 
 
-def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256, distinguish_missing=False):
+def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256,
+                  distinguish_missing=False, expected_count=3):
     """Project a strict, complete set of references or withhold as a whole.
 
     originals: immutable tuples (basename, bytes, lower-case SHA-256);
@@ -110,8 +113,10 @@ def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     question_sha256: independently registered original instruction hash.
     raw_reply: the unmodified string content, not a wrapper or repaired JSON.
 
-    The entire three-source snapshot is required even for a question about
-    one slot. Never require irrelevant citations. All referred lines must
+    expected_count: the authorized invocation's count, not the number of
+    citations or successfully re-read originals. The existing three-source
+    evaluator contract remains the default. All slots are mandatory even if
+    only one slot is cited. Never require irrelevant citations. All referred lines must
     exist, and every proposed value must occur in a
     line that *its own claim* cites. Completeness and semantic conflict are
     still unknowable. No step proves the origin of a supplied provider reply.
@@ -122,7 +127,7 @@ def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
                  and sha256(question_utf8).hexdigest() == question_sha256)
         question = question_utf8.decode("utf-8")
         _require(question.strip() and _printable(question.replace("\n", "")))
-        by_ref = _sources(originals, sealed_manifest)
+        by_ref = _sources(originals, sealed_manifest, expected_count)
         _text(raw_reply, 16384)
         doc = json.loads(raw_reply, object_pairs_hook=_pairs, parse_constant=_reject, parse_float=_reject)
         _shape(doc, "status", "claims")
@@ -145,7 +150,7 @@ def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
             for ref in refs:
                 _shape(ref, "slot", "line")
                 slot, number = ref["slot"], ref["line"]
-                _require(type(slot) is int and 1 <= slot <= 3 and type(number) is int and 1 <= number <= 8193)
+                _require(type(slot) is int and 1 <= slot <= expected_count and type(number) is int and 1 <= number <= 8193)
                 row = by_ref.get((slot, number))
                 _require(row is not None and row.text.strip() and (row.slot, row.line) not in seen)
                 seen.add((row.slot, row.line))
