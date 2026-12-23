@@ -192,7 +192,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                     if entry.reader is None:
                         return False
                     text = entry.reader.get("1.0", "end-1c")
-                    if "模型建议（待核对）" not in text:
+                    if "原文片段 · 未形成结论" not in text:
                         return False
                     self.assertIn("Copper 51", text)
                     self.assertIn(f"附件 {target} 第 1 行", text)
@@ -202,7 +202,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                     no_post()
                     saved = app.api.task(task)["result"]
                     self.assertEqual(saved["mode"], "offline")
-                    self.assertNotIn("模型建议（待核对）", json.dumps(saved, ensure_ascii=False))
+                    self.assertNotIn("原文片段 · 未形成结论", json.dumps(saved, ensure_ascii=False))
                     return True
                 step += 1
                 return False
@@ -234,7 +234,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
                     # second consent or restorable model text.
                     self.assertFalse(entry.allow_button.winfo_ismapped())
                     self.assertIn("已收到过这批附件的结果", entry.reader.get("1.0", "end-1c"))
-                    self.assertNotIn("模型建议（待核对）", entry.reader.get("1.0", "end-1c"))
+                    self.assertNotIn("原文片段 · 未形成结论", entry.reader.get("1.0", "end-1c"))
                     no_post()
                     return True
                 return False

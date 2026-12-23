@@ -81,7 +81,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n)
         with open(sys.argv[1], "ab") as log:
             log.write(json.dumps([self.path, raw.hex()]).encode("ascii") + b"\\n")
-        body = sys.argv[2].encode("utf8")
+        with open(sys.argv[2], "rb") as response:
+            body = response.read()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -107,7 +108,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.raw = json.dumps(proposed(), ensure_ascii=False, separators=(",", ":"))
         response = {"model": MODEL, "choices": [{"finish_reason": "stop",
                     "message": {"role": "assistant", "content": self.raw}}]}
-        child = subprocess.Popen([sys.executable, "-BS", "-c", _STUB, str(self.log), json.dumps(response)],
+        self.response = self.folder / "artificial-response.json"
+        self.response.write_text(json.dumps(response), encoding="utf-8")
+        child = subprocess.Popen([sys.executable, "-BS", "-c", _STUB, str(self.log), str(self.response)],
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         def stop_child():
             child.terminate()
@@ -128,6 +131,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.general = self.enterContext(patch("server.ask_model", side_effect=no_general_chat))
         self.chat = self.enterContext(patch("assistant_api.AssistantAPI._model_response", side_effect=no_general_chat))
         self.task = self.thread = self.ordinary_result = None
+        self.question, self.ordinary_mode = Q, None
 
     def configure(self, mode):
         self.mode = mode
@@ -190,7 +194,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def send_task(self, app):
         self.assertEqual(app.attachment_list.size(), len(self.files))
-        app.compose.insert("1.0", Q)
+        app.compose.insert("1.0", self.question)
         app.send_button.invoke()
         return True
 
@@ -206,7 +210,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         # Ordinary chat has no general Office answer; this separate optional
         # review must not overwrite that existing, correctly withheld result.
         has_office = any(name.endswith((".docx", ".xlsx")) for name, _, _ in self.files)
-        self.assertEqual(current["mode"], "attachment-withheld" if has_office else "offline")
+        self.assertEqual(current["mode"], self.ordinary_mode or ("attachment-withheld" if has_office else "offline"))
         if self.ordinary_result is None:
             self.ordinary_result = current
         self.assertEqual(current, self.ordinary_result)
@@ -227,7 +231,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             return False
         self.assertEqual(entry.dialog.title(), "让本机模型核对附件")
         text = entry.reader.get("1.0", "end-1c")
-        self.assertIn(Q, text)
+        self.assertIn(self.question, text)
         self.assertIn(MODEL, text)
         self.assertIn("本机语法约束" if self.mode == "gbnf" else "JSON", text)
         self.assertIn("不能验证服务内部是否转发", text)
@@ -271,11 +275,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         def result(app):
             entry = app._product_attachment_entry
             text = entry.reader.get("1.0", "end-1c")
-            if "模型建议（待核对）" not in text:
+            if "原文片段 · 未形成结论" not in text:
                 if "正在本机" not in text:
                     self.fail("no grounded typed result: " + text)
                 return False
-            self.assertIn("未确认", text)
+            self.assertNotIn("模型建议", text)
+            self.assertNotIn("可能有冲突", text)
             self.assertIn(VALUE, text)
             self.assertIn("附件 3 正文第 3 段", text)
             self.assertIn("附件 4 工作表「记录」单元格 G19", text)
@@ -337,7 +342,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertIn("已收到过这批附件的结果", text)
             self.assertFalse(entry.allow_button.winfo_ismapped())
             self.assertNotIn(VALUE, text)
-            self.assertNotIn("模型建议（待核对）", text)
+            self.assertNotIn("原文片段 · 未形成结论", text)
             return True
         self.approved = False
         self.drive(select_thread, self.history, self.open_card, status)
@@ -351,7 +356,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                              [(n, sha256(b).hexdigest()) for n,b,_ in self.files])
             dump = "\n".join(db.iterdump())
             self.assertNotIn(self.raw, dump)
-            self.assertNotIn("模型建议（待核对）", dump)
+            self.assertNotIn("原文片段 · 未形成结论", dump)
             self.assertNotIn("附件 4 工作表「记录」单元格 G19", dump)
 
     def test_ordinary_markdown_sibling_disables_model_action_before_any_body_read(self):
@@ -377,7 +382,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 return False
             self.assertIn("未向模型发送", text)
             self.assertFalse(entry.allow_button.winfo_ismapped())
-            self.assertNotIn("模型建议（待核对）", text)
+            self.assertNotIn("原文片段 · 未形成结论", text)
             return True
         self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, withheld)
         self.assertEqual(self.reads, [(True, self.task)])
@@ -394,3 +399,133 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         raw = packed(parts(sheet(cell_row("Visible") +
                                  '<row r="23"><c r="B23"><f>1+1</f><v>999</v></c></row>')))
         self.reject_after_inspection(("template.xlsx", raw, []))
+
+
+    def check_receipt_reason(self, mode):
+        # Independent invented records, with no truth encoded in the model
+        # fixture endpoint. Drive the stock picker, consent, visible Tk card,
+        # then restart on a durable receipt without rereading or resending.
+        self.stage_files((("bench.txt", b"Calibration record\nGauge label: Delta Oak\n", []),
+                          ("route.txt", b"Packing record\nCart label: Indigo Moss\n", [])))
+        raw_sentinel = "NOT FROM A SOURCE 609"
+        proposal = {
+            "invalid": {"status": "missing", "claims": []},
+            "withheld": {"status": "answer", "claims": [{"value": raw_sentinel,
+                          "citations": [{"slot": 1, "line": 2}]}]},
+            "missing": {"status": "missing", "claims": []},
+            "excerpts": {"status": "conflict", "claims": [
+                {"value": "Delta Oak", "citations": [{"slot": 1, "line": 2}]},
+                {"value": "Indigo Moss", "citations": [{"slot": 2, "line": 2}]}]},
+        }[mode]
+        inner = json.dumps(proposal)
+        envelope = {"model": "wrong-label" if mode == "invalid" else MODEL,
+                    "choices": [{"finish_reason":"stop", "message": {"role":"assistant","content":inner}}]}
+        self.response.write_text(json.dumps(envelope), encoding="utf8")
+        reason = {"invalid": "收到了无法识别的回复", "withheld": "无法用本次原件核实其依据",
+                  "missing": "未找到足够依据 · 不代表原件中一定没有", "excerpts": "原文片段 · 未形成结论"}[mode]
+        prior = {"invalid":"invalid_response", "withheld":"withheld", "missing":"received", "excerpts":"received"}[mode]
+        def visible(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertIn(reason, text)
+            self.assertIn("不会自动重发", text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            for banned in (inner, raw_sentinel, "未能连接", "暂不可用", "模型建议", "可能有冲突"):
+                self.assertNotIn(banned, text)
+            if mode == "excerpts":
+                for allowed in ("Gauge label: Delta Oak","Cart label: Indigo Moss","附件 1 第 2 行","附件 2 第 2 行"):
+                    self.assertIn(allowed, text)
+            else:
+                self.assertIn("对照原件", text)
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,visible)
+        before = self.posts()
+        self.assertEqual(len(before), 1)
+        reads = list(self.reads)
+        def select_thread(app):
+            if app.chat_id != self.thread:
+                app.activate(self.thread)
+                return False
+            return True
+        def status(app):
+            entry = app._product_attachment_entry
+            if entry.reader is None:
+                return False
+            text = entry.reader.get("1.0", "end-1c")
+            self.assertIn({"invalid":"无法识别","withheld":"未形成可核对的结论",
+                           "missing":"不保存或恢复","excerpts":"不保存或恢复"}[mode], text)
+            self.assertIn("仅查看状态", text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertNotIn(inner, text)
+            self.assertNotIn(raw_sentinel, text)
+            return True
+        self.approved = False
+        self.drive(select_thread,self.history,self.open_card,status)
+        self.assertEqual(self.reads, reads)
+        self.assertEqual(self.posts(), before)
+        self.assertEqual(self.attempts(), [(self.task,prior)])
+        with closing(sqlite3.connect(self.db)) as db:
+            dump = "\n".join(db.iterdump())
+            self.assertNotIn(raw_sentinel,dump)
+            self.assertNotIn(inner,dump)
+
+    def test_received_invalid_envelope_is_not_a_connection_failure(self):
+        self.check_receipt_reason("invalid")
+
+    def test_received_bad_source_is_not_a_connection_failure(self):
+        self.check_receipt_reason("withheld")
+
+    def test_model_missing_cannot_assert_absence(self):
+        self.check_receipt_reason("missing")
+
+    def test_unrelated_fields_do_not_turn_into_conflict_conclusion(self):
+        self.check_receipt_reason("excerpts")
+
+    def test_refused_connection_is_not_a_withheld_model_reply(self):
+        import socket
+        offline = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
+        offline.bind(("127.0.0.1",0))
+        self.port = offline.getsockname()[1]
+        self.configure("json")
+        self.stage_files((("tool.txt", b"Maintenance log\nInspection mark Sable Lime\n", []),))
+        def unavailable(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertIn("未能连接",text)
+            self.assertIn("端口",text)
+            self.assertNotIn("收到了",text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,unavailable)
+        self.assertEqual((self.posts(),self.attempts()),([],[]))
+
+
+    def test_narrow_field_agreement_through_ordinary_owner_card(self):
+        self.question, self.ordinary_mode = "查原文字段：点检工位", "literal-fields"
+        self.stage_files((("week-a.txt","点检工位：Pine 74\n日期：周一\n".encode(),[]),
+                          ("week-b.txt","日期：周二\n点检工位：Pine 74\n".encode(),[])))
+        inner = json.dumps({"status":"answer","claims":[{"value":"Pine 74",
+                         "citations":[{"slot":1,"line":1},{"slot":2,"line":2}]}]})
+        self.response.write_text(json.dumps({"model":MODEL,"choices":[{"finish_reason":"stop",
+                        "message":{"role":"assistant","content":inner}}]}),encoding="utf-8")
+        def check(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0","end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertIn("逐份核对的原文字段",text)
+            self.assertIn("逐份核对了 2 份原件的字段「点检工位」",text)
+            self.assertIn("原文记录的值为「Pine 74」",text)
+            self.assertIn("不判断记录是否属实",text)
+            for label in ("附件 1 第 1 行","附件 2 第 2 行"):
+                self.assertIn(label,text)
+            self.assertNotIn(inner,text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,check)
+        self.assertEqual(len(self.posts()),1)
+        self.assertEqual(self.attempts(),[(self.task,"received")])

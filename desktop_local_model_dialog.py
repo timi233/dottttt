@@ -236,9 +236,12 @@ class _SettingsLayout:
 
 
 class LocalModelDialog:
-    def __init__(self, parent, prefs, launch, assistant_port):
+    def __init__(self, parent, prefs, launch, assistant_port, *, attachment_only=False):
         import tkinter as tk
         from tkinter import messagebox, ttk
+        self._attachment_only = attachment_only
+        self._unchecked = ("尚未检查格式；没有发送附件。" if attachment_only
+                           else "尚未检查格式。不会改变当前运行状态。")
         self.preview = ModelSetupPreview(prefs, launch, assistant_port)
         self.service_check = ModelServiceCheck(assistant_port)
         self._probe_job, self._applied = None, False
@@ -258,7 +261,12 @@ class LocalModelDialog:
             return widget
 
         ttk.Label(body, text="本机模型", font=("TkDefaultFont", 14, "bold")).pack(anchor="w", pady=(0, 5))
-        label("当前助手：本机模型已配置，未检查是否可用。" if launch.name else "当前助手：离线模式，未启用本机模型。")
+        if attachment_only:
+            label("此页只设置附件问答，普通聊天保持离线。")
+            label("打开设置后，本次启动不能再调用附件模型。即使不保存，也需要关闭整个助理窗口，"
+                  "再重新打开助理，才能使用已保存的附件问答设置。")
+        else:
+            label("当前助手：本机模型已配置，未检查是否可用。" if launch.name else "当前助手：离线模式，未启用本机模型。")
         label("只接入你已运行的本机模型。不下载，不需要密钥。格式检查不联网；只有点「测试连接」才读取本机模型列表。")
         notices = {
             "cli": "本次使用启动参数。下次若仍带启动参数，优先使用那些参数。",
@@ -275,9 +283,10 @@ class LocalModelDialog:
         self.name = tk.StringVar(self.window, value=model.name if model else "")
         self.port = tk.StringVar(self.window, value=str(model.port) if model else "11434")
         self.review_mode = tk.StringVar(self.window, value=model.attachment_review_mode if model else "off")
-        self.detail = tk.StringVar(self.window, value="尚未检查格式。不会改变当前运行状态。")
+        self.detail = tk.StringVar(self.window, value=self._unchecked)
         self.service_detail = tk.StringVar(self.window, value=_CONNECTION_TEXT[self.service_check.state])
-        self.toggle = ttk.Checkbutton(body, text="下次启动时启用本机模型", variable=self.enabled)
+        toggle_text = "下次启动时使用下列附件模型设置" if attachment_only else "下次启动时启用本机模型"
+        self.toggle = ttk.Checkbutton(body, text=toggle_text, variable=self.enabled)
         self.toggle.pack(anchor="w", pady=5)
         form = ttk.Frame(body)
         form.pack(fill="x", pady=6)
@@ -338,7 +347,7 @@ class LocalModelDialog:
         for button in self.review_choices:
             button.configure(state=state)
         self.save_button.configure(state="disabled")
-        self.detail.set("尚未检查格式。不会改变当前运行状态。")
+        self.detail.set(self._unchecked)
         self._render_service_check()
 
     def _render_service_check(self):
@@ -407,7 +416,9 @@ class LocalModelDialog:
         self.port_field.configure(state="disabled")
         for button in self.review_choices:
             button.configure(state="disabled")
-        self.detail.set("已保存。想现在切换时，请先从「本机服务」退出，再手动打开助理。")
+        self.detail.set("已保存。关闭整个助理窗口并重新打开后，附件问答会使用这份设置；普通聊天保持离线。"
+                        if self._attachment_only else
+                        "已保存。想现在切换时，请先从「本机服务」退出，再手动打开助理。")
 
     def close(self):
         self.preview.invalidate()

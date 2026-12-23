@@ -254,15 +254,20 @@ class _Lease:
             outcome = response.state if response.state in (
                 "received", "incomplete", "deadline", "invalid_response", "unavailable") else "unavailable"
             failure = {"deadline": "timeout", "incomplete": "incomplete",
+                        "invalid_response": "invalid_response", "unavailable": "connection_unavailable",
                         "not_authorized": "revoked", "already_used": "already_attempted"}.get(response.state, "unavailable")
             if response.state == "received" and claimed and type(response.raw_reply) is str:
+                # A complete reply is not a connectivity failure. No result may
+                # cross this boundary until the owner verifies the originals.
+                failure = "withheld"
                 def verify(review, question, originals):
                     project = project_typed_reply if typed else project_reply
                     return project(question.encode("utf-8"), originals, response.raw_reply,
                         sealed_manifest=tuple((n,h) for n,_size,h in review.sources),
                         question_sha256=sha256(question.encode("utf-8")).hexdigest())
                 projection = owner.verify(permit, verify)
-                if projection is None or projection.kind == "unavailable":
+                if projection is None or projection.kind not in (
+                        "source_excerpts", "literal_field_agreement", "candidate_insufficient"):
                     outcome = "withheld"
                     projection = None
         except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
@@ -279,7 +284,7 @@ class _Lease:
         if not self.current():
             return ReviewResult("revoked")
         if projection is not None and projection.kind in (
-                "candidate_answer", "candidate_conflict", "candidate_insufficient"):
+                "source_excerpts", "literal_field_agreement", "candidate_insufficient"):
             return ReviewResult(projection.kind, projection.owner_text)
         return ReviewResult(failure)
 
@@ -333,8 +338,8 @@ class NativeProductControls:
         # The ordinary chat remains offline; enabling an attachment capability
         # never enables chat history or text model use implicitly.
         self._dialog = LocalModelDialog(self._app.root, self._prefs,
-                                            ModelLaunch(None, DEFAULT_MODEL_URL, "offline"),
-                                            self._app.api.port)
+                                        ModelLaunch(None, DEFAULT_MODEL_URL, "offline"),
+                                        self._app.api.port, attachment_only=True)
 
     def close(self):
         # Retire all Tk references on the owning thread, before the loopback

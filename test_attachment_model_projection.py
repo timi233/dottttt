@@ -37,8 +37,8 @@ class AttachmentProjection(unittest.TestCase):
 
     def test_exact_unicode_anchor_in_equal_named_sources(self):
         p = self.see(reply(claim("鸢紫", (1, 2))))
-        self.assertEqual(p.kind, "candidate_answer")
-        self.assertIn("待核对", p.owner_text)
+        self.assertEqual(p.kind, "source_excerpts")
+        self.assertIn("已核对位置", p.owner_text)
         self.assertIn("附件 1 第 2 行：色号：鸢紫。", p.owner_text)
         self.assertNotIn("备用", p.owner_text)
         a = p.receipt()["groups"][0][0]
@@ -47,9 +47,9 @@ class AttachmentProjection(unittest.TestCase):
 
     def test_conflict_retains_two_locators_and_does_not_adjudicate(self):
         p = self.see(reply(claim("鸢紫", (1, 2)), claim("黛蓝", (2, 2)), status="conflict"))
-        self.assertEqual(p.kind, "candidate_conflict")
-        self.assertIn("还不能确认", p.owner_text)
-        self.assertIn("未替你选取", p.owner_text)
+        self.assertEqual(p.kind, "source_excerpts")
+        self.assertIn("未确认", p.owner_text)
+        self.assertIn("不能据此作答或判定矛盾", p.owner_text)
         self.assertEqual([x[0]["slot"] for x in p.receipt()["groups"]], [1, 2])
 
     def test_missing_not_proof(self):
@@ -77,7 +77,7 @@ class AttachmentProjection(unittest.TestCase):
                 pins = tuple((n, h) for n, _, h in rows)
                 raw = reply(claim(values[-1], (count, 2)))
                 card = self.see(raw, sources=rows, pins=pins)
-                self.assertEqual(card.kind, "candidate_answer")
+                self.assertEqual(card.kind, "source_excerpts")
                 self.assertIn("未确认", card.owner_text)
                 self.assertEqual(card.owner_text.count("第 2 行："), 1)
                 (anchor,) = card.receipt()["groups"][0]
@@ -119,7 +119,7 @@ class AttachmentProjection(unittest.TestCase):
         first = "id: WK-9\n" + "x" * 8183
         second = "暖" * 2730 + "OK"
         self.assertEqual([len(s.encode()) for s in (first, second)], [8192, 8192])
-        for texts, expected in (([first, second], "candidate_answer"),
+        for texts, expected in (([first, second], "source_excerpts"),
                                 ([first + "z"], "unavailable"),
                                 ([first, second, "x"], "unavailable")):
             rows = originals(texts)
@@ -136,8 +136,8 @@ class AttachmentProjection(unittest.TestCase):
         self.assertNotIn("三份", missing.owner_text)
         p = self.see(reply(claim("Alder", (1, 1)), claim("Elm", (2, 1)), status="conflict"),
                      sources=rows, pins=pins)
-        self.assertEqual(p.kind, "candidate_conflict")
-        self.assertIn("还不能确认", p.owner_text)
+        self.assertEqual(p.kind, "source_excerpts")
+        self.assertIn("未确认", p.owner_text)
         for bad in ('{"status":"missing","claims":', '{"status":"missing","claims":[],"count":1}'):
             self.assertEqual(self.see(bad, sources=rows[:1], pins=pins[:1]).kind, "unavailable")
 
@@ -192,7 +192,7 @@ class AttachmentProjection(unittest.TestCase):
                                      ("Contact: sample@field.test", "field.test", "sample@field.test")):
             with self.subTest(line=line):
                 self.assertEqual(self.from_line(line, clipped).kind, "unavailable")
-                self.assertEqual(self.from_line(line, exact).kind, "candidate_answer")
+                self.assertEqual(self.from_line(line, exact).kind, "source_excerpts")
 
     def test_whole_literals_and_source_labels(self):
         for line, value in [("Qty=−5", "−5"), ("Qty: 1,245.70", "1,245.70"),
@@ -200,7 +200,53 @@ class AttachmentProjection(unittest.TestCase):
                             ("Ratio=93%", "93%"), ("time=20:45", "20:45"),
                             ("The colour is violet.", "violet"), ("name=Cafe\u0301", "Cafe\u0301")]:
             with self.subTest(line=line):
-                self.assertEqual(self.from_line(line, value).kind, "candidate_answer")
+                self.assertEqual(self.from_line(line, value).kind, "source_excerpts")
+
+    def explicit(self, question, records, answer):
+        src = originals(records)
+        q = question.encode()
+        return self.see(answer, sources=src, pins=tuple((n,h) for n,_,h in src), q=q, h=digest(q))
+
+    def test_named_literal_field_is_verified_against_all_records(self):
+        records = ["North rack / series: Amber\nSouth rack / series: Green",
+                   "South rack / series: Pink\nNorth rack / series: Amber"]
+        for q in ('What is "North rack / series" in the attachments?',
+                  '附件里的「North rack / series」是什么？', '查原文字段：North rack / series'):
+            card = self.explicit(q, records, reply(claim("Amber", (2,2), (1,1))))
+            self.assertEqual(card.kind, "literal_field_agreement")
+            self.assertIn("字段「North rack / series」", card.owner_text)
+            self.assertIn("原文记录的值为「Amber」", card.owner_text)
+            self.assertIn("附件 2 第 2 行：North rack / series: Amber", card.owner_text)
+            self.assertNotIn("Green", card.owner_text)
+
+    def test_field_claim_cannot_choose_wrong_entity_or_drop_qualifier(self):
+        records = ["North code: Amber\nSouth code: Green"] * 2
+        for q,v,r in [('What is "South code" in the attachments?', "Amber", 1),
+                      ('What is "North code" in the attachments for the most recent inspection?', "Amber", 1),
+                      ('What is the code for North?', "Amber", 1),
+                      ('查原文字段：North code、South code', "Green", 2)]:
+            card = self.explicit(q, records, reply(claim(v, (1,r), (2,r))))
+            self.assertEqual(card.kind, "source_excerpts")
+            self.assertNotIn("原文记录的值为", card.owner_text)
+            self.assertNotIn("「"+v+"」", card.owner_text)
+
+    def test_field_claim_cannot_skip_file_or_contrary_repeat(self):
+        q='查原文字段：北架编号'
+        for records,refs in [(["北架编号: H3"]*2, ((1,1),)),
+                             (["北架编号: H3", "南架编号: H3"], ((1,1),(2,1))),
+                             (["北架编号: H3", "北架编号: H3\n北架编号: T4"], ((1,1),(2,1)))]:
+            card=self.explicit(q,records,reply(claim("H3",*refs)))
+            self.assertEqual(card.kind,"source_excerpts")
+            self.assertNotIn("「H3」",card.owner_text)
+
+    def test_two_different_entities_do_not_become_a_conflict_via_model_status(self):
+        claims = (claim("Amber", (1,1)), claim("Green",(2,1)))
+        cards=[self.explicit("Which rack uses these?", ["North rack: Amber","South rack: Green"],
+                             reply(*claims,status=k)) for k in ("conflict","answer")]
+        self.assertEqual([c.kind for c in cards], ["source_excerpts"]*2)
+        self.assertEqual(cards[0].owner_text,cards[1].owner_text)
+        self.assertNotIn("「Amber」",cards[0].owner_text)
+        self.assertIn("附件 1 第 1 行：North rack: Amber",cards[0].owner_text)
 
     def test_answer_receipt_no_prose_and_no_mutation(self):
         p = self.see(reply(claim("鸢紫", (1, 2))))
@@ -211,7 +257,7 @@ class AttachmentProjection(unittest.TestCase):
         p.receipt()["groups"][0][0]["slot"] = 99
         self.assertEqual(p.receipt()["groups"][0][0]["slot"], 1)
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            p.kind = "candidate_conflict"
+            p.kind = "source_excerpts"
 
 
 if __name__ == "__main__":

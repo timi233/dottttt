@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
+from attachment_model_workbench import ReviewResult
 import unittest
 from unittest.mock import patch
 
@@ -20,15 +21,20 @@ from test_xlsx_intake import packed, parts, sheet
 
 class ProjectionBoundary(unittest.TestCase):
     def test_fixed_states_and_invalid_projection_never_render_transport_prose(self):
-        for kind in ("timeout","unavailable","incomplete","revoked","already_attempted","unsupported_source","unsupported_profile","new_state",None):
+        for kind in ("timeout","unavailable","incomplete","revoked","already_attempted","unsupported_source",
+                     "invalid_response","withheld","connection_unavailable","candidate_insufficient","candidate_answer",
+                     "conflict","candidate_conflict","new_state",None):
             with self.subTest(kind=kind):
-                self.assertNotIn("raw-secret", _result({"kind":kind,"owner_text":"raw-secret","raw":"raw-secret"}))
-        self.assertIn("未向模型发送", _result({"kind":"unsupported_source"}))
-        self.assertIn("未自动切换模式", _result({"kind":"unsupported_profile"}))
-        for kind in ("candidate_answer","insufficient","conflict","candidate_conflict","candidate_insufficient"):
+                self.assertNotIn("raw-secret", _result(ReviewResult(kind, "raw-secret")))
+        self.assertIn("未向模型发送", _result(ReviewResult("unsupported_source")))
+        self.assertIn("未自动切换模式", _result(ReviewResult("unsupported_profile")))
+        self.assertIn("不代表原件中一定没有", _result(ReviewResult("candidate_insufficient")))
+        for kind in ("source_excerpts","literal_field_agreement"):
             with self.subTest(kind=kind):
-                self.assertIn("引用 1", _result(SimpleNamespace(kind=kind, owner_text="引用 1")))
-                self.assertNotIn("raw-secret", _result({"kind":kind,"raw":"raw-secret"}))
+                self.assertIn("引用 1", _result(ReviewResult(kind, "引用 1")))
+                for untrusted in ({"kind":kind,"owner_text":"raw-secret"},
+                                  SimpleNamespace(kind=kind,owner_text="raw-secret")):
+                    self.assertNotIn("raw-secret", _result(untrusted))
 
     def test_invalid_or_partial_manifest_not_presented_for_consent(self):
         files = tuple(("同名.txt", str(i)*64) for i in range(3))
@@ -85,12 +91,12 @@ class Lease:
         if host.rejection:
             # A prepared request was refused BEFORE any send; untrusted
             # owner_text for a refusal must never reach the display.
-            return SimpleNamespace(kind=host.rejection, owner_text="raw-secret")
+            return ReviewResult(host.rejection, "raw-secret")
         host.sent += 1
         host.started.set()
         if not host.release.wait(4):
             raise RuntimeError("raw exception must not enter UI")
-        return SimpleNamespace(kind="candidate_answer", owner_text="仅针对合成原件的候选（1，第 1 行）")
+        return ReviewResult("source_excerpts", "仅针对合成原件的片段（1，第 1 行）")
 
 
 @unittest.skipUnless(sys.platform=="linux" and os.environ.get("DISPLAY"), "private Linux X11 required")

@@ -20,16 +20,20 @@ _PRIOR = {
     "received": "已收到过这批附件的结果；这里不保存或恢复模型回复。",
     "incomplete": "上次接收中断，结果不完整。",
     "deadline": "上次请求超时，未收到完整结果。",
-    "invalid_response": "上次回复无法核对，没有可展示的结论。",
+    "invalid_response": "上次收到了无法识别的回复，没有形成结论。可关闭此窗口，对照原件。",
     "unavailable": "上次未能完成本机模型请求。",
-    "withheld": "上次回复的依据不足，未展示结论。",
+    "withheld": "上次请求未形成可核对的结论。可关闭此窗口，对照原件。",
 }
 _FIXED = {
-    "candidate_answer": "没有带出处的可展示内容。",
-    "conflict": "模型提示有不同说法，缺少可展示的出处；请核对原件。",
-    "insufficient": "依据不足，不能下结论。",
+    "source_excerpts": "没有可展示的原文片段。可关闭此窗口，对照原件。",
+    "literal_field_agreement": "没有可展示的原文字段。可关闭此窗口，对照原件。",
+    "candidate_insufficient": ("未找到足够依据 · 不代表原件中一定没有\n\n"
+                               "模型未从本次所选附件中给出有出处的答案。可关闭此窗口，对照原件。"),
+    "withheld": "收到了模型回复，但无法用本次原件核实其依据，未展示结论。可关闭此窗口，对照原件。",
+    "invalid_response": "收到了无法识别的回复，未展示结论。可关闭此窗口，对照原件。",
     "timeout": "等待超时，未收到完整结果。",
-    "unavailable": "本机模型暂不可用。",
+    "connection_unavailable": "未能连接所选的本机模型服务。可检查服务是否已启动、端口是否正确。",
+    "unavailable": "这次未能完成核对，没有可展示的结论。可关闭此窗口，对照原件。",
     "incomplete": "未收到可核对的完整结果。",
     "revoked": "本次授权已失效，不展示结果。",
     "already_attempted": "这批附件已有一次请求记录。",
@@ -96,31 +100,26 @@ def _consent_text(p):
                   "通过后，只向模型发送上述问题、文件名、原件指纹、提取的文字和对应位置"
                   "（行号、段落号或工作表与单元格），不发送 Word 或 Excel 原文件。"]
     else:
-        lines += ["", "同意后，先在本机核对原件，再向模型发送上述问题、文件名和 UTF-8 原文行。"]
-    lines += ["只展示有原件出处的候选内容，出处不代表答案正确或完整；模型原始回复不会写入聊天。",
+        lines += ["", "同意后，先在本机核对原件，再向模型发送上述问题、文件名和 UTF-8 原文行。",
+                  "若只想逐份查找同一字段，可在普通附件任务中输入例如「查原文字段：负责人」，不必调用模型。"]
+    lines += ["可展示带出处的原文片段。找到相同文字不代表已答对问题或原件互相矛盾；模型原始回复不会写入聊天。",
               "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。",
               "仅发送一次。关闭可撤回未用授权，已发出的内容无法收回；设备保留请求状态，不会自动重试。"]
     return "\n".join(lines)
 
 
 def _result(result):
-    # Only this typed owner projection can carry visible text. Do not render
-    # response objects, errors, or transport metadata via str()/repr().
-    pick = result.get if type(result) is dict else lambda k: getattr(result, k, None)
-    kind = pick("kind")
-    if isinstance(kind, Enum):
-        kind = kind.value
-    if type(kind) is str:
-        kind = {"candidate_conflict": "conflict", "candidate_insufficient": "insufficient"}.get(kind, kind)
-    if type(kind) is not str or kind not in _FIXED:
+    # Only the local owner's result can carry checked source text; never read
+    # raw replies, transport detail, or arbitrarily shaped backend objects.
+    from attachment_model_workbench import ReviewResult
+    if type(result) is not ReviewResult or type(result.kind) is not str:
         return _FIXED["incomplete"]
-    if kind in ("candidate_answer", "conflict", "insufficient"):
-        text = pick("owner_text")
-        if _plain(text, 32768, lines=True):
-            return {"candidate_answer": "模型建议 · 请对照原件",
-                    "conflict": "可能有冲突 · 请核对候选出处",
-                    "insufficient": "未找到足够依据 · 不代表原件中一定没有"}[kind] + "\n\n" + text
-    return _FIXED[kind]
+    kind = result.kind
+    if kind in ("source_excerpts", "literal_field_agreement") and _plain(result.owner_text, 32768, lines=True):
+        title = ("原文片段 · 未形成结论" if kind == "source_excerpts"
+                 else "逐份核对的原文字段")
+        return title + "\n\n" + result.owner_text
+    return _FIXED.get(kind, _FIXED["incomplete"])
 
 
 def _work(lease, output):

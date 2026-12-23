@@ -357,7 +357,9 @@ function mountAttachmentPanel() {
     const interrupted = () => {
       // Transient loss isn't evidence that the batch was unprocessed, nor that
       // access is still allowed. A new click must acquire a new proof.
-      if (currentGeneration && (open || resultRetry || disclosed)) {
+      // The owner may already have granted this batch even when the user
+      // has not yet tapped its result. Keep its pointer, never its proof.
+      if (currentGeneration) {
         clearResult({viewScope: bound, generation: currentGeneration});
       } else clearResult();
     };
@@ -553,10 +555,14 @@ function mountAttachmentPanel() {
       } else if (output.kind === 'ok') {
         adopt(output.view);
         if (phase === 'done') void syncResult();
-      } else if (phase === 'done' && liveAccess() && (retryableResult() || openingResult || disclosed)) {
-        // A status poll must not turn an interrupted read into an upload retry.
+      } else if (phase === 'done' && liveAccess()) {
+        // A failed status poll cannot undo the previously confirmed receipt,
+        // including when its result has not yet been opened. Recheck the
+        // generation on an explicit result tap; never offer to upload again.
+        message = '电脑此前已确认收齐 ' + access.expected + ' 个附件。当前无法刷新状态，无需再次上传。';
         const generation = resultRetry?.generation ?? resultAccess?.generation;
         clearResult(generation ? {viewScope: access.scope, generation} : null);
+        render();
         arm();
       } else {
         // Do not upload from an unknown or stale view. Keep an original

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 import json
 import unicodedata
 
+from attachment_answer_verifier import verify_answer
+from literal_fields import desktop_question, requested
 from openqa_physical_evidence import inspect_reply
 
 
@@ -106,6 +108,34 @@ def _anchor(row, value, document):
     return result
 
 
+def _excerpt_card(quotes):
+    """Positions were checked, but the model does not get to label the evidence."""
+    return "\n".join(["以下是模型选出的原文，已核对位置。",
+                      "未确认这些片段是否涉及问题所指的对象或条件，不能据此作答或判定矛盾。",
+                      *quotes])
+
+
+def _field_agreement(question, docs, originals):
+    # Only parse the entire OWNER question using the product's existing explicit
+    # field command / lookup grammar. No inferred field, entity or qualifier,
+    # and never take the field name from the model or from an original.
+    try:
+        fields = requested(question) or desktop_question(question)
+    except ValueError:
+        return None
+    if (not fields or len(fields) != 1 or docs["status"] != "answer"
+            or len(docs["claims"]) != 1):
+        return None
+    claim = docs["claims"][0]
+    proposal = {"value": claim["value"], "citations": [
+        {"attachment": ref["slot"], "line": ref["line"]} for ref in claim["citations"]]}
+    proof = verify_answer(fields[0], originals, proposal, expected=len(originals))
+    if proof["status"] != "verified":
+        return None
+    return (f"逐份核对了 {len(originals)} 份原件的字段「{fields[0]}」。"
+            f"原文记录的值为「{proof['value']}」。仅核对该完整字段，不判断记录是否属实。")
+
+
 def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256):
     """Project a complete, unmodified reply; never emit a partial claim set.
 
@@ -129,7 +159,7 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     # locators, complete schema, source sizes, order and independently pinned hashes.
     doc = json.loads(raw_reply)
     by_ref = {(row.slot, row.line): row for row in verified.lines}
-    groups, items = [], []
+    groups = []
     for claim in doc["claims"]:
         value = claim["value"]
         if value != value.strip() or not value.isprintable() or len(value.encode("utf-8")) > 256:
@@ -140,15 +170,11 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
             match = _anchor(row, value, originals[row.slot - 1][1])
             if match is None:
                 return _UNAVAILABLE
-            anchor, literal = match
+            anchor, _literal = match
             group.append(anchor)
         groups.append(tuple(group))
-        where = "、".join(f"附件 {a.slot} 第 {a.line} 行" for a in group)
-        items.append(f"「{literal}」 · {where}")
-
-    conflict = doc["status"] == "conflict"
-    header = ("模型列出了不同的候选值，还不能确认材料矛盾，未替你选取。"
-              if conflict else "模型建议（待核对）")
     quotes = [f"附件 {r.slot} 第 {r.line} 行：{r.text}" for r in verified.lines]
-    card = "\n".join([header, *items, "以下仅核对了引文位置，未确认候选值是否答对或引全：", *quotes])
-    return Projection("candidate_conflict" if conflict else "candidate_answer", card, tuple(groups))
+    agreed = _field_agreement(question_utf8.decode("utf-8"), doc, originals)
+    if agreed is not None:
+        return Projection("literal_field_agreement", "\n".join([agreed, *quotes]), tuple(groups))
+    return Projection("source_excerpts", _excerpt_card(quotes), tuple(groups))

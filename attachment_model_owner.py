@@ -10,7 +10,8 @@ from hashlib import sha256
 import json
 import re
 import sqlite3
-from threading import RLock
+from threading import RLock, current_thread, main_thread
+from time import monotonic
 import unicodedata
 from weakref import WeakKeyDictionary
 
@@ -166,15 +167,46 @@ def _inspect_sources(wb, thread, task):
     return rid, q, tuple(pins)
 
 
+class _ReceiptNotStarted(ValueError):
+    """Only an already claimed receipt's write reservation could not start."""
+
+
 @contextmanager
-def _workbench_snapshot(w, *, write=False):
-    check(not w.stop.is_set() and w.lock.acquire(timeout=0.025))
+def _receipt_transaction(db):
+    # The workbench lock is already held, SQLite busy_timeout is zero. Only
+    # failed admission BEFORE the transaction is eligible for a bounded wait.
+    # Never replay an UPDATE, COMMIT, failed integrity check or uncertain write.
+    check(not db.in_transaction)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        if (type(code) is int and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                and not db.in_transaction):
+            raise _ReceiptNotStarted() from exc
+        raise
+    try:
+        yield db
+        db.commit()
+    finally:
+        db.rollback()
+
+
+@contextmanager
+def _workbench_snapshot(w, *, write=False, terminal=False):
+    check(not w.stop.is_set())
+    if terminal:
+        check(write)
+        if not w.lock.acquire(blocking=False):
+            raise _ReceiptNotStarted()
+    else:
+        check(w.lock.acquire(timeout=0.025))
     try:
         db = w.db
         old = db.execute("PRAGMA busy_timeout").fetchone()[0]
         try:
             db.execute("PRAGMA busy_timeout=0")
-            with snapshot(w, write=write):
+            with (_receipt_transaction(db) if terminal else snapshot(w, write=write)):
                 yield db
         finally:
             db.execute(f"PRAGMA busy_timeout={int(old)}")
@@ -375,20 +407,32 @@ class AttachmentModelOwner:
 
     def finish(self, permit, outcome):
         """Writes only a fixed status on an already claimed task, never contents."""
-        with self._lock:
-            try:
-                check(type(outcome) is str and outcome in _TERMINAL and permit in self._claims)
-                key = self._claims[permit]
-                with self._snapshot(write=True) as db:
-                    check(_schema(db))
-                    n = db.execute(f"UPDATE {_TABLE} SET status=? WHERE task=? AND registration=? "
-                                   "AND status='attempted'", (outcome,*key)).rowcount
-                    check(n == 1)
-                del self._claims[permit]
-                if self._permit is permit:
-                    self._phase = "finished"
-                return True
-            except _ERRORS:
+        # No timer/thread is left behind. The sending worker can briefly yield
+        # to another local writer before its exact receipt transaction starts.
+        # Never sleep while holding either lock or wait on behalf of the UI.
+        until = monotonic() + 0.25 if current_thread() is not main_thread() else 0
+        while True:
+            with self._lock:
+                try:
+                    check(type(outcome) is str and outcome in _TERMINAL and permit in self._claims)
+                    key = self._claims[permit]
+                    with _workbench_snapshot(self._wb, write=True, terminal=True) as db:
+                        # Once BEGIN succeeds this capability cannot be used
+                        # again, even if validation, UPDATE or COMMIT fails.
+                        del self._claims[permit]
+                        check(_schema(db))
+                        n = db.execute(f"UPDATE {_TABLE} SET status=? WHERE task=? AND registration=? "
+                                       "AND status='attempted'", (outcome,*key)).rowcount
+                        check(n == 1)
+                    if self._permit is permit:
+                        self._phase = "finished"
+                    return True
+                except _ReceiptNotStarted:
+                    pass
+                except _ERRORS:
+                    return False
+            remaining = until - monotonic()
+            if remaining <= 0 or self._wb.stop.wait(min(0.015, remaining)):
                 return False
 
     def revoke(self, target=None):

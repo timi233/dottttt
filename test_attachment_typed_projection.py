@@ -67,9 +67,9 @@ class TypedProjectionTest(unittest.TestCase):
     def test_mixed_unit_anchors_and_plain_quotes_not_a_verdict(self):
         raw = reply(claim("榆-7", (2, word(3)), (3, cell()), (1, line(2))))
         card = self.see(raw)
-        self.assertEqual(card.kind, "candidate_answer")
+        self.assertEqual(card.kind, "source_excerpts")
         for s in ("附件 1 第 2 行：批次：榆-7。", "附件 2 正文第 3 段：色卡：榆-7。",
-                  "附件 3 工作表「项目」单元格 C9：榆-7", "待核对", "未确认"):
+                  "附件 3 工作表「项目」单元格 C9：榆-7", "已核对位置", "未确认"):
             self.assertIn(s, card.owner_text)
         for s in ('"citations"', "楠-9", "封样", "附件 4", "第 3 行"):
             self.assertNotIn(s, card.owner_text)
@@ -90,9 +90,9 @@ class TypedProjectionTest(unittest.TestCase):
         raw = reply(claim("榆-7", (2, word(3)), (3, cell())),
                     claim("楠-9", (4, word(3)), (3, cell("记录"))), status="conflict")
         card = self.see(raw)
-        self.assertEqual(card.kind, "candidate_conflict")
-        self.assertIn("还不能确认", card.owner_text)
-        self.assertIn("未替你选取", card.owner_text)
+        self.assertEqual(card.kind, "source_excerpts")
+        self.assertIn("未确认", card.owner_text)
+        self.assertIn("不能据此作答或判定矛盾", card.owner_text)
         self.assertIn("附件 3 工作表「记录」单元格 C9", card.owner_text)
 
     def test_missing_is_not_absence_and_binds_to_question_and_order(self):
@@ -124,6 +124,18 @@ class TypedProjectionTest(unittest.TestCase):
         self.withheld(self.see(reply(claim("榆-7", (1, line(2))), claim("榆-7", (2, word(3))))))
         self.withheld(self.see(reply(claim("榆-7", (1, line(2))), status="conflict")))
 
+    def test_distinct_entities_do_not_become_a_conflict_by_model_label(self):
+        records = (row("sample.docx", document("Bin North: Beige")),
+                   row("sample.xlsx", packed(parts(sheet(xml("Bin South: Orange"))))))
+        claims = (claim("Orange", (2,cell())), claim("Beige", (1,word(1))))
+        diff = self.see(reply(*claims,status="conflict"),records)
+        normal = self.see(reply(*claims,status="answer"),records)
+        self.assertEqual(diff.kind, normal.kind)
+        self.assertEqual(diff.kind,"source_excerpts")
+        self.assertEqual(diff.owner_text,normal.owner_text)
+        self.assertIn("附件 2 工作表「项目」单元格 C9：Bin South: Orange",diff.owner_text)
+        self.assertNotIn("「Orange」",diff.owner_text)
+
     def test_entire_manifest_bound_even_if_only_first_or_none_cited(self):
         stale = self.rows[:-1] + (row("封样.docx", document("色卡：调换。")),)
         pins0 = pins(self.rows)
@@ -150,7 +162,7 @@ class TypedProjectionTest(unittest.TestCase):
             with self.subTest(v=v):
                 self.withheld(self.see(reply(claim(v, ref)), rows))
         self.assertEqual(self.see(reply(claim("-42.75%", ref), claim("Café", ref)), rows).kind,
-                         "candidate_answer")
+                         "source_excerpts")
 
     def test_embedded_fraction_sign_range_identifiers_not_rewritten(self):
         for unit, truncated in ((".25", "25"), ("-.25", "25"), ("$-25", "-25"), ("5–10", "10"),
@@ -158,7 +170,7 @@ class TypedProjectionTest(unittest.TestCase):
             with self.subTest(unit=unit):
                 rows = (row("样本.xlsx", packed(parts(sheet(xml(unit))))),)
                 self.withheld(self.see(reply(claim(truncated, (1, cell()))), rows))
-                self.assertEqual(self.see(reply(claim(unit, (1, cell()))), rows).kind, "candidate_answer")
+                self.assertEqual(self.see(reply(claim(unit, (1, cell()))), rows).kind, "source_excerpts")
 
     def test_raw_numeric_or_duplicate_fields_unsalvaged_and_no_extra_results(self):
         for raw in (None, {}, '{"status":"missing","status":"answer","claims":[]}',
@@ -191,6 +203,6 @@ class TypedProjectionTest(unittest.TestCase):
         rows = (row("实际.docx", w.getvalue()), row("实际.xlsx", x.getvalue()),
                 row("记录.txt", "备注：雾白。".encode()))
         p = self.see(reply(claim("雾白", (1, word(2)), (2, cell("釉料", "F12")), (3, line(1)))), rows)
-        self.assertEqual(p.kind, "candidate_answer")
+        self.assertEqual(p.kind, "source_excerpts")
         self.assertEqual(len(p.receipt()["groups"][0]), 3)
         self.assertIn("工作表「釉料」单元格 F12", p.owner_text)

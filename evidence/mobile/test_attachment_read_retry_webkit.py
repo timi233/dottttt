@@ -85,6 +85,19 @@ class RetryTests(unittest.TestCase):
             while self.counts(task) != (1, 1, 1, 1) and monotonic() < end:
                 b.spin(.05)
             self.assertEqual(self.counts(task), (1, 1, 1, 1))
+            # No result grant yet: a confirmed upload remains complete through
+            # a dropped status check, without exposing a result or upload button.
+            batch_status = "document.getElementById('attachment-status')"
+            b.expect(batch_status+".textContent.includes('电脑已收齐')", "upload receipt")
+            with lock:
+                drop.add(BATCH)
+            b.activate("#connection-action")
+            b.expect(batch_status+".textContent.includes('此前已确认收齐')"
+                     +" && document.getElementById('attachment-result').hidden"
+                     +" && document.getElementById('attachment-retry').hidden", "ungranted receipt lost")
+            with lock:
+                self.assertEqual((seen.count(READ), seen.count(UPLOAD), seen.count(SEND_ROUTE)), (0, 1, 0))
+                drop.clear()
             self.assertTrue(owner.grant_result(phone, confirmed=True))
             b.activate("#connection-action")
             button = "document.getElementById('attachment-open-result')"
@@ -104,6 +117,24 @@ class RetryTests(unittest.TestCase):
                     drop.update(paths)
 
             self.assertEqual(count(READ), 0)
+            # Even before the first tap, transient loss of either bootstrap
+            # must not erase a known receipt or turn it into an upload retry.
+            for lost in (BATCH, GRANT):
+                set_drop(lost)
+                polls = count(lost)
+                b.activate("#connection-action")
+                end = monotonic()+3
+                while count(lost) == polls and monotonic() < end:
+                    b.spin(.05)
+                self.assertGreater(count(lost), polls)
+                b.expect(retry+" && !document.getElementById('attachment-retry').getClientRects().length", "pre-open poll lost result card")
+                self.assertEqual((count(READ), count(UPLOAD), count(SEND_ROUTE)), (0, 1, 0))
+                # Refreshing reachability alone is not a read; a new page only
+                # bootstraps, so the next iteration starts at the ordinary card.
+                set_drop()
+                b.navigate(host.origin+"/mobile/chat/")
+                b.expect(ordinary+" && !"+fields+".children.length", "known unopened receipt")
+                self.assertEqual(count(READ), 0)
             set_drop(READ)
             b.activate("#attachment-open-result")
             b.expect(retry, "lost result should show read-only retry without fields")

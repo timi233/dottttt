@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from attachment_model_projection import _whole
+from attachment_model_projection import _excerpt_card, _whole
 from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
 
 _MAX_REPLY = 16384
@@ -144,7 +144,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                                    "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。", scope)
         _check((2 if status == "conflict" else 1) <= len(claims) <= 8)
         units = {(src.slot, u.locator): u.literal for src in sources for u in src.units}
-        cited, values, groups, items = set(), set(), [], []
+        cited, values, groups = set(), set(), []
         for claim in claims:
             _keys(claim, "value", "citations")
             candidate, refs = claim["value"], claim["citations"]
@@ -157,21 +157,19 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
             for citation in refs:
                 key = _key(citation)
                 _check(key in units and key not in seen)
-                start, end, quoted = _locate(units[key], candidate)
+                start, end, _quoted = _locate(units[key], candidate)
                 group.append(_Anchor(*key, start, end))
                 seen.add(key)
                 cited.add(key)
             groups.append(tuple(group))
-            items.append("「" + quoted + "」 · " + "、".join(_where(a.slot, a.locator) for a in group))
 
         # Show only cited originals, in original order and at most once per unit.
         rows = [(key, text) for key, text in units.items() if key in cited]
         _check(sum(len(text.encode()) for _, text in rows) <= _MAX_QUOTED)
         quotes = [f"{_where(*key)}：{text}" for key, text in rows]
-        conflict = status == "conflict"
-        header = ("模型列出了不同的候选值，还不能确认材料矛盾，未替你选取。"
-                  if conflict else "模型建议（待核对）")
-        card = "\n".join([header, *items, "以下仅核对了引文位置，未确认候选值是否答对或引全：", *quotes])
-        return TypedProjection("candidate_conflict" if conflict else "candidate_answer", card, scope, tuple(groups))
+        # A matching value in a cell/paragraph cannot establish which entity,
+        # version or field its surrounding document assigns it to. A model's
+        # answer/conflict flag must not change what this owner view asserts.
+        return TypedProjection("source_excerpts", _excerpt_card(quotes), scope, tuple(groups))
     except (ValueError, RecursionError):
         return _UNAVAILABLE
