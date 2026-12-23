@@ -1,5 +1,7 @@
 """Drive the real stock chat, staged files, SQLite and Tk; inference is intentionally synthetic."""
+from contextlib import closing
 import gc
+import sqlite3
 from hashlib import sha256
 from pathlib import Path
 import os
@@ -12,13 +14,17 @@ from unittest.mock import patch
 
 from ordinary_attachment_model_entry import AttachmentModelPreview, _preview, _result, install_product_attachment_entry
 from evidence.desktop import test_ordinary_memory_native as native
+from evidence.office.docx_fixture import document
+from test_xlsx_intake import packed, parts, sheet
 
 
 class ProjectionBoundary(unittest.TestCase):
     def test_fixed_states_and_invalid_projection_never_render_transport_prose(self):
-        for kind in ("timeout","unavailable","incomplete","revoked","already_attempted","new_state",None):
+        for kind in ("timeout","unavailable","incomplete","revoked","already_attempted","unsupported_source","unsupported_profile","new_state",None):
             with self.subTest(kind=kind):
                 self.assertNotIn("raw-secret", _result({"kind":kind,"owner_text":"raw-secret","raw":"raw-secret"}))
+        self.assertIn("未向模型发送", _result({"kind":"unsupported_source"}))
+        self.assertIn("未自动切换模式", _result({"kind":"unsupported_profile"}))
         for kind in ("candidate_answer","insufficient","conflict","candidate_conflict","candidate_insufficient"):
             with self.subTest(kind=kind):
                 self.assertIn("引用 1", _result(SimpleNamespace(kind=kind, owner_text="引用 1")))
@@ -32,7 +38,9 @@ class ProjectionBoundary(unittest.TestCase):
             rows = tuple(("同名.TXT", f"{i:064x}") for i in range(count))
             self.assertEqual(preview(files=rows).files, rows)
         for bad in ({"files":()}, {"files":files * 3}, {"files":list(files)},
-                    {"files":(("x.pdf","a"*64),)}, {"files":(("a/x.txt","a"*64),)},
+                    {"files":(("x.pdf","a"*64),)}, {"files":((".docx","a"*64),)},
+                    {"files":(("ok.txt","b"*64),("x.xlsx.bak","c"*64))}, {"files":(("x.xlsm","a"*64),)},
+                    {"files":(("x\u2066.docx","a"*64),)}, {"files":(("a/x.txt","a"*64),)},
                     {"files":(("x.txt","a"*63),)}, {"question":"问"*1366}, {"files":(("bad\n.txt","a"*64),)+files[1:]},
                     {"port":True}, {"model":"x\ny"}, {"question":" "},{"grammar":1}):
             with self.subTest(bad=bad):
@@ -45,6 +53,7 @@ class Backend:
         self.checked, self.eligible = [], "eligible"
         self.past, self.asked, self.tries, self.sent = None, [], 0, 0
         self.release, self.started = Event(), Event()
+        self.rejection = None
 
     def source_eligibility(self, thread, task, revision):
         self.checked.append((thread,task,revision))
@@ -73,6 +82,10 @@ class Lease:
         return True
     def run_once(self):
         host = self.host
+        if host.rejection:
+            # A prepared request was refused BEFORE any send; untrusted
+            # owner_text for a refusal must never reach the display.
+            return SimpleNamespace(kind=host.rejection, owner_text="raw-secret")
         host.sent += 1
         host.started.set()
         if not host.release.wait(4):
@@ -91,7 +104,60 @@ class ActualDesktopEntry(unittest.TestCase):
     def test_user_selects_real_chat_batch_previews_cancels_sends_once_and_no_stale_return(self):
         self.exercise_batch(3)
 
-    def exercise_batch(self, count):
+    def test_same_named_word_excel_text_consent_on_narrow_desktop(self):
+        self.exercise_batch(4, mixed=True)
+
+    def test_unsupported_or_over_budget_selection_keeps_existing_task_readable(self):
+        # Real metadata owner and ordinary launcher, no model configured. A
+        # completed CSV task or an oversized TXT must not open model setup.
+        for name, body in (("over.txt", b"X" * 8193), ("report.csv", b"state,number\nA,2\n")):
+            with self.subTest(name=name), TemporaryDirectory(prefix="dot-ui-refused-") as temp:
+                self.addCleanup(gc.collect)
+                base = Path(temp)
+                db, source = base / "desktop.sqlite", base / name
+                source.write_bytes(body)
+                step = 0
+                def drive(app):
+                    nonlocal step
+                    if not app.snapshot or app.active:
+                        return False
+                    entry = app._product_attachment_entry
+                    if step == 0:
+                        with patch("tkinter.simpledialog.askstring", return_value="附件范围"):
+                            app.new_button.invoke()
+                    elif step == 1:
+                        if not app.chat_id:
+                            return False
+                        with patch("tkinter.filedialog.askopenfilenames", return_value=(str(source),)):
+                            app.attach_button.invoke()
+                    elif step == 2:
+                        self.assertEqual(app.attachment_list.size(), 1)
+                        app.compose.insert("1.0", "请核对这份记录。")
+                        app.send_button.invoke()
+                    elif step == 3:
+                        if not app.attachment_history_rows or app.attachment_history_rows[0][1] != "complete":
+                            return False
+                        if not app.attachment_history_open:
+                            app.attachment_history_button.invoke()
+                    else:
+                        if not entry.hint.winfo_viewable():
+                            return False
+                        text = entry.hint.cget("text")
+                        for expected in ("8 KiB", "DOCX", "XLSX", "256 KiB", "1 MiB", "查看原任务"):
+                            self.assertIn(expected, text)
+                        self.assertFalse(entry.button.winfo_viewable())
+                        entry.button.invoke()
+                        self.assertIsNone(entry.dialog)
+                        self.assertFalse(app.attachment_read.instate(["disabled"]))
+                        return True
+                    step += 1
+                    return False
+                native.OrdinaryMemoryNative().run_app(db, drive)
+                with closing(sqlite3.connect(db)) as stored:
+                    self.assertIsNone(stored.execute("SELECT 1 FROM sqlite_schema WHERE "
+                        "name='native_attachment_model_attempt_v1'").fetchone())
+
+    def exercise_batch(self, count, mixed=False):
         self.addCleanup(gc.collect)
         fixture = native.OrdinaryMemoryNative()
         with TemporaryDirectory(prefix="dot-model-card-") as temp:
@@ -102,6 +168,13 @@ class ActualDesktopEntry(unittest.TestCase):
                 d=base/str(i); d.mkdir()
                 path=d/("同名.txt" if i % 2 == 0 else f"同名记录{i}.txt")
                 raw=f"合成一行 {i}".encode()
+                if mixed:
+                    mixed_rows = (("同名.DOCX", document("第一版合成内容")),
+                                  ("备注.TXT", b"synthetic input"),
+                                  ("附表.xlsx", packed(parts(sheet('<row r="8"><c r="F8"><v>135</v></c></row>')))),
+                                  ("同名.DOCX", document("第二版合成内容")))
+                    name, raw = mixed_rows[i]
+                    path = d / name
                 path.write_bytes(raw)
                 paths.append(str(path)); files.append((path.name, sha256(raw).hexdigest()))
             q=f"请根据这 {count} 份合成原件核对记录。"
@@ -174,20 +247,32 @@ class ActualDesktopEntry(unittest.TestCase):
                     self.assertEqual(backend.tries,0)
                     self.assertIsNotNone(entry.dialog)
                     text=entry.reader.get("1.0","end-1c")
-                    self.assertIn(f"将发送 {count} 份",text)
+                    self.assertIn(f"本次核对 {count} 份",text)
+                    self.assertNotIn("份原件及下面的问题",text)
+                    if mixed:
+                        self.assertIn("TXT 1 份、DOCX 2 份、XLSX 1 份",text)
+                        for clause in ("同意后，先在本机读取原件", "简单正文段落", "可见单元格里的原始值",
+                                       "隐藏内容、公式", "整批不发送", "16 KiB、256 处",
+                                       "工作表与单元格", "不发送 Word 或 Excel 原文件"):
+                            self.assertIn(clause,text)
+                        self.assertNotIn("第一版合成内容",text)
+                    else:
+                        self.assertIn(f"TXT {count} 份",text)
+                        self.assertNotIn("单元格里的原始值",text)
                     self.assertIn(f"共 {count} 份",text)
                     for pos,(name,h) in enumerate(files,1):
                         self.assertIn(f"{pos}. {name}\nSHA-256  {h}",text)
                     if count != 3:
-                        entry.dialog.geometry("600x400")
+                        w, h = (320, 310) if mixed else (600, 400)
+                        entry.dialog.geometry(f"{w}x{h}")
                         entry.dialog.update_idletasks()
-                        self.assertEqual((entry.dialog.winfo_width(),entry.dialog.winfo_height()),(600,400))
+                        self.assertEqual((entry.dialog.winfo_width(),entry.dialog.winfo_height()),(w,h))
                         self.assertLess(entry.reader.yview()[1],1.0)
-                        for pos,(name,h) in enumerate(files,1):
+                        for pos,(name,digest) in enumerate(files,1):
                             index=entry.reader.search(f"{pos}. {name}","1.0")
                             entry.reader.see(index)
                             self.assertIsNotNone(entry.reader.dlineinfo(index))
-                            endhash=entry.reader.search(h,"1.0") + " +63c"
+                            endhash=entry.reader.search(digest,"1.0") + " +63c"
                             entry.reader.see(endhash)
                             self.assertIsNotNone(entry.reader.dlineinfo(endhash))
                         entry.reader.see("end-1c")
@@ -199,8 +284,8 @@ class ActualDesktopEntry(unittest.TestCase):
                             self.assertGreaterEqual(left,0)
                             self.assertGreaterEqual(top,entry.reader.winfo_rooty()-entry.dialog.winfo_rooty()+
                                                      entry.reader.winfo_height())
-                            self.assertLessEqual(left+button.winfo_width(),600)
-                            self.assertLessEqual(top+button.winfo_height(),400)
+                            self.assertLessEqual(left+button.winfo_width(),w)
+                            self.assertLessEqual(top+button.winfo_height(),h)
                     self.assertEqual([text.index(h) for _,h in files],sorted(text.index(h) for _,h in files))
                     self.assertIn("127.0.0.1:18322",text)
                     self.assertIn(q,text)
@@ -217,12 +302,32 @@ class ActualDesktopEntry(unittest.TestCase):
                     entry.dismiss()
                     backend.past=None
                     entry.button.invoke()
+                    if mixed:
+                        backend.rejection = "unsupported_source"
                 elif step==6:
                     if not entry.allow_button.winfo_viewable():return False
                     entry.allow_button.invoke()
                     entry.approve()
                     self.assertEqual(backend.tries,1)
                 elif step==7:
+                    if mixed and backend.rejection:
+                        text=entry.reader.get("1.0","end-1c")
+                        if "未向模型发送" not in text:
+                            return False
+                        self.assertNotIn("raw-secret",text)
+                        self.assertFalse(entry.allow_button.winfo_manager())
+                        self.assertEqual(backend.sent,0)
+                        if backend.rejection == "unsupported_source":
+                            self.assertIn("可查看原任务",text)
+                            backend.rejection = "unsupported_profile"
+                        else:
+                            self.assertIn("未自动切换模式",text)
+                            backend.rejection = None
+                        entry.dismiss()
+                        entry.button.invoke()
+                        entry.dialog.update_idletasks()
+                        entry.allow_button.invoke()
+                        return False
                     if not backend.started.is_set():return False
                     self.assertEqual(backend.sent,1)
                     # Switch the largest batch away to a second real chat
@@ -272,7 +377,7 @@ class ActualDesktopEntry(unittest.TestCase):
                     entry.allow_button.invoke()
                 elif step==10:
                     if "仅针对合成" not in entry.reader.get("1.0","end-1c"):return False
-                    self.assertEqual((backend.tries,backend.sent),(2,2))
+                    self.assertEqual((backend.tries,backend.sent),(4 if mixed else 2,2))
                     app.reset_attachment_card()
                     self.assertIsNone(entry.dialog)
                     self.assertFalse(backend.last.live)

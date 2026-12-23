@@ -1,4 +1,4 @@
-"""Native one-use consent for a Workbench-owned inline TXT task (no model I/O).
+"""Native one-use consent for a Workbench-owned inline attachment task (no model I/O).
 
 `current_selection` must read the desktop's synchronized selection mirror, NOT
 a Tk widget. It supplies the currently enabled model and changes generation on
@@ -96,6 +96,32 @@ class _Unsupported(ValueError):
     """Intact and owned but outside the supported file or byte budget."""
 
 
+# Raw original budgets, not limits on extracted text. For mixed/Office batches
+# the trusted request builder must validate all layouts and the *shared* literal
+# budget after grant; extensions/lengths alone never prove a readable source.
+_TEXT_BYTES = 8192
+_TEXT_BATCH_BYTES = 16384
+_OFFICE_BYTES = 256 * 1024
+_MIXED_BATCH_BYTES = 1024 * 1024
+
+
+def _raw_limit(name):
+    suffix = name.lower()
+    if suffix.endswith(".txt"):
+        return _TEXT_BYTES
+    if suffix.endswith((".docx", ".xlsx")):
+        return _OFFICE_BYTES
+    return 0
+
+
+def _raw_budget(pins):
+    limits = tuple(_raw_limit(n) for n, _, _ in pins)
+    cap = _MIXED_BATCH_BYTES if _OFFICE_BYTES in limits else _TEXT_BATCH_BYTES
+    if (not 1 <= len(pins) <= 8 or sum(size for _, size, _ in pins) > cap
+            or any(not 1 <= size <= limit for (_, size, _), limit in zip(pins, limits))):
+        raise _Unsupported()
+
+
 def _inspect_sources(wb, thread, task):
     db = wb.db
     # The ordinary Workbench registration, its thread link, the sealed outbox,
@@ -136,9 +162,7 @@ def _inspect_sources(wb, thread, task):
     sealed = [dict(f, event_id=f"{rid}:{i}") for i,f in enumerate(files)]
     check(json.loads(manifest, object_pairs_hook=unique) == files and
           json.loads(payload, object_pairs_hook=unique) == {"batch_id":task,"instruction":q,"files":sealed})
-    if (not all(n.lower().endswith(".txt") and 1 <= length <= 8192 for n,length,_ in pins)
-            or sum(length for _,length,_ in pins) > 16384):
-        raise _Unsupported()
+    _raw_budget(pins)
     return rid, q, tuple(pins)
 
 
@@ -159,7 +183,7 @@ def _workbench_snapshot(w, *, write=False):
 
 
 def source_eligibility(wb, thread, task, revision):
-    """Read only sealed metadata for the selected ordinary task; never issue/revoke a lease."""
+    """Check sealed metadata only, not readability. Never issue/revoke a lease."""
     try:
         check(type(thread) is str and _ID.fullmatch(thread) and type(task) is str and _ID.fullmatch(task)
               and type(revision) is int and revision >= 0)
@@ -183,11 +207,18 @@ def originals(wb, rec):
     # check. Never truncate a larger batch to an apparent authorized prefix.
     count = len(rec.slots)
     check(1 <= count <= 8)
-    rows = tuple(tuple(r) for r in wb.db.execute("""SELECT filename,
-        CASE WHEN typeof(content)='blob' AND length(content) BETWEEN 1 AND 8192 THEN content END,digest
-        FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (rec.task, count + 1)))
-    check(len(rows) == count and all(type(body) is bytes and sha256(body).hexdigest() == d and (n,d) == pin
-          for (n,body,d),pin in zip(rows,rec.slots,strict=True)) and sum(len(b) for _,b,_ in rows) <= 16384)
+    # _exact has already bounded the complete batch inside this snapshot.
+    # Apply a second per-name guard inside SQLite before returning any BLOB.
+    # Names are SQL parameters; repeated names retain every physical slot.
+    limits = {name: _raw_limit(name) for name, _ in rec.slots}
+    limit_sql = "CASE filename " + "WHEN ? THEN ? " * len(limits) + "ELSE 0 END"
+    params = tuple(v for pair in limits.items() for v in pair)
+    rows = tuple(tuple(r) for r in wb.db.execute(f"""SELECT filename,
+        CASE WHEN typeof(content)='blob' AND length(content) BETWEEN 1 AND ({limit_sql}) THEN content END,digest
+        FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (*params, rec.task, count + 1)))
+    check(len(rows) == count and all(type(body) is bytes and (n,d) == pin and sha256(body).hexdigest() == d
+          for (n,body,d),pin in zip(rows,rec.slots,strict=True)))
+    _raw_budget(tuple((n, len(b), d) for n, b, d in rows))
     return rows
 
 

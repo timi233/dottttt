@@ -336,5 +336,154 @@ class TransportTests(unittest.TestCase):
         self.assertEqual((r.state,r.attempted),("deadline",False))
 
 
+class TypedTransportTests(unittest.TestCase):
+    @staticmethod
+    def inputs():
+        from evidence.office.docx_fixture import document
+        from test_xlsx_intake import BOOK, packed, parts, sheet
+        # Physical coordinates deliberately differ from consecutive unit numbers.
+        cells = '<row r="27"><c r="C27" t="inlineStr"><is><t>清单=孔雀蓝</t></is></c></row>'
+        workbook = parts(sheet(cells))
+        workbook[BOOK] = workbook[BOOK].replace('name="项目"', 'name="清单 &amp; 说明"')
+        names_bytes = (("Note.TXT", "标题\n\n批次=春分\n".encode()),
+                       ("同名.docx", document("第一份", "", "负责人=林禾")),
+                       ("同名.docx", document("另一份")),
+                       ("进货.xlsx", packed(workbook)))
+        return tuple((name, raw, sha(raw)) for name, raw in names_bytes)
+
+    @staticmethod
+    def pins(src):
+        return tuple((name, digest) for name, _, digest in src)
+
+    def test_pinned_legacy_request_bytes_in_both_modes_for_all_eight_arities(self):
+        # Aggregate SHA256 of the 8 consecutive request digests captured at
+        # afa9bed, independent of transport's serializer/templates here.
+        expected = ("f715acc62efc12d67a717e7ca27211c0189b7fe1afc5e0977f76b58ed2e44f52",
+                    "e271993382f7b48b582e7f9cd594597db0e02ef424cdc226ac09b8b57d29988c")
+        for mode, digest in zip((False, True), expected):
+            hashes = []
+            for count in range(1, 9):
+                src = tuple(("同名.txt", b, sha(b)) for b in
+                            (f"第 {n} 份\n\nend\n".encode() for n in range(1, count + 1)))
+                cfg = LocalModelConfig("demo/model:tiny", 11434, mode)
+                req = prepare_request(cfg, "where?", src)
+                self.assertEqual(req.intent, prepare_request(cfg, "where?", src,
+                                                             sealed_manifest=self.pins(src)).intent)
+                hashes.append(req.intent.request_sha256)
+            self.assertEqual(sha("".join(hashes).encode("ascii")), digest)
+
+    def test_mixed_http_body_original_pins_and_receipt(self):
+        src = self.inputs()
+        loc = {"kind": "xlsx_cell", "sheet": "清单 & 说明", "address": "C27"}
+        raw = json.dumps({"status": "answer", "claims": [{"value": "孔雀蓝", "citations":
+                          [{"slot": 4, "locator": loc}]}]}, ensure_ascii=False)
+        for grammar in (False, True):
+            with self.subTest(grammar=grammar), peer(response(payload(raw))) as (port, captures):
+                cfg = LocalModelConfig("demo/model:tiny", port, grammar)
+                req = prepare_request(cfg, "清单上的颜色？", src, sealed_manifest=self.pins(src))
+                receipts = tuple((name, len(data), digest) for name, data, digest in src)
+                claimed = []
+                def claim(intent):
+                    claimed.append(intent)
+                    return intent.sources == receipts and intent.model == cfg.model and intent.port == port
+                result = req.send(claim, timeout_s=2)
+                self.assertEqual((result.state, result.attempted, result.raw_reply), ("received", True, raw))
+                self.assertEqual(claimed, [req.intent])
+                self.assertEqual(req.send(lambda _: self.fail("duplicate claim")).state, "already_used")
+            self.assertEqual(len(captures), 1)
+            headers, body = captures[0]
+            self.assertTrue(headers.startswith(b"POST /v1/chat/completions HTTP/1.1"))
+            self.assertEqual(sha(body), result.request_sha256)
+            request = json.loads(body)
+            self.assertEqual("grammar" in request, grammar)
+            self.assertEqual(request["model"], cfg.model)
+            self.assertIn("typed-source-v1", request["messages"][0]["content"])
+            self.assertNotIn("exact span", request["messages"][0]["content"])
+            logical = json.loads(request["messages"][1]["content"])
+            self.assertEqual(set(logical), {"question", "originals", "dialect"})
+            self.assertEqual((logical["dialect"], logical["question"]), ("typed-source-v1", "清单上的颜色？"))
+            units = [
+                [({"kind":"text_line", "line":1}, "标题"), ({"kind":"text_line", "line":2}, ""),
+                 ({"kind":"text_line", "line":3}, "批次=春分")],
+                [({"kind":"word_paragraph", "paragraph":1}, "第一份"),
+                 ({"kind":"word_paragraph", "paragraph":3}, "负责人=林禾")],
+                [({"kind":"word_paragraph", "paragraph":1}, "另一份")], [(loc, "清单=孔雀蓝")]]
+            self.assertEqual(logical["originals"], [
+                {"format":fmt, "slot":i, "name":name, "sha256":digest,
+                 "units":[{"locator":where, "text":text} for where,text in unit]}
+                for i, ((name, _, digest), fmt, unit) in enumerate(zip(src, ("txt","docx","docx","xlsx"), units), 1)])
+            if grammar:
+                g = request["grammar"]
+                self.assertIn("citation ::= cite-txt | cite-docx | cite-xlsx", g)
+                self.assertIn(r'cite-docx ::= "{\"slot\":" ("2" | "3")', g)
+                self.assertIn(r'cite-xlsx ::= "{\"slot\":" ("4")', g)
+                self.assertIn(r'cite-txt ::= "{\"slot\":" ("1")', g)
+                self.assertNotIn("@SLOT@", g)
+                for value in ("清单 & 说明", "负责人", "同名", "C27", "孔雀蓝"):
+                    self.assertNotIn(value, g)
+
+    def test_typed_all_office_arities_scope_only_selected_slots(self):
+        # One-file Word is typed too; a pure Office batch never claims TXT support.
+        word, book = self.inputs()[1], self.inputs()[3]
+        for n in range(1, 9):
+            originals = tuple((word, book)[i % 2] for i in range(n))
+            with self.subTest(n=n), peer(response(payload())) as (port, captures):
+                req = prepare_request(LocalModelConfig("demo/model:tiny", port, True), "q", originals,
+                                      sealed_manifest=self.pins(originals))
+                self.assertEqual(req.send(lambda i: i is req.intent).state, "received")
+            data = json.loads(captures[0][1])
+            g = data["grammar"]
+            self.assertNotIn("cite-txt", g)
+            self.assertEqual("cite-xlsx" in g, n > 1)
+            for fmt, start in (("docx", 1), ("xlsx", 2)):
+                if start <= n:
+                    rules = [r for r in g.splitlines() if r.startswith("cite-" + fmt + " ::=")]
+                    self.assertEqual(len(rules), 1)
+                    self.assertIn("(" + " | ".join(f'"{j}"' for j in range(start,n+1,2)) + ")", rules[0])
+            self.assertEqual(len(json.loads(data["messages"][1]["content"])["originals"]), n)
+
+    def test_rejected_typed_grammar_is_not_retried_as_free_json(self):
+        src = self.inputs()
+        with peer(as_http(b'{"error":"unknown grammar"}', code=b"400 Bad Request")) as (port, captures):
+            req = prepare_request(LocalModelConfig("demo/model:tiny", port, True),
+                                  "q", src, sealed_manifest=self.pins(src))
+            result = req.send(lambda i: i.grammar)
+            self.assertEqual((result.state, result.attempted, result.raw_reply), ("invalid_response", True, None))
+            self.assertEqual(req.send(lambda _: True).state, "already_used")
+        self.assertEqual(len(captures), 1)
+        self.assertIn("grammar", json.loads(captures[0][1]))
+
+    def test_typed_failures_no_network_no_fallback_and_separate_manifest_required(self):
+        from attachment_typed_sources import TypedSourceError
+        src = self.inputs()
+        pins = self.pins(src)
+        renamed = (src[0], ("other.docx", *src[1][1:]), *src[2:])
+        changed = (src[0], (src[1][0], b"not a ZIP", sha(b"not a ZIP")), *src[2:])
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0)); listener.listen(1); listener.settimeout(.04)
+            for grammar in (False, True):
+                cfg = LocalModelConfig("demo/model:tiny", listener.getsockname()[1], grammar)
+                for originals, manifest in ((src, None), (src, pins[:-1]), (src, pins[::-1]),
+                        (renamed, pins), (changed, self.pins(changed)), (src[::-1], pins)):
+                    with self.subTest(grammar=grammar), self.assertRaises(TypedSourceError):
+                        prepare_request(cfg, "where?", originals, sealed_manifest=manifest)
+            with self.assertRaises(TimeoutError):
+                listener.accept()
+
+    def test_typed_consent_denial_or_same_name_swap_emits_no_http(self):
+        src = self.inputs()
+        changed = (src[0], src[2], src[1], src[3])
+        with peer(b"unused") as (port, captured):
+            cfg = LocalModelConfig("demo/model:tiny", port, True)
+            old = prepare_request(cfg, "q", src, sealed_manifest=self.pins(src))
+            new = prepare_request(cfg, "q", changed, sealed_manifest=self.pins(changed))
+            self.assertNotEqual(old.intent.request_sha256, new.intent.request_sha256)
+            self.assertNotEqual(old.intent.sources, new.intent.sources)
+            result = new.send(lambda intent: intent == old.intent)
+            self.assertEqual((result.state, result.attempted), ("not_authorized", False))
+            self.assertEqual(new.send(lambda _: True).state, "already_used")
+        self.assertEqual(captured, [b""])
+
+
 if __name__ == "__main__":
     unittest.main()

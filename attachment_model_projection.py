@@ -53,6 +53,14 @@ _SIGNS = frozenset("+-−±＋－≈≃~<>≤≥")
 _QUALIFIERS = frozenset("%‰‱％°")
 
 
+# Additional delimiters beyond whitespace for a candidate embedded in prose.
+# Unknown punctuation is NOT a safe boundary: e.g. stripping the leading dot
+# in ".25", the currency in "$-25", or an en-dash in "5–10" changes a value.
+# A terminating period may follow a value; a leading period may not.
+_LEFT_DELIMS = frozenset("""(（[{【「『“‘"'，,、；;：:。！？!?=＝""")
+_RIGHT_DELIMS = frozenset(""")）]}】」』”’"'，,、；;：:。！？!?=＝.""")
+
+
 def _whole(text, start, end):
     def at(i):
         return text[i] if 0 <= i < len(text) else ""
@@ -71,7 +79,10 @@ def _whole(text, start, end):
                 return True
         return ((right.isdecimal() and (left in _SIGNS or unicodedata.category(left) == "Sc")) or
                 (left.isdecimal() and right in _QUALIFIERS))
-    return not (joined(start) or joined(end) or unicodedata.category(at(start)).startswith("M"))
+    left, right = at(start - 1), at(end)
+    return (not joined(start) and not joined(end) and not unicodedata.category(at(start)).startswith("M")
+            and (not left or left.isspace() or left in _LEFT_DELIMS)
+            and (not right or right.isspace() or right in _RIGHT_DELIMS))
 
 
 def _anchor(row, value, document):

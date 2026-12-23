@@ -186,6 +186,14 @@ class AttachmentProjection(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.from_line(line, value).kind, "unavailable")
 
+    def test_leading_fraction_sign_or_range_not_stripped_by_owner_projection(self):
+        for line, clipped, exact in (("Rate: .25", "25", ".25"), ("Rate=-.25", "25", "-.25"),
+                                     ("Amount $-25", "-25", "$-25"), ("Bounds=5–10", "10", "5–10"),
+                                     ("Contact: sample@field.test", "field.test", "sample@field.test")):
+            with self.subTest(line=line):
+                self.assertEqual(self.from_line(line, clipped).kind, "unavailable")
+                self.assertEqual(self.from_line(line, exact).kind, "candidate_answer")
+
     def test_whole_literals_and_source_labels(self):
         for line, value in [("Qty=−5", "−5"), ("Qty: 1,245.70", "1,245.70"),
                             ("代码：松绿。", "松绿"), ("room:AK-12", "AK-12"),

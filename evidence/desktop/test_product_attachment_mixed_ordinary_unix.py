@@ -1,0 +1,396 @@
+"""Stock native Unix attachment review from the picker through an actual HTTP process.
+
+Fresh synthetic files and a fixed response only. The ordinary local task is
+allowed to read the files selected for it; the *separate* model reviewer must
+not read their registered bodies until the owner approves that specific batch.
+"""
+from contextlib import closing
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from weakref import ref
+
+import attachment_model_owner
+import unix_launcher
+from desktop_local_model_settings import LocalModelPreferences, preview_model_setting
+from evidence.desktop import test_ordinary_memory_native as native
+from evidence.office.docx_fixture import document, para
+from test_xlsx_intake import packed, parts, sheet
+
+Q = "Which shelf marker is supported by both the signed note and the register?"
+MODEL = "owned-mixed-fixture"
+VALUE = "Copper 51"
+
+
+def line(n):
+    return {"kind": "text_line", "line": n}
+
+
+def paragraph(n):
+    return {"kind": "word_paragraph", "paragraph": n}
+
+
+def cell(name, address):
+    return {"kind": "xlsx_cell", "sheet": name, "address": address}
+
+
+def cell_row(value):
+    return f'<row r="19"><c r="G19" t="inlineStr"><is><t>{value}</t></is></c></row>'
+
+
+def originals():
+    # A blank paragraph still counts, and the same G19 on a different sheet
+    # has a different value. Even two files of the same basename are separate.
+    return (
+        ("refs.txt", b"Index only\nUse the signed records\n",
+         [(line(1), "Index only"), (line(2), "Use the signed records")]),
+        ("signed.docx", document("Old draft", "Gray 32"),
+         [(paragraph(1), "Old draft"), (paragraph(2), "Gray 32")]),
+        ("signed.docx", document("Signed note", "", "Confirmed: Copper 51"),
+         [(paragraph(1), "Signed note"), (paragraph(3), "Confirmed: Copper 51")]),
+        ("register.xlsx", packed(parts(sheet(cell_row("Gray 32")),
+                                        secondary=sheet(cell_row(VALUE)))),
+         [(cell("项目", "G19"), "Gray 32"), (cell("记录", "G19"), VALUE)]),
+    )
+
+
+def proposed():
+    return {"status": "answer", "claims": [{"value": VALUE, "citations": [
+        {"slot": 3, "locator": paragraph(3)}, {"slot": 4, "locator": cell("记录", "G19")}]}]}
+
+
+# Save one complete actual request per line before sending the fixed response.
+# The server has no model and can run only on the loopback interface.
+_STUB = """
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, sys
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        n = int(self.headers["Content-Length"])
+        if not 0 < n <= 256*1024:
+            self.send_error(400)
+            return
+        raw = self.rfile.read(n)
+        with open(sys.argv[1], "ab") as log:
+            log.write(json.dumps([self.path, raw.hex()]).encode("ascii") + b"\\n")
+        body = sys.argv[2].encode("utf8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    print(server.server_port, flush=True)
+    server.serve_forever()
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY")
+                     and os.getenv("DOT_TEST_REVIEW_PARENT_NETNS_FD"),
+                     "private Linux X11 and isolated network required")
+class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory(prefix="native-mixed-attachment-")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.db = self.folder / "assistant.sqlite"
+        self.log = self.folder / "private-fixture-wire.log"
+        self.log.touch()
+        self.raw = json.dumps(proposed(), ensure_ascii=False, separators=(",", ":"))
+        response = {"model": MODEL, "choices": [{"finish_reason": "stop",
+                    "message": {"role": "assistant", "content": self.raw}}]}
+        child = subprocess.Popen([sys.executable, "-BS", "-c", _STUB, str(self.log), json.dumps(response)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        def stop_child():
+            child.terminate()
+            child.wait(timeout=3)
+            child.stdout.close()
+        self.addCleanup(stop_child)
+        self.port = int(child.stdout.readline().strip())
+        self.configure("json")
+        self.fixture = native.OrdinaryMemoryNative()
+        self.approved, self.reads = False, []
+        orig = attachment_model_owner.originals
+        def record_read(wb, rec):
+            self.reads.append((self.approved, rec.task))
+            return orig(wb, rec)
+        self.enterContext(patch.object(attachment_model_owner, "originals", new=record_read))
+        def no_general_chat(*args, **kwargs):
+            self.fail("ordinary chat must stay offline")
+        self.general = self.enterContext(patch("server.ask_model", side_effect=no_general_chat))
+        self.chat = self.enterContext(patch("assistant_api.AssistantAPI._model_response", side_effect=no_general_chat))
+        self.task = self.thread = self.ordinary_result = None
+
+    def configure(self, mode):
+        self.mode = mode
+        prefs = LocalModelPreferences(self.folder)
+        setting = preview_model_setting(enabled=True, name=MODEL, port=str(self.port), assistant_port=0,
+                                        attachment_review_mode=mode)
+        prefs.save(setting, checked=prefs.load(), confirmed=True)
+
+    def posts(self):
+        return [(p, bytes.fromhex(body)) for p, body in
+                (json.loads(row) for row in self.log.read_bytes().splitlines())]
+
+    def stage_files(self, items):
+        self.files = items
+        result = []
+        for index, (name, raw, _) in enumerate(items, 1):
+            place = self.folder / f"synthetic-file-{index}"
+            place.mkdir()
+            path = place / name
+            path.write_bytes(raw)
+            result.append(str(path))
+        self.paths = tuple(result)
+
+    def drive(self, *stages):
+        # Keep only the index, not the app/widgets, across native event polls.
+        pos = 0
+        def tick(app):
+            nonlocal pos
+            if not app.snapshot or app.active:
+                return False
+            self.assertFalse(app.snapshot["model_enabled"])
+            if stages[pos](app):
+                pos += 1
+            return pos == len(stages)
+        roots = []
+        real = unix_launcher._window
+        def observe(root, port, **kw):
+            roots.append(ref(root))
+            return real(root, port, **kw)
+        with patch.object(unix_launcher, "_window", new=observe):
+            self.fixture.run_app(self.db, tick)
+        self.assertEqual(pos, len(stages))
+        self.assertEqual(len(roots), 1)
+        self.assertIsNone(roots[0](), "Tk interpreter must retire on its owner thread")
+        self.general.assert_not_called()
+        self.chat.assert_not_called()
+
+    def new(self, app):
+        with patch("tkinter.simpledialog.askstring", new=lambda *a, **kw: "合成核对会话"):
+            app.new_button.invoke()
+        return True
+
+    def attach(self, app):
+        if not app.chat_id:
+            return False
+        self.thread = app.chat_id
+        with patch("tkinter.filedialog.askopenfilenames", new=lambda *a, **kw: self.paths):
+            app.attach_button.invoke()
+        return True
+
+    def send_task(self, app):
+        self.assertEqual(app.attachment_list.size(), len(self.files))
+        app.compose.insert("1.0", Q)
+        app.send_button.invoke()
+        return True
+
+    def history(self, app):
+        rows = app.attachment_history_rows
+        if not rows or rows[0][1] != "complete":
+            return False
+        self.assertEqual(len(rows), 1)
+        if self.task is None:
+            self.task = rows[0][0]
+        self.assertEqual(rows, ((self.task, "complete"),))
+        current = app.api.task(self.task)["result"]
+        # Ordinary chat has no general Office answer; this separate optional
+        # review must not overwrite that existing, correctly withheld result.
+        has_office = any(name.endswith((".docx", ".xlsx")) for name, _, _ in self.files)
+        self.assertEqual(current["mode"], "attachment-withheld" if has_office else "offline")
+        if self.ordinary_result is None:
+            self.ordinary_result = current
+        self.assertEqual(current, self.ordinary_result)
+        if not app.attachment_history_open:
+            app.attachment_history_button.invoke()
+        return True
+
+    def open_card(self, app):
+        entry = app._product_attachment_entry
+        if not entry.button.winfo_viewable():
+            return False
+        entry.button.invoke()
+        return True
+
+    def preconsent(self, app):
+        entry = app._product_attachment_entry
+        if entry.dialog is None or not entry.allow_button.winfo_ismapped():
+            return False
+        self.assertEqual(entry.dialog.title(), "让本机模型核对附件")
+        text = entry.reader.get("1.0", "end-1c")
+        self.assertIn(Q, text)
+        self.assertIn(MODEL, text)
+        self.assertIn("本机语法约束" if self.mode == "gbnf" else "JSON", text)
+        self.assertIn("不能验证服务内部是否转发", text)
+        blocks = [f"{s}. {n}\nSHA-256  {sha256(b).hexdigest()}" for s, (n,b,_) in enumerate(self.files, 1)]
+        self.assertIn("\n".join(blocks), text)
+        self.assertEqual(text.count("SHA-256"), len(blocks))
+        self.assertEqual((self.reads, self.posts(), self.attempts()), ([], [], []))
+        return True
+
+    def cancel(self, app):
+        if not self.preconsent(app):
+            return False
+        entry = app._product_attachment_entry
+        self.fixture.click(entry.dialog, "关闭")
+        self.assertIsNone(entry.dialog)
+        self.assertEqual((self.reads, self.posts(), self.attempts()), ([], [], []))
+        return True
+
+    def approve(self, app):
+        if not self.preconsent(app):
+            return False
+        self.approved = True
+        app._product_attachment_entry.allow_button.invoke()
+        return True
+
+    def attempts(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='native_attachment_model_attempt_v1'").fetchone():
+                return []
+            return db.execute("SELECT task,status FROM native_attachment_model_attempt_v1").fetchall()
+
+    def test_mixed_batch_through_native_click_real_post_and_same_thread_restart(self):
+        self.check_mixed()
+
+    def test_explicit_mixed_grammar_through_native_click_and_restart_without_resend(self):
+        self.configure("gbnf")
+        self.check_mixed()
+
+    def check_mixed(self):
+        self.stage_files(originals())
+        def result(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "模型建议（待核对）" not in text:
+                if "正在本机" not in text:
+                    self.fail("no grounded typed result: " + text)
+                return False
+            self.assertIn("未确认", text)
+            self.assertIn(VALUE, text)
+            self.assertIn("附件 3 正文第 3 段", text)
+            self.assertIn("附件 4 工作表「记录」单元格 G19", text)
+            self.assertNotIn("Gray 32", text)
+            self.assertNotIn(self.raw, text)
+            self.assertTrue(self.reads)
+            self.assertTrue(all(x == (True, self.task) for x in self.reads))
+            self.assertEqual(self.attempts(), [(self.task, "received")])
+            self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            return True
+        self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.cancel,
+                   self.open_card, self.approve, result)
+        (path, body), = self.posts()
+        self.assertEqual(path, "/v1/chat/completions")
+        http = json.loads(body)
+        self.assertEqual(http["model"], MODEL)
+        self.assertEqual([m["role"] for m in http["messages"]], ["system", "user"])
+        keys = {"model", "temperature", "max_tokens", "stream", "messages"}
+        if self.mode == "gbnf":
+            keys.add("grammar")
+            # No silent fallback to JSON-only or TXT-only rules. The explicitly
+            # requested grammar binds syntax to physical slot/format, not source prose.
+            grammar = http["grammar"]
+            self.assertIn("citation ::= cite-txt | cite-docx | cite-xlsx", grammar)
+            for fmt, slots, kind in (("txt", '"1"', "text_line"),
+                                     ("docx", '"2" | "3"', "word_paragraph"),
+                                     ("xlsx", '"4"', "xlsx_cell")):
+                rule, = (v for v in grammar.splitlines() if v.startswith(f"cite-{fmt} ::="))
+                self.assertIn("(" + slots + ")", rule)
+                self.assertIn(kind, rule)
+            for literal in (VALUE, "记录", "项目", "G19", "register.xlsx"):
+                self.assertNotIn(literal, grammar)
+        self.assertEqual(set(http), keys)
+        expected = [{"slot": n, "name": name, "sha256": sha256(data).hexdigest(),
+                     "format": name.rsplit(".", 1)[1], "units": [{"locator": p, "text": s} for p,s in units]}
+                    for n,(name,data,units) in enumerate(self.files, 1)]
+        self.assertEqual(json.loads(http["messages"][1]["content"]),
+                         {"dialect": "typed-source-v1", "question": Q, "originals": expected})
+        # Check the whole envelope too, not just the logical user message.
+        from base64 import b64encode
+        for name, raw, _ in self.files:
+            if not name.endswith(".txt"):
+                self.assertNotIn(raw, body)
+                self.assertNotIn(b64encode(raw), body)
+                self.assertNotIn(raw.hex().encode(), body)
+        self.assertNotIn(str(self.folder).encode(), body)
+        self.assertNotIn(b"[Content_Types].xml", body)
+        reads = list(self.reads)
+        def select_thread(app):
+            if app.chat_id != self.thread:
+                app.activate(self.thread)
+                return False
+            return True
+        def status(app):
+            entry = app._product_attachment_entry
+            if entry.reader is None:
+                return False
+            text = entry.reader.get("1.0", "end-1c")
+            self.assertIn("已收到过这批附件的结果", text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertNotIn(VALUE, text)
+            self.assertNotIn("模型建议（待核对）", text)
+            return True
+        self.approved = False
+        self.drive(select_thread, self.history, self.open_card, status)
+        self.assertEqual(self.reads, reads)
+        self.assertEqual(self.posts(), [(path, body)])
+        self.assertEqual(self.attempts(), [(self.task, "received")])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT task_id,assistant_thread_id FROM workbench_chat_task_links").fetchall(),
+                             [(self.task, self.thread)])
+            self.assertEqual(db.execute("SELECT filename,digest FROM files ORDER BY seq").fetchall(),
+                             [(n, sha256(b).hexdigest()) for n,b,_ in self.files])
+            dump = "\n".join(db.iterdump())
+            self.assertNotIn(self.raw, dump)
+            self.assertNotIn("模型建议（待核对）", dump)
+            self.assertNotIn("附件 4 工作表「记录」单元格 G19", dump)
+
+    def test_ordinary_markdown_sibling_disables_model_action_before_any_body_read(self):
+        self.stage_files((originals()[0], ("record.md", b"Ordinary workbench, not reviewer\n", [])))
+        def denied(app):
+            entry = app._product_attachment_entry
+            if not entry.hint.winfo_viewable():
+                return False
+            self.assertIn("这批附件不符合核对条件", entry.hint.cget("text"))
+            self.assertEqual(entry.button.winfo_manager(), "")
+            self.assertIsNone(entry.dialog)
+            self.assertFalse(app.attachment_read.instate(["disabled"]))
+            return True
+        self.drive(self.new, self.attach, self.send_task, self.history, denied)
+        self.assertEqual((self.reads, self.posts(), self.attempts()), ([], [], []))
+
+    def reject_after_inspection(self, unsupported):
+        self.stage_files((originals()[0], unsupported))
+        def withheld(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertIn("未向模型发送", text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertNotIn("模型建议（待核对）", text)
+            return True
+        self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, withheld)
+        self.assertEqual(self.reads, [(True, self.task)])
+        self.assertEqual((self.posts(), self.attempts()), ([], []))
+
+    def test_unverifiable_word_display_withholds_entire_completed_batch(self):
+        # White text is accepted by the ordinary intake but not by the model
+        # source policy. This is not a picker error and must not drop a sibling.
+        raw = document(body=para("Visible") + '<w:p><w:r><w:rPr><w:color w:val="FFFFFF"/>'
+                       '</w:rPr><w:t>Not a verified visible value</w:t></w:r></w:p>')
+        self.reject_after_inspection(("layout.docx", raw, []))
+
+    def test_workbook_with_formula_cache_withholds_entire_completed_batch(self):
+        raw = packed(parts(sheet(cell_row("Visible") +
+                                 '<row r="23"><c r="B23"><f>1+1</f><v>999</v></c></row>')))
+        self.reject_after_inspection(("template.xlsx", raw, []))

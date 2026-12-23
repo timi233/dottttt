@@ -207,6 +207,10 @@ Windows 常规回归与安装包验证在同一提交并行，可分别完成但
 
 普通产品扩展：1–8 份限定 TXT 均支持完整清单核对，实际普通 Linux 原生入口复验 1、3、8 份及超限拒绝，提问/总字节预算与单次授权边界不放宽。另有独立 [Word/Excel 位置适配器](evidence/desktop/OFFICE_SOURCE_ADAPTER.zh-CN.md) 已核对部分默认模板，未接入模型；[iOS 模拟器诊断及 Safari 拒绝访问验收计划](evidence/mobile/IOS_SAFARI_ACCEPTANCE_NEXT.md) 未执行 Xcode，不构成产品模拟器或真机通过。Windows 旧版工作台 seed 的 COMMIT 超时仍未证实锁持有者，只补充失败诊断，原测试期限、重试与数据策略不变。
 
+2026-12-23 后续：[普通混合附件建议](evidence/desktop/ORDINARY_ATTACHMENT_MODEL.zh-CN.md) 接入已有 Word/Excel 严格位置适配器。真实 Linux 原生普通会话同批 TXT、两份同名 Word 与 Excel，核对每个原件 SHA-256、允许一次后仅发送指定本机服务的文字/位置，真实合成回包分别展示原段落、工作表/A1；关闭前后/同一会话重启不重发。隐藏文字、公式缓存、未知格式整批未发送；纯 TXT 原有请求字节保持兼容。未执行实际模型，GBNF 只核对请求中携带的语法；不是通用 Office 支持，也不是发版许可。
+
+Windows 安装版反馈的独立网页缺陷：新消息已持久化、回复已收到，但后台会话列表 GET 失败会覆盖操作回执。已用实际 WebKitGTK/回环/SQLite 让真实已提交首条消息与列表 503 交错并复现；现在列表同步失败有独立可见状态，不覆盖已完成操作的回执，旧失败不能覆盖新恢复状态。两个真实浏览器用例通过；Windows 安装版仍须新 CI 复验，未宣称数据库 COMMIT 的潜在争用根因已修。
+
 ### 12 月 15 日本机 Excel 核对候选
 
 - [本机 XLSX](evidence/office/XLSX_INTAKE_READINESS.md)：指定一个工作表、一列常量等于给定值，再列出匹配行的另一列。结果列出原工作簿 SHA-256 和两格的地址、原值。只处理本机明确投递的一份兼容工作簿，不计算公式，不编造缺项，不给混合文件批次输出部分答案。Markdown 和原件可分开下载并核对；不生成、修改或自动打开 Excel 文档，不用于手机、不发送给模型。

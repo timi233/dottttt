@@ -33,6 +33,7 @@ SYSTEM_STICKY_TEMP = {Path(p) for p in (
 MODULES = """
     native_attachment_review ordinary_attachment_model_entry attachment_model_workbench
     attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence
+    attachment_office_sources attachment_typed_sources attachment_typed_projection
     desktop_local_model_dialog desktop_local_model_probe
     approved_action assistant_api assistant_desktop assistant_proposal assistant_store
     attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions

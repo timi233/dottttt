@@ -30,6 +30,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  #prompt,#chatSeparateText,#title,#desk input,#desk textarea{font-size:16px}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
+#listSyncStatus:empty{min-height:0;margin:0}
 </style>
 </head>
 <body>
@@ -37,6 +38,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <header><div class="head"><div class="brand"><span class="mark" aria-hidden="true">蛙</span><div><div class="eyebrow">本地个人工作台</div><h1>小蛙 · 助理</h1></div></div><div class="headlinks"><span class="pill" id="mode">连接中</span><a href="/">多附件工作台 ↗</a></div></div></header>
 <nav class="inline-nav" aria-label="页面区块"><a href="#chat">对话</a><a href="#sessions">历史会话</a><a href="#desk">记忆与待办</a></nav>
 <div id="notice" class="notice" role="status" aria-live="polite"></div>
+<div id="listSyncStatus" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
@@ -1539,6 +1541,8 @@ async function refresh(signal){
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
  draw();
+ // Only a current, applied dashboard snapshot resolves a dashboard read warning.
+ if($('listSyncStatus').textContent)$('listSyncStatus').textContent='';
  if(first&&!active&&!sending&&!threadBusy){
   const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];
   await select(t?idOf(t):null);
@@ -1891,9 +1895,20 @@ $('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
 refresh().catch(()=>{if(!state.ready)say(initialReadUnavailable)});
 void prepareTaskAttach(initialAttach);
-setInterval(()=>{if(!document.hidden)refresh().catch(()=>say(state.ready?'与本机服务的连接中断。':initialReadUnavailable))},10000);
-document.addEventListener('visibilitychange',()=>{
- if(!document.hidden)refresh().catch(e=>say(state.ready?e.message:initialReadUnavailable));
-});
+// A background GET describes the freshness of the lists, not whether a chat
+// message was saved. Keep this outage visible without replacing an operation
+// receipt, an unconfirmed-write warning, or an unrelated user action.
+function refreshVisibleLists(){
+ if(document.hidden)return;
+ const update=refresh(),revision=version;
+ return update.catch(()=>{
+  if(revision!==version)return;
+  if(!state.ready){say(initialReadUnavailable);return}
+  const status=$('listSyncStatus'),warning='会话、记忆与待办列表暂未刷新，显示的记录可能不是最新。';
+  if(status.textContent!==warning)status.textContent=warning;
+ });
+}
+setInterval(refreshVisibleLists,10000);
+document.addEventListener('visibilitychange',refreshVisibleLists);
 </script>
 </body></html>

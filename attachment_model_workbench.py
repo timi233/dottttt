@@ -16,6 +16,8 @@ from uuid import uuid4
 from attachment_model_owner import AttachmentModelOwner, DesktopSelection
 from attachment_model_transport import LocalModelConfig, prepare_request
 from attachment_model_projection import project_reply
+from attachment_typed_projection import project_typed_reply
+from attachment_typed_sources import TypedSourceError
 from desktop_local_model_settings import LocalModelPreferences
 
 
@@ -227,12 +229,19 @@ class _Lease:
         outcome = "unavailable"
         projection = None
         failure = "unavailable"
+        typed = any(n.lower().endswith((".docx", ".xlsx")) for n, _size, _digest in self._review.sources)
         try:
             def build(review, question, originals):
-                return prepare_request(config, question, originals)
+                nonlocal failure
+                try:
+                    return prepare_request(config, question, originals,
+                        sealed_manifest=tuple((n,h) for n,_size,h in review.sources))
+                except TypedSourceError:
+                    failure = "unsupported_source"
+                    raise
             prepared = owner.prepare(permit, build)
             if prepared is None:
-                return ReviewResult("unavailable")
+                return ReviewResult(failure if self.current() else "revoked")
 
             def claim(intent):
                 nonlocal claimed
@@ -248,7 +257,8 @@ class _Lease:
                         "not_authorized": "revoked", "already_used": "already_attempted"}.get(response.state, "unavailable")
             if response.state == "received" and claimed and type(response.raw_reply) is str:
                 def verify(review, question, originals):
-                    return project_reply(question.encode("utf-8"), originals, response.raw_reply,
+                    project = project_typed_reply if typed else project_reply
+                    return project(question.encode("utf-8"), originals, response.raw_reply,
                         sealed_manifest=tuple((n,h) for n,_size,h in review.sources),
                         question_sha256=sha256(question.encode("utf-8")).hexdigest())
                 projection = owner.verify(permit, verify)

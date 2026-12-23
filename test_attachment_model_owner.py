@@ -385,3 +385,141 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(self.wb.db.execute("PRAGMA busy_timeout").fetchone()[0],20000)
             self.assertTrue(self.o.current(rg))
         self.assertIsNotNone(self.o.prepare(p,build))
+
+    def test_mixed_office_ordinary_registration_reads_every_original_once_each_side(self):
+        from evidence.office.docx_fixture import document
+        from test_xlsx_intake import packed
+
+        docs = (("记录.docx", document("负责人：雪松")), ("同名.TXT", b"keeper: birch"),
+                ("记录.docx", document("负责人：青竹")), ("登记.XLSX", packed()))
+        task = self.batch(self.thread, docs)
+        self.s = replace(self.s, task_id=task, selection_generation=2)
+        expected = tuple((n, b, hash_(b)) for n, b in docs)
+        metadata = tuple((n, len(b), d) for n, b, d in expected)
+        with patch.object(owners, "originals", wraps=owners.originals) as bodies:
+            self.assertEqual(owners.source_eligibility(self.wb, self.thread, task, 2), "eligible")
+            review = self.o.begin()
+            self.assertEqual(review.sources, metadata)
+            self.assertTrue(self.o.current(review))
+            self.assertIsNone(self.o.allow(review, confirmed=False))
+            forged = replace(review, sources=metadata[::-1])
+            self.assertIsNone(self.o.allow(forged, confirmed=True))
+            permit = self.o.allow(review, confirmed=True)
+            self.assertEqual(bodies.call_count, 0)
+
+            def builder(r, q, rows):
+                self.assertEqual(rows, expected)
+                return build(r, q, rows)
+
+            proof = self.o.prepare(permit, builder)
+            self.assertIsNotNone(proof)
+            self.assertEqual(proof.request.intent.sources, metadata)
+            self.assertEqual(bodies.call_count, 1)
+            self.assertIsNone(self.wb.db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
+                                                (owners._TABLE,)).fetchone())
+            self.assertTrue(proof.claim_send(proof.request.intent))
+            self.assertFalse(proof.claim_send(proof.request.intent))
+            self.assertEqual(self.o.verify(permit, lambda r, q, rows: rows), expected)
+            self.assertIsNone(self.o.verify(permit, builder))
+            self.assertTrue(self.o.finish(permit, "received"))
+            self.o.close()
+            self.wb.close()
+            self.wb = Workbench(self.path)
+            recovered = owners.AttachmentModelOwner(self.wb, lambda: self.s)
+            old = recovered.begin()
+            self.assertEqual((old.sources, old.prior_status), (metadata, "received"))
+            self.assertIsNone(recovered.allow(old, confirmed=True))
+            self.assertEqual(bodies.call_count, 2)
+            self.model.assert_not_called()
+
+    def test_metadata_admits_unknown_layout_only_for_review_no_partial_request(self):
+        from attachment_office_sources import read_office_units
+        from evidence.office.docx_fixture import document
+        from evidence.office.xlsx_fixture import synthetic_workbook
+        # The ordinary intake accepts this workbook; its merge/formula falls
+        # outside the narrowly proven source layout for optional local Q&A.
+        docs = (("先收.docx", document("负责人：雪松")), ("后收.xlsx", synthetic_workbook()))
+        self.s = replace(self.s, task_id=self.batch(self.thread, docs))
+        built = Mock()
+        def builder(r, q, rows):
+            read_office_units(rows, sealed_manifest=tuple((n, d) for n, size, d in r.sources))
+            built()
+            return build(r, q, rows)
+
+        with patch.object(owners, "originals", wraps=owners.originals) as bodies:
+            self.assertEqual(owners.source_eligibility(self.wb, self.thread, self.s.task_id, 1), "eligible")
+            review, permit = self.grant()
+            self.assertEqual(bodies.call_count, 0)
+            self.assertIsNone(self.o.prepare(permit, builder))
+            self.assertIsNone(self.o.prepare(permit, build))
+            self.assertIsNone(self.o.verify(permit, built))
+            self.assertEqual(bodies.call_count, 1)
+            built.assert_not_called()
+        self.assertIsNone(self.wb.db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
+                                            (owners._TABLE,)).fetchone())
+        self.model.assert_not_called()
+
+    def test_office_raw_budgets_at_boundaries_and_unknown_suffix_never_authorizes(self):
+        # Numeric boundary tests for the helper shared by the metadata and
+        # post-grant read. Separately, exercise ordinary registrations above.
+        def pins(*sizepairs):
+            return tuple((f"页{n}.{suffix}", size, "a"*64) for n,(suffix,size) in enumerate(sizepairs))
+        office = 256*1024
+        for sizes in ((("docx",office),)*4, (("txt",8192),)*2,
+                      (("txt",8192),)*3 + (("xlsx",1),)):
+            owners._raw_budget(pins(*sizes))
+        for sizes in ((("xlsx",office),)*4+(("txt",1),), (("docx",office+1),),
+                      (("xlsx",0),), (("txt",8193),("docx",1)),
+                      (("txt",8192),)*2+(("txt",1),), (("docx",1),("docm",1))):
+            with self.subTest(sizes=sizes), self.assertRaises(owners._Unsupported):
+                owners._raw_budget(pins(*sizes))
+
+    def test_mixed_office_changed_bytes_with_same_size_and_name_block_each_read(self):
+        from evidence.office.docx_fixture import document
+        from test_xlsx_intake import packed
+
+        docs = (("记录.docx", document("负责人：青竹")), ("登记.xlsx", packed()), ("末尾.txt", b"final"))
+        for before_claim in (True, False):
+            with self.subTest(before_claim=before_claim):
+                self.s = replace(self.s, task_id=self.batch(self.thread, docs))
+                r, p = self.grant()
+                if not before_claim:
+                    proof = self.o.prepare(p, build)
+                    self.assertTrue(proof.claim_send(proof.request.intent))
+                with self.wb.lock, self.wb.db as db:
+                    db.execute("UPDATE files SET content=? WHERE batch_id=? AND event_id LIKE '%:1'",
+                               (b"?"*len(docs[1][1]), self.s.task_id))
+                reader = Mock(side_effect=AssertionError("must not accept changed bytes"))
+                if before_claim:
+                    self.assertIsNone(self.o.prepare(p, reader))
+                    self.assertIsNone(self.wb.db.execute("SELECT 1 FROM sqlite_master WHERE name=?",
+                                                        (owners._TABLE,)).fetchone())
+                else:
+                    self.assertIsNone(self.o.verify(p, reader))
+                    self.assertTrue(self.o.finish(p, "withheld"))
+                reader.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_mebibyte_of_complete_zip_originals_is_not_a_mebibyte_of_model_text(self):
+        from test_xlsx_intake import packed, parts, SHEET, ZIP_STORED
+        # Real, readable OOXML; harmless whitespace between XML elements lets
+        # us reach the raw cap without inflating the single literal in A1.
+        entries = parts()
+        size = 256 * 1024
+        base = packed(entries, compression=ZIP_STORED)
+        entries[SHEET] = entries[SHEET].replace("<sheetData>", " "*(size-len(base)) + "<sheetData>")
+        full = packed(entries, compression=ZIP_STORED)
+        self.assertEqual(len(full), size)
+        four = (("同名.xlsx", full),)*4
+        self.s = replace(self.s, task_id=self.batch(self.thread, four))
+        r, p = self.grant()
+        proof = self.o.prepare(p, build)
+        self.assertEqual(proof.request.intent.sources, (("同名.xlsx", size, hash_(full)),)*4)
+        self.assertTrue(proof.claim_send(proof.request.intent))
+        self.assertEqual(self.o.verify(p, lambda r, q, rows: tuple(len(b) for _, b, _ in rows)), (size,)*4)
+        self.assertTrue(self.o.finish(p, "received"))
+        self.s = replace(self.s, task_id=self.batch(self.thread, four + (("多一字节.txt", b"a"),)))
+        with patch.object(owners, "originals", side_effect=AssertionError("no unauthorized partial batch")):
+            self.assertEqual(owners.source_eligibility(self.wb, self.thread, self.s.task_id, 3), "unsupported")
+            self.assertIsNone(self.o.begin())
+        self.model.assert_not_called()

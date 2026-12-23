@@ -33,6 +33,8 @@ _FIXED = {
     "incomplete": "未收到可核对的完整结果。",
     "revoked": "本次授权已失效，不展示结果。",
     "already_attempted": "这批附件已有一次请求记录。",
+    "unsupported_source": "这批原件的格式、布局或内容范围暂不支持，未向模型发送。可查看原任务或用支持的原件重新发起。",
+    "unsupported_profile": "当前模型输出模式不支持这批附件，未向模型发送。未自动切换模式。",
 }
 
 
@@ -41,9 +43,18 @@ def _plain(s, limit, *, lines=False):
             and all(c.isprintable() or (lines and c in "\r\n\t") for c in s))
 
 
-_SCOPE_HINT = ("本机核对支持 1–8 份完整的 UTF-8 TXT，单份最多 8 KiB，"
-               "合计最多 16 KiB，问题最多 4 KiB。")
-_UNSUPPORTED_HINT = "这批附件不符合核对条件。" + _SCOPE_HINT
+_SCOPE_HINT = ("支持 1–8 份 TXT、DOCX 或 XLSX。UTF-8 TXT 单份最多 8 KiB，纯 TXT 合计最多 16 KiB；"
+               "Word、Excel 单份最多 256 KiB，混合或纯 Office 原件合计最多 1 MiB。")
+_UNSUPPORTED_HINT = "这批附件不符合核对条件。" + _SCOPE_HINT + "仍可查看原任务。"
+_FORMATS = ("txt", "docx", "xlsx")
+
+
+def _format(name):
+    # Match the trusted source types, never infer format by stripping an
+    # unsupported extension or a suffix from a path.
+    stem, dot, suffix = name.rpartition(".")
+    ext = suffix.lower()
+    return ext if stem and dot and ext in _FORMATS else None
 
 
 def _preview(p):
@@ -55,12 +66,41 @@ def _preview(p):
             return None
         if not all(type(row) is tuple and len(row) == 2 and _plain(row[0], 100)
                    and row[0] == row[0].strip() and 4 < len(row[0].encode()) <= 160
-                   and row[0].casefold().endswith(".txt") and not any(c in row[0] for c in "/\\:")
+                   and _format(row[0]) and not any(c in row[0] for c in "/\\:")
                    and type(row[1]) is str and re.fullmatch(r"[a-f0-9]{64}", row[1]) for row in p.files):
             return None
         return AttachmentModelPreview(p.question, p.files, p.model, p.port, p.grammar)
     except (AttributeError, TypeError):
         return None
+
+
+def _consent_text(p):
+    # Only sealed registration metadata is available before consent. Do not
+    # claim a parser has verified the layout or omit a slot from the preview.
+    formats = tuple(_format(name) for name, _ in p.files)
+    counts = "、".join(f"{kind.upper()} {formats.count(kind)} 份" for kind in _FORMATS if kind in formats)
+    typed = any(kind != "txt" for kind in formats)
+    lines = [f"本次核对 {len(p.files)} 份 · {counts}",
+             ("同意后才在本机提取，整批符合条件才发送文字和出处，不发送 Office 文件。"
+              if typed else "同意后才把这批文本和问题发送到所选本机服务。"),
+             f"本机模型：{p.model}  ·  127.0.0.1:{p.port}",
+             "输出格式：" + ("本机语法约束" if p.grammar else "JSON"),
+             "", "本次问题", p.question, "", f"本次原件（共 {len(p.files)} 份，按选择顺序）："]
+    for slot, (name, digest) in enumerate(p.files, 1):
+        lines += [f"{slot}. {name}", "SHA-256  " + digest]
+    if typed:
+        lines += ["", "同意后，先在本机读取原件，核对下列内容能否完整提取：",
+                  " · Word：简单正文段落；Excel：可见单元格里的原始值；TXT：原文行。",
+                  " · 仅支持简单或已核实的默认版式。含隐藏内容、公式、自定义版式等不支持内容时，整批不发送。",
+                  " · 提取的文字合计最多 16 KiB、256 处，每处最多 2 KiB；超限不截断。",
+                  "通过后，只向模型发送上述问题、文件名、原件指纹、提取的文字和对应位置"
+                  "（行号、段落号或工作表与单元格），不发送 Word 或 Excel 原文件。"]
+    else:
+        lines += ["", "同意后，先在本机核对原件，再向模型发送上述问题、文件名和 UTF-8 原文行。"]
+    lines += ["只展示有原件出处的候选内容，出处不代表答案正确或完整；模型原始回复不会写入聊天。",
+              "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。",
+              "仅发送一次。关闭可撤回未用授权，已发出的内容无法收回；设备保留请求状态，不会自动重试。"]
+    return "\n".join(lines)
 
 
 def _result(result):
@@ -275,18 +315,7 @@ class ProductEntry:
             text = _PRIOR.get(prior, "已有状态记录，不能再发起请求。") if type(prior) is str else "无法核实旧记录。"
             self.show(text + "\n\n仅查看状态，不会重新发送。")
         else:
-            count = len(p.files)
-            lines = [f"将发送 {count} 份原件及下面的问题，仅此一次。",
-                     f"本机模型：{p.model}  ·  127.0.0.1:{p.port}",
-                     "输出格式：" + ("本机语法约束" if p.grammar else "JSON"),
-                     "", "本次问题", p.question, "", f"本次原件（共 {count} 份，按发送顺序）："]
-            for i, (name, digest) in enumerate(p.files, 1):
-                lines += [f"{i}. {name}", "SHA-256  " + digest]
-            lines += ["", f"同意后，程序会核对以上 {count} 份原件，并将问题与这些原件的文本发送给所选模型。"
-                      "只展示带出处的候选，不把模型原始回复写入聊天。设备保留本次请求状态；不会自动重试。",
-                      "程序只连接所选本机地址，不能验证服务内部是否转发；请使用你信任的离线模型服务。",
-                      "关闭可撤回尚未使用的授权，已发出的内容无法收回。"]
-            self.show("\n".join(lines))
+            self.show(_consent_text(p))
             self.allow_button.pack(side="right", padx=(6, 0))
 
     def make_dialog(self):

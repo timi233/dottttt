@@ -1,0 +1,177 @@
+"""Opt-in, local owner-only projection of unit-citing replies; no I/O or persistence.
+
+Always use the caller's independently re-read originals and independently
+registered pins. A complete literal at the right position is not a semantic
+answer, a proof of absence, or a confirmed conflict. Never render raw model
+output. Render the resulting owner card as plain text, not HTML or Markdown.
+"""
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+
+from attachment_model_projection import _whole
+from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
+
+_MAX_REPLY = 16384
+_MAX_VALUE = 256
+_MAX_QUOTED = 8192
+
+
+def _check(ok):
+    if not ok:
+        raise ValueError("unverified")
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    _check(len(pairs) == len(result))
+    return result
+
+
+def _invalid(_):
+    raise ValueError("not an integer")
+
+
+def _keys(obj, *expected):
+    _check(type(obj) is dict and obj.keys() == set(expected))
+
+
+def _number(n):
+    _check(type(n) is int and n > 0)
+    return n
+
+
+def _key(citation):
+    _keys(citation, "slot", "locator")
+    slot = _number(citation["slot"])
+    loc = citation["locator"]
+    _check(type(loc) is dict)
+    kind = loc.get("kind")
+    if kind == "text_line":
+        _keys(loc, "kind", "line")
+        return slot, TextLine(_number(loc["line"]))
+    if kind == "word_paragraph":
+        _keys(loc, "kind", "paragraph")
+        return slot, WordParagraph(_number(loc["paragraph"]))
+    _check(kind == "xlsx_cell")
+    _keys(loc, "kind", "sheet", "address")
+    _check(type(loc["sheet"]) is str and type(loc["address"]) is str)
+    # Exact source-pack membership verifies the worksheet and canonical A1;
+    # do not strip, parse numbers, case-fold, or translate coordinates.
+    return slot, XlsxCell(loc["sheet"], loc["address"])
+
+
+def _position(pos):
+    if type(pos) is TextLine:
+        return {"kind": pos.kind, "line": pos.line}
+    if type(pos) is WordParagraph:
+        return {"kind": pos.kind, "paragraph": pos.paragraph}
+    return {"kind": pos.kind, "sheet": pos.sheet, "address": pos.address}
+
+
+def _where(slot, pos):
+    if type(pos) is TextLine:
+        return f"附件 {slot} 第 {pos.line} 行"
+    if type(pos) is WordParagraph:
+        return f"附件 {slot} 正文第 {pos.paragraph} 段"
+    return f"附件 {slot} 工作表「{pos.sheet}」单元格 {pos.address}"
+
+
+def _locate(literal, candidate):
+    """One exact whole span; offsets are UTF-8 bytes IN THIS UNIT, not OOXML."""
+    found = None
+    i = literal.find(candidate)
+    while i != -1:
+        j = i + len(candidate)
+        if _whole(literal, i, j):
+            _check(found is None)
+            start = len(literal[:i].encode())
+            quoted = literal[i:j]
+            found = start, start + len(quoted.encode()), quoted
+        i = literal.find(candidate, i + 1)
+    _check(found is not None)
+    return found
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Anchor:
+    slot: int
+    locator: TextLine | WordParagraph | XlsxCell
+    start: int
+    end: int
+
+    def coordinates(self):
+        return {"slot": self.slot, "locator": _position(self.locator),
+                "unit_utf8_start": self.start, "unit_utf8_end": self.end}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TypedProjection:
+    kind: str
+    owner_text: str = field(repr=False)
+    _scope: str | None = field(default=None, repr=False)
+    _groups: tuple = field(default=(), repr=False)
+
+    def receipt(self):
+        """Fresh, content-minimized metadata; no access or storage permission."""
+        return {"schema": "typed-unit-v1", "kind": self.kind, "scope_sha256": self._scope,
+                "groups": [[anchor.coordinates() for anchor in refs] for refs in self._groups]}
+
+
+_UNAVAILABLE = TypedProjection("unavailable", "这次无法核对模型给出的出处，没有可展示的候选答案。")
+
+
+def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest, question_sha256):
+    """Rebuild all units before showing ANY result, including a 'missing' result."""
+    try:
+        _check(type(question_utf8) is bytes and 0 < len(question_utf8) <= 4096 and
+               type(question_sha256) is str and sha256(question_utf8).hexdigest() == question_sha256)
+        q = question_utf8.decode("utf-8")
+        _check(q.strip() and all(c == "\n" or c.isprintable() for c in q))
+        _check(type(raw_reply) is str and 0 < len(raw_reply) <= _MAX_REPLY and
+               len(raw_reply.encode()) <= _MAX_REPLY)
+        doc = json.loads(raw_reply, object_pairs_hook=_unique, parse_constant=_invalid, parse_float=_invalid)
+        _keys(doc, "status", "claims")
+        status, claims = doc["status"], doc["claims"]
+        _check(status in ("answer", "missing", "conflict") and type(claims) is list)
+
+        sources = pack_sources(originals, sealed_manifest=sealed_manifest)
+        scope = sha256(json.dumps(["typed-unit-v1", question_sha256, sealed_manifest],
+                                  ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+        if status == "missing":
+            _check(not claims)
+            return TypedProjection("candidate_insufficient",
+                                   "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。", scope)
+        _check((2 if status == "conflict" else 1) <= len(claims) <= 8)
+        units = {(src.slot, u.locator): u.literal for src in sources for u in src.units}
+        cited, values, groups, items = set(), set(), [], []
+        for claim in claims:
+            _keys(claim, "value", "citations")
+            candidate, refs = claim["value"], claim["citations"]
+            _check(type(candidate) is str and 0 < len(candidate) <= _MAX_VALUE and
+                   candidate.isprintable() and candidate == candidate.strip() and
+                   len(candidate.encode()) <= _MAX_VALUE and candidate not in values)
+            _check(type(refs) is list and 1 <= len(refs) <= 8)
+            values.add(candidate)
+            seen, group = set(), []
+            for citation in refs:
+                key = _key(citation)
+                _check(key in units and key not in seen)
+                start, end, quoted = _locate(units[key], candidate)
+                group.append(_Anchor(*key, start, end))
+                seen.add(key)
+                cited.add(key)
+            groups.append(tuple(group))
+            items.append("「" + quoted + "」 · " + "、".join(_where(a.slot, a.locator) for a in group))
+
+        # Show only cited originals, in original order and at most once per unit.
+        rows = [(key, text) for key, text in units.items() if key in cited]
+        _check(sum(len(text.encode()) for _, text in rows) <= _MAX_QUOTED)
+        quotes = [f"{_where(*key)}：{text}" for key, text in rows]
+        conflict = status == "conflict"
+        header = ("模型列出了不同的候选值，还不能确认材料矛盾，未替你选取。"
+                  if conflict else "模型建议（待核对）")
+        card = "\n".join([header, *items, "以下仅核对了引文位置，未确认候选值是否答对或引全：", *quotes])
+        return TypedProjection("candidate_conflict" if conflict else "candidate_answer", card, scope, tuple(groups))
+    except (ValueError, RecursionError):
+        return _UNAVAILABLE

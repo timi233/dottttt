@@ -864,6 +864,12 @@ class OrdinaryKeyboardBrowser(TestCase):
         expect(page.locator("#prompt")).to_have_value("")
         expect(page.locator("#send")).to_be_enabled()
         expect(page.locator("#notice")).to_have_text("")
+        # A *background* failed read remains visible independently of the
+        # exact send, even after the composer has been released.
+        with page.expect_response(lambda r: r.url == root and r.status == 503):
+            page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator("#listSyncStatus")).to_contain_text("列表暂未刷新")
+        expect(page.locator("#notice")).to_have_text("")
         thread, = self.api.request(BASE)["threads"]
         messages = self.api.request(BASE + "/threads/" + thread["id"])["messages"]
         self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [text])

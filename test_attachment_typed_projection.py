@@ -1,0 +1,196 @@
+"""Completely synthetic original bytes and replies; never calls a model or endpoint."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import unittest
+
+from attachment_typed_projection import project_typed_reply
+from evidence.office.docx_fixture import document, para
+from test_xlsx_intake import packed, parts, sheet
+
+
+def row(name, data):
+    return name, data, sha256(data).hexdigest()
+
+
+def pins(rows):
+    return tuple((n, h) for n, _, h in rows)
+
+
+def word(n):
+    return {"kind": "word_paragraph", "paragraph": n}
+
+
+def line(n):
+    return {"kind": "text_line", "line": n}
+
+
+def cell(s="项目", addr="C9"):
+    return {"kind": "xlsx_cell", "sheet": s, "address": addr}
+
+
+def claim(value, *refs):
+    return {"value": value, "citations": [{"slot": slot, "locator": pos} for slot, pos in refs]}
+
+
+def reply(*claims, status="answer"):
+    return json.dumps({"status": status, "claims": claims}, ensure_ascii=False)
+
+
+def xml(value):
+    return f'<row r="9"><c r="C9" t="inlineStr"><is><t>{value}</t></is></c></row>'
+
+
+class TypedProjectionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.q = "哪批陶土有色卡？".encode()
+        cls.h = sha256(cls.q).hexdigest()
+        cls.rows = (
+            row("封样.txt", "备份\n批次：榆-7。\n".encode()),
+            row("封样.docx", document("说明", "", "色卡：榆-7。")),
+            row("封样.xlsx", packed(parts(sheet(xml("榆-7")), secondary=sheet(xml("楠-9"))))),
+            row("封样.docx", document("说明", "", "色卡：楠-9。")),
+        )
+
+    def see(self, raw, rows=None, **changes):
+        rows = self.rows if rows is None else rows
+        p = {"sealed_manifest": pins(rows), "question_sha256": self.h}
+        p.update(changes)
+        return project_typed_reply(self.q, rows, raw, **p)
+
+    def withheld(self, card):
+        self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+        self.assertNotIn("榆-7", card.owner_text)
+        self.assertNotIn("楠-9", card.owner_text)
+
+    def test_mixed_unit_anchors_and_plain_quotes_not_a_verdict(self):
+        raw = reply(claim("榆-7", (2, word(3)), (3, cell()), (1, line(2))))
+        card = self.see(raw)
+        self.assertEqual(card.kind, "candidate_answer")
+        for s in ("附件 1 第 2 行：批次：榆-7。", "附件 2 正文第 3 段：色卡：榆-7。",
+                  "附件 3 工作表「项目」单元格 C9：榆-7", "待核对", "未确认"):
+            self.assertIn(s, card.owner_text)
+        for s in ('"citations"', "楠-9", "封样", "附件 4", "第 3 行"):
+            self.assertNotIn(s, card.owner_text)
+        r = card.receipt()
+        self.assertRegex(r["scope_sha256"], r"^[a-f0-9]{64}$")
+        anchors, = r["groups"]
+        self.assertEqual([(a["locator"], a["slot"]) for a in anchors],
+                         [(word(3), 2), (cell(), 3), (line(2), 1)])
+        for a, lit in zip(anchors, ["色卡：榆-7。", "榆-7", "批次：榆-7。"], strict=True):
+            self.assertEqual(lit.encode()[a["unit_utf8_start"]:a["unit_utf8_end"]], "榆-7".encode())
+        rtxt = json.dumps(r, ensure_ascii=False)
+        for s in ("色卡", "榆", "楠", "封样", self.q.decode(), self.h):
+            self.assertNotIn(s, rtxt)
+        anchors[0]["locator"].clear()
+        self.assertEqual(card.receipt()["groups"][0][0]["locator"], word(3))
+
+    def test_conflict_two_exact_values_without_adjudication(self):
+        raw = reply(claim("榆-7", (2, word(3)), (3, cell())),
+                    claim("楠-9", (4, word(3)), (3, cell("记录"))), status="conflict")
+        card = self.see(raw)
+        self.assertEqual(card.kind, "candidate_conflict")
+        self.assertIn("还不能确认", card.owner_text)
+        self.assertIn("未替你选取", card.owner_text)
+        self.assertIn("附件 3 工作表「记录」单元格 C9", card.owner_text)
+
+    def test_missing_is_not_absence_and_binds_to_question_and_order(self):
+        raw = reply(status="missing")
+        card = self.see(raw)
+        self.assertEqual(card.kind, "candidate_insufficient")
+        self.assertIn("不代表", card.owner_text)
+        self.assertEqual(card.receipt()["groups"], [])
+        rearranged = self.see(raw, self.rows[::-1])
+        self.assertNotEqual(card.receipt()["scope_sha256"], rearranged.receipt()["scope_sha256"])
+        self.withheld(self.see(raw, question_sha256=sha256(b"another").hexdigest()))
+        q2 = b"ask differently"
+        other = project_typed_reply(q2, self.rows, raw, question_sha256=sha256(q2).hexdigest(),
+                                    sealed_manifest=pins(self.rows))
+        self.assertNotEqual(card.receipt()["scope_sha256"], other.receipt()["scope_sha256"])
+
+    def test_wrong_slot_format_coordinates_types_or_case_withhold_everything(self):
+        for slot, pos in ((2, line(3)), (1, word(2)), (2, word(2)), (2, word(True)), (2, word(2.0)),
+                          (3, cell("记录")), (3, cell(" 项目")), (3, cell(addr="c9")), (3, cell(addr="C09")),
+                          (4, word(3)), (1, line(3)), (0, line(2)), (True, line(2)),
+                          (1, {"line": 2}), (1, {**line(2), "paragraph": 2}),
+                          (3, {**cell(), "sheet": ["项目"]})):
+            with self.subTest(slot=slot, loc=pos):
+                self.withheld(self.see(reply(claim("楠-9", (4, word(3))), claim("榆-7", (slot, pos)))))
+
+    def test_each_claim_requires_value_in_each_of_its_citations(self):
+        self.withheld(self.see(reply(claim("榆-7", (1, line(2)), (3, cell("记录"))))))
+        self.withheld(self.see(reply(claim("榆-7", (1, line(2)), (1, line(2))))))
+        self.withheld(self.see(reply(claim("榆-7", (1, line(2))), claim("榆-7", (2, word(3))))))
+        self.withheld(self.see(reply(claim("榆-7", (1, line(2))), status="conflict")))
+
+    def test_entire_manifest_bound_even_if_only_first_or_none_cited(self):
+        stale = self.rows[:-1] + (row("封样.docx", document("色卡：调换。")),)
+        pins0 = pins(self.rows)
+        for records in (self.rows[:-1], self.rows[::-1], stale, self.rows[:-1] + (self.rows[1],),
+                        self.rows[:-1] + ((self.rows[-1][0], self.rows[1][1], self.rows[-1][2]),)):
+            for raw in (reply(claim("榆-7", (1, line(2)))), reply(status="missing")):
+                self.withheld(self.see(raw, records, sealed_manifest=pins0))
+
+    def test_hidden_or_formula_original_invalidates_uncited_sibling(self):
+        xhidden = packed(parts(sheet('<row r="9" hidden="1"><c r="C9"><v>681</v></c></row>')))
+        xformula = packed(parts(sheet('<row r="9"><c r="C9"><f>1+1</f><v>681</v></c></row>')))
+        whidden = document(body=para("可见") + '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>681</w:t></w:r></w:p>')
+        for opaque in (row("其他.xlsx", xhidden), row("其他.xlsx", xformula), row("其他.docx", whidden)):
+            rows = (self.rows[0], opaque)
+            for raw in (reply(claim("榆-7", (1, line(2)))), reply(status="missing"),
+                        reply(claim("681", (2, cell())))):
+                self.withheld(self.see(raw, rows))
+
+    def test_unambiguous_exact_complete_token_boundaries(self):
+        rows = (row("数据.docx", document("合成: -42.75% ; UNIT-309 ; Café ; REPEAT ; REPEAT")),)
+        ref = (1, word(1))
+        for v in ("42.75", "-42", "75", "-42.75", "309", "UNIT", "Caf", "Cafe\u0301",
+                  "REPEAT", " UNIT-309", "unit-309"):
+            with self.subTest(v=v):
+                self.withheld(self.see(reply(claim(v, ref)), rows))
+        self.assertEqual(self.see(reply(claim("-42.75%", ref), claim("Café", ref)), rows).kind,
+                         "candidate_answer")
+
+    def test_embedded_fraction_sign_range_identifiers_not_rewritten(self):
+        for unit, truncated in ((".25", "25"), ("-.25", "25"), ("$-25", "-25"), ("5–10", "10"),
+                                ("sample@field.test", "field.test")):
+            with self.subTest(unit=unit):
+                rows = (row("样本.xlsx", packed(parts(sheet(xml(unit))))),)
+                self.withheld(self.see(reply(claim(truncated, (1, cell()))), rows))
+                self.assertEqual(self.see(reply(claim(unit, (1, cell()))), rows).kind, "candidate_answer")
+
+    def test_raw_numeric_or_duplicate_fields_unsalvaged_and_no_extra_results(self):
+        for raw in (None, {}, '{"status":"missing","status":"answer","claims":[]}',
+                    '{"status":"missing","claims":[],"extra":"SOURCE"}', '{"status":"missing","claims":NaN}',
+                    '{"status":"answer","claims":['+'['*1100+']'*1100+']}',
+                    'x'*16385, '{"status":"missing","claims":[]} trailing',
+                    reply(claim("榆-7", (1, line(2))), status="missing"), reply(status="answer"),
+                    reply(claim("榆-7", (1, line(2)))).replace('"slot": 1', '"slot": 2, "slot": 1')):
+            with self.subTest(case=str(raw)[:40]):
+                self.withheld(self.see(raw))
+
+    def test_real_writer_generated_office_documents_same_batch(self):
+        try:
+            import docx
+            import openpyxl
+        except ImportError:
+            self.skipTest("optional real fixture producers not installed")
+        if (docx.__version__, openpyxl.__version__) != ("1.2.0", "3.1.5"):
+            self.skipTest("strict Office source reader pins these stock writer templates")
+        doc = docx.Document()
+        doc.add_paragraph()
+        doc.add_paragraph("釉面：雾白。")
+        w = BytesIO()
+        doc.save(w)
+        b = openpyxl.Workbook()
+        b.active.title = "釉料"
+        b.active["F12"] = "雾白"
+        x = BytesIO()
+        b.save(x)
+        rows = (row("实际.docx", w.getvalue()), row("实际.xlsx", x.getvalue()),
+                row("记录.txt", "备注：雾白。".encode()))
+        p = self.see(reply(claim("雾白", (1, word(2)), (2, cell("釉料", "F12")), (3, line(1)))), rows)
+        self.assertEqual(p.kind, "candidate_answer")
+        self.assertEqual(len(p.receipt()["groups"][0]), 3)
+        self.assertIn("工作表「釉料」单元格 F12", p.owner_text)
