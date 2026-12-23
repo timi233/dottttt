@@ -439,8 +439,14 @@ def snapshot(root,port,**kw):
             entry=app._native_text_entry
             assert entry is app._ordinary_native_text and entry.app is app
             assert type(entry) is view.NativeTextEntry and type(entry.owner) is own.NativeTextOwner
-            assert entry.button.winfo_viewable() and entry.button.cget('text')=='本条用本机模型…'
+            assert entry.button.winfo_viewable() and entry.button.cget('text')=='本机模型目标…'
             assert entry.dialog is None and not hasattr(app,'_owned_window_identity')
+            entry.button.invoke()
+            assert entry.dialog.title()=='本机模型目标' and entry.offer is None
+            assert (entry.model_var.get(), entry.port_var.get()) == ('','')
+            root.tk.call(entry.dialog.protocol('WM_DELETE_WINDOW'))
+            assert entry.dialog is None and entry.offer is None
+            assert not (Path.home()/'.local/share/dottttt/native-text-endpoint').exists()
             store=kw['_text_service'].server.assistant.store
             assert entry.owner._store is store and store._ordinary_native_text_pin.current()
             assert not app.api.request('/api/assistant')['model_enabled']

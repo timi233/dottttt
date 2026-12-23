@@ -225,6 +225,38 @@ class OrdinaryBackupAcceptance(unittest.TestCase):
         self.assertEqual(list(self.vendor.iterdir()), [self.data])
         self.assertEqual(self.original_snapshot(), snapshot)
 
+    def test_drained_native_once_chat_refuses_before_stage_and_keeps_original(self):
+        # Real offline runtime/SQLite. Synthetic reply enters the store only;
+        # not a model call or a Windows desktop activation of native turns.
+        from uuid import uuid4
+        with self.running() as (app, client):
+            original, decoy = self.create_pair(client)
+            store = self.stores[1]
+            op, scope = str(uuid4()), b'N' * 32
+            self.assertTrue(store.begin_native_model_turn(original, op, "一次性合成问题",
+                                                          origin_binding=scope)["created"])
+            claim = store.claim_native_model_turn(original, op, origin_binding=scope)
+            ack = store.complete_native_model_turn(original, op, claim["attempt_id"], "一次性合成回复",
+                                                   origin_binding=scope)
+            self.assertEqual(ack, {"state": "complete", "attempts": 1, "retryable": False})
+            self.assertEqual([m["text"] for m in store.history(original)][-2:],
+                             ["一次性合成问题", "一次性合成回复"])
+            self.assertFalse(any("一次性" in m["text"] for m in store.model_history(original)))
+            self.assertFalse(any("一次性" in m["text"] for m in store.history(decoy)))
+            snapshot = self.original_snapshot()
+            with patch.object(backup, "_one_private_file", wraps=backup._one_private_file) as stage:
+                self.assertTrue(app.request_backup_and_close(self.leaf, confirmed=True))
+                self.join(app)
+                stage.assert_not_called()
+        self.assertTrue(app.closed_and_stopped())
+        self.assertIs(app.backup_state, runtime.OrdinaryBackupState.NOT_CONFIRMED)
+        self.assertEqual(list(self.vendor.iterdir()), [self.data])
+        self.assertEqual(self.original_snapshot(), snapshot)
+        self.assertEqual(self.api.publish.call_count, 1)  # Fresh source only; no backup published.
+        with self.database(self.data / _APP) as db:
+            self.assertEqual(db.execute("SELECT operation_id FROM assistant_native_turn_origins").fetchall(),
+                             [(op,)])
+
     def test_publish_can_leave_final_but_post_publish_open_failure_never_receipts_success(self):
         open_directory = self.api.open_directory.side_effect
 

@@ -84,7 +84,8 @@ class NativeTextUI(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
         tmp = self.enterContext(TemporaryDirectory(prefix="private-text-ui-"))
-        port = self.enterContext(running_service(Path(tmp) / "synthetic.sqlite"))
+        self.db = Path(tmp) / "synthetic.sqlite"
+        port = self.enterContext(running_service(self.db))
         api = AssistantAPI(port)
         self.thread, self.other = [api.request(BASE + "/threads", {"title": n})["id"] for n in ("A", "B")]
         self.root = tk.Tk()
@@ -242,6 +243,160 @@ class NativeTextUI(unittest.TestCase):
         finally:
             self.root.tk.call("tk", "scaling", original_scale)
             default.configure(size=original)
+
+    def profile_window(self, *, port=None):
+        from desktop_local_model_settings import NativeTextEndpointProfile
+        prefs = NativeTextEndpointProfile(self.db.parent, assistant_port=port or self.app.api.port,
+                                          alive=lambda: True, workspace_db=self.db)
+        self.entry.close()
+        self.owner = Owner()
+        self.entry = NativeTextEntry(self.app, self.owner, preferences=prefs)
+        return prefs
+
+    def test_explicit_remember_survives_entry_restart_but_does_not_approve_a_message(self):
+        prefs = self.profile_window()
+        self.assertEqual(prefs.load().status, "missing")
+        self.open_review()
+        self.click("取消")
+        self.assertEqual(prefs.load().status, "missing")
+        self.entry.button.invoke()
+        self.entry.model_var.set("demo-local")
+        self.entry.port_var.set("45327")
+        self.click("记住此目标")
+        self.assertEqual((prefs.load().selection.name, prefs.load().selection.port), ("demo-local", 45327))
+        self.assertEqual(self.owner.approved, [])
+        self.intact()
+        self.click("取消")
+        prefs = self.profile_window()
+        self.entry.button.invoke()
+        self.assertEqual((self.entry.model_var.get(), self.entry.port_var.get()), ("demo-local", "45327"))
+        self.assertEqual(self.owner.prepared, [])
+        self.click("核对本条发送…")
+        self.assertEqual(self.entry.offer.text, ASK)
+        self.assertEqual(self.owner.approved, [])
+        self.click("取消")
+        self.intact()
+
+    def test_empty_composer_can_manage_and_forget_without_even_preparing_a_message(self):
+        prefs = self.profile_window()
+        self.app.compose.delete("1.0", "end")
+        self.wait(lambda: self.entry.button.cget("text") == "本机模型目标…")
+        self.entry.button.invoke()
+        self.assertIsNone(self.entry.review)
+        self.entry.model_var.set("demo-setting")
+        self.entry.port_var.set("45328")
+        self.click("记住此目标")
+        self.assertEqual(prefs.load().selection.name, "demo-setting")
+        self.click("关闭")
+        prefs = self.profile_window()
+        self.entry.button.invoke()
+        self.assertEqual(self.entry.model_var.get(), "demo-setting")
+        self.entry.model_var.set("not-yet-saved")
+        self.click("清除已记目标")
+        self.assertEqual(self.entry.model_var.get(), "not-yet-saved")
+        self.assertEqual(prefs.load().status, "cleared")
+        self.assertEqual(self.owner.prepared, [])
+        self.assertEqual(self.owner.approved, [])
+        self.intact()
+        self.click("关闭")
+        self.profile_window()
+        self.entry.button.invoke()
+        self.assertEqual((self.entry.model_var.get(), self.entry.port_var.get()), ("", ""))
+
+    def test_changed_saved_target_retires_view_and_never_overwrites_or_sends(self):
+        prefs = self.profile_window()
+        snap = prefs.save("saved-one", 45329, checked=prefs.load(), confirmed=True)
+        self.entry.button.invoke()
+        self.click("核对本条发送…")
+        prefs.save("outside-two", 45330, checked=snap, confirmed=True)
+        self.click("仅发送这一条")
+        self.assertIsNone(self.entry.dialog)
+        self.assertIn("重新打开", self.app.status.get())
+        self.assertEqual(self.owner.approved, [])
+        self.entry.button.invoke()
+        self.assertEqual(self.entry.model_var.get(), "outside-two")
+        prefs.save("outside-three", 45331, checked=prefs.load(), confirmed=True)
+        self.entry.model_var.set("not-to-overwrite")
+        self.click("记住此目标")
+        self.assertEqual(prefs.load().selection.name, "outside-three")
+        self.assertTrue(self.entry._save_button.instate(["disabled"]))
+        self.assertTrue(self.entry._clear_button.instate(["disabled"]))
+        self.click("核对本条发送…")
+        self.assertIsNone(self.entry.dialog)
+        self.assertEqual(self.owner.approved, [])
+        self.intact()
+
+    def test_invalid_saved_data_never_prefills_repairs_or_echoes_raw_bytes(self):
+        prefs = self.profile_window()
+        prefs.save("original-fixture", 45332, checked=prefs.load(), confirmed=True)
+        leaf, = self.db.parent.rglob("selection-v1-*.json")
+        leaf.write_bytes(b'{"raw":"fixture-do-not-display"}')
+        self.assertEqual(prefs.load().status, "invalid")
+        self.entry.button.invoke()
+        self.assertEqual((self.entry.model_var.get(), self.entry.port_var.get()), ("", ""))
+        self.assertTrue(self.entry._save_button.instate(["disabled"]))
+        self.assertTrue(self.entry._clear_button.instate(["disabled"]))
+        self.assertNotIn("fixture-do-not-display", self.entry.pref_note.cget("text"))
+        self.entry.model_var.set("temporary-only")
+        self.entry.port_var.set("45332")
+        self.click("核对本条发送…")
+        self.assertEqual(self.entry.offer.model, "temporary-only")
+        self.click("取消")
+        self.assertEqual(leaf.read_bytes(), b'{"raw":"fixture-do-not-display"}')
+        self.intact()
+
+    def test_previously_saved_port_now_owned_by_workspace_is_clearable_not_sendable(self):
+        service = self.app.api.port
+        prefs = self.profile_window(port=1 if service != 1 else 2)
+        prefs.save("old-local", service, checked=prefs.load(), confirmed=True)
+        prefs = self.profile_window()
+        self.entry.button.invoke()
+        self.assertIn("此端口现在属于助手", self.entry.pref_note.cget("text"))
+        self.assertEqual((self.entry.model_var.get(), self.entry.port_var.get()), ("", ""))
+        self.click("清除已记目标")
+        self.assertEqual(prefs.load().status, "cleared")
+        self.assertEqual(self.owner.prepared, [])
+        self.intact()
+
+    def test_profile_form_keeps_focus_and_high_dpi_buttons_visible(self):
+        from tkinter import font as tkfont
+        prefs = self.profile_window()
+        self.root.geometry("700x500")
+        default = tkfont.nametofont("TkDefaultFont", root=self.root)
+        size = default.cget("size")
+        scale = self.root.tk.call("tk", "scaling")
+        try:
+            self.root.tk.call("tk", "scaling", 120 / 72)
+            default.configure(size=15)
+            self.root.update()
+            self.root.focus_force()
+            self.entry.button.invoke()
+            self.root.update()
+            self.assertIs(self.root.focus_get(), self.entry._model_edit)
+            for b in (self.entry._save_button, self.entry._clear_button):
+                self.assertTrue(b.winfo_viewable())
+                self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth() - 1)
+            self.assertLessEqual(self.entry.dialog.winfo_height(), self.root.winfo_screenheight() - 25)
+            self.assertLessEqual(self.entry.dialog.winfo_width(), self.root.winfo_screenwidth() - 25)
+            self.click("取消")
+            self.assertEqual(prefs.load().status, "missing")
+        finally:
+            self.root.tk.call("tk", "scaling", scale)
+            default.configure(size=size)
+
+    def test_key_like_input_not_saved_echoed_or_offered(self):
+        prefs = self.profile_window()
+        self.entry.button.invoke()
+        synthetic = "fixture/hf_notARealToken"
+        self.entry.model_var.set(synthetic)
+        self.entry.port_var.set("45332")
+        for name in ("记住此目标", "核对本条发送…"):
+            self.click(name)
+            self.assertNotIn(synthetic, self.entry.hint.cget("text"))
+            self.assertEqual(prefs.load().status, "missing")
+            self.assertEqual(self.owner.prepared, [])
+        self.click("取消")
+        self.intact()
 
     def test_plain_only_no_inherited_attachment_or_proposal(self):
         self.app.attachment_pending[self.thread] = object()

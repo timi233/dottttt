@@ -1,6 +1,5 @@
-"""Owner-mounted, single-message native review. No provider I/O or persisted settings here."""
+"""Owner-mounted single-message review; optional address-book preference is never approval."""
 from datetime import datetime, timezone
-import re
 import sqlite3
 from uuid import UUID
 
@@ -15,8 +14,11 @@ _REVIEW_AGAIN = "消息、会话或发送范围已变化。没有重新发送；
 
 class NativeTextEntry:
     """Called only by the private owned Unix host, never discovered through an HTTP setting."""
-    def __init__(self, app, owner):
-        self.app, self.owner = app, owner
+    def __init__(self, app, owner, *, preferences=None):
+        self.app, self.owner, self.preferences = app, owner, preferences
+        self._pref_view = None
+        self._pref_changed = False
+        self._managing = False
         self.closed = False
         self.dialog = self.offer = self.review = self.running = None
         self.model_var = self.port_var = None
@@ -112,6 +114,12 @@ class NativeTextEntry:
                 pass
         return None
 
+    def _can_manage(self):
+        a = self.app
+        return (self.preferences is not None and not self.closed and self.running is None
+                and "send" not in a.active and a.root.winfo_viewable() and a.tabs.select() == str(a.chat_tab)
+                and not self._raw().strip())
+
     def sync(self):
         if self.closed:
             return
@@ -126,6 +134,8 @@ class NativeTextEntry:
             self.button.configure(text="核对本条状态", state="normal" if self.dialog is None
                                   and not self.running and a._thread_visit_current(a.chat_id, a._attachment_selection_revision)
                                   and ("native-text-check", pending[0]) not in a.active else "disabled")
+        elif self._can_manage():
+            self.button.configure(text="本机模型目标…", state="normal" if self.dialog is None else "disabled")
         else:
             self.button.configure(text=_TITLE, state="normal" if scope and self.dialog is None
                                   and self.running is None and "send" not in a.active
@@ -139,39 +149,167 @@ class NativeTextEntry:
         if lookup is not None:
             self._check(a.chat_id, a._attachment_selection_revision, *lookup, clear_epoch=self.epoch)
             return
-        if not self._scope() or "send" in a.active:
-            return
-        text = self._raw()
-        if not self._text_ok(text):
-            a.status.set("请输入一条可完整显示的正文，不要包含隐藏控制符。")
-            return
-        # Use the same pure local recognizer: a proposal is not a chat-model request.
-        outcome = propose(text, now=datetime.now(timezone.utc), tz=timezone.utc)
-        if outcome.get("status") != "abstain":
-            a.status.set("这句话属于提醒或跟进。请用普通「发送」查看本机提议。")
-            return
-        self.review = (a.chat_id, a._attachment_selection_revision, self.epoch, text)
+        self._managing = self._can_manage()
+        if not self._managing:
+            if not self._scope() or "send" in a.active:
+                return
+            text = self._raw()
+            if not self._text_ok(text):
+                a.status.set("请输入一条可完整显示的正文，不要包含隐藏控制符。")
+                return
+            if propose(text, now=datetime.now(timezone.utc), tz=timezone.utc).get("status") != "abstain":
+                a.status.set("这句话属于提醒或跟进。请用普通「发送」查看本机提议。")
+                return
+            self.review = (a.chat_id, a._attachment_selection_revision, self.epoch, text)
         w = a.tk.Toplevel(a.root)
         self.dialog = w
-        w.title("本条消息 · 本机模型")
+        w.title("本机模型目标" if self._managing else "本条消息 · 本机模型")
         w.transient(a.root)
         w.protocol("WM_DELETE_WINDOW", self.cancel)
         w.bind("<Escape>", lambda _event: self.cancel())
         w.bind("<Destroy>", lambda ev: self._closed_dialog(w) if ev.widget is w else None)
         self._frame = a.ttk.Frame(w, padding=16)
         self._frame.pack(fill="both", expand=True)
-        self._label("选择接收这一条文字的本机服务。仅用于本次，不会修改普通聊天或附件设置。")
-        self._label("请填写已启动服务的模型名和端口；本窗口可带入上次选择，仍需逐条确认。不会自动探测、安装或下载。")
-        self.model_var = a.tk.StringVar(w, value=self._last_target[0])
-        self.port_var = a.tk.StringVar(w, value=self._last_target[1])
-        for name, variable in (("模型名", self.model_var), ("127.0.0.1 端口", self.port_var)):
-            self._label(name)
-            a.ttk.Entry(self._frame, textvariable=variable, width=38).pack(fill="x")
+        self._label("本机模型目标 · 仅文字聊天" if self._managing else "这一条文字要发给哪个本机模型？")
+        self._label("记住目标仅预填名称和端口，不授权发送。普通「发送」仍离线。" if self.preferences is not None
+                    else "本次仅临时选择模型；不会修改普通聊天或附件设置。")
+        self._pref_changed = False
+        self._pref_view = self._read_preference()
+        saved = self._saved_target(self._pref_view)
+        status = getattr(self._pref_view, "status", None)
+        target = (saved if saved and self._canonical(*saved) else
+                  self._last_target if self.preferences is None or status == "missing" else ("", ""))
+        self.model_var = a.tk.StringVar(w, value=target[0])
+        self.port_var = a.tk.StringVar(w, value=target[1])
+        form = a.ttk.Frame(self._frame)
+        form.pack(fill="x", pady=(3, 2))
+        form.columnconfigure(1, weight=1)
+        edits = []
+        for row, (label, var) in enumerate((("模型名（非密钥）", self.model_var), ("127.0.0.1 端口", self.port_var))):
+            a.ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=2)
+            edit = a.ttk.Entry(form, textvariable=var, width=24)
+            edit.grid(row=row, column=1, sticky="ew")
+            edits.append(edit)
+        self._model_edit = edits[0]
+        if self.preferences is not None:
+            self.pref_note = self._label("")
+            actions = a.ttk.Frame(self._frame)
+            actions.pack(fill="x")
+            self._save_button = a.ttk.Button(actions, width=0, text="记住此目标", command=self._remember)
+            self._save_button.pack(side="left")
+            self._clear_button = a.ttk.Button(actions, width=0, text="清除已记目标", command=self._forget)
+            self._clear_button.pack(side="left", padx=(7, 0))
+            self._show_preference()
         self.hint = a.ttk.Label(self._frame, text="", wraplength=380, justify="left")
         self.hint.pack(anchor="w", pady=(4, 0))
-        self._buttons("核对本条发送…", self._prepare)
+        if self._managing:
+            a.ttk.Button(self._frame, text="关闭", command=self.cancel).pack(anchor="e", pady=(7, 0))
+        else:
+            self._buttons("核对本条发送…", self._prepare)
         w.grab_set()
+        self._model_edit.focus_set()
+        self._model_edit.icursor("end")
         self.sync()
+
+    def _canonical(self, name, port, *, display=False):
+        from desktop_local_model_settings import preview_native_text_endpoint
+        try:
+            setting = preview_native_text_endpoint(name, port, 0 if display else self.app.api.port)
+        except (TypeError, ValueError):
+            return None
+        return (setting.name, str(setting.port)) if (setting.name, str(setting.port)) == (name, port) else None
+
+    def _saved_target(self, view):
+        selection = getattr(view, "selection", None)
+        if getattr(view, "status", None) != "saved" or type(getattr(selection, "port", None)) is not int:
+            return None
+        return self._canonical(getattr(selection, "name", None), str(selection.port), display=True)
+
+    def _read_preference(self):
+        if self.preferences is not None:
+            try:
+                view = self.preferences.load()
+                if ((view.status in ("missing", "cleared") and view.selection is None)
+                        or (view.status == "saved" and self._saved_target(view))):
+                    return view
+            except (ValueError, RuntimeError, AttributeError, OSError, sqlite3.Error):
+                pass
+        return None  # Never display unvalidated disk content or repair it from a dialog.
+
+    def _show_preference(self):
+        saved = self._saved_target(self._pref_view)
+        if saved is not None:
+            help_text = ("此端口现在属于助手，请另填或清除。" if not self._canonical(*saved)
+                         else "可临时改用其他目标，或记住新目标。")
+            self.pref_note.configure(text=f"已记：{saved[0]} · 127.0.0.1:{saved[1]}。{help_text}")
+        elif self._pref_view is not None:
+            self.pref_note.configure(text="未记住目标。只在你点「记住此目标」时保存；不会连接模型。")
+        else:
+            self.pref_note.configure(text="无法核对已记目标，不能保存或清除。你仍可手填本次目标。")
+        self._save_button.configure(state="normal" if self._pref_view is not None else "disabled")
+        self._clear_button.configure(state="normal" if saved is not None else "disabled")
+
+    def _can_change_preference(self):
+        return (not self.closed and self.dialog is not None and self.offer is None
+                and self._pref_view is not None and (self._can_manage() if self._managing else self._valid_review()))
+
+    def _pref_failed(self):
+        self._pref_changed = True
+        self._pref_view = None
+        self._show_preference()
+        self.hint.configure(text="未能核对保存状态。请关闭后重新打开，避免覆盖其他窗口的选择。")
+
+    def _remember(self):
+        if not self._can_change_preference():
+            return
+        target = self._canonical(self.model_var.get(), self.port_var.get())
+        if target is None:
+            self.hint.configure(text="请填写模型名和有效本机端口，不要填密钥、网址或文件路径。")
+            return
+        try:
+            new = self.preferences.save(*target, checked=self._pref_view, confirmed=True)
+            if self._saved_target(new) != target:
+                raise ValueError()
+        except (ValueError, RuntimeError, OSError, sqlite3.Error):
+            self._pref_failed()
+            return
+        self._pref_view = new
+        self._show_preference()
+        self.hint.configure(text="已记住。下次打开会预填；没有发送消息或连接模型。")
+
+    def _forget(self):
+        saved = self._saved_target(self._pref_view)
+        if saved is None or not self._can_change_preference():
+            return
+        try:
+            new = self.preferences.clear(checked=self._pref_view, confirmed=True)
+            if getattr(new, "status", None) != "cleared" or new.selection is not None:
+                raise ValueError()
+        except (ValueError, RuntimeError, OSError, sqlite3.Error):
+            self._pref_failed()
+            return
+        self._pref_view = new
+        self._last_target = ("", "")
+        self._show_preference()
+        if (self.model_var.get(), self.port_var.get()) == saved:
+            self.model_var.set("")
+            self.port_var.set("")
+        self.hint.configure(text="已清除已记目标；没有发送消息，也没有修改聊天记录。")
+        self._model_edit.focus_set()
+
+    def _fresh_prefill(self):
+        # A separately typed temporary target needs no saved-endpoint authority.
+        if self._pref_changed:
+            return False
+        saved = self._saved_target(self._pref_view)
+        if saved is None or saved != (self.model_var.get(), self.port_var.get()):
+            return True
+        current = self._read_preference()
+        return self._saved_target(current) == saved and current.revision == self._pref_view.revision
+
+    def _stale_prefill(self):
+        self.cancel()
+        self.app.status.set("已记目标发生变化或无法核对。未发送；请重新打开核对本次目标。")
 
     def _label(self, text):
         label = self.app.ttk.Label(self._frame, text=text, justify="left", wraplength=385)
@@ -198,11 +336,14 @@ class NativeTextEntry:
         if not self._valid_review():
             self.cancel()
             return
+        if not self._fresh_prefill():
+            self._stale_prefill()
+            return
         a = self.app
         thread, _visit, epoch, text = self.review
         model, port = self.model_var.get(), self.port_var.get()
-        if not re.fullmatch("[1-9][0-9]{0,4}", port):
-            self.hint.configure(text="请填写有效的本机端口。")
+        if self._canonical(model, port) is None:
+            self.hint.configure(text="请填写模型名和有效本机端口；不要填写密钥、网址或文件路径。")
             return
         try:
             offer = self.owner.prepare(thread, epoch, text, model, int(port))
@@ -234,13 +375,16 @@ class NativeTextEntry:
 
     def _closed_dialog(self, window):
         if self.dialog is window:
+            if not self._managing:
+                self.owner.invalidate()
+            self._managing, self._pref_view = False, None
             self.dialog = self.review = self.offer = None
             self.model_var = self.port_var = None
-            self.owner.invalidate()
             self.sync()
 
     def _dismiss(self):
         w, self.dialog = self.dialog, None
+        self._managing, self._pref_view = False, None
         self.review = self.offer = None
         self.model_var = self.port_var = None
         if w is not None:
@@ -248,13 +392,17 @@ class NativeTextEntry:
 
     def cancel(self):
         if self.dialog is not None:
-            self.owner.invalidate()
+            if not self._managing:
+                self.owner.invalidate()
             self._dismiss()
             self.sync()
 
     def _confirm(self):
         if not self._valid_review() or self.offer is None:
             self.cancel()
+            return
+        if not self._fresh_prefill():
+            self._stale_prefill()
             return
         a, offer, review = self.app, self.offer, self.review
         if not self.owner.approve(offer):

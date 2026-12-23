@@ -97,6 +97,7 @@ class _OwnedService:
         from weakref import ref
         from ordinary_native_text_owner import NativeTextOwner
         from ordinary_native_text_entry import NativeTextEntry
+        from desktop_local_model_settings import NativeTextEndpointProfile
         from assistant_desktop import AssistantAPI
         srv = self.server
         if (threading.current_thread() is not threading.main_thread() or self._text_db is None
@@ -126,7 +127,18 @@ class _OwnedService:
             return
         try:
             self._text_owner = NativeTextOwner(self._text_db, store, service_port=port, alive=alive)
-            self._text_entry = NativeTextEntry(app, self._text_owner)
+            # Selection only: no saved permission and no provider capability.
+            # Bind to this database, not all workspaces sharing its directory.
+            try:
+                preferences = NativeTextEndpointProfile(
+                    self._text_db.parent, workspace_db=self._text_db,
+                    assistant_port=port, alive=self._text_owner._profile)
+            except (OSError, ValueError):
+                preferences = None  # Temporary manual selection still works.
+            if not self._text_owner._profile():
+                self.close_text()
+                return
+            self._text_entry = NativeTextEntry(app, self._text_owner, preferences=preferences)
             app._native_text_entry = self._text_entry
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             self.close_text()

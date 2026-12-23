@@ -315,3 +315,210 @@ class LocalModelPreferences:
             raise
         except (OSError, ValueError, TypeError, AttributeError):
             raise ValueError("未保存。无法安全写入本机设置；当前服务不会变更。") from None
+
+
+# Ordinary *one-message* text chooser. Nothing here configures startup, grants
+# a turn, probes a port or reads the attachment/global settings above.
+_TEXT_FOLDER = "native-text-endpoint"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeTextEndpoint:
+    name: str
+    port: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeTextEndpointSnapshot:
+    status: str
+    selection: NativeTextEndpoint | None
+    revision: str | None
+    _adapter: object  # Compare only against a snapshot of this mounted owner.
+
+
+def preview_native_text_endpoint(name, port, assistant_port):
+    """Validate a plain text-model alias and numeric local port, without I/O."""
+    if type(assistant_port) is not int or not 0 <= assistant_port <= 65535 or type(port) not in (str, int):
+        raise ValueError("请输入有效的本机端口。")
+    value = preview_model_setting(enabled=True, name=name, port=str(port), assistant_port=assistant_port)
+    if any(_KEY_LIKE.match(part) or part.startswith(("AIza", "GOCSPX-", "ASIA"))
+           for part in re.split("[/:]", value.name)):
+        raise ValueError("请填写模型名称，不要填写访问密钥。")
+    return NativeTextEndpoint(value.name, value.port)
+
+
+def _text_private(info, folder):
+    return (info.st_ino != 0 and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == (0o700 if folder else 0o600)
+            and (stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
+
+
+def _text_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_nlink, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+class NativeTextEndpointProfile:
+    """A preference, never a sending permission. Normal writers serialize on
+    the private workspace directory and CAS the selected leaf. This is not a
+    defense against a malicious program running as the same OS account.
+    """
+    def __init__(self, app_data, *, assistant_port, alive, workspace_db):
+        import sys
+        self._data, db = Path(app_data), Path(workspace_db)
+        if (sys.platform not in ("linux", "darwin") or not self._data.is_absolute()
+                or ".." in self._data.parts or self._data != db.parent or not db.name
+                or type(assistant_port) is not int or not 1 <= assistant_port <= 65535 or not callable(alive)):
+            raise ValueError("无法绑定本次私有工作区。")
+        self._port, self._alive, self._key = assistant_port, alive, object()
+        self._name = "selection-v1-" + hashlib.sha256(os.fsencode(db.name)).hexdigest() + ".json"
+
+    def _snapshot(self, status, value=None, revision=None):
+        return NativeTextEndpointSnapshot(status, value, revision, self._key)
+
+    def _check(self, parent, folder=None):
+        if (self._alive() is not True or self._data.resolve(strict=True) != self._data
+                or not _text_private(p := os.fstat(parent), True) or not os.path.samestat(p, self._data.lstat())):
+            raise ValueError("工作区已关闭或变化。")
+        if folder is not None:
+            info = os.fstat(folder)
+            if not _text_private(info, True) or not os.path.samestat(
+                    info, os.stat(_TEXT_FOLDER, dir_fd=parent, follow_symlinks=False)):
+                raise ValueError("模型选择目录已变化。")
+
+    @contextmanager
+    def _access(self, *, write):
+        import fcntl  # A Unix-only operation; importing this module on Windows still works.
+        if self._alive() is not True or self._data.resolve(strict=True) != self._data:
+            raise ValueError("无法核对工作区。")
+        with ExitStack() as stack:
+            parent = os.open(self._data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, parent)
+            self._check(parent)
+            fcntl.flock(parent, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            def open_folder():
+                fd = os.open(_TEXT_FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                stack.callback(os.close, fd)
+                self._check(parent, fd)
+                return fd
+            try:
+                folder = open_folder()
+            except FileNotFoundError:
+                self._check(parent)
+                # Only a genuinely absent fixed child counts as "missing".
+                try:
+                    os.stat(_TEXT_FOLDER, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    folder = None
+                else:
+                    raise ValueError("模型选择目录已变化。")
+            yield parent, folder, open_folder
+
+    def _read(self, parent, folder):
+        self._check(parent, folder)
+        if folder is None:
+            return self._snapshot("missing", revision="no-directory")
+        dir_info = os.fstat(folder)
+        folder_id = (dir_info.st_dev, dir_info.st_ino)
+        try:
+            before = os.stat(self._name, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            return self._snapshot("missing", revision=f"{folder_id}:absent")
+        if not _text_private(before, False):
+            raise ValueError("不是私有普通文件。")
+        if not 1 <= before.st_size <= _MAX_BYTES:
+            return self._snapshot("invalid")
+        raw_fd = os.open(self._name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(raw_fd, "rb") as stream:
+            if _text_stamp(os.fstat(raw_fd)) != _text_stamp(before):
+                raise ValueError("模型选择已变化。")
+            raw = stream.read(_MAX_BYTES + 1)
+            if (len(raw) != before.st_size or _text_stamp(os.fstat(raw_fd)) != _text_stamp(before)
+                    or _text_stamp(os.stat(self._name, dir_fd=folder, follow_symlinks=False)) != _text_stamp(before)):
+                raise ValueError("模型选择已变化。")
+        self._check(parent, folder)
+        revision = hashlib.sha256(repr((folder_id, _text_stamp(before))).encode("ascii") + raw).hexdigest()
+        try:
+            row = json.loads(raw.decode("ascii"), object_pairs_hook=_unique_pairs)
+            if type(row) is not dict or type(row.get("version")) is not int or row["version"] != 1:
+                raise ValueError()
+            if set(row) == {"version"}:
+                return self._snapshot("cleared", revision=revision)
+            if set(row) != {"version", "model", "port"} or type(row["port"]) is not int:
+                raise ValueError()
+            # A different port chosen by today's app does not corrupt the
+            # old selection. The real consent gate still checks today's port.
+            val = preview_native_text_endpoint(row["model"], row["port"], 0)
+            return self._snapshot("saved", val, revision)
+        except (UnicodeError, ValueError, TypeError, RecursionError):
+            return self._snapshot("invalid")
+
+    def load(self):
+        try:
+            with self._access(write=False) as (parent, folder, _):
+                return self._read(parent, folder)
+        except (OSError, ValueError, RuntimeError):
+            return self._snapshot("unavailable")
+
+    def save(self, name, port, *, checked, confirmed):
+        return self._change(preview_native_text_endpoint(name, port, self._port), checked, confirmed)
+
+    def clear(self, *, checked, confirmed):
+        return self._change(None, checked, confirmed)
+
+    def _change(self, selected, checked, confirmed):
+        if (confirmed is not True or type(checked) is not NativeTextEndpointSnapshot
+                or checked._adapter is not self._key or checked.status not in ("saved", "missing", "cleared")):
+            raise ValueError("请先核对原选择并明确确认。")
+        record = {"version": 1}
+        if selected is not None:
+            record.update(model=selected.name, port=selected.port)
+        data = (json.dumps(record, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+        try:
+            with self._access(write=True) as (parent, folder, open_folder):
+                current = self._read(parent, folder)
+                if current != checked:
+                    raise _SettingsChanged("模型选择已变化，请重新核对。")
+                if current.selection == selected:
+                    return current  # No file/side effect to create for an empty clear.
+                if folder is None:
+                    os.mkdir(_TEXT_FOLDER, mode=0o700, dir_fd=parent)
+                    folder = open_folder()
+                    current = self._read(parent, folder)
+                    if current.status != "missing":
+                        raise _SettingsChanged("模型选择目录已变化，请重新核对。")
+                stage = ".selection-" + token_hex(12)
+                fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             mode=0o600, dir_fd=folder)
+                held = os.fstat(fd)
+                try:
+                    if not _text_private(held, False) or os.write(fd, data) != len(data):
+                        raise ValueError("暂存失败。")
+                    os.fsync(fd)
+                    if (self._read(parent, folder) != current or
+                            not os.path.samestat(held, os.stat(stage, dir_fd=folder, follow_symlinks=False))):
+                        raise _SettingsChanged("模型选择已变化，请重新核对。")
+                    self._check(parent, folder)
+                    if current.status == "missing":
+                        # Initial creation must not replace an intervening leaf.
+                        os.link(stage, self._name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+                        os.unlink(stage, dir_fd=folder)
+                    else:
+                        os.replace(stage, self._name, src_dir_fd=folder, dst_dir_fd=folder)
+                    os.fsync(folder)
+                finally:
+                    try:
+                        if os.path.samestat(held, os.stat(stage, dir_fd=folder, follow_symlinks=False)):
+                            os.unlink(stage, dir_fd=folder)
+                    except FileNotFoundError:
+                        pass
+                    finally:
+                        os.close(fd)
+                after = self._read(parent, folder)
+                if after.status != ("cleared" if selected is None else "saved") or after.selection != selected:
+                    raise ValueError("无法确认保存结果。")
+                return after
+        except _SettingsChanged:
+            raise
+        except (OSError, ValueError, RuntimeError):
+            raise ValueError("无法确认保存结果。请重新打开核对；未授予任何发送权限。") from None

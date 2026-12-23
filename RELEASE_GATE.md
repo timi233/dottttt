@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 8b2dbe9 后续托管复核
+
+[`8b2dbe9`](https://github.com/timi233/dottttt/commit/8b2dbe9d77ba5b7ba8ec9c199da23e03eb588c42) 截至本轮已验证 **5/8**：Ubuntu/Arch 源码及两套原生包、Windows 安装版均通过；两个 macOS 作业仍排队。Ubuntu 备份计数错误已实际通过 20/20。Windows 源码 [固定首写候选检查](https://github.com/timi233/dottttt/actions/runs/51255893812/job/158326097723) 因 `assistant_store.py` 新 V3 结构改变而拒绝启动旧固定候选；常规源码回归没有断言失败，但不能将整个作业计为通过。现有 Windows 安装候选不含新增 Unix 单条模型入口。两个 Linux 原生包验证了归档模块及离线界面，而不是新增按钮的实际模型请求；私有 Linux 安装源码的独立逐条合成实测见对应验收，不能替真实模型或冻结包的按钮运行证据。
+
 ## 12 月 23 日 120a4af 后续托管复核
 
 [`120a4af`](https://github.com/timi233/dottttt/commit/120a4af9ad116c1b84fb83326dbcb26f2976e317) 标准作业 **6/8** 通过（包括 Mac 源码、Apple silicon 原生包、Arch 源码、Ubuntu/Arch 原生包、Windows 安装版）。Ubuntu 源码作业的 [实际备份预览 20/20](https://github.com/timi233/dottttt/actions/runs/51250523679/job/158308532306) 无失败，但旧计数恰好要求 17，导致后续门槛报红；新版验收要求三个组的已知最低覆盖、全部发现的用例都通过且零跳过。Windows 源码 [固定候选基线检查](https://github.com/timi233/dottttt/actions/runs/51250523660/job/158308531104) 因 `server.py` 哈希变化而拒绝启动独立首写候选，不是该候选的 NTFS 产品通过或失败证据。没有盲目更新候选校验或把这个门槛计为通过。
