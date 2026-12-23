@@ -657,3 +657,107 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_local_field_action_late_result_does_not_reappear(self):
         self.check_offline_field_action("stale")
+
+    def check_workbooks_alone(self, n, mode):
+        from test_attachment_typed_field import cols
+        from tkinter import Text
+        prefs = LocalModelPreferences(self.folder)
+        prefs.save(None, checked=prefs.load(), confirmed=True)
+        head = cols(1,"Field","Value")
+        field = "转运台编号"
+        value = "Atlas-407"
+        sources=[]
+        for index in range(n):
+            label = "备用编号" if mode == "missing" and index == n-1 else field
+            val = "Coral-208" if mode == "different" and index == n-1 else value
+            table = head + cols(index+3, label, val)
+            other = head + cols(22,field,val) if mode == "duplicate" and index == n-1 else None
+            body = packed(parts(sheet(table), secondary=sheet(other) if other else None))
+            # Eight physical receipts may share one basename; never collapse
+            # them or present the first workbook as the whole batch.
+            sources.append(("交接表.xlsx",body,[]))
+        self.stage_files(tuple(sources))
+
+        def local_button(app, action):
+            entry = app._product_attachment_entry
+            if not entry.field_button.winfo_viewable():
+                return False
+            self.assertEqual(entry.field_button.cget("text"),"本机比对工作簿字段…")
+            seen = []
+            def respond():
+                dlg, = [x for x in app.root.winfo_children()
+                        if x.winfo_class()=="Toplevel" and x.title()=="逐份核对原文字段"]
+                def descend(w):
+                    for child in w.winfo_children():
+                        yield child
+                        yield from descend(child)
+                labels = [v.cget("text") for v in descend(dlg) if v.winfo_class()=="TLabel"]
+                body, = [v for v in descend(dlg) if isinstance(v,Text)]
+                seen.append((labels,body.get("1.0","end-1c")))
+                if action == "cancel":
+                    self.fixture.click(dlg,"取消")
+                    return
+                dlg.field.insert(0,field)
+                self.fixture.click(dlg,"只在本机核对")
+            app.root.after(50,respond)
+            entry.field_button.invoke()
+            self.assertEqual(len(seen),1)
+            labels,modal_manifest = seen[0]
+            self.assertIn(f"这 {n} 个工作簿","".join(labels))
+            self.assertEqual(modal_manifest.splitlines(),[f"{i}. 交接表.xlsx" for i in range(1,n+1)])
+            if action == "cancel":
+                self.assertEqual(self.reads,[])
+            return True
+
+        def result(app):
+            text=app.attachment_card.get("1.0","end-1c")
+            if "本机原文字段核对 · 未调用模型" not in text:
+                return False
+            if mode in ("missing","duplicate"):
+                self.assertIn("不显示部分值",text)
+                self.assertIn(f'附件 {n} · "交接表.xlsx"',text)
+                self.assertIn("未找到" if mode=="missing" else "出现 2 次",text)
+                self.assertNotIn(value,text)
+            else:
+                self.assertIn(f"{n} 份原件均记录为" if mode=="agreement" else "未选择",text)
+                for i in range(n):
+                    expected_val = "Coral-208" if mode=="different" and i==n-1 else value
+                    self.assertIn(f'附件 {i+1} · "交接表.xlsx" · 工作表 "项目"，字段 A{i+3} / 值 B{i+3}："{expected_val}"',text)
+            self.assertEqual(self.posts(),[])
+            self.assertEqual(self.attempts(),[])
+            self.assertEqual(app.api.task(self.task)["result"],self.ordinary_result)
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,
+                   lambda app:local_button(app,"cancel"),lambda app:local_button(app,"check"),result)
+        self.assertEqual(self.reads,[(False,self.task)])
+        self.assertEqual((self.posts(),self.attempts()),([],[]))
+
+        if mode=="agreement":
+            def activate(app):
+                if app.chat_id != self.thread:
+                    app.activate(self.thread)
+                    return False
+                return True
+            def not_replayed(app):
+                entry=app._product_attachment_entry
+                if not entry.field_button.winfo_viewable():
+                    return False
+                self.assertNotIn(value,app.attachment_card.get("1.0","end-1c"))
+                self.assertEqual(self.reads,[(False,self.task)])
+                self.assertIsNone(entry.dialog)
+                return True
+            self.drive(activate,self.history,not_replayed,lambda app:local_button(app,"check"),result)
+            self.assertEqual(self.reads,[(False,self.task)]*2)
+        self.assertEqual((self.posts(),self.attempts()),([],[]))
+
+    def test_workbooks_only_eight_same_names_all_slots_restart_no_replay(self):
+        self.check_workbooks_alone(8,"agreement")
+
+    def test_workbooks_only_two_different_values_no_winner(self):
+        self.check_workbooks_alone(2,"different")
+
+    def test_workbooks_only_missing_last_slot_no_partial(self):
+        self.check_workbooks_alone(3,"missing")
+
+    def test_workbooks_only_duplicate_on_second_sheet_no_partial(self):
+        self.check_workbooks_alone(3,"duplicate")

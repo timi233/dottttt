@@ -4,6 +4,8 @@ import base64
 import hashlib
 import http.client
 import json
+import os
+import tempfile
 import queue
 import re
 import threading
@@ -225,6 +227,55 @@ def details(t, *, word_available=False):
     elif t.get("state") == "failed":
         lines.extend(["", "处理未完成：" + str(t.get("error") or "请查看本地服务的错误信息。")])
     return "\n".join(lines)
+
+
+def _publish_workbook(destination, content, directory_id, expected_digest):
+    """Publish a fully written, verified download, never unlink an occupied destination."""
+    stage = staged = None
+    problem = None
+    cleanup_warning = False
+    parent = destination.parent
+    if (not isinstance(content, bytes) or not 0 < len(content) <= LIMIT
+            or hashlib.sha256(content).hexdigest() != expected_digest):
+        return "原始表格校验失败，未保存。"
+    try:
+        if not os.path.samestat(directory_id, parent.stat()):
+            raise OSError("destination folder changed")
+        fd, stage = tempfile.mkstemp(prefix=".dot-sheet-", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w+b") as stream:
+            staged = os.fstat(stream.fileno())
+            if stream.write(content) != len(content):
+                raise OSError("incomplete write")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.seek(0)
+            if hashlib.sha256(stream.read(LIMIT + 1)).hexdigest() != expected_digest:
+                raise OSError("incomplete staged file")
+        if not os.path.samestat(directory_id, parent.stat()) or not os.path.samestat(staged, os.lstat(stage)):
+            raise OSError("save location changed")
+        # A late name collision (including a symlink) cannot overwrite its target.
+        # In particular, do not fall back to writing the final name on a volume
+        # without hard-link support.
+        os.link(stage, destination, follow_symlinks=False)
+    except FileExistsError:
+        problem = "目标文件已存在，未覆盖。"
+    except (OSError, ValueError, NotImplementedError):
+        problem = "未保存表格。请检查磁盘空间和目录权限，或换一个保存位置后再试。"
+    finally:
+        if stage is not None:
+            try:
+                if staged is not None and os.path.samestat(staged, os.lstat(stage)):
+                    os.unlink(stage)
+                else:
+                    cleanup_warning = True
+            except FileNotFoundError:
+                pass
+            except OSError:
+                cleanup_warning = True
+    receipt = problem or "原始表格已核对并保存，未打开。"
+    if cleanup_warning:
+        receipt += "所选文件夹中可能有未清理的隐藏暂存文件。"
+    return receipt
 
 
 def _workbench_text_traversal(widget):
@@ -523,32 +574,52 @@ class Desktop:
             return (self._source_epoch == epoch and self._source_set == bound
                     and self.source_selection.current() == index)
 
-        def save(data):
-            if not still_selected():
-                self.status.set("已切换附件，未保存表格。")
-                self.paint()
-                return
+        # A native picker runs a nested event loop. A cancellation, stale slot
+        # or occupied name must not even fetch the original workbook bytes.
+        if getattr(self, "_sheet_save_dialog", False):
+            return
+        self._sheet_save_dialog = True
+        try:
             target = filedialog.asksaveasfilename(
                 parent=self.win, title="保存原始表格（不打开）", initialfile=file["filename"],
-                defaultextension=".xlsx", filetypes=[("Excel 工作簿", "*.xlsx")])
-            if not target or not still_selected():
-                self.status.set("未保存表格。")
-            elif not is_workbook(target):
-                self.status.set("请使用 .xlsx 扩展名，未保存表格。")
+                defaultextension=".xlsx", filetypes=[("Excel 工作簿", "*.xlsx")], confirmoverwrite=False)
+        finally:
+            self._sheet_save_dialog = False
+        if not target or not still_selected():
+            self.status.set("未保存表格。")
+            return
+        chosen = Path(target)
+        if (not chosen.is_absolute() or not is_workbook(target) or ":" in chosen.name
+                or any(ord(c) < 32 or ord(c) == 127 for c in chosen.name)):
+            self.status.set("请选择一个新的 .xlsx 文件，未保存表格。")
+            return
+        try:
+            destination = chosen.parent.resolve(strict=True) / chosen.name
+            directory_id = destination.parent.stat()
+            if os.path.lexists(destination):
+                self.status.set("目标文件已存在，未覆盖。")
+                return
+        except (OSError, ValueError, RuntimeError):
+            self.status.set("未保存表格。请重新选择目标文件夹。")
+            return
+
+        expected_digest = file["sha256"]
+
+        def save(data):
+            try:
+                same_folder = os.path.samestat(directory_id, chosen.parent.stat())
+            except (OSError, ValueError):
+                same_folder = False
+            if not still_selected() or not self.win.winfo_viewable():
+                self.status.set("已离开原任务，未保存表格。")
+            elif not same_folder:
+                self.status.set("所选目录已变化，未保存表格。请重新选择。")
             else:
-                try:
-                    with Path(target).open("xb") as handle:
-                        handle.write(data)
-                except FileExistsError:
-                    self.status.set("目标文件已存在，未覆盖。")
-                except OSError:
-                    self.status.set("未能完整保存表格，请检查目标位置。")
-                else:
-                    self.status.set("原始表格已核对并保存，未打开。")
+                self.status.set(_publish_workbook(destination, data, directory_id, expected_digest))
             self.paint()
 
         self.async_call("正在核对原始表格…",
-                        lambda: self.api.download_workbook(task_id, index, file["sha256"]), save)
+                        lambda: self.api.download_workbook(task_id, index, expected_digest), save)
 
     def choose(self, _=None):
         selection = self.tree.selection()

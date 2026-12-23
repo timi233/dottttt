@@ -652,6 +652,12 @@ def _read_chat_alert_source(api, target):
 
 
 _FOLLOWUP_UNCONFIRMED = "跟进完成未确认，请刷新核对。"
+_REMINDER_UNCONFIRMED = "提醒撤回未确认，请先核对状态。"
+
+
+def _same_reminder(target, row):
+    return isinstance(row, dict) and all(k in target and k in row and row[k] == target[k]
+                                        for k in ("id", "text", "due_at", "created_at"))
 
 
 def _same_followup(target, row):
@@ -873,6 +879,8 @@ class AssistantWindow:
         self.chat_id, self.history_number = None, 0
         self.snapshot = {}
         self._memory_revision = 0
+        self._reminder_revision = 0
+        self._unverified_reminders = {}
         self._followup_revision = 0
         self._unverified_followups = {}
         self.thread_rows = []
@@ -1208,6 +1216,9 @@ class AssistantWindow:
             self._memory_buttons = buttons[1:]
             for button in self._memory_buttons:
                 button.configure(state="disabled")
+        if key == "reminders":
+            self._cancel_plan_button = buttons[1]
+            self._cancel_plan_button.configure(state="disabled")
         if key == "alerts":
             self._open_alert_button = buttons[0]
             self._open_alert_button.configure(state="disabled")
@@ -2015,6 +2026,7 @@ class AssistantWindow:
 
     def refresh(self, explicit=False):
         memory_revision = self._memory_revision
+        reminder_revision = self._reminder_revision
         followup_revision = self._followup_revision
         alert_revision = self._alert_revision
         write_revision = self._write_revision
@@ -2027,6 +2039,32 @@ class AssistantWindow:
                 snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
             elif self._unverified_writes:
                 snapshot = {**snapshot, "actions": self._check_writes(snapshot.get("actions") or [])}
+            stale_reminders = reminder_revision != self._reminder_revision
+            was_checking_reminders = bool(self._unverified_reminders)
+            if stale_reminders:
+                snapshot = {**snapshot, "reminders": self.snapshot.get("reminders", [])}
+            elif was_checking_reminders:
+                for row in snapshot.get("reminders", []):
+                    target = self._unverified_reminders.get(row_id(row))
+                    if target is None or not _same_reminder(target, row):
+                        continue
+                    state, stamp = row.get("state"), row.get("cancelled_at")
+                    if state == "cancelled":
+                        try:
+                            if not (isinstance(stamp, str) and stamp.endswith("+00:00") and
+                                    datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp):
+                                continue
+                        except ValueError:
+                            continue
+                        notice = "已核对：这条提醒已取消。"
+                    elif state in ("scheduled", "fired") and "cancelled_at" in row and stamp is None:
+                        notice = ("已核对：这条提醒仍待触发。" if state == "scheduled"
+                                  else "已核对：这条提醒已经触发。")
+                    else:
+                        continue
+                    del self._unverified_reminders[row_id(row)]
+                    if self.status.get() in (_REMINDER_UNCONFIRMED, "正在刷新…"):
+                        self.status.set(notice)
             was_checking_followups = bool(self._unverified_followups)
             stale_followups = followup_revision != self._followup_revision
             if stale_followups:
@@ -2070,7 +2108,8 @@ class AssistantWindow:
             if alerts and self.last_alerts is not None and alerts - self.last_alerts and not active_chat:
                 self.status.set("有新通知，请查看「通知」。")
             self.last_alerts = alerts
-            if (explicit and not was_checking_followups and not stale_followups
+            if (explicit and not was_checking_reminders and not stale_reminders
+                    and not was_checking_followups and not stale_followups
                     and not stale_memory and not stale_alerts and not stale_writes
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
@@ -2081,14 +2120,15 @@ class AssistantWindow:
                 self.load_chat_attachment_links(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
-            if stale_followups or stale_memory or stale_alerts or stale_writes:
+            if stale_reminders or stale_followups or stale_memory or stale_alerts or stale_writes:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
             self._refresh_empty_intro()
             self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")
-            if (followup_revision != self._followup_revision or memory_revision != self._memory_revision
+            if (reminder_revision != self._reminder_revision or followup_revision != self._followup_revision
+                    or memory_revision != self._memory_revision
                     or alert_revision != self._alert_revision
                     or write_revision != self._write_revision):
                 self.refresh()
@@ -2180,8 +2220,14 @@ class AssistantWindow:
                          else "没有匹配的记忆。可以换个关键词，或清除查找。")
             elif not row and waiting_memory and self._memory_rows:
                 value = "请选择一条记忆，再编辑或删除。"
-        if row and key == "reminders":
-            value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+        if key == "reminders":
+            checking = bool(row and row_id(row) in self._unverified_reminders)
+            self._cancel_plan_button.configure(text="核对撤回状态" if checking else "撤回所选",
+                state="normal" if checking or row and row.get("state") == "scheduled" else "disabled")
+            if row:
+                value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+                if checking:
+                    value += "\n\n撤回结果待核对。核对只读取提醒记录，不会再次撤回。"
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
             reader = self._alert_reader
@@ -2972,14 +3018,37 @@ class AssistantWindow:
 
     def cancel_reminder(self):
         from tkinter import messagebox
-        r = self.require_selection("reminders")
-        if not r:
+        target = self.require_selection("reminders")
+        if not target or "change-reminders" in self.active:
             return
-        if r.get("state") != "scheduled":
+        key = row_id(target)
+        if key in self._unverified_reminders:
+            self.status.set(_REMINDER_UNCONFIRMED)
+            self.refresh()
+            return
+        if target.get("state") != "scheduled":
             self.status.set("只有尚未触发的提醒可以撤回。")
             return
-        if messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(r), 100)}", parent=self.root):
-            self.mutate("reminders", {"id": row_id(r), "cancel": True})
+        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(target), 100)}",
+                                   parent=self.root, default="no"):
+            return
+
+        def resolved(receipt):
+            self._reminder_revision += 1
+            if _same_reminder(target, receipt) and receipt.get("state") == "cancelled":
+                # The POST confirms only this plan, not any same-name sibling.
+                self.snapshot["reminders"] = [
+                    {**row, "state": "cancelled"} if _same_reminder(target, row) else row
+                    for row in self.snapshot.get("reminders", [])]
+                self.status.set("提醒已撤回。")
+            else:
+                self._unverified_reminders[key] = target
+                self.status.set(_REMINDER_UNCONFIRMED)
+            self.fill_panel("reminders")
+            self.refresh()
+
+        self.run("change-reminders", lambda: self.api.request(BASE + "/reminders", {"id": key, "cancel": True}),
+                 resolved, on_error=lambda _: resolved(None), notice="正在撤回提醒…")
 
     def add_followup(self):
         from tkinter import simpledialog

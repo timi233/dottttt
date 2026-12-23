@@ -87,6 +87,32 @@ class OwnerTests(unittest.TestCase):
         self.assertIsNotNone(proof)
         return r,p,proof
 
+    def test_workbook_field_offer_stays_registered_complete_and_scoped(self):
+        from evidence.office.docx_fixture import document
+        from test_attachment_typed_field import book, cols
+        first = book(cols(3,"Station","Holly 37"))[1]
+        second = book(cols(4,"Station","Holly 37"))[1]
+        books = (("同名.xlsx",first),("同名.xlsx",second))
+        target = self.batch(self.thread,books)
+        prior = self.store.new_thread("另一个同名会话")["id"]
+        single = self.batch(self.thread,books[:1])
+        words = self.batch(self.thread,(("同名.docx",document("字段：原值")),)*2)
+        with patch.object(owners,"originals",side_effect=AssertionError("metadata only")):
+            ok = owners.native_field_preview(self.wb,self.thread,target,7)
+            self.assertEqual(ok.slots,tuple((n,hash_(raw)) for n,raw in books))
+            # A single XLSX, repeated Word or TXT files retain their original
+            # operations; this local button does not grant any new field read.
+            for thread,t in ((prior,target),(self.thread,single),(self.thread,words),(self.thread,self.task)):
+                with self.subTest(task=t), self.assertRaises(ValueError):
+                    owners.native_field_preview(self.wb,thread,t,7)
+            # Same names, values and byte budget do not replace the sealed order.
+            with self.wb.lock:
+                self.wb.db.execute("UPDATE workbench_chat_batch_requests SET manifest='[]' WHERE batch_id=?",(target,))
+                self.wb.db.commit()
+            with self.assertRaises(ValueError):
+                owners.native_field_material(self.wb,ok)
+        self.model.assert_not_called()
+
     def test_metadata_only_then_exact_one_read_each_side_of_claim(self):
         with patch.object(owners,"originals",wraps=owners.originals) as read:
             r = self.o.begin()

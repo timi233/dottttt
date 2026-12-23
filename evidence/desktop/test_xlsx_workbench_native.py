@@ -1,4 +1,5 @@
 """Actual X11/Tk/LocalAPI, explicit save dialog with synthetic sheet bytes only."""
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -77,16 +78,37 @@ class XlsxWorkbenchNative(TestCase):
         with self.assertRaises(ClientError):
             api.download_workbook(batch, 0, "0" * 64)
 
+        actual_download = api.download_workbook
+        read = self.enterContext(patch.object(api, "download_workbook", wraps=actual_download))
         target = folder / "saved.xlsx"
         with patch("tkinter.filedialog.asksaveasfilename", return_value=""):
             view.source_btn.invoke()
             wait_until(lambda: view.status.get() == "未保存表格。")
         self.assertFalse(target.exists())
+        read.assert_not_called()
+        invalid = folder / "not-an-excel.zip"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(invalid)):
+            view.source_btn.invoke()
+            wait_until(lambda: "未保存表格" in view.status.get())
+        self.assertFalse(invalid.exists())
+        read.assert_not_called()
+
+        # Fail after the real peer delivered the verified bytes. The final
+        # name must remain available. No second GET without a new native click.
+        with patch("desktop.os.fsync", side_effect=OSError("fixture disk full")), \
+                patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)) as chooser:
+            view.source_btn.invoke()
+            wait_until(lambda: "未保存表格" in view.status.get())
+            chooser.assert_called_once()
+        read.assert_called_once_with(batch, 0, hashlib.sha256(data).hexdigest())
+        self.assertFalse(target.exists())
+        self.assertEqual(list(folder.glob(".dot-sheet-*")), [])
 
         with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)) as choose:
             view.source_btn.invoke()
             wait_until(lambda: "已核对并保存" in view.status.get())
             self.assertEqual(choose.call_args.kwargs["initialfile"], source.name)
+        self.assertEqual(read.call_count, 2)
         self.assertEqual(target.read_bytes(), data)
         self.assertFalse(any(isinstance(child, tk.Toplevel) for child in root.winfo_children()))
 
@@ -95,6 +117,22 @@ class XlsxWorkbenchNative(TestCase):
             view.source_btn.invoke()
             wait_until(lambda: "未覆盖" in view.status.get())
         self.assertEqual(target.read_bytes(), b"preserve")
+        self.assertEqual(read.call_count, 2)  # known occupied name: zero-byte read
+
+        # A different writer claims the name after selection and before our
+        # exact non-replacing publish. Never delete or overwrite their file.
+        race = folder / "race.xlsx"
+        link = os.link
+        def late_file(src, dst, **kw):
+            Path(dst).write_bytes(b"belongs to another save")
+            return link(src, dst, **kw)
+        with patch("desktop.os.link", side_effect=late_file), \
+                patch("tkinter.filedialog.asksaveasfilename", return_value=str(race)):
+            view.source_btn.invoke()
+            wait_until(lambda: "未覆盖" in view.status.get())
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(race.read_bytes(), b"belongs to another save")
+        self.assertEqual(list(folder.glob(".dot-sheet-*")), [])
 
         other = api.create("另一个附件任务", 1)
         late = folder / "late.xlsx"
@@ -107,4 +145,7 @@ class XlsxWorkbenchNative(TestCase):
             view.source_btn.invoke()
             wait_until(lambda: view.selected == other["batch_id"] and "未保存表格" in view.status.get())
         self.assertFalse(late.exists())
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(len(api.tasks()), 2)
+        self.assertEqual((api.task(batch)["state"], len(api.task(batch)["files"])), ("complete", 1))
         provider.assert_not_called()

@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日离线附件核对版本后续验收
+
+[`c4f23cf`](https://github.com/timi233/dottttt/commit/c4f23cfb90d27cea3cbb023416ff611c6bea8523) 的标准托管作业 **5/8** 通过：Windows 源码、Ubuntu 与 Arch 的源码及原生安装包；两项 macOS 作业执行前取消，未验。Windows 安装版作业中，构建、安装、清单及相关附件/模型/键盘步骤通过，但 [Edge 手机页面专项](https://github.com/timi233/dottttt/actions/runs/51240560147/job/158275699474) 的 33 项中 1 项失败，不能计为整个作业通过。新流程将过期发送许可的只读刷新提前至用户点击「继续提问」时；旧测试在此动作之后才开始统计，仍期待下一次发送前再刷新。后续验收分别核对该动作的唯一空 bootstrap，以及之后显式发送、同 ID 重试和读取的准确顺序与焦点；不降低撤权、重复发送或数据范围控制。修正后的 Linux 私有 WebKit 合成回放不能替代新版 Windows Edge 或真机通过证据。
+
 ## 12 月 23 日范围保护与跨平台后续验收
 
 [`53ab27f`](https://github.com/timi233/dottttt/commit/53ab27f8301c870b115a6441e5fa3cd4308a1073) 的标准托管作业 **7/8** 通过：Windows 源码及安装版、Ubuntu 与 Arch 的源码及原生安装包，以及 Apple silicon 冻结 `.app`。macOS 源码作业在执行步骤前取消，未验证。Mac 冻结包验证真实 Aqua 启动、三次进程的同一离线会话与占用端口保护，不是普通混合附件模型或真机通信验收。[Mac 原生包日志](https://github.com/timi233/dottttt/actions/runs/51235600837/job/158259292210)、[Windows 安装版日志](https://github.com/timi233/dottttt/actions/runs/51235600889/job/158259291736)。

@@ -1050,8 +1050,15 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
             page.keyboard.press("Tab")
             expect(page.locator("[data-el=again]")).to_be_focused()
-            page.keyboard.press("Enter")
+            # The reply read renewed only READ. The expired SEND grant must
+            # be rechecked on Continue, before inviting the next draft.
+            before_continue = len(selected.record())
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as renewal:
+                page.keyboard.press("Enter")
+            self.assertEqual(renewal.value.post_data_json, {})
             expect(editor).to_be_focused()
+            expect(editor).to_have_value("")
+            self.assertEqual(selected.record()[before_continue:], ((BOOTSTRAP_ROUTE, 200, None),))
             self.assertEqual(attempts.count(SEND_ROUTE), 1)
             self.assertEqual(attempts.count(REPLY_ROUTE), 1)
             self.assertEqual(len(captured()), 1)
@@ -1084,9 +1091,14 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             page.keyboard.press("Enter")
             expect(editor).to_be_focused()
             rows = selected.record()[start:]
-            # The previous turn renewed its READ proof, not the next SEND.
-            self.assertEqual([route for route, _, _ in rows], [BOOTSTRAP_ROUTE, SEND_ROUTE, SEND_ROUTE, REPLY_ROUTE])
-            self.assertEqual(len({op for _, _, op in rows[1:]}), 1)
+            # Submit and its exact-ID retry use the SEND grant already
+            # renewed on Continue. No duplicate probe or second operation.
+            self.assertEqual([(route, status) for route, status, _ in rows],
+                             [(SEND_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+            operation = rows[0][2]
+            self.assertIsNotNone(operation)
+            self.assertTrue(all(op == operation for _, _, op in rows))
+            self.assertNotIn(operation, [op for _, _, op in selected.record()[:before_continue]])
             self.assertEqual(len(captured()), 2)
             self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 2)
             self.no_leak(page, attempts)

@@ -30,11 +30,20 @@ class ExpiredFollowup(unittest.TestCase):
                 verify_private_directory=lambda _: True,
                 local_model=LoopbackMobileTextProvider("synthetic", port, enabled=True, timeout_seconds=12)))
             emit, drop, lock, seen = host._server._emit, Event(), Lock(), []
+            lose_send = Event()
+            checked_boots, turns = [], []
             def observe(conn, route, reply, body):
                 with lock:
                     if route in (BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE):
                         seen.append((route, reply.status))
-                if route == BOOTSTRAP_ROUTE and drop.is_set() and reply.status == 200:
+                        if route == BOOTSTRAP_ROUTE:
+                            checked_boots.append(json.loads(body) == {})
+                        else:
+                            turns.append(json.loads(body)["operation_id"])
+                lost = route == SEND_ROUTE and lose_send.is_set()
+                if lost:
+                    lose_send.clear()
+                if reply.status == 200 and (lost or route == BOOTSTRAP_ROUTE and drop.is_set()):
                     conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
                     return
                 return emit(conn, route, reply, body)
@@ -87,7 +96,23 @@ class ExpiredFollowup(unittest.TestCase):
             b.activate("[data-el=again]")
             b.expect("!q('draft').disabled && q('draft').value==='' && document.querySelector('#connection-title').textContent==='已核对当前会话' && q('previousReply').textContent==="+json.dumps(_ANSWER), "same-scope explicit continuation")
             self.assertEqual(routes(), before+[(BOOTSTRAP_ROUTE, 200)]*2)
-            ask("第三条合成问题。")
+            # Continue has already renewed SEND. The following keyboard
+            # submit loses its receipt; an explicit retry must reuse the
+            # operation without another bootstrap or model invocation.
+            before_retry = routes()
+            prior_ids = tuple(turns)
+            lose_send.set()
+            b.act("const e=q('draft');e.focus();e.value='第三条合成问题。';e.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.spin(.08)
+            b.enter(ctrl=True)
+            b.expect("document.activeElement===q('check') && q('retry').getClientRects().length", "lost send keyboard focus")
+            b.activate("[data-el=retry]")
+            b.expect(reply+" && document.activeElement===q('replyTitle')", "retried same reply")
+            self.assertEqual(routes(), before_retry+[(SEND_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+            ids = tuple(turns[len(prior_ids):])
+            self.assertEqual(len(ids), 3)
+            self.assertTrue(ids[0] and ids == (ids[0],)*3 and ids[0] not in prior_ids)
+            self.assertTrue(checked_boots and all(checked_boots))
             before = routes()
             self.assertTrue(host.owner_controls.revoke(phone, self.shared, confirmed=True))
             b.act("offset+=55000")

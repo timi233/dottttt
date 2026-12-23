@@ -147,8 +147,13 @@ def _ask_field(parent, names):
             files.insert("1.0", "\n".join(f"{i}. {n}" for i,n in enumerate(self.names,1)))
             files.configure(state="disabled")
             files.pack(fill="both",expand=True,pady=4)
-            ttk.Label(master,text="TXT / Word：每行或每个正文段落为「字段：值」。Excel：A/B 两列文本，"
-                          "首行为「字段 / 值」或「Field / Value」。",wraplength=width).pack(anchor="w")
+            if all(name.lower().endswith(".xlsx") for name in self.names):
+                guide = (f"将逐份核对这 {len(self.names)} 个工作簿。每张非空工作表须为 A/B 两列文本，"
+                         "首行为「字段 / 值」或「Field / Value」。同一字段在每份原件中仅出现一次。")
+            else:
+                guide = ("TXT / Word：每行或每个正文段落为「字段：值」。Excel：A/B 两列文本，"
+                         "首行为「字段 / 值」或「Field / Value」。")
+            ttk.Label(master,text=guide,wraplength=width).pack(anchor="w")
             ttk.Label(master,text="完整字段名（例如：负责人）").pack(anchor="w",pady=(6,0))
             self.field = ttk.Entry(master, width=chars)
             self.field.pack(fill="x")
@@ -288,6 +293,10 @@ class ProductEntry:
             if scope is not None and callable(preview):
                 self.field_offer = preview(*scope[:3])
         if self.field_offer is not None:
+            workbooks = all(name.lower().endswith(".xlsx") for name,_ in self.field_offer.slots)
+            label = "本机比对工作簿字段…" if workbooks else "本机查原文字段…"
+            if self.field_button.cget("text") != label:
+                self.field_button.configure(text=label)
             if not self.field_button.winfo_manager():
                 self.field_button.grid(row=3,column=0,columnspan=2,sticky="w",pady=(2,0))
         elif self.field_button.winfo_manager():

@@ -229,11 +229,14 @@ def source_eligibility(wb, thread, task, revision):
 
 
 def _field_receipt(wb, thread, task, revision):
-    """Sealed first-party registration only. Mixed exact-field lookup is local."""
+    """Sealed first-party registration only. Exact-field lookup is local."""
     check(type(thread) is str and _ID.fullmatch(thread) and type(task) is str and _ID.fullmatch(task)
           and type(revision) is int and revision >= 0)
     rid, question, pins = _inspect_sources(wb, thread, task)
-    check(len({name.lower().rsplit(".", 1)[-1] for name, _, _ in pins}) > 1)
+    formats = {name.lower().rsplit(".", 1)[-1] for name, _, _ in pins}
+    # Single-sheet column filtering is a different operation. Never widen
+    # same-format text/Word handling or silently take the first workbook.
+    check(len(formats) > 1 or (formats == {"xlsx"} and 2 <= len(pins) <= 8))
     return Receipt(thread, task, rid, revision, question, tuple((n,h) for n,_,h in pins), "field/read")
 
 
