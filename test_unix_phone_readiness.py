@@ -34,8 +34,8 @@ class OrdinaryUnixReadiness(unittest.TestCase):
             binds.append(address)
             return bind(sock, address)
 
-        def capture(root, port):
-            app = real_window(root, port)
+        def capture(root, port, **opts):
+            app = real_window(root, port, **opts)
             def test():
                 def wait(pred):
                     deadline = time.monotonic() + 6

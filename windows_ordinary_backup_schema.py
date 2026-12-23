@@ -92,3 +92,13 @@ V2 = tuple(sorted((*V1,
      "            second BLOB NOT NULL CHECK(typeof(second)='blob' AND length(second) BETWEEN 1 AND 131072),\n"
      "            CHECK(first<>second))"),
 ), key=lambda item: (item[0], item[1])))
+
+# V3 adds only the desktop one-shot origin table. Backups must not contain
+# enrolled native turns, and this table is never projected or restored.
+V3 = tuple(sorted((*V2,
+    ('table', 'assistant_native_turn_origins', 'assistant_native_turn_origins',
+     "CREATE TABLE assistant_native_turn_origins(\n"
+     "              operation_id TEXT PRIMARY KEY REFERENCES assistant_turn_operations(id) ON DELETE CASCADE,\n"
+     "              origin_binding BLOB NOT NULL CHECK(typeof(origin_binding)='blob'\n"
+     "                                                   AND length(origin_binding)=32)) WITHOUT ROWID"),
+), key=lambda item: (item[0], item[1])))

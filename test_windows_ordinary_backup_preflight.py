@@ -44,8 +44,19 @@ class ReadOnlySelection(unittest.TestCase):
         before = self.main.read_bytes()
         self.assertEqual(asdict(self.check(before)), {'conversations': 2, 'messages': 2})
         with closing(sqlite3.connect(':memory:')) as db:
+            from windows_ordinary_backup_schema import V1, V2, V3
             db.deserialize(before)
+            self.assertEqual(preflight._schema(db), V3)
+            # Dropping just the V2 Word table from a V3 producer never existed as an official schema.
             db.execute('DROP TABLE workbench_word_pairs')
+            with self.assertRaisesRegex(ValueError, 'unsupported ordinary schema'):
+                self.check(db.serialize())
+            db.deserialize(before)
+            db.execute('DROP TABLE assistant_native_turn_origins')
+            self.assertEqual(preflight._schema(db), V2)
+            self.assertEqual(asdict(self.check(db.serialize())), {'conversations': 2, 'messages': 2})
+            db.execute('DROP TABLE workbench_word_pairs')
+            self.assertEqual(preflight._schema(db), V1)
             self.assertEqual(asdict(self.check(db.serialize())), {'conversations': 2, 'messages': 2})
             db.execute('CREATE TABLE workbench_word_pairs(task_id TEXT PRIMARY KEY, first BLOB)')
             with self.assertRaises(ValueError):

@@ -2,6 +2,12 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 23 日 120a4af 后续托管复核
+
+[`120a4af`](https://github.com/timi233/dottttt/commit/120a4af9ad116c1b84fb83326dbcb26f2976e317) 标准作业 **6/8** 通过（包括 Mac 源码、Apple silicon 原生包、Arch 源码、Ubuntu/Arch 原生包、Windows 安装版）。Ubuntu 源码作业的 [实际备份预览 20/20](https://github.com/timi233/dottttt/actions/runs/51250523679/job/158308532306) 无失败，但旧计数恰好要求 17，导致后续门槛报红；新版验收要求三个组的已知最低覆盖、全部发现的用例都通过且零跳过。Windows 源码 [固定候选基线检查](https://github.com/timi233/dottttt/actions/runs/51250523660/job/158308531104) 因 `server.py` 哈希变化而拒绝启动独立首写候选，不是该候选的 NTFS 产品通过或失败证据。没有盲目更新候选校验或把这个门槛计为通过。
+
+新增的[普通 Unix 桌面逐条本机模型](evidence/desktop/ORDINARY_NATIVE_TEXT_ONCE.md)只允许显式确认当前文字。无真实模型的合成网络验收不改变此前真实模型盲测分数；Windows 标准用户数据保护、真实手机及发行授权门槛仍不通过。
+
 ## 12 月 23 日 7bd9561 同提交跨平台复核
 
 [`7bd9561`](https://github.com/timi233/dottttt/commit/7bd95615ccce03783885b03e51c6ae6fe0d6b34b) 的标准托管作业 **7/8** 通过。[Windows 安装版](https://github.com/timi233/dottttt/actions/runs/51245211889/job/158291028495) 的实际 Edge `test_keyboard_same_focus_after_unsent_and_failed_reply_read` 已通过；Windows 源码与 Ubuntu、Arch 的源码及原生安装包均通过。[Apple silicon 原生 `.app`](https://github.com/timi233/dottttt/actions/runs/51245211692/job/158291028407) 通过普通离线启动与同一会话重开等检查。macOS 源码作业未被托管 arm64 运行器分配，GitHub 记录容量/队列原因；无执行步骤，因此非产品测试失败，也不能算通过。没有改变工作流或重新运行。原生包仍未签名公证或发行，真实设备、真实模型及 Win11 普通用户的工作区门槛不变。

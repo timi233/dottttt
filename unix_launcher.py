@@ -42,7 +42,9 @@ def _database(value):
 
 
 class _OwnedService:
-    def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None, desktop_outbound=None):
+    def __init__(self, db, port, serve, port_unavailable, *, chat_selection=None, desktop_outbound=None, ordinary_text=False):
+        self._text_db = db if ordinary_text is True and chat_selection is None and desktop_outbound is None else None
+        self._text_entry = self._text_owner = self._text_ended = None
         self.available = threading.Event()
         self.finished = threading.Event()
         self.server = None
@@ -64,6 +66,9 @@ class _OwnedService:
         try:
             if self._desktop_outbound is not None:
                 serve(db, port, None, _MODEL_URL, on_ready=self._ready, desktop_outbound=self._desktop_outbound)
+            elif self._text_db is not None:
+                from server import _NATIVE_TEXT_STORE
+                serve(db, port, None, _MODEL_URL, on_ready=self._ready, _native_text_store=_NATIVE_TEXT_STORE)
             elif self._chat_selection is None:
                 serve(db, port, None, _MODEL_URL, on_ready=self._ready)
             else:
@@ -86,6 +91,59 @@ class _OwnedService:
         finally:
             self.finished.set()
             self.available.set()
+
+    def _mount_text(self, app, root, port):
+        """Called only at construction of this launcher's exact ordinary native view."""
+        from weakref import ref
+        from ordinary_native_text_owner import NativeTextOwner
+        from ordinary_native_text_entry import NativeTextEntry
+        from assistant_desktop import AssistantAPI
+        srv = self.server
+        if (threading.current_thread() is not threading.main_thread() or self._text_db is None
+                or srv is None or self._text_ended is not None or app.root is not root
+                or type(app.api) is not AssistantAPI or app.api.port != port
+                or srv.server_address != ("127.0.0.1", port) or srv.workbench.db_path != self._text_db):
+            return
+        api, workbench, assistant = app.api, srv.workbench, srv.assistant
+        store = assistant.store
+        lifetime = getattr(srv, "_native_text_lifetime", None)
+        if lifetime is None or not lifetime.is_set():
+            return
+        # Never pass Tk objects/callbacks or bound widget methods to a worker.
+        # The original view/API references are non-owning; no Tk method here.
+        view, window, client = ref(app), ref(root), ref(api)
+        ended = self._text_ended = threading.Event()
+        def alive():
+            if ended.is_set() or not lifetime.is_set() or self.finished.is_set():
+                return False
+            current = view()
+            return (current is not None and window() is not None and client() is not None
+                    and getattr(current, "root", None) is window() and getattr(current, "api", None) is client()
+                    and self.worker.is_alive() and self.server is srv and srv.workbench is workbench
+                    and not workbench.stop.is_set() and srv.assistant is assistant and assistant.store is store
+                    and srv.server_address == ("127.0.0.1", port))
+        if not alive():
+            return
+        try:
+            self._text_owner = NativeTextOwner(self._text_db, store, service_port=port, alive=alive)
+            self._text_entry = NativeTextEntry(app, self._text_owner)
+            app._native_text_entry = self._text_entry
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            self.close_text()
+
+    def close_text(self):
+        if self._text_ended is not None:
+            self._text_ended.set()
+        entry, self._text_entry = self._text_entry, None
+        owner, self._text_owner = self._text_owner, None
+        try:
+            if entry is not None:
+                if getattr(entry.app, "_native_text_entry", None) is entry:
+                    entry.app._native_text_entry = None
+                entry.close()
+        finally:
+            if owner is not None:
+                owner.close()
 
     @property
     def desktop_outbound_owner(self):
@@ -173,12 +231,16 @@ class _OwnedWindowIdentity:
                 and all(handle() is part for handle, part in zip(self._refs, parts)))
 
 
-def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned_service=None):
+def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned_service=None, _text_service=None):
     import tkinter as tk
 
     if _owned_service is not None and (type(_owned_service) is not _OwnedService
             or native_chat is not None or desktop_outbound_owner is not None):
         raise ValueError("无法核对本机桌面窗口所有者。")
+
+    if _text_service is not None and (type(_text_service) is not _OwnedService
+            or native_chat is not None or desktop_outbound_owner is not None or _owned_service is not None):
+        raise ValueError("无法核对本机文字入口。")
 
     from assistant_desktop import AssistantAPI, AssistantWindow, BASE
     from desktop import ClientError, Desktop, LocalAPI
@@ -307,6 +369,8 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
 
     if native_chat is None:
         app = UnixWindow(root, AssistantAPI(port))
+        if _text_service is not None:
+            _text_service._mount_text(app, root, port)
         if _owned_service is not None:
             app._owned_window_identity = _OwnedWindowIdentity(app, _owned_service, port)
         if desktop_outbound_owner is not None:
@@ -418,7 +482,8 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
 
         selection = UnixChatModelLaunch(db, chat_choice.name, chat_choice.port) if chat_choice is not None else None
         backend = _OwnedService(db, args.port, serve, LoopbackPortUnavailable, chat_selection=selection,
-                                desktop_outbound=desktop_outbound)
+                                desktop_outbound=desktop_outbound,
+                                ordinary_text=selection is None and attachment_review is None and desktop_outbound is None)
         backend.worker.start()
         while not backend.available.wait(.08) and not interrupted:
             pass
@@ -431,7 +496,8 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
         if desktop_outbound is not None:
             app = _window(root, port, desktop_outbound_owner=backend.desktop_outbound_owner)
         elif selection is None:
-            app = _window(root, port)
+            app = (_window(root, port, _text_service=backend) if attachment_review is None
+                   else _window(root, port))
             if attachment_review is not None:
                 from native_attachment_review import install_entry
                 review_host = attachment_review.mount(backend, app)
@@ -515,6 +581,8 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
             # The polling callback captures itself and root. Cancellation
             # removes Tk's reference, not this Python cycle; break it on Tk.
             check_lifetime = None
+            if backend is not None:
+                backend.close_text()
             if product_controls is not None:
                 product_controls.close()
             if review_entry is not None:

@@ -399,7 +399,7 @@ class AssistantAPI:
             self.store.append(key, "user", text)
             memory = self.store.memory() if self.model else None
             if self.model:
-                reply = self._answer(self.store.history(key), memory)
+                reply = self._answer(self.store.model_history(key), memory)
             else:
                 reply = OFFLINE
             self.store.append(key, "assistant", reply,

@@ -31,6 +31,7 @@ SYSTEM_STICKY_TEMP = {Path(p) for p in (
 # This is a source-distribution allowlist, not a scan of a user's checkout.
 # It includes the runtime dependency closure, not tests, models, configs, or data.
 MODULES = """
+    ordinary_native_text_entry ordinary_native_text_owner
     native_attachment_review ordinary_attachment_model_entry attachment_model_workbench
     attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence
     attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field

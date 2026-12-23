@@ -104,7 +104,7 @@ def read_mobile_model_context(store, selection, *, enabled=False):
         with store._tx():  # Never claim, repair, retry, or persist a context.
             moment = utc()
             operation = store._turn_row(selection.thread_id, selection.operation_id)
-            if (operation["state"] != "running"
+            if (store._is_native_turn(operation["id"]) or operation["state"] != "running"
                     or not _matches(PROPOSAL_ID, operation["attempt_id"])
                     or not compare_digest(operation["attempt_id"], selection.attempt_id)
                     or operation["lease_until"] <= moment or operation["expires_at"] <= moment
@@ -129,6 +129,7 @@ def read_mobile_model_context(store, selection, *, enabled=False):
                     JOIN assistant_turn_operations t
                       ON t.user_message_id=m.id AND t.thread_id=m.thread_id
                     WHERE m.thread_id=? AND m.role='user' AND m.rowid < ? AND m.id IN ({slots})
+                      AND NOT EXISTS (SELECT 1 FROM assistant_native_turn_origins n WHERE n.operation_id=t.id)
                     ORDER BY m.rowid
                 """, (selection.thread_id, current["rowid"], *requested)).fetchall()
                 # No partial answers: one wrong/out-of-scope selection denies the bundle.

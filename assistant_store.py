@@ -81,6 +81,15 @@ def existing_thread_stamp(thread, rowid, created):
                              separators=(",", ":")).encode("ascii")).digest()
 
 
+# Fixed SQL only. Exclude a one-shot turn's two anchors *before* a model's
+# history limit; ordinary owner history and local receipts remain unchanged.
+_NATIVE_HISTORY_FILTER = """NOT EXISTS (
+    SELECT 1 FROM assistant_turn_operations one_shot
+    JOIN assistant_native_turn_origins native ON native.operation_id=one_shot.id
+    WHERE one_shot.user_message_id=m.id OR one_shot.assistant_message_id=m.id
+)"""
+
+
 class AssistantStore:
     """Thread-safe managed connection to a private, trusted local workspace."""
     def __init__(self, db_path):
@@ -125,6 +134,10 @@ class AssistantStore:
             CREATE INDEX IF NOT EXISTS assistant_turn_thread
               ON assistant_turn_operations(thread_id);
             CREATE TABLE IF NOT EXISTS assistant_mobile_turn_origins(
+              operation_id TEXT PRIMARY KEY REFERENCES assistant_turn_operations(id) ON DELETE CASCADE,
+              origin_binding BLOB NOT NULL CHECK(typeof(origin_binding)='blob'
+                                                   AND length(origin_binding)=32)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS assistant_native_turn_origins(
               operation_id TEXT PRIMARY KEY REFERENCES assistant_turn_operations(id) ON DELETE CASCADE,
               origin_binding BLOB NOT NULL CHECK(typeof(origin_binding)='blob'
                                                    AND length(origin_binding)=32)) WITHOUT ROWID;
@@ -256,6 +269,13 @@ class AssistantStore:
             return self._rows("SELECT * FROM assistant_messages WHERE thread_id=? ORDER BY rowid",
                               (thread_id,))
 
+    def model_history(self, thread_id):
+        """Legacy ordinary model context only; never re-send a native once-only turn."""
+        with self._tx():
+            self._one("threads", thread_id)
+            return self._rows(f"""SELECT m.* FROM assistant_messages m
+                              WHERE m.thread_id=? AND {_NATIVE_HISTORY_FILTER} ORDER BY m.rowid""", (thread_id,))
+
     def _reply_with_current_notes(self, text, guard):
         # Compare under the same BEGIN IMMEDIATE as publication. A provider
         # request never keeps a DB transaction open. The extra row distinguishes
@@ -310,12 +330,14 @@ class AssistantStore:
         return state
 
     def _turn_view(self, row, moment):
-        state = self._turn_state(row, moment)
+        native = self._is_native_turn(row["id"])
+        state = self._native_ack(row, moment)["state"] if native else self._turn_state(row, moment)
         assistant = row["assistant_message_id"]
         return {**{key: row[key] for key in (
                     "id", "thread_id", "attempts", "created_at", "updated_at", "expires_at")},
-                "state": state, "max_attempts": MAX_TURN_ATTEMPTS,
-                "retryable": (state in ("pending", "failed", "unknown")
+                **({"origin": "native_once"} if native else {}),
+                "state": state, "max_attempts": 1 if native else MAX_TURN_ATTEMPTS,
+                "retryable": (not native and state in ("pending", "failed", "unknown")
                               and row["attempts"] < MAX_TURN_ATTEMPTS
                               and row["expires_at"] > moment),
                 "lease_until": row["lease_until"] if state in ("running", "unknown") else None,
@@ -340,12 +362,14 @@ class AssistantStore:
         return row["origin_binding"] if row is not None else None
 
     def _insert_pending_turn(self, thread_id, operation_id, text, moment):
-        # Both desktop and mobile admission use the same durable turn queue.
+        # All trusted admissions use the same durable turn queue.
         message = self._insert("messages", id=new_id(), thread_id=thread_id,
                                role="user", text=text, created_at=moment)
         self._db.execute("""
             UPDATE assistant_turn_operations SET state='superseded',lease_until=NULL,updated_at=?
             WHERE thread_id=? AND state NOT IN ('complete','superseded')
+              AND NOT (state IN ('failed','unknown') AND EXISTS (
+                SELECT 1 FROM assistant_native_turn_origins n WHERE n.operation_id=assistant_turn_operations.id))
         """, (moment, thread_id))
         return self._insert("turn_operations", id=operation_id, thread_id=thread_id,
             user_message_id=message["id"], assistant_message_id=None, state="pending", attempts=0,
@@ -364,6 +388,7 @@ class AssistantStore:
             if row is not None:
                 # Do not reveal the old thread or payload to a mismatched reuse.
                 if (row["thread_id"] != thread_id or self._mobile_turn_binding(operation_id) is not None
+                        or self._is_native_turn(operation_id)
                         or self._one("messages", row["user_message_id"])["text"] != text):
                     raise ValueError("turn ID cannot be reused with this conversation or message")
                 return {"created": False, "turn": self._turn_view(row, moment)}
@@ -406,6 +431,101 @@ class AssistantStore:
             self._insert("mobile_turn_origins", operation_id=operation_id, origin_binding=origin_binding)
             return {"created": True, "state": "pending"}
 
+    def _is_native_turn(self, operation_id):
+        # Only the local bound writer ever reads the binding itself.
+        return self._db.execute("SELECT 1 FROM assistant_native_turn_origins WHERE operation_id=?",
+                                (operation_id,)).fetchone() is not None
+
+    def _native_turn_binding(self, operation_id):
+        row = self._db.execute("SELECT origin_binding FROM assistant_native_turn_origins WHERE operation_id=?",
+                               (operation_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    def _native_ack(self, row, moment):
+        # A closed native result is durable, including a known failure even if
+        # a newer user message exists. A still-running expired lease is unknown.
+        state = row["state"]
+        if state in ("pending", "running"):
+            state = self._turn_state(row, moment)
+        return {"state": state, "attempts": row["attempts"], "retryable": False}
+
+    def _bound_native_turn(self, thread_id, operation_id, origin_binding):
+        if type(origin_binding) is not bytes or len(origin_binding) != 32:
+            raise ValueError("native turn access denied")
+        row = self._turn_row(thread_id, operation_id)
+        stored = self._native_turn_binding(operation_id)
+        if type(stored) is not bytes or not compare_digest(stored, origin_binding):
+            raise ValueError("native turn access denied")
+        return row
+
+    def begin_native_model_turn(self, thread_id, operation_id, text, *, origin_binding, now=None):
+        """Admit only an explicitly authorized in-process native owner; never a route.
+
+        The opaque 32-byte origin is supplied by that live owner, never by HTTP.
+        It binds its exact store, scope, model, operation, and text. A stored
+        binding does not confer authority to claim after restart or reconfigure.
+        """
+        if type(origin_binding) is not bytes or len(origin_binding) != 32:
+            raise ValueError("native turn access denied")
+        thread_id, operation_id, text = field(thread_id, 128), _operation_id(operation_id), field(text, 8000)
+        with self._tx(True):
+            moment = utc(now)
+            found = self._db.execute("SELECT 1 FROM assistant_turn_operations WHERE id=?", (operation_id,)).fetchone()
+            if found is not None:
+                row = self._bound_native_turn(thread_id, operation_id, origin_binding)
+                if self._one("messages", row["user_message_id"])["text"] != text:
+                    raise ValueError("native turn access denied")
+                return {"created": False, "state": self._native_ack(row, moment)["state"]}
+            self._one("threads", thread_id)
+            self._insert_pending_turn(thread_id, operation_id, text, moment)
+            self._insert("native_turn_origins", operation_id=operation_id, origin_binding=origin_binding)
+            return {"created": True, "state": "pending"}
+
+    def claim_native_model_turn(self, thread_id, operation_id, *, origin_binding, now=None):
+        """One reservation ever; reads metadata, not history, memory or prompt text."""
+        with self._tx(True):
+            moment = utc(now)
+            row = self._bound_native_turn(thread_id, operation_id, origin_binding)
+            ack = self._native_ack(row, moment)
+            if ack["state"] != "pending" or row["attempts"] != 0:
+                return {"attempt_id": None, "ack": ack}
+            updated = self._reserve_turn(row, moment)
+            return {"attempt_id": updated["attempt_id"], "ack": self._native_ack(updated, moment)}
+
+    def _native_attempt(self, thread_id, operation_id, attempt_id, origin_binding):
+        row = self._bound_native_turn(thread_id, operation_id, origin_binding)
+        if (type(attempt_id) is not str or PROPOSAL_ID.fullmatch(attempt_id) is None or row["attempts"] != 1
+                or not compare_digest(row["attempt_id"], attempt_id)):
+            raise ValueError("native turn access denied")
+        return row
+
+    def complete_native_model_turn(self, thread_id, operation_id, attempt_id, reply, *, origin_binding, now=None):
+        """The owner must hold its live authorization fence through this short transaction."""
+        reply = field(reply, 16000)
+        if len(reply.encode("utf-8")) > 32768:
+            raise ValueError("native reply too large")
+        with self._tx(True):
+            moment = utc(now)
+            row = self._native_attempt(thread_id, operation_id, attempt_id, origin_binding)
+            if row["state"] == "running":
+                row = self._turn_supersede(row, moment)
+                row = self._commit_turn_attempt(row, reply, moment, require_live_lease=True)
+            return self._native_ack(row, moment)
+
+    def fail_native_model_turn(self, thread_id, operation_id, attempt_id, *, origin_binding, unknown=False, now=None):
+        """Close without a synthetic reply. No retry, provider, or content read."""
+        if type(unknown) is not bool:
+            raise ValueError("unknown must be boolean")
+        with self._tx(True):
+            moment = utc(now)
+            row = self._native_attempt(thread_id, operation_id, attempt_id, origin_binding)
+            if row["state"] == "running":
+                row = self._turn_supersede(row, moment)
+                if row["state"] == "running":
+                    uncertain = unknown or row["lease_until"] <= moment or row["expires_at"] <= moment
+                    row = self._update_closed_turn(row, "unknown" if uncertain else "failed", moment)
+            return self._native_ack(row, moment)
+
     def turn_status(self, thread_id, operation_id, *, now=None):
         """Return local evidence only: this never claims or calls a model."""
         with self._tx():
@@ -432,7 +552,7 @@ class AssistantStore:
         # Scope the history by row order, not by timestamps. Exclude the actual
         # recorded user and assistant rows of mobile-origin operations in SQL
         # so their contents are not read into this compatibility lane.
-        return self._rows("""
+        return self._rows(f"""
             SELECT id,thread_id,role,text,created_at FROM (
                 SELECT m.rowid,m.id,m.thread_id,m.role,m.text,m.created_at
                 FROM assistant_messages m
@@ -440,6 +560,7 @@ class AssistantStore:
                     SELECT anchor.rowid FROM assistant_messages anchor
                     WHERE anchor.id=? AND anchor.thread_id=? AND anchor.role=?
                 )
+                AND {_NATIVE_HISTORY_FILTER}
                 AND NOT EXISTS (
                     SELECT 1 FROM assistant_turn_operations mobile_op
                     JOIN assistant_mobile_turn_origins origin ON origin.operation_id=mobile_op.id
@@ -453,7 +574,7 @@ class AssistantStore:
         """Local compatibility view ending at this desktop turn's exact anchor."""
         with self._tx():
             row = self._turn_row(thread_id, operation_id, _legacy_desktop=True)
-            if self._mobile_turn_binding(row["id"]) is not None:
+            if self._mobile_turn_binding(row["id"]) is not None or self._is_native_turn(row["id"]):
                 raise ValueError("unknown turn in this conversation")
             reply_id = row["assistant_message_id"] if row["state"] == "complete" else None
             anchor = reply_id or row["user_message_id"]
@@ -480,7 +601,7 @@ class AssistantStore:
         with self._tx(True):
             moment = utc(now)
             row = self._turn_row(thread_id, operation_id, _legacy_desktop=_legacy_desktop)
-            if self._mobile_turn_binding(row["id"]) is not None:
+            if self._mobile_turn_binding(row["id"]) is not None or self._is_native_turn(row["id"]):
                 # The legacy worker can attach global memory. A future mobile
                 # worker must claim through a separate, origin-scoped path.
                 raise ValueError("unknown turn in this conversation")
@@ -493,10 +614,10 @@ class AssistantStore:
                 history = self._legacy_desktop_history_locked(
                     thread_id, row["user_message_id"], "user", 24)
             else:
-                history = self._rows("""
+                history = self._rows(f"""
                     SELECT id,thread_id,role,text,created_at FROM (
-                        SELECT rowid,id,thread_id,role,text,created_at FROM assistant_messages
-                        WHERE thread_id=? AND rowid <= (
+                        SELECT m.rowid,m.id,m.thread_id,m.role,m.text,m.created_at FROM assistant_messages m
+                        WHERE m.thread_id=? AND {_NATIVE_HISTORY_FILTER} AND m.rowid <= (
                            SELECT rowid FROM assistant_messages
                            WHERE id=? AND thread_id=? AND role='user'
                         )
@@ -705,7 +826,8 @@ class AssistantStore:
         if not isinstance(attempt_id, str) or not PROPOSAL_ID.fullmatch(attempt_id):
             raise ValueError("unknown or superseded turn attempt")
         row = self._turn_row(thread_id, operation_id, _legacy_desktop=_legacy_desktop)
-        if row["attempt_id"] != attempt_id or self._mobile_turn_binding(row["id"]) is not None:
+        if (row["attempt_id"] != attempt_id or self._mobile_turn_binding(row["id"]) is not None
+                or self._is_native_turn(row["id"])):
             raise ValueError("unknown or superseded turn attempt")
         return self._turn_supersede(row, moment)
 

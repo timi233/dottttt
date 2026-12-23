@@ -48,12 +48,13 @@ _STAGE_SECONDS = 100.0
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _THREAD = re.compile(r"[a-f0-9]{32}")
 _DESKTOP_ORIGIN = re.compile(r"([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+)")
-_TABLES = frozenset({
+_LEGACY_TABLES = frozenset({
     "assistant_threads", "assistant_messages", "assistant_turn_operations",
     "assistant_mobile_turn_origins", "assistant_memory", "assistant_reminders",
     "assistant_reminder_cancellations", "assistant_alerts", "assistant_followups",
     "assistant_local_proposals", "assistant_drafts", "assistant_task_alerts",
 })
+_TABLES = _LEGACY_TABLES | {"assistant_native_turn_origins"}
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -89,11 +90,13 @@ def _fresh_workspace(directory, thread_id, *, active_run=False):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         objects = db.execute("SELECT type,name FROM sqlite_master LIMIT 64").fetchall()
+        names = {name for kind, name in objects if kind == "table"}
         if (len(objects) >= 64 or any(kind not in ("index", "table") for kind, _ in objects)
-                or {name for kind, name in objects if kind == "table"} != _TABLES
+                or names not in (_LEGACY_TABLES, _TABLES)
                 or db.execute("SELECT id FROM assistant_threads LIMIT 2").fetchall() != [(thread_id,)]):
             raise ValueError("试用目录必须只含一个已选空白对话。")
-        for table in _TABLES - {"assistant_threads"}:
+        tables = _TABLES if names == _TABLES else _LEGACY_TABLES
+        for table in tables - {"assistant_threads"}:
             # Names are from the fixed product allowlist, never from the DB.
             if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
                 raise ValueError("不会载入已有消息、记忆或后台任务的工作区。")

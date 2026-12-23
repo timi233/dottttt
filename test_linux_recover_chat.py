@@ -197,7 +197,7 @@ class PersonalRecovery(unittest.TestCase):
         db = self.target / "assistant.sqlite"
         self.assertEqual((self.target.stat().st_mode & 0o777, db.stat().st_mode & 0o777), (0o700, 0o600))
         with closing(sqlite3.connect(db)) as check:
-            for typ, name, _, _ in flow.V2:
+            for typ, name, _, _ in flow.V3:
                 if typ == "table" and name not in ("assistant_threads", "assistant_messages"):
                     self.assertEqual(check.execute(f"SELECT count(*) FROM main.{name}").fetchone(), (0,))
         expected = None

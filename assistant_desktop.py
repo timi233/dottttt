@@ -1005,11 +1005,15 @@ class AssistantWindow:
         self.tz_row = ttk.Frame(footer)
         ttk.Label(self.tz_row, text="提醒时区").pack(side="left", padx=(0, 4))
         ttk.Entry(self.tz_row, width=16, textvariable=self.proposal_timezone).pack(side="left")
-        ttk.Label(footer, text="Ctrl + Enter 发送").pack(side="left")
-        self.send_button = ttk.Button(footer, text="发送", command=self.send)
+        # On compact HiDPI desktops the theme's default button width can be
+        # much wider than these Chinese labels. Give actions their natural
+        # width and allocate them before the optional keyboard hint.
+        self._chat_shortcut = ttk.Label(footer, text="Ctrl + Enter 发送")
+        self.send_button = ttk.Button(footer, text="发送", width=0, command=self.send)
         self.send_button.pack(side="right")
-        self.chat_only_button = ttk.Button(footer, text="仅聊天", command=self.chat_only)
+        self.chat_only_button = ttk.Button(footer, text="仅聊天", width=0, command=self.chat_only)
         self.chat_only_button.pack(side="right", padx=(0, 8))
+        self._chat_shortcut.pack(side="left")
 
         compact = False
         layout_pending = False
@@ -2018,6 +2022,9 @@ class AssistantWindow:
         self.proposal_check.configure(state="normal" if selected and unknown and not busy_proposal else "disabled")
         self.proposal_approve.configure(state=proposal_state)
         self.proposal_reject.configure(state=proposal_state)
+        entry = getattr(self, "_ordinary_native_text", None)
+        if entry is not None:
+            entry.sync()
 
     def run(self, key, work, on_done, *, on_error=None, notice=None):
         if key in self.active:
@@ -2131,7 +2138,7 @@ class AssistantWindow:
             self._update_attachment_summary()
             self.update_controls()
             if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
-                self.tz_row.pack(side="left", padx=12)
+                self.tz_row.pack(side="left", padx=12, before=self._chat_shortcut)
             elif not snapshot.get("chat_proposals_enabled") and self.tz_row.winfo_manager():
                 self.tz_row.pack_forget()
             mode = local_model_status(snapshot.get("model_enabled"))
@@ -2377,6 +2384,9 @@ class AssistantWindow:
         if not identifier:
             return
         if identifier != self.chat_id:
+            entry = getattr(self, "_ordinary_native_text", None)
+            if entry is not None:
+                entry.changed()
             self._attachment_selection_revision += 1
             self._paint_attachment_history((), "hidden")
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")

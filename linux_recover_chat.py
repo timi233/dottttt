@@ -18,7 +18,7 @@ from windows_ordinary_backup import _COPY_SECONDS, _MAX_BYTES, _schema
 from windows_ordinary_backup_chat_catalog import _catalog_rows
 from windows_ordinary_backup_chat_projection import _project_rows
 from windows_ordinary_backup_preflight import _validated_image
-from windows_ordinary_backup_schema import V2
+from windows_ordinary_backup_schema import V3
 
 # The Linux tool never imports a Windows write/restore entry.
 _TARGET = re.compile(r"recovered-[a-z0-9][a-z0-9-]{0,39}")
@@ -135,10 +135,10 @@ def _clean_copy(rows, check):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN")
         for kind in ("table", "index", "trigger"):
-            for typ, _, _, sql in V2:
+            for typ, _, _, sql in V3:
                 if kind == typ and sql is not None:
                     db.execute(sql)
-        _require(_schema(db) == V2)
+        _require(_schema(db) == V3)
         (t,) = rows.threads
         db.execute("INSERT INTO assistant_threads(rowid,id,title,created_at) VALUES(?,?,?,?)",
                    (t.rowid, t.id, t.title, t.created_at))
@@ -148,7 +148,7 @@ def _clean_copy(rows, check):
         db.commit()
         result = db.serialize()
     with _validated_image(result, check) as db:
-        for typ, name, _, _ in V2:
+        for typ, name, _, _ in V3:
             if typ == "table" and name not in ("assistant_threads", "assistant_messages"):
                 _require(db.execute(f"SELECT 1 FROM main.{name} LIMIT 1").fetchone() is None)
         _require(db.execute("SELECT count(*) FROM assistant_threads").fetchone() == (1,)

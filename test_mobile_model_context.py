@@ -80,6 +80,8 @@ class MobileModelContextTests(unittest.TestCase):
         def read_guard(action, table, field, database, source):
             if action == sqlite3.SQLITE_READ:
                 reads.add(table)
+                if table == "assistant_native_turn_origins":
+                    return sqlite3.SQLITE_OK if field == "operation_id" else sqlite3.SQLITE_DENY
                 return sqlite3.SQLITE_OK if table in {
                     "assistant_messages", "assistant_turn_operations",
                 } else sqlite3.SQLITE_DENY
@@ -93,7 +95,7 @@ class MobileModelContextTests(unittest.TestCase):
             self.store._db.set_authorizer(None)
         self.assertEqual(contents(result), [{"role": "user", "text": prompt}])
         self.assertEqual(result.memory, ())
-        self.assertEqual(reads, {"assistant_messages", "assistant_turn_operations"})
+        self.assertEqual(reads, {"assistant_messages", "assistant_turn_operations", "assistant_native_turn_origins"})
         self.assertEqual(self.store._db.total_changes, before)
         with self.assertRaises(TypeError):
             result.history[0]["text"] = "cannot mutate"

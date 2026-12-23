@@ -394,6 +394,82 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.home / ".local").exists())
         self.assertEqual(self.entry.stat().st_mode & 0o777, 0o700)
 
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
+                         all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS","DOT_TEST_PARENT_MNTNS")),
+                         "private Linux native display and isolated loopback required")
+    def test_no_argument_installed_source_mounts_only_current_text_entry_and_retires(self):
+        # Only source-distribution bytes are importable (not the checkout).
+        # Drive the real first-workspace prompt and inspect the new ordinary
+        # window without configuring or contacting any provider.
+        for ns in ("net","mnt"):
+            self.assertNotEqual(os.readlink("/proc/self/ns/"+ns),os.environ["DOT_TEST_PARENT_"+ns.upper()+"NS"])
+        self.check(self.source("install"))
+        self.assertLessEqual(len(FILES),112)
+        version=self.installed_version()
+        script=r"""
+import sys,tkinter as tk
+from pathlib import Path
+from unittest.mock import patch
+base=Path(sys.argv.pop(1)).resolve(); sys.path.insert(0,str(base))
+import unix_frozen_entry as package, unix_launcher, ordinary_native_text_owner as own
+from assistant_store import AssistantStore
+import ordinary_native_text_entry as view
+assert all(Path(mod.__file__).resolve().parent==base for mod in (package,unix_launcher,own,view))
+assert sys.argv==['-c']
+errors=[]; marks=[]; old_loop=tk.Tk.mainloop; old_window=unix_launcher._window
+old_close=own.NativeTextOwner.close; old_pin_close=own.NativeWorkspacePin.close
+old_store_close=AssistantStore.close
+def gui_loop(root,*args):
+    if root.title().startswith('创建本地工作区'):
+        def approve():
+            def walk(w):
+                for c in w.winfo_children():
+                    yield c;yield from walk(c)
+            buttons=[c for c in walk(root) if c.winfo_class()=='TButton' and c.cget('text')=='创建并打开']
+            if len(buttons)==1:
+                marks.append('first workspace');buttons[0].invoke()
+            else:
+                errors.append('missing workspace prompt');root.quit()
+        root.after(40,approve)
+    return old_loop(root,*args)
+def snapshot(root,port,**kw):
+    app=old_window(root,port,**kw)
+    def inspect():
+        try:
+            entry=app._native_text_entry
+            assert entry is app._ordinary_native_text and entry.app is app
+            assert type(entry) is view.NativeTextEntry and type(entry.owner) is own.NativeTextOwner
+            assert entry.button.winfo_viewable() and entry.button.cget('text')=='本条用本机模型…'
+            assert entry.dialog is None and not hasattr(app,'_owned_window_identity')
+            store=kw['_text_service'].server.assistant.store
+            assert entry.owner._store is store and store._ordinary_native_text_pin.current()
+            assert not app.api.request('/api/assistant')['model_enabled']
+            assert app.api.request('/api/config')['mode']=='offline'
+            marks.append('visible native entry')
+        except BaseException as e:
+            errors.append(repr(e))
+        root.tk.call(root.protocol('WM_DELETE_WINDOW'))
+    root.after(180,inspect)
+    return app
+def ownerclose(owner):
+    marks.append('owner retired');return old_close(owner)
+def pinclose(pin):
+    marks.append('pin closed');return old_pin_close(pin)
+def storeclose(store):
+    marks.append('store closed');return old_store_close(store)
+with patch.object(tk.Tk,'mainloop',gui_loop), patch.object(unix_launcher,'_window',snapshot), \
+     patch.object(own.NativeTextOwner,'close',ownerclose),patch.object(own.NativeWorkspacePin,'close',pinclose), \
+     patch.object(AssistantStore,'close',storeclose):
+    code=package.main([])
+assert code==0 and not errors, (code,errors)
+assert 'first workspace' in marks and 'visible native entry' in marks,marks
+assert marks.index('owner retired') < marks.index('store closed') < marks.index('pin closed'),marks
+assert not (Path.home()/'.local/share/dottttt/model-preferences').exists()
+print('installed-no-argument-native-text-offline')
+"""
+        run=command((sys.executable,"-IBS","-c",script,version),self.home,timeout=24)
+        self.check(run,detail="installed-no-argument-native-text-offline")
+
     def test_first_install_and_unchanged_install_writes_no_profile_or_unrelated_entry(self):
         self.db.write_bytes(b"synthetic existing bytes, not opened by installer")
         separate = self.home / ".bashrc"
@@ -650,6 +726,7 @@ class InstallerTests(unittest.TestCase):
         # Synthetic old-format manager with the former 96-file cap and no
         # capacity declaration. Its own installed payload fits that cap.
         text = text.replace("MAX_RELEASE_FILES = 112\n", "").replace("MAX_RELEASE_FILES", "96")
+        text = text.replace("    ordinary_native_text_entry ordinary_native_text_owner\n", "")
         text = text.replace("    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench\n"
             "    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence\n"
             "    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field\n"

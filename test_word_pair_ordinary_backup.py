@@ -17,7 +17,7 @@ import windows_ordinary_backup_chat_catalog as catalog
 from windows_ordinary_backup_chat_preview import BackupChatPreview
 import windows_ordinary_backup_chat_projection as projection
 from windows_ordinary_backup_preflight import _check_image, _validated_image, OrdinaryBackupSummary
-from windows_ordinary_backup_schema import V1, V2
+from windows_ordinary_backup_schema import V1, V2, V3
 from windows_ordinary_owned_runtime import OrdinaryBackupState
 
 
@@ -64,7 +64,7 @@ class WordPairOrdinaryBackup(unittest.TestCase):
         with backup.database(copy_file) as copied:
             # Privileged fixture inspection only: assert the *two downloaded*
             # packages survived the producer, SQLite snapshot and close.
-            self.assertEqual(_schema(copied), V2)
+            self.assertEqual(_schema(copied), V3)
             self.assertEqual(copied.execute(
                 "SELECT task_id,assistant_thread_id,first,second FROM workbench_word_pairs"
             ).fetchall(), [(key, owner, *payloads)])
@@ -84,9 +84,12 @@ class WordPairOrdinaryBackup(unittest.TestCase):
                 self.assertEqual(denied.exception.sqlite_errorcode, sqlite3.SQLITE_AUTH)
 
         # Simulate only the exact historical schema delta, in memory. No
-        # restore, startup, migration or change to the produced V2 image.
+        # restore, startup, migration or change to the produced V3 image.
         with closing(sqlite3.connect(":memory:")) as legacy:
             legacy.deserialize(image)
+            legacy.execute("DROP TABLE assistant_native_turn_origins")
+            self.assertEqual(_schema(legacy), V2)
+            self.assert_history_only(legacy.serialize(), history, backup.title, key)
             legacy.execute("DROP TABLE workbench_word_pairs")
             self.assertEqual(_schema(legacy), V1)
             self.assert_history_only(legacy.serialize(), history, backup.title, key)

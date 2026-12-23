@@ -19,7 +19,7 @@ from mobile_windows_private_workspace import (
 from windows_ordinary_backup import _COPY_SECONDS, _MAX_BYTES, _TABLES, _schema
 from windows_ordinary_backup_chat_catalog import _confirmed_catalog_row, project_catalog_selection
 from windows_ordinary_backup_chat_projection import _project_rows
-from windows_ordinary_backup_schema import V2
+from windows_ordinary_backup_schema import V3
 from windows_ordinary_fresh_storage import _absent, _complete_primary, _held_pair, _ordinary_stores
 
 
@@ -79,7 +79,7 @@ def _populate(path, rows, review, check):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")
-        if (_schema(db) != V2 or not _empty(db, _TABLES)
+        if (_schema(db) != V3 or not _empty(db, _TABLES)
                 or db.execute("PRAGMA main.journal_mode").fetchone() != ("delete",)):
             raise ValueError("destination is not the new blank workspace")
         (t,) = rows.threads
@@ -106,7 +106,7 @@ def _verify(path, rows, review, check):
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        if (_schema(db) != V2 or not _empty(db, _TABLES - _CHAT)
+        if (_schema(db) != V3 or not _empty(db, _TABLES - _CHAT)
                 or db.execute("SELECT COUNT(*) FROM assistant_threads").fetchone() != (1,)
                 or db.execute("SELECT COUNT(*) FROM assistant_messages").fetchone() != (len(rows.messages),)
                 or db.execute("PRAGMA main.integrity_check(1)").fetchone() != ("ok",)

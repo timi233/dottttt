@@ -2233,9 +2233,18 @@ class _UnixChatSession:
                 self._fd = None
 
 
+# Private in-process construction marker, never parsed from HTTP, settings or CLI.
+_NATIVE_TEXT_STORE = object()
+
+
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
           on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None,
-          _first_windows_data=False):
+          _first_windows_data=False, _native_text_store=None):
+    if _native_text_store is not None and (
+            _native_text_store is not _NATIVE_TEXT_STORE or sys.platform not in ("linux", "darwin")
+            or _first_windows_data or model is not None or enable_file_watch
+            or any(v is not None for v in (mobile_loopback, unix_chat_model, desktop_outbound))):
+        raise ValueError("普通本机窗口以外不能绑定单条文字确认。")
     if type(_first_windows_data) is not bool or (_first_windows_data and (
             enable_file_watch or any(value is not None for value in (mobile_loopback, unix_chat_model, desktop_outbound)))):
         raise ValueError("fresh data belongs to ordinary desktop startup only")
@@ -2264,7 +2273,7 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
     if mobile_loopback is not None:
         mobile_options = _desktop_mobile_options(mobile_loopback, db, model, model_port)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    file_watch = None
+    file_watch = text_pin = text_lifetime = None
     try:
         if desktop_outbound is not None and desktop_outbound.model_port == httpd.server_port:
             raise ValueError("本机助手端口不能用作续聊模型端口。")
@@ -2289,7 +2298,26 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         unix_chat = None
         stop = threading.Event()
         try:
+            if _native_text_store is _NATIVE_TEXT_STORE:
+                from ordinary_native_text_owner import NativeWorkspacePin
+                try:
+                    text_pin = NativeWorkspacePin(db)
+                except (OSError, ValueError):
+                    pass  # Non-private/unavailable sources retain ordinary offline chat.
             store = AssistantStore(str(db))
+            if text_pin is not None:
+                # This witness brackets AssistantStore's open, not the earlier
+                # Workbench connection which initialized a fresh database.
+                try:
+                    with store._lock:
+                        main_files = [row[2] for row in store._db.execute("PRAGMA database_list")
+                                      if row[1] == "main"]
+                        if main_files == [str(db)] and text_pin.current():
+                            store._ordinary_native_text_pin = text_pin
+                            text_lifetime = httpd._native_text_lifetime = threading.Event()
+                            text_lifetime.set()
+                except sqlite3.Error:
+                    pass  # No model capability with uncertain store identity.
             actions = MarkdownActions(db)
             # Do not let a task claim race the other workspace schema initializers.
             wb.worker.start()
@@ -2341,10 +2369,16 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         except KeyboardInterrupt:
             pass
         finally:
+            if text_lifetime is not None:
+                text_lifetime.clear()
             # LIFO: drain background work before its stores; release the
             # service lock last, even if an earlier close reports an error.
             with ExitStack() as shutdown:
                 shutdown.callback(wb.owner.close)
+                if text_pin is not None:
+                    # Called only AFTER shared SQLite stores closed, BEFORE the
+                    # separate Workbench instance lock is released (LIFO).
+                    shutdown.callback(text_pin.close)
                 if store is not None and hasattr(store, "close"):
                     shutdown.callback(store.close)
                 if actions is not None:

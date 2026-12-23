@@ -99,14 +99,22 @@ jobs:
                   raise SystemExit("Expected native X11 Tk")
           finally:
               root.destroy()
-          suite = unittest.defaultTestLoader.loadTestsFromNames([
-              "evidence.desktop.test_ordinary_backup_chat_flow",
-              "evidence.desktop.test_ordinary_backup_preview_provider_tk",
-              "evidence.desktop.test_ordinary_backup_preview_session_tk",
-          ])
+          # Keep the known coverage in each group, but run new cases as well.
+          required = {
+              "evidence.desktop.test_ordinary_backup_chat_flow": 6,
+              "evidence.desktop.test_ordinary_backup_preview_provider_tk": 4,
+              "evidence.desktop.test_ordinary_backup_preview_session_tk": 10,
+          }
+          suite = unittest.TestSuite()
+          for module, minimum in required.items():
+              cases = unittest.defaultTestLoader.loadTestsFromName(module)
+              if cases.countTestCases() < minimum:
+                  raise SystemExit(f"Incomplete backup preview suite: {module} needs at least {minimum} tests")
+              suite.addTests(cases)
+          expected = suite.countTestCases()
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun != 17 or result.skipped:
-              raise SystemExit("Expected 17 passing backup preview tests and no skips")
+          if not result.wasSuccessful() or result.testsRun != expected or result.skipped:
+              raise SystemExit(f"Expected all {expected} discovered backup preview tests to pass without skips")
           PY
       - name: Verify offline attachment coverage and claim provenance
         timeout-minutes: 2

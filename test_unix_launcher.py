@@ -77,6 +77,18 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("python3 -m tkinter", note)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_native_text_host_marker_cannot_be_selected_through_an_alternate_server_mode(self):
+        from server import serve, _NATIVE_TEXT_STORE
+        for opts in ({"_native_text_store":True},{"_native_text_store":object()},
+                     {"_native_text_store":_NATIVE_TEXT_STORE,"unix_chat_model":object()},
+                     {"_native_text_store":_NATIVE_TEXT_STORE,"mobile_loopback":object()},
+                     {"_native_text_store":_NATIVE_TEXT_STORE,"desktop_outbound":object()},
+                     {"_native_text_store":_NATIVE_TEXT_STORE,"model":"other"},
+                     {"_native_text_store":_NATIVE_TEXT_STORE,"enable_file_watch":True}):
+            with self.subTest(opts=opts), self.assertRaisesRegex(ValueError,"普通本机窗口"):
+                serve(self.db,0,**opts)
+            self.assertFalse(self.db.exists())
+
     def test_python_below_required_version_exits_before_project_imports(self):
         error = StringIO()
         with patch.object(launcher.sys, "version_info", (3, 10)), redirect_stderr(error):
@@ -215,8 +227,8 @@ class NativeLaunchTest(unittest.TestCase):
             signal.signal(signal.SIGTERM, lambda *_: third_party.append("bad"))
             return widgets
 
-        def send_from_mainloop(root, port):
-            window = real_window(root, port)
+        def send_from_mainloop(root, port, **opts):
+            window = real_window(root, port, **opts)
             listener.append(port)
 
             def terminate():
@@ -262,8 +274,8 @@ class NativeLaunchTest(unittest.TestCase):
         errors = []
 
         def launch_once(reopen):
-            def capture(root, port):
-                app = real_window(root, port)
+            def capture(root, port, **opts):
+                app = real_window(root, port, **opts)
                 observed["port"] = port
                 limit = time.monotonic() + 12
                 if reopen:
