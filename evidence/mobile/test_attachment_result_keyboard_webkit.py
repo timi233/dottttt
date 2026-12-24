@@ -1,0 +1,194 @@
+"""Actual private WebKitGTK paired phone UI; result-focused keyboard controls.
+
+Run through the existing disposable isolated X11/TLS harness. No true handset,
+provider inference, external network, real files, or automatic resend.
+"""
+from contextlib import ExitStack
+from ctypes import CDLL, c_char_p, c_int, c_ulong, c_void_p
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Lock
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
+from mobile_first_party_attachment_protocol import ATTACHMENT_RESULT_READ_ROUTE as READ, ATTACHMENT_UPLOAD_ROUTE as UPLOAD
+from mobile_first_party_chat import SEND_ROUTE
+from mobile_first_party_host import LoopbackAttachmentBatch, open_first_party_mobile_host
+from mobile_loopback_text_provider import LoopbackMobileTextProvider
+from test_mobile_local_provider_composed import _synthetic_provider
+
+
+OPEN='#attachment-open-result'
+FIELDS='#attachment-result-fields'
+
+
+class KeyboardPhone(fixture.TouchWindow):
+    def __init__(self, stack, cert):
+        super().__init__(stack,cert)
+        x11, xt=CDLL('libX11.so.6'), CDLL('libXtst.so.6')
+        d=bind(x11,'XOpenDisplay',c_void_p,c_char_p)(None)
+        assert d
+        stack.callback(bind(x11,'XCloseDisplay',c_int,c_void_p),d)
+        code=bind(x11,'XKeysymToKeycode',c_int,c_void_p,c_ulong)(d,0xff09)
+        press=bind(xt,'XTestFakeKeyEvent',c_int,c_void_p,c_int,c_int,c_ulong)
+        sync=bind(x11,'XSync',c_int,c_void_p,c_int)
+        def tab():
+            assert press(d,code,1,0) and press(d,code,0,0)
+            sync(d,0);self.spin(.12)
+        self.tab=tab
+
+    def reachable(self, selector):
+        # Measure the actual scrolled viewport and hit-testing, not just the
+        # document scrollWidth (an overflow-clipped control can still be lost).
+        item='document.querySelector('+json.dumps(selector)+')'
+        self.act(item+'.scrollIntoView({block:"center",inline:"nearest"})')
+        self.spin(.12)
+        self.expect('(()=>{const e='+item+',r=e.getBoundingClientRect();'
+                    +'const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);'
+                    +'return r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight'
+                    +'&&e.contains(hit)&&!e.hidden&&!e.disabled})()', 'reachable ' + selector)
+
+    def focus_name(self):
+        self.act("document.title='focus:'+document.activeElement.tagName+':'+document.activeElement.id")
+        self.spin(.05)
+        value=self._title(self.view)
+        return value.decode() if value else ''
+
+
+class ResultKeyboardUX(unittest.TestCase):
+    setUp = fixture.PhoneUX.setUp
+    counts = fixture.PhoneUX.counts
+
+    def test_retry_focus_and_late_result_do_not_steal_keyboard(self):
+        task=self.work.new({'instruction':'查原文字段：编号','expected':1})['batch_id']
+        self.work.link_chat_task(self.shared,{'task_id':task})
+        with ExitStack() as stack:
+            folder=Path(stack.enter_context(TemporaryDirectory()))
+            path=folder/'合成.txt';path.write_text('编号：本地-003\n',encoding='utf-8')
+            port,model=stack.enter_context(_synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(
+                enabled=True,assistant=self.app,workbench=self.work,thread_id=self.shared,
+                local_model=LoopbackMobileTextProvider('synthetic',port,enabled=True,timeout_seconds=12),
+                cert_file=self.cert,key_file=self.key,verify_private_directory=lambda _:True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task,1),confirm_loopback_attachments=True))
+            real_emit=host._server._emit
+            seen,lock=[],Lock()
+            fault={'drop':False,'hold':False}
+            held,release=Event(),Event()
+            stack.callback(release.set)
+            def emit(conn,target,reply,body):
+                with lock:
+                    seen.append(target)
+                    drop=target==READ and reply.status==200 and fault['drop']
+                    hold=target==READ and reply.status==200 and fault['hold']
+                if hold:
+                    held.set()
+                    if not release.wait(8):
+                        return
+                if drop:
+                    conn.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{')
+                    return
+                return real_emit(conn,target,reply,body)
+            stack.enter_context(patch.object(host._server,'_emit',new=emit))
+            def counts():
+                with lock:
+                    return seen.count(READ),seen.count(UPLOAD),seen.count(SEND_ROUTE)
+            b=KeyboardPhone(stack,self.cert)
+            b.size(320,568)
+            b.navigate(host.origin+'/mobile/pair/')
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length",'pair ready')
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable('#invite');b.reachable('#claim-action')
+            invite=host.pairing.new_invitation(confirmed=True)
+            b.act("const e=document.querySelector('#invite');e.value="+json.dumps(invite.secret)+";e.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.activate('#claim-action')
+            b.expect("document.querySelector('#compare-step:not([hidden])')?.getClientRects().length",'pair compare')
+            comparison=host.pairing.snapshot().comparison
+            b.expect("document.querySelector('#comparison-code').textContent==="+json.dumps(comparison.code),'exact compare')
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable('#redeem-action');b.reachable('#reset-action')
+            self.assertTrue(host.pairing.approve(comparison,comparison.code))
+            b.activate('#redeem-action')
+            b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'",'paired no default grant')
+            phone,=host.pairing.snapshot().phones
+            owner=host.attachment_controls
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertTrue(owner.grant(phone,confirmed=True))
+            b.activate('#connection-action')
+            b.expect("document.querySelector('#attachment-choose')?.getClientRects().length",'attachment grant')
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable('#connection-action');b.reachable('#attachment-choose')
+            b.pick([path])
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable('#attachment-cancel');b.reachable('#attachment-upload')
+            b.activate('#attachment-upload')
+            b.expect("document.querySelector('#attachment-status').textContent.includes('电脑已收齐')",'one real upload')
+            until=monotonic()+6
+            while self.counts(task)!=(1,1,1,1) and monotonic()<until:b.spin(.05)
+            self.assertEqual(self.counts(task),(1,1,1,1))
+            self.assertTrue(owner.grant_result(phone,confirmed=True))
+            b.activate('#connection-action')
+            visible='document.querySelector('+json.dumps(OPEN)+')'
+            fields='document.querySelector('+json.dumps(FIELDS)+')'
+            b.expect(visible+".getClientRects().length && "+visible+".textContent==='查看结果'",'result ready')
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable(OPEN)
+            b.size(320,568)
+            # Actual HTTP response lost after server computed the exact result.
+            with lock: fault.update(drop=True,hold=True)
+            b.activate(OPEN)
+            self.assertTrue(held.wait(2))
+            # Hold an actual response long enough for a native disabled focus
+            # change to be observable, rather than relying on fast-I/O timing.
+            b.spin(.25)
+            b.expect(visible+".getAttribute('aria-disabled')==='true' && !"+visible+".disabled"
+                     +" && document.activeElement==="+visible, 'pending read retains keyboard focus')
+            b.enter()
+            self.assertEqual(counts(),(1,1,0))
+            release.set()
+            b.expect(visible+".textContent==='重新查看结果' && !"+fields+".children.length",'read-only retry')
+            self.assertEqual(counts(),(1,1,0))
+            self.assertEqual(b.focus_name(),'focus:BUTTON:attachment-open-result',
+                             'keyboard retry lost its original focus')
+            for w,h in ((320,568),(375,667),(390,844)):
+                b.size(w,h);b.reachable(OPEN)
+            with lock: fault.update(drop=False,hold=False)
+            b.enter()  # exact same already focused button: no JS re-focus
+            b.expect(fields+".textContent.includes('本地-003') && document.activeElement.id==='attachment-result-title'",'keyboard retry read result')
+            self.assertEqual(counts(),(2,1,0))
+            # Fresh page displays no old result until an explicit read.
+            b.navigate(host.origin+'/mobile/chat/')
+            b.expect(visible+".getClientRects().length && !"+fields+".children.length",'fresh result entry')
+            held.clear();release.clear()
+            with lock: fault['hold']=True
+            b.activate(OPEN)
+            self.assertTrue(held.wait(2))
+            b.expect(visible+".getAttribute('aria-disabled')==='true' && !"+visible+".disabled"
+                     +" && document.activeElement==="+visible, 'pending action retains focus')
+            b.enter()  # a second keypress while pending must not repeat the read
+            self.assertEqual(counts(),(3,1,0))
+            # Move deliberately to an unrelated help control by physical Tab.
+            # The exact read should not steal that user's later keyboard focus.
+            for _ in range(10):
+                b.tab()
+                if b.focus_name().startswith('focus:SUMMARY:'):break
+            b.expect("document.activeElement.tagName==='SUMMARY'",'user selected help during delayed read')
+            release.set()
+            b.expect(fields+".textContent.includes('本地-003')",'late result displayed')
+            self.assertTrue(b.focus_name().startswith('focus:SUMMARY:'),'late result stole unrelated keyboard focus')
+            self.assertEqual(counts(),(3,1,0))
+            # Owner revoke removes disclosure and requires a new explicit
+            # grant; a fresh read-only reachability check never resends files.
+            self.assertTrue(owner.revoke_result(phone,confirmed=True))
+            b.activate('#connection-action')
+            b.expect("document.querySelector('#attachment-result').hidden && !"+fields+".children.length",'result grant revoked')
+            self.assertEqual(counts(),(3,1,0))
+            b.reachable('#connection-action')
+
+
+if __name__=='__main__':
+    unittest.main()

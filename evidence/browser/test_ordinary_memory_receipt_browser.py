@@ -17,7 +17,7 @@ from time import monotonic, sleep
 
 from playwright.sync_api import expect, sync_playwright
 
-from assistant_store import memory_match
+from assistant_store import memory_create_id, memory_match
 from test_memory_snapshot_browser import BASE, NOTES, ROOT, DesktopClient, change_memory, memory_rows
 
 
@@ -141,7 +141,7 @@ def ordinary_web(browser, port, width):
     page = context.new_page()
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("request", lambda r: writes.append(r.post_data_json)
-            if r.method == "POST" and r.url == origin + NOTES else None)
+            if r.method == "POST" and r.url in (origin + NOTES, origin + NOTES + "/once") else None)
     try:
         assert page.goto(origin + "/assistant").status == 200
         expect(page.locator("#mode")).to_have_text("离线模式")
@@ -270,18 +270,21 @@ def late_save_preserves_next_draft(browser, work):
             held.append(route)
             page.evaluate("window.__qaMemoryPostHeld = true")
 
-        page.route(origin + NOTES, hold_post, times=1)
+        page.route(origin + NOTES + "/once", hold_post, times=1)
         field.fill(OLD)
         save.click()
         page.wait_for_function("window.__qaMemoryPostHeld === true", timeout=6000)
         route, = held
-        assert route.request.method == "POST" and route.request.post_data_json == {"text": OLD}
+        payload = route.request.post_data_json
+        assert route.request.method == "POST" and set(payload) == {"text","request_id","creation_epoch"}
+        assert payload["text"] == OLD and payload["creation_epoch"] == local.request(BASE)["memory_create_epoch"]
+        exact_id = memory_create_id(payload["creation_epoch"],payload["request_id"])
         response = route.fetch(max_redirects=0, timeout=6000)
         try:
             status, content_type, body = response.status, response.headers["content-type"], response.body()
         finally:
             response.dispose()
-        assert status == 200 and json.loads(body)["text"] == OLD
+        assert status == 200 and json.loads(body)["text"] == OLD and json.loads(body)["id"] == exact_id
         # The actual write has committed, but the browser has not received it.
         field.fill(EDIT)
         disabled_during_save = save.is_disabled()
@@ -292,11 +295,15 @@ def late_save_preserves_next_draft(browser, work):
         expect(page.locator("#notice")).to_have_text("上一条记忆已保存。输入框里的内容尚未保存。")
         assert disabled_during_save
         expect(save).to_be_enabled()
-        assert writes == [{"text": OLD}], "typing must not enqueue the next draft"
+        assert writes == [payload], "typing must not enqueue the next draft"
         save.click()
         memory_rows(page, [EDIT, OLD])
         expect(field).to_have_value("")
-        assert writes == [{"text": OLD}, {"text": EDIT}]
+        first, second = writes
+        assert first == payload and set(second) == set(first) and second["text"] == EDIT
+        assert first["request_id"] != second["request_id"] and first["creation_epoch"] == second["creation_epoch"]
+        assert [row["id"] for row in local.request(BASE)["memory"]] == [
+            memory_create_id(second["creation_epoch"],second["request_id"]), exact_id]
     with ordinary_app(work, 2) as port:
         assert [row["text"] for row in DesktopClient(port).request(BASE)["memory"]] == [EDIT, OLD]
 

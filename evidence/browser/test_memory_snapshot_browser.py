@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from assistant_store import memory_match
+from assistant_store import memory_create_id, memory_match
 from assistant_api import SYSTEM
 from assistant_desktop import AssistantAPI as DesktopClient, BASE, thread_path
 from server import ThreadingHTTPServer
@@ -137,7 +137,7 @@ def memory_page(browser, port):
     page = ui.new_page()
     page.on("pageerror", lambda _error: errors.append(True))
     page.on("request", lambda r: writes.append(r.post_data_json) if r.method == "POST"
-            and r.url == origin + NOTES else None)
+            and r.url in (origin + NOTES, origin + NOTES + "/once") else None)
     try:
         response = page.goto(origin + "/assistant")
         assert response.status == 200
@@ -233,8 +233,10 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
                 release.set()
             ready = inflight.result(timeout=8)
             assert ready["turn"]["state"] == "complete" and ready["messages"][-1]["text"] == REPLIES[A1]
-        assert writes == [{"text": OLD}, {"id": old["id"], "text": EDITED,
-                                          "if_match": memory_match(old["id"], OLD)}]
+        creation, change = writes
+        assert set(creation) == {"text","request_id","creation_epoch"} and creation["text"] == OLD
+        assert memory_create_id(creation["creation_epoch"],creation["request_id"]) == old["id"]
+        assert change == {"id": old["id"], "text": EDITED,"if_match": memory_match(old["id"], OLD)}
 
         select_and_send(page, TITLE_B, B1)
         first, second = capture()

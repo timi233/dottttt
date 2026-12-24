@@ -116,9 +116,13 @@ class NativeTextEntry:
 
     def _can_manage(self):
         a = self.app
+        # Before a first conversation is selected, target management is still
+        # useful with a typed, unsent draft. It never prepares or authorizes a turn.
         return (self.preferences is not None and not self.closed and self.running is None
-                and "send" not in a.active and a.root.winfo_viewable() and a.tabs.select() == str(a.chat_tab)
-                and not self._raw().strip())
+                and not ({"send", "create"} & a.active)
+                and a.root.winfo_viewable() and a.tabs.select() == str(a.chat_tab)
+                and (not self._raw().strip() or
+                     (a.chat_id is None and None not in a.unacknowledged_turns)))
 
     def sync(self):
         if self.closed:
@@ -173,6 +177,8 @@ class NativeTextEntry:
         self._label("本机模型目标 · 仅文字聊天" if self._managing else "这一条文字要发给哪个本机模型？")
         self._label("记住目标仅预填名称和端口，不授权发送。普通「发送」仍离线。" if self.preferences is not None
                     else "本次仅临时选择模型；不会修改普通聊天或附件设置。")
+        if self._managing and a.chat_id is None and self._raw().strip():
+            self._label("原草稿仍保留。先新建会话，再核对本条发送；这里不会发送或连接模型。")
         self._pref_changed = False
         self._pref_view = self._read_preference()
         saved = self._saved_target(self._pref_view)

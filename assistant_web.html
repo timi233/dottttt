@@ -116,16 +116,16 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="stack" role="status" aria-live="polite" aria-atomic="true"><p id="memLookupStatus" class="memory-lookup-response"></p>
 <p id="memLookupValue" class="memory-lookup-value wrap" tabindex="0" hidden></p></div>
 </form>
-<form id="memForm" class="stack"><label for="memText" class="fieldlabel">要记住的内容</label>
+<form id="memForm" class="stack" autocomplete="off"><label for="memText" class="fieldlabel">要记住的内容</label>
 <input id="memText" maxlength="1000" required aria-describedby="memTagHint" placeholder="例如：周报用中文写">
 <p id="memTagHint" class="meta wrap">想以后按标签查？可以保存或编辑成 <code>记忆[来信称呼]：小张</code>，查询时只填「来信称呼」。普通记忆不用加标签。</p>
-<button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
+<button type="submit" class="quiet">保存记忆</button></form><section id="memoryReviewPending" class="proposal-help" hidden><p id="memoryReviewStatus" role="status"></p><p class="meta">原记忆编号：<code id="memoryReviewId"></code></p><div class="line"><button type="button" id="memoryReviewCheck" class="quiet">仅核对原记忆</button><button type="button" id="memoryReviewForget" class="quiet">停止本次核对</button></div></section><ul id="memory" class="recordlist"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
 <details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
-const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,inline_attachments_enabled:false,ready:false};
+const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},memory_create_epoch:null,model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,inline_attachments_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
 let renderedHistory=null;
 const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
@@ -2015,11 +2015,15 @@ function draw(){
  if(scheduled&&!done)row.append(btn('撤回提醒',()=>cancelReminder(r),'danger'));li.append(row)});
  records('memory',state.memory,'还没有保存的记忆。',(li,r)=>{
   const old=textOf(r),id=r.id;
+  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
   li.append(tag('p',old));const row=tag('div',null,'line');
+  if(memoryPointer?.id===id){row.append(tag('small','保存回执待核对 · 以上为当前记录；先核对或明确停止核对再编辑、删除。'));li.append(row);return}
   row.append(btn('编辑记忆',()=>{
+   if(memoryPointer?.id===id)return;
    const text=prompt('修改这条本机记忆',old)?.trim();
    if(text&&text!==old)void changeMemory(id,old,{text},'记忆已更新。');
   }),btn('删除记忆',()=>{
+   if(memoryPointer?.id===id)return;
    if(confirm('删除这条本机记忆？\n\n'+old))void changeMemory(id,old,{delete:true},'记忆已删除。');
   },'danger'));li.append(row);
  });
@@ -2029,17 +2033,24 @@ function draw(){
  $('createReceiptHelp').hidden=!needsThreadChoice;
  $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();
+ renderChatFiles();renderChatResume();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
  let d;
  try{d=await api('',undefined,signal)}catch(error){if(rev===version)throw error;return}
  if(rev!==version)return;
+ const memoryAt=memoryPointer,memoryListUsable=usableMemoryOverview(d.memory);
+ let memoryObservation=null;
+ if(memoryAt&&memoryListUsable){
+  const row=d.memory.find(note=>note.id===memoryAt.id);
+  memoryObservation={present:!!row,stamp:row?.created_at,matching:!!row&&await exactMemoryReceipt(memoryAt,row)};
+  if(rev!==version||memoryPointer!==memoryAt)return;
+ }
  const pendingAt=followupPointer;
  if(pendingAt){
   const observed=await observePendingFollowup(d,pendingAt);
-  if(rev!==version||followupPointer!==pendingAt)return;
+  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
   if(observed&&!pendingFollowupObserved){pendingFollowupObserved=observed;renderKey=''}
   if(observed&&pairIdentity(pendingFollowupObserved,observed)&&pairCurrent(d,observed)&&
      (!pendingFollowupLatest||pairForward(pendingFollowupLatest,observed)))pendingFollowupLatest=observed;
@@ -2057,9 +2068,22 @@ async function refresh(signal){
   if(k==='drafts'&&draftChecks.size){
    next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
   }
-  if(k==='memory'&&state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
+  if(k==='memory'){
+   if(!memoryListUsable)continue; // malformed/missing overview is not deletion evidence
+   if(state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
+   if(memoryObservation&&memoryPointer===memoryAt){
+    memoryObserved=true;
+    if(memoryObservation.present){
+     if(!memoryObservation.matching||memorySeen&&memorySeenStamp!==memoryObservation.stamp)memoryConflictWitness=true;
+     if(!memorySeen)memorySeenStamp=memoryObservation.stamp;
+     memorySeen=true;
+    }
+    else if(memorySeen)memoryDeletionWitness=true;
+   }
+  }
   state[k]=next;
  }
+ state.memory_create_epoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
  const proposalsWereEnabled=state.chat_proposals_enabled;
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
@@ -2080,7 +2104,141 @@ async function refresh(signal){
   await select(t?idOf(t):null);
  }
 }
+// A memory is mutable/deletable: one-shot creation, then current-row
+// verification only. Never use a saved pointer or an old service epoch to POST.
+const memoryArea='memory',memoryCreateLock='memory:new';
+function loadMemoryPointer(){
+ try{
+  const item=JSON.parse(sessionStorage.getItem(reviewKey(memoryArea))||'null');
+  return item&&Object.keys(item).sort().join(',')==='digest,epoch,id,kind'&&item.kind===memoryArea&&
+   isTaskId(item.id)&&isTaskId(item.epoch)&&validDigest(item.digest)?item:null;
+ }catch{return null}
+}
+let memoryPointer=loadMemoryPointer(),memoryCreateNote='',memoryObserved=false,
+ memorySeen=false,memorySeenStamp=null,memoryConflictWitness=false,memoryDeletionWitness=false;
+const memoryProjection=(item,text)=>[memoryArea,item.epoch,item.id,text];
+function paintMemoryPointer(){
+ const item=memoryPointer,busy=pending.has(memoryCreateLock),changed=item&&state.ready&&item.epoch!==state.memory_create_epoch;
+ $('memoryReviewPending').hidden=!item;
+ $('memoryReviewId').textContent=item?.id??'';
+ $('memoryReviewStatus').textContent=item?(memoryCreateNote||
+  '保存尚未核实。列表显示当前记忆，核对只读原编号；刷新后只保留编号和摘要，不保留正文。')+
+  (changed?' 本机服务已经变化；原编号只用于读取，不会重新保存。':''):'';
+ $('memoryReviewCheck').disabled=busy;
+ $('memoryReviewForget').disabled=busy;
+}
+function noteMemoryCreate(text){memoryCreateNote=text;paintMemoryPointer();say(text)}
+function saveMemoryPointer(item){
+ try{sessionStorage.setItem(reviewKey(memoryArea),JSON.stringify(item))}catch{return false}
+ memoryPointer=item;memoryCreateNote='';memoryObserved=memorySeen=memoryConflictWitness=memoryDeletionWitness=false;memorySeenStamp=null;return true;
+}
+function clearMemoryPointer(){
+ try{sessionStorage.removeItem(reviewKey(memoryArea))}catch{/* a stale pointer can only be read */}
+ memoryPointer=null;memoryCreateNote='';memoryObserved=memorySeen=memoryConflictWitness=memoryDeletionWitness=false;memorySeenStamp=null;
+}
+function usableMemoryOverview(rows){
+ // Do not hide valid live records on partial/malformed overviews, and
+ // require unambiguous row IDs for absence evidence. Legacy displayable
+ // row IDs/content still work; stricter exact receipt checks apply below.
+ return Array.isArray(rows)&&rows.every(row=>row&&Object.keys(row).sort().join(',')==='created_at,id,text'&&
+  typeof row.id==='string'&&row.id.length>0&&row.id.length<=128&&typeof row.text==='string'&&
+  row.text.trim().length>0&&reminderTime(row.created_at))&&
+  new Set(rows.map(row=>row.id)).size===rows.length;
+}
+function exactMemoryRowValid(row){
+ return !!row&&Object.keys(row).sort().join(',')==='created_at,id,text'&&isTaskId(row.id)&&
+  typeof row.text==='string'&&row.text.length>0&&row.text.length<=1000&&row.text===row.text.trim()&&
+  !row.text.includes('\0')&&reminderTime(row.created_at);
+}
+function sameCurrentMemory(row,receipt){
+ return exactMemoryRowValid(row)&&row.id===receipt.id&&row.text===receipt.text&&row.created_at===receipt.created_at;
+}
+async function exactMemoryReceipt(item,row){
+ if(!exactMemoryRowValid(row)||row.id!==item.id)return false;
+ try{return await reviewDigest(JSON.stringify(memoryProjection(item,row.text)))===item.digest}catch{return false}
+}
+function acceptMemoryCreate(item,row){
+ if(memoryPointer!==item||memoryDeletionWitness||memoryConflictWitness)return false;
+ // A credible disappearance after observation, or different current body,
+ // is a denial witness. Subsequent matching-looking stale overviews cannot
+ // undo it. Still display the current live list; explicit stop is safe.
+ // If any current overview was observed while this pointer was pending,
+ // a delayed receipt cannot restore a missing/deleted/edited note. Never
+ // keep a historical creation row over a subsequent current overview.
+ const matches=state.memory.filter(note=>note?.id===item.id);
+ if((memoryObserved||matches.length)&&
+    (matches.length!==1||!sameCurrentMemory(matches[0],row)))return false;
+ ++version;
+ state.memory=matches.length?state.memory.map(note=>note.id===item.id?row:note):[row,...state.memory];
+ clearMemoryPointer();invalidateMemoryLookup();renderKey='';draw();return true;
+}
+async function memoryCreateOperation(form,text,checking){
+ if(pending.has(memoryCreateLock))return;
+ if(!checking&&memoryPointer){say('先只读核对原记忆编号；没有重新保存。');return}
+ if(checking&&!memoryPointer)return;
+ const field=$('memText'),original=field.value,submit=form.querySelector('button[type="submit"]'),label=submit.textContent;
+ let edited=false,item=memoryPointer,requestId,epoch=state.memory_create_epoch;
+ const changed=()=>{edited=true};
+ pending.add(memoryCreateLock);++memoryWrites;invalidateMemoryLookup();
+ field.addEventListener('input',changed);submit.disabled=true;submit.textContent=checking?'正在核对…':'正在保存…';paintMemoryPointer();
+ try{
+  if(!checking){
+   if(!isTaskId(epoch)){say('请刷新并连接支持精确记忆回执的本机服务。未新增记忆。');return}
+   let id,digest;
+   try{
+    requestId=crypto.randomUUID().replace(/-/g,'');
+    id=(await reviewDigest('dottttt.manual-memory-create.v1\0'+epoch+'\0'+requestId)).slice(0,32);
+    digest=await reviewDigest(JSON.stringify(memoryProjection({epoch,id},text)));
+   }catch{}
+   if(!isTaskId(requestId)||!isTaskId(id)||!validDigest(digest)||state.memory.some(row=>row.id===id)){
+    say('无法生成一次性记忆编号；本次未保存。');return
+   }
+   if(epoch!==state.memory_create_epoch){say('本机服务已变化，未新增记忆；请刷新后重新确认。');return}
+   item={kind:memoryArea,epoch,id,digest};
+   if(!saveMemoryPointer(item)){say('浏览器无法保留核对编号；本次未保存。');return}
+   ++version;renderKey='';draw();
+  }
+  noteMemoryCreate(checking?'正在只读核对当前原记忆，不会重新保存。':'正在等待一次性保存回执，不会重复提交。');
+  let receipt;
+  try{receipt=checking?await actionRequest('/memory/'+encodeURIComponent(item.id)):
+   await actionRequest('/memory/once',{text,request_id:requestId,creation_epoch:epoch})}
+  catch{
+   noteMemoryCreate(checking?'尚不能核实原记忆是否仍存在且正文一致。没有重新保存。':
+    '记忆保存未确认。原输入仍保留；请只读核对原编号，不要重复保存。');
+   void refresh().catch(()=>{});return
+  }
+  if(memoryPointer!==item||!await exactMemoryReceipt(item,receipt)){
+   noteMemoryCreate('原记忆回执与编号或原文摘要不匹配；尚不能核实是否存在且正文一致。没有重新保存。');
+   void refresh().catch(()=>{});return
+  }
+  let sameEditor=!checking;
+  if(checking&&text)try{sameEditor=await reviewDigest(JSON.stringify(memoryProjection(item,text)))===item.digest}catch{}
+  if(!acceptMemoryCreate(item,receipt)){
+   noteMemoryCreate('原记忆当前列表可能已变更或删除。此次回执未确认，不恢复旧记录；可停止核对后处理当前记录。');
+   void refresh().catch(()=>{});return
+  }
+  let success=checking?'已核对：原编号的记忆在读取时存在，正文一致。':'记忆已保存。';
+  if(sameEditor&&!edited&&field.value===original)field.value='';
+  else if(field.value.trim())success=checking?success+' 输入框里的内容尚未保存。':'上一条记忆已保存。输入框里的内容尚未保存。';
+  say(success);
+  const rev=++memoryReceipt;
+  void refresh().catch(()=>{
+   if(rev===memoryReceipt&&$('notice').textContent===success)say(success+' 其他变化暂未核对，请稍后刷新。');
+  });
+ }finally{
+  field.removeEventListener('input',changed);submit.disabled=false;submit.textContent=label;
+  pending.delete(memoryCreateLock);$('memLookupRun').disabled=--memoryWrites>0;paintMemoryPointer();
+ }
+}
+$('memoryReviewCheck').onclick=()=>void memoryCreateOperation($('memForm'),$('memText').value.trim(),true);
+$('memoryReviewForget').onclick=()=>{
+ if(!memoryPointer||pending.has(memoryCreateLock)||
+    !confirm('仅停止本次核对，不会删除或重新保存任何记忆。之后可以正常修改当前记录；另建同内容可能重复。确定吗？'))return;
+ clearMemoryPointer();++version;renderKey='';draw();paintMemoryPointer();
+ say('已停止核对；没有删除或重新保存记忆。');void refresh().catch(()=>{});
+};
 async function changeMemory(id,old,change,success){
+ if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
  // Bind to the text the person reviewed, not a later background refresh.
  // Send a content digest rather than echoing the previous note on deletion.
  let digest;
@@ -2091,6 +2249,7 @@ async function changeMemory(id,old,change,success){
  }catch{
   say('浏览器无法核对原记忆，本次操作未发送。请使用新版浏览器或桌面端。');return;
  }
+ if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
  return act('memory',{id,...change,if_match:digest},success);
 }
 function applyMemoryReceipt(payload,receipt){
@@ -2103,6 +2262,9 @@ function applyMemoryReceipt(payload,receipt){
  draw();
 }
 async function act(path,payload,success,after){
+ if(path==='memory'&&(!payload.id||memoryPointer?.id===payload.id)){
+  say('请使用一次性保存，或先核对原记忆再修改。未提交。');return
+ }
  const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
  if(path==='memory'){++memoryWrites;invalidateMemoryLookup()}
  try{
@@ -2424,19 +2586,12 @@ $('memLookupLabel').oninput=()=>clearMemoryLookup();
 $('memLookupForm').onsubmit=e=>{e.preventDefault();void findMemory()};
 $('memPanel').ontoggle=()=>{if(!$('memPanel').open)clearMemoryLookup()};
 window.addEventListener('pagehide',()=>clearMemoryLookup());
-$('memForm').onsubmit=async e=>{
+$('memForm').onsubmit=e=>{
  e.preventDefault();
- const field=$('memText'),submit=e.currentTarget.querySelector('button[type="submit"]'),draft=field.value,text=draft.trim();
- if(!text||submit.disabled)return;
- let edited=false;
- const changed=()=>{edited=true};
- field.addEventListener('input',changed);submit.disabled=true;
- try{
-  await act('memory',{text},'记忆已保存。',()=>{
-   if(!edited&&field.value===draft)field.value='';
-   else if(field.value.trim())return '上一条记忆已保存。输入框里的内容尚未保存。';
-  });
- }finally{field.removeEventListener('input',changed);submit.disabled=false}
+ if(memoryPointer){say('先只读核对原记忆编号；没有重新保存。');return}
+ const text=$('memText').value.trim();
+ if(!text||text.length>1000||text.includes('\0')){say('请输入不超过 1000 字的有效记忆正文。');return}
+ void memoryCreateOperation(e.currentTarget,text,false);
 };
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
  if(title.trim()&&text.trim())void createReview(e.currentTarget,'actions',{title,text})};
@@ -2462,7 +2617,8 @@ $('remForm').onsubmit=e=>{e.preventDefault();
  void reminderOperation(e.currentTarget,payload,false)};
 
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
-paintReviewPointers();paintReminderPointer();paintFollowupPointer();
+paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
+if(memoryPointer)$('memPanel').open=true;
 if(followupPointer)$('followupPanel').open=true;
 if(reminderPointer)$('reminderPanel').open=true;
 for(const area of reviewAreas)if(reviewPointers[area])$(reviewPrefix(area)+'ReviewPending').closest('details').open=true;

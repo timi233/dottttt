@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
@@ -13,7 +14,9 @@ case "${1:-relay-draft}" in
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;
+  native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;

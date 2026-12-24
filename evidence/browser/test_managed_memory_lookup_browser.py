@@ -157,7 +157,8 @@ def state_and_owner_flow(browser, workspace, model_url):
         page.locator("#memPanel summary").click()
         page.locator("#memPanel summary").click()
         assert page.locator("#memLookupValue").text_content() == ""
-        assert all(path == NOTES for _, path, _ in sent)
+        assert all(path in (NOTES, NOTES+"/once") for _, path, _ in sent)
+        assert all(set(body) == {"text","request_id","creation_epoch"} for _, path, body in sent if path==NOTES+"/once")
         assert all(set(body) == {"lookup"} for _, _, body in sent if "lookup" in body)
         assert owner.request(BASE)["threads"] == before["threads"] == []
         assert all(not owner.request(BASE)[name] for name in ("actions", "drafts", "reminders", "followups", "alerts"))

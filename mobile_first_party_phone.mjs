@@ -255,6 +255,7 @@ function mountAttachmentPanel() {
     const retry = !!retryableResult();
     const visible = !!resultAllowed() || retry;
     const fields = resultUI['result-fields'];
+    const action = resultUI['open-result'];
     const focused = box.contains(document.activeElement);
     box.hidden = !visible;
     if (phase === 'done' && liveAccess() && !ui.panel.hidden && !message) {
@@ -264,16 +265,24 @@ function mountAttachmentPanel() {
     fields.replaceChildren();
     fields.hidden = true;
     if (!visible) {
-      resultUI['open-result'].hidden = true;
+      action.hidden = true;
+      action.disabled = false;
+      action.removeAttribute('aria-disabled');
       resultUI['result-status'].textContent = '';
       if (focused && !ui.panel.hidden) ui.status.focus({preventScroll: true});
       return;
     }
     const shown = !retry && disclosed && disclosed.generation === resultAccess?.generation
       && performance.now() < disclosed.deadline;
-    resultUI['open-result'].hidden = !!shown;
-    resultUI['open-result'].disabled = openingResult;
-    resultUI['open-result'].textContent = retry ? '重新查看结果' : '查看结果';
+    action.hidden = !!shown;
+    // Disabling a focused native button sends keyboard focus back to the
+    // document. Keep this exact action focused during its pending read;
+    // aria-disabled communicates the wait and the click guard prevents a
+    // second request. An unrelated focused control is never moved here.
+    action.disabled = openingResult && document.activeElement !== action;
+    if (openingResult) action.setAttribute('aria-disabled', 'true');
+    else action.removeAttribute('aria-disabled');
+    action.textContent = retry ? '重新查看结果' : '查看结果';
     resultUI['result-status'].textContent = shown
       ? '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
       : openingResult ? '正在核对授权…' : retry ? '结果暂未取回。连接恢复后点「重新查看结果」，只读取这一批的结果，不会重传附件。'
@@ -390,8 +399,12 @@ function mountAttachmentPanel() {
       if (!resultAllowed() || answer.kind !== 'ok' || !validResult(answer.payload, grant)) { clearResult(); return; }
       resultRetry = null;
       disclosed = {generation: grant.generation, deadline: grant.deadline, fields: answer.payload.fields};
+      const returnFocus = document.hasFocus() && document.activeElement === resultUI['open-result'];
       paintResult();
-      resultUI['result-title'].focus();
+      // The control is now hidden because its fields are visible. Advance
+      // focus only from that control, never steal it from a person who moved
+      // to the composer, help or other action while this read was in flight.
+      if (returnFocus) resultUI['result-title'].focus();
     } finally {
       if (resultRequest === current) {
         resultRequest = null;
@@ -402,7 +415,7 @@ function mountAttachmentPanel() {
     }
   }
 
-  resultUI['open-result'].addEventListener('click', () => { void syncResult(true); });
+  resultUI['open-result'].addEventListener('click', () => { if (!openingResult) void syncResult(true); });
 
   function clearFiles() {
     files = [];

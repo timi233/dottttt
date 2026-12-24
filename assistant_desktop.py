@@ -959,19 +959,31 @@ class AssistantWindow:
         self.history.pack(fill="both", expand=True, pady=7)
         self.proposal_frame = ttk.LabelFrame(conv, text="待确认 · 仅本机", padding=10)
         self.proposal_text = tk.StringVar()
-        ttk.Label(self.proposal_frame, textvariable=self.proposal_text, wraplength=490,
-                  justify="left").pack(anchor="w", fill="x")
+        # A valid follow-up can contain over two thousand characters. A
+        # wrapping Label requests the entire height and can clip both the
+        # review content and the confirm/reject controls off the pane.
+        self.proposal_body = ScrolledText(self.proposal_frame, width=1, height=4, wrap="word",
+                                          state="disabled", padx=4, pady=2,
+                                          takefocus=True, exportselection=False)
+        self.proposal_body.vbar.configure(takefocus=False)
+        self.proposal_body.bind("<Tab>", self.traverse_composer)
+        self.proposal_body.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            self.proposal_body.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        # Reserve the action row before allocating the bounded scroll area.
+        # Natural button widths leave room for a receipt check at small widths.
         actionbar = ttk.Frame(self.proposal_frame)
-        actionbar.pack(anchor="w", pady=(6, 0))
-        self.proposal_approve = ttk.Button(actionbar, text="确认创建",
+        actionbar.pack(side="bottom", anchor="w", pady=(6, 0))
+        self.proposal_body.pack(fill="both", expand=True)
+        self.proposal_approve = ttk.Button(actionbar, text="确认创建", width=0,
                                            command=lambda: self.decide_chat_proposal("approve"))
         self.proposal_approve.pack(side="left")
-        self.proposal_reject = ttk.Button(actionbar, text="不创建",
+        self.proposal_reject = ttk.Button(actionbar, text="不创建", width=0,
                                           command=lambda: self.decide_chat_proposal("reject"))
         self.proposal_reject.pack(side="left", padx=(6, 0))
-        self.proposal_check = ttk.Button(actionbar, text="核对本机记录", command=self.check_chat_proposal)
+        self.proposal_check = ttk.Button(actionbar, text="核对本机记录", width=0, command=self.check_chat_proposal)
         self.uncertain_proposals = {}
-        self.proposal_next = ttk.Button(actionbar, text="下一项", command=self.cycle_chat_proposal)
+        self.proposal_next = ttk.Button(actionbar, text="下一项", width=0, command=self.cycle_chat_proposal)
         self.proposal_next.pack(side="left", padx=6)
         self.chat_proposals = []
         self.proposal_index = 0
@@ -2286,7 +2298,10 @@ class AssistantWindow:
                     and self._pending_followup_create is None
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
-            if self.chat_id is None and self.thread_rows and not active_chat:
+            if (self.chat_id is None and self.thread_rows and not active_chat
+                    and "create" not in self.active and not self.compose.get("1.0", "end-1c")):
+                # Do not let a broad list preempt an unbound first draft, or
+                # outrun the exact receipt of an explicit new conversation.
                 self.activate(row_id(self.thread_rows[0]))
             elif explicit and self.chat_id and not active_chat:
                 self.load_history(self.chat_id)
@@ -2490,6 +2505,11 @@ class AssistantWindow:
                 if anchor is not None:
                     box.yview(anchor)
         self.mark_thread(reveal=not browsing)
+        # The model review gate depends on the actual selected row, not just
+        # chat_id. A fast history reply can run controls before this list.
+        entry = getattr(self, "_ordinary_native_text", None)
+        if entry is not None:
+            entry.sync()
 
     def mark_thread(self, *, reveal=True):
         self.threads.selection_clear(0, "end")
@@ -2647,7 +2667,16 @@ class AssistantWindow:
             lines.append(f"确认期限已过，没有创建{subject}。如仍需要，请发一条新的请求。")
         if len(self.chat_proposals) > 1:
             lines.append(f"第 {self.proposal_index + 1}／{len(self.chat_proposals)} 项")
-        self.proposal_text.set("\n".join(lines))
+        preview = "\n".join(lines)
+        self.proposal_text.set(preview)
+        # Keep the reader's position/selection on a same-record refresh.
+        # A different preview starts at the beginning, never omits the end.
+        if self.proposal_body.get("1.0", "end-1c") != preview:
+            self.proposal_body.configure(state="normal")
+            self.proposal_body.delete("1.0", "end")
+            self.proposal_body.insert("1.0", preview)
+            self.proposal_body.configure(state="disabled")
+            self.proposal_body.yview_moveto(0)
         self.proposal_next.configure(state="normal" if len(self.chat_proposals) > 1 else "disabled")
         if not self.proposal_frame.winfo_manager():
             self.proposal_frame.pack(side="bottom", fill="x", pady=(0, 8), after=self.compose)
@@ -2848,12 +2877,61 @@ class AssistantWindow:
     def new_thread(self):
         from tkinter import simpledialog
         title = simpledialog.askstring("新建会话", "会话标题：", parent=self.root, initialvalue="新会话")
-        if title and title.strip():
-            def created(doc):
-                self.activate(row_id(doc.get("thread", doc)))
-                self.refresh()
-            self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title.strip()}),
-                     created, notice="正在新建会话…")
+        if not title or not title.strip() or "create" in self.active:
+            return
+        title = title.strip()
+
+        def unbound_text():
+            return (self.chat_id is None and not self.attachment_drafts.get(None)
+                    and None not in self.attachment_pending and not self.attachment_resume_rows.get(None)
+                    and None not in self.unacknowledged_turns and not self._attachment_resume_dialog
+                    and "send" not in self.active)
+
+        # An explicitly created new conversation is a safe destination for the
+        # owner's *unsent* initial text, but no other history or attachment.
+        # Do not infer that an existing/list-discovered conversation is that destination.
+        draft = self.compose.get("1.0", "end-1c")
+        observed_threads = self.snapshot.get("threads")
+        first = bool(draft) and unbound_text()
+        if first and (not self._intro_snapshot_ok or not isinstance(observed_threads, list)):
+            self.status.set("尚未核对会话列表。首条草稿仍保留，请刷新后再新建会话。")
+            return
+        known_ids = {row_id(row) for row in self.thread_rows}
+        if first:
+            known_ids.update(row_id(row) for row in observed_threads)
+        visit = self._attachment_selection_revision
+
+        def created(doc):
+            row = doc.get("thread", doc) if isinstance(doc, dict) else None
+            if first:
+                try:
+                    stamp = row["created_at"]
+                    identifier = row["id"]
+                    confirmed = (isinstance(identifier, str) and re.fullmatch(r"[0-9a-f]{32}", identifier)
+                                 and identifier not in known_ids and row["title"] == title and isinstance(stamp, str) and stamp.endswith("+00:00")
+                                 and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    confirmed = False
+                if not confirmed:
+                    self.status.set("新会话尚未核对，首条草稿未移动，也未发送。")
+                    self.refresh()
+                    return
+                if (not unbound_text() or self._attachment_selection_revision != visit
+                        or self.compose.get("1.0", "end-1c") != draft
+                        or self.typed.get(identifier)):
+                    # The original view changed during the POST. Do not steal
+                    # the current selection or transfer a changed/unrelated draft.
+                    self.status.set("新会话已创建，输入状态已变化；未移动草稿，也未发送。")
+                    self.refresh()
+                    return
+                self.typed[identifier] = draft
+                self.activate(identifier)
+                self.typed.pop(None, None)
+            else:
+                self.activate(row_id(row))
+            self.refresh()
+        self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title}),
+                 created, notice="正在新建会话…")
 
     @staticmethod
     def traverse_composer(event, *, reverse=False):
