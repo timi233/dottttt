@@ -1460,7 +1460,7 @@ class AssistantWindow:
             summary = "附件任务 · " + _ATTACH_STATES[link[1]]
         else:
             summary = ("当前服务不支持直接附文件" if self.snapshot.get("inline_attachments_enabled") is not True
-                       else ("合为一条任务" if identifier else "新建会话后可加入附件"))
+                       else ("合为一条任务" if identifier else "先确认新会话，再选择文件"))
         self.attachment_summary.set(summary)
         show_link = bool(link and link[1] != "collecting")
         self._show_attachment_widget(self.attachment_link, show_link, side="right", padx=(5, 0))
@@ -1487,11 +1487,41 @@ class AssistantWindow:
         from ordinary_attachment_model_entry import ProductEntry
         return type(entry) is ProductEntry and entry.local_field_intake_ready(self)
 
-    def choose_chat_attachments(self):
+    def _can_start_attachment_thread(self):
+        # No file picker or preselected file may exist before a confirmed
+        # conversation. This is only an explicit shortcut to the title form.
+        return (self.chat_id is None and self._intro_snapshot_ok
+                and self.snapshot.get("inline_attachments_enabled") is True
+                and isinstance(self.snapshot.get("threads"), list)
+                and not self.threads.curselection()
+                and not ({"create", "send", "attach-read", "retry-turn"} & self.active)
+                and not self.attachment_drafts.get(None) and None not in self.attachment_pending
+                and not self.attachment_resume_rows.get(None)
+                and None not in self.unacknowledged_turns and not self._attachment_resume_dialog)
+
+    def _confirmed_first_picker_current(self, first):
+        identifier, visit, draft = first
+        return (self._thread_visit_current(identifier, visit)
+                and self.tabs.select() == str(self.chat_tab) and self.root.winfo_viewable()
+                and self.compose.get("1.0", "end-1c") == draft
+                and self.snapshot.get("inline_attachments_enabled") is True
+                and not ({"create", "send", "attach-read", "retry-turn"} & self.active)
+                and not self.attachment_drafts.get(identifier)
+                and identifier not in self.attachment_pending
+                and identifier not in self.unacknowledged_turns and not self._attachment_resume_dialog)
+
+    def choose_chat_attachments(self, *, _first_confirmed=None):
         from tkinter import filedialog
         identifier = self.chat_id
+        if identifier is None:
+            if (_first_confirmed is None and self._can_start_attachment_thread()
+                    and self.tabs.select() == str(self.chat_tab) and self.root.winfo_viewable()):
+                self.new_thread(attach_after=True)
+            return
         if (self.snapshot.get("inline_attachments_enabled") is not True
-                or not identifier or identifier in self.attachment_pending or {"send", "attach-read"} & self.active):
+                or identifier in self.attachment_pending or {"send", "attach-read"} & self.active):
+            return
+        if _first_confirmed is not None and not self._confirmed_first_picker_current(_first_confirmed):
             return
         if identifier not in self.attachment_drafts and len(self.attachment_drafts) >= ATTACHMENT_DRAFT_LIMIT:
             self.status.set("已有 8 个会话保留附件草稿，请先在原会话移除或提交。")
@@ -1501,6 +1531,9 @@ class AssistantWindow:
             parent=self.root, title="加入这条消息的原始文件",
             filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
         if not paths or self.chat_id != identifier:
+            return
+        if _first_confirmed is not None and not self._confirmed_first_picker_current(_first_confirmed):
+            self.status.set("新会话的输入或选择已变化，请重新打开附件选择器。没有读取文件。")
             return
         # A native chooser runs nested Tk callbacks. Returning to the same
         # conversation does not make an earlier picker selection current.
@@ -2033,7 +2066,10 @@ class AssistantWindow:
                                         state="normal" if chat_only_ready else "disabled")
         editable = self.chat_id is not None and not busy and not frozen
         can_attach = editable and self.snapshot.get("inline_attachments_enabled") is True
-        self.attach_button.configure(state="normal" if can_attach and len(items) < ATTACHMENT_LIMIT else "disabled")
+        start_attachment = self._can_start_attachment_thread()
+        self.attach_button.configure(
+            text="新建会话并加附件…" if self.chat_id is None else "＋ 附件",
+            state="normal" if (start_attachment or can_attach) and len(items) < ATTACHMENT_LIMIT else "disabled")
         self.attachment_remove.configure(state="normal" if editable and self._selected_attachment_key() is not None else "disabled")
         self.attachment_edit.configure(state="normal" if frozen and not busy else "disabled")
         self.attachment_resume.configure(state="normal" if editable and not self._attachment_resume_dialog
@@ -2874,10 +2910,20 @@ class AssistantWindow:
         if seen:
             archive.rendered(seen)
 
-    def new_thread(self):
+    def new_thread(self, *, attach_after=False):
         from tkinter import simpledialog
+        if attach_after:
+            if (not self._can_start_attachment_thread() or self.tabs.select() != str(self.chat_tab)
+                    or not self.root.winfo_viewable()):
+                return
+            original = (self._attachment_selection_revision, self.compose.get("1.0", "end-1c"))
         title = simpledialog.askstring("新建会话", "会话标题：", parent=self.root, initialvalue="新会话")
         if not title or not title.strip() or "create" in self.active:
+            return
+        if attach_after and (not self._can_start_attachment_thread()
+                or self.tabs.select() != str(self.chat_tab) or not self.root.winfo_viewable()
+                or original != (self._attachment_selection_revision, self.compose.get("1.0", "end-1c"))):
+            self.status.set("输入或会话已变化，未创建会话，也未打开文件选择器。")
             return
         title = title.strip()
 
@@ -2893,17 +2939,18 @@ class AssistantWindow:
         draft = self.compose.get("1.0", "end-1c")
         observed_threads = self.snapshot.get("threads")
         first = bool(draft) and unbound_text()
-        if first and (not self._intro_snapshot_ok or not isinstance(observed_threads, list)):
+        guarded = first or attach_after
+        if guarded and (not self._intro_snapshot_ok or not isinstance(observed_threads, list)):
             self.status.set("尚未核对会话列表。首条草稿仍保留，请刷新后再新建会话。")
             return
         known_ids = {row_id(row) for row in self.thread_rows}
-        if first:
+        if guarded:
             known_ids.update(row_id(row) for row in observed_threads)
         visit = self._attachment_selection_revision
 
         def created(doc):
             row = doc.get("thread", doc) if isinstance(doc, dict) else None
-            if first:
+            if guarded:
                 try:
                     stamp = row["created_at"]
                     identifier = row["id"]
@@ -2918,15 +2965,31 @@ class AssistantWindow:
                     return
                 if (not unbound_text() or self._attachment_selection_revision != visit
                         or self.compose.get("1.0", "end-1c") != draft
-                        or self.typed.get(identifier)):
+                        or self.typed.get(identifier)
+                        or (attach_after and (not self._can_start_attachment_thread()
+                            or self.tabs.select() != str(self.chat_tab) or not self.root.winfo_viewable()
+                            or identifier in self.attachment_drafts
+                            or identifier in self.attachment_pending))):
                     # The original view changed during the POST. Do not steal
                     # the current selection or transfer a changed/unrelated draft.
                     self.status.set("新会话已创建，输入状态已变化；未移动草稿，也未发送。")
                     self.refresh()
                     return
                 self.typed[identifier] = draft
+                if attach_after:
+                    # Render the exact validated creation receipt (not a
+                    # guessed list ID). Only now can a native picker be
+                    # tied to the same selected conversation; no file reads
+                    # or model/task requests happened during its creation.
+                    confirmed_row = {"id": identifier, "title": title, "created_at": stamp}
+                    rows = [confirmed_row, *(item for item in self.thread_rows if row_id(item) != identifier)]
+                    self.snapshot = {**self.snapshot, "threads": rows}
+                    self.refresh_thread_list(rows)
                 self.activate(identifier)
                 self.typed.pop(None, None)
+                if attach_after:
+                    self.choose_chat_attachments(_first_confirmed=(
+                        identifier, self._attachment_selection_revision, draft))
             else:
                 self.activate(row_id(row))
             self.refresh()

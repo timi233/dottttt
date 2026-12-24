@@ -262,48 +262,126 @@ def late_save_preserves_next_draft(browser, work):
         field = page.get_by_label("要记住的内容")
         save = page.get_by_role("button", name="保存记忆", exact=True)
         local = DesktopClient(port)
-        held = []
+        # Read the expected server epoch before deliberately withholding the
+        # browser's only POST. Do not spend its existing 12-second response
+        # budget on a second, unrelated whole-dashboard request.
+        initial = local.request(BASE)
+        assert initial["memory"] == []
+        epoch = initial["memory_create_epoch"]
+        target = origin + NOTES + "/once"
+        held, phases, statuses, failures = [], [], [], []
+        began = monotonic()
+
+        def mark(label):
+            if len(phases) < 32:
+                phases.append(f"{round((monotonic()-began)*1000)}ms:{label}")
+
+        def request(req):
+            if req.url == target and req.method == "POST":
+                mark("browser-request")
+
+        def received(reply):
+            if reply.url == target and reply.request.method == "POST":
+                if len(statuses) < 8:
+                    statuses.append(reply.status)
+                mark("browser-response")
+
+        def failed(req):
+            if req.url == target and req.method == "POST":
+                category = req.failure
+                if len(failures) < 8:
+                    failures.append(category if category in (
+                        "net::ERR_ABORTED", "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_FAILED",
+                        "net::ERR_FAILED") else "other-network-failure")
+                mark("browser-failed")
+
+        page.on("request", request)
+        page.on("response", received)
+        page.on("requestfailed", failed)
+        # Observe the original page fetch and its existing abort signal. No
+        # deadline, headers, promise outcome or response bytes are replaced.
+        # A late fixture assertion can distinguish a timed-out fetch from
+        # a rejected or missing browser response without logging note data.
+        page.evaluate("""target => {
+          const original=window.fetch, phases=[];
+          window.__qaMemoryCreateTiming=phases;
+          window.fetch=function(input,options){
+            if(typeof input!=='string'||new URL(input,location.href).href!==target||options?.method!=='POST')
+              return original.call(this,input,options);
+            const began=performance.now();
+            const note=label=>{if(phases.length<16)phases.push([Math.round(performance.now()-began),label])};
+            note('fetch-enter');
+            options.signal?.addEventListener('abort',()=>note('signal-aborted'),{once:true});
+            const result=original.call(this,input,options);
+            result.then(reply=>note('headers-'+reply.status),error=>
+              note(error?.name==='AbortError'?'AbortError':error?.name==='TypeError'?'TypeError':'other-fetch-error'));
+            return result;
+          };
+        }""", target)
 
         def hold_post(route):
-            # Signal interception only. Do no response I/O in this callback:
-            # the main test owns the real fetch, receipt and eventual delivery.
+            # Signal interception only. Do no response I/O or nested page
+            # evaluation in this callback: the main test owns the fetch.
             held.append(route)
-            page.evaluate("window.__qaMemoryPostHeld = true")
+            mark("route-held")
 
-        page.route(origin + NOTES + "/once", hold_post, times=1)
+        page.route(target, hold_post, times=1)
         field.fill(OLD)
-        save.click()
-        page.wait_for_function("window.__qaMemoryPostHeld === true", timeout=6000)
-        route, = held
-        payload = route.request.post_data_json
-        assert route.request.method == "POST" and set(payload) == {"text","request_id","creation_epoch"}
-        assert payload["text"] == OLD and payload["creation_epoch"] == local.request(BASE)["memory_create_epoch"]
-        exact_id = memory_create_id(payload["creation_epoch"],payload["request_id"])
-        response = route.fetch(max_redirects=0, timeout=6000)
         try:
-            status, content_type, body = response.status, response.headers["content-type"], response.body()
-        finally:
-            response.dispose()
-        assert status == 200 and json.loads(body)["text"] == OLD and json.loads(body)["id"] == exact_id
-        # The actual write has committed, but the browser has not received it.
-        field.fill(EDIT)
-        disabled_during_save = save.is_disabled()
-        assert [row["text"] for row in local.request(BASE)["memory"]] == [OLD]
-        route.fulfill(status=status, content_type=content_type, body=body)
-        memory_rows(page, [OLD])
-        expect(field).to_have_value(EDIT)
-        expect(page.locator("#notice")).to_have_text("上一条记忆已保存。输入框里的内容尚未保存。")
-        assert disabled_during_save
-        expect(save).to_be_enabled()
-        assert writes == [payload], "typing must not enqueue the next draft"
-        save.click()
-        memory_rows(page, [EDIT, OLD])
-        expect(field).to_have_value("")
-        first, second = writes
-        assert first == payload and set(second) == set(first) and second["text"] == EDIT
-        assert first["request_id"] != second["request_id"] and first["creation_epoch"] == second["creation_epoch"]
-        assert [row["id"] for row in local.request(BASE)["memory"]] == [
-            memory_create_id(second["creation_epoch"],second["request_id"]), exact_id]
+            began = monotonic()
+            end = began + 6
+            with page.expect_request(lambda req: req.url == target and req.method == "POST", timeout=6000):
+                save.click()
+            while not held and monotonic() < end:
+                page.wait_for_timeout(10)
+            route, = held
+            payload = route.request.post_data_json
+            assert route.request.method == "POST" and set(payload) == {"text","request_id","creation_epoch"}
+            assert payload["text"] == OLD and payload["creation_epoch"] == epoch
+            exact_id = memory_create_id(epoch,payload["request_id"])
+            mark("upstream-fetch")
+            response = route.fetch(max_redirects=0, timeout=6000)
+            try:
+                receipt = response.json()
+                assert response.status == 200 and receipt["text"] == OLD and receipt["id"] == exact_id
+                mark("upstream-committed-receipt")
+                # The actual server only returned this exact receipt after
+                # its write committed. The browser hasn't received it yet.
+                assert statuses == []
+                field.fill(EDIT)
+                disabled_during_save = save.is_disabled()
+                mark("next-draft-edited")
+                # Preserve the actual HTTP response/headers, and release
+                # promptly after the required input interaction. Verify the
+                # independent persisted row outside this held interval.
+                route.fulfill(response=response)
+                mark("route-fulfilled")
+            finally:
+                response.dispose()
+            memory_rows(page, [OLD])
+            expect(field).to_have_value(EDIT)
+            expect(page.locator("#notice")).to_have_text("上一条记忆已保存。输入框里的内容尚未保存。")
+            mark("confirmed-notice")
+            assert disabled_during_save
+            expect(save).to_be_enabled()
+            assert writes == [payload], "typing must not enqueue the next draft"
+            assert local.request(BASE)["memory"] == [receipt]
+            save.click()
+            memory_rows(page, [EDIT, OLD])
+            expect(field).to_have_value("")
+            first, second = writes
+            assert first == payload and set(second) == set(first) and second["text"] == EDIT
+            assert first["request_id"] != second["request_id"] and first["creation_epoch"] == second["creation_epoch"]
+            assert [row["id"] for row in local.request(BASE)["memory"]] == [
+                memory_create_id(second["creation_epoch"],second["request_id"]), exact_id]
+        except Exception as exc:
+            try:
+                wire = page.evaluate("window.__qaMemoryCreateTiming")
+            except Exception:
+                wire = "not observed"
+            exc.add_note(f"Held memory receipt phases={phases!r}; browser statuses={statuses!r}; "
+                         f"failure categories={failures!r}; original fetch clock={wire!r}")
+            raise
     with ordinary_app(work, 2) as port:
         assert [row["text"] for row in DesktopClient(port).request(BASE)["memory"]] == [EDIT, OLD]
 
