@@ -9,11 +9,20 @@ independently reviewed direct `archives` directory lease live until return. The
 operator reviews the new leaf and the exact selected conversation/snapshot;
 folder membership alone is **not** authority to export a different chat. The
 bridge takes only immutable canonical history bytes, never a database handle.
-It checks the held directories before starting and again before releasing
-rights. C validates APFS, identity, ACLs and stable directory membership before
-publication. A changed directory, unsupported OS/symbol, unknown pin, or wrong
-helper greeting gets no payload. There is one attempt; an uncertain receipt
-must never trigger retry or replacement.
+The live workspace lease supplies the original, fixed absolute anchor label
+(never a current directory name rediscovered after launch). Parent checks
+directory metadata before launch, before releasing the two rights, before
+sending chat bytes and after a success receipt. The helper receives that
+label as its bounded PAANCHR1 preflight, independently captures an APFS
+custody scope, compares F_GETPATH with the exact expected label, and sends
+an acknowledgement before any chat data is sent. It retains that same
+scope through packet handling, the no-replace publication and readback; it
+does not re-anchor to a moved workspace. Both parties fail closed if their
+checks detect a changed workspace; after possibly publishing, changed
+identity/location is unconfirmed, never success. A directory path check
+is not an atomic lock against hostile same-UID moves between kernel calls,
+including a move immediately around clonefile followed by restoration.
+There is one attempt; an uncertain receipt never triggers retry or replacement.
 
 ## Trust and build boundary
 
@@ -30,8 +39,10 @@ must never trigger retry or replacement.
   with [CodeDirectoryHash](https://developer.apple.com/documentation/lightweightcoderequirements/codedirectoryhash)
   constrains the actual launched image. An earlier file check is not substituted.
   The child gets a private empty socket, no user paths, data or directory FDs at
-  startup. The signed writer sends a ready byte; only then can it receive the
-  exact two rights via SCM_RIGHTS and the PAARCHW1 frame.
+  startup. The signed writer sends M; only then can it receive the exact two
+  rights via SCM_RIGHTS and PAANCHR1 label. It sends A only after the
+  fixed-location scope is held. Only after A and a repeated parent identity
+  check can it receive the PAARCHW1 canonical conversation frame.
 * `_export_from_layout` is an internal staging-test seam. Only synthetic
   dedicated runners supply their own prebuilt ad-hoc pin and launch shim.
   Those identities are **not** release credentials or signing evidence.

@@ -153,10 +153,19 @@ class PersonalRecovery(unittest.TestCase):
         plan = flow.inspect(self.source, self.target)
         root = tk.Tk()
         errors = []
+        completed, pending = False, None
         def act():
+            nonlocal completed, pending
+            pending = None
             try:
                 w = {c.winfo_name(): c for c in self.walk(root)}
                 box, field, ok = w["chats"], w["selected_chat"], w["confirm"]
+                # Tk can discard generated virtual events for an unmapped
+                # listbox. Wait for the actual controls, not elapsed boot
+                # time. The watchdog still bounds the entire interaction.
+                if not all(c.winfo_viewable() for c in (box, field, ok, w["cancel"])):
+                    pending = root.after(10, act)
+                    return
                 self.assertEqual(box.curselection(), ())
                 self.assertTrue(ok.instate(["disabled"]))
                 i, j = [next(i for i,r in enumerate(plan.rows) if r.id == ident) for ident in (_SECOND,_DECOY)]
@@ -179,18 +188,22 @@ class PersonalRecovery(unittest.TestCase):
                 box.selection_set(i)
                 ok.invoke()
                 self.assertTrue(ok.instate(["disabled"]))
+                completed = True
                 w["cancel"].invoke()
             except BaseException as exc:
                 errors.append(exc)
                 root.quit()
-        root.after(100, act)
+        pending = root.after_idle(act)
         timer = root.after(3000, root.quit)
         try:
             with patch.object(flow, "_image", side_effect=AssertionError("selection re-read backup")):
                 self.assertIsNone(flow.select(root, plan))
             if errors:
                 raise errors[0]
+            self.assertTrue(completed, "recovery picker never completed the visible-row checks")
         finally:
+            if pending is not None:
+                root.after_cancel(pending)
             root.after_cancel(timer)
             root.destroy()
         self.assertFalse(self.target.exists())
@@ -208,10 +221,16 @@ class PersonalRecovery(unittest.TestCase):
         def make_root():
             win = original_tk()
             owners.append(ref(win))
+            pending = None
             def choose():
+                nonlocal pending
+                pending = None
                 try:
                     items = {x.winfo_name(): x for x in self.walk(win)}
                     box, button = items["chats"], items["confirm"]
+                    if not all(c.winfo_viewable() for c in (box, button, items["selected_chat"])):
+                        pending = win.after(10, choose)
+                        return
                     self.assertTrue(button.instate(["disabled"]))
                     self.assertEqual(box.curselection(), ())
                     self.assertTrue(box.get(row).startswith(_TITLE))
@@ -237,9 +256,17 @@ class PersonalRecovery(unittest.TestCase):
                 finally:
                     # quit leaves the Tcl event loop, not its pending timers.
                     # Do not leave a stale command for the next test's Tk root.
-                    win.after_cancel(watchdog)
-            watchdog = win.after(3000, win.quit)
-            win.after(80, choose)
+                    # Keep the deadline armed while waiting for Map.
+                    if pending is None:
+                        win.after_cancel(watchdog)
+            def expire():
+                nonlocal pending
+                if pending is not None:
+                    win.after_cancel(pending)
+                    pending = None
+                win.quit()
+            watchdog = win.after(3000, expire)
+            pending = win.after_idle(choose)
             return win
         # The fixture needs the notices, not mock call records containing a
         # strong parent=root reference after the owning thread destroys it.

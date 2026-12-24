@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 import ordinary_history_archive as codec
-from ordinary_native_text_owner import NativeWorkspacePin
+from ordinary_native_text_owner import NativeArchiveAnchorLost, NativeWorkspacePin
 import test_macos_archive_candidate_e2e as prior
 
 HERE = Path(__file__).resolve().parent
@@ -46,11 +46,16 @@ void finish(void) { pa_picker_scope_close(&scope); }
 '''
 
 
-def _broker(scratch, directory, pin):
+def _broker(scratch, directory, pin, anchor_absolute):
     # Do not run this private test driver on a user's Mac even when invoked
     # on its own. Only the parent constructed the disposable fixture and pin.
     if not prior.HOSTED or os.getuid() == 0 or os.getuid() != os.geteuid():
         raise RuntimeError('hosted disposable fixture required')
+    # pass_fds made the inherited anchor survive this broker's exec. Do not
+    # let it survive another exec while the signed helper's identity is being
+    # established: the bridge alone transfers its reviewed directory rights.
+    pin = int(pin)
+    os.set_inheritable(pin, False)
     scratch = Path(scratch)
     shim = ctypes.CDLL(str(scratch / 'scope.dylib'))
     chars, integer = ctypes.c_char_p, ctypes.c_int
@@ -61,7 +66,7 @@ def _broker(scratch, directory, pin):
         func = getattr(shim, name)
         func.argtypes, func.restype = args, result
     encoded = os.fsencode(directory)
-    if shim.prepare(int(pin), encoded, LEAF.encode()):
+    if shim.prepare(pin, encoded, LEAF.encode()):
         print('REFUSED_PREPARE', flush=True)
         return
     try:
@@ -70,7 +75,7 @@ def _broker(scratch, directory, pin):
         if decision == b'cancel\n':
             print('CANCELLED')
             return
-        if decision not in (b'confirm\n', b'wrong-leaf\n', b'other-build\n'):
+        if decision not in (b'confirm\n', b'wrong-leaf\n', b'other-build\n', b'moved-anchor\n', b'moved-at-handoff\n'):
             raise AssertionError('invalid test event')
         reviewed_leaf = 'different.json' if decision == b'wrong-leaf\n' else LEAF
         if shim.confirm(encoded, reviewed_leaf.encode()) or shim.current():
@@ -80,15 +85,24 @@ def _broker(scratch, directory, pin):
         if (rel, leaf) != ('archives', LEAF):
             raise AssertionError('selection no longer equals the reviewed destination')
         other_build = decision == b'other-build\n'
+        moved_anchor = decision == b'moved-anchor\n'
+        moved_at_handoff = decision == b'moved-at-handoff\n'
+        if moved_anchor:
+            # The already-confirmed directory now stays pinned; no re-open at
+            # the historical, independently supplied workspace pathname.
+            print('READY_FOR_EXPORT', flush=True)
+            if sys.stdin.buffer.readline(40) != b'proceed\n':
+                raise AssertionError('missing move event')
         try:
-            _export_fixture(scratch, shim.anchor(), shim.selected(), rel, leaf, other_build)
-        except (codec.ArchiveLocationRefused, codec.ArchivePublicationUnconfirmed):
-            if not other_build:
+            _export_fixture(scratch, shim.anchor(), shim.selected(), rel, leaf,
+                            other_build, anchor_absolute, moved_at_handoff)
+        except codec.ArchiveLocationRefused:
+            if not (other_build or moved_anchor or moved_at_handoff):
                 raise
             print('NOT_PUBLISHED')
             return
-        if other_build:
-            raise AssertionError('an incorrect helper pin must not be accepted')
+        if other_build or moved_anchor or moved_at_handoff:
+            raise AssertionError('changed code identity or workspace path must be refused')
         if shim.current():
             raise RuntimeError('scope changed; not a success receipt')
         print('PUBLISHED')
@@ -96,7 +110,8 @@ def _broker(scratch, directory, pin):
         shim.finish()
 
 
-def _export_fixture(scratch, anchor, selected, relative, leaf, other_build):
+def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anchor_absolute,
+                    moved_at_handoff):
     bridge_file = prior.SOURCE / 'macos_archive_export_bridge.py'
     spec = importlib.util.spec_from_file_location('_qa_archive_export', bridge_file)
     bridge = importlib.util.module_from_spec(spec)
@@ -108,7 +123,31 @@ def _export_fixture(scratch, anchor, selected, relative, leaf, other_build):
         # Still a well-formed 20-byte pin; unlike malformed inputs this must
         # reach and exercise the native code-identity restriction.
         cdhash = ('0' if cdhash[0] != '0' else '1') + cdhash[1:]
-    bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native)
+    if moved_at_handoff:
+        # Pause immediately after the *real* second metadata validation,
+        # following the actual signed helper's ready marker. We do not
+        # override its result, the native launcher, SCM_RIGHTS or kernel I/O.
+        check = bridge._directories
+        calls = 0
+
+        def after_validation(*args):
+            nonlocal calls
+            calls += 1
+            check(*args)
+            if calls == 2:
+                print('READY_FOR_EXPORT', flush=True)
+                if sys.stdin.buffer.readline(40) != b'proceed\n':
+                    raise AssertionError('missing move event')
+        bridge._directories = after_validation
+    try:
+        bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native,
+                                   anchor_absolute=anchor_absolute)
+    finally:
+        if moved_at_handoff and calls != 2:
+            # If the native helper accepted the changed anchor, the bridge
+            # would reach its third validation; a Python-only refusal there
+            # must not be mistaken for native rejection of the original path.
+            raise AssertionError('no native refusal at the path acknowledgement boundary')
 
 
 @unittest.skipUnless(prior.HOSTED, 'requires actual disposable hosted macOS; no user Mac')
@@ -160,15 +199,30 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         self.addCleanup(self.pin.close)
         self.assertTrue(self.pin.current())
 
-    def broker(self, action, expected, *, dest=None, before=None, prepare=True):
+    def broker(self, action, expected, *, dest=None, before=None, after=None,
+               prepare=True, expect_lease_loss=False):
+        verified, lost = False, False
+        try:
+            with self.pin.archive_anchor_lease() as (anchor, absolute):
+                self._broker_with_lease(anchor, absolute, action, expected,
+                                        dest=dest, before=before, after=after, prepare=prepare)
+                verified = True
+        except NativeArchiveAnchorLost as exc:
+            if not verified:
+                # Exit proof may fail, but cannot hide an unverified child.
+                raise AssertionError('no verified child receipt before anchor lease loss') from exc
+            lost = True
+        self.assertEqual(lost, expect_lease_loss)
+
+    def _broker_with_lease(self, anchor, absolute, action, expected, *, dest, before, after, prepare):
         code = ('import sys;sys.path.insert(0,sys.argv[1]);'
                 'from test_macos_archive_export_handoff import _broker;_broker(*sys.argv[2:])')
         env = {k:os.environ[k] for k in ('RUNNER_ENVIRONMENT','GITHUB_ACTIONS','RUNNER_OS','RUNNER_TEMP')}
         env['HOME'] = str(self.home)
         with subprocess.Popen([sys.executable, '-IB', '-c', code, str(HERE),
-                               str(self.scratch), str(dest or self.dst), str(self.pin._dir)],
+                               str(self.scratch), str(dest or self.dst), str(anchor), absolute],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              cwd=self.scratch, env=env, pass_fds=(self.pin._dir,)) as child:
+                              cwd=self.scratch, env=env, pass_fds=(anchor,)) as child:
             try:
                 first = b''
                 if prepare:
@@ -176,9 +230,21 @@ class HostedArchiveExportHandoff(unittest.TestCase):
                     first = child.stdout.readline()
                 if first == b'REVIEW\n' and before:
                     before()
+                expected_events = b'REVIEW\n' if prepare else b''
+                if after is not None:
+                    self.assertEqual(first, b'REVIEW\n')
+                    child.stdin.write(action)
+                    child.stdin.flush()
+                    self.assertTrue(select.select([child.stdout], [], [], 20)[0], 'no confirmed event')
+                    ready = child.stdout.readline()
+                    self.assertEqual(ready, b'READY_FOR_EXPORT\n')
+                    first += ready
+                    expected_events += ready
+                    after()
+                    action = b'proceed\n'
                 out, err = child.communicate(action, timeout=25)
                 self.assertEqual(child.returncode, 0, err.decode(errors='replace')[:500])
-                self.assertEqual(first + out, (b'REVIEW\n' if prepare else b'') + expected + b'\n')
+                self.assertEqual(first + out, expected_events + expected + b'\n')
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -206,6 +272,35 @@ class HostedArchiveExportHandoff(unittest.TestCase):
             with self.subTest(event=event):
                 self.broker(event, receipt)
                 self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_moved_workspace_between_review_and_helper_does_not_export(self):
+        self._move_workspace_at(b'moved-anchor\n')
+
+    def test_native_helper_refuses_moved_anchor_even_after_python_validation(self):
+        self._move_workspace_at(b'moved-at-handoff\n')
+
+    def _move_workspace_at(self, event):
+        old = self.home
+        moved = old.with_name(old.name + '-moved')
+        folder_id = self.dst.stat().st_ino
+        anchor_id = old.stat().st_ino
+
+        def move():
+            old.rename(moved)
+            self.assertFalse(old.exists())
+            # The original private selected directory is still live at the
+            # changed anchor. The kernel-held identities alone have not changed.
+            self.assertEqual((moved / 'archives').stat().st_ino, folder_id)
+            self.assertEqual(anchor_id, moved.stat().st_ino)
+
+        try:
+            self.broker(event, b'NOT_PUBLISHED', after=move, expect_lease_loss=True)
+            self.assertEqual(list((moved / 'archives').iterdir()), [])
+            self.assertFalse(old.exists())
+        finally:
+            if moved.exists():
+                moved.rename(old)
+        self.assertFalse(self.pin.current(), 'a lost workspace lease must stay retired')
 
     def test_replaced_selection_requires_fresh_review(self):
         previous = self.home / 'previous'

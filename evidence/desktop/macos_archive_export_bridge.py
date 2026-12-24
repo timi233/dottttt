@@ -3,6 +3,8 @@
 The trusted caller retains both directory leases throughout this operation. The
 first must come from the *current* workspace; the second is independently held
 after review of that workspace's direct archives folder and a specific new name.
+The fixed expected workspace address must come from that same independent lease;
+it cannot be a picker hint or a newly resolved location after launch.
 A caller must never derive authority by reopening an arbitrary user-given path.
 """
 import array
@@ -28,14 +30,15 @@ _REFUSAL = '没有通过本机归档导出核验，未发送会话内容。'
 _UNKNOWN = '未能确认是否已保存；请先核对选定的文件，不会自动重试。'
 
 
-def export_archive(anchor_fd, selected_fd, relative_directory, leaf, data):
+def export_archive(anchor_fd, selected_fd, relative_directory, leaf, data, *, anchor_absolute):
     """Reserved, disabled candidate entry. A signed frozen product does not exist."""
     if sys.platform != 'darwin' or not _BUILD_HELPER or not _BUILD_CDHASH:
         raise ArchiveLocationRefused('此版本尚未开放 macOS 会话导出。')
     # Only known C ABI symbols statically linked into the reviewed host. No
     # workspace-dependent dylib load. Product packaging/host signing is a gate.
     return _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
-                               _BUILD_HELPER, _BUILD_CDHASH, ctypes.CDLL(None))
+                               _BUILD_HELPER, _BUILD_CDHASH, ctypes.CDLL(None),
+                               anchor_absolute=anchor_absolute)
 
 
 def _packet(directory, leaf, data):
@@ -55,7 +58,24 @@ def _packet(directory, leaf, data):
             + b'archives' + raw + data)
 
 
-def _directories(anchor, selected):
+def _anchor_claim(path):
+    # Expected name is from the live workspace lease, never a selected hint,
+    # never queried afresh from a held FD after the helper has started.
+    try:
+        name = os.fspath(path)
+        if (type(name) is not str or len(name)>=1024 or not name.startswith('/') or
+                any(part in ('', '.', '..') for part in name[1:].split('/')) or
+                any(unicodedata.category(c) in ('Cc','Cf','Cs','Zl','Zp') for c in name)):
+            raise ValueError
+        raw = os.fsencode(name)
+        if not 1 <= len(raw) < 1024:
+            raise ValueError
+        return name, b'PAANCHR1' + struct.pack('>H',len(raw)) + raw
+    except (TypeError, ValueError):
+        raise ArchiveLocationRefused(_REFUSAL) from None
+
+
+def _directories(anchor, selected, expected):
     # Metadata only. Do not open arbitrary target names or duplicate an
     # arbitrary descriptor (closing a duplicate of a SQLite file loses locks).
     try:
@@ -66,6 +86,7 @@ def _directories(anchor, selected):
         if (any(not stat.S_ISDIR(d.st_mode) or stat.S_IMODE(d.st_mode) != 0o700
                 or d.st_uid != os.geteuid() or not d.st_ino for d in (a,s))
                 or a.st_dev != s.st_dev or os.path.samestat(a,s)
+                or not os.path.samestat(a,os.stat(expected, follow_symlinks=False))
                 or not os.path.samestat(s,os.stat('archives', dir_fd=anchor, follow_symlinks=False))):
             raise ValueError
     except (OSError, ValueError):
@@ -86,7 +107,7 @@ def _native_api(native):
 
 
 def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
-                        helper_path, cdhash_hex, native):
+                        helper_path, cdhash_hex, native, *, anchor_absolute):
     """QA calls with an independently pinned, prebuilt fixture; never a user API."""
     if sys.platform != 'darwin':
         raise ArchiveLocationRefused(_REFUSAL)
@@ -96,7 +117,8 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             or type(cdhash_hex) is not str or not re.fullmatch('[0-9a-f]{40}', cdhash_hex)):
         raise ArchiveLocationRefused(_REFUSAL)
     packet = _packet(relative_directory, leaf, data)
-    _directories(anchor_fd, selected_fd)
+    expected, claim = _anchor_claim(anchor_absolute)
+    _directories(anchor_fd, selected_fd, expected)
     pin = (ctypes.c_uint8 * 20).from_buffer_copy(bytes.fromhex(cdhash_hex))
     start, finish = _native_api(native)
     rc, disclosed = None, False
@@ -112,11 +134,17 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             parent.settimeout(max(0, deadline - time.monotonic()))
             if parent.recv(1) != b'M':
                 raise ArchiveLocationRefused(_REFUSAL)
-            _directories(anchor_fd, selected_fd)
+            _directories(anchor_fd, selected_fd, expected)
             rights = array.array('i', (anchor_fd, selected_fd))
             parent.settimeout(max(0, deadline - time.monotonic()))
             if parent.sendmsg([b'D'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)]) != 1:
                 raise ArchiveLocationRefused(_REFUSAL)
+            parent.settimeout(max(0, deadline - time.monotonic()))
+            parent.sendall(claim)
+            parent.settimeout(max(0, deadline - time.monotonic()))
+            if parent.recv(1) != b'A':
+                raise ArchiveLocationRefused(_REFUSAL)
+            _directories(anchor_fd, selected_fd, expected)
             disclosed = True
             parent.settimeout(max(0, deadline - time.monotonic()))
             parent.sendall(packet)
@@ -128,6 +156,10 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             parent.close()  # even refusal/exception unblocks the trusted helper
             rc = finish(handle, max(0, int((deadline - time.monotonic()) * 1000)))
     if rc == 0:
+        try:
+            _directories(anchor_fd, selected_fd, expected)
+        except ArchiveLocationRefused:
+            raise ArchivePublicationUnconfirmed(_UNKNOWN) from None
         return
     if rc == 11:
         raise FileExistsError('文件已存在，未覆盖。')

@@ -35,13 +35,27 @@ int main(int argc, char **argv) {
     if(fds[0] < 3 || fds[1] < 3 || fds[0] == fds[1] ||
        snprintf(one, sizeof(one), "%d", fds[0]) < 1 || snprintf(two, sizeof(two), "%d", fds[1]) < 1)
         return W_REFUSE;
-    /* The shared codec can express other paths for older QA uses; this
-     * capability endpoint admits only the direct, existing archives folder. */
-    unsigned char prefix[24];
-    if (recv(0,prefix,sizeof(prefix),MSG_PEEK|MSG_WAITALL) != (ssize_t)sizeof(prefix)
-        || memcmp(prefix,"PAARCHW1",8) || prefix[8] != 0 || prefix[9] != 8
-        || memcmp(prefix + 16,"archives",8)) return W_REFUSE;
+    /* Versioned authorization envelope: the trusted caller supplies its
+     * fixed workspace address before sending any chat bytes. No path lookup
+     * from this string is ever performed. Bind the already held scope, and
+     * carry it all the way from the preflight acknowledgement to readback. */
+    unsigned char auth[10];
+    char expected[PATH_MAX];
+    if (all_read(0,auth,sizeof(auth)) || memcmp(auth,"PAANCHR1",8)) return W_REFUSE;
+    size_t n=((size_t)auth[8]<<8)|auth[9];
+    if (!n || n>=sizeof(expected) || all_read(0,expected,n) ||
+        expected[0]!='/' || memchr(expected,0,n)) return W_REFUSE;
+    expected[n]=0;
+    struct pa_archive_dir bound;
+    if (pa_archive_dir_open(&bound,fds[0],fds[1],"archives")) return W_REFUSE;
+    int rc=W_REFUSE;
+    if (strcmp(bound.anchor_location,expected) || pa_archive_dir_check(&bound) ||
+        all_write(0,(const unsigned char *)"A",1)) goto done;
+
+    /* No arbitrary relative directory can override the prebound scope. */
     char *args[] = {program, one, two, NULL};
-    int rc = pa_archive_packet_main(3, args);
+    rc = pa_archive_packet_run(3,args,&bound);
+done:
+    pa_archive_dir_close(&bound);
     close(fds[0]); close(fds[1]); return rc;
 }

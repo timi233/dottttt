@@ -127,7 +127,10 @@ done:
     if (close(stage) && rc==W_OKAY) rc=W_UNKNOWN;
     return rc;
 }
-int main(int argc, char **argv) {
+/* Legacy private fixture may initialize its own directory scope. The reviewed
+ * capability runner instead supplies the SAME held, fixed-location scope that
+ * it checked before receiving any archive content. Never re-anchor that run. */
+static int pa_archive_packet_run(int argc, char **argv, struct pa_archive_dir *prebound) {
     unsigned char header[16], extra;
     char relative[1024], leaf[256];
     if (argc!=3 || geteuid()==0 || getuid()!=geteuid() || getgid()!=getegid() ||
@@ -141,14 +144,22 @@ int main(int argc, char **argv) {
         all_read(STDIN_FILENO,relative,nd) || all_read(STDIN_FILENO,leaf,nl) ||
         memchr(relative,0,nd) || memchr(leaf,0,nl) || !leaf_name(leaf,nl)) return W_REFUSE;
     relative[nd]=0; leaf[nl]=0;
-    struct pa_archive_dir d;
-    if (pa_archive_dir_open(&d,number(argv[1]),number(argv[2]),relative)) return W_REFUSE;
+    struct pa_archive_dir owned, *d=prebound;
+    if (d) {
+        if (strcmp(relative,"archives") || pa_archive_dir_check(d)) return W_REFUSE;
+    } else {
+        d=&owned;
+        if (pa_archive_dir_open(d,number(argv[1]),number(argv[2]),relative)) return W_REFUSE;
+    }
     unsigned char *payload=malloc(size); int rc=W_REFUSE;
     /* Only the trusted parent codec authors this bounded, length-framed IPC.
      * It is never an authentication, restore, application or public CLI route. */
     if (payload && !all_read(STDIN_FILENO,payload,size) && read(STDIN_FILENO,&extra,1)==0)
-        rc=publish(&d,leaf,payload,size);
+        rc=publish(d,leaf,payload,size);
     free(payload);
-    pa_archive_dir_close(&d);
+    if (!prebound) pa_archive_dir_close(d);
     return rc;
+}
+int main(int argc, char **argv) {
+    return pa_archive_packet_run(argc,argv,NULL);
 }

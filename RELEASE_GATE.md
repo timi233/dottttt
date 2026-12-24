@@ -2,6 +2,10 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 c7fdf55 后续托管复核
+
+[`c7fdf55`](https://github.com/timi233/dottttt/commit/c7fdf556795c3ba36d7cbd18ae2449e59254342a) 的 [Windows 实际安装任务](https://github.com/timi233/dottttt/actions/runs/51489958319/job/159123062983) Edge 32/32 通过，包含原有 5 秒首次键盘发送和丢响应后按原 ID 找回一次两个回归。Windows Server 2025 托管环境仍非实际 Win11 标准用户；源码固定首写候选执行前旧哈希拒绝，未重钉。Ubuntu/Arch 原生安装包再次各通过归档和逐条模型两条实际冻结 ELF 收据；Arch 源码通过。Ubuntu 源码 [job 159123062611](https://github.com/timi233/dottttt/actions/runs/51489958331/job/159123062611) 1929 项中 1 个 Tk 恢复向导详情断言失败（仍显示初始选择提示），114 跳过，需按实际窗口证据定位。新 Mac [源码](https://github.com/timi233/dottttt/actions/runs/51489958331/job/159123062518) 及 [冻结 .app](https://github.com/timi233/dottttt/actions/runs/51489958359/job/159123062542) 均取消且无执行步骤/日志；GitHub job 注解明确报告托管 arm64 runner 未被分派和容量限制，不能计入原生通过，也不能归因为实测产品故障。此提交标准作业 4/8。
+
 ## 12 月 24 日 6722c70 后续托管复核
 
 [`6722c70`](https://github.com/timi233/dottttt/commit/6722c700734eb67a6d074a39c835d963c7010a5a) 的标准托管作业 6/8 通过（Linux 四项及 Mac 两项）。原 Windows 首条键盘消息与挂起列表条件在同提交实际 Edge 中通过；但 [Windows 安装任务](https://github.com/timi233/dottttt/actions/runs/51279687519/job/158404041049) 32 项中的另一个用例 `test_lost_post_response_recovers_exact_persisted_turn_once` 未达 5 秒：请求已派发，唯一写事务仍在 SQLite COMMIT，尚无 POST 响应或状态 GET，页面无异常。不能判定其他进程持锁或认为回复已经保存；不改正式 5 秒验收条件、事务耐久性或重试保护。Windows 源码的固定首写候选仍执行前拒绝旧 hash，保留严格准入。

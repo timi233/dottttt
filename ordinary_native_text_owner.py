@@ -39,9 +39,18 @@ def _private(info, folder):
             and (stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
 
 
+class NativeArchiveAnchorRefused(ValueError):
+    """No directory lease admitted. This is before a child consumes it."""
+
+
+class NativeArchiveAnchorLost(RuntimeError):
+    """Lease failed its exit proof; a consumer's publication is unconfirmed."""
+
+
 class NativeWorkspacePin:
     def __init__(self, db):
         self.path = Path(db)
+        self._origin = self.path
         self._lock, self._dir, self._file = Lock(), None, None
         self._retired = False
         if (sys.platform not in ("linux", "darwin") or not self.path.is_absolute()
@@ -57,23 +66,94 @@ class NativeWorkspacePin:
             self.close()
             raise
 
+    def _current_locked(self):
+        try:
+            if not self._retired and self.path == self._origin:
+                entries = ((self._dir, self._origin.parent, True), (self._file, self._origin, False))
+                if self._origin.resolve(strict=True) == self._origin and all(
+                        fd is not None and _private(held := os.fstat(fd), folder)
+                        and _private(actual := path.lstat(), folder) and os.path.samestat(held, actual)
+                        for fd, path, folder in entries):
+                    return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        self._retired = True  # Never revive a witnessed replacement.
+        return False
+
     def current(self):
         with self._lock:
+            return self._current_locked()
+
+    @contextmanager
+    def archive_anchor_lease(self):
+        """Candidate-only synchronous directory borrowing from the foreground pin.
+
+        The trusted consumer gets (directory dup, fixed original absolute
+        parent). Hold the pin's existing lock for the entire *bounded* child
+        operation, including its wait/termination, so close cannot race use.
+        No callbacks, UI waits, reentry to pin methods or child surviving the
+        context. Only this context owns/closes the dup. No opening, duplicate
+        or closure of any DB descriptor. This is NOT authorization; even
+        matching Unix directory identity/mode does not prove APFS/ACL, selected
+        child directory, or publication. Native helper and user review still
+        required. No existing product call site depends on this candidate.
+        """
+        if not self._lock.acquire(blocking=False):
+            raise NativeArchiveAnchorRefused("本机工作区正忙，未借出归档目录。")
+        fd = None
+        identity = None
+        admitted = False
+        try:
+            if not self._current_locked() or not os.geteuid() or os.geteuid() != os.getuid():
+                raise NativeArchiveAnchorRefused("无法核对本机私有归档目录。")
             try:
-                if not self._retired:
-                    entries = ((self._dir, self.path.parent, True), (self._file, self.path, False))
-                    if self.path.resolve(strict=True) == self.path and all(
-                            fd is not None and _private(held := os.fstat(fd), folder)
-                            and _private(actual := path.lstat(), folder) and os.path.samestat(held, actual)
-                            for fd, path, folder in entries):
-                        return True
-            except (OSError, RuntimeError, ValueError):
-                pass
-            self._retired = True  # Never revive a witnessed replacement.
-            return False
+                info = os.fstat(self._dir)
+                if not _private(info, True) or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise NativeArchiveAnchorRefused("归档工作区必须是私有目录。")
+                # Only duplicate the *directory*, never the held SQLite inode.
+                # On Unix Python's dup is non-inheritable; pass explicitly to
+                # a reviewed child, never permit ambient inheritance.
+                identity = info
+                fd = os.dup(self._dir)
+                duplicate = os.fstat(fd)
+                if (fd < 3 or not os.path.samestat(identity, duplicate)
+                        or not _private(duplicate, True) or os.get_inheritable(fd)
+                        or stat.S_IMODE(duplicate.st_mode) != 0o700
+                        or not self._current_locked()):
+                    raise NativeArchiveAnchorRefused("归档工作区在借出时未通过核验。")
+            except OSError as exc:
+                raise NativeArchiveAnchorRefused("无法持有本机私有归档目录。") from exc
+            admitted = True
+            yield fd, str(self._origin.parent)
+        finally:
+            try:
+                # Defensive: if faulty internal code substituted the leased
+                # number, do not close a potentially unrelated SQLite fd.
+                same = still_private = False
+                if fd is not None and identity is not None:
+                    try:
+                        actual = os.fstat(fd)
+                        same = stat.S_ISDIR(actual.st_mode) and os.path.samestat(identity, actual)
+                        still_private = (same and _private(actual, True)
+                                         and stat.S_IMODE(actual.st_mode) == 0o700
+                                         and not os.get_inheritable(fd))
+                    except OSError:
+                        pass
+                valid = admitted and same and self._current_locked() and still_private
+                if same:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        valid = False
+                if admitted and not valid:
+                    self._retired = True
+                    raise NativeArchiveAnchorLost("归档目录在借用期间变化，不能确认发布结果。")
+            finally:
+                self._lock.release()
 
     def close(self):
         with self._lock:
+            self._retired = True
             for attr in ("_file", "_dir"):
                 fd = getattr(self, attr)
                 setattr(self, attr, None)

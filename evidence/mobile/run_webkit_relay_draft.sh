@@ -7,6 +7,7 @@ case "${1:-relay-draft}" in
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  private-pick) module=evidence.desktop.check_recovery_picker_witness ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   *) echo 'expected relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn or pending-offline-receipt' >&2; exit 2 ;;
