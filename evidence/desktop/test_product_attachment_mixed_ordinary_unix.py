@@ -263,6 +263,79 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 return []
             return db.execute("SELECT task,status FROM native_attachment_model_attempt_v1").fetchall()
 
+    def check_grouped_source_spans(self, *, typed):
+        # Fresh unrelated print-production proof. The same source unit
+        # contains TWO selected strings plus an incidental neighboring string.
+        # The JSON selects groups in a different order than the originals.
+        # No benchmark item, model call, or external endpoint is involved.
+        first = "Sample print: V-407 ; Rejected foil: Z-809"
+        second = "Registration: Q-516 ; Retained proof: V-407"
+        decoy = "Uncited calibration: J-233"
+        notes = ("proof.txt", (first+"\n").encode(), [(line(1),first)])
+        second_file = (("proof.docx", document(second), [(paragraph(1),second)]) if typed
+                       else ("proof.txt", (second+"\n").encode(), [(line(1),second)]))
+        self.stage_files((notes,second_file,("uncited.txt",(decoy+"\n").encode(),[(line(1),decoy)])))
+        self.question = "请阅读这批合成印刷校样中供人工复核的编号，不要推断哪个版本有效。"
+        def ref(slot):
+            return ({"slot":slot,"locator":paragraph(1) if slot==2 else line(1)}
+                    if typed else {"slot":slot,"line":1})
+        proposed = {"status":"conflict","claims":[
+            {"value":"Q-516","citations":[ref(2)]},
+            {"value":"V-407","citations":[ref(2),ref(1)]}]}
+        self.raw = json.dumps(proposed,ensure_ascii=False,separators=(",",":"))
+        self.response.write_text(json.dumps({"model":MODEL,"choices":[{"finish_reason":"stop",
+            "message":{"role":"assistant","content":self.raw}}]}),encoding="utf-8")
+        where1="附件 1 第 1 行"
+        where2="附件 2 正文第 1 段" if typed else "附件 2 第 1 行"
+
+        def result(app):
+            entry=app._product_attachment_entry
+            text=entry.reader.get("1.0","end-1c")
+            if "原文片段 · 未形成结论" not in text:
+                if "正在本机" not in text:
+                    self.fail("synthetic response did not produce checked excerpts: "+text)
+                return False
+            # Full source units remain individually visible, including the
+            # neighboring rejected-foil text, without upgrading it to a
+            # separately model-selected literal or semantic finding.
+            self.assertIn(where1+"："+first,text)
+            self.assertIn(where2+"："+second,text)
+            self.assertIn("不能据此作答或判定矛盾",text)
+            self.assertIn("未确认",text)
+            self.assertIn("模型所选原文字面片段",text)
+            groups=("1. 所选文字：Q-516\n   模型所列位置："+where2+"\n"
+                    "2. 所选文字：V-407\n   模型所列位置："+where2+"；"+where1)
+            self.assertIn(groups,text)
+            self.assertLess(text.index(groups),text.index(where1+"："+first))
+            self.assertEqual(text.count(where1+"："+first),1)
+            self.assertEqual(text.count(where2+"："+second),1)
+            self.assertNotIn("所选文字：Z-809",text)
+            self.assertNotIn(decoy,text)
+            self.assertNotIn(self.raw,text)
+            self.assertNotIn("可能有冲突",text)
+            self.assertNotIn("原文记录的值为",text)
+            self.assertEqual(entry.reader.cget("state"),"disabled")
+            self.assertIn("本次核对范围（按获批原件顺序）",text)
+            self.assertEqual(self.attempts(),[(self.task,"received")])
+            self.assertTrue(self.reads and all(x==(True,self.task) for x in self.reads))
+            self.assertEqual(app.api.task(self.task)["result"],self.ordinary_result)
+            return True
+
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,result)
+        (path, body), = self.posts()
+        self.assertEqual(path,"/v1/chat/completions")
+        logical=json.loads(json.loads(body)["messages"][1]["content"])
+        self.assertEqual(logical["question"],self.question)
+        self.assertEqual([row["slot"] for row in logical["originals"]],[1,2,3])
+        self.assertEqual(len(self.posts()),1)
+        self.assertEqual(self.attempts(),[(self.task,"received")])
+
+    def test_mixed_excerpts_keep_literal_selection_and_physical_group_associations(self):
+        self.check_grouped_source_spans(typed=True)
+
+    def test_text_excerpts_keep_literal_selection_and_physical_group_associations(self):
+        self.check_grouped_source_spans(typed=False)
+
     def test_mixed_batch_through_native_click_real_post_and_same_thread_restart(self):
         self.check_mixed()
 

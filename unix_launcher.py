@@ -38,6 +38,13 @@ def _database(value):
             raise ValueError("数据文件或其 SQLite 辅助文件不可读取。") from None
         if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_nlink != 1:
             raise ValueError("数据文件和 SQLite 辅助文件必须是归你所有的普通文件，不能是链接。")
+        # The foreground window opens a writable workspace, not a backup
+        # preview. Workbench would otherwise create its separate service lock
+        # before failing on a read-only primary and spoil a single-file backup.
+        # Match the frozen entry's owner-read/write prerequisite without
+        # altering permissions, companion files or the absent/new-file path.
+        if entry.st_mode & 0o600 != 0o600:
+            raise ValueError("工作区文件未同时允许当前账号读取和写入。未启动服务；请保留原件，在另一私有目录准备可读写的完整副本再打开。")
     return db
 
 
@@ -566,7 +573,12 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
         else:
             app = _window(root, port, native_chat=(selection, backend.server.unix_chat_model,
                                                    backend.server.assistant))
-        root.protocol("WM_DELETE_WINDOW", root.quit)
+        def close_window():
+            if app.confirm_attachment_exit():
+                root.quit()
+
+        ordinary = selection is None and attachment_review is None and desktop_outbound is None
+        root.protocol("WM_DELETE_WINDOW", close_window if ordinary else root.quit)
         if interrupted:
             return 128 + interrupted
         announced = False

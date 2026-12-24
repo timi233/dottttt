@@ -108,11 +108,21 @@ def _anchor(row, value, document):
     return result
 
 
-def _excerpt_card(quotes):
-    """Positions were checked, but the model does not get to label the evidence."""
-    return "\n".join(["以下是模型选出的原文，已核对位置。",
-                      "未确认这些片段是否涉及问题所指的对象或条件，不能据此作答或判定矛盾。",
-                      *quotes])
+def _excerpt_card(quotes, selections):
+    """Literal positions, NOT model propositions, entity matches or verdicts.
+
+    Keep each model-selected span associated with its checked physical
+    positions. The displayed strings come exclusively from the originals;
+    nearby incidental values in the full units are not selected spans. Full
+    units are still shown once, in original order, for human context.
+    """
+    lines = ["以下是模型选出的原文，已核对位置。",
+             "未确认这些片段是否涉及问题所指的对象或条件，不能据此作答或判定矛盾。",
+             "", "模型所选原文字面片段（仅核对各处出现相同文字，不代表同一对象或条件）："]
+    for index, (literal, locations) in enumerate(selections, 1):
+        lines += [f"{index}. 所选文字：{literal}", "   模型所列位置：" + "；".join(locations)]
+    lines += ["", "所列位置的完整原文（按附件顺序，仅供人工核对）：", *quotes]
+    return "\n".join(lines)
 
 
 def _field_agreement(question, docs, originals):
@@ -163,22 +173,27 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     # locators, complete schema, source sizes, order and independently pinned hashes.
     doc = json.loads(raw_reply)
     by_ref = {(row.slot, row.line): row for row in verified.lines}
-    groups = []
+    groups, selections = [], []
     for claim in doc["claims"]:
         value = claim["value"]
         if value != value.strip() or not value.isprintable() or len(value.encode("utf-8")) > 256:
             return _UNAVAILABLE
-        group = []
+        group, locations, selected_literal = [], [], None
         for ref in claim["citations"]:
             row = by_ref[ref["slot"], ref["line"]]
             match = _anchor(row, value, originals[row.slot - 1][1])
             if match is None:
                 return _UNAVAILABLE
-            anchor, _literal = match
+            anchor, literal = match
+            if selected_literal is not None and literal != selected_literal:
+                return _UNAVAILABLE
+            selected_literal = literal
             group.append(anchor)
+            locations.append(f"附件 {anchor.slot} 第 {anchor.line} 行")
         groups.append(tuple(group))
+        selections.append((selected_literal, tuple(locations)))
     quotes = [f"附件 {r.slot} 第 {r.line} 行：{r.text}" for r in verified.lines]
     agreed = _field_agreement(question_utf8.decode("utf-8"), doc, originals)
     if agreed is not None:
         return Projection("literal_field_agreement", "\n".join([agreed, *quotes]), tuple(groups))
-    return Projection("source_excerpts", _excerpt_card(quotes), tuple(groups))
+    return Projection("source_excerpts", _excerpt_card(quotes, selections), tuple(groups))

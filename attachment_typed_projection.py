@@ -146,7 +146,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                                    "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。", scope)
         _check((2 if status == "conflict" else 1) <= len(claims) <= 8)
         units = {(src.slot, u.locator): u.literal for src in sources for u in src.units}
-        cited, values, groups = set(), set(), []
+        cited, values, groups, selections = set(), set(), [], []
         for claim in claims:
             _keys(claim, "value", "citations")
             candidate, refs = claim["value"], claim["citations"]
@@ -155,15 +155,19 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                    len(candidate.encode()) <= _MAX_VALUE and candidate not in values)
             _check(type(refs) is list and 1 <= len(refs) <= 8)
             values.add(candidate)
-            seen, group = set(), []
+            seen, group, locations, selected_literal = set(), [], [], None
             for citation in refs:
                 key = _key(citation)
                 _check(key in units and key not in seen)
-                start, end, _quoted = _locate(units[key], candidate)
+                start, end, quoted = _locate(units[key], candidate)
+                _check(selected_literal is None or selected_literal == quoted)
+                selected_literal = quoted
                 group.append(_Anchor(*key, start, end))
+                locations.append(_where(*key))
                 seen.add(key)
                 cited.add(key)
             groups.append(tuple(group))
+            selections.append((selected_literal, tuple(locations)))
 
         # Show only cited originals, in original order and at most once per unit.
         rows = [(key, text) for key, text in units.items() if key in cited]
@@ -172,6 +176,6 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
         # A matching value in a cell/paragraph cannot establish which entity,
         # version or field its surrounding document assigns it to. A model's
         # answer/conflict flag must not change what this owner view asserts.
-        return TypedProjection("source_excerpts", _excerpt_card(quotes), scope, tuple(groups))
+        return TypedProjection("source_excerpts", _excerpt_card(quotes, selections), scope, tuple(groups))
     except (ValueError, RecursionError):
         return _UNAVAILABLE

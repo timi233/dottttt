@@ -149,6 +149,67 @@ class InstallerTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
                          all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
                          "private X11 Linux acceptance namespace required")
+    def test_installed_readonly_cold_backup_refusal_keeps_it_recoverable(self):
+        # A real ordinary non-root account, not permissive root mode checks.
+        # The selected source is only our own consistent synthetic cold copy.
+        if os.geteuid() == 0:
+            self.skipTest("requires ordinary Linux UID without root privileges")
+        for kind in ("net", "mnt"):
+            self.assertNotEqual(os.readlink("/proc/self/ns/" + kind),
+                                os.environ["DOT_TEST_PARENT_" + kind.upper() + "NS"])
+        self.check(self.source("install"))
+        with self.app(self.db) as port:
+            self.assertFalse(query(port, BASE)["model_enabled"])
+            thread = query(port, BASE + "/threads", {"title": "Synthetic retained chat"})
+            route = BASE + "/threads/" + thread["id"]
+            expected = query(port, route, {"text": "Synthetic prior note"})["messages"]
+        cold = self.home / "cold-single-file"
+        cold.mkdir(mode=0o700)
+        source = cold / "assistant.sqlite"
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as existing, \
+                closing(sqlite3.connect(source)) as copy:
+            existing.backup(copy)
+        source.chmod(0o400)
+        before = source.read_bytes(), source.stat().st_mode
+        with self.assertRaises(PermissionError):
+            os.close(os.open(source, os.O_RDWR))
+        target = self.home / "recovered-readonly"
+        script = r"""
+import sys
+from pathlib import Path
+base, source, target, ident, action = sys.argv[1:]
+sys.path.insert(0,base)
+import linux_recover_chat as flow
+assert Path(flow.__file__).resolve().parent == Path(base).resolve()
+plan=flow.inspect(Path(source),Path(target))
+assert [row.id for row in plan.rows]==[ident]
+if action=='copy':
+    assert flow.recover(plan,ident,confirmed=True)
+"""
+        def selected(action):
+            return command((sys.executable, "-IBS", "-c", script, self.installed_version(),
+                            source, target, thread["id"], action), self.home)
+        self.check(selected("inspect"))
+        # Use the actual installed normal entry, not a mocked Workbench or a
+        # direct path helper. Failed launch must not pollute this backup.
+        refused=self.managed("run", "--db", source, "--port", "0")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertEqual((source.read_bytes(), source.stat().st_mode), before)
+        self.assertEqual(list(cold.iterdir()), [source],
+                         "refused ordinary launch created a sidecar in the cold backup")
+        self.assertIn("读取和写入", refused.stderr)
+        self.assertNotIn("Local Assistant:", refused.stdout)
+        self.check(selected("copy"))
+        with self.app(target / "assistant.sqlite") as port:
+            self.assertEqual([row["id"] for row in query(port, BASE)["threads"]], [thread["id"]])
+            self.assertEqual(query(port, route)["messages"], expected)
+            query(port, route, {"text": "Continue only recovered copy"})
+        self.assertEqual((source.read_bytes(), source.stat().st_mode), before)
+        self.assertEqual(list(cold.iterdir()), [source])
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
+                         all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
+                         "private X11 Linux acceptance namespace required")
     def test_installed_recovery_two_consents_and_readback(self):
         self._exercise_recovery_entry(frozen_inputs=False)
 

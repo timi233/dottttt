@@ -961,10 +961,12 @@ async function recheckContinuation() {
   const operation = current.operation;
   const recoveryId = operation ? (operation.replyAckPending ? operation.id : null)
     : current.recovering?.operation_id;
-  // A long read can outlast the direct phone's SEND proof. Keep the
-  // displayed reply until an empty bootstrap confirms this exact conversation,
-  // instead of letting the person compose a draft that cannot be delivered.
-  if (!recoveryId && (coordinated || live(current.send))) return true;
+  // A cached direct SEND proof can still be live in the browser after the
+  // owner has withdrawn it. Check once on the user's explicit continuation
+  // before inviting a new draft. Keep the already displayed reply if the
+  // empty scope check is offline; scrub on a different/refused scope.
+  // No automatic polling, plaintext transmission or replay happens here.
+  if (!recoveryId && coordinated) return true;
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');

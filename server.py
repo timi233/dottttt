@@ -5,6 +5,7 @@ import binascii
 from collections.abc import Callable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from enum import Enum
 import errno
 import hashlib
 import http.client
@@ -74,8 +75,67 @@ class LoopbackPortUnavailable(OSError):
     """The requested loopback port cannot be acquired by this server."""
 
 
+# Ordinary request-storage custody belongs to this shipped server module.
+# The source-only review facade re-exports these exact classes.
+class OrdinaryStorageClosing(RuntimeError):
+    """New borrow refused before access to any store."""
+
+
+class OrdinaryDrainResult(Enum):
+    DRAINED = "drained"
+    CUSTODY_RETAINED = "custody_retained"
+
+
+class OrdinaryRequestDrain:
+    """One lifetime, one shutdown owner, no admissions once draining starts."""
+    def __init__(self):
+        self._owner = threading.current_thread()
+        self._changed = threading.Condition()
+        self._sealed = False
+        self._borrowed = 0
+
+    @contextmanager
+    def borrow(self):
+        """Enter before touching storage; leave even if a handler raises."""
+        with self._changed:
+            if self._sealed:
+                raise OrdinaryStorageClosing("ordinary request storage is closing")
+            self._borrowed += 1
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._borrowed -= 1
+                if not self._borrowed:
+                    self._changed.notify_all()
+
+    def seal_and_wait(self, *, timeout):
+        """Seal once and observe drain within the caller's explicit budget.
+
+        A later observation may see those same borrows finish. It cannot
+        reopen admission or ask a handler to repeat work. Close storage
+        only after DRAINED and the independent worker/scheduler teardown.
+        """
+        if threading.current_thread() is not self._owner:
+            raise RuntimeError("ordinary request drain requires the storage owner thread")
+        if type(timeout) not in (int, float) or not 0 <= timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("ordinary request drain requires a finite nonnegative timeout")
+        with self._changed:
+            self._sealed = True
+            done = self._changed.wait_for(lambda: not self._borrowed, timeout=timeout)
+        return OrdinaryDrainResult.DRAINED if done else OrdinaryDrainResult.CUSTODY_RETAINED
+
+
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     _listening_socket = None
+
+    def shutdown(self):
+        # The ordinary launcher requests shutdown from a different thread.
+        # Stop new storage admissions now, not after the serve loop's poll.
+        retiring = getattr(self, "_ordinary_request_retiring", None)
+        if retiring is not None:
+            retiring.set()
+        return super().shutdown()
 
     def server_activate(self):
         self._listening_socket = None
@@ -1841,6 +1901,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _ordinary_check_admission(self):
+        retiring = getattr(self.server, "_ordinary_request_retiring", None)
+        if retiring is not None and retiring.is_set():
+            raise OrdinaryStorageClosing("ordinary request storage is closing")
+
+    def _ordinary_admit_storage(self):
+        drain = getattr(self.server, "_ordinary_request_drain", None)
+        if drain is not None:
+            # Sealing races with parsing an already accepted TCP connection.
+            # No storage reference is borrowed until the complete request
+            # has passed the existing validation, and the closing signal is
+            # checked *inside* the counted borrow as well.
+            self._ordinary_storage.enter_context(drain.borrow())
+            self._ordinary_check_admission()
+
+    def _ordinary_release_storage(self):
+        borrow = getattr(self, "_ordinary_storage", None)
+        if borrow is not None:
+            borrow.close()
+
     def reply(self, status, body, html=False):
         if html:
             # Hash exactly the bytes a browser will see in inline resources.
@@ -1848,6 +1928,10 @@ class Handler(BaseHTTPRequestHandler):
             body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         else:
             body = json.dumps(body, ensure_ascii=True).encode()
+        # The result is now wholly materialized and needs no storage. A
+        # non-reading client must not hold SQLite ownership during shutdown.
+        # Response delivery can fail independently of the committed result.
+        self._ordinary_release_storage()
         self.send_response(status)
         self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1873,6 +1957,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def download_markdown(self, body, name):
         # Names are fixed server constants, never taken from task data.
+        self._ordinary_release_storage()  # complete in-memory bytes
         self.send_response(200)
         self.send_header("Content-Type", "text/markdown; charset=utf-8")
         self.send_header("Content-Disposition", f"attachment; filename={name}")
@@ -1885,6 +1970,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def download_chat_word(self, slot, body):
+        self._ordinary_release_storage()  # complete in-memory bytes
         self.send_response(200)
         self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         self.send_header("Content-Disposition", f"attachment; filename=document-{slot}.docx")
@@ -1902,6 +1988,7 @@ class Handler(BaseHTTPRequestHandler):
     def download_xlsx(self, name, body):
         # The validated basename is never written to disk by the service.
         # Fixed ASCII fallback; percent encoding keeps all names out of headers.
+        self._ordinary_release_storage()  # complete in-memory bytes
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Disposition", "attachment; filename=original.xlsx; filename*=UTF-8''" + quote(name, safe=""))
@@ -1946,6 +2033,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve(self):
         body_started = False
+        self._ordinary_storage = ExitStack()
         try:
             hosts = {f"{h}:{self.server.server_port}" for h in ("127.0.0.1", "localhost")}
             if self.server.server_port == 80:
@@ -1970,13 +2058,18 @@ class Handler(BaseHTTPRequestHandler):
                 if site and (site != ["same-origin"] or (
                         self.command == "POST" and origins != ["http://" + host])):
                     raise Problem(403, "请从本机助理页面核对审批记录。")
-            wb = self.server.workbench
+            # Reject late, otherwise valid requests before reading a body
+            # where possible. A peer already stalled in body parsing owns no
+            # SQLite borrow and cannot enter storage after the drain is sealed.
+            self._ordinary_check_admission()
             match = TASK_ROUTE.fullmatch(self.path)
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
             chat_batch = CHAT_ATTACHMENT_BATCH_ROUTE.fullmatch(self.path)
             chat_word = CHAT_WORD_RESULT_ROUTE.fullmatch(self.path)
             word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
             if self.command == "GET":
+                self._ordinary_admit_storage()
+                wb = self.server.workbench
                 if word_check:
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     tags = self.headers.get_all("X-Word-Check-Receipt", [])
@@ -2057,6 +2150,8 @@ class Handler(BaseHTTPRequestHandler):
                                if chat_batch or source or word_check or review_collection else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
+                self._ordinary_admit_storage()
+                wb = self.server.workbench
                 if chat_links:
                     return self.reply(200, wb.link_chat_task(chat_links[1], p))
                 if chat_batch:
@@ -2089,6 +2184,12 @@ class Handler(BaseHTTPRequestHandler):
                 if match and match[2] == "start":
                     return self.reply(200, wb.start(match[1]))
             raise Problem(404, "未找到此接口。")
+        except OrdinaryStorageClosing:
+            self.close_connection = True
+            self.reply(503, {"error": "本机服务正在退出，未接收此请求。"})
+            if self.command == "POST" and not body_started:
+                self._finish_early_forbidden()
+            return
         except Problem as exc:
             if exc.status == 403 and self.command == "POST" and not body_started:
                 self.close_connection = True
@@ -2100,6 +2201,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "输入无效：请核对任务、文件数、文件名或任务状态。"})
         except (OSError, sqlite3.Error):
             return self.reply(500, {"error": "本地服务暂不可用。请检查数据库和磁盘空间。"})
+        finally:
+            self._ordinary_release_storage()
     do_GET = do_POST = serve
 
 
@@ -2367,7 +2470,16 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
     mobile_options = None
     if mobile_loopback is not None:
         mobile_options = _desktop_mobile_options(mobile_loopback, db, model, model_port)
+    # Only the ordinary desktop/CLI listener is covered here. Specialized
+    # mobile/outbound, selected private Unix chat and watcher lifetimes retain
+    # their existing owners. No new permission or archive route is exposed.
+    ordinary_drain = (OrdinaryRequestDrain() if mobile_options is None and slot is None
+                      and desktop_outbound is None and not enable_file_watch else None)
+    retiring = threading.Event() if ordinary_drain is not None else None
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    if ordinary_drain is not None:
+        httpd._ordinary_request_drain = ordinary_drain
+        httpd._ordinary_request_retiring = retiring
     file_watch = text_pin = text_lifetime = None
     try:
         if desktop_outbound is not None and desktop_outbound.model_port == httpd.server_port:
@@ -2466,6 +2578,17 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
         finally:
             if text_lifetime is not None:
                 text_lifetime.clear()
+            if ordinary_drain is not None:
+                httpd._ordinary_request_retiring.set()
+                # The service owner, not the caller or a daemon handler,
+                # waits for already-admitted storage work. A deadline or
+                # interrupted wait never permits closing a borrowed store.
+                while True:
+                    try:
+                        if ordinary_drain.seal_and_wait(timeout=.05) is OrdinaryDrainResult.DRAINED:
+                            break
+                    except KeyboardInterrupt:
+                        continue
             # LIFO: drain background work before its stores; release the
             # service lock last, even if an earlier close reports an error.
             with ExitStack() as shutdown:

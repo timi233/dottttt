@@ -112,6 +112,32 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertIn("不能据此作答或判定矛盾", card.owner_text)
         self.assertIn("附件 3 工作表「记录」单元格 C9", card.owner_text)
 
+    def test_grouped_literal_spans_keep_distinct_workbook_and_paragraph_positions(self):
+        paragraph_text="Ink trial: IRIS-17 ; discard QUARTZ-60"
+        cell_text="Plate B: ELM-39 ; retained IRIS-17"
+        rows=(row("trial.docx",document(paragraph_text)),
+              row("plate.xlsx",packed(parts(sheet(xml(cell_text)),
+                                            secondary=sheet(xml("Uncited CEDAR-10"))))))
+        claims=(claim("ELM-39",(2,cell())),claim("IRIS-17",(2,cell()),(1,word(1))))
+        p=self.see(reply(*claims,status="answer"),rows)
+        conflict=self.see(reply(*claims,status="conflict"),rows)
+        self.assertEqual((p.kind,p.owner_text),(conflict.kind,conflict.owner_text))
+        self.assertEqual(p.kind,"source_excerpts")
+        group=("1. 所选文字：ELM-39\n   模型所列位置：附件 2 工作表「项目」单元格 C9\n"
+               "2. 所选文字：IRIS-17\n   模型所列位置：附件 2 工作表「项目」单元格 C9；附件 1 正文第 1 段")
+        self.assertIn(group,p.owner_text)
+        for quote in (f"附件 1 正文第 1 段：{paragraph_text}",
+                      f"附件 2 工作表「项目」单元格 C9：{cell_text}"):
+            self.assertEqual(p.owner_text.count(quote),1)
+            self.assertLess(p.owner_text.index(group),p.owner_text.index(quote))
+        self.assertNotIn("所选文字：QUARTZ-60",p.owner_text)
+        self.assertNotIn("CEDAR-10",p.owner_text)
+        self.assertNotIn("工作表「记录」",p.owner_text)
+        self.assertNotIn("ELM-39",json.dumps(p.receipt()))
+        bad=self.see(reply(claim("ELM-39",(2,cell())),claim("IRIS-17",(2,cell("记录")))),rows)
+        self.assertEqual((bad.kind,bad.receipt()["groups"]),("unavailable",[]))
+        self.assertNotIn("ELM-39",bad.owner_text)
+
     def test_missing_is_not_absence_and_binds_to_question_and_order(self):
         raw = reply(status="missing")
         card = self.see(raw)

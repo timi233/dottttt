@@ -1,4 +1,5 @@
 """Actual ordinary Workbench -> chat task handoff, local/loopback only."""
+from hashlib import sha256
 import json
 import socket
 from threading import Event, local
@@ -14,7 +15,25 @@ from server import Handler, Workbench
 from test_task_alerts import TaskAlertsTests
 
 
+TASK_LINK_KEY="dottttt.task-link.v1"
+TASK_LINK_KIND="task-link"
+
+
 class TaskLinkReceipt(DashboardPollWebKit):
+    def link_pointer(self,task,thread,epoch):
+        detail=self.srv.workbench.status(task)
+        digest=sha256(json.dumps([TASK_LINK_KIND,epoch,task,thread,detail["instruction"],detail["expected"],detail.get("source")],
+                                 ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+        raw=f"sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})"
+        self.b.expect(f"!!{raw}&&JSON.parse({raw}).length===1&&"
+                      f"Object.keys(JSON.parse({raw})[0]).sort().join(',')==='digest,epoch,kind,task,thread'&&"
+                      f"JSON.parse({raw})[0].kind==={json.dumps(TASK_LINK_KIND)}&&"
+                      f"JSON.parse({raw})[0].task==={json.dumps(task)}&&JSON.parse({raw})[0].thread==={json.dumps(thread)}&&"
+                      f"JSON.parse({raw})[0].epoch==={json.dumps(epoch)}&&JSON.parse({raw})[0].digest==={json.dumps(digest)}&&"
+                      f"!{raw}.includes({json.dumps(detail['instruction'])})&&!{raw}.includes('合成原会话甲')",
+                      "not exact minimal task/A/epoch digest pointer")
+
+
     def setup_handoff(self):
         a,b=[self.api.request(BASE+"/threads",{"title":title})["id"]
              for title in ("合成原会话甲","合成另一会话乙")]
@@ -301,9 +320,225 @@ class TaskLinkReceipt(DashboardPollWebKit):
                               "document.querySelector('#taskAttachStatus').textContent.includes('未发出请求')&&"
                               "!document.querySelector('#taskAttachTray').hidden", "changed service falsely confirmed original link")
                 self.current_b(b);self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(reads.count(a),before)
+                self.link_pointer(task,a,old_epoch)
+                # Reload in the newly served epoch; the exact old thread/task
+                # IDs and digest survive, but no old plaintext title or write
+                # authority is recovered from tab storage.
+                self.b.act("window.oldEpochTaskDocument=true")
+                self.b.expect("window.oldEpochTaskDocument===true", "old document marker missing")
+                self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant#attach={task}")
+                self.b.expect("typeof window.oldEpochTaskDocument==='undefined'&&state.ready&&"
+                              f"active==={json.dumps(b)}&&state.memory_create_epoch==={json.dumps(epoch)}&&"
+                              "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                              "document.querySelector('#taskAttachThread').textContent.includes('本机服务已经变化')&&"
+                              f"document.querySelector('#taskAttachThread').textContent.includes({json.dumps(a)})", "changed-service reload recovered false authority")
+                self.new_draft();self.link_pointer(task,a,old_epoch)
+                self.b.act("document.querySelector('#taskAttachConfirm').click()")
+                self.b.expect("document.querySelector('#taskAttachStatus').textContent.includes('无法确认原工作区')&&"
+                              "document.querySelector('#taskAttachStatus').textContent.includes('未发出请求')&&"
+                              "!document.querySelector('#taskAttachTray').hidden", "changed-service reload confirmed old association")
+                self.link_pointer(task,a,old_epoch);self.current_b(b)
+                self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(reads.count(a),before)
                 self.assertEqual([r['task_id'] for r in original_get(wb,a)["tasks"]],[task]);self.assertEqual(original_get(wb,b)["tasks"],[])
-                print("ACTUAL_WEBKIT_TASK_LINK_EPOCH old_receipt_unconfirmed=1 no_cross_epoch_read=1 one_post=1 current_b_preserved=1",flush=True)
+                print("ACTUAL_WEBKIT_TASK_LINK_EPOCH old_receipt_unconfirmed=1 reload_guard=1 no_cross_epoch_read=1 one_post=1 current_b_preserved=1",flush=True)
             finally:release.set()
+
+
+    def test_actual_deadline_reload_preserves_original_a_and_cannot_bind_b(self):
+        a,b,task=self.setup_handoff();wb=self.srv.workbench;epoch=self.api.request(BASE)["memory_create_epoch"]
+        original_post,original_get=Workbench.link_chat_task,Workbench.chat_task_links
+        writes=[];reads=[];entered,release,committed,bound_b=Event(),Event(),Event(),Event()
+        def link(owner,thread,payload):
+            if owner is wb:
+                writes.append((thread,dict(payload)))
+                if thread==a:
+                    entered.set()
+                    if not release.wait(30):raise AssertionError("original link not released")
+                    result=original_post(owner,thread,payload);committed.set();return result
+                result=original_post(owner,thread,payload)
+                if thread==b:bound_b.set()
+                return result
+            return original_post(owner,thread,payload)
+        def read(owner,thread):
+            if owner is wb:reads.append(thread)
+            return original_get(owner,thread)
+        self.b.act(f"""{{const real=window.fetch.bind(window);window.reloadTaskTimer={{rejected:false,aborted:false,elapsed:null}};
+         window.fetch=(path,opts)=>{{if(path!={json.dumps(BASE+'/threads/'+a+'/task-links')}||opts?.method!=='POST')return real(path,opts);
+           const start=performance.now();return real(path,opts).catch(error=>{{
+             window.reloadTaskTimer.rejected=true;window.reloadTaskTimer.aborted=opts?.signal?.aborted===true;
+             window.reloadTaskTimer.elapsed=performance.now()-start;throw error;}});}};}}""")
+        with patch.object(Workbench,"link_chat_task",link),patch.object(Workbench,"chat_task_links",read):
+            try:
+                self.b.act("document.querySelector('#taskAttachConfirm').click()")
+                self.held(entered);self.select_thread(b,"合成另一会话乙");self.b.spin(11)
+                self.b.expect("window.reloadTaskTimer.rejected&&window.reloadTaskTimer.aborted&&window.reloadTaskTimer.elapsed>=11900&&"
+                              "!document.querySelector('#taskAttachConfirm').disabled&&"
+                              "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'", "real deadline old page did not hold original")
+                self.assertEqual(original_get(wb,a)["tasks"],[]);self.assertEqual(original_get(wb,b)["tasks"],[])
+                before=reads.count(a)
+                # Ordinary same tab/location reload, while the old A handler
+                # still has not reached real SQLite. Local active B is restored.
+                self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant#attach={task}")
+                self.b.expect("typeof window.reloadTaskTimer==='undefined'&&state.ready&&"
+                              f"active==={json.dumps(b)}&&!document.querySelector('#taskAttachTray').hidden&&"
+                              "document.querySelector('#taskAttachPreview').textContent.includes('合成待关联附件')", "actual same-tab reload not ready")
+                self.new_draft();self.b.spin(.15)
+                self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(reads.count(a),before)
+                # Baseline current page guard is gone. Exercise the actually
+                # offered fresh B confirm, if present, and inspect durable B.
+                self.b.act("{const button=document.querySelector('#taskAttachConfirm');"
+                           "if(!button.disabled&&button.textContent==='确认关联当前会话')button.click();}")
+                self.b.spin(.3)
+                if len(writes)>1:
+                    self.held(bound_b)
+                    self.assertEqual([r['task_id'] for r in original_get(wb,b)["tasks"]],[task])
+                    print("ACTUAL_BASELINE_RELOAD_RETARGET old_a_precommit=1 browser_deadline=1 b_post=1 b_durable_link=1",flush=True)
+                self.assertEqual(writes,[(a,{"task_id":task})],"same-tab reload exposed irreversible B association")
+                self.b.expect("document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                              "document.querySelector('#taskAttachThread').textContent.includes('合成原会话甲')&&"
+                              "document.querySelector('#taskAttachCancel').disabled&&"
+                              "!document.querySelector('#taskAttachConfirm').disabled", "reload lost original read-only guard")
+                self.link_pointer(task,a,epoch);self.current_b(b)
+                self.b.act("document.querySelector('#taskAttachConfirm').click()")
+                self.b.expect("document.querySelector('#taskAttachStatus').textContent.includes('仍未核实')&&"
+                              "!document.querySelector('#taskAttachConfirm').disabled&&"
+                              "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'", "empty original A read authorized another bind")
+                self.link_pointer(task,a,epoch);self.assertEqual(reads.count(a),before+1);self.assertEqual(len(writes),1)
+                release.set();self.held(committed)
+                self.b.act("document.querySelector('#taskAttachConfirm').click()")
+                self.b.expect("document.querySelector('#taskAttachTray').hidden&&"
+                              "document.querySelector('#notice').textContent.includes('已核对')&&"
+                              "document.querySelector('#notice').textContent.includes('合成原会话甲')&&"
+                              f"!sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})", "current exact A receipt did not clear stored guard")
+                self.current_b(b);self.assertEqual(reads.count(a),before+2);self.assertEqual(writes,[(a,{"task_id":task})])
+                self.assertEqual([r['task_id'] for r in original_get(wb,a)["tasks"]],[task]);self.assertEqual(original_get(wb,b)["tasks"],[])
+                print("ACTUAL_WEBKIT_TASK_LINK_RELOAD actual_deadline=1 pointer=1 old_a_post=1 b_post=0 explicit_a_reads=2 b_draft_focus=1",flush=True)
+            finally:release.set()
+
+
+    def reload_handoff(self,task,thread):
+        self.b.act("window.beforeLinkReload=true")
+        self.b.expect("window.beforeLinkReload===true", "original page marker missing")
+        self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant#attach={task}")
+        self.b.expect("typeof window.beforeLinkReload==='undefined'&&state.ready&&"
+                      f"active==={json.dumps(thread)}&&!document.querySelector('#taskAttachTray').hidden&&"
+                      "!!document.querySelector('#taskAttachPreview').textContent", "same tab task handoff did not reload ready")
+
+    def test_storage_write_clear_failure_and_digest_mismatch_never_rebind(self):
+        a,b,task=self.setup_handoff();wb=self.srv.workbench;epoch=self.api.request(BASE)["memory_create_epoch"]
+        original_post,original_get=Workbench.link_chat_task,Workbench.chat_task_links
+        writes=[];reads=[]
+        def link(owner,thread,payload):
+            if owner is wb:writes.append((thread,dict(payload)))
+            return original_post(owner,thread,payload)
+        def read(owner,thread):
+            if owner is wb:reads.append(thread)
+            return original_get(owner,thread)
+        with patch.object(Workbench,"link_chat_task",link),patch.object(Workbench,"chat_task_links",read):
+            self.b.act(f"{{const put=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){{"
+                       f"if(key==={json.dumps(TASK_LINK_KEY)})throw Error('synthetic storage error');return put.call(this,key,value);}};"
+                       "document.querySelector('#taskAttachConfirm').click();}")
+            self.b.expect("document.querySelector('#taskAttachConfirm').disabled&&"
+                          "document.querySelector('#taskAttachStatus').textContent.includes('无法可靠保留')&&"
+                          f"!sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})", "storage failure dispatched association")
+            self.assertEqual(writes,[]);self.assertEqual(original_get(wb,a)["tasks"],[]);self.assertEqual(original_get(wb,b)["tasks"],[])
+            self.reload_handoff(task,a)
+            self.b.expect("!document.querySelector('#taskAttachConfirm').disabled", "healthy same-tab storage not usable")
+            self.b.act(f"{{const remove=Storage.prototype.removeItem;Storage.prototype.removeItem=function(key){{"
+                       f"if(key==={json.dumps(TASK_LINK_KEY)})throw Error('synthetic clear error');return remove.call(this,key);}};"
+                       "document.querySelector('#taskAttachConfirm').click();}")
+            self.b.expect("document.querySelector('#taskAttachStatus').textContent.includes('无法可靠清除核对编号')&&"
+                          "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                          "!document.querySelector('#taskAttachTray').hidden", "failed clear lost the proven link guard")
+            self.link_pointer(task,a,epoch);self.assertEqual(writes,[(a,{"task_id":task})])
+            self.assertEqual([r['task_id'] for r in original_get(wb,a)["tasks"]],[task])
+            self.select_thread(b,"合成另一会话乙");before=reads.count(a)
+            self.reload_handoff(task,b);self.new_draft();self.link_pointer(task,a,epoch)
+            self.assertEqual(reads.count(a),before);self.assertEqual(len(writes),1)
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachTray').hidden&&"
+                          f"!sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})&&"
+                          "document.querySelector('#notice').textContent.includes('已核对')", "healthy explicit same-epoch original read did not clear")
+            self.current_b(b);self.assertEqual(reads.count(a),before+1);self.assertEqual(writes,[(a,{"task_id":task})])
+            # A syntactically valid but wrong original digest cannot be used
+            # as read-back confirmation even though the real A link exists.
+            wrong={"kind":TASK_LINK_KIND,"task":task,"thread":a,"epoch":epoch,"digest":"0"*64}
+            raw=json.dumps([wrong],separators=(',',':'))
+            self.b.act(f"sessionStorage.setItem({json.dumps(TASK_LINK_KEY)},{json.dumps(raw)})")
+            # The proven receipt already cleared the fragment; enter again
+            # through the real Workbench link, not a same-document hash change.
+            self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={task}")
+            self.b.expect(f"document.querySelector('#state').textContent==='已完成'&&document.querySelector('#attachToChat').getAttribute('href')==='/assistant#attach={task}'", "original task entry missing")
+            self.b.act("document.querySelector('#attachToChat').click()")
+            self.b.expect(f"state.ready&&active==={json.dumps(b)}&&!document.querySelector('#taskAttachTray').hidden&&"
+                          "!!document.querySelector('#taskAttachPreview').textContent", "actual handoff reopen did not restore pointer")
+            self.new_draft();before=reads.count(a)
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachStatus').textContent.includes('仍未核实原任务摘要')&&"
+                          "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                          f"sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})==={json.dumps(raw)}", "wrong digest cleared or rearmed association")
+            self.current_b(b);self.assertEqual(reads.count(a),before);self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(original_get(wb,b)["tasks"],[])
+            print("ACTUAL_WEBKIT_TASK_LINK_STORAGE failed_write_posts=0 failed_clear_guard=1 reload_exact_clear=1 wrong_digest_no_read_or_post=1",flush=True)
+
+    def test_bounded_tab_map_keeps_unrelated_tasks_available_and_corruption_fails_closed(self):
+        a,b,task=self.setup_handoff();wb=self.srv.workbench;epoch=self.api.request(BASE)["memory_create_epoch"]
+        original_post,original_get=Workbench.link_chat_task,Workbench.chat_task_links
+        # One already-linked original exact row plus fifteen synthetic missing
+        # pointers: no fake authority or stored text, and no eviction at cap.
+        original_post(wb,a,{"task_id":task})
+        data=wb.status(task)
+        item={"kind":TASK_LINK_KIND,"task":task,"thread":a,"epoch":epoch,"digest":sha256(json.dumps(
+            [TASK_LINK_KIND,epoch,task,a,data["instruction"],data["expected"],data.get("source")],
+            ensure_ascii=False,separators=(',',':')).encode()).hexdigest()}
+        missing=[{"kind":TASK_LINK_KIND,"task":f"{i:032x}","thread":a,"epoch":epoch,"digest":sha256(str(i).encode()).hexdigest()} for i in range(1,16)]
+        items=[item,*missing];raw=json.dumps(items,separators=(',',':'))
+        fixture=TaskAlertsTests();port=self.srv.server_port
+        other=fixture.new_task(port,label="另一个可独立关联任务");fixture.upload(port,other);fixture.outcome(port,other,"complete")
+        third=fixture.new_task(port,label="存储损坏时禁止的独立任务");fixture.upload(port,third);fixture.outcome(port,third,"complete")
+        self.select_thread(b,"合成另一会话乙")
+        self.b.act(f"sessionStorage.setItem({json.dumps(TASK_LINK_KEY)},{json.dumps(raw)})")
+        writes=[];reads=[]
+        def link(owner,thread,payload):
+            if owner is wb:writes.append((thread,dict(payload)))
+            return original_post(owner,thread,payload)
+        def read(owner,thread):
+            if owner is wb:reads.append(thread)
+            return original_get(owner,thread)
+        def entry(task_id,caption):
+            self.b.navigate(f"http://127.0.0.1:{port}/#task={task_id}")
+            self.b.expect(f"document.querySelector('#state').textContent==='已完成'&&document.querySelector('#attachToChat').getAttribute('href')==='/assistant#attach={task_id}'", "actual workbench task entry unavailable")
+            self.b.act("document.querySelector('#attachToChat').click()")
+            self.b.expect(f"state.ready&&active==={json.dumps(b)}&&!document.querySelector('#taskAttachTray').hidden&&"
+                          f"document.querySelector('#taskAttachPreview').textContent.includes({json.dumps(caption)})", "actual new task handoff unavailable")
+        with patch.object(Workbench,"link_chat_task",link),patch.object(Workbench,"chat_task_links",read):
+            entry(other,"另一个可独立关联任务")
+            self.b.expect("document.querySelector('#taskAttachConfirm').disabled&&"
+                          "document.querySelector('#taskAttachStatus').textContent.includes('已达上限')&&"
+                          f"sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})==={json.dumps(raw)}", "bounded map evicted old pointer or enabled new POST")
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.spin(.1);self.assertEqual(writes,[]);self.assertEqual(reads.count(a),0)
+            entry(task,"合成待关联附件")
+            self.b.expect("document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&!document.querySelector('#taskAttachConfirm').disabled", "full store blocked an existing exact read")
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            remaining=json.dumps(missing,separators=(',',':'))
+            self.b.expect(f"document.querySelector('#taskAttachTray').hidden&&sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})==={json.dumps(remaining)}", "one exact read removed other old pointers or failed release one slot")
+            self.assertEqual(writes,[]);self.assertEqual(reads.count(a),1)
+            entry(other,"另一个可独立关联任务")
+            self.b.expect("!document.querySelector('#taskAttachConfirm').disabled&&document.querySelector('#taskAttachConfirm').textContent==='确认关联当前会话'", "unrelated task blocked after one slot released")
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect(f"document.querySelector('#taskAttachTray').hidden&&sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})==={json.dumps(remaining)}&&"
+                          f"!!document.querySelector('#linkedTaskList a[href=\"/#task={other}\"]')", "new unrelated task erased old pointers")
+            self.assertEqual(writes,[(b,{"task_id":other})]);self.assertEqual([r['task_id'] for r in original_get(wb,b)["tasks"]],[other])
+            broken=json.dumps(items+[missing[0]],separators=(',',':'))
+            self.b.act(f"sessionStorage.setItem({json.dumps(TASK_LINK_KEY)},{json.dumps(broken)})")
+            entry(third,"存储损坏时禁止的独立任务")
+            self.b.expect("document.querySelector('#taskAttachConfirm').disabled&&"
+                          "document.querySelector('#taskAttachStatus').textContent.includes('无法可靠保留')&&"
+                          f"sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})==={json.dumps(broken)}", "corrupt pointers overwritten to bind another task")
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.spin(.1)
+            self.assertEqual(writes,[(b,{"task_id":other})]);self.assertEqual(reads.count(a),1);self.assertEqual([r['task_id'] for r in original_get(wb,b)["tasks"]],[other])
+            print("ACTUAL_WEBKIT_TASK_LINK_BOUNDED capacity16=1 no_eviction=1 existing_read_frees_one=1 unrelated_post=1 corrupt_no_write=1",flush=True)
 
 
 if __name__=="__main__":
@@ -313,5 +548,8 @@ if __name__=="__main__":
         "test_genuine_post_receipt_releases_exact_href_before_list_and_preserves_link_focus",
         "test_real_deadline_precommit_keeps_original_a_while_b_active",
         "test_genuine_late_a_receipt_does_not_navigate_b_or_clear_b_draft",
-        "test_service_epoch_change_prevents_old_a_receipt_or_later_read_from_confirming"))
+        "test_service_epoch_change_prevents_old_a_receipt_or_later_read_from_confirming",
+        "test_actual_deadline_reload_preserves_original_a_and_cannot_bind_b",
+        "test_storage_write_clear_failure_and_digest_mismatch_never_rebind",
+        "test_bounded_tab_map_keeps_unrelated_tasks_available_and_corruption_fails_closed"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

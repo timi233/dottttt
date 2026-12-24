@@ -69,6 +69,37 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(sibling.read_bytes(), b"untouched synthetic file")
         self.assertFalse(self.db.exists())
 
+    def test_existing_primary_and_companions_require_owner_readwrite_before_tk(self):
+        # A permission-bit prerequisite, not an elevation or chmod workaround.
+        self.db.write_bytes(b"synthetic main")
+        self.db.chmod(0o600)
+        suffixes = ("", "-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",
+                    ".service-lock-wal", ".service-lock-shm")
+        with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
+            for suffix in suffixes:
+                selected = Path(str(self.db) + suffix)
+                if suffix:
+                    selected.write_bytes(b"synthetic companion")
+                try:
+                    for mode in (0o400, 0o200):
+                        selected.chmod(mode)
+                        expected=set(self.root.iterdir())
+                        code,note=self.run_preflight(self.db)
+                        self.assertEqual(code,1)
+                        self.assertIn("读取和写入",note)
+                        self.assertEqual(set(self.root.iterdir()),expected)
+                        self.assertEqual(selected.stat().st_mode & 0o777,mode)
+                finally:
+                    selected.chmod(0o600)
+                self.assertEqual(selected.read_bytes(),b"synthetic companion" if suffix else b"synthetic main")
+                if suffix:
+                    selected.unlink()
+        # Ordinary new path and existing writable primary remain admitted;
+        # they do not acquire any lock in this metadata-only prerequisite.
+        self.assertEqual(launcher._database(self.db),self.db)
+        self.assertEqual(launcher._database(self.root/"new.sqlite"),self.root/"new.sqlite")
+        self.assertEqual(list(self.root.iterdir()),[self.db])
+
     def test_missing_tk_has_actionable_diagnostic_before_data_writes(self):
         with patch.dict(sys.modules, {"tkinter": None}):
             code, note = self.run_preflight(self.db)

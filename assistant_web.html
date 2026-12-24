@@ -158,7 +158,36 @@ const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
  !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
 const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
-let attachCandidate=initialAttach, attachTask=null, attachBusy=false, attachAttempt=null, confirmedAttachReceipt=null;
+// Same-origin, same-tab recovery custody only: no title, instruction, file
+// data or authority to write/rebind is retained. Never infer another workspace.
+const taskLinkKind='task-link',taskLinkKey='dottttt.task-link.v1',taskLinkLimit=16;
+const taskLinkStorage={raw:null,usable:true};
+function loadTaskLinkPointers(){
+ try{
+  const raw=sessionStorage.getItem(taskLinkKey);taskLinkStorage.raw=raw;
+  const items=raw===null?[]:JSON.parse(raw);
+  if(!Array.isArray(items)||items.length>taskLinkLimit||!items.every(item=>item&&
+    Object.keys(item).sort().join(',')==='digest,epoch,kind,task,thread'&&item.kind===taskLinkKind&&
+    isTaskId(item.task)&&isTaskId(item.thread)&&isTaskId(item.epoch)&&validDigest(item.digest))||
+    new Set(items.map(item=>item.task)).size!==items.length)throw Error('unusable');
+  return items.map(item=>[item.task,item]);
+ }catch{taskLinkStorage.usable=false;return []}
+}
+const taskLinkPointers=new Map(loadTaskLinkPointers());
+function writeTaskLinkPointers(skip=null){
+ if(!taskLinkStorage.usable)return false;
+ try{
+  const items=[...taskLinkPointers].filter(([task])=>task!==skip).map(([,item])=>item);
+  if(items.length>taskLinkLimit||sessionStorage.getItem(taskLinkKey)!==taskLinkStorage.raw)throw Error('changed storage');
+  const raw=items.length?JSON.stringify(items):null;
+  if(raw===null)sessionStorage.removeItem(taskLinkKey);else sessionStorage.setItem(taskLinkKey,raw);
+  if(sessionStorage.getItem(taskLinkKey)!==raw)throw Error('unconfirmed storage');
+  taskLinkStorage.raw=raw;return true;
+ }catch{taskLinkStorage.usable=false;return false}
+}
+const initialAttachPointer=taskLinkPointers.get(initialAttach);
+let attachCandidate=initialAttach, attachTask=null, attachBusy=false,
+ attachAttempt=initialAttachPointer?{...initialAttachPointer,restored:true}:null,confirmedAttachReceipt=null;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
 const uncheckedProposals=new Map();
@@ -707,18 +736,34 @@ $('chatResumeSubmit').onclick=async()=>{
   sending=false;draw();paintTracked();renderChatResume();if(active===thread)void loadLinkedTasks(thread);
  }
 };
+function taskLinkStartProblem(){
+ if(!taskLinkStorage.usable)return '浏览器无法可靠保留关联核对编号；本标签不会发出新的关联请求。';
+ if(taskLinkPointers.size>=taskLinkLimit)return '待核对关联已达上限；请从原任务页面只读核对已有编号。';
+ if(state.ready&&!isTaskId(state.memory_create_epoch))return '尚未核实本机服务；请刷新后确认。未发出关联请求。';
+ return '';
+}
+function originalAttachTitle(attempt){
+ const live=state.memory_create_epoch===attempt.epoch&&state.threads.find(t=>idOf(t)===attempt.thread);
+ return attempt.title||(live?threadTitle(live):'原会话编号 '+attempt.thread);
+}
+const taskLinkProjection=(attempt,task)=>[taskLinkKind,attempt.epoch,attempt.task,attempt.thread,task.fullInstruction,task.expected,task.source];
+async function matchedTaskLinkPreview(attempt,task){
+ if(!task||task.id!==attempt.task||!validDigest(attempt.digest))return false;
+ try{return await reviewDigest(JSON.stringify(taskLinkProjection(attempt,task)))===attempt.digest}catch{return false}
+}
 function paintTaskAttach(){
  $('taskAttachTray').hidden=!attachCandidate;
- $('taskAttachPreview').textContent=attachTask?'待关联：'+attachTask.instruction:'';
- const thread=state.threads.find(t=>idOf(t)===active),attempt=attachAttempt;
- $('taskAttachThread').textContent=attempt?'原会话：'+attempt.title+' · '+attempt.thread.slice(0,8)+
+ $('taskAttachPreview').textContent=attachTask?(attachAttempt?.restored?'当前任务预览（原摘要待核对）：':'待关联：')+attachTask.instruction:'';
+ const thread=state.threads.find(t=>idOf(t)===active),attempt=attachAttempt,blocked=taskLinkStartProblem();
+ $('taskAttachThread').textContent=attempt?'原会话：'+originalAttachTitle(attempt)+' · '+attempt.thread.slice(0,8)+
   '。不会改绑到其他会话。'+(state.ready&&attempt.epoch!==state.memory_create_epoch?' 本机服务已经变化，不能推断原工作区结果。':''):
   thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。':'请先选择或新建要关联的会话。';
  $('taskAttachConfirm').textContent=attempt?'仅核对原会话关联':'确认关联当前会话';
- $('taskAttachConfirm').disabled=attachBusy||!state.ready||(attempt?false:!attachTask||!thread||!isTaskId(active));
- // Closing this page is not a cancellation. While its original write may
- // be in flight, do not discard the only local read-only recovery affordance.
+ $('taskAttachConfirm').disabled=attachBusy||!state.ready||(attempt?false:!!blocked||!attachTask||!thread||!isTaskId(active));
+ // An unresolved link cannot be dismissed as a cancellation. A same-tab
+ // reload of this task restores read-only custody, not authority to resend.
  $('taskAttachCancel').disabled=attachBusy||!!attempt;
+ if(attachCandidate&&!attempt&&blocked)$('taskAttachStatus').textContent=blocked;
 }
 function clearTaskAttach(){
  attachCandidate=null;attachTask=null;attachAttempt=null;$('taskAttachStatus').textContent='';
@@ -733,11 +778,12 @@ async function prepareTaskAttach(id){
   if(!response.ok)throw Error();
   const row=await response.json();
   if(attachCandidate!==id)return;
-  if(row?.batch_id!==id||row.source==='feishu'||row.expected===0||typeof row.instruction!=='string')throw Error();
-  attachTask={id,instruction:row.instruction.slice(0,180)};
-  $('taskAttachStatus').textContent='请核对任务和当前会话，再确认。';
+  if(row?.batch_id!==id||row.source==='feishu'||!Number.isInteger(row.expected)||row.expected<=0||typeof row.instruction!=='string'||
+     !(row.source==null||typeof row.source==='string'))throw Error();
+  attachTask={id,instruction:row.instruction.slice(0,180),fullInstruction:row.instruction,expected:row.expected,source:row.source??null};
+  $('taskAttachStatus').textContent=attachAttempt?'关联尚未确认。本标签刷新后仅保留原编号和摘要，只读核对原会话，不会重新关联或改绑。':'请核对任务和当前会话，再确认。';
  }catch{
-  if(attachCandidate===id)$('taskAttachStatus').textContent='未能核对这个本机附件任务，请从任务页重新打开。';
+  if(attachCandidate===id)$('taskAttachStatus').textContent=attachAttempt?'未能核实原任务预览；原关联仍待核对，不会重新关联。':'未能核对这个本机附件任务，请从任务页重新打开。';
  }
  if(attachCandidate===id)paintTaskAttach();
 }
@@ -746,8 +792,10 @@ $('taskAttachCancel').onclick=()=>{
  clearTaskAttach();
 };
 function acceptTaskAttach(attempt,reading){
- if(attachAttempt!==attempt||attachCandidate!==attempt.task||state.memory_create_epoch!==attempt.epoch)return false;
- const {task,thread,title,epoch}=attempt;
+ if(attachAttempt!==attempt||attachCandidate!==attempt.task||state.memory_create_epoch!==attempt.epoch||
+    taskLinkPointers.get(attempt.task)?.digest!==attempt.digest)return false;
+ const {task,thread,epoch}=attempt,title=originalAttachTitle(attempt),cleared=writeTaskLinkPointers(task);
+ if(cleared)taskLinkPointers.delete(task);
  confirmedAttachReceipt={task,thread,epoch};
  if(active===thread){
   // The real write/read has established membership, even if the subsequent
@@ -757,8 +805,10 @@ function acceptTaskAttach(attempt,reading){
    linkedTaskRows=[{task_id:task,receiptOnly:true},...linkedTaskRows];drawLinkedTasks();
   }
  }
- clearTaskAttach();
- say((reading?'已核对：任务已关联到会话「':'已关联到会话「')+title+'」 · '+thread.slice(0,8)+'。'+(active!==thread?'当前会话未改变。':''));
+ if(cleared)clearTaskAttach();
+ else $('taskAttachStatus').textContent='已核对当前服务的关联，但浏览器无法可靠清除核对编号；仍只允许读取。';
+ say((reading?'已核对：任务已关联到会话「':'已关联到会话「')+title+'」 · '+thread.slice(0,8)+'。'+(active!==thread?'当前会话未改变。':'')+
+  (cleared?'':' 浏览器无法可靠清除核对编号；仍只允许读取。'));
  if(active===thread)void loadLinkedTasks(thread);
  return true;
 }
@@ -766,23 +816,39 @@ $('taskAttachConfirm').onclick=async()=>{
  if($('taskAttachConfirm').disabled||attachBusy)return;
  const checking=!!attachAttempt;
  let attempt=attachAttempt;
+ const taskPreview=attachTask;
  if(!checking){
-  const thread=active,task=attachTask?.id,originThread=state.threads.find(t=>idOf(t)===thread),epoch=state.memory_create_epoch;
+  const thread=active,task=taskPreview?.id,originThread=state.threads.find(t=>idOf(t)===thread),epoch=state.memory_create_epoch;
   if(!isTaskId(thread)||task!==attachCandidate||!originThread)return;
-  if(!isTaskId(epoch)){$('taskAttachStatus').textContent='尚未核实本机服务，请刷新后确认。未发出关联请求。';return}
-  attempt={thread,task,title:threadTitle(originThread),epoch};attachAttempt=attempt;
+  if(taskLinkStartProblem()||taskLinkPointers.has(task)){paintTaskAttach();return}
+  attempt={kind:taskLinkKind,thread,task,title:threadTitle(originThread),epoch};attachAttempt=attempt;
  }
  attachBusy=true;paintTaskAttach();$('taskAttachStatus').textContent=checking?'正在只读核对原会话关联…':'正在保存到原会话…';
  const unknown=()=>{
   if(attachAttempt===attempt)$('taskAttachStatus').textContent=(checking?'仍未核实':'关联未确认')+
-   '原会话的关联结果。本页仅可只读核对，不会重新关联或改绑；可以继续使用其他会话。';
+   '原会话的关联结果。本标签刷新后仅保留编号和摘要，只读核对，不会重新关联或改绑；可以继续使用其他会话。';
  };
+ const noSend=message=>{attachAttempt=null;$('taskAttachStatus').textContent=message};
  try{
   if(!checking){
+   let digest;
+   try{digest=await reviewDigest(JSON.stringify(taskLinkProjection(attempt,taskPreview)))}catch{}
+   if(!validDigest(digest)||attachAttempt!==attempt||attachCandidate!==attempt.task||state.memory_create_epoch!==attempt.epoch||
+      !state.threads.some(t=>idOf(t)===attempt.thread)||attachTask!==taskPreview){
+    noSend('原任务或本机服务已变化，未发出关联请求。请重新核对。');return;
+   }
+   attempt.digest=digest;
+   taskLinkPointers.set(attempt.task,{kind:taskLinkKind,task:attempt.task,thread:attempt.thread,epoch:attempt.epoch,digest});
+   if(!writeTaskLinkPointers()){
+    taskLinkPointers.delete(attempt.task);noSend('浏览器无法保留核对编号，本次未发出关联请求。');return;
+   }
    const receipt=await actionRequest(linkedTasksPath(attempt.thread),{task_id:attempt.task});
    if(receipt?.task_id===attempt.task&&Object.keys(receipt).length===1&&acceptTaskAttach(attempt,false))return;
   }else{
-   if(state.memory_create_epoch!==attempt.epoch){$('taskAttachStatus').textContent='本机服务已经变化，本页无法确认原工作区的关联。未发出请求。';return}
+   if(state.memory_create_epoch!==attempt.epoch){$('taskAttachStatus').textContent='本机服务已经变化，本标签无法确认原工作区的关联。未发出请求。';return}
+   if(!await matchedTaskLinkPreview(attempt,taskPreview)||attachAttempt!==attempt||attachTask!==taskPreview||state.memory_create_epoch!==attempt.epoch){
+    $('taskAttachStatus').textContent='仍未核实原任务摘要或本机服务；仅保留原编号，不会重新关联。未发出请求。';return;
+   }
    const snapshot=await actionRequest(linkedTasksPath(attempt.thread));
    const rows=snapshot?.tasks;
    if(Array.isArray(rows)&&rows.length<=20&&rows.every(row=>isTaskId(row?.task_id)&&Object.hasOwn(linkedTaskState,row.state))&&

@@ -56,7 +56,9 @@ class OrdinaryMemoryNative(unittest.TestCase):
                             root.after(25, callback)
                 except Exception:
                     failures.append(traceback.format_exc())
-                    stop()
+                    # Failed fixture teardown, not an asserted owner close:
+                    # do not hang on an unexpected dirty-draft modal.
+                    root.quit()
 
             poll_ref = ref(poll)
             root.after(50, poll)

@@ -81,7 +81,9 @@ class ExpiredFollowup(unittest.TestCase):
             before = routes()
             b.activate("[data-el=again]")
             b.expect("!q('draft').disabled && q('previousReply').textContent==="+json.dumps(_ANSWER), "fresh direct next")
-            self.assertEqual(routes(), before)  # no extra network for a current proof
+            # Even a locally fresh proof may have been revoked by its owner.
+            # Explicit Continue checks the scope once, never sends or rereads.
+            self.assertEqual(routes(), before+[(BOOTSTRAP_ROUTE, 200)])
             ask("第二条合成问题。")
             before = routes()
             b.act("offset+=55000")

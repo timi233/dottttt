@@ -635,7 +635,13 @@ def run_gui(port, web=False, *, root=None, mobile_owner=None, phone_setup_contex
 
         def stop():
             nonlocal shutdown_view, waiting_for_backup
-            if waiting_for_backup:
+            if waiting_for_backup or shutdown_view is not None:
+                return
+            # Unlike closing the assistant window to hide it, this action
+            # retires the window-only attachment drafts. Warn only for the
+            # ordinary desktop and before signalling/starting any teardown.
+            if (mobile_owner is None and desktop_outbound_owner is None and not _review_backup_preview
+                    and not app.confirm_attachment_exit(control if control.winfo_viewable() else root)):
                 return
             if backup_entry is not None:
                 backup_entry.close(seal=True)

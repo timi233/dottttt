@@ -264,6 +264,34 @@ class AttachmentProjection(unittest.TestCase):
         self.assertNotIn("「Amber」",cards[0].owner_text)
         self.assertIn("附件 1 第 1 行：North rack: Amber",cards[0].owner_text)
 
+    def test_grouped_source_spans_keep_original_context_and_do_not_label_incidental_values(self):
+        records = ["Sample print: V-407 ; Rejected foil: Z-809",
+                   "Registration: Q-516 ; Retained proof: V-407",
+                   "Uncited calibration: J-233"]
+        claims = (claim("Q-516", (2,1)), claim("V-407", (2,1), (1,1)))
+        q = "Which literal strings should be checked manually? No conclusion yet."
+        cards = [self.explicit(q,records,reply(*claims,status=status))
+                 for status in ("answer","conflict")]
+        p = cards[0]
+        self.assertEqual(p.kind,"source_excerpts")
+        self.assertEqual(p.owner_text,cards[1].owner_text)
+        group = ("1. 所选文字：Q-516\n   模型所列位置：附件 2 第 1 行\n"
+                 "2. 所选文字：V-407\n   模型所列位置：附件 2 第 1 行；附件 1 第 1 行")
+        self.assertIn(group,p.owner_text)
+        for slot,line_text in enumerate(records[:2],1):
+            quote=f"附件 {slot} 第 1 行：{line_text}"
+            self.assertEqual(p.owner_text.count(quote),1)
+            self.assertLess(p.owner_text.index(group),p.owner_text.index(quote))
+        self.assertNotIn("所选文字：Z-809",p.owner_text)
+        self.assertNotIn(records[2],p.owner_text)
+        self.assertIn("不能据此作答或判定矛盾",p.owner_text)
+        self.assertEqual([[a["slot"] for a in group] for group in p.receipt()["groups"]],[[2],[2,1]])
+        self.assertNotIn("Q-516",json.dumps(p.receipt()))
+        wrong=self.explicit(q,records,reply(claim("Q-516",(2,1)),claim("V-407",(3,1))))
+        self.assertEqual(wrong.kind,"unavailable")
+        self.assertEqual(wrong.receipt()["groups"],[])
+        self.assertNotIn("Q-516",wrong.owner_text)
+
     def test_answer_receipt_no_prose_and_no_mutation(self):
         p = self.see(reply(claim("鸢紫", (1, 2))))
         data = json.dumps(p.receipt(), ensure_ascii=False)

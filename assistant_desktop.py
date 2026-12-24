@@ -1291,6 +1291,7 @@ class AssistantWindow:
         tk, ttk = self.tk, self.ttk
         self.attachment_drafts = {}
         self.attachment_pending = {}
+        self._attachment_exit_prompt_open = False
         self.attachment_links = {}
         self._attachment_task_link_target = None
         self.attachment_link_version = 0
@@ -1617,6 +1618,66 @@ class AssistantWindow:
             self.attachment_drafts.pop(identifier, None)
         self.attachment_notices.pop(identifier, None)
         self._paint_chat_attachments()
+
+    def confirm_attachment_exit(self, parent=None):
+        """Confirm loss of window-only attachment drafts before explicit exit.
+
+        No original names/bytes, questions, database action or new persistence.
+        A hidden service window is not an exit and must never call this gate.
+        """
+        from tkinter import messagebox, TclError
+
+        def scope():
+            # Hold existing references for this one modal; do not read any
+            # original data or copy their bytes. Identity, not object-ID
+            # reuse or filenames, binds the loss scope across a nested loop.
+            drafts = tuple((thread, items) for thread, items in self.attachment_drafts.items()
+                           if items and thread not in self.attachment_pending)
+            pending = tuple(self.attachment_pending.items())
+            return drafts, pending, "attach-read" in self.active
+
+        def same_rows(old, new):
+            return len(old) == len(new) and all(a == b and x is y for (a, x), (b, y) in zip(old, new))
+
+        if self._attachment_exit_prompt_open:
+            return False
+        before = scope()
+        drafts, pending, reading = before
+        if not (drafts or pending or reading):
+            return True
+        try:
+            another_dialog = self.root.grab_current() is not None
+        except (KeyError, TclError):
+            another_dialog = True
+        if another_dialog:
+            self.status.set("请先关闭当前对话框，再确认退出本机服务。")
+            return False
+        lines = []
+        if drafts:
+            lines.append(f"有 {len(drafts)} 个会话保留未提交的草稿（共 {sum(len(items) for _, items in drafts)} 份附件）。"
+                         "退出后这些附件草稿及未发送的问题不会保留，需要重新选择原件、重新填写。")
+        if pending:
+            lines.append(f"另有 {len(pending)} 批附件的提交结果尚未确认。若原任务已经登记，退出不会自动撤销。"
+                         "重开后请先查看原会话的附件记录或续传清单，避免重复提交。")
+        if reading:
+            lines.append("仍有原件正在读取或核对；退出将放弃这次尚未完成的选择。")
+        lines.append("仍要退出本机服务吗？")
+        self._attachment_exit_prompt_open = True
+        try:
+            confirmed = messagebox.askyesno("确认退出本机服务", "\n\n".join(lines),
+                                             parent=parent if parent is not None else self.root,
+                                             icon="warning", default=messagebox.NO)
+        finally:
+            self._attachment_exit_prompt_open = False
+        if confirmed is not True:
+            return False
+        # Modal callbacks may complete an upload/read and change the actual
+        # loss scope. Never apply an old confirmation to a changed set.
+        after = scope()
+        if (after[2] != reading or not same_rows(drafts, after[0]) or not same_rows(pending, after[1])):
+            self.status.set("附件草稿或提交状态已变化，请重新确认退出。")
+            return False
+        return True
 
     def _thread_visit_current(self, identifier, revision):
         from tkinter import TclError

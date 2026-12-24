@@ -197,11 +197,21 @@ class FirstPartyOperatorCLI(unittest.TestCase):
                 console.enter("撤回续聊", "输入「撤回续聊」确认")
                 console.wait("write", "已撤回这台设备的续聊权限")
                 self.assertEqual(self.post(page, BOOTSTRAP_ROUTE, {}, {BOOTSTRAP_HEADER: "v1"}), [403, DENIED])
-                page.get_by_role("button", name="继续提问").tap()
-                question.fill("撤权后这段不会被接收。")
-                page.get_by_role("button", name="发送", exact=True).tap()
+                # The native owner revoked a still-fresh browser proof.
+                # A fresh draft must not be invited until scope verification.
+                origin = entry.removesuffix("/mobile/chat/")
+                continuation_requests = []
+                page.on("request", lambda request: continuation_requests.append(request.url)
+                        if request.method == "POST" else None)
+                with page.expect_request(origin + BOOTSTRAP_ROUTE) as checked:
+                    page.get_by_role("button", name="继续提问").tap()
+                self.assertEqual(checked.value.post_data_json, {})
                 expect(page.get_by_text("续聊权限或回复未能确认", exact=True)).to_be_visible()
+                expect(question).to_be_disabled()
+                expect(question).to_have_value("")
+                expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
                 expect(page.locator("[data-el=reply]")).to_have_text("")
+                self.assertEqual(continuation_requests, [origin + BOOTSTRAP_ROUTE])
                 self.assertEqual(len(captured()), 1)
 
                 console.enter("quit")

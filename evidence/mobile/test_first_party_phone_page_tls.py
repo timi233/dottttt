@@ -630,7 +630,9 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
             self.assertEqual(len(captured()), 1)
             before, requested = selected.record(), tuple(attempts)
-            page.get_by_role("button", name="继续提问", exact=True).tap()
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as verified:
+                page.get_by_role("button", name="继续提问", exact=True).tap()
+            self.assertEqual(verified.value.post_data_json, {})
             expect(self.box(page)).to_be_editable()
             expect(self.box(page)).to_have_value("")
             expect(page.locator("[data-el=question]")).to_have_text("")
@@ -648,8 +650,10 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             control.tap()
             expect(preview).to_be_hidden()
             expect(self.box(page)).to_have_value(followup)
-            self.assertEqual(selected.record(), before)
-            self.assertEqual(tuple(attempts), requested)
+            # Continuing verifies the exact live scope without resending
+            # the old prompt, reading the old reply, or running a model.
+            self.assertEqual(selected.record(), before + ((BOOTSTRAP_ROUTE, 200, None),))
+            self.assertEqual(tuple(attempts), requested + (BOOTSTRAP_ROUTE,))
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             self.assertEqual(len(captured()), 1)
 
@@ -677,15 +681,19 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                                          f"connection={connection}; composer={composer}") from None
             after = selected.record()[len(before):]
             self.assertEqual([(route, status) for route, status, _ in after],
-                             [(SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
-            self.assertNotEqual(after[0][2], before[-1][2])
-            self.assertEqual(after[0][2], after[1][2])
+                             [(BOOTSTRAP_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+            self.assertIsNone(after[0][2])
+            self.assertNotEqual(after[1][2], before[-1][2])
+            self.assertEqual(after[1][2], after[2][2])
             self.assertEqual(len(captured()), 2)
             _, payload = captured()[-1]
             self.assertEqual(payload["messages"][1:], [{"role": "user", "content": followup}])
 
             # Leaving the page erases the derived view and its plaintext.
-            page.get_by_role("button", name="继续提问", exact=True).tap()
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as verified:
+                page.get_by_role("button", name="继续提问", exact=True).tap()
+            self.assertEqual(verified.value.post_data_json, {})
+            expect(self.box(page)).to_be_editable()
             control.tap()
             expect(preview).to_have_text(_ANSWER)
             self.signal_lifecycle(page, "pagehide", persisted=False)
@@ -1212,6 +1220,44 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                         self.no_leak(page, attempts)
                     finally:
                         context.close()
+
+    def test_fresh_continuation_checks_changed_scope_before_inviting_a_draft(self):
+        with self.service() as (wire, workspace, controls, selected, captured):
+            context, page, attempts = self.page(wire, 390)
+            phone = self.allow(context, page, wire, workspace, controls)
+            self.send(page, "第一条合成消息")
+            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            other_before = self.app.history(self.other)
+            self.assertTrue(workspace.replace_status_scope(phone.device_id,
+                            thread_ids=frozenset({self.other}), confirmed=True))
+            self.assertEqual(controls.allow(phone, self.other, confirmed=True).state, "allowed")
+            selected.switch(self.other)
+            before = selected.record()
+            # The old browser proof is fresh; the explicit next-question
+            # check must not open an editor under the newly selected scope.
+            with page.expect_response(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as checked:
+                page.get_by_role("button", name="继续提问", exact=True).tap()
+            self.assertEqual(checked.value.status, 200)
+            self.assertEqual(checked.value.request.post_data_json, {})
+            self.assertEqual(checked.value.json()["thread_id"], self.other)
+            expect(page.locator("#connection-title")).to_have_text("当前会话已变更")
+            expect(self.box(page)).to_be_disabled()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=reply]")).to_have_text("")
+            expect(page.locator("[data-el=previousReply]")).to_have_text("")
+            self.assertEqual(selected.record(), before + ((BOOTSTRAP_ROUTE, 200, None),))
+            # Only a later explicit connection check may open the new empty
+            # editor. It cannot carry the previous reply or send anything.
+            page.get_by_role("button", name="检查连接", exact=True).tap()
+            expect(self.box(page)).to_be_editable()
+            expect(self.box(page)).to_have_value("")
+            expect(page.locator("[data-el=previousReply]")).to_have_text("")
+            self.assertEqual(selected.record(), before + ((BOOTSTRAP_ROUTE, 200, None),) * 2)
+            self.assertEqual(attempts.count(SEND_ROUTE), 1)
+            self.assertEqual(attempts.count(REPLY_ROUTE), 1)
+            self.assertEqual(len(captured()), 1)
+            self.assertEqual(self.app.history(self.other), other_before)
+            self.no_leak(page, attempts)
 
     def test_new_scope_after_cache_expiry_clears_without_sending_old_draft(self):
         with self.service() as (wire, workspace, controls, selected, captured):
