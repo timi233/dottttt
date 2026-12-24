@@ -166,7 +166,7 @@ const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
-let passiveRefreshPending=false,wordCheckDraftTask=null;
+let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
 const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
@@ -698,6 +698,7 @@ function drawWordCheck(task,withheld){
 function draw(){
  el('new').disabled=busy;drawTaskList();
  const task=items.find(t=>t.batch_id===selected);
+ syncQueuedUploadRead(task);
  el('compose').hidden=!!task;el('detail').hidden=!task;el('create').disabled=busy;
  const createLabel=createReceiptUnknown?'仍要新建…':'创建任务';
  if(el('create').textContent!==createLabel)el('create').textContent=createLabel;
@@ -767,6 +768,72 @@ async function refreshPassively(){
  catch(error){if(epoch===request)throw error}
  finally{clearTimeout(deadline);passiveRefreshPending=false}
 }
+// A confirmed auto-sealed upload may finish while an obsolete list read
+// is still in flight. Read only its exact selected ID in an independent,
+// bounded lane. This is a short post-receipt update, not a second write,
+// background job, or indefinite fast poll.
+const awaitingTask=t=>t&&['queued','running'].includes(t.state);
+function stopQueuedUploadRead(){
+ const run=queuedUploadRead;queuedUploadRead=null;
+ if(run){clearTimeout(run.timer);run.controller?.abort()}
+}
+function startQueuedUploadRead(task){
+ stopQueuedUploadRead();
+ if(task&&task.batch_id===selected&&task.expected!==null&&task.expected>0&&task.ready===task.expected&&awaitingTask(task))
+  queuedUploadRead={id:task.batch_id,remaining:6,timer:null,controller:null};
+}
+function syncQueuedUploadRead(task){
+ const run=queuedUploadRead;
+ if(!run)return;
+ if(busy||document.hidden||task?.batch_id!==run.id||!awaitingTask(task)||(run.remaining<=0&&!run.controller)){
+  stopQueuedUploadRead();return
+ }
+ if(run.timer===null&&!run.controller)
+  run.timer=setTimeout(()=>void readQueuedUpload(run),run.remaining===6?0:500);
+}
+function exactQueuedUploadStatus(prior,next){
+ if(next?.batch_id!==prior.batch_id||next.instruction!==prior.instruction||next.expected!==prior.expected||
+    next.ready!==prior.ready||!Array.isArray(next.files)||next.files.length!==prior.files.length||
+    !prior.files.every((file,i)=>['event_id','filename','sha256','status'].every(key=>file[key]===next.files[i]?.[key])))return false;
+ if(next.state==='queued')return prior.state==='queued';
+ if(next.state==='running')return true;
+ if(next.state==='failed')return typeof next.error==='string'&&!!next.error;
+ if(next.state!=='complete')return false;
+ const result=next.result;
+ return typeof result?.mode==='string'&&typeof result.text==='string'&&Array.isArray(result.files)&&
+  result.files.length===prior.files.length&&prior.files.every((file,i)=>
+    file.filename===result.files[i]?.filename&&file.sha256===result.files[i]?.sha256);
+}
+async function readQueuedUpload(run){
+ if(queuedUploadRead!==run)return;
+ run.timer=null;
+ const prior=items.find(task=>task.batch_id===selected);
+ if(busy||document.hidden||prior?.batch_id!==run.id||!awaitingTask(prior)||run.remaining<=0){stopQueuedUploadRead();return}
+ --run.remaining;
+ const revision=epoch,controller=new AbortController();run.controller=controller;
+ const deadline=setTimeout(()=>controller.abort(),1500);
+ try{
+  const next=await api('/'+encodeURIComponent(run.id),undefined,undefined,controller.signal);
+  if(queuedUploadRead!==run||busy||selected!==run.id)return;
+  if(controller.signal.aborted){stopQueuedUploadRead();return}
+  if(epoch!==revision)return;
+  if(!exactQueuedUploadStatus(prior,next))throw new TaskReceiptMismatch('无法核对当前任务状态。');
+  if(prior.state===next.state)return;  // no new status; avoid invalidating unrelated list reads
+  acceptTaskReceipt(prior,next,true);
+  ++epoch;  // an older list response cannot restore the queued/running state
+  if(!awaitingTask(next))stopQueuedUploadRead();
+  draw();
+ }catch{
+  // Keep the confirmed receipt. The ordinary list poll remains available
+  // when this short, exact read fails or receives a mismatched result.
+  if(queuedUploadRead===run)stopQueuedUploadRead();
+ }finally{
+  clearTimeout(deadline);
+  if(queuedUploadRead===run){run.controller=null;syncQueuedUploadRead(items.find(task=>task.batch_id===selected))}
+ }
+}
+window.addEventListener('pagehide',stopQueuedUploadRead);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopQueuedUploadRead()});
 class TaskReceiptMismatch extends Error {}
 function acceptTaskReceipt(previous,receipt,operationMatches){
  const index=items.findIndex(item=>item.batch_id===previous.batch_id);
@@ -913,6 +980,7 @@ el('upload').onclick=()=>action(async()=>{
     &&matches[0].sha256===digest&&matches[0].status==='ready');
  }
  el('picker').value='';notice('附件已添加。');
+ startQueuedUploadRead(items.find(task=>task.batch_id===t.batch_id));
  return true;
 });
 el('start').onclick=()=>action(async()=>{

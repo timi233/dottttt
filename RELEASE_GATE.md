@@ -2,6 +2,21 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 文档整批排队及回执延迟
+
+**本轮集成回归：** 私有 Xorg/回环/SQLite 全量 2149 项，2036 通过、113 条条件或平台跳过、0 失败（497.157 秒）。独立非 root FD 见证 4/4；实际 WebKit 3/3。
+
+- 真实 Windows 安装测试 Word 同名三件自动收齐后 5 秒验收失败，DOM 从“收集中”到“已排队”，未测得实际 worker 状态或接收时间。私有 Linux 实际同步对照，最终上传持有回执锁 200 ms（独立 SQLite 已确认三件持久排队），旧 worker 锁内唤醒后 50 ms 领取失败，释放后 850.05 ms 才实际领取、852.75 ms 终态；新锁释放后唤醒，释放至领取 0.65 ms、终态 6.89 ms。保留 fallback 和写事务，持久写后即使回执读取异常仍唤醒；失败事务不唤醒，关闭后队列冷启动只处理一次。新专项 5/5、相关 56/56，根集成 5/5。受控 race 修复，不证明 Windows 原因。
+- 独立真实 WebKit/HTTP/SQLite 旧列表 GET 夹具：三份同名合成 Word 正确 complete 落盘（169.5 ms），旧列表响应被扣留，用户 5 秒仍“已排队”且无完整引用。新确认自动收齐后的当前精确任务独立短读（最多 6 次、500 ms 间隔、单请求 1.5 s，切换/隐藏/终态/不匹配/失败停止），核对任务 ID、指令、数量、原件顺序/哈希/状态与结果 manifest；无 POST、无重跑。旧列表 epoch 不覆盖新终态。根集成实际 worker durable 164.9 ms，完整 Word 结果与引用 569 ms，精确读取 running/complete 共两次；错 ID 停独立读取且普通列表可恢复，切换新编辑器旧回执不侵入，释放旧列表不回退，实际同名第 2/3 份原文定位正确。根私有 WebKit 3/3（13.954 秒）；Windows 原 5 秒条件不变，待实际 Edge。人工每份持久提交延迟 1.4 秒、worker 两次更新各加 0.467 秒时真实终态 5.164 秒；外部 RESERVED writer 持 0.6 秒时最后事务等 0.633 秒且仍 2/3 收集中、零通知，释放后 1.212 秒终态。每份上传独立持久回执，不为提速合并事务或放宽耐久性，也不是实际 Windows 磁盘诊断。
+- 新真实 HTTP/SQLite 进程边界完整性 3/3（根集成）：封存三原件、未领取时停止，冷启动原 ID 生成两份准确 Word、单次完成通知，重复事件/槽位不增加写入；实际子进程两份 Word hash 已产生但未发布时中断，冷启动原任务失败、单次失败通知、无结果及自动重跑，明确新 ID 才生成正确两份并保持重启。封存队列同名原件 raw 损坏拒绝发布，单一失败通知跨重启。仅自有合成目录和 child，不改生产恢复逻辑。
+- Mac 归档依旧 NO-GO。新增 Linux 独立非 root 真实 child 目录 FD 元数据见证 4/4（根独立 0.269 秒）：刻意违反旧同步 lease caller contract，child 未退出时 scope 可释放并关闭 pin，child FD 仍有效；把 lock 留在 worker 则 current() 阻塞，child 真退出也要等 context 释放。纯合成 supervisor 由唯一 owner 持 disposable FD 和真实 Popen wait，前端截止 UNKNOWN、第二 begin/close 立即拒绝，仅真实退出才释放、原截止仍 UNKNOWN；异常退出 33 也不能标成功。子进程仅核验实际继承 0/1/2 与目标目录 FD，兄弟 sentinel 和空 DB 不变。私有 Xorg 映射 root 刻意跳过四项，非 root 实测单列。非 Mac ABI/生产接入或可信发布；仍需真实签名 native non-consuming wait、APFS after-rights/body timeout return、独立安全审查及普通入口证明。
+
+## 12 月 24 日 3fa9cd3 后续托管复核
+
+[3fa9cd3](https://github.com/timi233/dottttt/commit/3fa9cd3e1546bf6468a5a451e6b3be251720c7db) 常规最终 **5/8**。Ubuntu [源码](https://github.com/timi233/dottttt/actions/runs/51530286939/job/159254742353) 2023 项/118 跳过、Arch [源码](https://github.com/timi233/dottttt/actions/runs/51530286939/job/159254742011) 2023 项/143 跳过零失败；[原生安装包](https://github.com/timi233/dottttt/actions/runs/51530286971) 两套实际 archive 与 one-shot 控件皆 PASS。Mac [源码](https://github.com/timi233/dottttt/actions/runs/51530286939/job/159254742314) 真 arm64 2122 项、1805 通过、317 跳过、0 失败（483.693 秒），另 offline handoff 成功。Native 首附件 8/8、首稿 7/7，既有 custody/writer 13/13、picker 4/4、handoff 7/7、identity 2/2；错误静态签名 stage6/-67050、正确 stage27/0、M 后目录移动被拒、live identity 12/0→27/0→25/-67050。Mac [冻结应用](https://github.com/timi233/dottttt/actions/runs/51530286948/job/159254742022?attempt=1) 无执行步骤且因官方托管 arm64 未获 runner、容量限制和内部错误取消，无本提交冻结包证据。
+
+[Windows 安装](https://github.com/timi233/dottttt/actions/runs/51530286942/job/159254742089) 实际 word_identity_flow.py 第34行 5 秒未达已完成，实际已排队；安装启动及数据恢复通过，后续 Edge 记忆专项未执行。[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51530286942/job/159254742481) 2137/1520 通过/617 条条件跳过、0 失败，普通 HTTP/Tk 阶段通过，后续旧固定首写候选 stage 前拒绝 assistant_store.py base changed。独立旧 overlay 重构哈希吻合但当前 store 与 server 都变化，新 native origin DDL（FK、CHECK、WITHOUT ROWID）及 Workbench BEGIN IMMEDIATE 首写结构已变，旧 startup 不变假设失效。不可机械重钉；需独立评审全部现有 schema、首写同 owner lease、later DDL rollback、精确两文件 identity、journal 清理与竞争锁，普通 Win11 standard-user 另证明。现有 Windows Server 2025 非目标 Win11 标准用户；未启动特殊候选。
+
 ## 12 月 24 日 记忆回执截止、首次附件入口及跨进程合成协议
 
 **本轮集成回归：** 私有 Xorg/回环/SQLite 全量 2137 项，2028 通过、109 条条件或平台跳过、0 失败（486.271 秒）；新增首次附件8/8实际。独立纯合成协议3/3（48.379秒），不计入真实质量。

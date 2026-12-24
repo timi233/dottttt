@@ -419,6 +419,27 @@ class Workbench:
         self.db.execute("""UPDATE workbench_tasks SET outcome='failed',error='上次服务中断，未自动重试；请新建任务。'
                         WHERE outcome='running'""")
 
+    @contextmanager
+    def _locked_enqueue(self):
+        """Capture an exact write receipt before waking the background worker."""
+        committed = False
+
+        def wake_after_unlock():
+            nonlocal committed
+            committed = True
+
+        # The worker has a 50ms acquisition limit. Signalling while receipt
+        # capture still owns this lock can consume the signal on a failed
+        # claim, leaving newly queued work waiting for the 1s idle check.
+        # Record the need for a wake immediately after the durable write,
+        # even if its subsequent receipt read throws.
+        try:
+            with self.lock:
+                yield wake_after_unlock
+        finally:
+            if committed:
+                self.wake.set()
+
     def _close_runtime(self):
         self.stop.set()
         self.wake.set()
@@ -544,7 +565,7 @@ class Workbench:
             raise Problem(400, "请只填写一个准确的原文字段名，不加引号或其他要求。") from None
         manifest = _inline_manifest(payload["files"], len(payload["files"]))
         inconsistent = "原任务与附件清单不一致，未创建核对。"
-        with self.lock:
+        with self._locked_enqueue() as wake_after_unlock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 row = self.row(key)
@@ -603,7 +624,7 @@ class Workbench:
             except BaseException:
                 self.db.rollback()
                 raise
-            self.wake.set()
+            wake_after_unlock()
             return self.status(child)
 
     def _sealed_word_check_manifest(self, key, scope):
@@ -1095,7 +1116,7 @@ class Workbench:
         return status, {"batch_id": batch_id, "thread_id": thread_id, "request_id": request_id}
 
     def new(self, payload):
-        with self.lock:
+        with self._locked_enqueue() as wake_after_unlock:
             thread = uuid4().hex
             expected, instruction = payload.get("expected"), payload.get("instruction")
             if isinstance(instruction, str) and WordPairRequest.parse(instruction, expected=expected) is not None:
@@ -1133,7 +1154,7 @@ class Workbench:
             except BaseException:
                 self.db.rollback()
                 raise
-            self.wake.set()
+            wake_after_unlock()
             return self.status(key)
 
     def _web_scope(self, key):
@@ -1181,7 +1202,7 @@ class Workbench:
         return manifest
 
     def upload(self, key, p):
-        with self.lock:
+        with self._locked_enqueue() as wake_after_unlock:
             scope = self._web_scope(key)
             try:
                 b = base64.b64decode(p["data"], validate=True)
@@ -1217,11 +1238,11 @@ class Workbench:
                 text_file(name, b)
             # No collector can share a scope with another task, even across restarts.
             self.core._receive_to_batch(scope, key, p.get("event_id"), p.get("filename"), b)
-            self.wake.set()
+            wake_after_unlock()
             return self.status(key)
 
     def start(self, key):
-        with self.lock:
+        with self._locked_enqueue() as wake_after_unlock:
             scope = self._web_scope(key)
             task = self.core.status(scope, key)
             # Manual count: keep a not-yet-complete batch open so the user
@@ -1235,7 +1256,7 @@ class Workbench:
                         and task["ready"] != natural.source_count):
                     raise Problem(400, f"问题指定 {natural.source_count} 份附件，请先核对收齐的数量。")
             self.core.start(scope, key)
-            self.wake.set()
+            wake_after_unlock()
             return self.status(key)
 
     def _bind_native_attachments(self, take):
