@@ -897,6 +897,9 @@ class AssistantWindow:
         self.last_alerts = None
         self._alert_revision = 0
         self._alert_reader = None  # (intent token, exact binding, original text or None)
+        self._draft_create_revision = 0
+        self._pending_draft_create = None  # (request ID, canonical original text), process memory only
+        self._confirmed_draft_creates = {}  # exact receipts awaiting a matching overview
         self._write_revision = 0
         self._sending_write = None
         self._unverified_writes = {}
@@ -1238,6 +1241,9 @@ class AssistantWindow:
             self._write_buttons = buttons
             for button in buttons:
                 button.configure(state="disabled")
+        if key == "drafts":
+            self._draft_new_button = buttons[0]
+            self._draft_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         box = self.tk.Listbox(frame, height=7, exportselection=False)
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
@@ -1977,6 +1983,7 @@ class AssistantWindow:
 
 
     def update_controls(self):
+        self._sync_draft_create_controls()
         self._refresh_word_save_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
@@ -2073,10 +2080,33 @@ class AssistantWindow:
         followup_revision = self._followup_revision
         alert_revision = self._alert_revision
         write_revision = self._write_revision
+        draft_revision = self._draft_create_revision
 
         def applied(snapshot):
             # A poll started before the POST settled cannot resolve a lost
             # reply or revert a confirmed receipt. Keep the other panels live.
+            stale_drafts = draft_revision != self._draft_create_revision
+            if stale_drafts:
+                snapshot = {**snapshot, "drafts": self.snapshot.get("drafts", [])}
+            else:
+                rows = snapshot.get("drafts", [])
+                for ident, receipt in tuple(self._confirmed_draft_creates.items()):
+                    matches = [row for row in rows if row_id(row) == ident]
+                    # Do not erase a proven receipt just because the overview
+                    # is incomplete. A matching current row may advance a
+                    # pending decision, but must not reverse a terminal one.
+                    if (len(matches) == 1 and self._matches_draft_create((ident, receipt["text"]), matches[0])
+                            and matches[0]["created_at"] == receipt["created_at"]
+                            and (receipt["state"] == "pending" or matches[0]["state"] == receipt["state"])):
+                        del self._confirmed_draft_creates[ident]
+                    else:
+                        rows = [receipt, *(row for row in rows if row_id(row) != ident)]
+                if self._pending_draft_create is not None:
+                    # Broad polls neither verify a lost creation receipt nor
+                    # offer its unverified row for approval. Only its exact read can.
+                    ident, _ = self._pending_draft_create
+                    rows = [row for row in rows if row_id(row) != ident]
+                snapshot = {**snapshot, "drafts": rows}
             stale_writes = write_revision != self._write_revision
             if stale_writes or self._sending_write:
                 snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
@@ -2153,7 +2183,8 @@ class AssistantWindow:
             self.last_alerts = alerts
             if (explicit and not was_checking_reminders and not stale_reminders
                     and not was_checking_followups and not stale_followups
-                    and not stale_memory and not stale_alerts and not stale_writes
+                    and not stale_memory and not stale_alerts and not stale_writes and not stale_drafts
+                    and self._pending_draft_create is None
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
@@ -2163,7 +2194,7 @@ class AssistantWindow:
                 self.load_chat_attachment_links(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
-            if stale_reminders or stale_followups or stale_memory or stale_alerts or stale_writes:
+            if stale_reminders or stale_followups or stale_memory or stale_alerts or stale_writes or stale_drafts:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
@@ -2173,7 +2204,7 @@ class AssistantWindow:
             if (reminder_revision != self._reminder_revision or followup_revision != self._followup_revision
                     or memory_revision != self._memory_revision
                     or alert_revision != self._alert_revision
-                    or write_revision != self._write_revision):
+                    or write_revision != self._write_revision or draft_revision != self._draft_create_revision):
                 self.refresh()
             elif explicit:
                 self.status.set(msg)
@@ -3351,17 +3382,137 @@ class AssistantWindow:
         self.run("change-alerts", lambda: self.api.request(BASE + "/alerts", {"id": target, "dismiss": True}),
                  resolved, on_error=lambda _: resolved(None), notice="正在标记已读…")
 
+    def _sync_draft_create_controls(self):
+        button = self._draft_new_button
+        pending = self._pending_draft_create is not None
+        busy = "create-draft" in self.active
+        button.configure(text="查看并核对草稿…" if pending else "新建草稿",
+                         state="disabled" if busy else "normal")
+        notice = self._draft_create_notice
+        if pending:
+            notice.configure(text=("正在核对这一次保存；请勿重复提交。" if busy else
+                                  "草稿保存尚未确认。原文仍在本次窗口中；查看并核对只读取原记录，不会重发。"))
+            if not notice.winfo_manager():
+                notice.pack(before=self.panels["drafts"][2], anchor="w", fill="x", pady=(0, 5))
+        else:
+            notice.pack_forget()
+
+    @staticmethod
+    def _matches_draft_create(pending, row):
+        if (not isinstance(row, dict) or set(row) != {"id", "text", "state", "created_at"}
+                or row["id"] != pending[0] or row["text"] != pending[1]
+                or row["state"] not in ("pending", "approved", "rejected")):
+            return False
+        stamp = row["created_at"]
+        try:
+            return (isinstance(stamp, str) and stamp.endswith("+00:00")
+                    and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+        except ValueError:
+            return False
+
+    def _draft_create_result(self, pending, receipt, *, checked):
+        if self._pending_draft_create is not pending:
+            return
+        self._draft_create_revision += 1
+        if self._matches_draft_create(pending, receipt):
+            self._pending_draft_create = None
+            self._confirmed_draft_creates[pending[0]] = receipt
+            rows = self.snapshot.get("drafts", [])
+            if any(row_id(row) == pending[0] for row in rows):
+                rows = [receipt if row_id(row) == pending[0] else row for row in rows]
+            else:
+                rows = [receipt, *rows]
+            self.snapshot["drafts"] = rows
+            self.fill_panel("drafts")
+            state = self.labels[receipt["state"]]
+            self.status.set(("已核对：原草稿已经保存" if checked else "草稿已保存")
+                            + f"（{state}）。本次未提交批准或拒绝。")
+        else:
+            self.status.set("尚不能确认草稿是否已保存；原文已保留。请核对原记录，不要重复新建。")
+        self._sync_draft_create_controls()
+        self.refresh()
+
+    def _review_pending_draft(self, pending):
+        from tkinter import simpledialog, messagebox
+        from tkinter.scrolledtext import ScrolledText
+
+        class PendingReview(simpledialog.Dialog):
+            def body(dialog, frame):
+                self.ttk.Label(frame, text="这份原文仅保留在当前窗口。核对只读取原编号，不会创建或批准草稿。",
+                               wraplength=440, justify="left").pack(anchor="w")
+                self.ttk.Label(frame, text="请求编号：" + pending[0]).pack(anchor="w", pady=5)
+                box = ScrolledText(frame, width=54, height=7, wrap="word", padx=6, pady=6)
+                box.pack(fill="both", expand=True)
+                box.insert("1.0", pending[1])
+                box.configure(state="disabled")
+                return box
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def choose(choice):
+                    if choice == "forget" and not messagebox.askyesno(
+                            "停止本次核对？", "将清除当前窗口保留的原文与编号，不会删除本机草稿。"
+                            "这不代表原请求未保存；请先复制所需原文并核对列表。", parent=dialog):
+                        return
+                    dialog.result = choice
+                    dialog.cancel()
+                self.ttk.Button(bar, text="仅核对保存状态", command=lambda: choose("check")).pack(side="left")
+                self.ttk.Button(bar, text="停止本次核对…", command=lambda: choose("forget")).pack(side="left", padx=6)
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+
+        return PendingReview(self.root, title="未确认的草稿").result
+
     def add_draft(self):
+        if "create-draft" in self.active:
+            return
+        pending = self._pending_draft_create
+        if pending is not None:
+            choice = self._review_pending_draft(pending)
+            if self._pending_draft_create is not pending or "create-draft" in self.active:
+                return
+            if choice == "check":
+                self.run("create-draft", lambda: self.api.request(BASE + "/drafts/" + pending[0]),
+                         lambda receipt: self._draft_create_result(pending, receipt, checked=True),
+                         on_error=lambda _: self._draft_create_result(pending, None, checked=True),
+                         notice="正在读取原草稿，以核对保存状态…")
+            elif choice == "forget":
+                self._pending_draft_create = None
+                self._draft_create_revision += 1
+                self._sync_draft_create_controls()
+                self.status.set("已停止核对；没有删除或重新提交草稿。")
+                self.refresh()
+            return
         value = self.prompt_text("新建待确认草稿", "草稿内容：")
-        if value:
-            self.mutate("drafts", {"text": value})
+        if not value or self._pending_draft_create is not None or "create-draft" in self.active:
+            return
+        if len(value) > 8000 or "\0" in value:
+            self.status.set("草稿须为 1 至 8000 字，且不能包含空字符。未保存。")
+            return
+        pending = (uuid4().hex, value)
+        self._pending_draft_create = pending
+        self._draft_create_revision += 1
+        self.run("create-draft", lambda: self.api.request(BASE + "/drafts", {"text": value, "request_id": pending[0]}),
+                 lambda receipt: self._draft_create_result(pending, receipt, checked=False),
+                 on_error=lambda _: self._draft_create_result(pending, None, checked=False),
+                 notice="正在保存一份待确认草稿…")
+
+    def _draft_action_allowed(self, row):
+        if row is None:
+            return False
+        pending = self._pending_draft_create
+        if pending is not None and row_id(row) == pending[0]:
+            self.status.set("这条草稿保存尚未核实，请先核对原记录。")
+            return False
+        return True
 
     def preview_write(self):
         r = self.require_selection("drafts")
-        if not r:
+        if not self._draft_action_allowed(r):
             return
         title = self.prompt_text("本机文件写入", "给这份交付物起个标题（不会作为路径）：")
-        if not title:
+        if not title or not self._draft_action_allowed(r):
             return
         def show(preview):
             self.panels["actions"][2]._focus_id = preview["id"]
@@ -3466,8 +3617,9 @@ class AssistantWindow:
     def approve(self, approved):
         from tkinter import messagebox
         r = self.require_selection("drafts")
-        if r and messagebox.askyesno("确认操作", ("批准" if approved else "拒绝") + f"这条草稿？\n\n{brief(row_text(r), 140)}",
-                                     parent=self.root):
+        if self._draft_action_allowed(r) and messagebox.askyesno(
+                "确认操作", ("批准" if approved else "拒绝") + f"这条草稿？\n\n{brief(row_text(r), 140)}",
+                parent=self.root) and self._draft_action_allowed(r):
             self.mutate("drafts", {"id": row_id(r), "approve": approved})
 
     def open_files(self):

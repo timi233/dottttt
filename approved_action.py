@@ -24,10 +24,42 @@ KIND = "write_local_markdown_v1"
 ID = re.compile(r"[0-9a-f]{32}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 MAX_BYTES = 32 * 1024
+_NEW_PREVIEW = object()
+_STATES = frozenset(("pending", "approved", "written", "rejected"))
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _receipt_time(value):
+    # Exact historical _now() representation, rather than a merely parsable
+    # local/offset time or malformed date. Length also bounds parsing.
+    if type(value) is not str or len(value) != 32:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value)
+        return (stamp.tzinfo == timezone.utc and
+                stamp.isoformat(timespec="microseconds") == value)
+    except ValueError:
+        return False
+
+
+def _receipt_state(row):
+    state = row["state"]
+    created, decided, written = row["created_at"], row["decided_at"], row["written_at"]
+    if state not in _STATES or not _receipt_time(created):
+        return False
+    if state == "pending":
+        return decided is None and written is None
+    # Fixed UTC fields have lexicographic chronological order. A wall clock
+    # going backward is an unconfirmed chronology here, not a reason to repair
+    # a stored receipt, undo a grant, or change legacy decision semantics.
+    if not _receipt_time(decided) or decided < created:
+        return False
+    if state in ("approved", "rejected"):
+        return written is None
+    return _receipt_time(written) and written >= decided
 
 
 def _text(title, body):
@@ -119,12 +151,52 @@ class MarkdownActions:
             return [self._public(r) for r in self.db.execute(
                 "SELECT * FROM local_markdown_actions ORDER BY rowid DESC")]
 
-    def propose(self, title, text):
+    def _checked_preview(self, key, row):
+        # A request ID is a correlation key, not an approval or file authority.
+        # Reject a corrupted/relocated row rather than returning an apparent
+        # receipt for a different preview. Only database fields are examined.
+        if (row["id"] != key or not _receipt_state(row) or
+                type(row["stage_id"]) is not str or not ID.fullmatch(row["stage_id"]) or
+                (row["title"], row["text"]) != _text(row["title"], row["text"]) or
+                row["destination"] != str(self.root / (key + ".md")) or
+                type(row["binding"]) is not str or not DIGEST.fullmatch(row["binding"]) or
+                not hmac.compare_digest(row["binding"], _binding(row))):
+            raise ValueError("预览记录不匹配或工作区已迁移")
+        return self._public(row)
+
+    def action_receipt(self, key):
+        """Return just the exact durable preview/decision receipt, never resume it."""
+        if type(key) is not str or not ID.fullmatch(key):
+            raise ValueError("操作编号无效")
+        with self.lock:
+            return self._checked_preview(key, self._row(key))
+
+    def propose(self, title, text, *, request_id=_NEW_PREVIEW):
+        """Build a preview; matching explicit IDs replay any valid stored state.
+
+        Omitting request_id preserves the original independent preview behavior.
+        Neither a replay nor the exact receipt reader grants or resumes a write.
+        """
         title, text = _text(title, text)
-        key = uuid4().hex
+        explicit = request_id is not _NEW_PREVIEW
+        if explicit and (type(request_id) is not str or not ID.fullmatch(request_id)):
+            raise ValueError("操作编号无效")
+        key = request_id if explicit else uuid4().hex
         record = {"id": key, "title": title, "text": text,
                   "destination": str(self.root / (key + ".md"))}
         with self._tx():
+            if explicit:
+                # BEGIN IMMEDIATE serializes separate SQLite connections. In
+                # particular a replay after commit/lost response can observe
+                # an approval or terminal row without creating a new pending
+                # operation, even when a different process was the creator.
+                existing = self.db.execute(
+                    "SELECT * FROM local_markdown_actions WHERE id=?", (key,)).fetchone()
+                if existing is not None:
+                    receipt = self._checked_preview(key, existing)
+                    if (receipt["title"], receipt["text"]) != (title, text):
+                        raise ValueError("操作编号已绑定不同的预览内容")
+                    return receipt
             self.db.execute("""INSERT INTO local_markdown_actions
                 (id,title,text,destination,binding,state,created_at,stage_id)
                 VALUES (?,?,?,?,?,'pending',?,?)""",

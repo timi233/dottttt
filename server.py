@@ -44,7 +44,7 @@ from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_res
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
-from assistant_api import AssistantAPI
+from assistant_api import AssistantAPI, LOCAL_CREATE_RECEIPT
 from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
@@ -1894,6 +1894,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "不允许跨站请求。")
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 raise Problem(403, "不允许跨站请求。")
+            review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts")
+            if LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
+                    self.command == "POST" and review_collection):
+                # Approval receipts contain private text. Explicit browser
+                # Fetch Metadata must be exactly this origin; native clients
+                # without the header keep the existing local Host guard.
+                site = self.headers.get_all("Sec-Fetch-Site", [])
+                if site and (site != ["same-origin"] or (
+                        self.command == "POST" and origins != ["http://" + host])):
+                    raise Problem(403, "请从本机助理页面核对审批记录。")
             wb = self.server.workbench
             match = TASK_ROUTE.fullmatch(self.path)
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
@@ -1977,7 +1987,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(413, "请求过大或为空。")
                 body_started = True
                 data = self.rfile.read(size)
-                p = json.loads(data, object_pairs_hook=_unique_json_object if chat_batch or source or word_check else None)
+                p = json.loads(data, object_pairs_hook=_unique_json_object
+                               if chat_batch or source or word_check or review_collection else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
                 if chat_links:

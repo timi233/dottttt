@@ -4,11 +4,13 @@ Run: bash evidence/mobile/run_webkit_relay_draft.sh review-create-receipt
 Synthetic drafts only; never approve or write a file.
 """
 import json
+import socket
 from threading import Event
 import unittest
 from unittest.mock import patch
 
 from assistant_desktop import BASE
+from assistant_api import AssistantAPI
 from evidence.browser.measure_offline_first_turn_webkit import private_display
 from evidence.browser.test_dashboard_poll_receipt_webkit import DashboardPollWebKit
 from server import Handler
@@ -121,10 +123,19 @@ class ReviewCreation(DashboardPollWebKit):
             self.b.expect(f"!!document.querySelector({json.dumps(css)})",
                           "read-only refresh cannot find the stored record")
             self.expect_fields(fields, "refresh erased preserved form")
-            self.b.act("window.repeatQuestion='';window.confirm=q=>{window.repeatQuestion=q;return false}")
+            prefix = "action" if action else "draft"
+            self.b.expect(f"document.querySelector({json.dumps(css)}).textContent.includes('创建回执待核对') && "
+                          f"!document.querySelector({json.dumps(css)}).querySelector('button,a')",
+                          "unverified receipt exposed a stale approval control")
             self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
-            self.b.expect("window.repeatQuestion.includes('另建一条')", "repeat unknown creation lacks explicit new-copy decision")
+            self.b.expect("document.querySelector('#notice').textContent.includes('先只读核对原创建编号')",
+                          "repeat unknown creation bypassed read-only check")
             self.assertEqual(len(writes),1)
+            self.b.act(f"document.querySelector('#{prefix}ReviewCheck').click()")
+            self.b.expect(f"document.querySelector('#{prefix}ReviewPending').hidden && "
+                          "document.querySelector('#notice').textContent.includes('已按原编号核对')",
+                          "matching exact ID read did not reconcile original")
+            self.expect_fields({k:'' for k in fields}, "exact read didn't clear matching old fields")
 
         [row] = self.api.request(BASE)[area]
         self.assertEqual(row, writes[0])
@@ -196,6 +207,133 @@ class ReviewCreation(DashboardPollWebKit):
                 release.set()
         self.assertEqual(self.api.request(BASE)["drafts"], writes)
 
+    def reload_pending(self, area, key, secret):
+        prefix = "action" if area == "actions" else "draft"
+        storage_key = "dottttt.review-create."+area+".v1"
+        raw = f"sessionStorage.getItem({json.dumps(storage_key)})"
+        self.b.expect(f"!!{raw} && Object.keys(JSON.parse({raw})).sort().join(',')==='digest,id,kind' && "
+                      f"JSON.parse({raw}).id==={json.dumps(key)} && "
+                      f"JSON.parse({raw}).kind==={json.dumps(area)} && "
+                      f"/^[0-9a-f]{{64}}$/.test(JSON.parse({raw}).digest) && !{raw}.includes({json.dumps(secret)})",
+                      "pending storage contains more than minimal exact ID/kind/digest")
+        self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant")
+        self.b.expect(f"document.querySelector('#{prefix}ReviewId').textContent==={json.dumps(key)} && "
+                      f"!document.querySelector('#{prefix}ReviewPending').hidden && "
+                      f"document.querySelector('#{prefix}ReviewPending').closest('details').open && "
+                      "document.querySelector('#send:not(:disabled)') && window.testPoll",
+                      "same-tab reload did not expose original read-only pointer")
+
+    def check_reload_loss(self, area, *, decided=False, mismatch=False):
+        action = area == "actions"
+        prefix = "action" if action else "draft"
+        fields, selector = self.prepare(area)
+        writes, reads = [], []
+        original = Handler.reply
+
+        def lose(handler, status, body, html=False):
+            if handler.server is self.srv:
+                if handler.command == "POST" and handler.path == BASE + "/" + area and body.get("state")=="pending":
+                    self.assertEqual(status,200)
+                    writes.append(body)
+                    handler.connection.shutdown(socket.SHUT_RDWR)
+                    handler.close_connection=True
+                    return
+                elif handler.command == "GET" and handler.path.startswith(BASE+"/"+area+"/"):
+                    reads.append((handler.path,status))
+                    if mismatch and len(reads)==1 and status==200:body={**body,"binding":"a"*64}
+            return original(handler,status,body,html)
+        with patch.object(Handler,"reply",lose):
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("document.querySelector('#notice').textContent.includes('创建未确认')",
+                          "lost transport didn't retain unknown state")
+            self.expect_fields(fields,"lost POST cleared original")
+            [receipt]=writes
+            key=receipt["id"]
+            final=self.api.request(BASE+"/"+area,{"id":key,"approve":False}) if decided else receipt
+            secret=fields["actionText"] if action else fields["draftText"].strip()
+            self.reload_pending(area,key,secret)
+            self.expect_fields({k:'' for k in fields},"reload restored plaintext unexpectedly")
+            self.assertEqual(reads,[])
+            self.assertEqual(len(writes),1)
+            card = "data-action-id" if action else "data-draft-id"
+            css = f"#{area} li[{card}='{key}']"
+            self.b.expect(f"document.querySelector({json.dumps(css)}).textContent.includes('创建回执待核对') && "
+                          f"!document.querySelector({json.dumps(css)}).querySelector('button,a')",
+                          "reload exposed decision before receipt read")
+            self.b.act(f"document.querySelector('#{prefix}ReviewCheck').click()")
+            if mismatch:
+                self.b.expect("document.querySelector('#notice').textContent.includes('摘要不匹配') && "
+                              f"!document.querySelector('#{prefix}ReviewPending').hidden",
+                              "wrong exact-GET binding was accepted")
+                self.assertEqual(len(writes),1)
+                self.b.act(f"document.querySelector('#{prefix}ReviewCheck').click()")
+            self.b.expect(f"document.querySelector('#{prefix}ReviewPending').hidden && "
+                          "document.querySelector('#notice').textContent.includes('已按原编号核对') && "
+                          f"!sessionStorage.getItem('dottttt.review-create.{area}.v1')",
+                          "same-tab recovered exact original receipt without POST")
+            self.assertEqual(reads,[(BASE+"/"+area+"/"+key,200)]*(2 if mismatch else 1))
+            self.assertEqual(writes,[receipt])
+            if decided:self.b.expect(f"document.querySelector({json.dumps(css)}).textContent.includes('已拒绝') && "
+                                     f"!document.querySelector({json.dumps(css)}).querySelector('button,a')",
+                                     "late rejection was reverted into approval")
+        self.assertEqual(self.api.request(BASE)[area],[final])
+        if action:self.assertFalse(self.srv.assistant.actions.root.exists())
+
+    def test_reload_lost_draft(self):
+        self.check_reload_loss("drafts",decided=True)
+
+    def test_reload_lost_preview(self):
+        self.check_reload_loss("actions",mismatch=True)
+
+    def test_missing_after_reload_requires_exact_original_and_explicit_same_id_choice(self):
+        fields, selector=self.prepare("drafts")
+        attempted,reads=[],[]
+        original=AssistantAPI.handle
+        def withhold(api,method,path,payload=None):
+            if api is self.srv.assistant and method=="POST" and path==BASE+"/drafts":
+                attempted.append(dict(payload))
+                if len(attempted)==1:raise ValueError("fixture withheld")
+            if api is self.srv.assistant and method=="GET" and path.startswith(BASE+"/drafts/"):
+                reads.append(path)
+            return original(api,method,path,payload)
+        with patch.object(AssistantAPI,"handle",withhold):
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("document.querySelector('#notice').textContent.includes('创建未确认')",
+                          "initial 400 failed closed")
+            key=attempted[0]["request_id"]
+            self.reload_pending("drafts",key,fields["draftText"].strip())
+            self.assertEqual(attempted,[{"text":fields["draftText"].strip(),"request_id":key}])
+            self.assertEqual(reads,[])
+            self.fill(fields)
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("document.querySelector('#notice').textContent.includes('先只读核对')",
+                          "repeat before read attempted a write")
+            self.b.act("document.querySelector('#draftReviewCheck').click()")
+            self.b.expect("document.querySelector('#draftReviewStatus').textContent.includes('不证明原工作区没有保存')",
+                          "HTTP400 wrongly described as definite absence")
+            self.fill({"draftText":"Different body"})
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("document.querySelector('#notice').textContent.includes('与原摘要不一致')",
+                          "mismatched original allowed retry")
+            self.assertEqual(len(attempted),1)
+            self.fill(fields)
+            self.b.act("window.approvalQuestion='';window.confirm=q=>{window.approvalQuestion=q;return false}")
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("window.approvalQuestion.includes('按原编号')","explicit same-ID choice missing")
+            self.assertEqual(len(attempted),1)
+            self.b.act("window.confirm=q=>{window.approvalQuestion=q;return true}")
+            self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
+            self.b.expect("document.querySelector('#draftReviewPending').hidden && "
+                          "document.querySelector('#notice').textContent==='草稿已进入审批队列。'",
+                          "accepted explicit exact old ID failed")
+        self.assertEqual(len(attempted),2)
+        self.assertEqual(attempted[0],attempted[1])
+        self.assertEqual(reads,[BASE+"/drafts/"+key])
+        [row]=self.api.request(BASE)["drafts"]
+        self.assertEqual(row["id"],key)
+        self.assertEqual(row["state"],"pending")
+        self.assertEqual(row["text"],fields["draftText"].strip())
+
     def test_draft_late(self):
         self.check_late("drafts")
 
@@ -213,5 +351,7 @@ if __name__ == "__main__":
     private_display()
     suite = unittest.TestSuite(ReviewCreation(n) for n in (
         "test_draft_late", "test_action_late", "test_draft_mismatched", "test_action_mismatched",
-        "test_stale_list_after_exact_draft_receipt", "test_timeout_preserves_original_without_repost"))
+        "test_stale_list_after_exact_draft_receipt", "test_timeout_preserves_original_without_repost",
+        "test_reload_lost_draft", "test_reload_lost_preview",
+        "test_missing_after_reload_requires_exact_original_and_explicit_same_id_choice"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

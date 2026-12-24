@@ -21,6 +21,8 @@ MAX_TURN_ATTEMPTS = 3
 MODEL_NOTE_LIMIT = 32
 OFFLINE = "当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。"
 TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+DRAFT_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
+_NEW_DRAFT_ID = object()  # Only the omitted keyword retains legacy creation.
 
 
 
@@ -61,6 +63,12 @@ def memory_match(item_id, text):
 
 def new_id():
     return uuid4().hex
+
+
+def _draft_request_id(value):
+    if type(value) is not str or not DRAFT_REQUEST_ID.fullmatch(value):
+        raise ValueError("draft request ID must be 32 lowercase hexadecimal characters")
+    return value
 
 
 def _operation_id(value, *, _legacy_desktop=False):
@@ -1239,10 +1247,41 @@ class AssistantStore:
                 WHERE id=?""", (completed, id))
             return {**current, "state": "done", "completed_at": completed}
 
-    def draft(self, text):
+    @staticmethod
+    def _checked_draft_receipt(ident, row):
+        # Exact new receipt routes reject malformed stored timestamps/state;
+        # the legacy list and decision methods are deliberately unchanged.
+        stamp = row["created_at"]
+        if (row["id"] != ident or row["state"] not in ("pending", "approved", "rejected")
+                or not isinstance(stamp, str) or utc(stamp) != stamp):
+            raise ValueError("草稿回执格式不匹配")
+        field(row["text"], 65536)
+        return dict(row)
+
+    def draft(self, text, *, request_id=_NEW_DRAFT_ID):
+        if request_id is _NEW_DRAFT_ID:
+            # Existing trusted local callers can still create independent drafts.
+            with self._tx(True):
+                return self._insert("drafts", id=new_id(), text=field(text, 65536),
+                                    created_at=utc(), state="pending")
+        ident = _draft_request_id(request_id)
+        text = field(text, 65536).strip()
         with self._tx(True):
-            return self._insert("drafts", id=new_id(), text=field(text, 65536),
-                                created_at=utc(), state="pending")
+            # Compare and insert inside one writer transaction, across service
+            # instances as well as threads. The ID is the durable row identity;
+            # replays never replace text, reset decisions or generate new IDs.
+            row = self._db.execute("SELECT * FROM assistant_drafts WHERE id=?", (ident,)).fetchone()
+            if row is not None:
+                if row["text"] != text:
+                    raise ValueError("草稿请求编号已用于其他内容，未创建草稿。")
+                return self._checked_draft_receipt(ident, row)
+            return self._insert("drafts", id=ident, text=text, created_at=utc(), state="pending")
+
+    def draft_receipt(self, request_id):
+        """Read the exact existing draft; absence is not permission to create or approve."""
+        ident = _draft_request_id(request_id)
+        with self._tx():
+            return self._checked_draft_receipt(ident, self._one("drafts", ident))
 
     def drafts(self):
         with self._tx():

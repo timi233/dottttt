@@ -13,6 +13,8 @@ from assistant_proposal import propose
 from assistant_store import MODEL_NOTE_LIMIT, OFFLINE
 
 ROOT = "/api/assistant"
+LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
+LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions)/([0-9a-f]{32})\Z")
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
@@ -201,6 +203,14 @@ def field(obj, key, limit):
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ValueError(f"{key} 缺失、为空或过长")
     return value.strip()
+
+
+def local_request_id(value):
+    # A client-generated receipt address is opaque and exact. Unlike display
+    # text, don't trim, lowercase, coerce, or otherwise repair it.
+    if type(value) is not str or LOCAL_REQUEST_ID.fullmatch(value) is None:
+        raise ValueError("需要完整的本机请求编号")
+    return value
 
 
 def result(value):
@@ -506,6 +516,14 @@ class AssistantAPI:
         proposal_match = PROPOSALS.fullmatch(path)
         turn_match = TRACKED_TURNS.fullmatch(path)
         if method == "GET":
+            receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
+            if receipt:
+                kind, key = receipt.groups()
+                if kind == "drafts":
+                    return s.draft_receipt(key)
+                if self.actions is not None:
+                    return self.actions.action_receipt(key)
+                raise ValueError("未知接口")
             exact = re.fullmatch(r"/api/assistant/threads/([0-9a-f]{32})/proposals/([A-Za-z0-9_-]{43})", path)
             if exact:
                 return {"proposal": proposal_wire(s.proposal(*exact.groups()))}
@@ -595,11 +613,17 @@ class AssistantAPI:
         if path == ROOT + "/actions" and self.actions is not None:
             if set(p) == {"title", "text"}:
                 return self.actions.propose(p["title"], p["text"])
+            if set(p) == {"title", "text", "request_id"}:
+                return self.actions.propose(p["title"], p["text"],
+                                            request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "binding", "approve"}:
                 return self.actions.decide(p["id"], p["binding"], p["approve"])
         if path == ROOT + "/drafts":
             if set(p) == {"text"}:
                 return result(s.draft(field(p, "text", 8000)))
+            if set(p) == {"text", "request_id"}:
+                return s.draft(field(p, "text", 8000),
+                               request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "approve"} and type(p["approve"]) is bool:
                 return result(s.decide(field(p, "id", 128), p["approve"]))
         raise ValueError("接口或参数无效")
