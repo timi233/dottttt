@@ -1025,38 +1025,91 @@ _COPY_OK = "已复制核对清单(&C)"
 _COPY_FAILED = "未能复制核对清单(&C)"
 
 
+_MENU_FAILURE_STAGES = frozenset((
+    "not-hosted", "process-exited-before-read", "invalid-pid", "window-unavailable",
+    "native-library-unavailable", "process-exited-without-menu", "window-changed-without-menu",
+    "initial-count-invalid", "row-read-failed", "process-exited-after-read",
+    "window-changed-after-read", "menu-changed-after-read", "final-count-changed",
+))
+
+
+def _menu_probe_failure(stage, *, count=None, index=None, after_count=None, last_error=None):
+    # An unavailable snapshot is still unconditionally non-dispatchable. Its
+    # diagnostic is separate from native command metadata; never include any
+    # PID, HWND, HMENU, title, label, or command ID in the failure report.
+    return "probe_unavailable", None, (stage, count, index, after_count, last_error)
+
+
+def _menu_probe_detail(observation):
+    if (len(observation) != 3 or observation[:2] != ("probe_unavailable", None)
+            or type(observation[2]) is not tuple or len(observation[2]) != 5):
+        return ""
+    stage, count, index, after_count, last_error = observation[2]
+    if type(stage) is not str or stage not in _MENU_FAILURE_STAGES:
+        return ""
+    facts = ["stage=" + stage]
+    for label, value, lo, hi in (("count", count, -1, 0x7fffffff), ("index", index, 0, 7),
+                                 ("after_count", after_count, -1, 0x7fffffff),
+                                 ("winerror", last_error, 0, 0xffffffff)):
+        if type(value) is int and lo <= value <= hi:
+            facts.append(f"{label}={value}")
+    return " [" + ", ".join(facts) + "]"
+
+
+def _menu_clear_last_error():
+    # ctypes' private Win32 last-error copy, enabled on this DLL. The portable
+    # fixture supplies a fake native API and has no Win32 last error.
+    if hasattr(ctypes, "set_last_error"):
+        ctypes.set_last_error(0)
+
+
+def _menu_last_error():
+    return ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else None
+
+
 def _installed_menu_snapshot(proc, owned, label, *, enabled):
     """Read a unique exact owner-scoped native menu leaf without invoking it."""
-    unknown = ("probe_unavailable", None)
-    if os.environ.get("GITHUB_ACTIONS") != "true" or proc.poll() is not None:
-        return unknown
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return _menu_probe_failure("not-hosted")
+    if proc.poll() is not None:
+        return _menu_probe_failure("process-exited-before-read")
     if type(proc.pid) is not int or not 0 < proc.pid <= 0x7fffffff:
-        return unknown
+        return _menu_probe_failure("invalid-pid")
     hwnd = owned()
     if not hwnd:
-        return unknown
-    u = ctypes.WinDLL("user32")
+        return _menu_probe_failure("window-unavailable")
+    try:
+        u = ctypes.WinDLL("user32", use_last_error=True)
+    except OSError:
+        return _menu_probe_failure("native-library-unavailable")
     u.GetMenu.argtypes, u.GetMenu.restype = [wintypes.HWND], wintypes.HMENU
-    u.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    u.GetMenuItemCount.argtypes, u.GetMenuItemCount.restype = [wintypes.HMENU], ctypes.c_int
     u.GetMenuItemInfoW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.BOOL, ctypes.POINTER(_MenuItemInfo)]
+    u.GetMenuItemInfoW.restype = wintypes.BOOL
     menu = u.GetMenu(hwnd)
     if not menu:
         # The visible Tk main window can precede native menu attachment.
         # Only an unchanged live owner may be observed in this startup state.
-        if proc.poll() is None and owned() == hwnd:
-            return "menu_not_attached", None
-        return unknown
+        if proc.poll() is not None:
+            return _menu_probe_failure("process-exited-without-menu")
+        if owned() != hwnd:
+            return _menu_probe_failure("window-changed-without-menu")
+        return "menu_not_attached", None
+    _menu_clear_last_error()
     count = u.GetMenuItemCount(menu)
     if not 0 <= count <= 8:
-        return unknown
+        return _menu_probe_failure("initial-count-invalid", count=count,
+                                   last_error=_menu_last_error() if count < 0 else None)
     hits, leaf_ids = [], []
     for pos in range(count):
         buf = ctypes.create_unicode_buffer(64)
         # MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU | MIIM_ID | MIIM_STATE. No command invocation or submenu walk.
         row = _MenuItemInfo(cbSize=ctypes.sizeof(_MenuItemInfo), fMask=0x147,
                             dwTypeData=ctypes.addressof(buf), cch=len(buf))
+        _menu_clear_last_error()
         if not u.GetMenuItemInfoW(menu, pos, True, ctypes.byref(row)):
-            return unknown
+            return _menu_probe_failure("row-read-failed", count=count, index=pos,
+                                       last_error=_menu_last_error())
         if not row.hSubMenu:
             leaf_ids.append(row.wID)
         if buf.value == label:
@@ -1067,8 +1120,20 @@ def _installed_menu_snapshot(proc, owned, label, *, enabled):
             eligible = (row.fType == 0 and not row.hSubMenu and is_enabled == enabled
                         and 0 < row.wID < 0xffff)
             hits.append((hwnd, menu, pos, row.wID) if eligible else None)
-    if proc.poll() is not None or owned() != hwnd or u.GetMenu(hwnd) != menu or u.GetMenuItemCount(menu) != count:
-        return unknown
+    # Same short-circuit validation and failure policy, but distinguish each
+    # unknown. A changing count/menu is NOT permission to wait/retry. Only the
+    # previous verified startup absence states retain their existing wait.
+    if proc.poll() is not None:
+        return _menu_probe_failure("process-exited-after-read", count=count)
+    if owned() != hwnd:
+        return _menu_probe_failure("window-changed-after-read", count=count)
+    if u.GetMenu(hwnd) != menu:
+        return _menu_probe_failure("menu-changed-after-read", count=count)
+    _menu_clear_last_error()
+    after_count = u.GetMenuItemCount(menu)
+    if after_count != count:
+        return _menu_probe_failure("final-count-changed", count=count, after_count=after_count,
+                                   last_error=_menu_last_error() if after_count < 0 else None)
     if not hits:
         # The optional startup witness is not a dispatchable command. Keep
         # the already-attached menu identity separate from the command slot.
@@ -1151,7 +1216,9 @@ def _await_initial_menu(proc, owned, snapshot, expected_hwnd, deadline):
             if attached is not None:
                 raise AssertionError("installed readiness menu: attached menu disappeared")
         else:
-            raise AssertionError(f"installed readiness menu not stable, unique and enabled: initial {phase}")
+            raise AssertionError(f"installed readiness menu not stable, unique and enabled: initial {phase}"
+                                 f"{_menu_probe_detail(first)}; polls={polls}; "
+                                 f"elapsed_ms={int((time.monotonic()-started)*1000)}")
         remaining = deadline - time.monotonic()
         if remaining > 0:
             time.sleep(min(.08, remaining))
@@ -1165,10 +1232,12 @@ def _dispatch_menu(proc, owned, snapshot, *, expected_hwnd=None, deadline=None):
         expected_hwnd, first = _await_initial_menu(proc, owned, snapshot, expected_hwnd, deadline)
     if first[1] is None or _menu_phase(first) != "unique_native_command_metadata" or (
             expected_hwnd is not None and first[1][0] != expected_hwnd):
-        raise AssertionError(f"installed readiness menu not stable, unique and enabled: first {_menu_phase(first)}")
+        raise AssertionError(f"installed readiness menu not stable, unique and enabled: first {_menu_phase(first)}"
+                             + _menu_probe_detail(first))
     second = snapshot()
     if second != first:
-        raise AssertionError(f"installed readiness menu not stable, unique and enabled: second {_menu_phase(second)}")
+        raise AssertionError(f"installed readiness menu not stable, unique and enabled: second {_menu_phase(second)}"
+                             + _menu_probe_detail(second))
     if deadline is not None and time.monotonic() >= deadline:
         raise AssertionError("installed readiness menu: original deadline expired before dispatch")
     hwnd, _menu, _pos, command = first[1]

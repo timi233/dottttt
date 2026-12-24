@@ -58,7 +58,7 @@ class InstalledMonitorWorkArea(unittest.TestCase):
 
 class InstalledMenuMetadata(unittest.TestCase):
     def snap(self, entries, *, hwnd=(0x1234, 0x1234), status=(None, None), menus=(0x100001234,)*2,
-             raw=False):
+             raw=False, counts=None, last_error=None):
         def read(menu, index, by_position, ptr):
             self.assertEqual((menu, by_position), (menus[0], True))
             if entries[index] is None:
@@ -72,10 +72,12 @@ class InstalledMenuMetadata(unittest.TestCase):
             ctypes.memmove(row.dwTypeData, data, ctypes.sizeof(data))
             return 1
 
-        u = SimpleNamespace(GetMenu=Mock(side_effect=menus), GetMenuItemCount=Mock(return_value=len(entries)),
+        counter = Mock(return_value=len(entries)) if counts is None else Mock(side_effect=counts)
+        u = SimpleNamespace(GetMenu=Mock(side_effect=menus), GetMenuItemCount=counter,
                             GetMenuItemInfoW=Mock(side_effect=read))
         proc = SimpleNamespace(pid=123, poll=Mock(side_effect=status))
         with patch.dict(os.environ, GITHUB_ACTIONS="true"), patch.object(smoke, "window", side_effect=hwnd) as owned, \
+             patch.object(smoke, "_menu_last_error", return_value=last_error), \
              patch.object(ctypes, "WinDLL", return_value=u, create=True):
             result = (smoke._installed_phone_menu_snapshot(proc) if raw
                       else smoke.observe_installed_phone_menu(proc))
@@ -101,7 +103,9 @@ class InstalledMenuMetadata(unittest.TestCase):
 
     def test_only_real_initial_absence_has_a_waitable_phase(self):
         self.assertEqual(self.snap([], menus=(0, 0), raw=True), ("menu_not_attached", None))
-        self.assertEqual(self.snap([], menus=(0, 0), hwnd=(51, 52), raw=True), ("probe_unavailable", None))
+        changed = self.snap([], menus=(0, 0), hwnd=(51, 52), raw=True)
+        self.assertEqual(changed[:2], ("probe_unavailable", None))
+        self.assertEqual(smoke._menu_probe_detail(changed), " [stage=window-changed-without-menu]")
         self.assertEqual(self.snap([("本机服务", 0, 0, 33)], raw=True),
                          ("exact_command_missing", None, (0x1234, 0x100001234)))
         self.assertEqual(self.snap([COMMAND, COMMAND], raw=True), ("ambiguous_exact_command", None))
@@ -109,6 +113,34 @@ class InstalledMenuMetadata(unittest.TestCase):
         self.assertEqual(self.snap([(LABEL, 0, 11, 33)], raw=True), ("ineligible_exact_command", None))
         self.assertEqual(self.snap([COMMAND, ("unrelated", 0, 11, 0)], raw=True),
                          ("duplicate_native_command_id", None))
+
+    def test_diagnostics_distinguish_original_native_failures_without_handles_or_labels(self):
+        for rows, kwargs, expected in (
+                ([COMMAND], {"status": (0,)}, "stage=process-exited-before-read"),
+                ([COMMAND], {"hwnd": (0,)}, "stage=window-unavailable"),
+                ([], {"menus": (0,), "status": (None, 1)}, "stage=process-exited-without-menu"),
+                ([COMMAND], {"counts": (-1,), "last_error": 1401},
+                 "stage=initial-count-invalid, count=-1, winerror=1401"),
+                ([COMMAND]*9, {}, "stage=initial-count-invalid, count=9"),
+                ([COMMAND, None], {"last_error": 87}, "stage=row-read-failed, count=2, index=1, winerror=87"),
+                ([COMMAND], {"status": (None, 0)}, "stage=process-exited-after-read, count=1"),
+                ([COMMAND], {"hwnd": (51, 52)}, "stage=window-changed-after-read, count=1"),
+                ([COMMAND], {"menus": (102, 103)}, "stage=menu-changed-after-read, count=1"),
+                ([COMMAND], {"counts": (1, 2)}, "stage=final-count-changed, count=1, after_count=2"),
+                ([COMMAND], {"counts": (1, -1), "last_error": 1401},
+                 "stage=final-count-changed, count=1, after_count=-1, winerror=1401"),
+        ):
+            with self.subTest(expected=expected):
+                result = self.snap(rows, raw=True, **kwargs)
+                self.assertEqual(result[:2], ("probe_unavailable", None))
+                self.assertEqual(smoke._menu_probe_detail(result), " [" + expected + "]")
+
+    def test_diagnostic_only_renders_allowlisted_categories_and_numeric_facts(self):
+        self.assertEqual(smoke._menu_probe_detail(("probe_unavailable", None,
+                         ("private title", 2, 1, 3, 4))), "")
+        self.assertEqual(smoke._menu_probe_detail(("probe_unavailable", None,
+                         ("row-read-failed", "private path", 9, False, -2))), " [stage=row-read-failed]")
+        self.assertEqual(smoke._menu_probe_detail(("probe_unavailable", None)), "")
 
     def test_not_hosted_does_not_touch_gui(self):
         with patch.dict(os.environ, GITHUB_ACTIONS="false"):
@@ -247,6 +279,20 @@ class InitialMenuReadiness(unittest.TestCase):
                 hwnd, posts, reads, elapsed, error, _ = self.exercise([(phase,None),self.good, self.good])
                 self.assertEqual((hwnd,posts,reads,elapsed),(None,[],1,0.))
                 self.assertIn(phase,error)
+
+    def test_detailed_unavailable_is_not_a_new_waitable_state_or_a_dispatch_receipt(self):
+        for reason in ("row-read-failed", "final-count-changed", "window-changed-after-read",
+                       "menu-changed-after-read", "initial-count-invalid"):
+            with self.subTest(reason=reason):
+                unavailable = smoke._menu_probe_failure(reason, count=1, last_error=1401)
+                hwnd, posts, reads, elapsed, error, _ = self.exercise([unavailable, self.good, self.good])
+                self.assertEqual((hwnd, posts, reads, elapsed), (None, [], 1, 0.))
+                self.assertIn("initial probe_unavailable [stage=" + reason, error)
+                self.assertIn("winerror=1401", error)
+                self.assertIn("polls=1; elapsed_ms=0", error)
+                hwnd, posts, reads, elapsed, error, _ = self.exercise([self.good, unavailable, self.good])
+                self.assertEqual((hwnd, posts, reads, elapsed), (None, [], 2, 0.))
+                self.assertIn("second probe_unavailable [stage=" + reason, error)
 
     def test_owner_replacement_or_metadata_change_after_readiness_never_dispatches(self):
         hwnd, posts, reads, elapsed, _, _ = self.exercise([self.unattached,self.good, self.good],owners=[51,51,52])
