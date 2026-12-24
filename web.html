@@ -968,12 +968,16 @@ el('upload').onclick=()=>action(async()=>{
  if(fresh.length+t.ready>(t.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
  const oversized=files.find(f=>f.size>WORKBENCH_FILE_LIMIT);
  if(oversized)throw Error(oversized.name+' 超过 256 KiB。');
- for(const f of files){
+ for(const [index,f] of files.entries()){
+  notice('正在准备第 '+(index+1)+' / '+files.length+' 个附件，请稍候。不要重复提交。');
   if(!eventIds.has(f))eventIds.set(f,crypto.randomUUID());
   const event=eventIds.get(f),bytes=new Uint8Array(await f.arrayBuffer());let binary='';
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
+  // The original write can still be committing. Show only a pending state;
+  // keep the same task/picker/one request until its exact receipt or error.
+  notice('正在提交第 '+(index+1)+' / '+files.length+' 个附件，等待本机确认。不要重复提交。');
   const receipt=await api('/'+t.batch_id+'/files',{event_id:event,filename:f.name,data:btoa(binary)},200);
   const matches=Array.isArray(receipt?.files)?receipt.files.filter(row=>row?.event_id===event):[];
   acceptTaskReceipt(t,receipt,matches.length===1&&matches[0].filename===f.name

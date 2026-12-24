@@ -14,6 +14,7 @@ case "${1:-relay-draft}" in
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;
   rejected-preview-race) module=evidence.browser.check_rejected_preflight_race_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
+  upload-pending) module=evidence.browser.check_upload_pending_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;

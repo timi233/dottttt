@@ -1216,11 +1216,18 @@ class OrdinaryKeyboardBrowser(TestCase):
             with page.expect_request(lambda req: req.method == "GET" and req.url == root, timeout=5000):
                 page.keyboard.press("Control+Enter")
             help_row = page.locator("#createReceiptHelp")
-            expect(help_row).to_contain_text("消息没有发送，草稿仍在")
+            expect(help_row).to_be_visible()
+            expect(help_row).to_contain_text("不能确认是否已新建会话。消息没有发送。")
+            # Only the unchanged original editor justifies the retention claim.
+            expect(page.locator("#notice")).to_contain_text("消息没有发送。原稿仍在输入框。")
             expect(send).to_be_disabled()
             expect(prompt).to_have_value(raw)
             expect(page.locator("#messages")).to_have_text("消息没有发送。请先核对会话列表。")
             expect(page.locator("#checkTurnReceiptRow")).to_be_hidden()
+            expect(page.locator("#firstCreatePendingRow")).to_be_hidden()
+            expect(page.locator("#firstCreateOriginal")).to_have_text("")
+            expect(page.locator("#firstCreateRecovery")).to_be_hidden()
+            expect(page.locator("#firstCreateRecoveryText")).to_have_value("")
             # Even repeated shortcuts cannot silently create or send a second time.
             page.keyboard.press("Control+Enter")
             page.keyboard.press("Control+Enter")
@@ -1240,6 +1247,8 @@ class OrdinaryKeyboardBrowser(TestCase):
             expect(page.locator("#threads button")).to_have_count(2)
             expect(other_button).to_have_attribute("aria-current", "true")
             expect(prompt).to_have_value(edited)
+            expect(page.locator("#firstCreateRecovery")).to_be_hidden()
+            expect(page.locator("#firstCreateRecoveryText")).to_have_value("")
             self.assertEqual(posted, [create])
             for thread in (other, created[0]):
                 self.assertEqual(self.api.request(BASE + "/threads/" + thread)["messages"], [])
