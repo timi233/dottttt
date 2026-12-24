@@ -1,8 +1,17 @@
 # macOS private chat export: unshipped capability bridge
 
-No desktop control or release packaging imports these files. The public candidate
-entry refuses on every current build: there is neither a signed host/pin nor an
-ordinary user approval route. No path-based archive import is implemented.
+No desktop control or release packaging imports these files. The public
+candidate entry unconditionally refuses, even if build constants are filled.
+No path-based archive import is implemented.
+
+**Observed native NO-GO:** hosted macOS source job 159137280260 used the
+actual signed synthetic helper with only the expected CDHash changed. The
+other-build test reached a normal success return and failed its independent
+assertion. It was not a skip, timeout or malformed-hash test. The original
+Foundation launchRequirement alone must not be treated as proven enforcement.
+The following added Security checks are candidate defense in depth. They are
+not evidence of a secure production launch, and all future QA handoff inputs
+must remain disposable synthetic fixtures.
 
 At integration the owner must keep the current native workspace lease and the
 independently reviewed direct `archives` directory lease live until return. The
@@ -35,24 +44,44 @@ There is one attempt; an uncertain receipt never triggers retry or replacement.
   (system libraries only), signing, supported architecture and installer
   provenance. Never calculate the *expected* identity from a file the current
   request selects or from the executable immediately prior to launch.
-* On macOS 14.4+, Foundation's [launch requirement](https://developer.apple.com/documentation/foundation/process/launchrequirement)
+* Before launch the candidate builds a Security.framework CDHash requirement,
+  calls SecStaticCodeCheckValidity with strict validation and independently
+  compares the reported static code-directory hash. An unsupported API,
+  invalid signature or mismatch refuses before process startup. The expected
+  hash always comes from the independent trusted fixture/build.
+* Keep macOS 14.4+ Foundation's [launch requirement](https://developer.apple.com/documentation/foundation/process/launchrequirement)
   with [CodeDirectoryHash](https://developer.apple.com/documentation/lightweightcoderequirements/codedirectoryhash)
-  constrains the actual launched image. An earlier file check is not substituted.
-  The child gets a private empty socket, no user paths, data or directory FDs at
-  startup. The signed writer sends M; only then can it receive the exact two
-  rights via SCM_RIGHTS and PAANCHR1 label. It sends A only after the
-  fixed-location scope is held. Only after A and a repeated parent identity
-  check can it receive the PAARCHW1 canonical conversation frame.
+  as an additional requested constraint, **not** an established atomic
+  guarantee on the tested host. The child receives only a private empty
+  socket, never user paths, content or directory FDs at startup.
+* After M and again after A, independently resolve the running guest with
+  SecCodeCopyGuestWithAttributes and check it with the same exact
+  SecRequirement via SecCodeCheckValidity. A non-live guest, failed check or
+  unavailable attestation ABI refuses. The M check precedes SCM_RIGHTS and
+  the anchor label; the A check precedes the canonical body. Static code
+  lookup or a hello byte is never substituted for the dynamic check.
+* These checks do not prove atomic pre-execution enforcement, exclusive
+  ownership of the socket by an attested peer, or immunity to an executed
+  wrong helper's earlier delegation of that endpoint. PID liveness checks
+  surrounding dynamic validation are not a kernel-held audit-token/identity
+  lease. A signed/hardened, reviewed isolated launcher with a real pre-exec
+  identity guarantee and lifetime/peer custody is still required; a static
+  hash check or successful synthetic handoff cannot establish that guarantee.
 * `_export_from_layout` is an internal staging-test seam. Only synthetic
   dedicated runners supply their own prebuilt ad-hoc pin and launch shim.
   Those identities are **not** release credentials or signing evidence.
 * Closing a failed transport never removes a target. Timeout can overlap a kernel
-  operation; it means unconfirmed, not cancelled. The existing APFS writer's
+  operation; it means unconfirmed, not cancelled. The current finish ABI
+  may return 13 before the child actually exits. Product integration needs an
+  isolated coordinator that keeps the directory authority lease until verified
+  exit, rather than pretending timeout establishes exit. The existing APFS writer's
   bounded post-clone readback of its own output is not an ordinary archive reader.
   Its named-open/hostile same-UID replacement limitation still applies and still
   blocks ordinary release. This bridge does not solve file picker/restore.
 
-Linux socket/SCM tests cover fail-closed handoff, not Foundation, code signing,
-APFS, ACLs, a signed app, or a user's Mac. Native positive and wrong-identity
+Linux socket/SCM tests cover refusal placement and handoff, including both
+independent attestation denials, missing ABI, and unchanged-code analogs. They
+do not verify Foundation, Security.framework, code signing, APFS, ACLs, a signed
+app, an audit-token/peer identity boundary, or a user's Mac. Native positive and wrong-identity
 tests must both execute in the ordinary disposable hosted gate before
 considering even this candidate validated on macOS. No user testing is implied.

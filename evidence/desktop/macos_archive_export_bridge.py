@@ -21,8 +21,8 @@ import unicodedata
 from ordinary_history_archive import (ArchiveLocationRefused, ArchivePublicationUnconfirmed,
                                       decode_history, encode_history)
 
-# Only the trusted release build could supply these. Deliberately empty: not
-# an environment variable, runtime preference, QA-derived pin or library path.
+# Reserved historical release placeholders. Not consulted by the public
+# hard-refusal entry even if populated: an identity failure was observed.
 _BUILD_HELPER = None
 _BUILD_CDHASH = None
 _BASENAME = 'macos_archive_capability_writer'
@@ -32,13 +32,11 @@ _UNKNOWN = '未能确认是否已保存；请先核对选定的文件，不会�
 
 def export_archive(anchor_fd, selected_fd, relative_directory, leaf, data, *, anchor_absolute):
     """Reserved, disabled candidate entry. A signed frozen product does not exist."""
-    if sys.platform != 'darwin' or not _BUILD_HELPER or not _BUILD_CDHASH:
-        raise ArchiveLocationRefused('此版本尚未开放 macOS 会话导出。')
-    # Only known C ABI symbols statically linked into the reviewed host. No
-    # workspace-dependent dylib load. Product packaging/host signing is a gate.
-    return _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
-                               _BUILD_HELPER, _BUILD_CDHASH, ctypes.CDLL(None),
-                               anchor_absolute=anchor_absolute)
+    # An actual native run admitted a wrong CDHash under launchRequirement.
+    # The source-only QA seam below is not adequate evidence for confidential
+    # data, even if later static and live identity tests pass. No runtime pin,
+    # build constant or symbol availability can enable this public entry.
+    raise ArchiveLocationRefused('此版本尚未开放 macOS 会话导出。')
 
 
 def _packet(directory, leaf, data):
@@ -98,17 +96,24 @@ def _native_api(native):
         start = native.pa_archive_launch_v1
         start.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32]
         start.restype = ctypes.c_void_p
+        attest = native.pa_archive_attest_v1
+        attest.argtypes = [ctypes.c_void_p]
+        attest.restype = ctypes.c_int32
         finish = native.pa_archive_finish_v1
         finish.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         finish.restype = ctypes.c_int32
-        return start, finish
+        return start, attest, finish
     except (AttributeError, OSError):
         raise ArchiveLocationRefused(_REFUSAL) from None
 
 
 def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
                         helper_path, cdhash_hex, native, *, anchor_absolute):
-    """QA calls with an independently pinned, prebuilt fixture; never a user API."""
+    """Source-only synthetic QA seam; never pass confidential/user data to it.
+
+    Static and dynamic native checks are required, not a proven execution or
+    peer-authentication boundary. The ordinary entry remains hard disabled.
+    """
     if sys.platform != 'darwin':
         raise ArchiveLocationRefused(_REFUSAL)
     helper = os.fspath(helper_path)
@@ -120,7 +125,7 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
     expected, claim = _anchor_claim(anchor_absolute)
     _directories(anchor_fd, selected_fd, expected)
     pin = (ctypes.c_uint8 * 20).from_buffer_copy(bytes.fromhex(cdhash_hex))
-    start, finish = _native_api(native)
+    start, attest, finish = _native_api(native)
     rc, disclosed = None, False
     deadline = time.monotonic() + 20
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -132,7 +137,7 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             raise ArchiveLocationRefused(_REFUSAL)
         try:
             parent.settimeout(max(0, deadline - time.monotonic()))
-            if parent.recv(1) != b'M':
+            if parent.recv(1) != b'M' or attest(handle) != 0:
                 raise ArchiveLocationRefused(_REFUSAL)
             _directories(anchor_fd, selected_fd, expected)
             rights = array.array('i', (anchor_fd, selected_fd))
@@ -142,7 +147,7 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             parent.settimeout(max(0, deadline - time.monotonic()))
             parent.sendall(claim)
             parent.settimeout(max(0, deadline - time.monotonic()))
-            if parent.recv(1) != b'A':
+            if parent.recv(1) != b'A' or attest(handle) != 0:
                 raise ArchiveLocationRefused(_REFUSAL)
             _directories(anchor_fd, selected_fd, expected)
             disclosed = True

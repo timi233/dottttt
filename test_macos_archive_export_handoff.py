@@ -11,6 +11,7 @@ import re
 import os
 from pathlib import Path
 import select
+import socket
 import stat
 import subprocess
 import sys
@@ -150,6 +151,132 @@ def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anch
             raise AssertionError('no native refusal at the path acknowledgement boundary')
 
 
+def _sign_and_pin(executable):
+    """Read only the independently built, disposable per-architecture image."""
+    arch = os.uname().machine
+    # The host/clang default must actually be the selected architecture. Avoid
+    # interpreting a universal or differently targeted image's hash as ours.
+    actual = prior._run('/usr/bin/lipo', '-archs', str(executable)).decode('ascii').strip()
+    if actual != arch or arch != 'arm64':
+        raise AssertionError('expected a single native arm64 test executable')
+    prior._run('/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(executable))
+    prior._run('/usr/bin/codesign', '--verify', '--strict', str(executable))
+    executable.chmod(0o555)
+    details = subprocess.run(['/usr/bin/codesign', '-d', '--verbose=4', '--arch', arch, str(executable)],
+                             check=True, capture_output=True, timeout=12)
+    found = re.findall(rb'^CDHash=([0-9a-fA-F]{40})$', details.stderr, re.MULTILINE)
+    if len(found) != 1:
+        raise AssertionError('could not identify the verified synthetic helper architecture')
+    return found[0].decode('ascii').lower()
+
+
+def _identity_probe_sources(second):
+    next_name = str(second)
+    if not all(32 <= ord(c) < 127 and ord(c) not in (34, 92) for c in next_name):
+        raise AssertionError('fixture path is not suitable for C literal')
+    # The next executable is compiled/sign-pinned before launch and both
+    # scripts are emitted only under the newly owned synthetic directory.
+    code_a = ('#include <unistd.h>\n'
+              'int main(void) { char event; char name[] = "next-witness";'
+              'char *args[] = {name,0};'
+              'if (write(0,"L",1)!=1 || read(0,&event,1)!=1 || event!=88) return 40;'
+              'execv("' + next_name + '", args); return 41;}\n')
+    code_b = ('#include <unistd.h>\n'
+              'int main(void) {char c; if(write(0,"R",1)!=1) return 42;'
+              'return read(0,&c,1)==0 ? 0 : 43;}\n')
+    return code_a, code_b
+
+
+@unittest.skipUnless(prior.HOSTED, 'requires actual disposable hosted macOS; no user Mac')
+class HostedCodeIdentityControl(unittest.TestCase):
+    """No workspace, directory capabilities, plaintext or file publication.
+
+    A normal exec between two review-built, independently signed test images
+    distinguishes the *current process* check from a pathname check or cached
+    signature. The two one-byte replies are just QA rendezvous events; they
+    cannot serialize or release any application data.
+    """
+    @classmethod
+    def setUpClass(cls):
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise RuntimeError('non-root runner required')
+        parent = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+        cls.scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory(
+            dir=parent, prefix='pa-code-identity-')))
+        prior._fixture_acl_clear(cls.scratch)
+        if stat.S_IMODE(cls.scratch.stat().st_mode) != 0o700:
+            raise RuntimeError('private fixture directory required')
+        cls.first = cls.scratch / 'macos_archive_capability_writer'
+        cls.second = cls.scratch / 'next-witness'
+        code_a, code_b = _identity_probe_sources(cls.second)
+        pins = []
+        for exe, source in ((cls.second, code_b), (cls.first, code_a)):
+            path = exe.with_suffix('.c')
+            path.write_text(source, encoding='ascii')
+            prior._run('/usr/bin/xcrun', '--sdk', 'macosx', 'clang', '-std=c11',
+                       '-Wall', '-Wextra', '-Werror', str(path), '-o', str(exe))
+            pins.append(bytes.fromhex(_sign_and_pin(exe)))
+        cls.pin_b, cls.pin_a = pins
+        if cls.pin_a == cls.pin_b:
+            raise AssertionError('the two native signed code identities must differ')
+        native = cls.scratch / 'verified-launch.dylib'
+        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library',
+                        str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o', str(native)],
+                       check=True, capture_output=True, timeout=120)
+        cls.native = ctypes.CDLL(str(native))
+        cls.native.pa_archive_launch_v1.argtypes = (ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint8),
+                                                    ctypes.c_int32)
+        cls.native.pa_archive_launch_v1.restype = ctypes.c_void_p
+        cls.native.pa_archive_attest_v1.argtypes = (ctypes.c_void_p,)
+        cls.native.pa_archive_attest_v1.restype = ctypes.c_int32
+        cls.native.pa_archive_finish_v1.argtypes = (ctypes.c_void_p, ctypes.c_int32)
+        cls.native.pa_archive_finish_v1.restype = ctypes.c_int32
+
+    def start(self, socket_fd, expected):
+        pin = (ctypes.c_uint8 * 20).from_buffer_copy(expected)
+        return self.native.pa_archive_launch_v1(os.fsencode(self.first), pin, socket_fd)
+
+    def test_other_genuine_signed_image_is_not_accepted_as_static_pin(self):
+        # This is a second real valid signature, not malformed hex; the first
+        # executable cannot match it. No workspace is created in this class.
+        parent, child = socket.socketpair()
+        handle = None
+        with parent, child:
+            try:
+                handle = self.start(child.fileno(), self.pin_b)
+                child.close()
+                self.assertFalse(handle, 'the distinct signed image passed static preflight')
+            finally:
+                parent.close()
+                if handle:
+                    self.native.pa_archive_finish_v1(handle, 5000)
+
+    def test_current_running_identity_is_not_cached_across_fixture_exec(self):
+        parent, child = socket.socketpair()
+        handle = None
+        rc = None
+        with parent, child:
+            try:
+                handle = self.start(child.fileno(), self.pin_a)
+                child.close()
+                self.assertTrue(handle, 'valid signed image did not start')
+                parent.settimeout(5)
+                self.assertEqual(parent.recv(1), b'L', 'did not observe the positive image alive')
+                self.assertEqual(self.native.pa_archive_attest_v1(handle), 0,
+                                 'live identity rejected the correct signed running image')
+                parent.sendall(b'X')  # fixture-only event; never SCM_RIGHTS
+                self.assertEqual(parent.recv(1), b'R', 'did not observe the second image after exec')
+                self.assertNotEqual(self.native.pa_archive_attest_v1(handle), 0,
+                                    'live identity accepted a changed running image')
+                parent.shutdown(socket.SHUT_WR)
+            finally:
+                parent.close()
+                if handle:
+                    rc = self.native.pa_archive_finish_v1(handle, 5000)
+        self.assertEqual(rc, 0, 'the second synthetic witness failed to complete')
+
+
+
 @unittest.skipUnless(prior.HOSTED, 'requires actual disposable hosted macOS; no user Mac')
 class HostedArchiveExportHandoff(unittest.TestCase):
     @classmethod
@@ -174,14 +301,7 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         # shell script that prints success, mock subprocess or fake .app.
         helper = cls.scratch / 'macos_archive_capability_writer'
         prior._run(*compile_, str(prior.SOURCE / 'macos_archive_capability_writer.c'), '-o', str(helper))
-        prior._run('/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(helper))
-        helper.chmod(0o555)
-        details = subprocess.run(['/usr/bin/codesign', '-d', '--verbose=4', str(helper)],
-                                 check=True, capture_output=True, timeout=12)
-        found = re.findall(rb'^CDHash=([0-9a-fA-F]{40})$', details.stderr, re.MULTILINE)
-        if len(found) != 1:
-            raise AssertionError('could not identify the signed synthetic helper')
-        (cls.scratch / 'qa-cdhash').write_bytes(found[0].lower())
+        (cls.scratch / 'qa-cdhash').write_text(_sign_and_pin(helper), encoding='ascii')
         subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library',
                         str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o',
                         str(cls.scratch / 'verified-launch.dylib')], check=True,

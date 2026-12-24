@@ -25,7 +25,8 @@ HELPER = '/fake-package/macos_archive_capability_writer'
 class Default(unittest.TestCase):
     def test_product_gate_cannot_be_configured_from_environment(self):
         with patch.object(b.sys, 'platform','darwin'), patch.object(b.ctypes,'CDLL',side_effect=AssertionError), \
-                patch.dict(os.environ,{'PA_ARCHIVE_HELPER':HELPER, 'PA_ARCHIVE_PIN':PIN}):
+                patch.dict(os.environ,{'PA_ARCHIVE_HELPER':HELPER, 'PA_ARCHIVE_PIN':PIN}), \
+                patch.object(b,'_BUILD_HELPER',HELPER), patch.object(b,'_BUILD_CDHASH',PIN):
             with self.assertRaises(ArchiveLocationRefused):
                 b.export_archive(None,None,'archives','x.json',DOC,anchor_absolute=None)
 
@@ -70,8 +71,8 @@ class Bridge(unittest.TestCase):
             with self.assertRaises(ArchiveLocationRefused): self.call()
 
     def exercise(self, rc=0, greeting=b'M', stale=False, reject=False, want=DOC,
-                 ready=b'A', move=None):
-        received=[]; pins=[]; errors=[]; calls=[]; frames=[]; spawned=[]; claims=[]
+                 ready=b'A', move=None, mismatch_at=None):
+        received=[]; pins=[]; errors=[]; calls=[]; frames=[]; spawned=[]; claims=[]; attestations=[]
         def relocate():
             self.root.rename(self.root.parent/'moved')
             self.root.mkdir(mode=0o700)
@@ -117,25 +118,34 @@ class Bridge(unittest.TestCase):
             sock=socket.socket(fileno=os.dup(channel));sock.settimeout(3)
             th=threading.Thread(target=worker,args=(sock,));th.start();spawned.append(th)
             return 1
+        def attest(handle):
+            self.assertEqual(handle,1)
+            calls.append('attest')
+            attestations.append(handle)
+            return 12 if len(attestations)==mismatch_at else 0
         def end(handle,ms):
             self.assertEqual(handle,1); self.assertTrue(0<=ms<=20000);calls.append('end')
             spawned[0].join(3); self.assertFalse(spawned[0].is_alive())
             return rc
-        with patch.object(b,'_native_api',return_value=(start,end)):
+        with patch.object(b,'_native_api',return_value=(start,attest,end)):
             exc=ArchiveLocationRefused if (reject or stale or greeting!=b'M' or rc==12 or ready!=b'A'
-                or move in ('before-rights','after-rights')) else \
+                or move in ('before-rights','after-rights') or mismatch_at) else \
                 FileExistsError if rc==11 else ArchivePublicationUnconfirmed if rc!=0 or move=='after-payload' else None
             if exc:
                 with self.assertRaises(exc):self.call(data=want)
             else:self.assertIsNone(self.call(data=want))
         self.assertEqual(pins,[(HELPER.encode(),bytes.fromhex(PIN))]);self.assertEqual(errors,[])
-        self.assertEqual(calls,['start'] if reject else ['start','end'])
-        if not (reject or stale or greeting!=b'M' or move=='before-rights'):
+        # Attestation must happen before either capability or payload release.
+        expected_checks=0 if reject or greeting!=b'M' else 1
+        if expected_checks and not (stale or move=='before-rights' or mismatch_at==1 or ready!=b'A'):
+            expected_checks=2
+        self.assertEqual(calls,['start'] if reject else ['start']+['attest']*expected_checks+['end'])
+        if not (reject or stale or greeting!=b'M' or move=='before-rights' or mismatch_at==1):
             self.assertEqual(received,[(os.fstat(f).st_dev,os.fstat(f).st_ino) for f in (self.a,self.d)])
             raw=os.fsencode(self.root)
             self.assertEqual(claims,[b'PAANCHR1'+struct.pack('>H',len(raw))+raw])
             name='合成.json'.encode()
-            self.assertEqual(frames,[b''] if ready!=b'A' or move=='after-rights' else [
+            self.assertEqual(frames,[b''] if ready!=b'A' or move=='after-rights' or mismatch_at==2 else [
                 b'PAARCHW1'+struct.pack('>HHI',8,len(name),len(want))+b'archives'+name+want])
         else:
             self.assertEqual((received,frames,claims),([],[],[]))
@@ -151,8 +161,18 @@ class Bridge(unittest.TestCase):
     def test_moved_workspace_after_launch_but_before_rights(self): self.exercise(move='before-rights')
     def test_moved_workspace_between_rights_and_payload(self): self.exercise(move='after-rights')
     def test_moved_workspace_after_native_success_is_unconfirmed(self): self.exercise(move='after-payload')
+    def test_wrong_live_identity_at_ready_releases_no_rights_or_data(self):
+        self.exercise(mismatch_at=1)
+    def test_changed_live_identity_after_directory_ack_releases_no_content(self):
+        self.exercise(mismatch_at=2)
     def test_unavailable_symbols_never_call_an_external_loader(self):
         with self.assertRaises(ArchiveLocationRefused):self.call(native=object())
+        class OldABI:
+            def launch(*args): raise AssertionError('old ABI must not start')
+            def finish(*args): raise AssertionError('old ABI must not start')
+            pa_archive_launch_v1 = staticmethod(launch)
+            pa_archive_finish_v1 = staticmethod(finish)
+        with self.assertRaises(ArchiveLocationRefused):self.call(native=OldABI())
 
 
 

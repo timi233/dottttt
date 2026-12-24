@@ -322,6 +322,24 @@ class Workbench:
     def _initialize_schema(self):
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
+        # Publish the schema and interrupted-task recovery together. A
+        # first startup previously committed each new table/index/trigger
+        # separately, leaving partial schema after a late failure and
+        # repeatedly paying the durable-write cost. Keep the owner lease
+        # acquired by __init__ and all existing SQLite durability settings.
+        # Reserve the writer before reading the boot watermark so a
+        # concurrent connector write cannot make a deferred upgrade stale.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self._initialize_schema_rows()
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _initialize_schema_rows(self):
+        # Preserve the exact SQL strings, including whitespace: existing
+        # cold-backup readers accept a frozen, byte-exact sqlite_schema.
         # Inbox batch identities are append-only. Fence all pre-boot rows
         # before starting the worker, including collecting/imported batches
         # which might not yet have a Workbench row. MAX(rowid) is bounded;

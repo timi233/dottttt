@@ -2,6 +2,18 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 本轮本地修订
+
+- 工作台启动先获取原有独占服务租约，再将 schema 创建、旧批次 rowid 水位和中断任务恢复包在一次 SQLite 事务内。独立连接 `data_version` 见原实现 13 次提交，新实现 1 次；晚触发器拒绝和隔离进程退出，原实现残留 28 个 schema 项，新实现全部回滚。中断任务更新被拒时旧 running 状态和通知原样，下一次正常启动只产生一条失败通知。保留 SQLite FULL/DELETE、原超时和租约，不改 Windows 固定候选。隔离慢持久化对照仅在独立连接确认实际提交后人为延迟 0.85 秒，原 10 秒服务启动期限不变：旧版 13 次提交，10 秒超时后 11.076 秒退出；新版 1 次提交，0.856 秒实际 HTTP ready。原 Windows 实际超时原因仍未证实；Linux 相关回归 60 项中 58 通过、2 条件跳过，独立根验证 32 项通过，不视为 Windows 已修复。 合并前的全量验收还发现首个修订因缩进变化改写 SQLite 持久 schema 文本，导致 17 个恢复／备份相关回归失败；该修订未推送。最终事务外壳调用原 SQL 代码段，逐字保留原语句（含空白），不更改旧备份的 V1/V2/V3 校验。修正后相关冷备份与事务专项 38/38。
+- 普通 Web 审批草稿及 Markdown 写入预览：按准确 POST 回执保存，晚到回执不清除新编辑，回执内容或摘要错、12 秒超时则保留表单并提示先读记录；创建确认后独立刷新列表，遗漏或错 ID 不抹去当前确认项。原文再次提交需要明确选择新建，仍不保证重载后的创建幂等；未自动批准、写文件或重发。真实私有 WebKitGTK 6/6，包括晚响应／列表失败、错误回执、暂时遗漏、超时和取消重复新建；Windows Edge 待正常 CI。
+- Mac 实验桥默认入口改为无条件拒绝，即使传入构建常量亦不能启用。隔离合成路径增加独立 Security.framework 静态严格签名与 M/A 两次运行态身份核验；Portable 控制实际验证错身份不发目录能力、第二次身份拒绝不发正文，新签名原生正负控必须由 Mac runner 实际执行。即使下一次通过，也不证明 exec 前原子约束、socket 对端绑定或超时租约生命周期。普通产品仍取消接线。
+
+## 12 月 24 日 86e7e62 后续托管复核
+
+[`86e7e62`](https://github.com/timi233/dottttt/commit/86e7e62a77861cb24a82729c1e3fad270564d813) 标准托管作业 **6/8** 通过。Ubuntu 源码 [159137280840](https://github.com/timi233/dottttt/actions/runs/51494263698/job/159137280840) 1945 项中 116 跳过、0 失败，之前的恢复选择器断言已通过；Arch 源码 [159137280698](https://github.com/timi233/dottttt/actions/runs/51494263698/job/159137280698) 1945 项中 141 跳过、0 失败。Ubuntu [安装包](https://github.com/timi233/dottttt/actions/runs/51494263963/job/159137280474) 与 Arch [安装包](https://github.com/timi233/dottttt/actions/runs/51494263963/job/159137280979) 再次均有实际冻结程序的归档和单次模型回环两条 PASS 收据。[Windows 安装版](https://github.com/timi233/dottttt/actions/runs/51494263748/job/159137280239) 真实 Edge 32/32 通过，普通入口仍是 `workspace_not_proved`，不可代替 Win11 标准用户验收。[Mac 冻结应用](https://github.com/timi233/dottttt/actions/runs/51494263751/job/159137279950) 离线可见窗口通过，确认实验归档未安装。
+
+**两个未通过的源码关卡：** [Windows](https://github.com/timi233/dottttt/actions/runs/51494263748/job/159137280537) 普通 2059 项，597 跳过、1 个服务初始化超时（`test_registered_feishu_job_uses_its_scoped_sources_without_remote_ids`，栈为 Workbench `_initialize_schema`）。固定首写候选另因旧哈希拒绝执行，不放松计时或重钉。[Mac](https://github.com/timi233/dottttt/actions/runs/51494263698/job/159137280260) 2044 项，315 跳过、1 失败。原生 APFS 写端 6/6、目录 custody 6/6、完整 handoff 6/7：错误 CDHash 的 `other-build` 对照未被拒绝，桥返回成功后测试主动失败。这是签名准入负控失效，不是 runner 容量或编译故障，也不能以其他 APFS 正例抵消。实验导出保持未安装、未开放、默认 pin 为空；在运行进程身份可独立证明、错误 pin 不送出目录权限或正文之前保持 NO-GO。另须证明 helper 超时后实际退出前不会释放工作区租约；超时结果本身不证明没有晚到的发布，不允许自动重试。任意路径读端、真实手机、签名分发以及真模型质量门槛仍未通过。
+
 ## 12 月 24 日 c7fdf55 后续托管复核
 
 [`c7fdf55`](https://github.com/timi233/dottttt/commit/c7fdf556795c3ba36d7cbd18ae2449e59254342a) 的 [Windows 实际安装任务](https://github.com/timi233/dottttt/actions/runs/51489958319/job/159123062983) Edge 32/32 通过，包含原有 5 秒首次键盘发送和丢响应后按原 ID 找回一次两个回归。Windows Server 2025 托管环境仍非实际 Win11 标准用户；源码固定首写候选执行前旧哈希拒绝，未重钉。Ubuntu/Arch 原生安装包再次各通过归档和逐条模型两条实际冻结 ELF 收据；Arch 源码通过。Ubuntu 源码 [job 159123062611](https://github.com/timi233/dottttt/actions/runs/51489958331/job/159123062611) 1929 项中 1 个 Tk 恢复向导详情断言失败（仍显示初始选择提示），114 跳过，需按实际窗口证据定位。新 Mac [源码](https://github.com/timi233/dottttt/actions/runs/51489958331/job/159123062518) 及 [冻结 .app](https://github.com/timi233/dottttt/actions/runs/51489958359/job/159123062542) 均取消且无执行步骤/日志；GitHub job 注解明确报告托管 arm64 runner 未被分派和容量限制，不能计入原生通过，也不能归因为实测产品故障。此提交标准作业 4/8。

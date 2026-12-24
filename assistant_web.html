@@ -867,6 +867,87 @@ async function createPlan(form,area,payload,success){
   });
  }finally{form.removeEventListener('input',changed);submit.disabled=false;pending.delete(lock)}
 }
+// Creating an approval item must be governed by its exact write receipt,
+// not by a dashboard read that may be late or unavailable. This does not
+// approve a draft or write a file. Losing the POST is not a retry signal.
+const createdReviews={actions:new Map(),drafts:new Map()};
+const unconfirmedReviewForms={actions:new Set(),drafts:new Set()};
+function keepCreatedReviews(area,rows){
+ const guard=createdReviews[area],same=area==='actions'?samePreview:sameDraft;
+ if(!guard?.size)return rows;
+ for(const [id,receipt] of guard){
+  const found=rows.filter(row=>row?.id===id);
+  const current=state[area].find(row=>same(receipt,row))||receipt,x=found[0];
+  const forward=current.state==='pending'||current.state===x?.state||
+    (area==='actions'&&current.state==='approved'&&x?.state==='written');
+  if(found.length===1&&same(receipt,x)&&forward&&(area==='actions'?usableAction(current,x):
+    ['pending','approved','rejected'].includes(x.state))){
+   guard.delete(id);continue;
+  }
+  // A transport omission or mismatched ID must not erase the proved receipt.
+  rows=[current,...rows.filter(row=>row?.id!==id)];
+ }
+ return rows;
+}
+async function createReview(form,area,payload){
+ const lock=area+':new',action=area==='actions';
+ if(pending.has(lock))return;
+ const body=action?payload.text.replace(/\r\n?/g,'\n'):payload.text;
+ const key=JSON.stringify([action?payload.title.trim():null,body]),guards=unconfirmedReviewForms[area];
+ // An unknown creation has no known server ID. Reading a same-text row
+ // cannot establish which request created it. A repeat is explicitly NEW.
+ if(guards.has(key)&&!confirm('上一次创建未确认。请先核对本机列表；继续可能新建一条重复记录。确定另建一条吗？'))return;
+ const fields=Array.from(form.querySelectorAll('input,textarea')),draft=fields.map(f=>f.value);
+ const submit=form.querySelector('button'),known=new Set(state[area].map(row=>row.id));
+ const unknown=(action?'写入预览':'待审批草稿')+'创建未确认。输入框内容仍保留；请先刷新本机记录，不要重复提交。';
+ const unconfirmed=()=>{guards.add(key);say(unknown)};
+ let edited=false;
+ const changed=()=>{edited=true},label=submit.textContent;
+ pending.add(lock);form.addEventListener('input',changed);submit.disabled=true;submit.textContent='正在保存…';
+ try{
+  let receipt;
+  try{receipt=await actionRequest('/'+area,payload)}
+  catch(error){if(error.status===400)say(error.message);else unconfirmed();return}
+  const valid=typeof receipt?.created_at==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(receipt.created_at)&&Number.isFinite(Date.parse(receipt.created_at))&&
+    isTaskId(receipt.id)&&!known.has(receipt.id)&&receipt.text===body&&receipt.state==='pending';
+  if(!valid){unconfirmed();return}
+  if(action){
+   // Verify the complete immutable preview, including its per-ID binding.
+   if(receipt.kind!=='write_local_markdown_v1'||receipt.title!==payload.title.trim()||
+      receipt.decided_at!==null||receipt.written_at!==null||
+      typeof receipt.destination!=='string'||receipt.destination.split(/[/\\]/).pop()!==receipt.id+'.md'||
+      !validDigest(receipt.binding)||!validDigest(receipt.content_sha256)){unconfirmed();return}
+   try{
+    const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))))
+      .map(b=>b.toString(16).padStart(2,'0')).join('');
+    if(await digest(body)!==receipt.content_sha256||
+       await digest(JSON.stringify([receipt.kind,receipt.id,receipt.title,receipt.destination,body]))!==receipt.binding){
+     unconfirmed();return
+    }
+   }catch{unconfirmed();return}
+  }
+  const existing=state[area].find(row=>row.id===receipt.id);
+  const same=action?samePreview:sameDraft;
+  if(existing&&!same(receipt,existing)){unconfirmed();return}
+  // A snapshot obtained while the POST reply was delayed may have already
+  // seen a later decision. Never overwrite it with the initial pending row.
+  guards.delete(key);
+  if(action)++actionRevision;else ++draftRevision;
+  createdReviews[area].set(receipt.id,receipt);
+  if(!existing)state[area]=[receipt,...state[area]];
+  let success=existing&&existing.state!=='pending'?
+    '已核对创建回执；这条记录的状态已有变化，请查看本机记录。':
+    action?'仅生成了预览，未写入文件。':'草稿已进入审批队列。';
+  if(!edited&&fields.every((field,i)=>field.value===draft[i]))
+   for(const field of fields)field.value='';
+  else if(fields.some(field=>field.value.trim()))success+=' 输入框中的新内容尚未提交。';
+  draw();say(success);
+  const update=refresh(),revision=version;
+  void update.catch(()=>{
+   if(revision===version&&$('notice').textContent===success)say(success+' 其他变化暂未核对。');
+  });
+ }finally{form.removeEventListener('input',changed);submit.disabled=false;submit.textContent=label;pending.delete(lock)}
+}
 const unverifiedFollowups=new Map();
 function sameFollowup(row,target){
  return row?.id===target.id&&row.text===target.text&&row.next_step===target.next_step&&
@@ -1525,12 +1606,11 @@ async function refresh(signal){
  if(first&&$('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
   if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
+  let next=Array.isArray(d[k])?d[k]:[];
+  if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next);
   if(k==='drafts'&&draftChecks.size){
-   const rows=Array.isArray(d.drafts)?d.drafts:[];
-   state.drafts=[...Array.from(draftChecks.values(),check=>check.row),...rows.filter(r=>!draftChecks.has(r.id))];
-   continue;
+   next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
   }
-  const next=Array.isArray(d[k])?d[k]:[];
   if(k==='memory'&&state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
   state[k]=next;
  }
@@ -1544,7 +1624,9 @@ async function refresh(signal){
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
  draw();
  // Only a current, applied dashboard snapshot resolves a dashboard read warning.
- if($('listSyncStatus').textContent)$('listSyncStatus').textContent='';
+ const listWarning=createdReviews.actions.size||createdReviews.drafts.size?
+  '审批列表暂未核对完整，已收到回执的记录仍保留。':'';
+ if($('listSyncStatus').textContent!==listWarning)$('listSyncStatus').textContent=listWarning;
  if(first&&!active&&!sending&&!threadBusy){
   const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];
   await select(t?idOf(t):null);
@@ -1909,8 +1991,9 @@ $('memForm').onsubmit=async e=>{
  }finally{field.removeEventListener('input',changed);submit.disabled=false}
 };
 $('actionForm').onsubmit=e=>{e.preventDefault();const title=$('actionTitle').value,text=$('actionText').value;
- if(title.trim()&&text.trim())act('actions',{title,text},'仅生成了预览，未写入文件。',()=>{$('actionTitle').value='';$('actionText').value=''})};
-$('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();if(text)act('drafts',{text},'草稿已进入审批队列。',()=>{$('draftText').value=''})};
+ if(title.trim()&&text.trim())void createReview(e.currentTarget,'actions',{title,text})};
+$('draftForm').onsubmit=e=>{e.preventDefault();const text=$('draftText').value.trim();
+ if(text)void createReview(e.currentTarget,'drafts',{text})};
 $('watchPrepare').onclick=()=>act('file-watch',{action:'prepare'},'已准备 dot-watch。请将一个私有快照放到该目录。');
 $('watchStop').onclick=()=>stopWatch(state.file_watch.active);
 $('watchForm').onsubmit=e=>{e.preventDefault();const filename=$('watchName').value;

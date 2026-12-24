@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
@@ -10,7 +11,7 @@ case "${1:-relay-draft}" in
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
-  *) echo 'expected relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn or pending-offline-receipt' >&2; exit 2 ;;
+  *) echo 'expected relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
   DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
