@@ -91,6 +91,7 @@ class Peer:
     def __init__(self, folder, number, fatal):
         self.folder = folder
         self.calls = 0
+        self.requests = 0
         self.release = threading.Event()
         self.errors = []
         self.lock = threading.Lock()
@@ -105,12 +106,17 @@ class Peer:
 
             def do_POST(self):
                 try:
+                    with parent.lock:
+                        parent.requests += 1
+                        assert parent.requests == 1, 'unexpected additional HTTP request'
                     size = int(self.headers['Content-Length'])
                     assert self.path == '/v1/chat/completions' and 0 < size <= 256 * 1024
                     body = self.rfile.read(size)
                     assert len(body) == size and sha256(body).hexdigest() == parent.pin
                     with parent.lock:
-                        assert (folder / 'consent.json').is_file()
+                        consent = json.loads((folder / 'consent.json').read_text())
+                        assert consent['question_sha256'] == sha256(question.encode()).hexdigest()
+                        assert consent['manifest'] == [list(row) for row in parent.files]
                         parent.calls += 1
                         assert parent.calls == 1, 'unexpected additional post'
                         save(folder, 'post.json', {'question_sha256': sha256(question.encode()).hexdigest(),
@@ -151,53 +157,142 @@ class Peer:
         assert not self.worker.is_alive() and tcp_closed(self.port) and not self.errors
 
 
-def rehearse(out, fatal):
+def freeze_case(number):
+    """Only the public ART slate: no model, socket, real benchmark or score."""
+    question, files, _ = slate(number)
+    sources = tuple((name, data.encode(), sha256(data.encode()).hexdigest()) for name, data in files)
+    manifest = tuple((name, digest) for name, _, digest in sources)
+    # A port is required to build the request, but is not included in its
+    # body digest; no connection is made here. The actual peer must match.
+    pin = prepare_request(LocalModelConfig(NAME, 18080, True), question, sources,
+                          sealed_manifest=manifest).intent.request_sha256
+    return {'case': number, 'question_sha256': sha256(question.encode()).hexdigest(),
+            'manifest': [list(row) for row in manifest], 'request_sha256': pin}
+
+
+def rehearse(out, mode):
     nsfd = int(os.environ['DOT_TEST_REVIEW_PARENT_NETNS_FD'])
     assert sys.platform == 'linux' and isolated(nsfd) and os.environ.get('DISPLAY')
     assert len(Path('/proc/net/route').read_text().splitlines()) == 1
     assert out.is_dir() and not any(out.iterdir()) and not (out.stat().st_mode & 0o077)
+    assert mode in ('eight', 'fatal', 'eighteen', 'stop-before-consent', 'stop-after-post')
     # This is a dedicated child of the test runner, never the test process or product.
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), 'could not enable orphan collection')
-    cases = []
-    for n in range(1, 9) if not fatal else (9,):
+    numbers = (9,) if mode == 'fatal' else range(1, 9 if mode == 'eight' else 19)
+    plan = [freeze_case(n) for n in numbers]
+    assert len({row['request_sha256'] for row in plan}) == len(plan)
+    # Commit the full denominator before running any native interpreter.
+    save(out, 'parent-plan.json', {'scope': 'public synthetic ART tickets only',
+                                  'model_calls': 0, 'cases': plan})
+    cases, errors, stopped = [], [], False
+    for planned in plan:
+        n = planned['case']
+        if stopped:
+            cases.append({**planned, 'status': 'not_attempted_after_stop',
+                          'calls': 0, 'requests': 0, 'sent': False, 'complete': False,
+                          'settings': None, 'run': None, 'restart': None, 'attempt': None,
+                          'peer_closed': None})
+            continue
+        before = mode == 'stop-before-consent' and n == 6
+        after = mode == 'fatal' or mode == 'stop-after-post' and n == 6
+        phase = 'fatal-before-consent' if before else 'fatal' if after else 'exercise'
         work = out / f'new-case-{n}'
-        work.mkdir(mode=0o700)
-        for name, data in slate(n)[1]:
-            (work / name).write_text(data)
-        fake = Peer(work, n, fatal)
+        cfg = job = again = attempt = fake = None
+        status, complete, peer_closed = 'gate_failed', False, False
         try:
+            work.mkdir(mode=0o700)
+            for name, data in slate(n)[1]:
+                (work / name).write_text(data)
+            fake = Peer(work, n, after)
+            assert fake.pin == planned['request_sha256'] and [list(row) for row in fake.files] == planned['manifest']
             cfg = run_child(work, 'settings', n, fake.port, nsfd)
-            assert cfg['returncode'] == 0 and fake.calls == 0, (work / 'settings.log').read_text()[-2000:]
-            mode = 'fatal' if fatal else 'exercise'
-            job = run_child(work, mode, n, fake.port, nsfd)
-            assert fake.calls == 1 and job['pid'] != cfg['pid'], (work / (mode + '.log')).read_text()[-2000:]
-            if fatal:
+            assert cfg['returncode'] == 0 and fake.calls == fake.requests == 0, (work / 'settings.log').read_text()[-2000:]
+            job = run_child(work, phase, n, fake.port, nsfd)
+            assert job['pid'] != cfg['pid']
+            if before or after:
                 assert job['returncode'] == -signal.SIGABRT
                 marker = json.loads((work / 'fatal.json').read_text())
                 assert marker['pid'] == marker['pgid'] == job['pid']
                 assert [marker['descendant'], -signal.SIGKILL] in job['reaped_descendants']
                 assert not (work / 'visible.json').exists()
-                again = None
+                if before:
+                    assert marker['phase'] == 'before-consent'
+                    assert marker['question_sha256'] == planned['question_sha256'] and marker['manifest'] == planned['manifest']
+                    assert fake.calls == fake.requests == 0
+                    assert not (work / 'consent.json').exists() and not (work / 'post.json').exists()
+                else:
+                    assert marker['phase'] == 'after-post' and fake.calls == fake.requests == 1
             else:
-                assert job['returncode'] == 0
+                assert job['returncode'] == 0 and fake.calls == fake.requests == 1, (work / (phase + '.log')).read_text()[-2000:]
                 again = run_child(work, 'reopen', n, fake.port, nsfd)
                 assert again['returncode'] == 0 and again['pid'] not in (cfg['pid'], job['pid'])
-                assert fake.calls == 1 and (work / 'reopened.json').exists()
+                assert fake.calls == fake.requests == 1 and (work / 'reopened.json').exists()
             with closing(sqlite3.connect(f'file:{work / "workbench.sqlite"}?mode=ro', uri=True)) as db:
-                slot = db.execute('SELECT task,status FROM native_attachment_model_attempt_v1').fetchall()
-                assert len(slot) == 1 and slot[0][1] == ('attempted' if fatal else 'received')
+                # The first attempt table is lazy-created. Before consent
+                # there can be no table at all, or an existing empty table;
+                # any non-table object or occupied slot is not a proof.
+                table = db.execute("SELECT type FROM sqlite_schema WHERE name='native_attachment_model_attempt_v1'").fetchone()
+                assert table in (None, ('table',))
+                if table is None:
+                    assert before
+                    slot = []
+                else:
+                    slot = db.execute('SELECT task,status FROM native_attachment_model_attempt_v1').fetchall()
                 assert db.execute('SELECT filename,digest FROM files ORDER BY seq').fetchall() == list(fake.files)
-                consent = json.loads((work / 'consent.json').read_text())
-                assert slot[0][0] == consent['task']
+                if before:
+                    assert slot == []
+                    status = 'aborted_before_consent'
+                else:
+                    assert len(slot) == 1 and slot[0][1] == ('attempted' if after else 'received')
+                    attempt = slot[0][1]
+                    consent = json.loads((work / 'consent.json').read_text())
+                    post = json.loads((work / 'post.json').read_text())
+                    assert slot[0][0] == consent['task']
+                    assert consent['pid'] == job['pid'] and consent['question_sha256'] == planned['question_sha256']
+                    assert consent['manifest'] == planned['manifest']
+                    assert post == {'question_sha256': planned['question_sha256'],
+                                    'request_sha256': planned['request_sha256'], 'ordinal': 1}
+                    if after:
+                        status = 'aborted_after_post'
+                    else:
+                        visible = json.loads((work / 'visible.json').read_text())
+                        assert visible['pid'] == job['pid'] and visible['thread'] == consent['thread']
+                        assert visible['task'] == consent['task']
+                        assert '附件 2 第 2 行' in visible['view'] and slate(n)[2] in visible['view']
+                        assert visible['view'].endswith('本次已结束，不会自动重发。')
+                        status, complete = 'observed', True
+        except Exception as exc:
+            # Preserve the denominator even when an unexpected owned child
+            # exits. This is a failed rehearsal, not a successful null score.
+            errors.append(f'case {n}: {type(exc).__name__}: {exc}')
+            status, complete = 'gate_failed', False
         finally:
-            fake.close()
-        cases.append({'case': n, 'calls': fake.calls, 'settings': cfg, 'run': job, 'restart': again,
-                      'attempt': slot[0][1], 'peer_closed': True})
-    save(out, 'parent-final.json', {'fatal_control': fatal, 'cases': cases, 'model_calls': 0})
+            if fake is not None:
+                try:
+                    fake.close()
+                    peer_closed = True
+                except Exception as exc:
+                    errors.append(f'case {n} peer cleanup: {type(exc).__name__}: {exc}')
+                    status, complete = 'gate_failed', False
+        # A confirmed external POST is sent even if the child died. Never
+        # class an unexpected no-receipt failure as definitely unsent.
+        requests, calls = (fake.requests, fake.calls) if fake is not None else (0, 0)
+        sent = True if requests else False if status == 'aborted_before_consent' else None
+        case = {**planned, 'status': status, 'calls': calls, 'requests': requests,
+                'sent': sent, 'complete': complete, 'settings': cfg, 'run': job,
+                'restart': again, 'attempt': attempt, 'peer_closed': peer_closed}
+        save(out, f'case-{n}-receipt.json', case)
+        cases.append(case)
+        if status != 'observed':
+            stopped = True
+    save(out, 'parent-final.json', {'fatal_control': mode == 'fatal', 'mode': mode,
+         'cases': cases, 'model_calls': 0, 'synthetic_posts': sum(row['requests'] for row in cases),
+         'visible_receipts': sum(row['complete'] for row in cases)})
+    if errors:
+        raise AssertionError('synthetic rehearsal stopped unexpectedly: ' + '\n'.join(errors))
 
 
 if __name__ == '__main__':
-    assert sys.argv[1] in ('eight', 'fatal')
-    rehearse(Path(sys.argv[2]), sys.argv[1] == 'fatal')
+    rehearse(Path(sys.argv[2]), sys.argv[1])

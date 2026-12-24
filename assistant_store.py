@@ -67,6 +67,14 @@ def new_id():
     return uuid4().hex
 
 
+def memory_create_id(epoch, request_id):
+    """Derive the exact current-row ID, not a grant or a replay credential."""
+    if any(type(value) is not str or not re.fullmatch(r"[0-9a-f]{32}", value)
+           for value in (epoch, request_id)):
+        raise ValueError("记忆创建编号无效")
+    return sha256(("dottttt.manual-memory-create.v1\0" + epoch + "\0" + request_id).encode("ascii")).hexdigest()[:32]
+
+
 def _draft_request_id(value):
     if type(value) is not str or not DRAFT_REQUEST_ID.fullmatch(value):
         raise ValueError("draft request ID must be 32 lowercase hexadecimal characters")
@@ -1107,6 +1115,29 @@ class AssistantStore:
     def save_memory(self, text):
         with self._tx(True):
             return self._insert("memory", id=new_id(), text=field(text, 8192), created_at=utc())
+
+    def _insert_manual_memory_once(self, text, *, ident):
+        # Only the service's one-shot epoch admission calls this. Never accept
+        # a caller-selected memory primary key on the ordinary save route.
+        if type(ident) is not str or not re.fullmatch(r"[0-9a-f]{32}", ident):
+            raise ValueError("记忆创建编号无效")
+        text = field(text, 8192).strip()
+        with self._tx(True):
+            if self._db.execute("SELECT 1 FROM assistant_memory WHERE id=?", (ident,)).fetchone():
+                raise ValueError("这份记忆的编号已使用，未再次保存。")
+            return self._insert("memory", id=ident, text=text, created_at=utc())
+
+    def memory_receipt(self, ident):
+        """Read an exact current row, not a historical creation receipt."""
+        if type(ident) is not str or not re.fullmatch(r"[0-9a-f]{32}", ident):
+            raise ValueError("需要完整的记忆编号")
+        with self._tx():
+            row = self._one("memory", ident)
+            if (row["id"] != ident or not isinstance(row["created_at"], str)
+                    or utc(row["created_at"]) != row["created_at"]):
+                raise ValueError("记忆回执格式不匹配")
+            field(row["text"], 8192)
+            return row
 
     def memory(self):
         with self._tx():

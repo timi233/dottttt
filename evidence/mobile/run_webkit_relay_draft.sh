@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;

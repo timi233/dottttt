@@ -194,8 +194,12 @@ class AlertReceipts(TestCase):
             page.locator(form + " button").click()
         self.assertEqual(len(posts), 1)
         receipt = posts[0].fetch(timeout=4000, max_redirects=0)
-        self.assertEqual(receipt.json()["text"], "首条合成事项")
+        created = receipt.json()["followup"] if follow else receipt.json()
+        self.assertEqual(created["text"], "首条合成事项")
         if follow:
+            linked=receipt.json()["reminder"]
+            self.assertEqual((linked["id"],linked["due_at"],linked["created_at"]),
+                             (created["reminder_id"],created["due_at"],created["created_at"]))
             page.locator("#followStep").fill("改过的合成下一步")
         else:
             text.fill("第二条合成事项")
@@ -211,7 +215,7 @@ class AlertReceipts(TestCase):
         expect(page.locator("#" + area + " li")).to_contain_text("首条合成事项", timeout=1500)
         expect(page.locator("#notice")).to_contain_text("跟进已记录。" if follow else "提醒已设定。")
         saved = AssistantAPI(self.port).request(BASE)
-        self.assertEqual([row["id"] for row in saved[area]], [receipt.json()["id"]])
+        self.assertEqual([row["id"] for row in saved[area]], [created["id"]])
         self.assertEqual(len(saved["reminders"]), 1)
         self.assertEqual(len(posts), 1)
 

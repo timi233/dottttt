@@ -1938,7 +1938,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 raise Problem(403, "不允许跨站请求。")
             review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts",
-                                              "/api/assistant/reminders", "/api/assistant/followups")
+                                              "/api/assistant/reminders", "/api/assistant/followups",
+                                              "/api/assistant/memory/once")
             if LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
                     self.command == "POST" and review_collection):
                 # Approval receipts contain private text. Explicit browser

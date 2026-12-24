@@ -86,8 +86,8 @@ def save_settings(app, port):
 def run(folder, phase, n, port):
     from hashlib import sha256
     assert isolated(int(os.environ['DOT_TEST_REVIEW_PARENT_NETNS_FD']))
-    assert phase in ('settings', 'exercise', 'reopen', 'fatal')
-    assert 1 <= n <= 9 and folder.is_dir() and folder.stat().st_mode & 0o077 == 0
+    assert phase in ('settings', 'exercise', 'reopen', 'fatal', 'fatal-before-consent')
+    assert 1 <= n <= 18 and folder.is_dir() and folder.stat().st_mode & 0o077 == 0
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     question, files, value = slate(n)
     paths = [folder / name for name, _ in files]
@@ -160,7 +160,19 @@ def run(folder, phase, n, port):
             block = '\n'.join(f'{i}. {name}\nSHA-256  {sha256(data.encode()).hexdigest()}'
                               for i, (name, data) in enumerate(files, 1))
             assert block in original and not (folder / 'post.json').exists()
-            save(folder, 'consent.json', {'thread': tid, 'task': task, 'pid': os.getpid()})
+            review = {'thread': tid, 'task': task, 'pid': os.getpid(),
+                      'question_sha256': sha256(question.encode()).hexdigest(),
+                      'manifest': [[name, sha256(data.encode()).hexdigest()] for name, data in files]}
+            if phase == 'fatal-before-consent':
+                # Actual consent panel is visible and bound to all originals,
+                # but neither permission nor a wire request has been made.
+                assert not (folder / 'consent.json').exists()
+                desc = subprocess.Popen([sys.executable, '-BS', '-c', 'import time;time.sleep(60)'],
+                                        close_fds=True)
+                save(folder, 'fatal.json', {**review, 'phase': 'before-consent',
+                                            'pgid': os.getpgrp(), 'descendant': desc.pid})
+                os.abort()
+            save(folder, 'consent.json', review)
             entry.allow_button.invoke()
         else:
             if phase == 'fatal':
@@ -171,7 +183,7 @@ def run(folder, phase, n, port):
                 desc = subprocess.Popen([sys.executable, '-BS', '-c', 'import time;time.sleep(60)'],
                                         close_fds=True)
                 save(folder, 'fatal.json', {'pgid': os.getpgrp(), 'pid': os.getpid(),
-                                            'descendant': desc.pid})
+                                            'phase': 'after-post', 'descendant': desc.pid})
                 os.abort()
             if entry.reader is None:
                 return False

@@ -10,11 +10,12 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
-from assistant_store import MODEL_NOTE_LIMIT, OFFLINE
+from assistant_store import MODEL_NOTE_LIMIT, OFFLINE, memory_create_id
 
 ROOT = "/api/assistant"
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
-LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups)/([0-9a-f]{32})\Z")
+LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
+MEMORY_CREATE_CAP = 4096
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
@@ -262,6 +263,31 @@ class AssistantAPI:
         self._legacy_turn_fencing = legacy_turn_fencing is True
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
         self._locks = [threading.Lock() for _ in range(64)]
+        # Memory can be deleted, unlike durable draft/approval receipt rows.
+        # There is deliberately NO replay of an admitted memory creation.
+        # An old epoch cannot create anything after a service restart, and a
+        # fresh epoch yields a different primary ID even for the same nonce.
+        self._memory_create_epoch = uuid4().hex
+        self._memory_create_lock = threading.Lock()
+        self._used_memory_creates = set()
+
+    def _create_memory_once(self, payload):
+        if set(payload) != {"text", "request_id", "creation_epoch"}:
+            raise ValueError("只接收本次明确输入的记忆正文与创建编号。")
+        text = field(payload, "text", 2048)
+        epoch, request_id = payload["creation_epoch"], payload["request_id"]
+        ident = memory_create_id(epoch, request_id)
+        if epoch != self._memory_create_epoch:
+            raise ValueError("原记忆创建服务已失效；请只核对原记录，不要重复提交。")
+        with self._memory_create_lock:
+            if request_id in self._used_memory_creates:
+                raise ValueError("原创建编号已经使用；请只核对原记忆，不要重复提交。")
+            if len(self._used_memory_creates) >= MEMORY_CREATE_CAP:
+                raise ValueError("本次服务的记忆创建编号已达上限，未新增。请重新连接服务后另建。")
+            # Consume before accessing storage, even if it later fails. Never
+            # evict a used nonce; a missing row may have been deleted since.
+            self._used_memory_creates.add(request_id)
+        return self.store._insert_manual_memory_once(text, ident=ident)
 
     def _answer(self, history, memory):
         notes = []
@@ -525,6 +551,8 @@ class AssistantAPI:
                     return s.reminder_receipt(key)
                 if kind == "followups":
                     return s.followup_receipt(key)
+                if kind == "memory":
+                    return s.memory_receipt(key)
                 if self.actions is not None:
                     return self.actions.action_receipt(key)
                 raise ValueError("未知接口")
@@ -550,7 +578,7 @@ class AssistantAPI:
                         "actions": self.actions.list() if self.actions is not None else [],
                         "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
                         "model_enabled": bool(self.model), "chat_proposals_enabled": True,
-                        "turn_resume_enabled": True}
+                        "turn_resume_enabled": True, "memory_create_epoch": self._memory_create_epoch}
             if match:
                 return {"messages": s.history(match[1])}
             raise ValueError("未知接口")
@@ -581,6 +609,8 @@ class AssistantAPI:
             return thread if isinstance(thread, dict) else {"id": thread, "title": p["title"].strip()}
         if match and set(p) == {"text"}:
             return self._turn(match[1], field(p, "text", 8000))
+        if path == ROOT + "/memory/once":
+            return self._create_memory_once(p)
         if path == ROOT + "/memory":
             if set(p) == {"lookup"}:
                 from managed_memory_lookup import lookup_managed_memory
