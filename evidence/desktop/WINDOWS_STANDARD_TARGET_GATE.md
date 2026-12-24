@@ -37,3 +37,43 @@ launched process independently. This probe confers no permission to install,
 pair, release, or claim first-write/restart custody. It is not in CI or
 the stock application. Portable fixtures test decision and failure paths,
 not the native Win32 adapter or a Windows 11 machine.
+
+## Default profile companion observation
+
+Only on an independently approved disposable Win11 QA desktop, the additional
+source-only command is:
+
+```text
+python -B -m evidence.desktop.windows_standard_profile_gate
+```
+
+It does not change the broad client prerequisite, run the installer, open a
+workspace, or modify a profile. It requires the above strict token predicates
+before querying the current profile. The same query-only primary-token handle
+provides the account SID and profile root through [GetUserProfileDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-getuserprofiledirectoryw).
+Two snapshots agree on token identity, logon and modification identifiers
+([TOKEN_STATISTICS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_statistics)),
+session, workstation, and ordinary folder metadata. In each snapshot the
+token modification/identity values are checked again after the observation.
+
+The four [KnownFolder](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid)
+locations (Profile, LocalAppData, RoamingAppData, Programs) are queried for the
+current user, without creating them. The inherited USERPROFILE, LOCALAPPDATA
+and APPDATA strings must agree exactly with their native counterparts, including
+the token's own root. Default nesting, fixed NTFS, non-reparse ancestry,
+directory type and distinct same-volume identities must all match; redirected
+or ambiguous profiles stop. Only directory metadata is sampled, never contents,
+app files, account listings or registry changes. Neither paths, SIDs nor raw
+identifiers are printed.
+
+Only `candidate_process_profile_context_only` exits zero. This is an
+observational match in the screening process, never proof of continuous file
+custody, independent QA account provisioning, no concurrent mutation, the
+installer/child token, actual first-write/restart ownership, phone, or release.
+The actual installed child still needs independent observation, and explicit
+approved disposable-machine provenance is not something these checks can supply.
+The new native adapter has not been run on a Windows machine. Synthetic controls
+show positive ordinary inputs and refuse Win10, Server, linked/deny-only admin,
+changed identity, misleading environment, relocated folders and unknown data.
+Neither a generic `observations_clear` client result nor the older token-only
+result alone qualifies as this profile match.

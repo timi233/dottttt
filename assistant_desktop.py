@@ -1292,6 +1292,7 @@ class AssistantWindow:
         self.attachment_drafts = {}
         self.attachment_pending = {}
         self.attachment_links = {}
+        self._attachment_task_link_target = None
         self.attachment_link_version = 0
         self.attachment_history_rows = ()
         self.attachment_history_phase = "hidden"
@@ -1448,22 +1449,48 @@ class AssistantWindow:
         self._update_attachment_summary()
         self.update_controls()
 
+    def _selected_attachment_task_link(self):
+        if not self.attachment_history_open:
+            return self.attachment_links.get(self.chat_id)
+        # Once the history is visible, no fallback to the last upload receipt.
+        # The live combobox selection (not a stale card or a display caption)
+        # identifies the chosen batch; an unready list has no chosen target.
+        if self.attachment_history_phase != "ready":
+            return None
+        index = self.attachment_choice.current()
+        return self.attachment_history_rows[index] if 0 <= index < len(self.attachment_history_rows) else None
+
+    def _attachment_task_target(self):
+        link = self._selected_attachment_task_link()
+        if (not self.chat_id or self.snapshot.get("inline_attachments_enabled") is not True
+                or not link or type(link[0]) is not str or not _TASK_ID.fullmatch(link[0])
+                or link[1] not in _ATTACH_STATES or link[1] == "collecting"):
+            return None
+        return self.chat_id, self._attachment_selection_revision, self.attachment_history_open, link[0], link[1]
+
+    def _sync_attachment_task_link(self):
+        target = self._attachment_task_target()
+        self._attachment_task_link_target = target
+        self.attachment_link.configure(text="查看所选任务 ↗" if self.attachment_history_open else "查看附件任务 ↗")
+        self._show_attachment_widget(self.attachment_link, target is not None, side="right", padx=(5, 0))
+
     def _update_attachment_summary(self):
         identifier = self.chat_id
         items = self.attachment_drafts.get(identifier, ())
         frozen = identifier in self.attachment_pending
-        link = self.attachment_links.get(identifier)
+        link = self._selected_attachment_task_link()
         if items:
             label = "附件待确认" if frozen else "附件草稿"
             summary = f"{label} · {len(items)} / {ATTACHMENT_LIMIT} 份"
         elif link:
-            summary = "附件任务 · " + _ATTACH_STATES[link[1]]
+            summary = ("所选批次 · " if self.attachment_history_open else "附件任务 · ") + _ATTACH_STATES[link[1]]
+        elif self.attachment_history_open:
+            summary = "附件记录 · 尚未核对"
         else:
             summary = ("当前服务不支持直接附文件" if self.snapshot.get("inline_attachments_enabled") is not True
                        else ("合为一条任务" if identifier else "先确认新会话，再选择文件"))
         self.attachment_summary.set(summary)
-        show_link = bool(link and link[1] != "collecting")
-        self._show_attachment_widget(self.attachment_link, show_link, side="right", padx=(5, 0))
+        self._sync_attachment_task_link()
         self._show_attachment_widget(self.attachment_edit, frozen, side="right")
         recoverable = not frozen and self.snapshot.get("inline_attachments_enabled") is True \
             and bool(self.attachment_resume_rows.get(identifier))
@@ -1920,6 +1947,7 @@ class AssistantWindow:
         else:
             text = "没有查到本会话的附件记录。"
         self._card_text(text)
+        self._update_attachment_summary()
 
     def _paint_attachment_history(self, rows, phase="ready"):
         if rows == self.attachment_history_rows and phase == self.attachment_history_phase:
@@ -2040,9 +2068,40 @@ class AssistantWindow:
                  received, on_error=lambda _: received(None))
 
     def open_chat_attachment_task(self):
-        link = self.attachment_links.get(self.chat_id)
-        if link and link[1] != "collecting":
-            self._open_workbench_task(link[0])
+        target = self._attachment_task_target()
+        card_revision = self.attachment_card_revision
+
+        def current():
+            return (target is not None and target == self._attachment_task_link_target
+                    and target == self._attachment_task_target()
+                    and self.tabs.select() == str(self.chat_tab) and self.attachment_link.winfo_viewable()
+                    and self._thread_visit_current(target[0], target[1])
+                    and (not target[2] or self.attachment_card_revision == card_revision))
+
+        if not current():
+            # A queued selection can precede its virtual selection event. Do
+            # not open either the old or new batch on that mismatched click.
+            self._sync_attachment_task_link()
+            return
+        thread, _, history, task, _ = target
+        if not history:
+            self._open_workbench_task(task)  # retain explicit last-upload/resume receipt path
+            return
+
+        def verified(rows):
+            if not current():
+                return
+            if not rows or not any(t == task and state != "collecting" for t, state in rows):
+                self.status.set("未能核对所选附件任务；没有打开其他批次。")
+                return
+            self._open_workbench_task(task)
+
+        # A single explicit read of scoped registrations, never originals or
+        # task contents. A delayed response cannot survive a selection change,
+        # including leaving and returning to the same batch/card.
+        self.run(("attachment-task-open", thread, task),
+                 lambda: attachment_history_rows(self.api.request(thread_path(thread) + "/task-links")),
+                 verified, on_error=lambda _: verified(None), notice="正在核对所选附件任务…")
 
 
     def update_controls(self):

@@ -106,7 +106,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack" autocomplete="off"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><section id="followupReviewPending" class="proposal-help" hidden><p id="followupReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="followupReviewId"></code></p><div class="line"><button type="button" id="followupReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="followupReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="followups" class="recordlist"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
@@ -1404,20 +1404,63 @@ async function checkFollowupCompletion(target){
  }catch{say(unknownFollowup)}
  finally{clearTimeout(deadline);pending.delete(lock)}
 }
-// A cancelled plan cannot be reactivated. If the acknowledgement is lost,
-// keep the exact original on this page and permit only a read of that ID.
-// An overview or a still-scheduled read never authorizes another POST.
-const reminderCancelChecks=new Map(),verifiedReminderCancels=new Map();
+// A cancelled plan cannot be reactivated. The originating same-origin tab
+// retains only a bounded exact-id/content digest pointer across reload. It
+// carries no write authority, no body/date and no cross-workspace assurance.
+// A current overview, missing row or still-scheduled read never unlocks POST.
+const reminderCancelKind='reminder-cancel',reminderCancelKey='dottttt.reminder-cancel.v1',reminderCancelLimit=16;
+const reminderCancelStorage={raw:null,usable:true};
+function loadReminderCancels(){
+ try{
+  const raw=sessionStorage.getItem(reminderCancelKey);reminderCancelStorage.raw=raw;
+  const items=raw===null?[]:JSON.parse(raw);
+  if(!Array.isArray(items)||items.length>reminderCancelLimit||!items.every(item=>
+    item&&Object.keys(item).sort().join(',')==='digest,epoch,id,kind'&&item.kind===reminderCancelKind&&
+    isTaskId(item.id)&&isTaskId(item.epoch)&&validDigest(item.digest))||new Set(items.map(item=>item.id)).size!==items.length)throw Error('unusable');
+  return items.map(item=>[item.id,{item,row:null,phase:'unknown'}]);
+ }catch{reminderCancelStorage.usable=false;return []}
+}
+const reminderCancelChecks=new Map(loadReminderCancels()),verifiedReminderCancels=new Map();
 const unknownReminderCancel='提醒撤回未确认。只读核对原编号，不会重复提交。';
+const reminderCancelStorageProblem='无法可靠保留撤回核对编号；本页不会发出新的撤回请求。已知编号仍可只读核对。';
+function reminderCancelStartProblem(){
+ if(!reminderCancelStorage.usable)return reminderCancelStorageProblem;
+ if(reminderCancelChecks.size>=reminderCancelLimit)return '待核对的撤回编号已达上限；请先只读核对已有编号。其他提醒仍可查看。';
+ if(!isTaskId(state.memory_create_epoch))return '尚未核实本机服务，请刷新连接后再撤回。未发出新的撤回请求。';
+ return '';
+}
+function writeReminderCancels(skip=null){
+ // Refuse to overwrite lost, malformed or independently changed storage.
+ // No item is evicted to make room for a new cancellation.
+ if(!reminderCancelStorage.usable)return false;
+ try{
+  const items=[...reminderCancelChecks].filter(([id,check])=>id!==skip&&check.item).map(([,check])=>check.item);
+  if(items.length>reminderCancelLimit||sessionStorage.getItem(reminderCancelKey)!==reminderCancelStorage.raw)throw Error('storage changed');
+  const raw=items.length?JSON.stringify(items):null;
+  if(raw===null)sessionStorage.removeItem(reminderCancelKey);else sessionStorage.setItem(reminderCancelKey,raw);
+  if(sessionStorage.getItem(reminderCancelKey)!==raw)throw Error('storage unconfirmed');
+  reminderCancelStorage.raw=raw;return true;
+ }catch{reminderCancelStorage.usable=false;return false}
+}
+const reminderCancellationProjection=(epoch,row)=>[reminderCancelKind,epoch,row.id,row.text,row.created_at,row.due_at];
 function exactReminderCancellationRead(row,target){
  // Cancellation also supports legacy plans (including preserved whitespace).
- return sameReminderCreate(row,target)&&Object.keys(row).sort().join(',')==='cancelled_at,created_at,due_at,id,state,text'&&
+ return sameReminderCreate(row,target)&&isTaskId(row.id)&&typeof row.text==='string'&&row.text.trim().length>0&&
+  row.text.length<=16384&&!row.text.includes('\0')&&Object.keys(row).sort().join(',')==='cancelled_at,created_at,due_at,id,state,text'&&
   reminderTime(row.created_at)&&reminderTime(row.due_at)&&
   (row.state==='cancelled'?reminderTime(row.cancelled_at):['scheduled','fired'].includes(row.state)&&row.cancelled_at===null);
 }
-function keepVerifiedReminderCancels(rows){
- for(const [id,terminal] of verifiedReminderCancels){
-  const matches=rows.filter(row=>row?.id===id),row=matches[0];
+async function exactReminderCancelPointer(check,row){
+ const item=check.item;
+ if(!item||row?.id!==item.id||!exactReminderCancellationRead(row,row)||check.row&&!sameReminderCreate(row,check.row))return false;
+ try{return await reviewDigest(JSON.stringify(reminderCancellationProjection(item.epoch,row)))===item.digest}catch{return false}
+}
+function keepVerifiedReminderCancels(rows,epoch){
+ for(const [id,verified] of verifiedReminderCancels){
+  // A proven terminal row in one service lifetime must not be injected
+  // into a newly served workspace. Persistent unknown pointers remain read-only.
+  if(epoch!==verified.epoch){verifiedReminderCancels.delete(id);continue}
+  const terminal=verified.row,matches=rows.filter(row=>row?.id===id),row=matches[0];
   if(matches.length===1&&exactReminderCancellationRead(row,terminal)&&row.state===terminal.state&&
      (!terminal.cancelled_at||terminal.cancelled_at===row.cancelled_at)){
    verifiedReminderCancels.delete(id);continue;
@@ -1426,9 +1469,9 @@ function keepVerifiedReminderCancels(rows){
  }
  return rows.sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
 }
-function finishReminderCancellation(check,receipt,reading){
- const {row:target}=check,id=target.id;
- if(reminderCancelChecks.get(id)!==check)return false;
+function finishReminderCancellation(check,receipt,reading,epoch){
+ const item=check.item,target=check.row||receipt,id=item.id;
+ if(reminderCancelChecks.get(id)!==check||!isTaskId(epoch)||state.memory_create_epoch!==epoch)return false;
  const matches=state.reminders.filter(row=>row?.id===id),seen=matches[0];
  if(matches.length>1||seen&&!sameReminderCreate(seen,target)||
     seen&&seen.state!=='scheduled'&&(seen.state!==receipt.state||
@@ -1436,41 +1479,65 @@ function finishReminderCancellation(check,receipt,reading){
  // Legacy POST returns the exact plan and cancelled state, not its timestamp.
  // Never manufacture a cancelled_at; a later current read provides it.
  const terminal=reading?receipt:{...target,state:'cancelled',cancelled_at:seen?.cancelled_at??null};
- reminderCancelChecks.delete(id);createdReminders.delete(id);
+ // A same-origin service epoch can now be serving a cloned/different DB.
+ // A matching terminal read there establishes its current row only. Keep the
+ // old pointer so returning to an original still-scheduled workspace cannot
+ // rearm that cancellation. Only the original observed epoch may clear it.
+ const sameEpoch=epoch===item.epoch,cleared=sameEpoch&&writeReminderCancels(id);
+ if(cleared)reminderCancelChecks.delete(id);
+ else{check.phase='unknown';check.row=terminal;check.currentTerminalEpoch=epoch}
+ createdReminders.delete(id);
  if(terminal.state==='cancelled')for(const [key,pair] of createdFollowups)if(pair.reminder?.id===id)createdFollowups.delete(key);
- verifiedReminderCancels.set(id,terminal);
+ verifiedReminderCancels.set(id,{row:terminal,epoch});
  ++version;state.reminders=[...state.reminders.filter(row=>row?.id!==id),terminal]
   .sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
  renderKey='';draw();
- reviewRefresh(reading?(receipt.state==='cancelled'?'已核对：提醒已撤回。':'已核对：提醒已经触发，未撤回。请查看通知。'):'提醒已撤回。');
- return true;
+ let note=reading?(receipt.state==='cancelled'?'已核对：提醒已撤回。':'已核对：提醒已经触发，未撤回。请查看通知。'):'提醒已撤回。';
+ if(!sameEpoch)note+=' 仅确认当前本机服务中的这条记录，不能推断原工作区的撤回结果；原核对编号仍保留，只允许读取。';
+ else if(!cleared)note+=' 浏览器无法可靠清除核对编号，仍只允许读取。';
+ reviewRefresh(note);return true;
 }
 async function cancelReminder(target){
- const id=target?.id,lock='reminders:'+id;
- const matches=state.reminders.filter(row=>row?.id===id);
- if(!isTaskId(id)||reminderPointer?.id===id||pendingFollowupPlan(id)||pending.has(lock)||reminderCancelChecks.has(id)||
-    matches.length!==1||!sameReminderCreate(matches[0],target)||decision(matches[0])!=='scheduled')return;
+ const id=target?.id,lock='reminders:'+id,epoch=state.memory_create_epoch;
+ const stillSelected=()=>{
+  const matches=state.reminders.filter(row=>row?.id===id);
+  return state.memory_create_epoch===epoch&&reminderPointer?.id!==id&&!pendingFollowupPlan(id)&&
+    matches.length===1&&exactReminderCancellationRead(matches[0],target)&&matches[0].state==='scheduled';
+ };
+ if(!isTaskId(id)||!stillSelected()||pending.has(lock)||reminderCancelChecks.has(id))return;
+ const blocked=reminderCancelStartProblem();if(blocked){say(blocked);drawReminders(state.reminders);return}
  if(!confirm('撤回这条提醒？'))return;
- const check={row:target,phase:'sending'};
+ const check={item:null,row:target,phase:'preparing'};
  reminderCancelChecks.set(id,check);pending.add(lock);drawReminders(state.reminders);
+ const noSend=note=>{reminderCancelChecks.delete(id);drawReminders(state.reminders);say(note)};
  try{
+  let digest;
+  try{digest=await reviewDigest(JSON.stringify(reminderCancellationProjection(epoch,target)))}catch{}
+  if(!validDigest(digest)||!stillSelected()||reminderCancelChecks.get(id)!==check){
+   noSend('原提醒或本机服务已变化，未发出撤回请求。请重新核对。');return;
+  }
+  check.item={kind:reminderCancelKind,id,epoch,digest};
+  if(!writeReminderCancels()){noSend('浏览器无法保留核对编号，本次未撤回。');return}
+  check.phase='sending';drawReminders(state.reminders);
   let receipt;
   try{receipt=await actionRequest('/reminders',{id,cancel:true})}catch{/* only read on uncertainty */}
-  if(sameReminderCreate(receipt,target)&&receipt.state==='cancelled'&&finishReminderCancellation(check,receipt,false))return;
+  if(sameReminderCreate(receipt,target)&&receipt.state==='cancelled'&&finishReminderCancellation(check,receipt,false,epoch))return;
   check.phase='unknown';drawReminders(state.reminders);say(unknownReminderCancel);
   void refresh().catch(()=>{});
  }finally{pending.delete(lock)}
 }
 async function checkReminderCancellation(check){
- const target=check.row,id=target.id,lock='reminders:'+id;
- if(reminderCancelChecks.get(id)!==check||check.phase!=='unknown'||pending.has(lock))return;
+ const item=check.item,id=item?.id,lock='reminders:'+id,epoch=state.memory_create_epoch;
+ if(!isTaskId(id)||reminderCancelChecks.get(id)!==check||check.phase!=='unknown'||pending.has(lock))return;
+ if(!isTaskId(epoch)){say('尚未核实当前本机服务；未发出撤回请求，请刷新后只读核对。');return}
  check.phase='reading';pending.add(lock);drawReminders(state.reminders);
  try{
   let row;
   try{row=await actionRequest('/reminders/'+encodeURIComponent(id))}catch{/* read failure is still unknown */}
-  if(exactReminderCancellationRead(row,target)&&row.state!=='scheduled'&&finishReminderCancellation(check,row,true))return;
+  const matching=await exactReminderCancelPointer(check,row)&&state.memory_create_epoch===epoch&&reminderCancelChecks.get(id)===check;
+  if(matching&&row.state!=='scheduled'&&finishReminderCancellation(check,row,true,epoch))return;
   check.phase='unknown';drawReminders(state.reminders);
-  say(exactReminderCancellationRead(row,target)&&row.state==='scheduled'?
+  say(matching&&row.state==='scheduled'?
    '本机当前仍显示已计划，但上一次撤回可能尚在处理。请稍后只读核对，不要重复提交。':
    '仍未核实原提醒撤回状态。只读核对原编号，不会重复提交。');
  }finally{pending.delete(lock)}
@@ -1480,23 +1547,30 @@ const reminderCardIdentity=new WeakMap();
 function drawReminders(rows){
  const list=$('reminders'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const prior=focused?reminderCardIdentity.get(focused.closest('li')):null,cards=new Map(),seenChecks=new Set();
- const add=(r,check=null,missing=false)=>{
+ const blocked=reminderCancelStartProblem(),storageStatus=$('reminderCancelStorageStatus');
+ storageStatus.hidden=!blocked;storageStatus.textContent=blocked;
+ const placeholder=check=>({id:check.item.id,text:'原提醒编号：'+check.item.id});
+ const add=(r,check=null,missing=false,unmatched=false)=>{
   const phase=check?.phase,creation=reminderPointer?.id===r.id||pendingFollowupPlan(r.id),scheduled=decision(r)==='scheduled';
   const done=scheduled&&state.followups.some(f=>f.state==='done'&&f.reminder_id===r.id&&f.due_at===r.due_at);
-  const key=JSON.stringify([r,phase,creation,pendingFollowupPlan(r.id),done,missing]);
+  const changed=!!check?.item&&state.ready&&check.item.epoch!==state.memory_create_epoch,
+   currentTerminal=changed&&check.currentTerminalEpoch===state.memory_create_epoch;
+  const key=JSON.stringify([r,phase,creation,pendingFollowupPlan(r.id),done,missing,unmatched,changed,currentTerminal,blocked]);
   let li=reminderCards.get(key);
   if(!li){
    li=tag('li',null,'record');if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
    reminderCardIdentity.set(li,r);
-   if(creation){li.append(tag('p',pendingFollowupPlan(r.id)?'关联跟进创建回执待核对':'提醒创建回执待核对'),tag('small','只读核对原编号；可能已经生效。'))}
+   if(creation&&!phase){li.append(tag('p',pendingFollowupPlan(r.id)?'关联跟进创建回执待核对':'提醒创建回执待核对'),tag('small','只读核对原编号；可能已经生效。'))}
    else{
-    li.append(tag('p',textOf(r)));const line=tag('div',null,'line');
-    const status=phase?({sending:'正在撤回…',reading:'正在核对撤回状态…',unknown:'撤回回执待核对'})[phase]+(missing?' · 当前列表未核实':''):
+    li.append(tag('p',(unmatched&&!missing?'当前列表（原摘要待核对）：':'')+textOf(r)));const line=tag('div',null,'line');
+    const status=phase?({preparing:'正在保留核对编号…',sending:'正在撤回…',reading:'正在核对撤回状态…',unknown:currentTerminal?'当前服务终态已核对 · 原工作区撤回回执待核对':'撤回回执待核对'})[phase]+(missing?' · 当前列表未核实':''):
       done?'跟进已完成 · 原提醒状态待核对':stateNames[decision(r)]||decision(r);
     line.append(tag('small',[dt(r.due_at),status].filter(Boolean).join(' · ')));
     if(phase==='unknown')line.append(btn('仅核对撤回状态',()=>void checkReminderCancellation(check)));
-    else if(!phase&&scheduled&&!done)line.append(btn('撤回提醒',()=>void cancelReminder(r),'danger'));
+    else if(!phase&&scheduled&&!done){const cancel=btn('撤回提醒',()=>void cancelReminder(r),'danger');cancel.disabled=!!blocked;line.append(cancel)}
     li.append(line);
+    if(check?.item)li.append(tag('p','仅保留原编号和摘要：'+check.item.id+'；本页同一浏览器标签内只读核对。'+
+     (changed?' 本机服务已经变化，不能推断原工作区的撤回结果。':''),'meta wrap'));
    }
   }
   cards.set(key,li);
@@ -1506,10 +1580,10 @@ function drawReminders(rows){
   if(!check){add(r);continue}
   if(seenChecks.has(r.id))continue;seenChecks.add(r.id);
   const matches=rows.filter(row=>row?.id===r.id);
-  const exact=matches.length===1&&sameReminderCreate(r,check.row);
-  add(exact?r:check.row,check,!exact);
+  if(check.row){const exact=matches.length===1&&sameReminderCreate(r,check.row);add(exact?r:check.row,check,!exact)}
+  else add(matches.length===1?r:placeholder(check),check,matches.length!==1,true);
  }
- for(const [id,check] of reminderCancelChecks)if(!seenChecks.has(id))add(check.row,check,true);
+ for(const [id,check] of reminderCancelChecks)if(!seenChecks.has(id))add(check.row||placeholder(check),check,true,!check.row);
  if(!cards.size)cards.set('',reminderCards.get('')||tag('li','暂无提醒计划。','meta'));
  const next=[...cards.values()];reminderCards=cards;
  if(next.length===list.childElementCount&&next.every((node,i)=>node===list.children[i]))return;
@@ -2145,7 +2219,7 @@ async function refresh(signal){
   if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
   let next=Array.isArray(d[k])?d[k]:[];
   if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next);
-  if(k==='reminders')next=keepVerifiedReminderCancels(keepCreatedReminders(next));
+  if(k==='reminders')next=keepVerifiedReminderCancels(keepCreatedReminders(next),d.memory_create_epoch);
   if(k==='drafts'&&draftChecks.size){
    next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
   }
@@ -2701,7 +2775,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
 paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 if(memoryPointer)$('memPanel').open=true;
 if(followupPointer)$('followupPanel').open=true;
-if(reminderPointer)$('reminderPanel').open=true;
+if(reminderPointer||reminderCancelChecks.size||!reminderCancelStorage.usable)$('reminderPanel').open=true;
 for(const area of reviewAreas)if(reviewPointers[area])$(reviewPrefix(area)+'ReviewPending').closest('details').open=true;
 refresh().catch(()=>{if(!state.ready)say(initialReadUnavailable)});
 void prepareTaskAttach(initialAttach);

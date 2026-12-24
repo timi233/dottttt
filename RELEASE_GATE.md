@@ -2,6 +2,24 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 刷新后撤回保护、所选附件与生命周期门槛
+
+**本轮集成：** 私有 Xorg/HTTP/SQLite 2198 项，2047 通过、151 平台或条件跳过、0 失败（499.041秒）。根最终真实 WebKit 9项撤回（58.201秒）、4项提醒创建（9.350秒）、4项跟进创建（9.693秒）均通过；实际 Tk25项24通过1跳过；真实非 root 37项29通过8 Mac-only skip；Win portable profile25/25、menu42项32通过10跳过。
+
+- 真普通浏览器 R37仍在12秒实际 abort、旧撤回尚未提交时重载可点击旧计划，实际相同编号两次 POST（14.752秒红）。新同源同一标签页 sessionStorage 仅保存最多16项 `{kind,id,epoch,digest}`，SHA覆盖准确原ID/原服务 epoch/原正文和时间；无明文、不会在重载/重启后自动 GET精确或POST。明确撤回先保存并回读最小指针及核实浏览器最后观察的 epoch，写失败/容量满/损坏/未知拒绝新写，不驱逐旧指针。在同原 epoch 才可凭精确终态清除；读到计划、缺失、错 ID/摘要或读取期间 epoch 改变仍锁原操作。实际4次同源服务/SQLite 生命周期：缺失/同 ID异文、原DB完全相同内容的克隆后来撤回、原DB仍计划，跨 epoch精确终态只确认当前服务，原编号保留，回原 DB 仍不能重复撤回。真实摘要期间观察到 epoch 变化0 POST，旧 epoch 迟到读不清除，清除失败仍只读。正常兄弟提醒可操作；无后端 API/12秒/权限变动。**不是跨标签保护、稳定工作区身份或服务切换时后端原子前置条件证明**。 并行根真实浏览器初次8/9，触发竞态复合检查失效；独立真实 MutationObserver 对照3/3表明原未知提示确实先出现，随后正常列表通知将全局提示改为“有新通知”，实际单POST/只读卡/摘要保持。测试同步真实 HTTP 400 与 overview 屏障，先断言原未知信息、放行后独立断言新通知和待核对卡并存，再显式 GET 证实实际已触发未撤回；重复真实局部5/5。仅测试增量，无产品或截止变动。
+- 普通 Tk 展开同会话附件记录选旧批，原 toolbar “查看附件任务”实际打开最新批另一个 UUID（同名原件红）。新展开时“查看所选任务”只走当前批、明确一次原会话 scoped task-links GET，再核实同访问/卡片 revision、真实当前所选及有效非 collecting 状态；未就绪/错 ID/切换/延迟 A→B→A 不打开其他批；最新还 collecting 不影响明确选旧已完成批。收起记录仍使用既有显式已确认上传/续传回执；无自动读取原件、下载、模型或后台行为。实际物理空格键、同名两批、提前未触发 selection 事件、跨线程选取与同访问切换。根实际25项24通过1可选 producer skip（15.635秒）。
+- Windows 安装测试窄修：同一真实可见 HWND 在原25秒预算只允许观察菜单尚未挂接或初始准确命令未出现；已有 HMENU 脱离/更换、异 HWND、重复命令、禁用/不合格叶立即拒绝。唯一启用命令必须立即再观察完全一致，复核活进程及截止，才一次原生 PostMessage；不重发，后续面板共享原截止、不可凭模拟结果声明真实 Windows 原因已解决。独立模拟 Win32 struct 实际解析、0.16秒真实 wall-clock 延迟及负控56项53通过3平台跳过；根相关42项32通过10 native display/OS skips。本次仅 fixture，不改正式菜单、权限或验收门槛。另独立 source-only Win11标准用户/默认 profile 证据筛查，严格复用 Win11/x64/主令牌/无管理员链接/本地交互条件，原生 GetUserProfileDirectoryW 同一 TOKEN_QUERY handle，TokenUser/TokenId/AuthenticationId/ModifiedId 两次观测；4 原生 KnownFolders 对应3继承变量、固定 NTFS非reparse目录同卷不同ID、两次完全一致。Win10/Server、过滤管理员、未知/变动、重定向均拒绝，只返回候选进程 profile context fixed status，无 authority、不打印路径/查看用户数据。根合成25/25；真实 target 无授权或未验，普通安装首写/冷启动不因此开放。
+- macOS independent source-only marker 新增 M/claim/A 三段：验签、目录检查和真实 wait 在锁外，rights+claim+固定 synthetic token 各自与 close 共享短状态锁，一次实际 nonblocking send（CPython EINTR可自动重启，无应用级补写/重发）；close先获胜时证实真 C EOF 55/57/56，分别未送权、已送权无claim、已验权无token；send先赢不能撤回已送内容，必须保持实际 lease 至真正退出；短写/阻塞/异常保持未知。满 socket buffer 实际负控，未增加真实 writer/产品接线；Linux实测8项重复6轮48/48，新3项实际Mac待正常CI。
+- 独立真实 Linux 服务 drain fixture：Workbench `.service-lock` SQLite 连接 thread-affine，创建、Pin lease、顺序关闭由同一 service owner。实际 Workbench/Inbox worker、真实 Store.tick scheduler（测试实施同逻辑非真正 HTTP server）、真实 Markdown preview/普通 Store 先封准入，等待已经入场的调用与两线程真实 join，才送固定合成正文/目录。独立 main SQLite writer 与 `.service-lock` 实际 BUSY 直到真实子进程退出、依序 Workbench runtime→Markdown→Store→Pin→service-lock 关闭；中断任务可能留 running，真实冷启动标 interrupted failed、不自动重跑；正常已完成任务、提醒保持。关闭先于 admission 0 child。实际 Linux总相关37项29通过8 Mac-only跳过4.159秒。仅单向停止独立服务，无真实在线导出、HTTP/GUI/所有原始引用迁移或 Mac writer/reader 已安全。
+
+## 12 月 24 日 873e951 后续托管复核
+
+[873e951](https://github.com/timi233/dottttt/commit/873e951876ef3969b28f25dc550fa0857fb92465) Ubuntu [源码](https://github.com/timi233/dottttt/actions/runs/51544833103/job/159302293636) 2065项128跳过、Arch [源码](https://github.com/timi233/dottttt/actions/runs/51544833103/job/159302294023) 2065项175跳过、0失败，原生 [Ubuntu/Arch 安装包](https://github.com/timi233/dottttt/actions/runs/51544833053) 有实际冻结归档及逐条合成模型控制通过，[Mac 真冻结应用](https://github.com/timi233/dottttt/actions/runs/51544833046/job/159302293618) Apple silicon、LaunchServices 显式工作区、3次实际可见 Aqua 进程/同会话3条消息、重复拒绝、占用端口保持，实验归档确认未安装；仍非正式签名发行或真机手机。
+
+[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51544833058/job/159302293257) 普通2179项、1530通过649跳过0失败792.855秒，E2E 通过；固定首写旧 pin 正确拒绝，未重钉。[Windows 安装](https://github.com/timi233/dottttt/actions/runs/51544833058/job/159302293708) 第8步在显式 QA 私有目录普通 EXE 冷重启时首次手机续聊菜单检查失败，不到原25秒等待，报“installed readiness menu not stable, unique and enabled”；后续真实 Edge 测试均未执行，不能沿用前版当新提交通过。若无细粒度 Win32 诊断不能判定是未挂接/缺命令/重复/禁用或身份更换。源码 title 先设置，完整菜单后构造且原首次读取立即执行，存在可解释的夹具时序缺口，尚非实际根因证明。
+
+[Mac 源码](https://github.com/timi233/dottttt/actions/runs/51544833103/job/159302293957) 真 Apple silicon 2164项、1825通过339跳过0失败482.555秒，实际 HTTP/Tk 与 handoff通过。5个新真实 signed metadata wait 联合控制（正确 pin stage27/0、错误 pin stage6/-67050）全部实际通过：坏 token、close 异常仍 wait、真实目录+token 后移动路径拒绝、真实 pending 直到 exit 保持 Pin/SQLite、错误 pin不送目录/token。仍为无发布/真实归档正文的合成测试。标准最终 **6/8**，Mac 两项及 Linux 四项通过，Windows 两项明确失败（旧 pin 和新菜单现象）。
+
 ## 12 月 24 日 提醒撤回回执、原件范围与首写/超时实验
 
 **本轮集成：** 私有 Xorg/回环/SQLite 全量 2179 项，2038 通过、141 平台或条件跳过、0 失败（494.907 秒）。新增原生非 root 控制在映射 root 环境故意跳过，独立真实非 root 27 项22通过5 Mac-only 跳过；真实 WebKit 13/13；实际 Tk 附件专项31项30通过1跳过。

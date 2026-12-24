@@ -23,8 +23,10 @@ static const char blob[] = "PA-METADATA-ONLY-fixture-v1";
 
 static int read_exact(int fd, void *out, size_t n) {
     unsigned char *p=out;
+    const size_t original=n;
     while (n) {
         ssize_t got=read(fd,p,n);
+        if (got==0 && n==original) return 1; /* EOF before any frame byte */
         if (got<=0) return -1;
         p+=got; n-=(size_t)got;
     }
@@ -73,7 +75,12 @@ int main(int argc, char **argv) {
     struct msghdr message={0};
     message.msg_iov=&iov; message.msg_iovlen=1;
     message.msg_control=control.bytes; message.msg_controllen=sizeof(control.bytes);
-    if (recvmsg(0,&message,0)!=1 || event!='D' || (message.msg_flags&(MSG_TRUNC|MSG_CTRUNC)))
+    ssize_t received=recvmsg(0,&message,0);
+    /* Separate actual clean EOF with no capabilities from malformed/partial
+     * rights. These exit codes are only this synthetic rendezvous protocol. */
+    if (received==0 && message.msg_controllen==0 && !(message.msg_flags&(MSG_TRUNC|MSG_CTRUNC)))
+        return 55;
+    if (received!=1 || event!='D' || (message.msg_flags&(MSG_TRUNC|MSG_CTRUNC)))
         return 51;
     struct cmsghdr *header=CMSG_FIRSTHDR(&message);
     if (!header || header->cmsg_level!=SOL_SOCKET || header->cmsg_type!=SCM_RIGHTS ||
@@ -86,7 +93,9 @@ int main(int argc, char **argv) {
     int rc=51;
     unsigned char claim[10];
     char expected[PATH_MAX];
-    if (read_exact(0,claim,sizeof(claim)) || memcmp(claim,"PAANCHR1",8)) goto close_fds;
+    int claim_read=read_exact(0,claim,sizeof(claim));
+    if (claim_read==1) { rc=57; goto close_fds; } /* real rights, no claim bytes */
+    if (claim_read || memcmp(claim,"PAANCHR1",8)) goto close_fds;
     const size_t n=((size_t)claim[8]<<8)|claim[9];
     if (!n || n>=sizeof(expected) || read_exact(0,expected,n) ||
         expected[0]!='/' || memchr(expected,0,n)) goto close_fds;
@@ -101,7 +110,9 @@ int main(int argc, char **argv) {
     if (CHECK_SCOPE() || marker('A')) goto close_scope;
     rc=52;
     char body[sizeof(blob)-1];
-    if (read_exact(0,body,sizeof(body)) || memcmp(blob,body,sizeof(body)) ||
+    int body_read=read_exact(0,body,sizeof(body));
+    if (body_read==1) { rc=56; goto close_scope; } /* A sent, no token bytes */
+    if (body_read || memcmp(blob,body,sizeof(body)) ||
         CHECK_SCOPE() || marker('B')) goto close_scope;
     /* B proves the held directory scope and exact constant fixture body were
      * accepted. It is not publication/exit. Await an explicit test rendezvous;

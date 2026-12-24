@@ -1040,7 +1040,13 @@ def _installed_menu_snapshot(proc, owned, label, *, enabled):
     u.GetMenuItemCount.argtypes = [wintypes.HMENU]
     u.GetMenuItemInfoW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.BOOL, ctypes.POINTER(_MenuItemInfo)]
     menu = u.GetMenu(hwnd)
-    count = u.GetMenuItemCount(menu) if menu else -1
+    if not menu:
+        # The visible Tk main window can precede native menu attachment.
+        # Only an unchanged live owner may be observed in this startup state.
+        if proc.poll() is None and owned() == hwnd:
+            return "menu_not_attached", None
+        return unknown
+    count = u.GetMenuItemCount(menu)
     if not 0 <= count <= 8:
         return unknown
     hits, leaf_ids = [], []
@@ -1063,9 +1069,17 @@ def _installed_menu_snapshot(proc, owned, label, *, enabled):
             hits.append((hwnd, menu, pos, row.wID) if eligible else None)
     if proc.poll() is not None or owned() != hwnd or u.GetMenu(hwnd) != menu or u.GetMenuItemCount(menu) != count:
         return unknown
-    if len(hits) == 1 and hits[0] and leaf_ids.count(hits[0][3]) == 1:
-        return "unique_native_command_metadata", hits[0]
-    return "no_unique_exact_command", None
+    if not hits:
+        # The optional startup witness is not a dispatchable command. Keep
+        # the already-attached menu identity separate from the command slot.
+        return "exact_command_missing", None, (hwnd, menu)
+    if len(hits) != 1:
+        return "ambiguous_exact_command", None
+    if hits[0] is None:
+        return "ineligible_exact_command", None
+    if leaf_ids.count(hits[0][3]) != 1:
+        return "duplicate_native_command_id", None
+    return "unique_native_command_metadata", hits[0]
 
 
 def _installed_phone_menu_snapshot(proc):
@@ -1075,27 +1089,95 @@ def _installed_phone_menu_snapshot(proc):
 
 def observe_installed_phone_menu(proc):
     """Report an observation only. No UI action is possible from this result."""
-    return _installed_phone_menu_snapshot(proc)[0]
+    status = _installed_phone_menu_snapshot(proc)[0]
+    if status == "menu_not_attached":
+        return "probe_unavailable"
+    if status in ("exact_command_missing", "ambiguous_exact_command",
+                  "ineligible_exact_command", "duplicate_native_command_id"):
+        return "no_unique_exact_command"
+    return status
 
 
-def _dispatch_installed_phone_menu(proc, *, expected_hwnd=None):
+def _dispatch_installed_phone_menu(proc, *, expected_hwnd=None, deadline=None):
     """A single native menu selection in the specified hosted test process."""
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise AssertionError("installed menu exercise requires the synthetic hosted fixture")
     return _dispatch_menu(proc, lambda: window(proc.pid, "Dottttt · 个人助手"),
-                          lambda: _installed_phone_menu_snapshot(proc), expected_hwnd=expected_hwnd)
+                          lambda: _installed_phone_menu_snapshot(proc), expected_hwnd=expected_hwnd,
+                          deadline=deadline)
 
 
-def _dispatch_menu(proc, owned, snapshot, *, expected_hwnd=None):
-    first = snapshot()
-    if (first[1] is None or expected_hwnd is not None and first[1][0] != expected_hwnd
-            or snapshot() != first):
-        raise AssertionError("installed readiness menu not stable, unique and enabled")
+_MENU_PHASES = frozenset(("probe_unavailable", "menu_not_attached", "exact_command_missing",
+                          "ambiguous_exact_command", "ineligible_exact_command", "duplicate_native_command_id",
+                          "unique_native_command_metadata", "no_unique_exact_command"))
+
+
+def _menu_phase(observation):
+    return observation[0] if observation[0] in _MENU_PHASES else "unrecognized_metadata"
+
+
+def _await_initial_menu(proc, owned, snapshot, expected_hwnd, deadline):
+    # Main title visibility is not complete native menu construction. Wait
+    # only for initial absence, with the caller's original readiness budget.
+    # Never wait out an ambiguity, disabled/invalid leaf or a replaced owner.
+    hwnd = owned()
+    if not hwnd or (expected_hwnd is not None and hwnd != expected_hwnd):
+        raise AssertionError("installed readiness menu: initial owner unavailable or changed")
+    polls, phase, attached = 0, "not_observed", None
+    started = time.monotonic()
+    while time.monotonic() < deadline:
+        if proc.poll() is not None or owned() != hwnd:
+            raise AssertionError("installed readiness menu: owner changed before attachment")
+        first = snapshot()
+        polls += 1
+        phase = _menu_phase(first)
+        if first[1] is not None:
+            if (first[1][0] != hwnd or phase != "unique_native_command_metadata"
+                    or attached is not None and first[1][1] != attached):
+                raise AssertionError("installed readiness menu: mismatched owner or metadata")
+            if time.monotonic() >= deadline:
+                break
+            if polls > 1:
+                print(f"Installed readiness native menu attached after {polls} read-only samples "
+                      f"({time.monotonic() - started:.3f}s).", flush=True)
+            return hwnd, first
+        if phase == "exact_command_missing":
+            if (len(first) != 3 or type(first[2]) is not tuple or len(first[2]) != 2
+                    or first[2][0] != hwnd or not first[2][1]
+                    or attached is not None and attached != first[2][1]):
+                raise AssertionError("installed readiness menu: initial attached menu identity changed")
+            attached = first[2][1]
+        elif phase == "menu_not_attached":
+            if attached is not None:
+                raise AssertionError("installed readiness menu: attached menu disappeared")
+        else:
+            raise AssertionError(f"installed readiness menu not stable, unique and enabled: initial {phase}")
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(.08, remaining))
+    raise AssertionError(f"installed readiness menu not attached within original deadline: {phase}; polls={polls}")
+
+
+def _dispatch_menu(proc, owned, snapshot, *, expected_hwnd=None, deadline=None):
+    if deadline is None:
+        first = snapshot()
+    else:
+        expected_hwnd, first = _await_initial_menu(proc, owned, snapshot, expected_hwnd, deadline)
+    if first[1] is None or _menu_phase(first) != "unique_native_command_metadata" or (
+            expected_hwnd is not None and first[1][0] != expected_hwnd):
+        raise AssertionError(f"installed readiness menu not stable, unique and enabled: first {_menu_phase(first)}")
+    second = snapshot()
+    if second != first:
+        raise AssertionError(f"installed readiness menu not stable, unique and enabled: second {_menu_phase(second)}")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise AssertionError("installed readiness menu: original deadline expired before dispatch")
     hwnd, _menu, _pos, command = first[1]
     u = ctypes.WinDLL("user32")
     u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     if proc.poll() is not None or owned() != hwnd:
         raise AssertionError("installed window changed before menu selection")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise AssertionError("installed readiness menu: original deadline expired before dispatch")
     # The normal Win32 menu notification, not a fabricated keyboard shortcut,
     # arbitrary numeric command, click by coordinates, or a direct Tk callback.
     if not u.PostMessageW(hwnd, 0x0111, command, 0):
@@ -1157,7 +1239,7 @@ def exercise_installed_phone_panel(proc, *, selected, report=True, retry_prerequ
     if window(proc.pid, help_title) or window(proc.pid, panel_title):
         raise AssertionError("readiness entry requires a clean native desktop")
     deadline = time.monotonic() + 25
-    main = _dispatch_installed_phone_menu(proc)
+    main = _dispatch_installed_phone_menu(proc, deadline=deadline)
     u = ctypes.WinDLL("user32")
     u.GetWindow.argtypes, u.GetWindow.restype = (wintypes.HWND, wintypes.UINT), wintypes.HWND
     u.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)

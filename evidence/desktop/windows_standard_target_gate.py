@@ -147,7 +147,9 @@ class _Windows:
         return True
 
     @contextmanager
-    def process_token_reader(self):
+    def _own_query_token(self):
+        # Shared only with the dormant profile-evidence sampler. The caller
+        # borrows this exact TOKEN_QUERY handle during this scope.
         token = W.HANDLE()
         open_token = _api("advapi32", "OpenProcessToken", W.BOOL, W.HANDLE, W.DWORD, C.POINTER(W.HANDLE))
         query = _api("advapi32", "GetTokenInformation", W.BOOL, W.HANDLE, C.c_int,
@@ -162,9 +164,14 @@ class _Windows:
                 buf = C.create_string_buffer(n.value)
                 _need(query(token, kind, buf, len(buf), C.byref(n)) and 0 < n.value <= len(buf))
                 return buf.raw[:n.value], C.addressof(buf)
-            yield read
+            yield token, read
         finally:
             self._close(token)
+
+    @contextmanager
+    def process_token_reader(self):
+        with self._own_query_token() as (_, read):
+            yield read
 
 
 def observe():

@@ -29,6 +29,16 @@ from test_macos_archive_timeout_wait_v2 import _SENTINEL
 _BODY = b"PA-METADATA-ONLY-fixture-v1"
 
 
+def _one_nonblocking_frame(sock,payload,ancillary=()):
+    # A Python timeout-mode socket otherwise polls before the syscall. This
+    # witness insists on actual nonblocking mode, one application-level send,
+    # no sendall, select, retry, or completion of a short transmission.
+    # CPython may restart an interrupted (EINTR) syscall internally.
+    if sock.gettimeout()!=0.0:
+        raise AssertionError("fixture admission requires a nonblocking socket")
+    return sock.sendmsg([payload],ancillary) if ancillary else sock.send(payload)
+
+
 class _PortableControl:
     """Actual local child/socket, deliberately NO native signing claim."""
     def __init__(self, helper):
@@ -75,24 +85,75 @@ class _MetadataOwner(_PinOwnerWitness):
 
     Neither UI-facing status nor its deadline can see the native ticket, two
     directory descriptors, or socket. The actual child wait is owned by the
-    same worker that entered the existing Pin context. The shutdown fence is
-    tested only after B (rights/token already sent). This witness does not
-    serialize a close request against M/A-phase sends or prove that stronger
-    pre-disclosure shutdown boundary.
+    same worker that entered the existing Pin context. The synthetic transfer
+    gate shares the shutdown state lock for each single nonblocking send call.
+    All metadata, identity and child waits remain outside that lock. Once a
+    close wins the gate no later frame may start; a send that wins first may
+    already have delivered rights/bytes and is not revoked. This is not an
+    atomic filesystem/peer-identity guarantee or a universal kernel-latency
+    bound. It does not wire the actual writer or ordinary UI.
     """
     def __init__(self,pin,runtime,*,hold_exit_witness=False,bad_body=False,
-                 fail_close_receipt=False):
+                 fail_close_receipt=False,pause_before=None):
         super().__init__(pin,hold_exit_witness=hold_exit_witness)
         if type(runtime) not in (_PortableControl,_HostedSignedControl):
             raise ValueError("fixed synthetic fixture only")
         self._runtime=runtime
         self._bad_body=bad_body
         self._rights_sent=False
+        self._claim_sent=False
         self._body_sent=False
+        self._transfer_calls={"rights":0,"claim":0,"body":0}
+        if pause_before not in (None,"rights","claim","body"):
+            raise ValueError("only fixed fixture transfer barriers")
+        self._pause_before=pause_before
+        self._paused=Event()
+        self._resume=Event()
         self._completed_marker=False
         self._initial_wait=None
         self._fail_close_receipt=fail_close_receipt
         self._close_fault_seen=False
+
+    def _transfer(self,parent,label,payload,ancillary=()):
+        # A deterministic fixture pause outside any state lock, immediately
+        # before admission (after the caller's real metadata/live checks).
+        if label==self._pause_before:
+            self._paused.set()
+            self._resume.wait()
+        parent.setblocking(False)
+        try:
+            with self._lock:
+                if self._shutdown_requested or self._phase!="held" or not self._lease_held:
+                    self._uncertain=True
+                    raise AssertionError("fixture transfer fenced; no send call")
+                self._transfer_calls[label]+=1
+                # This lock linearizes close versus this nonblocking send call.
+                # It never includes a poll, recv, metadata/attest, child wait,
+                # or any block/retry to fit a short/failed transmission.
+                try:
+                    delivered=_one_nonblocking_frame(parent,payload,ancillary)
+                except OSError:
+                    self._uncertain=True
+                    raise
+                if delivered!=len(payload):
+                    self._uncertain=True
+                    raise AssertionError("partial fixture transfer; no retry")
+                if label=="rights":
+                    self._rights_sent=True
+                elif label=="claim":
+                    self._claim_sent=True
+                else:
+                    self._body_sent=True
+        finally:
+            parent.settimeout(5)
+
+    def ensure_fixture_stopped(self):
+        # Test assertion failure at a pause must not itself admit another
+        # frame: fence first, then release the private synthetic rendezvous.
+        if self._pause_before is not None and not self._resume.is_set():
+            self.request_close()
+        self._resume.set()
+        super().ensure_fixture_stopped()
 
     def _close_parent(self,parent):
         parent.close()
@@ -142,15 +203,12 @@ class _MetadataOwner(_PinOwnerWitness):
                     raise AssertionError("no live admission before rights")
                 _directories(anchor,selected,expected)
                 rights=array('i',(anchor,selected))
-                if parent.sendmsg([b'D'],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])!=1:
-                    raise AssertionError("fixture rights not transferred")
-                self._rights_sent=True
-                parent.sendall(claim)
+                self._transfer(parent,"rights",b'D',[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])
+                self._transfer(parent,"claim",claim)
                 if parent.recv(1)!=b'A' or not self._runtime.live(handle):
                     raise AssertionError("no live admission before test token")
                 _directories(anchor,selected,expected)
-                parent.sendall((b'X'+_BODY[1:]) if self._bad_body else _BODY)
-                self._body_sent=True
+                self._transfer(parent,"body",(b'X'+_BODY[1:]) if self._bad_body else _BODY)
                 if parent.recv(1)!=b'B':
                     raise AssertionError("no custody and test-token rendezvous")
                 self._initial_wait=self._runtime.wait(handle,20)
@@ -350,6 +408,45 @@ class _MetadataTests:
         self.assertTrue(self.pin.current())
         self.unchanged()
 
+    def _close_at_transfer_boundary(self,label,code,prior_calls,sent):
+        owner=self.owner(hold_exit_witness=True,pause_before=label)
+        self.assertTrue(owner.start())
+        self.assertTrue(owner._paused.wait(10),"no real pre-transfer rendezvous")
+        self.assertEqual(owner.status(),("held",False,True,1,False))
+        self.assertEqual(owner._transfer_calls,prior_calls)
+        self.assertEqual((owner._rights_sent,owner._claim_sent,owner._body_sent),sent)
+        self.assertEqual(owner.receipt(0),"unknown")
+        self.assertEqual(self.prompt(owner.request_close),"busy-quarantined")
+        self.assertFalse(self.prompt(owner.start))
+        owner._resume.set()
+        # Socket EOF is known only for this cooperative marker. Keep custody
+        # until an actual Process/Popen exit even when no rights were sent.
+        self.assertTrue(owner.fixture_waiting_for_verified_exit())
+        self.assertEqual(owner.status(),("held",True,True,1,False))
+        self.assertEqual(self.prompt(self.compete),"refused")
+        self.assertEqual(owner._transfer_calls,prior_calls)
+        self.assertEqual((owner._rights_sent,owner._claim_sent,owner._body_sent),sent)
+        owner.fixture_release_exit_witness()
+        self.assertEqual(owner.receipt(5),"unknown")
+        self.assertEqual(owner.status(),("terminal",True,False,1,True))
+        self.assertEqual(owner._code,code,"child did not witness exact EOF boundary")
+        self.assertFalse(owner._reached.is_set() or owner._completed_marker)
+        self.assertFalse(owner.start())
+        self.assertTrue(self.pin.current())
+        self.unchanged()
+
+    def test_close_wins_before_rights_no_capabilities_arrive(self):
+        self._close_at_transfer_boundary("rights",55,
+            {"rights":0,"claim":0,"body":0},(False,False,False))
+
+    def test_close_wins_after_rights_before_claim_no_later_claim_arrives(self):
+        self._close_at_transfer_boundary("claim",57,
+            {"rights":1,"claim":0,"body":0},(True,False,False))
+
+    def test_close_wins_after_verified_anchor_before_token_no_body_arrives(self):
+        self._close_at_transfer_boundary("body",56,
+            {"rights":1,"claim":1,"body":0},(True,True,False))
+
     def test_changed_constant_body_never_reaches_held_scope_marker(self):
         owner=self.owner(bad_body=True)
         self.assertTrue(owner.start())
@@ -366,6 +463,57 @@ class _MetadataTests:
 @unittest.skipUnless(sys.platform=="linux" and os.geteuid()!=0,
                      "actual unprivileged Linux portable control, not Apple evidence")
 class MetadataPortableControl(_MetadataTests,unittest.TestCase):
+    def test_real_socket_backpressure_single_nonblocking_frame_never_retries(self):
+        # No child or rights in this independent transport control. Fill a
+        # real socket buffer with an inert byte pattern, then prove the same
+        # helper used under the state lock fails promptly, with no later
+        # token or retry after space becomes available.
+        parent,peer=socket.socketpair()
+        with parent,peer:
+            parent.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,4096)
+            parent.setblocking(False)
+            total=0
+            while total<1024*1024:
+                try:
+                    sent=parent.send(b'z'*4096)
+                    self.assertGreater(sent,0)
+                    total+=sent
+                except BlockingIOError:
+                    break
+            else:
+                self.fail("fixture did not reach real socket backpressure")
+            # Also exhaust any space usable by a short frame.
+            while total<1024*1024:
+                try:
+                    sent=parent.send(b'z')
+                    self.assertGreater(sent,0)
+                    total+=sent
+                except BlockingIOError:
+                    break
+            else:
+                self.fail("fixture could not establish exhausted short-frame space")
+            answer=[]
+            def attempt():
+                try:
+                    answer.append(_one_nonblocking_frame(parent,_BODY))
+                except BlockingIOError:
+                    answer.append("would-block")
+            thread=Thread(target=attempt)
+            thread.start()
+            thread.join(2)
+            self.assertFalse(thread.is_alive(),"nonblocking frame waited for receiver")
+            self.assertEqual(answer,["would-block"])
+            parent.shutdown(socket.SHUT_WR)
+            peer.settimeout(5)
+            received=bytearray()
+            while True:
+                chunk=peer.recv(8192)
+                if not chunk:
+                    break
+                received.extend(chunk)
+            self.assertEqual(received,b'z'*total)
+            self.unchanged()
+
     @classmethod
     def setUpClass(cls):
         cls.scratch=Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()

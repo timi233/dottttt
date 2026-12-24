@@ -57,7 +57,8 @@ class InstalledMonitorWorkArea(unittest.TestCase):
 
 
 class InstalledMenuMetadata(unittest.TestCase):
-    def snap(self, entries, *, hwnd=(0x1234, 0x1234), status=(None, None), menus=(0x100001234,)*2):
+    def snap(self, entries, *, hwnd=(0x1234, 0x1234), status=(None, None), menus=(0x100001234,)*2,
+             raw=False):
         def read(menu, index, by_position, ptr):
             self.assertEqual((menu, by_position), (menus[0], True))
             if entries[index] is None:
@@ -76,7 +77,8 @@ class InstalledMenuMetadata(unittest.TestCase):
         proc = SimpleNamespace(pid=123, poll=Mock(side_effect=status))
         with patch.dict(os.environ, GITHUB_ACTIONS="true"), patch.object(smoke, "window", side_effect=hwnd) as owned, \
              patch.object(ctypes, "WinDLL", return_value=u, create=True):
-            result = smoke.observe_installed_phone_menu(proc)
+            result = (smoke._installed_phone_menu_snapshot(proc) if raw
+                      else smoke.observe_installed_phone_menu(proc))
         for call in owned.call_args_list:
             self.assertEqual(call.args, (proc.pid, "Dottttt · 个人助手"))
         return result
@@ -96,6 +98,17 @@ class InstalledMenuMetadata(unittest.TestCase):
                          ([COMMAND], {"hwnd": (42, 43)}), ([COMMAND], {"status": (None, 0)})):
             with self.subTest(kw=kw):
                 self.assertEqual(self.snap(rows, **kw), "probe_unavailable")
+
+    def test_only_real_initial_absence_has_a_waitable_phase(self):
+        self.assertEqual(self.snap([], menus=(0, 0), raw=True), ("menu_not_attached", None))
+        self.assertEqual(self.snap([], menus=(0, 0), hwnd=(51, 52), raw=True), ("probe_unavailable", None))
+        self.assertEqual(self.snap([("本机服务", 0, 0, 33)], raw=True),
+                         ("exact_command_missing", None, (0x1234, 0x100001234)))
+        self.assertEqual(self.snap([COMMAND, COMMAND], raw=True), ("ambiguous_exact_command", None))
+        self.assertEqual(self.snap([(*COMMAND, 3)], raw=True), ("ineligible_exact_command", None))
+        self.assertEqual(self.snap([(LABEL, 0, 11, 33)], raw=True), ("ineligible_exact_command", None))
+        self.assertEqual(self.snap([COMMAND, ("unrelated", 0, 11, 0)], raw=True),
+                         ("duplicate_native_command_id", None))
 
     def test_not_hosted_does_not_touch_gui(self):
         with patch.dict(os.environ, GITHUB_ACTIONS="false"):
@@ -140,6 +153,129 @@ class ScopedInstalledMenuDispatch(unittest.TestCase):
             win.assert_not_called()
 
 
+class InitialMenuReadiness(unittest.TestCase):
+    good = ScopedInstalledMenuDispatch.good
+    missing = ("exact_command_missing", None, (51,102))
+    unattached = ("menu_not_attached", None)
+
+    def exercise(self, observations, *, limit=.25, owners=None, expected=None, after=None):
+        # The driver and its wait/dispatch boundary are the actual functions;
+        # these fake Win32 snapshots are not Windows UI acceptance.
+        clock = SimpleNamespace(now=0., sleeps=[])
+        def sleep(duration):
+            self.assertGreater(duration, 0)
+            self.assertLessEqual(duration, .08)
+            clock.sleeps.append(duration)
+            clock.now += duration
+        portable_time = SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+        began = portable_time.monotonic()
+        results = iter(observations)
+        def read(child):
+            self.assertIs(child, proc)
+            result = next(results)
+            if after is not None:
+                after(result, clock)
+            return result
+
+        proc = SimpleNamespace(pid=123, poll=lambda: None)
+        u = SimpleNamespace(PostMessageW=Mock(return_value=1))
+        native_read = Mock(side_effect=read)
+        owner_read = Mock(return_value=51) if owners is None else Mock(side_effect=owners)
+        with patch.object(smoke.sys, "platform", "win32"), patch.dict(os.environ, GITHUB_ACTIONS="true"), \
+             patch.object(smoke, "time", portable_time), patch.object(smoke, "window", owner_read), \
+             patch.object(smoke, "_installed_phone_menu_snapshot", native_read), \
+             patch.object(ctypes, "WinDLL", return_value=u, create=True), patch("builtins.print") as diagnostics:
+            try:
+                hwnd = smoke._dispatch_installed_phone_menu(proc, expected_hwnd=expected, deadline=began+limit)
+                error = None
+            except AssertionError as exc:
+                hwnd, error = None, str(exc)
+        return hwnd, u.PostMessageW.call_args_list, native_read.call_count, portable_time.monotonic()-began, error, diagnostics
+
+    def test_initial_attach_waits_then_dispatches_once_after_two_identical_valid_reads(self):
+        hwnd, posts, reads, elapsed, error, _ = self.exercise([self.unattached, self.missing, self.good, self.good])
+        self.assertEqual((hwnd, posts, reads, error), (51, [call(51, 0x0111, 11, 0)], 4, None))
+        self.assertAlmostEqual(elapsed, .16)
+
+    def test_real_clock_actual_metadata_reader_observes_attach_and_exact_command(self):
+        # Simulated native API, actual ctypes MENUITEMINFO reading and
+        # wall-clock waiter. No menu command is issued in the missing phases.
+        rows = [("本机服务", 0, 0, 33), COMMAND]
+        def read(menu, index, by_position, ptr):
+            self.assertEqual((menu, by_position), (102, True))
+            label, kind, command, submenu = rows[index]
+            row = ctypes.cast(ptr, ctypes.POINTER(smoke._MenuItemInfo)).contents
+            row.fType, row.wID, row.hSubMenu, row.fState = kind, command, submenu, 0
+            data = ctypes.create_unicode_buffer(label)
+            ctypes.memmove(row.dwTypeData, data, ctypes.sizeof(data))
+            return 1
+
+        native = SimpleNamespace(
+            GetMenu=Mock(side_effect=[0, 102, 102, 102, 102, 102, 102]),
+            GetMenuItemCount=Mock(side_effect=[1, 1, 2, 2, 2, 2]),
+            GetMenuItemInfoW=Mock(side_effect=read),
+            PostMessageW=Mock(return_value=1))
+        proc = SimpleNamespace(pid=123, poll=lambda: None)
+        with (patch.object(smoke.sys, "platform", "win32"),
+              patch.dict(os.environ, GITHUB_ACTIONS="true"),
+              patch.object(smoke, "window", return_value=51),
+              patch.object(ctypes, "WinDLL", return_value=native, create=True),
+              patch("builtins.print") as diagnostics):
+            began = smoke.time.monotonic()
+            self.assertEqual(smoke._dispatch_installed_phone_menu(proc, deadline=began+2), 51)
+            elapsed = smoke.time.monotonic()-began
+        self.assertGreaterEqual(elapsed, .15)
+        self.assertLess(elapsed, 2)
+        self.assertEqual(native.GetMenu.call_count, 7)
+        self.assertEqual(native.GetMenuItemCount.call_count, 6)
+        self.assertEqual(native.GetMenuItemInfoW.call_count, 5)
+        native.PostMessageW.assert_called_once_with(51, 0x0111, 11, 0)
+        diagnostics.assert_called_once()
+
+    def test_never_attached_stops_at_original_deadline_without_posting(self):
+        for absent in (self.unattached,self.missing):
+            with self.subTest(phase=absent[0]):
+                hwnd, posts, reads, elapsed, error, _ = self.exercise([absent]*4,limit=.25)
+                self.assertEqual((hwnd, posts, reads), (None,[],4))
+                self.assertAlmostEqual(elapsed,.25)
+                self.assertIn(absent[0],error)
+
+    def test_malformed_ambiguous_disabled_duplicate_metadata_not_waited_out(self):
+        for phase in ("probe_unavailable", "ambiguous_exact_command", "ineligible_exact_command",
+                      "duplicate_native_command_id", "no_unique_exact_command"):
+            with self.subTest(phase=phase):
+                hwnd, posts, reads, elapsed, error, _ = self.exercise([(phase,None),self.good, self.good])
+                self.assertEqual((hwnd,posts,reads,elapsed),(None,[],1,0.))
+                self.assertIn(phase,error)
+
+    def test_owner_replacement_or_metadata_change_after_readiness_never_dispatches(self):
+        hwnd, posts, reads, elapsed, _, _ = self.exercise([self.unattached,self.good, self.good],owners=[51,51,52])
+        self.assertEqual((hwnd,posts,reads,elapsed), (None,[],1,.08))
+        hwnd, posts, reads, elapsed, _, _ = self.exercise([self.good, self.good],expected=99)
+        self.assertEqual((hwnd,posts,reads,elapsed), (None,[],0,0.))
+        for changed in (self.missing, (self.good[0],(51,103,1,11)),(self.good[0],(51,102,1,12)),
+                        (self.good[0],(52,102,1,11))):
+            with self.subTest(changed=changed):
+                hwnd,posts,reads,elapsed,_,_=self.exercise([self.missing,self.good,changed,self.good])
+                self.assertEqual((hwnd,posts,reads,elapsed),(None,[],3,.08))
+
+    def test_already_attached_menu_cannot_be_replaced_or_detached_while_waiting(self):
+        for changed in (self.unattached, ("exact_command_missing",None,(51,103)),
+                        ("exact_command_missing",None,(52,102)), (self.good[0],(51,103,1,11))):
+            with self.subTest(changed=changed):
+                hwnd,posts,reads,_,_,_=self.exercise([self.missing,changed,self.good, self.good])
+                self.assertEqual((hwnd,posts,reads),(None,[],2))
+
+    def test_final_second_valid_observation_cannot_send_after_deadline(self):
+        def expire(result,clock):
+            if result==self.good:
+                clock.now+=.10
+        hwnd,posts,reads,elapsed,error,_=self.exercise([self.missing,self.good, self.good],limit=.25,after=expire)
+        self.assertEqual((hwnd,posts,reads),(None,[],3))
+        self.assertGreaterEqual(elapsed,.25)
+        self.assertIn("deadline",error)
+
+
 class InstalledPhonePanelBoundary(unittest.TestCase):
     def run_panel(self, selected, *, other=False, parent=51, existing=False, hosted=False):
         proc = SimpleNamespace(pid=123, poll=lambda: None)
@@ -155,8 +291,10 @@ class InstalledPhonePanelBoundary(unittest.TestCase):
                 self.assertIn(window_class, (None, "TkTopLevel"))
                 return panel
             return None
-        def enter(_proc):
+        def enter(_proc, *, deadline):
             self.assertIs(_proc, proc)
+            self.assertGreater(deadline, smoke.time.monotonic())
+            self.assertLessEqual(deadline-smoke.time.monotonic(), 25)
             state["opened"] = True
             return main
         def close(hwnd, msg, w, l):
@@ -213,7 +351,7 @@ class ScopedChecklistMenuDriver(unittest.TestCase):
             self.assertIs(panel_owner, owned)
             actual.append((name, enabled, tuple(invoked)))
             cmd = native[name, enabled]
-            return "test", (51, 102, cmd, cmd) if cmd else None
+            return ("unique_native_command_metadata", (51,102,cmd,cmd)) if cmd else ("exact_command_missing",None)
 
         def post(hwnd, msg, cmd, param):
             self.assertEqual((hwnd, msg, param), (51, 0x0111, 0))
@@ -354,10 +492,11 @@ class InstalledPanelStartupRace(unittest.TestCase):
             return row[1] if (row and row[0] == title
                              and window_class in (None, row[2])) else None
 
-        def dispatch(actual, *, expected_hwnd=None):
+        def dispatch(actual, *, expected_hwnd=None, deadline=None):
             self.assertIs(actual, proc)
             self.assertIsNone(state["visible"])
             self.assertEqual(expected_hwnd, 51 if dispatched else None)
+            self.assertEqual(deadline, None if dispatched else 25)
             dispatched.append(expected_hwnd)
             title = next(receipts)
             state["visible"] = (title, 73 if title == help_title else 74,

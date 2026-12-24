@@ -86,6 +86,181 @@ class AttachmentHistory(TestCase):
         with self.assertRaises(ClientError):
             read_attachment_card(api, owner, task)
 
+    def test_selected_older_same_name_batch_opens_its_own_workbench_receipt(self):
+        import tkinter as tk
+        from uuid import uuid4
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native Tk display required")
+        try:
+            with TemporaryDirectory() as td, running_service(Path(td, "handoff.sqlite")) as port, \
+                    patch("server.ask_model", side_effect=AssertionError) as model, \
+                    patch("assistant_desktop.webbrowser.open", return_value=True) as opened:
+                api = AssistantAPI(port)
+                other, owner = [api.request(BASE + "/threads", {"title": "同名合成会话"})["id"] for _ in range(2)]
+                def seed(thread, tag, *, collecting=False):
+                    items = tuple(ChatAttachment(str(i), "同名.txt", raw, sha256(raw).hexdigest())
+                                  for i, raw in enumerate((f"负责人：{tag}甲".encode(), f"负责人：{tag}乙".encode()), 1))
+                    batch = ChatAttachmentBatch(thread, "每份附件的负责人是谁？", uuid4().hex, items)
+                    if collecting:
+                        return api.request(thread_path(thread) + "/attachment-batches", {
+                            "request_id": batch.request_id, "instruction": batch.instruction,
+                            "files": [f.manifest for f in items], "expected": len(items)}, source_preview=True)["batch_id"]
+                    return submit_chat_attachments(api, batch, [])[0]
+                old, recent, foreign = seed(owner, "旧批"), seed(owner, "新批"), seed(other, "外批")
+                def wait(predicate):
+                    deadline = monotonic() + 8
+                    while monotonic() < deadline:
+                        root.update()
+                        if predicate(): return
+                        sleep(.015)
+                    self.fail("native receipt handoff did not settle")
+                wait(lambda: all(api.task(t)["state"] == "complete" for t in (old, recent, foreign)))
+                app = AssistantWindow(root, api)
+                wait(lambda: app.chat_id == owner and len(app.attachment_history_rows) == 2 and not app.active)
+                app.compose.insert("1.0", "保留的新草稿")
+                app.attachment_history_button.invoke()
+                app.attachment_choice.current(1)
+                app.attachment_choice.event_generate("<<ComboboxSelected>>")
+                root.update()
+                app.attachment_read.invoke()
+                wait(lambda: "旧批甲" in app.attachment_card.get("1.0", "end-1c"))
+                self.assertNotIn("新批甲", app.attachment_card.get("1.0", "end-1c"))
+                self.assertEqual(app.attachment_history_rows[app.attachment_choice.current()], (old, "complete"))
+                self.assertTrue(app.attachment_link.winfo_viewable())
+                self.assertEqual(app.attachment_link.cget("text"), "查看所选任务 ↗")
+                self.assertIn("所选批次", app.attachment_summary.get())
+                from evidence.browser.measure_offline_first_turn_webkit import private_display
+                from evidence.desktop.check_native_long_proposal_layout import press, pump
+                try:
+                    private_display()
+                    keyboard = True
+                except (RuntimeError, ValueError):
+                    keyboard = False
+                if keyboard:
+                    # Only on the authenticated no-WM fixture: activate the
+                    # visible window, then use a genuine keyboard button press.
+                    root.focus_force()
+                    app.attachment_link.focus_set()
+                    pump(root)
+                    self.assertIs(root.focus_get(), app.attachment_link)
+                    press(root, ord(" "))
+                else:
+                    app.attachment_link.invoke()
+                wait(lambda: opened.call_count == 1 and not app.active)
+                opened.assert_called_once_with(f"http://127.0.0.1:{port}/#task={old}", new=2)
+                if keyboard:
+                    self.assertIs(root.focus_get(), app.attachment_link)
+
+                def select(task, *, emit=True):
+                    index, = [i for i, row in enumerate(app.attachment_history_rows) if row[0] == task]
+                    app.attachment_choice.current(index)
+                    if emit:
+                        app.attachment_choice.event_generate("<<ComboboxSelected>>")
+                        root.update()
+
+                def invoke_expect(task):
+                    opened.reset_mock()
+                    self.assertTrue(app.attachment_link.winfo_viewable())
+                    app.attachment_link.invoke()
+                    wait(lambda: opened.call_count == 1 and not app.active)
+                    opened.assert_called_once_with(f"http://127.0.0.1:{port}/#task={task}", new=2)
+
+                # click BEFORE virtual selection callback; neither old nor new
+                # receipt is silently opened when the painted binding differs.
+                opened.reset_mock()
+                select(recent, emit=False)
+                app.attachment_link.invoke()
+                root.update()
+                opened.assert_not_called()
+                select(recent)
+                invoke_expect(recent)
+                select(old)
+
+                # Check the exact scoped GET on this actual task route. A
+                # mismatching response must not redirect to another real task.
+                path = thread_path(owner) + "/task-links"
+                route_key = ("attachment-task-open", owner, old)
+                actual_request = api.request
+                wrong = Event()
+                def missing(path_arg, data=None, **kw):
+                    result = actual_request(path_arg, data, **kw)
+                    if path_arg == path and data is None and route_key in app.active and not wrong.is_set():
+                        wrong.set()
+                        return {"tasks": [r for r in result["tasks"] if r["task_id"] != old]}
+                    return result
+                opened.reset_mock()
+                with patch.object(api, "request", side_effect=missing):
+                    app.attachment_link.invoke()
+                    wait(lambda: wrong.is_set() and route_key not in app.active)
+                    self.assertIn("没有打开其他批次", app.status.get())
+                    opened.assert_not_called()
+
+                # The selected ID may return after A -> B -> A; a delayed
+                # older click is still retired even though its ID is visible.
+                entered, release = Event(), Event()
+                def late(path_arg, data=None, **kw):
+                    result = actual_request(path_arg, data, **kw)
+                    if path_arg == path and data is None and route_key in app.active and not entered.is_set():
+                        entered.set()
+                        if not release.wait(5):
+                            raise AssertionError("delayed route fixture did not release")
+                    return result
+                try:
+                    with patch.object(api, "request", side_effect=late):
+                        app.attachment_link.invoke()
+                        wait(entered.is_set)
+                        select(recent)
+                        select(old)
+                        release.set()
+                        wait(lambda: route_key not in app.active)
+                        opened.assert_not_called()
+                finally:
+                    release.set()
+                invoke_expect(old)
+
+                # A more recent collecting batch cannot hide the selected
+                # ready receipt, and selecting collecting opens nothing.
+                pending = seed(owner, "待续传", collecting=True)
+                app.load_chat_attachment_links(owner)
+                wait(lambda: app.attachment_links.get(owner) == (pending, "collecting") and not app.active)
+                self.assertEqual(app.attachment_history_rows[app.attachment_choice.current()], (old, "complete"))
+                invoke_expect(old)
+                select(pending)
+                opened.reset_mock()
+                self.assertFalse(app.attachment_link.winfo_manager())
+                app.attachment_link.invoke()
+                opened.assert_not_called()
+                select(old)
+
+                # A live, queued thread-list change is equally important; no
+                # old scoped URL can escape while chat_id is still the old one.
+                target_index, = [i for i, row in enumerate(app.thread_rows) if row["id"] == other]
+                app.threads.selection_clear(0, "end")
+                app.threads.selection_set(target_index)
+                app.attachment_link.invoke()
+                opened.assert_not_called()
+                app.threads.event_generate("<<ListboxSelect>>")
+                wait(lambda: app.chat_id == other and app.attachment_history_rows == ((foreign, "complete"),)
+                     and not app.active)
+                self.assertFalse(app.attachment_history_open)
+                invoke_expect(foreign)  # ordinary collapsed receipt remains unchanged
+                app.activate(owner)
+                wait(lambda: app.chat_id == owner and len(app.attachment_history_rows) == 3 and not app.active)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "保留的新草稿")
+                self.assertFalse(app.attachment_link.winfo_manager())  # latest collecting, history closed
+                self.assertEqual(len(api.tasks()), 4)
+                self.assertEqual(api.task(pending)["state"], "collecting")
+                self.assertEqual(api.task(old)["state"], "complete")
+                self.assertEqual(api.task(recent)["state"], "complete")
+                self.assertEqual(api.task(foreign)["state"], "complete")
+                model.assert_not_called()
+        finally:
+            for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                root.after_cancel(timer)
+            root.destroy()
+
     def test_two_batches_exact_same_title_right_result_and_stale_read_cannot_paint(self):
         import tkinter as tk
         from uuid import uuid4
