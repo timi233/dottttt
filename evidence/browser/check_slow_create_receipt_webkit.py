@@ -236,10 +236,102 @@ class SlowCreateReceipt(DashboardPollWebKit):
             finally:release.set()
 
 
+    def test_unconfirmed_first_turn_after_timely_create_receipt(self):
+        self.check_unconfirmed_after_create(slow=False)
+
+    def test_unconfirmed_first_turn_slow_create_fails_prerequisite_not_turn(self):
+        self.check_unconfirmed_after_create(slow=True)
+
+    def check_unconfirmed_after_create(self, *, slow):
+        # The actual insert is held inside its SQLite transaction, and the
+        # later actual request is decoded but stopped before begin_turn.
+        # Drop its reply, exactly the uncertainty the fault test exercises.
+        raw="Unconfirmed first turn stays in the editor"
+        store=self.srv.assistant.store
+        with store._lock:
+            location=Path(store._db.execute("PRAGMA database_list").fetchone()[2])
+        def durable_counts():
+            with closing(sqlite3.connect(location.as_uri()+"?mode=ro",uri=True,timeout=0)) as conn:
+                return tuple(conn.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]
+                             for table in ("assistant_threads","assistant_messages","assistant_turn_operations"))
+        original_handle,original_tx,original_reply=AssistantAPI.handle,AssistantStore._tx,Handler.reply
+        wire=local();inserted,release=Event(),Event()
+        created,posts,reads,turns,receipts=[],[],[],[],[]
+        def handle(api,method,path,payload=None):
+            wire.create=api is self.srv.assistant and method=="POST" and path==BASE+"/threads"
+            try:
+                if api is self.srv.assistant and method=="POST":
+                    posts.append((path,dict(payload)))
+                    if path.endswith("/turns"):
+                        turns.append((path,dict(payload)))
+                        raise ValueError("synthetic withheld before turn write")
+                return original_handle(api,method,path,payload)
+            finally:wire.create=False
+        @contextmanager
+        def tx(owner,write=False):
+            with original_tx(owner,write):
+                yield
+                if owner is store and write and getattr(wire,"create",False):
+                    inserted.set()
+                    if not release.wait(20):raise AssertionError("create barrier not released")
+        def reply(handler,status,body,html=False):
+            if handler.server is self.srv:
+                if handler.command=="POST" and handler.path==BASE+"/threads" and status==200:
+                    created.append(body["id"]);receipts.append(monotonic())
+                if handler.command=="POST" and handler.path.endswith("/turns") and status==400:
+                    handler.connection.shutdown(socket.SHUT_RDWR);handler.close_connection=True;return
+                if handler.command=="GET" and "/turns/" in handler.path:
+                    reads.append((handler.path,status))
+            return original_reply(handler,status,body,html)
+        with patch.object(AssistantAPI,"handle",handle),patch.object(AssistantStore,"_tx",tx),patch.object(Handler,"reply",reply):
+            try:
+                self.set_prompt(raw);start=monotonic();ctrl_enter(self.b.view);self.held(inserted)
+                if slow:
+                    while monotonic()-start<=5.05:self.b.spin(.025)
+                    self.assertEqual(durable_counts(),(0,0,0))
+                    self.assertEqual(posts,[(BASE+"/threads",{"title":raw[:36]})])
+                    self.assertEqual((receipts,turns,reads),([],[],[]))
+                    self.b.expect("!document.querySelector('#firstCreatePendingRow').hidden&&"
+                                  "document.querySelector('#messages').textContent.includes('尚未发送')&&"
+                                  "!document.querySelector('#notice').textContent.includes('不要重复发送')&&"
+                                  "document.querySelector('#checkTurnReceiptRow').hidden&&document.querySelector('#send').disabled&&"
+                                  f"document.querySelector('#prompt').value==={json.dumps(raw)}&&active===null&&"
+                                  "!document.querySelector('#messages .human')",
+                                  "slow uncommitted create was incorrectly classified as a lost turn")
+                    print("ACTUAL_CREATE_PREREQUISITE_NEGATIVE beyond5s=1 real_durable_rows=0 turn_attempts=0 unknown_turn_warning=0 truthful_pending=1",flush=True)
+                release.set()
+                self.b.expect("document.querySelector('#notice').textContent.includes('不要重复发送')&&"
+                              "!document.querySelector('#send').disabled&&"
+                              f"document.querySelector('#prompt').value==={json.dumps(raw)}&&"
+                              "document.querySelector('#messages').textContent==='上一条消息是否已保存，还未确认。'&&"
+                              "document.querySelector('#firstCreatePendingRow').hidden&&"
+                              "document.querySelector('#turnReceiptStatus').textContent.includes('不要重复发送')",
+                              "actual lost-turn uncertainty was not shown after the exact create receipt")
+                observed=monotonic()
+                self.assertEqual(len(receipts),1)
+                self.assertEqual(receipts[0]-start>5,slow, "slow-create negative must fail the same prerequisite")
+                self.assertLessEqual(observed-receipts[0],5)
+                self.assertEqual(len(created),1)
+                [(path,attempt)]=turns
+                self.assertEqual(path,BASE+"/threads/"+created[0]+"/turns")
+                self.assertEqual(attempt["text"],raw)
+                self.assertEqual(reads,[(path+"/"+attempt["id"],400)])
+                self.assertEqual(durable_counts(),(1,0,0))
+                self.assertEqual(self.api.request(path.removesuffix("/turns"))["messages"],[])
+                self.assertIn(len(posts),(2,3))
+                self.assertEqual(posts[0][0],BASE+"/threads")
+                self.assertEqual(posts[-1],turns[0])
+                self.assertIn([p for p,_ in posts[1:-1]],([], [path.removesuffix("/turns")+"/proposals"]))
+                print(f"ACTUAL_R45_TURN_FAULT create_prerequisite={'FAIL (deliberate negative)' if slow else 'PASS'} create_elapsed={receipts[0]-start:.3f}s post_create_unknown_elapsed={observed-receipts[0]:.3f}s exact_attempt=1 exact_read400=1 stored_messages=0 stored_operations=0 no_replay=1 draft_retained=1",flush=True)
+            finally:release.set()
+
+
 if __name__=="__main__":
     private_display()
     suite=unittest.TestSuite(SlowCreateReceipt(name) for name in (
         'test_blocked_create_commit_has_truthful_first_stage_not_saved_history',
         'test_lost_create_receipt_clears_pending_stage_and_requires_explicit_thread_choice',
-        'test_rejected_create_retains_changed_original_but_not_duplicate_editor'))
+        'test_rejected_create_retains_changed_original_but_not_duplicate_editor',
+        'test_unconfirmed_first_turn_after_timely_create_receipt',
+        'test_unconfirmed_first_turn_slow_create_fails_prerequisite_not_turn'))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

@@ -33,10 +33,12 @@ class _ObserveWorkerLock:
         self.reconciled = Event()
         self.readiness_blocked = Event()
         self.observed_code = None
+        self.terminal_elapsed_ms = None
 
     def execute(self, sql, *args):
         command = " ".join(sql.upper().split())
         terminal = command.startswith("UPDATE WORKBENCH_TASKS SET OUTCOME=?")
+        terminal_start = monotonic() if terminal else None
         previous = (self.connection.execute("PRAGMA busy_timeout").fetchone()[0] if terminal else 0)
         if previous:
             self.connection.execute("PRAGMA busy_timeout=0")
@@ -55,6 +57,7 @@ class _ObserveWorkerLock:
             if previous:
                 self.connection.execute(f"PRAGMA busy_timeout={previous}")
         if self.lose_commit_receipt and terminal and cursor.rowcount == 1:
+            self.terminal_elapsed_ms = round((monotonic() - terminal_start) * 1000)
             self.lose_commit_receipt = False
             self.receipt_lost.set()
             # Injection is after the real autocommit UPDATE and trigger, not
@@ -289,7 +292,9 @@ class TaskAlertContentionTests(unittest.TestCase):
             with _service(self.db, model_port, Event(), lose_commit_receipt=True) as (port, probe):
                 first = self._queue(port, "合成提交回执丢失")
                 self.assertTrue(probe.receipt_lost.wait(5))
-                self.assertTrue(probe.reconciled.wait(5))
+                self.assertTrue(probe.reconciled.wait(5),
+                                f"post-commit read not observed; terminal execute/return elapsed="
+                                f"{probe.terminal_elapsed_ms}ms; worker_alive={probe.workbench.worker.is_alive()}")
                 self.assertEqual(self._terminal(port, first)["state"], "complete")
                 [first_alert] = self._alerts(port)
                 self.assertEqual((first_alert["task_id"], first_alert["outcome"]), (first, "complete"))

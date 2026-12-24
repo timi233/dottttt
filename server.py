@@ -1840,6 +1840,18 @@ class Workbench:
                 return settled
             self.stop.wait(max(0, min(_TERMINAL_WRITE_POLL_S, deadline - monotonic())))
 
+        # A synchronous ordinary UPDATE may have committed before returning
+        # an uncertain receipt, even after its write budget elapsed. SQLite's
+        # zero busy timeout does not bound physical I/O. One final exact
+        # read-only observation can prove publication without another writer
+        # reservation. It does not extend the write/conditional-retry budget,
+        # and does not run the specialized projection/pair settlement paths.
+        if (attempted and projection is None and cue is None and pair is None
+                and not self.stop.is_set()):
+            settled = self._short_worker_db_access(lambda db: observe(db, waiting=True))
+            if settled is not None:
+                return settled
+
         # Keep the unsettled row honestly running for ordinary restart recovery.
         # Do not enter normal claims while the same long writer is still known
         # to block this connection; this is a readiness probe, not a retry of

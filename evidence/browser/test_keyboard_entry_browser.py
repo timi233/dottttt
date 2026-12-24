@@ -924,25 +924,83 @@ class OrdinaryKeyboardBrowser(TestCase):
         page = self.page
         page.goto(self.url + "/assistant")
         expect(page.locator("#send")).to_be_enabled()
-        attempts = []
+        create = self.url + BASE + "/threads"
+        attempts, create_receipts, creator_ids, create_statuses, lookups = [], [], [], [], []
+        turn_path = re.compile(re.escape(create + "/") + r"[a-f0-9]{32}/turns$")
         def lose_turn(route):
             if route.request.method == "POST":
-                attempts.append(route.request.post_data_json)
+                attempts.append((route.request.url, route.request.post_data_json))
                 route.abort()
             else:
                 route.continue_()
 
-        page.route(re.compile(re.escape(self.url + BASE + "/threads/") + r"[a-f0-9]{32}/turns$"), lose_turn)
+        def create_finished(request):
+            if request.method == "POST" and request.url == create:
+                create_receipts.append(monotonic())
+
+        def create_replied(response):
+            if response.request.method == "POST" and response.url == create:
+                create_statuses.append(response.status)
+
+        # Observe the exact service's real returned ID, without an extra
+        # browser Response.json RPC (the body is already delivered by fetch).
+        original_reply = Handler.reply
+        def create_reply(handler, status, body, *args, **kwargs):
+            if (handler.server is self.service and handler.command == "POST"
+                    and handler.path == BASE + "/threads" and status == 200):
+                creator_ids.append(body["id"])
+            return original_reply(handler, status, body, *args, **kwargs)
+
+        page.on("requestfinished", create_finished)
+        page.on("response", create_replied)
+        page.on("request", lambda request: lookups.append(request.url)
+                if request.method == "GET" and re.fullmatch(turn_path.pattern[:-1] + r"/[a-f0-9-]{36}$", request.url)
+                else None)
+        page.route(turn_path, lose_turn)
         text = "Unconfirmed first turn stays in the editor"
         page.locator("#prompt").fill(text)
-        page.keyboard.press("Control+Enter")
-        expect(page.locator("#notice")).to_contain_text("不要重复发送")
-        expect(page.locator("#send")).to_be_enabled()
-        expect(page.locator("#prompt")).to_have_value(text)
-        thread, = self.api.request(BASE)["threads"]
-        self.assertEqual(self.api.request(BASE + "/threads/" + thread["id"])["messages"], [])
-        expect(page.locator("#messages")).to_have_text("上一条消息是否已保存，还未确认。")
-        self.assertEqual([a["text"] for a in attempts], [text])
+        # An injected lost turn cannot happen until an actual automatic
+        # create receipt has been consumed. Retain the 5s create prerequisite;
+        # a slow SQLite COMMIT still fails, explicitly as a create failure.
+        # The separate first_keyboard_send end-to-end 5s gate is unchanged.
+        started = monotonic()
+        try:
+            with patch.object(Handler, "reply", create_reply), page.expect_event(
+                    "requestfinished", predicate=lambda request:
+                    request.method == "POST" and request.url == create, timeout=5000):
+                page.keyboard.press("Control+Enter")
+            self.assertEqual(len(create_receipts), 1)
+            self.assertLessEqual(create_receipts[0] - started, 5,
+                                 "automatic create prerequisite exceeded 5s before turn fault")
+            self.assertEqual(create_statuses, [200])
+            [thread] = creator_ids
+            self.assertRegex(thread, r"^[a-f0-9]{32}$")
+        except Exception as error:
+            error.add_note("Automatic create prerequisite not proved within 5s; do not attribute this to a lost turn.")
+            raise
+
+        # Here the fault scenario has its own unchanged 5s bound, measured
+        # from completion of that real create response, not from a delayed
+        # test assertion or after an unbounded wait for the lost turn.
+        deadline = create_receipts[0] + 5
+        def remaining():
+            ms = int((deadline - monotonic()) * 1000)
+            self.assertGreater(ms, 0, "unknown-turn guard exceeded 5s after create receipt")
+            return ms
+
+        expect(page.locator("#notice")).to_contain_text("不要重复发送", timeout=remaining())
+        expect(page.locator("#send")).to_be_enabled(timeout=remaining())
+        expect(page.locator("#prompt")).to_have_value(text, timeout=remaining())
+        expect(page.locator("#messages")).to_have_text("上一条消息是否已保存，还未确认。", timeout=remaining())
+        expect(page.locator("#firstCreatePendingRow")).to_be_hidden(timeout=remaining())
+        expect(page.locator("#turnReceiptStatus")).to_contain_text("不要重复发送", timeout=remaining())
+        remaining()
+        self.assertEqual([row["id"] for row in self.api.request(BASE)["threads"]], [thread])
+        self.assertEqual(self.api.request(BASE + "/threads/" + thread)["messages"], [])
+        [(url, attempt)] = attempts
+        self.assertEqual(url, create + "/" + thread + "/turns")
+        self.assertEqual(attempt["text"], text)
+        self.assertEqual(lookups, [url + "/" + attempt["id"]])
         self.assertFalse(self.errors)
 
     @trace_first_turn
