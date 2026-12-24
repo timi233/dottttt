@@ -8,6 +8,7 @@ case "${1:-relay-draft}" in
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
+  task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;

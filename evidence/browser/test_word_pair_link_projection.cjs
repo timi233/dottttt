@@ -17,7 +17,10 @@ async function json(url){
  const whole=html.match(/<script>([\s\S]*?)<\/script>/)[1];
  const start=whole.indexOf('function drawLinkedTasks(){'),end=whole.indexOf('function moveChatComposer(',start);
  assert(start>=0&&end>start);
- const list={children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)}};
+ // The extracted production renderer now preserves an exact focused href.
+ // This projection-only fixture has no focused node, like a fresh document.
+ const list={children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)},
+  contains(node){return node!==null&&nodes(this).includes(node)}};
  const tray={};
  function tag(type,text){
   return {type,text,dataset:{},children:[],append(...items){this.children.push(...items)},setAttribute(){}};
@@ -29,6 +32,8 @@ async function json(url){
  const reads=[],details=[];
  const states=Object.fromEntries(['collecting','queued','running','complete','failed'].map(x=>[x,x]));
  const host={active:thread,linkedTaskRevision:0,linkedTaskTimer:null,linkedTaskRows:[],linkedTaskDetails:new Map(),
+  // No manual attach POST/receipt occurred in this real inline-task test.
+  confirmedAttachReceipt:null,document:{activeElement:null},
   linkedTaskState:states,state:{inline_attachments_enabled:true},CHAT_FILES_MAX:8,
   isTaskId:id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id),
   validChatFileName:()=>true,linkedTasksPath:path,renderChatResume(){},reconcileChatResume(){return false},

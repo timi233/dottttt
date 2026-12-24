@@ -131,13 +131,19 @@ class AttachmentHistory(TestCase):
                 self.assertTrue(app.attachment_link.winfo_viewable())
                 self.assertEqual(app.attachment_link.cget("text"), "查看所选任务 ↗")
                 self.assertIn("所选批次", app.attachment_summary.get())
-                from evidence.browser.measure_offline_first_turn_webkit import private_display
-                from evidence.desktop.check_native_long_proposal_layout import press, pump
-                try:
-                    private_display()
-                    keyboard = True
-                except (RuntimeError, ValueError):
-                    keyboard = False
+                # Linux-only physical keyboard evidence needs /proc and an
+                # authenticated isolated X11 display. Other platforms still
+                # run every actual Tk/HTTP logical receipt assertion below.
+                import sys
+                keyboard = False
+                if sys.platform == "linux":
+                    from evidence.browser.measure_offline_first_turn_webkit import private_display
+                    from evidence.desktop.check_native_long_proposal_layout import press, pump
+                    try:
+                        private_display()
+                        keyboard = True
+                    except (RuntimeError, ValueError, OSError):
+                        pass
                 if keyboard:
                     # Only on the authenticated no-WM fixture: activate the
                     # visible window, then use a genuine keyboard button press.

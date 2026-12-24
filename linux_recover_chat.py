@@ -76,10 +76,36 @@ def _absent(folder, name):
     raise ValueError("目标已经存在")
 
 
+def _source_file(s):
+    return (stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and s.st_nlink == 1
+            and s.st_mode & 0o400 and not (s.st_mode & 0o077) and 100 <= s.st_size <= _MAX_BYTES)
+
+
+@contextmanager
+def _source_fd(parent):
+    # Keep pathname resolution metadata-only until this exact source inode
+    # is proved regular, private, single-link and bounded. O_NONBLOCK alone
+    # does not avoid a FIFO/device data open. Refuse unsupported O_PATH or
+    # proc-fd reopen; never fall back to a pathname-based data open.
+    before = os.stat(_MAIN, dir_fd=parent, follow_symlinks=False)
+    _require(_source_file(before))
+    pin = os.open(_MAIN, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        _require(_stamp(os.fstat(pin)) == _stamp(before))
+        fd = os.open(f"/proc/self/fd/{pin}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            _require(_stamp(os.fstat(fd)) == _stamp(before)
+                     and _stamp(os.stat(_MAIN, dir_fd=parent, follow_symlinks=False)) == _stamp(before))
+            yield fd
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pin)
+
+
 def _read(fd, check):
     s = os.fstat(fd)
-    _require(stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and s.st_nlink == 1
-             and s.st_mode & 0o400 and not (s.st_mode & 0o077) and 100 <= s.st_size <= _MAX_BYTES)
+    _require(_source_file(s))
     buf = bytearray()
     while len(buf) < s.st_size:
         check()
@@ -97,7 +123,7 @@ def _image(source, target):
         ids = _identity(os.fstat(src)), _identity(os.fstat(dst))
         _require(ids[0] != ids[1] and _only_db(src))
         _absent(dst, target.name)
-        with _fd(_MAIN, os.O_RDONLY, src) as f:
+        with _source_fd(src) as f:
             image, state = _read(f, check)
             def review():
                 check()

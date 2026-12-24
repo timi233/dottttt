@@ -158,7 +158,7 @@ const chatFileDraft=()=>chatFileDrafts.get(active);
 const validChatFileName=name=>typeof name==='string'&&Array.from(name).length<=255&&
  !/[\u0000-\u001f\u007f/:\\]/u.test(name)&&/\.(txt|md|csv|tsv|json|log|xlsx|docx)$/i.test(name);
 const initialAttach=/^#attach=([a-f0-9]{32})$/.exec(location.hash)?.[1]||null;
-let attachCandidate=initialAttach, attachTask=null, attachBusy=false;
+let attachCandidate=initialAttach, attachTask=null, attachBusy=false, attachAttempt=null, confirmedAttachReceipt=null;
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
 const uncheckedProposals=new Map();
@@ -259,13 +259,17 @@ function msgList(messages,scroll=false){
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
 }
 function drawLinkedTasks(){
- const list=$('linkedTaskList');list.replaceChildren();
+ const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
+ list.replaceChildren();
  $('linkedTaskTray').hidden=!linkedTaskRows.length;
- for(const {task_id,state:taskState,inline,detail,resume,word_pair} of linkedTaskRows){
+ for(const {task_id,state:taskState,inline,detail,resume,word_pair,receiptOnly} of linkedTaskRows){
   const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
   const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
   link.href='/#task='+task_id;
-  if(inline){
+  if(receiptOnly){
+   row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small','已关联 · 任务状态待刷新','meta'),link);
+  }else if(inline){
    row.dataset.inlineBatch=task_id;
    const title=tag('div',null,'line between');
    title.append(tag('h4','附件任务'),tag('small',linkedTaskState[taskState],'meta'));row.append(title);
@@ -307,6 +311,10 @@ function drawLinkedTasks(){
   }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
   list.append(row);
  }
+ if(focusedHref){
+  const replacement=Array.from(list.querySelectorAll('a')).find(link=>link.getAttribute('href')===focusedHref);
+  replacement?.focus({preventScroll:true});
+ }
  renderChatResume();
 }
 function resetLinkedTasks(){
@@ -340,6 +348,14 @@ async function loadLinkedTasks(thread){
   if(!current())return;
   for(const row of rows){
    if(row.inline===true&&row.state==='collecting')row.resume=resumeRows.find(r=>r.task_id===row.task_id);
+  }
+  // Only a verified association receipt establishes the exact link without
+  // relying on a later (possibly incomplete) list. The status itself remains
+  // unknown until the ordinary exact conversation projection includes it.
+  const known=confirmedAttachReceipt;
+  if(known?.thread===thread&&known.epoch===state.memory_create_epoch){
+   if(rows.filter(row=>row.task_id===known.task).length===1)confirmedAttachReceipt=null;
+   else if(!rows.some(row=>row.task_id===known.task))rows.push({task_id:known.task,receiptOnly:true});
   }
   const reconciled=reconcileChatResume(thread,rows);
   if(reconciled||JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
@@ -694,14 +710,18 @@ $('chatResumeSubmit').onclick=async()=>{
 function paintTaskAttach(){
  $('taskAttachTray').hidden=!attachCandidate;
  $('taskAttachPreview').textContent=attachTask?'待关联：'+attachTask.instruction:'';
- const thread=state.threads.find(t=>idOf(t)===active);
- $('taskAttachThread').textContent=thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。'
-                                      :'请先选择或新建要关联的会话。';
- $('taskAttachConfirm').disabled=!attachTask||!thread||!isTaskId(active)||attachBusy||!state.ready;
- $('taskAttachCancel').disabled=attachBusy;
+ const thread=state.threads.find(t=>idOf(t)===active),attempt=attachAttempt;
+ $('taskAttachThread').textContent=attempt?'原会话：'+attempt.title+' · '+attempt.thread.slice(0,8)+
+  '。不会改绑到其他会话。'+(state.ready&&attempt.epoch!==state.memory_create_epoch?' 本机服务已经变化，不能推断原工作区结果。':''):
+  thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。':'请先选择或新建要关联的会话。';
+ $('taskAttachConfirm').textContent=attempt?'仅核对原会话关联':'确认关联当前会话';
+ $('taskAttachConfirm').disabled=attachBusy||!state.ready||(attempt?false:!attachTask||!thread||!isTaskId(active));
+ // Closing this page is not a cancellation. While its original write may
+ // be in flight, do not discard the only local read-only recovery affordance.
+ $('taskAttachCancel').disabled=attachBusy||!!attempt;
 }
 function clearTaskAttach(){
- attachCandidate=null;attachTask=null;$('taskAttachStatus').textContent='';
+ attachCandidate=null;attachTask=null;attachAttempt=null;$('taskAttachStatus').textContent='';
  if(initialAttach&&location.hash==='#attach='+initialAttach)history.replaceState(history.state,'',location.pathname+location.search);
  paintTaskAttach();
 }
@@ -721,20 +741,59 @@ async function prepareTaskAttach(id){
  }
  if(attachCandidate===id)paintTaskAttach();
 }
-$('taskAttachCancel').onclick=clearTaskAttach;
-$('taskAttachConfirm').onclick=async()=>{
- const thread=active,task=attachTask?.id;
- if($('taskAttachConfirm').disabled||!isTaskId(thread)||task!==attachCandidate)return;
- attachBusy=true;paintTaskAttach();$('taskAttachStatus').textContent='正在保存关联…';
- try{
-  const receipt=await api(linkedTasksPath(thread),{task_id:task});
-  if(receipt?.task_id!==task)throw Error('没有收到关联确认，请核对后再试。');
-  clearTaskAttach();
-  if(active===thread){say('已关联到当前会话。');void loadLinkedTasks(thread)}
- }catch(error){
-  if(attachCandidate===task)$('taskAttachStatus').textContent=error.message;
- }finally{attachBusy=false;paintTaskAttach()}
+$('taskAttachCancel').onclick=()=>{
+ if(attachAttempt||attachBusy)return;
+ clearTaskAttach();
 };
+function acceptTaskAttach(attempt,reading){
+ if(attachAttempt!==attempt||attachCandidate!==attempt.task||state.memory_create_epoch!==attempt.epoch)return false;
+ const {task,thread,title,epoch}=attempt;
+ confirmedAttachReceipt={task,thread,epoch};
+ if(active===thread){
+  // The real write/read has established membership, even if the subsequent
+  // list is slow. Do not infer task state or an inline/Word relationship.
+  ++linkedTaskRevision;clearTimeout(linkedTaskTimer);
+  if(!linkedTaskRows.some(row=>row.task_id===task)){
+   linkedTaskRows=[{task_id:task,receiptOnly:true},...linkedTaskRows];drawLinkedTasks();
+  }
+ }
+ clearTaskAttach();
+ say((reading?'已核对：任务已关联到会话「':'已关联到会话「')+title+'」 · '+thread.slice(0,8)+'。'+(active!==thread?'当前会话未改变。':''));
+ if(active===thread)void loadLinkedTasks(thread);
+ return true;
+}
+$('taskAttachConfirm').onclick=async()=>{
+ if($('taskAttachConfirm').disabled||attachBusy)return;
+ const checking=!!attachAttempt;
+ let attempt=attachAttempt;
+ if(!checking){
+  const thread=active,task=attachTask?.id,originThread=state.threads.find(t=>idOf(t)===thread),epoch=state.memory_create_epoch;
+  if(!isTaskId(thread)||task!==attachCandidate||!originThread)return;
+  if(!isTaskId(epoch)){$('taskAttachStatus').textContent='尚未核实本机服务，请刷新后确认。未发出关联请求。';return}
+  attempt={thread,task,title:threadTitle(originThread),epoch};attachAttempt=attempt;
+ }
+ attachBusy=true;paintTaskAttach();$('taskAttachStatus').textContent=checking?'正在只读核对原会话关联…':'正在保存到原会话…';
+ const unknown=()=>{
+  if(attachAttempt===attempt)$('taskAttachStatus').textContent=(checking?'仍未核实':'关联未确认')+
+   '原会话的关联结果。本页仅可只读核对，不会重新关联或改绑；可以继续使用其他会话。';
+ };
+ try{
+  if(!checking){
+   const receipt=await actionRequest(linkedTasksPath(attempt.thread),{task_id:attempt.task});
+   if(receipt?.task_id===attempt.task&&Object.keys(receipt).length===1&&acceptTaskAttach(attempt,false))return;
+  }else{
+   if(state.memory_create_epoch!==attempt.epoch){$('taskAttachStatus').textContent='本机服务已经变化，本页无法确认原工作区的关联。未发出请求。';return}
+   const snapshot=await actionRequest(linkedTasksPath(attempt.thread));
+   const rows=snapshot?.tasks;
+   if(Array.isArray(rows)&&rows.length<=20&&rows.every(row=>isTaskId(row?.task_id)&&Object.hasOwn(linkedTaskState,row.state))&&
+      new Set(rows.map(row=>row.task_id)).size===rows.length&&rows.filter(row=>row.task_id===attempt.task).length===1&&
+      acceptTaskAttach(attempt,true))return;
+  }
+  unknown();
+ }catch{unknown()}
+ finally{attachBusy=false;paintTaskAttach()}
+};
+
 function localActive(id){try{if(id)localStorage.setItem('dottttt.assistant.active',id);else localStorage.removeItem('dottttt.assistant.active')}catch{}}
 function savedActive(){try{return localStorage.getItem('dottttt.assistant.active')}catch{return null}}
 // A failed history GET is independent of the attachment cards. Retry just
@@ -2238,7 +2297,12 @@ async function refresh(signal){
   }
   state[k]=next;
  }
- state.memory_create_epoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
+ const nextEpoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
+ if(confirmedAttachReceipt&&confirmedAttachReceipt.epoch!==nextEpoch){
+  const old=confirmedAttachReceipt;confirmedAttachReceipt=null;
+  if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
+ }
+ state.memory_create_epoch=nextEpoch;
  const proposalsWereEnabled=state.chat_proposals_enabled;
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);

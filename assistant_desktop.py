@@ -1442,6 +1442,12 @@ class AssistantWindow:
             self.attachment_list.insert("end", label)
             if item.source_key == selected:
                 self.attachment_list.selection_set(index)
+                # Tk's Up/Down starts from the active row, not the painted
+                # selection. Rebuilding the list resets that cursor/anchor;
+                # restore both to the original's exact source key so the next
+                # keyboard movement (and Delete) cannot start on another file.
+                self.attachment_list.activate(index)
+                self.attachment_list.selection_anchor(index)
                 self.attachment_list.see(index)
         self.attachment_list.configure(height=max(1, min(3, len(items))))
         self._show_attachment_widget(self.attachment_list_row, bool(items), fill="x",
@@ -1595,7 +1601,12 @@ class AssistantWindow:
         identifier = self.chat_id
         selected = self._selected_attachment_key()
         current = self.attachment_drafts.get(identifier, ())
-        if identifier in self.attachment_pending or {"send", "attach-read"} & self.active or selected is None:
+        if (identifier in self.attachment_pending or {"send", "attach-read"} & self.active or selected is None
+                or not self._thread_visit_current(identifier, self._attachment_selection_revision)
+                or self.tabs.select() != str(self.chat_tab) or not self.attachment_list.winfo_viewable()):
+            # The thread Listbox can have changed before its virtual event.
+            # A stale remove button/keyboard action must not edit that chat's
+            # old staged originals while the new selection is still pending.
             return
         remaining = tuple(item for item in current if item.source_key != selected)
         if len(remaining) == len(current):

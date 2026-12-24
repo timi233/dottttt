@@ -1,4 +1,5 @@
 """Use the saved original Word batch from the real keyboard-accessible Workbench."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,22 +25,35 @@ class WordCheckReuseBrowser(TestCase):
                 "--no-sandbox", "--no-proxy-server", "--disable-background-networking",
                 "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
             self.addCleanup(browser.close)
-            page = browser.new_page(viewport={"width": 390, "height": 780}, accept_downloads=True)
+            context = browser.new_context(viewport={"width": 390, "height": 780}, accept_downloads=True)
+            self.addCleanup(context.close)
             outside, errors, writes = [], [], []
-            page.on("pageerror", lambda error: errors.append(str(error)))
 
-            def route(gate):
-                request = gate.request
-                if not request.url.startswith(origin + "/"):
-                    outside.append(request.url)
-                    return gate.abort()
-                if request.method == "POST":
-                    writes.append(request)
-                return gate.continue_()
-
-            page.route("**/*", route)
-            with live(db, model="not-used") as port:
+            @contextmanager
+            def page_for(port):
+                # Each document has real scheduled GETs. Keep its loopback
+                # origin immutable and close it *before* stopping its service;
+                # never recast a late read from an old page as a new origin.
                 origin = f"http://127.0.0.1:{port}"
+                page = context.new_page()
+                page.on("pageerror", lambda error: errors.append(str(error)))
+
+                def route(gate):
+                    request = gate.request
+                    if not request.url.startswith(origin + "/"):
+                        outside.append(request.url)
+                        return gate.abort()
+                    if request.method == "POST":
+                        writes.append(request.url)
+                    return gate.continue_()
+
+                page.route("**/*", route)
+                try:
+                    yield page, origin
+                finally:
+                    page.close()
+
+            with live(db, model="not-used") as port, page_for(port) as (page, origin):
                 page.goto(origin + "/")
                 page.locator("#prompt").fill(BLUR)
                 page.locator("#count").fill("3")
@@ -61,17 +75,16 @@ class WordCheckReuseBrowser(TestCase):
                 expect(page.locator("#wordCheckSubmit")).to_be_disabled()
                 expect(page.locator("#instruction")).to_have_text(BLUR)
                 expect(page.locator("#result")).to_be_hidden()
-                self.assertEqual(sum(r.url.endswith("/files") for r in writes), 3)
+                self.assertEqual(sum(url.endswith("/files") for url in writes), 3)
 
-            with live(db, model="not-used") as port:
-                origin = f"http://127.0.0.1:{port}"
+            with live(db, model="not-used") as port, page_for(port) as (page, origin):
                 page.goto(origin + "/#task=" + source)
                 field = page.get_by_role("textbox", name="原文字段名")
                 field.focus()
                 field.press_sequentially("负责人")
                 expect(page.locator("#wordCheckPreview")).to_contain_text("逐份查 Word 原文字段：「负责人」")
                 expect(page.locator("#instruction")).to_have_text(BLUR)
-                self.assertFalse(any(r.url.endswith("/word-check") for r in writes))
+                self.assertFalse(any(url.endswith("/word-check") for url in writes))
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
                 field.press("Tab")
                 button = page.get_by_role("button", name="确认新建核对")
@@ -85,8 +98,8 @@ class WordCheckReuseBrowser(TestCase):
                 expect(page.locator("#counts")).to_have_text("已就绪 3 / 3")
                 expect(page.locator("#result")).to_contain_text(VALUES[1])
                 expect(page.locator("#wordCheckOrigin")).to_be_focused()
-                self.assertEqual(sum(r.url.endswith("/files") for r in writes), 3)
-                self.assertEqual(sum(r.url.endswith("/word-check") for r in writes), 1)
+                self.assertEqual(sum(url.endswith("/files") for url in writes), 3)
+                self.assertEqual(sum(url.endswith("/word-check") for url in writes), 1)
                 self.assertEqual(checked.value.request.post_data_json,
                                  {"field": "负责人", "files": MANIFEST})
                 page.locator("#wordCitationLinks button").nth(1).press("Enter")
@@ -97,14 +110,15 @@ class WordCheckReuseBrowser(TestCase):
                 expect(page.locator("#instruction")).to_have_text(BLUR)
                 expect(page.locator("#result")).to_be_hidden()
 
-            with live(db) as port:
-                origin = f"http://127.0.0.1:{port}"
+            with live(db) as port, page_for(port) as (page, origin):
                 page.goto(origin + "/#task=" + child)
                 expect(page.locator("#result")).to_contain_text(VALUES[1])
                 expect(page.locator("#wordCheckOrigin")).to_have_attribute("href", "#task=" + source)
                 with page.expect_download() as downloaded:
                     page.locator("#downloadResult").click()
                 self.assertIn(VALUES[1].encode(), Path(downloaded.value.path()).read_bytes())
-                self.assertEqual(sum(r.url.endswith("/word-check") for r in writes), 1)
+                self.assertEqual(sum(url.endswith("/api/tasks") for url in writes), 1)
+                self.assertEqual(sum(url.endswith("/files") for url in writes), 3)
+                self.assertEqual(sum(url.endswith("/word-check") for url in writes), 1)
             self.assertEqual((outside, errors), ([], []))
             provider.assert_not_called()

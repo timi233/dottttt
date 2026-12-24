@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import stat
+from types import SimpleNamespace
 import sys
 from tempfile import TemporaryDirectory
 from threading import current_thread
@@ -241,6 +243,97 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
         self.assertEqual(launcher.main(["--port", str(port)]), 0)
         self.assertEqual(self.sources, ["missing"])
         self.dialog.assert_not_called()
+
+    def _make_unrelated_database(self, path):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE unrelated(value TEXT)")
+            conn.execute("INSERT INTO unrelated VALUES('synthetic sentinel')")
+            conn.commit()
+        return path.read_bytes()
+
+    def _create_fixture_symlink(self, link, target, *, directory=False):
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except (NotImplementedError, OSError) as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("actual Windows symlink privilege unavailable")
+            raise
+
+    def _refuse_static_path(self, title):
+        with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+            self.assertEqual(launcher.main(["--port", "8765"]), 1)
+            backend.assert_not_called()
+        self.gui.assert_not_called()
+        observed_title, note = self.dialog.call_args.args
+        self.assertEqual(observed_title, title)
+        self.assertNotIn(str(self.vendor.parent), note)
+
+    def test_direct_primary_symlink_cannot_open_or_mutate_unrelated_database(self):
+        self.data.mkdir(parents=True)
+        target = self.vendor.parent / "unrelated.sqlite"
+        before = self._make_unrelated_database(target)
+        link = self.data / "assistant.sqlite"
+        self._create_fixture_symlink(link, target)
+        self._refuse_static_path("Dottttt · 本机数据目录不完整")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(list(self.data.iterdir()), [link])
+        self.assertEqual(target.read_bytes(), before)
+        self.assertFalse(target.with_name(target.name + ".service-lock").exists())
+
+    def test_direct_data_directory_symlink_never_opens_target(self):
+        self.vendor.mkdir()
+        target = self.vendor.parent / "separate"
+        target.mkdir()
+        primary = target / "assistant.sqlite"
+        before = self._make_unrelated_database(primary)
+        self._create_fixture_symlink(self.data, target, directory=True)
+        self._refuse_static_path("Dottttt · 本机数据路径无法核对")
+        self.assertTrue(self.data.is_symlink())
+        self.assertEqual(list(target.iterdir()), [primary])
+        self.assertEqual(primary.read_bytes(), before)
+
+    def test_direct_vendor_symlink_never_opens_target_child(self):
+        other = self.vendor.parent / "separate"
+        target = other / "data"
+        target.mkdir(parents=True)
+        primary = target / "assistant.sqlite"
+        before = self._make_unrelated_database(primary)
+        self._create_fixture_symlink(self.vendor, other, directory=True)
+        self._refuse_static_path("Dottttt · 本机数据路径无法核对")
+        self.assertTrue(self.vendor.is_symlink())
+        self.assertEqual(list(target.iterdir()), [primary])
+        self.assertEqual(primary.read_bytes(), before)
+
+    def test_nonregular_primary_is_refused_without_opening_or_resetting(self):
+        primary = self.data / "assistant.sqlite"
+        primary.mkdir(parents=True)
+        sentinel = primary / "synthetic.txt"
+        sentinel.write_bytes(b"preserve marker")
+        self._refuse_static_path("Dottttt · 本机数据目录不完整")
+        self.assertEqual(list(self.data.iterdir()), [primary])
+        self.assertEqual(sentinel.read_bytes(), b"preserve marker")
+
+    def test_direct_windows_reparse_attribute_refused_even_on_regular_shape(self):
+        # Portable metadata contract only; actual NTFS reparse measurement
+        # remains a separate native gate.
+        self.data.mkdir(parents=True)
+        primary = self.data / "assistant.sqlite"
+        before = self._make_unrelated_database(primary)
+        original_lstat = Path.lstat
+        for path, expected, mode in (
+                (self.vendor, "Dottttt · 本机数据路径无法核对", stat.S_IFDIR),
+                (self.data, "Dottttt · 本机数据路径无法核对", stat.S_IFDIR),
+                (primary, "Dottttt · 本机数据目录不完整", stat.S_IFREG)):
+            with self.subTest(path=path.name):
+                def reparse(candidate, *args, **kwargs):
+                    if candidate == path:
+                        return SimpleNamespace(st_mode=mode, st_size=1,
+                                               st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return original_lstat(candidate,*args,**kwargs)
+                with patch.object(Path,"lstat",reparse):
+                    self._refuse_static_path(expected)
+        self.assertEqual(primary.read_bytes(), before)
+        self.assertEqual(list(self.data.iterdir()), [primary])
 
     def test_unreadable_companion_status_is_not_treated_as_missing(self):
         self.data.mkdir(parents=True)

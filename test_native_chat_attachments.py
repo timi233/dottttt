@@ -220,6 +220,137 @@ class TestNativeChatAttachments(TestCase):
             self.assertEqual(selected.call_count, 1)
         self.pump(root, lambda: "attach-read" not in app.active)
 
+    def test_after_add_keyboard_navigation_matches_preserved_selected_original(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "keyboard.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                owner = control.request(BASE + "/threads", {"title": "同名合成批次"})["id"]
+                sources = self.files_in(Path(directory))
+                original = tuple(path.read_bytes() for path in sources)
+                app = InstalledWindow(root, api)
+                root.geometry("700x500")
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, *sources[:3])
+                lb = app.attachment_list
+                import sys
+                physical = False
+                if sys.platform == "linux":
+                    from evidence.browser.measure_offline_first_turn_webkit import private_display
+                    from evidence.desktop.check_native_long_proposal_layout import press
+                    try:
+                        private_display()
+                        physical = True
+                    except (RuntimeError, ValueError, OSError):
+                        pass
+                if physical:
+                    # The private Xorg display has no window manager. Activate
+                    # the mapped fixture, then use genuine navigation keys.
+                    root.focus_force()
+                    lb.focus_set()
+                    root.update()
+                    press(root, 0xff50)  # Home
+                    press(root, 0xff54)  # Down
+                else:
+                    # Portable logical Tk selection, not physical keyboard
+                    # evidence. Non-Linux still checks exact cursor and actual
+                    # remove/upload controls rather than skipping the test.
+                    lb.selection_clear(0, "end")
+                    lb.selection_set(1)
+                    lb.activate(1)
+                    lb.selection_anchor(1)
+                    lb.event_generate("<<ListboxSelect>>")
+                    root.update()
+                self.assertEqual(lb.curselection(), (1,))
+                self.assertEqual(lb.index("active"), 1)
+                self.pick(root, app, sources[3])
+                if physical:
+                    lb.focus_set()
+                    root.update()
+                self.assertEqual(lb.curselection(), (1,))
+                self.assertEqual(app._selected_attachment_key(), app.attachment_drafts[owner][1].source_key)
+                if physical:
+                    press(root, 0xff54)  # Down
+                else:
+                    self.assertEqual((lb.index("active"), lb.index("anchor")), (1, 1))
+                    index = lb.index("active") + 1
+                    lb.selection_clear(0, "end")
+                    lb.selection_set(index)
+                    lb.activate(index)
+                    lb.selection_anchor(index)
+                    lb.event_generate("<<ListboxSelect>>")
+                    root.update()
+                # The user sees highlighted second row before Down. It must
+                # move to the third original, not start over at the hidden active row.
+                next_selection = lb.curselection()
+                next_key = app._selected_attachment_key()
+                intended = app.attachment_drafts[owner][2].source_key
+                if physical:
+                    press(root, 0xffff)  # Delete
+                else:
+                    app.attachment_remove.invoke()
+                self.assertEqual(tuple(row.data for row in app.attachment_drafts[owner]), (original[0], original[1], original[3]))
+                self.assertEqual(next_selection, (2,))
+                self.assertEqual(next_key, intended)
+                self.assertFalse(api.writes)
+                app.compose.insert("1.0", "分别整理这一组合成原件")
+                app.send_button.invoke()
+                self.pump(root, lambda: "send" not in app.active and not app.attachment_drafts.get(owner))
+                batch, = [doc for path, doc, _ in api.writes if path.endswith("/attachment-batches")]
+                expected = (original[0], original[1], original[3])
+                self.assertEqual(batch["files"], [{"filename": "same.txt", "sha256": sha256(raw).hexdigest()} for raw in expected])
+                files = [doc for path, doc, _ in api.writes if path.endswith("/files")]
+                self.assertEqual(tuple(base64.b64decode(f["data"]) for f in files), expected)
+                self.assertEqual(len(control.tasks()), 1)
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
+    def test_pending_thread_row_selection_cannot_remove_another_chats_original(self):
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "pending-remove.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                other, owner = [control.request(BASE + "/threads", {"title": "同名合成会话"})["id"] for _ in range(2)]
+                a, b, c, _ = self.files_in(Path(directory))
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, a, b)
+                old = app.attachment_drafts[owner]
+                app.attachment_list.selection_set(1)
+                app.attachment_list.activate(1)
+                app.attachment_list.event_generate("<<ListboxSelect>>")
+                root.update()
+                self.assertTrue(app.attachment_remove.instate(["!disabled"]))
+                # Like the listbox's queued select event: physical thread row
+                # already changes, old chat_id/attachment tray not yet painted.
+                other_index, = [i for i, row in enumerate(app.thread_rows) if row["id"] == other]
+                app.threads.selection_clear(0,"end")
+                app.threads.selection_set(other_index)
+                self.assertEqual(app.chat_id, owner)
+                app.attachment_remove.invoke()
+                self.assertEqual(app.attachment_drafts[owner], old)
+                self.assertFalse(api.writes)
+                app.threads.event_generate("<<ListboxSelect>>")
+                self.pump(root, lambda: app.chat_id == other and not app.active)
+                self.pick(root, app, c)
+                self.assertEqual(tuple(f.data for f in app.attachment_drafts[other]), (c.read_bytes(),))
+                app.activate(owner)
+                self.pump(root, lambda: not app.active)
+                self.assertEqual(app.attachment_drafts[owner], old)
+                app.attachment_list.selection_set(1)
+                app.attachment_list.event_generate("<<ListboxSelect>>")
+                root.update()
+                app.attachment_remove.invoke()
+                self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), (a.read_bytes(),))
+                self.assertEqual(tuple(f.data for f in app.attachment_drafts[other]), (c.read_bytes(),))
+                self.assertFalse(api.writes)
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
     def test_duplicate_originals_show_local_slot_and_remove_only_that_file(self):
         root, app = self.root(), None
         try:

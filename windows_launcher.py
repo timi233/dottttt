@@ -847,6 +847,28 @@ def run_trusted_outbound_desktop(db, *, desktop_outbound, port=8765):
                     pass
 
 
+def _ordinary_static_redirect(info):
+    # Static refusal of an observed unsupported object, not continuous file
+    # identity/custody or a guarantee about other ancestors or later races.
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _ordinary_direct_directory(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise StartupFailure("Dottttt · 无法检查本机数据目录",
+                             "无法确认本机数据目录的状态。本次不会新建或修复数据库。") from None
+    if not stat.S_ISDIR(info.st_mode) or _ordinary_static_redirect(info):
+        raise StartupFailure("Dottttt · 本机数据路径无法核对",
+                             "本机数据路径不是直接的常规目录，可能是链接或重解析点。"
+                             "本次不会打开、新建或修复数据库。")
+    return True
+
+
 def _check_ordinary_database_companions(data):
     """Do not open an apparently new DB over remnants of an earlier SQLite run.
 
@@ -866,9 +888,14 @@ def _check_ordinary_database_companions(data):
         except FileNotFoundError:
             pass
         else:
+            # Workbench resolves its DB path before opening SQLite. Reject
+            # a directly observed indirection/nonregular file before it
+            # can mutate a different workspace or create its service lease.
+            if not stat.S_ISREG(primary.st_mode) or _ordinary_static_redirect(primary):
+                raise incomplete("主数据库不是直接的常规文件，可能是链接或重解析点。")
             # SQLite accepts a zero-byte file as a new database. Don't let
             # initialization turn a partial restore into an empty workbench.
-            if stat.S_ISREG(primary.st_mode) and primary.st_size == 0:
+            if primary.st_size == 0:
                 raise incomplete("主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。")
             return
         for suffix in (".service-lock", "-wal", "-shm", "-journal"):
@@ -901,17 +928,14 @@ def main(argv=None):
         base = os.environ.get("LOCALAPPDATA")
         if not base or not Path(base).is_absolute():
             raise RuntimeError("找不到当前 Windows 用户的数据目录。")
-        data = Path(base) / "Dottttt" / "data"
+        vendor = Path(base) / "Dottttt"
+        data = vendor / "data"
         # Discover the ordinary path without creating it. A failed attempt to
-        # bind our port must leave an empty profile genuinely empty.
-        try:
-            data.lstat()
-        except FileNotFoundError:
-            first_ordinary_data = True
-        else:
-            first_ordinary_data = False
-            if not data.is_dir():
-                raise ValueError("本机数据路径不是目录。未修改已有文件。")
+        # bind our port must leave an empty profile genuinely empty. Don't
+        # follow a static redirect at either observed app directory.
+        first_ordinary_data = not (_ordinary_direct_directory(vendor)
+                                   and _ordinary_direct_directory(data))
+        if not first_ordinary_data:
             _check_ordinary_database_companions(data)
         prefs = LocalModelPreferences(data)
         if first_ordinary_data and args.model is None and args.model_url is None:

@@ -3,6 +3,8 @@ from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
+import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -60,6 +62,114 @@ class PersonalRecovery(unittest.TestCase):
         os.link(self.source, self.home / "second-name")
         with self.assertRaises(ValueError):
             flow.inspect(self.source, self.target)
+
+    def _observe_source_opens(self, *, exchange=None):
+        # Only the synthetic source leaf in this test's own private directory.
+        # The child opens a nonblocking FIFO writer (never writes bytes). It
+        # succeeds only if the kernel has a live data-bearing read endpoint.
+        genuine = os.open
+        parent = self.source.parent.stat()
+        opened_fifo, exchanged = [], []
+        paths = self.source, self.home / "saved-original.sqlite"
+        def observed(name, flags, *args, **kwargs):
+            directory = kwargs.get("dir_fd")
+            source = name == flow._MAIN and directory is not None and os.path.samestat(os.fstat(directory), parent)
+            proc_inode = isinstance(name, str) and name.startswith("/proc/self/fd/")
+            if exchange is not None and not exchanged and ((exchange == "leaf" and source)
+                    or (exchange == "pinned" and proc_inode)):
+                paths[0].rename(paths[1])
+                os.mkfifo(paths[0], 0o600)
+                exchanged.append(True)
+            fd = genuine(name, flags, *args, **kwargs)
+            if ((source or proc_inode) and stat.S_ISFIFO(os.fstat(fd).st_mode)
+                    and os.path.samestat(os.fstat(fd), self.source.stat()) and not flags & os.O_PATH):
+                witness = r"""
+import errno, os, sys
+try:
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+except OSError as exc:
+    raise SystemExit(3 if exc.errno == errno.ENXIO else 4)
+else:
+    os.close(fd)  # no bytes written
+    raise SystemExit(0)
+"""
+                child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", witness, str(self.source)],
+                                       capture_output=True, timeout=4)
+                opened_fifo.append(child.returncode)
+            return fd
+        return observed, opened_fifo, exchanged
+
+    def test_never_acquires_data_endpoint_for_selected_fifo(self):
+        self.source.unlink()
+        os.mkfifo(self.source, 0o600)
+        observe, opened, _ = self._observe_source_opens()
+        with patch.object(os, "open", new=observe), self.assertRaises(ValueError):
+            flow.inspect(self.source, self.target)
+        self.assertEqual(opened, [], "backup refused only after acquiring a real FIFO data-reader")
+        self.assertTrue(stat.S_ISFIFO(self.source.stat().st_mode))
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_leaf_swapped_before_data_open_never_acquires_replacement_fifo(self):
+        original = self.source.read_bytes()
+        observe, opened, exchanged = self._observe_source_opens(exchange="leaf")
+        with patch.object(os, "open", new=observe), self.assertRaises(ValueError):
+            flow.inspect(self.source, self.target)
+        self.assertEqual(exchanged, [True], "fixture did not exercise real replacement")
+        self.assertEqual(opened, [], "backup acquisition opened the substituted FIFO for data")
+        self.assertTrue(stat.S_ISFIFO(self.source.stat().st_mode))
+        self.assertEqual((self.home / "saved-original.sqlite").read_bytes(), original)
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_after_inode_pin_source_replaced_no_recovery_or_fallback(self):
+        original = self.source.read_bytes()
+        observe, opened, exchanged = self._observe_source_opens(exchange="pinned")
+        with patch.object(os, "open", new=observe):
+            self.assertFalse(self.copy(confirmed=True), "pathname-only fallback recovered despite replacement")
+        self.assertEqual(exchanged, [True], "did not reach pinned reader boundary")
+        self.assertEqual(opened, [])
+        self.assertTrue(stat.S_ISFIFO(self.source.stat().st_mode))
+        self.assertEqual((self.home / "saved-original.sqlite").read_bytes(), original)
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_unavailable_inode_pin_never_falls_back_to_path_read(self):
+        genuine = os.open
+        parent = self.source.parent.stat()
+        calls = []
+        def deny(name, flags, *args, **kwargs):
+            directory = kwargs.get("dir_fd")
+            if name == flow._MAIN and directory is not None and os.path.samestat(os.fstat(directory), parent):
+                calls.append(flags)
+                if flags & os.O_PATH:
+                    raise OSError("synthetic inode pin unavailable")
+            return genuine(name, flags, *args, **kwargs)
+        before = self.state(self.source)
+        with patch.object(os, "open", new=deny):
+            self.assertFalse(self.copy(confirmed=True), "path read fallback silently wrote new workspace")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0] & os.O_PATH)
+        self.assertEqual(self.state(self.source), before)
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_unavailable_proc_fd_reopen_refuses_without_path_data_read(self):
+        genuine = os.open
+        parent = self.source.parent.stat()
+        flags_seen, proc_seen = [], []
+        def deny(name, flags, *args, **kwargs):
+            directory = kwargs.get("dir_fd")
+            if name == flow._MAIN and directory is not None and os.path.samestat(os.fstat(directory), parent):
+                flags_seen.append(flags)
+            if isinstance(name, str) and name.startswith("/proc/self/fd/"):
+                proc_seen.append(name)
+                raise OSError("synthetic proc-fd reopen unavailable")
+            return genuine(name, flags, *args, **kwargs)
+        before = self.state(self.source)
+        with patch.object(os, "open", new=deny):
+            self.assertFalse(self.copy(confirmed=True), "missing proc-fd reopen caused an unsafe fallback")
+        self.assertEqual(len(proc_seen), 1)
+        self.assertEqual(len(flags_seen), 1)
+        self.assertTrue(flags_seen[0] & os.O_PATH)
+        self.assertEqual(self.state(self.source), before)
+        self.assertEqual(list(self.target.parent.iterdir()), [])
 
     def test_collision_never_replaces_even_empty_target(self):
         publish = flow._publish
