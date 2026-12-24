@@ -237,7 +237,7 @@ def exercise(folder, scenario):
 
         try:
             with patch.object(AssistantAPI,"request",observed):
-                case.run_app(folder/"fixture.sqlite",driver)
+                case.run_app(folder/"fixture.sqlite",driver, discard_verified_text=True)
         finally:
             release.set()
         with case.assertRaises(BlockingIOError):

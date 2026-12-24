@@ -1222,13 +1222,16 @@ class AssistantStore:
         with self._tx():
             return self._reminder_receipt_locked(ident)
 
-    def reminders(self):
-        with self._tx():
-            return self._rows("""SELECT r.id,r.text,r.created_at,r.due_at,
+    def _reminders_locked(self):
+        return self._rows("""SELECT r.id,r.text,r.created_at,r.due_at,
                 CASE WHEN c.reminder_id IS NULL THEN r.state ELSE 'cancelled' END AS state,
                 c.cancelled_at FROM assistant_reminders r
                 LEFT JOIN assistant_reminder_cancellations c ON c.reminder_id=r.id
                 ORDER BY r.due_at,r.rowid""")
+
+    def reminders(self):
+        with self._tx():
+            return self._reminders_locked()
 
     def cancel_reminder(self, id):
         with self._tx(True):
@@ -1289,12 +1292,27 @@ class AssistantStore:
             self._one("threads", thread_id)
             return self._unread_reminders(thread_id)
 
+    def _alerts_locked(self):
+        reminders = self._unread_reminders()
+        tasks = self._rows("SELECT * FROM assistant_task_alerts WHERE state='unread' ORDER BY rowid DESC")
+        return sorted(reminders + tasks, key=lambda row: row["created_at"], reverse=True)
+
     def alerts(self):
         """Return visible alerts; dismissed alerts remain durable but are excluded."""
         with self._tx():
-            reminders = self._unread_reminders()
-            tasks = self._rows("SELECT * FROM assistant_task_alerts WHERE state='unread' ORDER BY rowid DESC")
-            return sorted(reminders + tasks, key=lambda row: row["created_at"], reverse=True)
+            return self._alerts_locked()
+
+    def notification_snapshot(self):
+        """One read-only view of local notices and their plan/source rows.
+
+        A concurrent due tick or follow-up completion can advance these rows
+        together. Independent overview transactions would mix their earlier
+        unread notices with later fired/completed source state. Do not tick,
+        dismiss, replay or reserve a writer in this read.
+        """
+        with self._tx():
+            return {"alerts": self._alerts_locked(), "reminders": self._reminders_locked(),
+                    "followups": self._followups_locked()}
 
     def dismiss(self, id):
         id = field(id, 128)
@@ -1307,10 +1325,13 @@ class AssistantStore:
             return self._db.execute("""UPDATE assistant_alerts SET state='dismissed'
                 WHERE id=? AND state='unread'""", (id,)).rowcount == 1
 
+    def _followups_locked(self):
+        return self._rows("""SELECT * FROM assistant_followups
+                ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, rowid DESC""")
+
     def followups(self):
         with self._tx():
-            return self._rows("""SELECT * FROM assistant_followups
-                ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, rowid DESC""")
+            return self._followups_locked()
 
     @staticmethod
     def _followup_request_id(value):

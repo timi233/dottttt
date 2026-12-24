@@ -18,6 +18,7 @@ const NOTICE = {
   checking: ['正在检查连接', '核对这台设备和电脑选定的会话。'],
   unavailable: ['未获得续聊权限', '这台手机暂不能发消息，也看不到电脑上的会话。'],
   ready: ['已核对当前会话', '可以发消息。其他会话和附件不会出现在这里。'],
+  returnPending: ['连接待重新核对', '仍可编辑本页输入。发送前会重新核对原会话，不会自动发送。'],
   recoverable: ['上一条回复可取回', '仍是你在电脑获准的对话。点「找回上一条」才会读取，不会重发。'],
   offline: ['暂时联系不上电脑', '先确认电脑上的私有服务已启动。如果刚重启，请使用电脑给你的最新地址。'],
   unsent: ['消息没有发出', '草稿还在本页。确认连接恢复后，再手动点「发送」。刷新或断开此页会清除草稿。'],
@@ -82,10 +83,12 @@ const secure = secureLink && canContinueInBrowser;
 const startupUnavailable = secureLink ? 'unsupported' : 'insecure';
 
 let link = null, previous = null, probe = null, pendingRestore = null;
+let connectionState = null, directBackground = 0;
 const notPaired = () => ({status: 'denied'});
 const offline = () => ({status: 'offline'});
 
 function render(state) {
+  connectionState = state;
   const [label, message] = NOTICE[state];
   title.textContent = label;
   const coordinatorCopy = {
@@ -999,6 +1002,7 @@ async function connect(expectedThread = null) {
   if (!secure || probe) return;
   if (link) return reset('closed');
   const checking = new AbortController();
+  const startedBefore = directBackground;
   probe = checking;
   render('checking');
   const result = await bootstrap(checking.signal);
@@ -1019,7 +1023,10 @@ async function connect(expectedThread = null) {
     composer.disconnect({revoked: true});
   }
   previous = scope(result);
-  const current = {thread: result.thread, generation: result.generation, send: result.send,
+  // Even a valid initial receipt may have been minted before a background
+  // interval. Do not advertise fresh readiness or reuse SEND after returning.
+  const mustRecheck = !coordinated && (document.hidden || startedBefore !== directBackground);
+  const current = {thread: result.thread, generation: result.generation, send: mustRecheck ? null : result.send,
                    reply: result.reply, ack: result.ack, recovering: result.recoverable,
                    capability: Object.freeze(Object.create(null)), operation: null, onRevoke: null};
   link = current;
@@ -1042,6 +1049,9 @@ async function connect(expectedThread = null) {
   if (result.recoverable !== null) {
     if (composer.offerRecovery(result.recoverable.operation_id)) render('recoverable');
     else reset('unavailable', true);
+  } else if (mustRecheck) {
+    composer.requireScopeCheck();
+    render('returnPending');
   } else render('ready');
 }
 
@@ -1085,6 +1095,18 @@ document.addEventListener('visibilitychange', () => {
     pendingRestore = null;
     reset('closed');
     return;
+  }
+  if (!coordinated && document.hidden) {
+    directBackground += 1;
+    // A normal app switch is not a new consent or SEND. Keep the first,
+    // in-memory draft, but retire its idle SEND proof and truthful status.
+    // The existing explicit SEND preflight will make one empty scope check;
+    // never send or poll here, and never alter an already dispatched turn.
+    if (link && !link.operation && connectionState === 'ready') {
+      link.send = null;
+      composer.requireScopeCheck();
+      render('returnPending');
+    }
   }
   restoreVisiblePage();
 });

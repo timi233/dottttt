@@ -119,7 +119,7 @@ class NoticeAttachmentReturn(unittest.TestCase):
 
         with patch.object(AssistantAPI, "request", observe), patch(
                 "assistant_desktop.webbrowser.open", side_effect=lambda url, **kw: opened.append(url) or True):
-            desktop.run_app(db, driver)
+            desktop.run_app(db, driver, discard_verified_text=True)
         with local_app(db) as port:
             self.assertEqual([r["state"] for r in fixture.call(port, "/api/assistant")[1]["alerts"]],
                              ["unread", "unread"])

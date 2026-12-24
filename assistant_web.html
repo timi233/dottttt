@@ -44,10 +44,15 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
+<section id="taskLinkRecoveryTray" class="proposal-tray" aria-labelledby="taskLinkRecoveryTitle" hidden>
+<h3 id="taskLinkRecoveryTitle" tabindex="-1">待核对的任务关联 <span id="taskLinkRecoveryCount" class="meta"></span></h3>
+<p class="meta">本标签仅保留原任务和会话编号及摘要，不会自动核对或重新关联。选择一条可查看原任务并只读核对。</p>
+<ul id="taskLinkRecoveryList" class="proposal-list"></ul>
+</section>
 <section id="taskAttachTray" class="proposal-tray" aria-labelledby="taskAttachTitle" hidden>
-<h3 id="taskAttachTitle">关联附件任务</h3><p id="taskAttachPreview" class="meta wrap"></p><p id="taskAttachThread" class="meta wrap"></p>
+<h3 id="taskAttachTitle" tabindex="-1">关联附件任务</h3><p id="taskAttachPreview" class="meta wrap"></p><p id="taskAttachThread" class="meta wrap"></p>
 <p id="taskAttachStatus" class="meta" role="status"></p>
-<div class="line"><button id="taskAttachConfirm" type="button" disabled>确认关联当前会话</button><button id="taskAttachCancel" class="quiet" type="button">取消</button></div>
+<div class="line"><button id="taskAttachConfirm" type="button" disabled>确认关联当前会话</button><button id="taskAttachCancel" class="quiet" type="button">取消</button><button id="taskAttachBack" class="quiet" type="button" hidden>返回待核对列表</button></div>
 </section>
 <div class="messages" id="messages" aria-label="会话历史" tabindex="0"></div>
 <section id="linkedTaskTray" class="proposal-tray" aria-labelledby="linkedTaskTitle" hidden>
@@ -187,7 +192,8 @@ function writeTaskLinkPointers(skip=null){
 }
 const initialAttachPointer=taskLinkPointers.get(initialAttach);
 let attachCandidate=initialAttach, attachTask=null, attachBusy=false,
- attachAttempt=initialAttachPointer?{...initialAttachPointer,restored:true}:null,confirmedAttachReceipt=null;
+ attachAttempt=initialAttachPointer?{...initialAttachPointer,restored:true}:null,confirmedAttachReceipt=null,
+ attachPreviewRevision=0,taskLinkRecoveryKey='';
 const trackedLabels={pending:'消息已保存，尚未开始回复。',running:'本机正在生成回复，暂不需要重试。',failed:'消息已保存，但没有生成回复。',unknown:'消息已保存，没能确认是否生成回复。',expired:'这条回复已过恢复期限。',superseded:'这之后已有新消息，不再把旧回复插到后面。'};
 const deciding=new Set();
 const uncheckedProposals=new Map();
@@ -738,7 +744,7 @@ $('chatResumeSubmit').onclick=async()=>{
 };
 function taskLinkStartProblem(){
  if(!taskLinkStorage.usable)return '浏览器无法可靠保留关联核对编号；本标签不会发出新的关联请求。';
- if(taskLinkPointers.size>=taskLinkLimit)return '待核对关联已达上限；请从原任务页面只读核对已有编号。';
+ if(taskLinkPointers.size>=taskLinkLimit)return '待核对关联已达上限；可取消此预览，返回待核对列表只读核对已有编号。';
  if(state.ready&&!isTaskId(state.memory_create_epoch))return '尚未核实本机服务；请刷新后确认。未发出关联请求。';
  return '';
 }
@@ -751,10 +757,51 @@ async function matchedTaskLinkPreview(attempt,task){
  if(!task||task.id!==attempt.task||!validDigest(attempt.digest))return false;
  try{return await reviewDigest(JSON.stringify(taskLinkProjection(attempt,task)))===attempt.digest}catch{return false}
 }
+function paintTaskLinkRecovery(){
+ const tray=$('taskLinkRecoveryTray'),list=$('taskLinkRecoveryList');
+ tray.hidden=!taskLinkPointers.size||!!attachCandidate;
+ $('taskLinkRecoveryCount').textContent='('+taskLinkPointers.size+')';
+ if(tray.hidden){if(!taskLinkPointers.size){list.replaceChildren();taskLinkRecoveryKey=''}return}
+ // Only the already loaded same-epoch conversation label is displayable.
+ // Never fetch task bodies or original links simply to render this list.
+ const rows=[...taskLinkPointers.values()].map(item=>({item,title:originalAttachTitle(item),
+  changed:state.ready&&item.epoch!==state.memory_create_epoch}));
+ const key=JSON.stringify([state.ready,attachBusy,rows]);if(key===taskLinkRecoveryKey)return;taskLinkRecoveryKey=key;
+ const focused=list.contains(document.activeElement)?document.activeElement.dataset.taskLinkRecovery:null;
+ list.replaceChildren();
+ for(const {item,title,changed} of rows){
+  const row=tag('li',null,'proposal-card');
+  row.append(tag('p','任务编号：'+item.task,'meta wrap'),tag('p','原会话：'+title,'wrap'));
+  if(changed)row.append(tag('small','本机服务已经变化，不能推断原工作区的关联。','meta'));
+  const open=btn('查看原任务核对',()=>openTaskLinkRecovery(item.task,open));
+  open.dataset.taskLinkRecovery=item.task;
+  open.setAttribute('aria-label','查看任务 '+item.task+' 的原会话关联核对');
+  open.setAttribute('aria-controls','taskAttachTray');
+  open.disabled=!state.ready||attachBusy;row.append(open);list.append(row);
+ }
+ if(focused){const next=Array.from(list.querySelectorAll('button')).find(button=>button.dataset.taskLinkRecovery===focused);
+  if(next&&!next.disabled)next.focus({preventScroll:true});else $('taskLinkRecoveryTitle').focus({preventScroll:true})}
+}
+function openTaskLinkRecovery(id,button){
+ const item=taskLinkPointers.get(id);
+ if(attachCandidate||attachBusy||!state.ready||!item)return;
+ const focused=document.activeElement===button;
+ attachCandidate=id;attachTask=null;attachAttempt={...item,restored:true,recoveryOpened:true};
+ paintTaskAttach();
+ if(state.memory_create_epoch!==item.epoch){
+  $('taskAttachStatus').textContent='本机服务已经变化，本标签无法确认原工作区的关联。未发出请求。';
+ }else void prepareTaskAttach(id); // Only this explicit opening reads the task preview.
+ if(focused)$('taskAttachTitle').focus({preventScroll:true});
+}
 function paintTaskAttach(){
  $('taskAttachTray').hidden=!attachCandidate;
- $('taskAttachPreview').textContent=attachTask?(attachAttempt?.restored?'当前任务预览（原摘要待核对）：':'待关联：')+attachTask.instruction:'';
  const thread=state.threads.find(t=>idOf(t)===active),attempt=attachAttempt,blocked=taskLinkStartProblem();
+ if(attempt?.recoveryOpened&&state.ready&&attempt.epoch!==state.memory_create_epoch){
+  attachTask=null;
+  if(!$('taskAttachStatus').textContent.includes('本机服务已经变化'))
+   $('taskAttachStatus').textContent='本机服务已经变化，旧任务预览不再适用。仍保留原核对编号。';
+ }
+ $('taskAttachPreview').textContent=attachTask?(attachAttempt?.restored?'当前任务预览（原摘要待核对）：':'待关联：')+attachTask.instruction:'';
  $('taskAttachThread').textContent=attempt?'原会话：'+originalAttachTitle(attempt)+' · '+attempt.thread.slice(0,8)+
   '。不会改绑到其他会话。'+(state.ready&&attempt.epoch!==state.memory_create_epoch?' 本机服务已经变化，不能推断原工作区结果。':''):
   thread?'当前会话：'+threadTitle(thread)+' · '+active.slice(0,8)+'。关联后不能改绑。':'请先选择或新建要关联的会话。';
@@ -763,21 +810,26 @@ function paintTaskAttach(){
  // An unresolved link cannot be dismissed as a cancellation. A same-tab
  // reload of this task restores read-only custody, not authority to resend.
  $('taskAttachCancel').disabled=attachBusy||!!attempt;
+ const canPark=!!attempt&&validDigest(attempt.digest)&&taskLinkPointers.get(attempt.task)?.digest===attempt.digest;
+ $('taskAttachBack').hidden=!canPark;$('taskAttachBack').disabled=attachBusy||!canPark;
  if(attachCandidate&&!attempt&&blocked)$('taskAttachStatus').textContent=blocked;
+ paintTaskLinkRecovery();
 }
 function clearTaskAttach(){
- attachCandidate=null;attachTask=null;attachAttempt=null;$('taskAttachStatus').textContent='';
+ ++attachPreviewRevision;attachCandidate=null;attachTask=null;attachAttempt=null;$('taskAttachStatus').textContent='';
  if(initialAttach&&location.hash==='#attach='+initialAttach)history.replaceState(history.state,'',location.pathname+location.search);
  paintTaskAttach();
 }
 async function prepareTaskAttach(id){
  if(!isTaskId(id))return;
+ const revision=++attachPreviewRevision,recoveryEpoch=attachAttempt?.recoveryOpened?attachAttempt.epoch:null,
+  current=()=>attachCandidate===id&&revision===attachPreviewRevision&&(!recoveryEpoch||state.memory_create_epoch===recoveryEpoch);
  paintTaskAttach();$('taskAttachStatus').textContent='正在核对本机任务…';
  try{
   const response=await fetch('/api/tasks/'+id,{cache:'no-store'});
   if(!response.ok)throw Error();
   const row=await response.json();
-  if(attachCandidate!==id)return;
+  if(!current())return;
   // Manual collection has a legitimate null expected count, including
   // after sealing. Zero remains the separate text/model-only task.
   if(row?.batch_id!==id||row.source==='feishu'||!(row.expected===null||Number.isInteger(row.expected)&&row.expected>0)||typeof row.instruction!=='string'||
@@ -785,13 +837,23 @@ async function prepareTaskAttach(id){
   attachTask={id,instruction:row.instruction.slice(0,180),fullInstruction:row.instruction,expected:row.expected,source:row.source??null};
   $('taskAttachStatus').textContent=attachAttempt?'关联尚未确认。本标签刷新后仅保留原编号和摘要，只读核对原会话，不会重新关联或改绑。':'请核对任务和当前会话，再确认。';
  }catch{
-  if(attachCandidate===id)$('taskAttachStatus').textContent=attachAttempt?'未能核实原任务预览；原关联仍待核对，不会重新关联。':'未能核对这个本机附件任务，请从任务页重新打开。';
+  if(current())$('taskAttachStatus').textContent=attachAttempt?'未能核实原任务预览；原关联仍待核对，不会重新关联。':'未能核对这个本机附件任务，请从任务页重新打开。';
  }
- if(attachCandidate===id)paintTaskAttach();
+ if(current())paintTaskAttach();
 }
 $('taskAttachCancel').onclick=()=>{
  if(attachAttempt||attachBusy)return;
  clearTaskAttach();
+};
+$('taskAttachBack').onclick=()=>{
+ const attempt=attachAttempt;
+ if(attachBusy||!attempt||!validDigest(attempt.digest)||taskLinkPointers.get(attempt.task)?.digest!==attempt.digest)return;
+ const focused=$('taskAttachBack')===document.activeElement;
+ // Park only the visible read-only card. Keep its exact stored pointer.
+ // No sessionStorage write/removal and no association request.
+ clearTaskAttach();
+ if(focused){const button=Array.from($('taskLinkRecoveryList').querySelectorAll('button')).find(x=>x.dataset.taskLinkRecovery===attempt.task);
+  (button||$('taskLinkRecoveryTitle')).focus({preventScroll:true})}
 };
 function acceptTaskAttach(attempt,reading){
  if(attachAttempt!==attempt||attachCandidate!==attempt.task||state.memory_create_epoch!==attempt.epoch||

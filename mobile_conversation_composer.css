@@ -104,8 +104,8 @@
 .mc-status p{margin-top:4px;color:#4a5d51;font-size:.81rem}
 .mc-light{width:8px;height:8px;flex:none;background:#697e71;border-radius:50%}
 .mc-shell:is([data-phase="ready"],[data-phase="done"]) .mc-light{background:#347457}
-.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="queued"],[data-phase^="relay_"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-status{background:var(--mc-warm)}
-.mc-shell:is([data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="queued"],[data-phase^="relay_"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-light{background:#8a581f}
+.mc-shell:is([data-phase="scope_pending"],[data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="queued"],[data-phase^="relay_"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-status{background:var(--mc-warm)}
+.mc-shell:is([data-phase="scope_pending"],[data-phase="unsent"],[data-phase="sending"],[data-phase="waiting"],[data-phase="queued"],[data-phase^="relay_"],[data-phase="read_interrupted"],[data-phase="checking"],[data-phase="uncertain"],[data-phase="offline"],[data-phase="model_unavailable"]) .mc-light{background:#8a581f}
 .mc-shell[data-phase="revoked"] .mc-light{background:#855644}
 .mc-help-panel{border-top:1px solid #e4ebe4;margin:.65rem 0 0}
 .mc-help-panel summary{cursor:pointer;min-height:44px;padding:.53rem .15rem;font-size:.84rem;font-weight:690;color:#28553e}

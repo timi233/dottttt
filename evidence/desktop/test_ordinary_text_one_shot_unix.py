@@ -159,7 +159,7 @@ class OrdinaryOneShot(unittest.TestCase):
         self.assertEqual((thread, n, digest), (self.a, 1, 32))
         return op, state
 
-    def run_stock(self, scenario):
+    def run_stock(self, scenario, *, discard_verified_text=False):
         # Only observe/schedule clicks on the actual app after its constructor;
         # main() still creates all services/controls/permissions itself.
         real_window, problem, done = unix_launcher._window, [], []
@@ -184,10 +184,24 @@ class OrdinaryOneShot(unittest.TestCase):
                         root.after(15, callback)
                 except StopIteration:
                     done.append(True)
-                    root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                    if discard_verified_text:
+                        # The scenario intentionally keeps unsubmitted or
+                        # uncertain text. Choose explicit discard only now.
+                        seen = []
+                        def discard(title, message, **kw):
+                            self.assertEqual(title, "确认退出本机服务")
+                            self.assertIn("文字输入", message)
+                            self.assertEqual(kw["default"], "no")
+                            seen.append(True)
+                            return True
+                        with patch("tkinter.messagebox.askyesno", new=discard):
+                            root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                        self.assertEqual(seen, [True])
+                    else:
+                        root.tk.call(root.protocol("WM_DELETE_WINDOW"))
                 except Exception:
                     problem.append(format_exc())
-                    root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                    root.quit()  # failed fixture cleanup, not asserted owner close
             advance_ref = ref(advance)
             root.after(50, advance)
             return app
@@ -289,7 +303,7 @@ class OrdinaryOneShot(unittest.TestCase):
             self.assertEqual(app.history.get("1.0","end-1c").count(ANSWER),1)
             self.assertEqual(self.rows(),[(self.a,"user",OLD),(self.a,"user",QUESTION),(self.a,"assistant",ANSWER)])
             self.assertEqual(self.receipt()[1],"complete")
-        self.run_stock(scenario)
+        self.run_stock(scenario, discard_verified_text=True)
         self.assertEqual(len(self.peer.requests),1)
 
     def test_dropped_ack_restart_is_read_only(self):
@@ -304,7 +318,7 @@ class OrdinaryOneShot(unittest.TestCase):
             yield self.peer.received.is_set
             self.check_request(preview)
             yield lambda: self.receipt()[1]=="unknown"
-        self.run_stock(first)
+        self.run_stock(first, discard_verified_text=True)
         op,state=self.receipt()
         self.assertEqual(state,"unknown")
         def reopened(app):
@@ -366,7 +380,7 @@ class OrdinaryOneShot(unittest.TestCase):
             yield lambda: self.peer.first_lines == [b""]
         try:
             with patch.object(HTTPConnection,"connect",after_tcp):
-                self.run_stock(scenario)
+                self.run_stock(scenario, discard_verified_text=True)
         finally:
             release.set()
         deadline=monotonic()+3

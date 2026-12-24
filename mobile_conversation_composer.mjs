@@ -14,7 +14,7 @@ const STATES = new Set(['pending', 'running', 'complete', 'failed', 'unknown', '
 // A local transport-only sentinel: JSON returned by the server must never
 // convert a potentially delivered message into an editable, fresh operation.
 export const SEND_NOT_STARTED = Symbol('preflight stopped before submit');
-const WRITABLE = new Set(['ready', 'unsent']);
+const WRITABLE = new Set(['ready', 'scope_pending', 'unsent']);
 const CAN_CHECK = new Set(['waiting', 'relay_resume', ...RELAY_PENDING, 'relay_read_interrupted', 'uncertain', 'offline', 'read_interrupted']);
 const CAN_RETRY = new Set(['uncertain','offline','model_unavailable']);
 // An unavailable browser still mounts a locked, inert composer shell.
@@ -55,6 +55,7 @@ const COPY = Object.freeze({
   locked: ['尚未连接', '请在桌面为这台设备配对，并允许它在当前对话续聊。'],
   revoked: ['连接已断开', '本页的输入和回复已清除。请在桌面重新确认后再继续。'],
   ready: ['可以续聊', '你的下一条消息会接在当前对话里，不会另开新会话。'],
+  scope_pending: ['发送前核对', '仍可编辑本页内容。点发送后先核对原会话，权限通过才会提交。'],
   unsent: ['草稿未发送', '内容仍留在本页。确认可发送后，请手动点「发送」。'],
   sending: ['正在提交', '请稍等。重复按发送不会再提交一次。'],
   relay_resume: ['上一条回复可取回', '只取回同一条回复，不会重新发送。'],
@@ -171,6 +172,15 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
       return false;
     }
     phase = 'ready';
+    emit();
+    return true;
+  }
+
+  // Trusted shell presentation only. Keep the existing draft/editor and
+  // normal submit path; the transport still owns every authorization check.
+  function requireScopeCheck() {
+    if (destroyed || phase !== 'ready' || !link || operation || inFlight) return false;
+    phase = 'scope_pending';
     emit();
     return true;
   }
@@ -334,7 +344,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
     disconnect();
   }
 
-  return Object.freeze({ connect, disconnect, writeDraft, send, offerRecovery, checkReply, retry, newMessage,
+  return Object.freeze({ connect, disconnect, requireScopeCheck, writeDraft, send, offerRecovery, checkReply, retry, newMessage,
     recoverDraft, clearPreviousReply, destroy, getView });
 }
 
@@ -568,7 +578,8 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     const hint = view.draftIssue === 'length' ? '消息超过 ' + MAX_INPUT + ' 字，请缩短后再发送。'
       : view.draftIssue ? '消息包含无效字符，请修改后再发送。'
       : held ? '只能查看和选择原文，不能在本次审核下重新发送。'
-      : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。' : defaultHelp;
+      : view.phase === 'unsent' ? '未发送 · 草稿只留在本页，离开或断开后会清除。'
+      : view.phase === 'scope_pending' ? '发送前重新核对原会话，草稿只留在本页。' : defaultHelp;
     if (elements.help.textContent !== hint) elements.help.textContent = hint;
     elements.check.hidden = !CAN_CHECK.has(view.phase);
     const checkText = view.recovering ? '找回上一条' : '查看回复';
@@ -657,6 +668,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
   doc.addEventListener('visibilitychange', hideReference);
   return Object.freeze({
     connect: machine.connect,
+    requireScopeCheck: machine.requireScopeCheck,
     offerRecovery: machine.offerRecovery,
     disconnect: machine.disconnect,
     destroy() {

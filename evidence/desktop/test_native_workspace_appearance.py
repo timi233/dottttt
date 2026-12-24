@@ -18,7 +18,7 @@ def luminance(root, color):
 
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "isolated Linux desktop")
 class NativeWorkspaceAppearance(unittest.TestCase):
-    def launch(self, drive, *, gtk_theme="", palette=None):
+    def launch(self, drive, *, gtk_theme="", palette=None, discard_verified_text=False):
         from tkinter import ttk
         factory = unix_launcher._tk
         def make():
@@ -29,7 +29,7 @@ class NativeWorkspaceAppearance(unittest.TestCase):
             return tk, root
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"GTK_THEME": gtk_theme}), \
                 patch.object(unix_launcher, "_tk", make):
-            native.OrdinaryMemoryNative().run_app(Path(directory)/"test.sqlite", drive)
+            native.OrdinaryMemoryNative().run_app(Path(directory)/"test.sqlite", drive, discard_verified_text=discard_verified_text)
 
     def test_real_contrast_focus_and_runtime_system_theme(self):
         from tkinter import ttk
@@ -65,7 +65,7 @@ class NativeWorkspaceAppearance(unittest.TestCase):
                 self.assertIsNone(app.chat_id)
                 return True
             return False
-        self.launch(check)
+        self.launch(check, discard_verified_text=True)
 
     def test_high_contrast_request_and_dark_system_palette_are_not_overridden(self):
         def check(app):

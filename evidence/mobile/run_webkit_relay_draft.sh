@@ -18,6 +18,7 @@ case "${1:-relay-draft}" in
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   fresh-followup) module=evidence.mobile.test_fresh_followup_webkit ;;
+  first-draft-return) module=evidence.mobile.test_first_draft_return_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;

@@ -67,7 +67,7 @@ class ChatListContinuity(unittest.TestCase):
                 return True
             step += 1
             return False
-        native.OrdinaryMemoryNative().run_app(self.db, driver)
+        native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
 
     def test_browsing_other_rows_does_not_snap_back_on_snapshot(self):
         step = 0
@@ -95,4 +95,4 @@ class ChatListContinuity(unittest.TestCase):
                 return True
             step += 1
             return False
-        native.OrdinaryMemoryNative().run_app(self.db, driver)
+        native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)

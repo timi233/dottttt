@@ -100,6 +100,27 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(launcher._database(self.root/"new.sqlite"),self.root/"new.sqlite")
         self.assertEqual(list(self.root.iterdir()),[self.db])
 
+    def test_owned_backend_storage_errors_use_fixed_advice_without_guessing_or_leaking(self):
+        class PortUnavailable(Exception):
+            pass
+        for code, expected in (
+                (sqlite3.SQLITE_CANTOPEN, launcher._WORKSPACE_STORAGE),
+                (sqlite3.SQLITE_READONLY | (3 << 8), launcher._WORKSPACE_STORAGE),
+                (sqlite3.SQLITE_BUSY, launcher._WORKSPACE_LOCKED),
+                (sqlite3.SQLITE_CORRUPT, "SQLite 无法读取该数据文件；未重置数据。请先停止其他实例并完整备份。"),
+                (sqlite3.SQLITE_IOERR, None)):
+            with self.subTest(code=code):
+                error = sqlite3.OperationalError("synthetic private path should not be displayed")
+                error.sqlite_errorcode = code
+                def fail(*_args, **_kwargs):
+                    raise error
+                service = launcher._OwnedService(self.db, 0, fail, PortUnavailable)
+                service._run(self.db, 0, fail, PortUnavailable)
+                self.assertTrue(service.finished.is_set())
+                self.assertIsNone(service.server)
+                self.assertEqual(service.error, expected)
+        self.assertFalse(self.db.exists())
+
     def test_missing_tk_has_actionable_diagnostic_before_data_writes(self):
         with patch.dict(sys.modules, {"tkinter": None}):
             code, note = self.run_preflight(self.db)

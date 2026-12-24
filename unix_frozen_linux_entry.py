@@ -7,7 +7,7 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] != "recover-chat":
         from unix_frozen_entry import main as desktop
-        return desktop(args)
+        return (desktop(args, linux_recovery_help=True) if sys.platform == "linux" else desktop(args))
     if args[1:] in (["-h"], ["--help"]):
         print("用法：Dottttt recover-chat --backup /绝对路径/assistant.sqlite "
               "--new-workspace /私有目录/recovered-名称\n只取回确认选择的一段聊天，不会启动助手。")

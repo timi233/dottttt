@@ -75,7 +75,7 @@ class ConversationIntro(unittest.TestCase):
                 return True
             return False
         with TemporaryDirectory() as d:
-            native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit)
+            native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit, discard_verified_text=True)
 
     def test_attachment_only_then_plain_thread_never_paints_the_other_thread(self):
         step, first = 0, None

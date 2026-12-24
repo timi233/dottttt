@@ -2,6 +2,23 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 日常交互、通知和恢复进一步打磨
+
+**本轮集成：** 六路实际问题已局部核验，根全量精确回归 **2240 项、2087 通过、153 条条件或平台跳过、0 失败（512.483 秒）**。根实际 WebKit 关联11/11（53.336秒）、首稿返回1/1（4.518秒）；真非 root 私有 Xorg 安装/冻结入口/恢复64/64（29.569秒）。
+
+- 普通 native 纯文字草稿：实际 Unix launcher 双会话在隐藏 A、当前 B 各有未发普通文字，不含附件，旧窗口关闭无确认，重开两稿均消失，真实仅两次建会话写入。扩展原显式退出门槛，当前输入覆盖缓存，按各会话统计尚未提交或待核对的纯文字、不重复计原附件/未确认批，未建会话亦提示，不展示草稿正文；默认取消，确认期间文本或附件范围变动则不沿用旧批准。实际 X11 取消保持 A/B、嵌套 modal 改文拒旧 Yes、重新明确 Yes 才退出，重开仍不持久化或重发。Windows 原主窗收起保持草稿、仅显式 Stop 确认（Linux Tk 源入口夹具，非目标 Win11）；强制信号/专用模式不变。代理实际31/31+28/28，原 R40 三附件和 launcher 等邻近回归保留，旧夹具终态故意保留草稿时新增明确最终丢弃选择，不修改产品默认。
+- Web 普通对话无 hash 入口：两条真实 A/C 任务关联均已写入仅丢回包，标签内摘要仍保存；从工作台真实「返回对话」进 B 的无 hash 页，旧界面无法发现核对入口。新以本标签摘要 ID、同 epoch 已经加载且确切会话名称作为可见列表；用户明确选择才读取该任务预览，随后另一次明确选择才只读核对原关联。实际两条独立 pointer 逐一 open/park/clear，X11 Return 实际焦点、原 B 草稿不变，3 次明确任务预览、2 次明确原关联 GET、0额外 POST，已提交原 A/C 关联不变。跨服务 epoch 仅旧 ID，不借同名新会话，不主动读取新工作区，点击旧项也 0 GET/POST；已观察服务变化丢弃迟到预览。代理真实 WebKit11/11（51.941秒），原12秒/5秒及容量16、digest规则不变，无跨标签/稳定 workspace 身份承诺。
+- 手机 direct 首次草稿：WebKit 真 GTK 窗口 hide/show 导致实际 visibility change，旧版返回后已撤权仍绿且可编辑，下一 Send 实际403才清掉草稿，未触发模型或泄露历史。新实际后台返回令 idle SEND proof 失效，顶部和 composer 都标「发送前核对」，保留当页可编辑草稿，无自动网络或发送；用户明确点击发送才复用现有空 BOOT，原范围通过才发送。断网保留草稿，撤权/不同范围先拒绝并按现有规则清理，跨后台晚到首次 proof 同样退役；已提交操作和 coordinated 模式不变，不持久化草稿，实际冷重开为空。真 WebKit 五模式通过，首稿4.705秒；真实用户动作输入→切后台返回→手动发送遇空核对回包丢失保留原稿→编辑→手动发送，共一个 SEND/REPLY、一个固定合成 provider、另一会话空；撤权/迟到场景各明确一次空 BOOT403且0 SEND。代理 Node16/16；根独立真实首稿4.737秒和直接网络 Node10/10。不是实际 iPhone。
+- 普通概览提醒和跟进一致性：真实旧 GET 先读 alerts 后停在独立 threads 操作，另一个真实 GET 触发到期，前一个显示 fired 却缺原 alert；另一停机跨过到期后重启产生三个实际通知，首 GET 读旧 alerts，第二请求明确完成跟进 A 后首 GET 显示 done 却仍含旧 unread。新仅 reminders/followups/alerts 用原有 SELECT 在一次真实只读 SQLite snapshot 读；外围 tick、其他字段、配对、权限及原通知写/撤回/已读/调度不变。真实旧2红→新3/3，第三个实际 WAL 独立 writer zero busy_timeout 在读事务期间确切 commit，旧 snapshot 保持 open+unread、随后读 done+无该 notice，未占 writer。代理相邻57/57（24.279秒），停服到期/同名兄弟/完成/已读/重启无重复。不是跨所有概览字段或可选文件监控的原子性。
+- Linux 普通真实只读卷：新合成合法 V3 单文件冷备位于私有 bind-readonly 卷，mode0600/0700满足且实际非root O_RDWR EROFS；旧 staged Linux stock native 启动失败提示重装应用，但已有独立恢复新目录可行。新仅 SQLite primary CANTOPEN/READONLY 归类「工作区存储无法打开或写入」，不猜具体原因，保留原库和所有辅助文件、检查卷目录读写或另处完整可写副本，不删除/覆盖/修改。仅真正 Linux package router 支持 recover-chat 时提示已有帮助命令，独立备份需要明确取回选择/确认；不自动访问/恢复。真实同一 stock UI/实际 help/独立新目录同 ID 正文、原 bytes/mode/单文件目录不变，代理真非root37/37（11.048秒），端口占用、锁和损坏原分类保留。
+- Windows 安装 owner 120秒超时诊断：该次实际根因尚不明。独立真实私有 Tk/WebKit/TLS 发现原直接 page.evaluate fetch Promise 无界（Playwright 8秒动作时限不约束），两条真实已计算403实际 hold；旧请求 8秒后仍 pending，新测试专用同源 POST AbortController 按原8秒中止含完整 body 读取、拒迟回包、不重试，放行后仅旧请求返回403。两独立 BOOT 请求、0额外 SEND/模型/DB 写，真实撤权旧 proof 同原范围且仍新鲜的解析拒绝、正常关闭均保留。新增固定 allowlisted 阶段/20、60、100秒等待标记不打印凭据/路径/正文；父进程原120秒期限及其他8秒门槛不改。代理实际最终10.941秒 witness；仅验收夹具，不宣称 Windows 超时已消失，待真实 Edge 日志。
+
+## 12 月 24 日 aad7e85 后续托管复核
+
+[aad7e85](https://github.com/timi233/dottttt/commit/aad7e85d863582bdc567c179a08de38774b40c0e) 常规最终 **5/8**。[Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/51571292403/job/159390385172) 2117项131跳过0失败（442.642秒），[Arch 源码](https://github.com/timi233/dottttt/actions/runs/51571292403/job/159390385153) 2117项187跳过0失败（443.889秒）。此次 Ubuntu 实际全组完成，不再出现上版 Tk 销毁134。[两套 Linux 安装包](https://github.com/timi233/dottttt/actions/runs/51571292419) 通过。[Mac 源码](https://github.com/timi233/dottttt/actions/runs/51571292403/job/159390384762) 真 arm64 2216项1858通过358跳过0失败（490.217秒）；[冻结 app](https://github.com/timi233/dottttt/actions/runs/51571292376/job/159390385052) 取消无执行步骤，不计本提交冻结包通过。
+
+[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51571292370/job/159390384894) 普通2231项1558通过673跳过零失败（581.560秒），独立旧固定首写候选拒绝变化的 assistant_store.py，未重钉。[Windows 安装](https://github.com/timi233/dottttt/actions/runs/51571292370/job/159390385069) 第12步真实 Edge 手机34/34（163.537秒）、第14步键盘32/32（153.018秒，包括原预览与KBD关联），第15步安装 PYZ/附件真源与浏览器前13组124/124通过。独立 owner+paired browser 子进程实际服务ready 11:14:50 UTC 后至11:16:50触发既有120秒父进程 timeout；无阶段或断言，不能归因为某段真实网络/模型/权限/锁，仍待具体诊断。开发安装包13,248,605字节 SHA-256 `7d2738c3f7c6dd92918c49dfa91d23942f10d68811494709ff4eafd6c83d79de`，未发行，普通 `workspace_not_proved`。尚非真 Win11 ordinary storage、真实 iPhone 续接、真实模型与签名/归档/发行验收。
+
 ## 12 月 24 日 托管失败定位与未定数量任务
 
 **集成验收：** 根实际私有 Tk 草稿退出→历史顺序 11/11（6.955 秒），实际 WebKit 关联10/10（47.766 秒），全量精确复测 **2231 项、2078 通过、153 条平台或条件跳过、0 失败（503.326 秒）**。

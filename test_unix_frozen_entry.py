@@ -271,6 +271,25 @@ class FrozenUnixEntryTests(TestCase):
             self.assertFalse((explicit / "new.sqlite").exists())
             self.assertIn("本机端口已被占用", diagnostics.getvalue())
 
+    def test_storage_failure_uses_safe_dialog_and_only_explicit_linux_router_hint(self):
+        db = self.expected("linux")
+        db.parent.mkdir(mode=0o700, parents=True)
+        self.make_db(db)
+        before = db.read_bytes()
+        def fail(_args):
+            print("启动失败：" + entry.unix_launcher._WORKSPACE_STORAGE, file=sys.stderr)
+            return 1
+        with patch.object(entry.sys, "platform", "linux"), \
+                patch.object(entry.unix_launcher, "main", side_effect=fail):
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled), redirect_stderr(StringIO()):
+                    self.alert.reset_mock()
+                    self.assertEqual(entry.main([], linux_recovery_help=enabled),1)
+                    expected = {"linux_recovery_help": True} if enabled else {}
+                    self.alert.assert_called_once_with("storage", **expected)
+        self.assertEqual(db.read_bytes(),before)
+        self.assertEqual(list(db.parent.iterdir()),[db])
+
     def test_windowed_no_streams_classifies_startup_and_restores_globals_without_logs(self):
         db = self.expected(sys.platform)
         db.parent.mkdir(mode=0o700, parents=True)

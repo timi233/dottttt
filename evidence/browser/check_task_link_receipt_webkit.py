@@ -1,4 +1,5 @@
 """Actual ordinary Workbench -> chat task handoff, local/loopback only."""
+from ctypes import CDLL, c_char_p, c_int, c_uint, c_ulong, c_void_p
 from hashlib import sha256
 import json
 import socket
@@ -11,12 +12,33 @@ from assistant_api import AssistantAPI
 from assistant_desktop import BASE
 from evidence.browser.measure_offline_first_turn_webkit import private_display
 from evidence.browser.test_dashboard_poll_receipt_webkit import DashboardPollWebKit
+from evidence.mobile.run_webkit_relay_draft import bind
 from server import Handler, Workbench
 from test_task_alerts import TaskAlertsTests
 
 
 TASK_LINK_KEY="dottttt.task-link.v1"
 TASK_LINK_KIND="task-link"
+
+
+def press_return(view):
+    # Real authenticated private X11 keyboard activation, no synthetic DOM
+    # key event or external/user display. The runner proves this namespace.
+    gtk,gdk=CDLL("libgtk-3.so.0"),CDLL("libgdk-3.so.0")
+    x,xt=CDLL("libX11.so.6"),CDLL("libXtst.so.6")
+    conn=bind(x,"XOpenDisplay",c_void_p,c_char_p)(None)
+    if not conn:raise RuntimeError("cannot use isolated keyboard display")
+    try:
+        window=bind(gtk,"gtk_widget_get_toplevel",c_void_p,c_void_p)(view)
+        surface=bind(gtk,"gtk_widget_get_window",c_void_p,c_void_p)(window)
+        xid=bind(gdk,"gdk_x11_window_get_xid",c_ulong,c_void_p)(surface)
+        bind(x,"XSetInputFocus",c_int,c_void_p,c_ulong,c_int,c_ulong)(conn,xid,2,0)
+        bind(gtk,"gtk_widget_grab_focus",None,c_void_p)(view)
+        symbol=bind(x,"XKeysymToKeycode",c_uint,c_void_p,c_ulong)(conn,0xff0d)
+        press=bind(xt,"XTestFakeKeyEvent",c_int,c_void_p,c_uint,c_int,c_ulong)
+        if not press(conn,symbol,1,0) or not press(conn,symbol,0,0):raise RuntimeError("private Enter failed")
+        bind(x,"XSync",c_int,c_void_p,c_int)(conn,0)
+    finally:bind(x,"XCloseDisplay",c_int,c_void_p)(conn)
 
 
 class TaskLinkReceipt(DashboardPollWebKit):
@@ -289,7 +311,7 @@ class TaskLinkReceipt(DashboardPollWebKit):
     def test_service_epoch_change_prevents_old_a_receipt_or_later_read_from_confirming(self):
         a,b,task=self.setup_handoff();wb=self.srv.workbench
         original_link,original_get,original_reply=Workbench.link_chat_task,Workbench.chat_task_links,Handler.reply
-        writes=[];reads=[];committed,release=Event(),Event()
+        writes=[];reads=[];task_reads=[];committed,release=Event(),Event()
         def link(owner,thread,payload):
             if owner is wb:writes.append((thread,dict(payload)))
             return original_link(owner,thread,payload)
@@ -297,6 +319,8 @@ class TaskLinkReceipt(DashboardPollWebKit):
             if owner is wb:reads.append(thread)
             return original_get(owner,thread)
         def hold(handler,status,body,html=False):
+            if handler.server is self.srv and handler.command=="GET" and handler.path=="/api/tasks/"+task and status==200:
+                task_reads.append(handler.path)
             if handler.server is self.srv and handler.command=="POST" and handler.path==BASE+"/threads/"+a+"/task-links" and status==200:
                 committed.set()
                 if not release.wait(20):raise AssertionError("old service receipt not released")
@@ -340,7 +364,30 @@ class TaskLinkReceipt(DashboardPollWebKit):
                 self.link_pointer(task,a,old_epoch);self.current_b(b)
                 self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(reads.count(a),before)
                 self.assertEqual([r['task_id'] for r in original_get(wb,a)["tasks"]],[task]);self.assertEqual(original_get(wb,b)["tasks"],[])
-                print("ACTUAL_WEBKIT_TASK_LINK_EPOCH old_receipt_unconfirmed=1 reload_guard=1 no_cross_epoch_read=1 one_post=1 current_b_preserved=1",flush=True)
+                # Plain /assistant recovery in a changed service may expose
+                # old IDs only. Selecting it cannot query a foreign-epoch
+                # task preview, old thread or use a new plain title as proof.
+                self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={task}")
+                self.b.expect("document.querySelector('#state').textContent==='已完成'&&document.querySelector('#mobileAssistantLink').getAttribute('href')==='/assistant'", "real ordinary return link missing")
+                detail_before=len(task_reads);before=reads.count(a)
+                self.b.act("document.querySelector('#mobileAssistantLink').click()")
+                recovery=f"document.querySelector('#taskLinkRecoveryList button[data-task-link-recovery=\"{task}\"]')"
+                self.b.expect(f"location.hash===''&&state.ready&&active==={json.dumps(b)}&&!!{recovery}&&"
+                              f"{recovery}.closest('li').textContent.includes({json.dumps(a)})&&"
+                              f"!{recovery}.closest('li').textContent.includes('合成原会话甲')&&"
+                              f"{recovery}.closest('li').textContent.includes('本机服务已经变化')", "changed epoch discovery displayed a foreign current title")
+                self.new_draft();self.link_pointer(task,a,old_epoch)
+                self.assertEqual(len(task_reads),detail_before);self.assertEqual(reads.count(a),before)
+                self.b.act(f"{recovery}.click()")
+                self.b.expect("!document.querySelector('#taskAttachTray').hidden&&"
+                              "document.querySelector('#taskAttachPreview').textContent===''&&"
+                              "document.querySelector('#taskAttachStatus').textContent.includes('未发出请求')", "explicit changed epoch opening queried a foreign preview")
+                self.b.act("document.querySelector('#taskAttachConfirm').click()")
+                self.b.expect("document.querySelector('#taskAttachStatus').textContent.includes('无法确认原工作区')&&"
+                              "document.querySelector('#taskAttachStatus').textContent.includes('未发出请求')", "changed epoch discovery attempted original link")
+                self.current_b(b);self.link_pointer(task,a,old_epoch)
+                self.assertEqual(len(task_reads),detail_before);self.assertEqual(reads.count(a),before);self.assertEqual(writes,[(a,{"task_id":task})])
+                print("ACTUAL_WEBKIT_TASK_LINK_EPOCH old_receipt_unconfirmed=1 reload_guard=1 plain_discovery_old_ids_only=1 no_cross_epoch_preview_or_read=1 one_post=1 current_b_preserved=1",flush=True)
             finally:release.set()
 
 
@@ -638,6 +685,110 @@ class TaskLinkReceipt(DashboardPollWebKit):
             print("ACTUAL_WEBKIT_NULL_SEAL original_null_digest=1 stored_link=1 sealed_still_null=1 exact_read=1 one_post=1 b_preserved=1",flush=True)
 
 
+    def test_plain_assistant_return_discovers_two_pending_original_links_without_ids(self):
+        a,b,task=self.setup_handoff();wb=self.srv.workbench;port=self.srv.server_port
+        c=self.api.request(BASE+"/threads",{"title":"合成第三会话丙"})["id"]
+        epoch=self.api.request(BASE)["memory_create_epoch"]
+        fixture=TaskAlertsTests()
+        second=fixture.new_task(port,label="另一条待核对关联附件");fixture.upload(port,second);fixture.outcome(port,second,"complete")
+        original_post,original_get,original_reply=Workbench.link_chat_task,Workbench.chat_task_links,Handler.reply
+        writes=[];link_reads=[];task_reads=[];lost=[]
+        def link(owner,thread,payload):
+            if owner is wb:writes.append((thread,dict(payload)))
+            return original_post(owner,thread,payload)
+        def read(owner,thread):
+            if owner is wb:link_reads.append(thread)
+            return original_get(owner,thread)
+        def drop(handler,status,body,html=False):
+            if handler.server is self.srv:
+                if handler.command=="GET" and handler.path in ("/api/tasks/"+task,"/api/tasks/"+second) and status==200:
+                    task_reads.append(handler.path)
+                if (handler.command=="POST" and status==200 and handler.path in
+                        (BASE+"/threads/"+a+"/task-links",BASE+"/threads/"+c+"/task-links")):
+                    lost.append(body["task_id"]);handler.connection.shutdown(socket.SHUT_RDWR);handler.close_connection=True;return
+            return original_reply(handler,status,body,html)
+        def pointer(task_id,thread):
+            data=wb.status(task_id)
+            return {"kind":TASK_LINK_KIND,"task":task_id,"thread":thread,"epoch":epoch,"digest":sha256(json.dumps(
+                [TASK_LINK_KIND,epoch,task_id,thread,data["instruction"],data["expected"],data.get("source")],
+                ensure_ascii=False,separators=(',',':')).encode()).hexdigest()}
+        def stored(items):
+            raw=f"sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})"
+            expected=json.dumps(items,separators=(',',':')) if items else None
+            self.b.expect(f"{raw}==={json.dumps(expected)}", "stored exact custody not retained/cleared correctly")
+        def entry(task_id,caption):
+            self.b.navigate(f"http://127.0.0.1:{port}/#task={task_id}")
+            self.b.expect(f"document.querySelector('#state').textContent==='已完成'&&document.querySelector('#attachToChat').getAttribute('href')==='/assistant#attach={task_id}'", "real workbench link missing")
+            self.b.act("document.querySelector('#attachToChat').click()")
+            self.b.expect(f"state.ready&&!document.querySelector('#taskAttachTray').hidden&&document.querySelector('#taskAttachPreview').textContent.includes({json.dumps(caption)})", "actual task handoff preview missing")
+        def recover(task_id):
+            return f"document.querySelector('#taskLinkRecoveryList button[data-task-link-recovery=\"{task_id}\"]')"
+        first_pointer,second_pointer=pointer(task,a),pointer(second,c)
+        with patch.object(Workbench,"link_chat_task",link),patch.object(Workbench,"chat_task_links",read),patch.object(Handler,"reply",drop):
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&!document.querySelector('#taskAttachConfirm').disabled", "first real lost receipt not retained")
+            stored([first_pointer]);self.select_thread(b,"合成另一会话乙")
+            entry(second,"另一条待核对关联附件");self.select_thread(c,"合成第三会话丙")
+            self.b.expect("!document.querySelector('#taskAttachConfirm').disabled", "unrelated task not available")
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&!document.querySelector('#taskAttachConfirm').disabled", "second actual lost receipt not retained")
+            stored([first_pointer,second_pointer]);self.select_thread(b,"合成另一会话乙")
+            self.assertEqual(writes,[(a,{"task_id":task}),(c,{"task_id":second})]);self.assertEqual(lost,[task,second])
+            self.assertEqual([r['task_id'] for r in original_get(wb,a)["tasks"]],[task]);self.assertEqual([r['task_id'] for r in original_get(wb,c)["tasks"]],[second]);self.assertEqual(original_get(wb,b)["tasks"],[])
+            # Ordinary user returns from Workbench via the actual header link,
+            # not /assistant#attach=... or a task ID memorized by the test.
+            self.b.navigate(f"http://127.0.0.1:{port}/#task={second}")
+            self.b.expect("document.querySelector('#state').textContent==='已完成'&&document.querySelector('#mobileAssistantLink').getAttribute('href')==='/assistant'", "ordinary return link not ready")
+            before_tasks=len(task_reads);before_a=link_reads.count(a);before_c=link_reads.count(c)
+            self.b.act("document.querySelector('#mobileAssistantLink').click()")
+            self.b.expect(f"location.pathname==='/assistant'&&location.hash===''&&state.ready&&active==={json.dumps(b)}&&document.querySelector('#taskAttachTray').hidden", "actual plain assistant return not ready")
+            self.new_draft();stored([first_pointer,second_pointer])
+            self.assertEqual(len(task_reads),before_tasks);self.assertEqual(link_reads.count(a),before_a);self.assertEqual(link_reads.count(c),before_c)
+            try:
+                self.b.expect(f"document.querySelector('#taskLinkRecoveryTray')?.hidden===false&&!!{recover(task)}&&!!{recover(second)}", "plain assistant hides both saved original associations")
+            except AssertionError:
+                self.b.expect("document.querySelector('#taskAttachTray').hidden&&!document.querySelector('#taskLinkRecoveryTray')&&taskLinkPointers.size===2", "actual inaccessible-state witness missing")
+                print("ACTUAL_BASELINE_ORPHANED_LINKS ordinary_no_fragment=1 durable_original_associations=2 saved_pointers=2 visible_recovery=0",flush=True)
+                raise
+            # Discover and inspect one original. Opening the read-only picker
+            # is the first permitted task detail read, not an association GET.
+            self.b.expect(f"{recover(task)}.closest('li').textContent.includes('合成原会话甲')&&{recover(second)}.closest('li').textContent.includes('合成第三会话丙')", "original thread identities not discoverable")
+            self.b.act(f"{recover(task)}.focus()")
+            self.b.expect(f"document.activeElement==={recover(task)}", "saved task recovery was not keyboard-focusable")
+            press_return(self.b.view)
+            self.b.expect("document.activeElement.id==='taskAttachTitle'&&"
+                          "document.querySelector('#taskAttachPreview').textContent.includes('合成待关联附件')&&"
+                          "document.querySelector('#taskAttachThread').textContent.includes('合成原会话甲')&&"
+                          "document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                          "!document.querySelector('#taskAttachConfirm').disabled", "selected original pointer did not open read-only preview")
+            self.assertEqual(task_reads[before_tasks:],["/api/tasks/"+task]);self.assertEqual(link_reads.count(a),before_a);self.assertEqual(link_reads.count(c),before_c)
+            self.b.act("document.querySelector('#taskAttachBack').focus()")
+            self.b.expect("document.activeElement.id==='taskAttachBack'", "back to custody list not keyboard-focusable")
+            press_return(self.b.view)
+            self.b.expect(f"document.querySelector('#taskAttachTray').hidden&&!!{recover(task)}&&!!{recover(second)}&&document.activeElement==={recover(task)}", "back discarded pending pointer or failed exact keyboard focus restoration")
+            stored([first_pointer,second_pointer]);self.assertEqual(len(writes),2)
+            self.b.act(f"{recover(second)}.click()")
+            self.b.expect("document.querySelector('#taskAttachPreview').textContent.includes('另一条待核对关联附件')&&"
+                          "document.querySelector('#taskAttachThread').textContent.includes('合成第三会话丙')&&"
+                          "!document.querySelector('#taskAttachConfirm').disabled", "second original pointer could not be selected")
+            self.b.expect("document.querySelector('#prompt').value==='乙的尚未发送新内容'", "selecting a saved pointer erased unrelated draft")
+            self.new_draft();self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect(f"document.querySelector('#taskAttachTray').hidden&&!!{recover(task)}&&!{recover(second)}&&"
+                          "document.querySelector('#notice').textContent.includes('合成第三会话丙')", "exact second read removed the wrong pointer")
+            stored([first_pointer]);self.current_b(b)
+            self.assertEqual(link_reads.count(c),before_c+1);self.assertEqual(link_reads.count(a),before_a)
+            self.b.act(f"{recover(task)}.click()")
+            self.b.expect("document.querySelector('#taskAttachPreview').textContent.includes('合成待关联附件')&&!document.querySelector('#taskAttachConfirm').disabled", "remaining pointer not recoverable")
+            self.new_draft();self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachTray').hidden&&document.querySelector('#taskLinkRecoveryTray').hidden&&"
+                          "document.querySelector('#notice').textContent.includes('合成原会话甲')", "last explicit original read not settled")
+            stored([]);self.current_b(b)
+            self.assertEqual(task_reads[before_tasks:],["/api/tasks/"+task,"/api/tasks/"+second,"/api/tasks/"+task])
+            self.assertEqual(link_reads.count(a),before_a+1);self.assertEqual(link_reads.count(c),before_c+1)
+            self.assertEqual(writes,[(a,{"task_id":task}),(c,{"task_id":second})]);self.assertEqual(original_get(wb,b)["tasks"],[])
+            print("ACTUAL_WEBKIT_TASK_LINK_RECOVERY ordinary_plain=1 two_originals=1 auto_reads=0 explicit_task_previews=3 exact_reads=2 extra_posts=0 b_draft_focus=1 keyboard_focus=1",flush=True)
+
+
 if __name__=="__main__":
     private_display()
     suite=unittest.TestSuite(TaskLinkReceipt(name) for name in (
@@ -650,5 +801,6 @@ if __name__=="__main__":
         "test_storage_write_clear_failure_and_digest_mismatch_never_rebind",
         "test_bounded_tab_map_keeps_unrelated_tasks_available_and_corruption_fails_closed",
         "test_open_count_collecting_task_real_preview_and_exact_link",
-        "test_open_count_lost_link_then_manual_seal_same_digest_exact_read"))
+        "test_open_count_lost_link_then_manual_seal_same_digest_exact_read",
+        "test_plain_assistant_return_discovers_two_pending_original_links_without_ids"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

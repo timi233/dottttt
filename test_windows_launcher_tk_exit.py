@@ -229,7 +229,19 @@ class WindowsLauncherTkExit(unittest.TestCase):
                     stop = visible_control(box, ttk.Button, "退出本机服务")
                     if stop is not None:
                         phase = "exited"
-                        stop.invoke()
+                        # The test intentionally leaves the verified text
+                        # draft in the hidden assistant. Select discard only
+                        # for this final explicit service-stop confirmation.
+                        seen = []
+                        def discard(title, message, **kwargs):
+                            self.assertEqual(title, "确认退出本机服务")
+                            self.assertIn("文字输入", message)
+                            self.assertEqual(kwargs["default"], "no")
+                            seen.append(True)
+                            return True
+                        with patch.object(messagebox, "askyesno", new=discard):
+                            stop.invoke()
+                        self.assertEqual(seen, [True])
                         return
                 owner.after(15, again, again, owner, view)
             except Exception:

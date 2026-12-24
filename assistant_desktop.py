@@ -1620,9 +1620,9 @@ class AssistantWindow:
         self._paint_chat_attachments()
 
     def confirm_attachment_exit(self, parent=None):
-        """Confirm loss of window-only attachment drafts before explicit exit.
+        """Confirm loss of window-only chat and attachment drafts before explicit exit.
 
-        No original names/bytes, questions, database action or new persistence.
+        No original names/bytes, display of draft text, database action or new persistence.
         A hidden service window is not an exit and must never call this gate.
         """
         from tkinter import messagebox, TclError
@@ -1634,7 +1634,15 @@ class AssistantWindow:
             drafts = tuple((thread, items) for thread, items in self.attachment_drafts.items()
                            if items and thread not in self.attachment_pending)
             pending = tuple(self.attachment_pending.items())
-            return drafts, pending, "attach-read" in self.active
+            # Inactive conversations keep their input in typed; the current
+            # widget supersedes its possibly stale cached value. Attachment
+            # drafts and unconfirmed batches already have their own warning.
+            # Exact text is retained only locally for this modal's loss scope.
+            inputs = {**self.typed, self.chat_id: self.compose.get("1.0", "end-1c")}
+            plain = {thread: value for thread, value in inputs.items()
+                     if value.strip() and not self.attachment_drafts.get(thread)
+                     and thread not in self.attachment_pending}
+            return drafts, pending, "attach-read" in self.active, plain
 
         def same_rows(old, new):
             return len(old) == len(new) and all(a == b and x is y for (a, x), (b, y) in zip(old, new))
@@ -1642,8 +1650,8 @@ class AssistantWindow:
         if self._attachment_exit_prompt_open:
             return False
         before = scope()
-        drafts, pending, reading = before
-        if not (drafts or pending or reading):
+        drafts, pending, reading, plain = before
+        if not (drafts or pending or reading or plain):
             return True
         try:
             another_dialog = self.root.grab_current() is not None
@@ -1653,6 +1661,13 @@ class AssistantWindow:
             self.status.set("请先关闭当前对话框，再确认退出本机服务。")
             return False
         lines = []
+        if plain:
+            bound = sum(thread is not None for thread in plain)
+            if bound:
+                lines.append(f"有 {bound} 个会话保留未发送或尚待核对的文字输入。")
+            if None in plain:
+                lines.append("还有尚未建立会话的文字输入。" if bound else "有尚未建立会话的文字输入。")
+            lines.append("退出后这些窗口内的输入不会保留。若已点过发送，重开后请先核对原会话，避免重复发送。")
         if drafts:
             lines.append(f"有 {len(drafts)} 个会话保留未提交的草稿（共 {sum(len(items) for _, items in drafts)} 份附件）。"
                          "退出后这些附件草稿及未发送的问题不会保留，需要重新选择原件、重新填写。")
@@ -1671,11 +1686,12 @@ class AssistantWindow:
             self._attachment_exit_prompt_open = False
         if confirmed is not True:
             return False
-        # Modal callbacks may complete an upload/read and change the actual
-        # loss scope. Never apply an old confirmation to a changed set.
+        # Modal callbacks can change text or complete an upload/read.
+        # Never apply an old confirmation to a changed loss scope.
         after = scope()
-        if (after[2] != reading or not same_rows(drafts, after[0]) or not same_rows(pending, after[1])):
-            self.status.set("附件草稿或提交状态已变化，请重新确认退出。")
+        if (after[2] != reading or after[3] != plain
+                or not same_rows(drafts, after[0]) or not same_rows(pending, after[1])):
+            self.status.set("聊天文字、附件草稿或提交状态已变化，请重新确认退出。")
             return False
         return True
 

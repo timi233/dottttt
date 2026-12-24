@@ -134,6 +134,24 @@ class NativeLaunchDialog(TestCase):
             with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
                 self.assertEqual(con.execute("SELECT id FROM assistant_threads").fetchall(), [(thread,)])
 
+    def test_storage_advice_has_no_reinstall_or_implicit_recovery_and_only_linux_help(self):
+        for platform, enabled, command in (("linux",True,True),("linux",False,False),("darwin",True,False)):
+            with self.subTest(platform=platform, enabled=enabled), patch.object(dialogs.sys,"platform",platform):
+                def interact(root,widgets):
+                    self.assertEqual(root.title(), dialogs._ERROR_TEXT["storage"][0] + " · 小蛙")
+                    labels = "\n".join(w.cget("text") for w in widgets if w.winfo_class()=="TLabel")
+                    self.assertIn("完整备份副本",labels)
+                    self.assertNotIn("重新安装",labels)
+                    self.assertEqual("recover-chat --help" in labels,command)
+                    if command:
+                        self.assertIn("/opt/dottttt/Dottttt recover-chat --help",labels)
+                        self.assertIn("确认查看及写入",labels)
+                        self.assertIn("不会自动恢复",labels)
+                    buttons = [w for w in widgets if w.winfo_class()=="TButton"]
+                    self.assertEqual([w.cget("text") for w in buttons],["知道了"])
+                    buttons[0].invoke()
+                self.assertTrue(self.drive(lambda: dialogs.show_startup_error("storage", linux_recovery_help=enabled),interact))
+
     def test_error_copy_actionable_but_never_shows_argument_or_path(self):
         for kind, clue in (("workspace", "读写"), ("locked", "已有"), ("port", "端口"),
                            ("display", "图形桌面"), ("UNTRUSTED /home/private.sqlite", "重新打开")):

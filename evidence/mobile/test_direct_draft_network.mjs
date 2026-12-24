@@ -52,6 +52,7 @@ async function mount({coordinated=false} = {}) {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(composer.getView().phase,'ready');
   return {composer, requests, routes:()=>requests.map(r=>r.path), navigator, events,
+    visible:v=>{doc.hidden=!v;doc.dispatchEvent(new Event('visibilitychange'));},
     title:()=>doc.getElementById('connection-title').textContent,
     available:v=>{available=v;}, denied:v=>{denied=v;}, loseReceipt:v=>{loseReceipt=v;},
     newGrant:()=>{generation='e'.repeat(32);}, change:()=>{thread='b'.repeat(32);}};
@@ -115,4 +116,36 @@ test('relay rechecks grant generation even for the same thread; old offline draf
   h.available(true); h.navigator.onLine=true; h.newGrant(); await c.send();
   assert.deepEqual(h.routes(),[boot,boot,boot]); assert.equal(c.getView().phase,'revoked');
   assert.equal(c.getView().draft,''); assert.equal(c.getView().question,'');
+});
+
+test('initial background return keeps a direct draft, checks exact old scope only on explicit send', async () => {
+  const h=await mount(), c=h.composer;
+  c.writeDraft(original);
+  h.visible(false); h.visible(true);
+  assert.deepEqual(h.routes(),[boot]);
+  assert.equal(h.title(),'连接待重新核对');
+  assert.equal(c.getView().phase,'scope_pending'); assert.equal(c.getView().draft,original);
+  assert.equal(c.getView().canSend,true);
+  await c.send();
+  assert.deepEqual(h.routes(),[boot,boot,send,reply]);
+  assert.deepEqual(h.requests[1].data,{}); assert.equal(h.requests[2].data.prompt,original);
+  assert.equal(c.getView().phase,'done');
+});
+
+test('direct initial foreground return cannot transfer draft to a changed thread', async () => {
+  const h=await mount(), c=h.composer;
+  c.writeDraft(original); h.visible(false); h.change(); h.visible(true);
+  assert.deepEqual(h.routes(),[boot]); assert.equal(c.getView().draft,original);
+  await c.send();
+  assert.deepEqual(h.routes(),[boot,boot]); assert.deepEqual(h.requests[1].data,{});
+  assert.equal(c.getView().draft,''); assert.equal(c.getView().phase,'revoked');
+  assert.equal(h.title(),'当前会话已变更');
+});
+
+test('coordinated foreground return still clears input and never reconnects or sends automatically', async () => {
+  const h=await mount({coordinated:true}), c=h.composer;
+  c.writeDraft(original); h.visible(false); h.visible(true);
+  assert.deepEqual(h.routes(),[boot]); assert.equal(c.getView().draft,'');
+  assert.equal(c.getView().phase,'locked'); assert.equal(h.title(),'本页已断开');
+  assert.equal(await c.send(),false); assert.deepEqual(h.routes(),[boot]);
 });

@@ -220,20 +220,20 @@ def exercise(folder, scenario):
         from contextlib import nullcontext
         exit_prompts = []
         def discard_only_this_fixture(title, message, **kw):
-            # These two scenarios intentionally finish with a verified local
-            # draft. A deliberate fixture exit discards it; all product state
-            # assertions above still hold, no hidden persistence or upload.
+            # Each non-capability scenario intentionally finishes with a
+            # verified local draft, with or without originals. A deliberate
+            # fixture exit discards it after all product assertions above.
             case.assertEqual(title, "确认退出本机服务")
-            case.assertIn("未提交", message)
+            case.assertIn("未提交" if scenario in ("normal", "attachment-only") else "文字输入", message)
             case.assertEqual(kw["default"], "no")
             exit_prompts.append(True)
             return True
-        expect_draft = scenario in ("normal", "attachment-only")
+        expect_draft = scenario != "capability-off"
         try:
             with (patch.object(AssistantAPI,"request",request),
                   patch("tkinter.filedialog.askopenfilenames",side_effect=picker),
                   patch.object(desktop,"read_chat_attachments",side_effect=reader),
-                  patch("tkinter.messagebox.askyesno",side_effect=discard_only_this_fixture)
+                  patch("tkinter.messagebox.askyesno",new=discard_only_this_fixture)
                   if expect_draft else nullcontext()):
                 case.run_app(folder/"fixture.sqlite",driver)
             case.assertEqual(exit_prompts, [True] if expect_draft else [])

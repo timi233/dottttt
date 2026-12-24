@@ -30,6 +30,7 @@ _NOTES = {
     "workspace": "工作区路径不安全或不可用。请选择归当前用户所有、不含链接的私有目录和普通数据文件。",
     "recovery": "找不到或无法读取工作区数据库。未新建或重置数据，请保留原数据库及所有辅助文件，再从完整备份恢复。",
     "access": "工作区文件未同时允许当前账号读取和写入。未启动服务；请保留原件，在另一私有目录准备可读写的完整副本再打开。",
+    "storage": "工作区存储无法打开或写入。请保留原数据库及所有辅助文件，检查本机卷和目录的读写状态，或在另一私有目录准备可读写的完整备份副本。",
     "display": "无法打开桌面窗口。请从已登录、支持 Tk 的桌面会话启动。",
     "port": "本机所需端口已被占用。请回到原窗口，或明确另选一个本机端口。",
     "locked": "工作区正在使用。请先正常退出原窗口，不要删除数据库或锁文件。",
@@ -74,6 +75,8 @@ class _LaunchStream(io.TextIOBase):
             self.kind = "display"
         elif "SQLite 无法读取该数据文件" in text:
             self.kind = "recovery"
+        elif unix_launcher._WORKSPACE_STORAGE in text:
+            self.kind = "storage"
         if self.target is not None:
             try:
                 self.target.write(text)
@@ -198,18 +201,25 @@ def _default_db(platform):
     return home / base / "assistant.sqlite", home
 
 
-def _report(kind, gui):
+def _report(kind, gui, *, linux_recovery_help=False):
     if gui:
         try:
-            if show_startup_error(kind):
+            # Only the Linux package router explicitly exposes recover-chat.
+            # The generic Unix entry and other errors keep their old advice.
+            options = ({"linux_recovery_help": True}
+                       if kind == "storage" and linux_recovery_help is True and sys.platform == "linux" else {})
+            if show_startup_error(kind, **options):
                 return
         except (OSError, RuntimeError, TclError):
             pass
     print("启动失败：" + _NOTES.get(kind, _NOTES["startup"]), file=sys.stderr, flush=True)
 
 
-def main(argv=None):
+def main(argv=None, *, linux_recovery_help=False):
     argv = list(sys.argv[1:] if argv is None else argv)
+
+    def report(kind, gui):
+        _report(kind, gui, linux_recovery_help=linux_recovery_help)
     gui = not argv or sys.stderr is None
     diagnostic = _LaunchStream(sys.stderr if sys.stderr is not None else sys.__stderr__)
     with redirect_stdout(sys.stdout if sys.stdout is not None else _LaunchStream()), redirect_stderr(diagnostic):
@@ -229,7 +239,7 @@ def main(argv=None):
                 parser.error("invalid port")
         if sys.platform not in ("darwin", "linux") or not all(
                 hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY", "geteuid")):
-            _report("startup", gui)
+            report("startup", gui)
             return 2
 
         created = []
@@ -242,7 +252,7 @@ def main(argv=None):
                         if choice is None and sys.platform == "linux":
                             # Tk could not show the prompt. No decision was made.
                             # Do not try another window on the same broken display.
-                            _report("display", False)
+                            report("display", False)
                             return 1
                         if choice is not True:
                             return 0
@@ -256,18 +266,18 @@ def main(argv=None):
 
             code = unix_launcher.main(["--db", os.fspath(db), "--port", str(port)])
             if code in (1, 2) and gui:
-                _report(diagnostic.kind, True)
+                report(diagnostic.kind, True)
             return code
         except _WorkspaceError as exc:
-            _report(exc.kind, gui)
+            report(exc.kind, gui)
             return 1
         except (TclError, ImportError):
-            _report("display", gui)
+            report("display", gui)
             return 1
         except (OSError, RuntimeError, ValueError):
             # A release build has no raw traceback of local profile paths or
             # settings even if an unexpected validation path failed.
-            _report("startup", gui)
+            report("startup", gui)
             return 1
         finally:
             _cleanup_empty(created)

@@ -146,7 +146,7 @@ class NativeChatSource(unittest.TestCase):
             stage[0] += 1
 
         with patch.object(AssistantAPI, "request", wire):
-            self.fixture.run_app(self.db, driver)
+            self.fixture.run_app(self.db, driver, discard_verified_text=True)
         with local_app(self.db) as port:
             self.assertCountEqual(request(port, ROOT)[1]["alerts"], self.notices)
             proposals = request(port, route(self.b)+"/proposals")[1]["proposals"]

@@ -36,6 +36,217 @@ class NativeAttachmentDraftExit(TestCase):
         self.assertEqual([name for name, witness in self._native_witnesses if witness() is not None], [],
                          "draft-exit fixture retained native objects after owner teardown")
 
+    def test_plain_text_in_two_chats_requires_exit_choice_without_sending(self):
+        """Ordinary launcher close must not discard either conversation's text silently."""
+        from assistant_desktop import AssistantAPI, BASE
+        from evidence.browser.measure_offline_first_turn_webkit import private_display
+        from evidence.desktop.check_native_long_proposal_layout import press
+        with TemporaryDirectory(prefix="native-chat-draft-exit-") as directory:
+            db = Path(directory) / "fixture.sqlite"
+            fixture = native.OrdinaryMemoryNative()
+            ids = {}
+            first = "合成 A 未发送的完整文字草稿\n保留第二行"
+            second = "合成 B 未发送的独立草稿"
+            changed = second + "：稍后增加的文字"
+            seen = []
+            writes = []
+            stage = 0
+            real = AssistantAPI.request
+
+            def request(api, path, data=None, **kw):
+                if data is not None:
+                    writes.append(path)
+                return real(api, path, data, **kw)
+
+            def modal(app, choice):
+                tk = app.root.tk
+                name = ".__tk__messagebox"
+                exists = int(tk.call("winfo", "exists", name))
+                if not exists or not int(tk.call("winfo", "ismapped", name + ".yes")):
+                    app.root.after(15, modal, app, choice)
+                    return
+                try:
+                    message = str(tk.call(name + ".msg", "cget", "-text"))
+                    self.assertIn("2 个会话", message)
+                    self.assertIn("文字", message)
+                    self.assertIn("退出", message)
+                    self.assertNotIn(first, message)
+                    self.assertNotIn(second, message)
+                    self.assertNotIn("份附件", message)
+                    self.assertEqual(str(tk.call(name + ".no", "cget", "-default")), "active")
+                    seen.append(choice)
+                    if choice == "changed":
+                        # Deliberately mutate the exact loss scope inside the
+                        # nested modal loop; old Yes must not approve changed text.
+                        app.compose.insert("end-1c", changed[len(second):])
+                    button = name + (".no" if choice == "cancel" else ".yes")
+                    keyboard = False
+                    try:
+                        private_display()
+                        keyboard = choice == "cancel"
+                    except (RuntimeError, ValueError, OSError):
+                        pass
+                    if keyboard:
+                        tk.call("focus", "-force", button)
+                        press(app.root, 0xff0d)
+                    else:
+                        tk.call(button, "invoke")
+                except Exception:
+                    tk.call(name + ".no", "invoke")
+                    raise
+
+            def close(app, choice):
+                app.root.after(15, modal, app, choice)
+                app.root.tk.call(app.root.protocol("WM_DELETE_WINDOW"))
+
+            def drive(app):
+                nonlocal stage
+                self._watch_native(app)
+                if not app.snapshot or app.active:
+                    return False
+                if stage == 0:
+                    self.assertIsNone(app.chat_id)
+                    with patch("tkinter.simpledialog.askstring", return_value="合成草稿 A"):
+                        app.new_button.invoke()
+                elif stage == 1:
+                    if not app.chat_id:
+                        return False
+                    ids["a"] = app.chat_id
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                    app.compose.insert("1.0", first)
+                    with patch("tkinter.simpledialog.askstring", return_value="合成草稿 B"):
+                        app.new_button.invoke()
+                elif stage == 2:
+                    if app.chat_id == ids["a"] or not app.chat_id:
+                        return False
+                    ids["b"] = app.chat_id
+                    self.assertEqual(app.typed[ids["a"]], first)
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                    app.compose.insert("1.0", second)
+                    self.assertFalse(app.attachment_drafts)
+                    self.assertFalse(app.attachment_pending)
+                    self.assertFalse(app.api.tasks())
+                    close(app, "cancel")
+                elif stage == 3:
+                    self.assertEqual(seen, ["cancel"])
+                    self.assertEqual(app.chat_id, ids["b"])
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), second)
+                    self.assertEqual(app.typed[ids["a"]], first)
+                    close(app, "changed")
+                elif stage == 4:
+                    self.assertEqual(seen, ["cancel", "changed"])
+                    self.assertIn("重新确认退出", app.status.get())
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), changed)
+                    app.activate(ids["a"])
+                elif stage == 5:
+                    self.assertEqual(app.chat_id, ids["a"])
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), first)
+                    self.assertEqual(app.typed[ids["b"]], changed)
+                    close(app, "confirm")
+                else:
+                    self.fail("explicit native close did not terminate")
+                stage += 1
+                return False
+
+            def reopened(app):
+                self._watch_native(app)
+                if not app.snapshot or app.active or len(app.thread_rows) != 2:
+                    return False
+                self.assertIn(app.chat_id, ids.values())
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                self.assertFalse(any(app.typed.values()))
+                for ident in ids.values():
+                    self.assertEqual(app.api.request(thread_path(ident))["messages"], [])
+                self.assertFalse(app.api.tasks())
+                seen.append("reopened")
+                return True
+
+            with patch.object(AssistantAPI, "request", request):
+                fixture.run_app(db, drive)
+                fixture.run_app(db, reopened)
+            self.assertEqual(writes, [BASE + "/threads"] * 2)
+            self.assertEqual(seen, ["cancel", "changed", "confirm", "reopened"],
+                             "ordinary text was discarded by real close without explicit consent")
+
+    def test_unbound_text_and_erased_current_cache_are_not_confused(self):
+        from assistant_desktop import AssistantAPI, BASE
+        with TemporaryDirectory(prefix="native-unbound-chat-draft-") as directory:
+            db = Path(directory) / "fixture.sqlite"
+            fixture = native.OrdinaryMemoryNative()
+            text = "尚无会话的合成首条草稿"
+            observed = []
+            ids = {}
+            stage = 0
+
+            def cancel_first(app):
+                tk = app.root.tk
+                name = ".__tk__messagebox"
+                if not int(tk.call("winfo", "exists", name)) or not int(tk.call("winfo", "ismapped", name + ".no")):
+                    app.root.after(15, cancel_first, app)
+                    return
+                try:
+                    message = str(tk.call(name + ".msg", "cget", "-text"))
+                    self.assertIn("尚未建立会话的文字输入", message)
+                    self.assertNotIn(text, message)
+                    self.assertNotIn("个会话", message)
+                    self.assertEqual(str(tk.call(name + ".no", "cget", "-default")), "active")
+                    observed.append(True)
+                    tk.call(name + ".no", "invoke")
+                except Exception:
+                    tk.call(name + ".no", "invoke")
+                    raise
+
+            def drive(app):
+                nonlocal stage
+                self._watch_native(app)
+                if not app.snapshot or app.active:
+                    return False
+                if stage == 0:
+                    self.assertIsNone(app.chat_id)
+                    app.compose.insert("1.0", text)
+                    app.root.after(15, cancel_first, app)
+                    app.root.tk.call(app.root.protocol("WM_DELETE_WINDOW"))
+                elif stage == 1:
+                    self.assertEqual(observed, [True])
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), text)
+                    self.assertEqual(app.api.request(BASE)["threads"], [])
+                    with patch("tkinter.simpledialog.askstring", return_value="经过核对的首个会话"):
+                        app.new_button.invoke()
+                elif stage == 2:
+                    if not app.chat_id:
+                        return False
+                    ids["a"] = app.chat_id
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), text)
+                    self.assertNotIn(None, app.typed)
+                    with patch("tkinter.simpledialog.askstring", return_value="空白会话"):
+                        app.new_button.invoke()
+                elif stage == 3:
+                    if not app.chat_id or app.chat_id == ids["a"]:
+                        return False
+                    ids["b"] = app.chat_id
+                    self.assertEqual(app.typed[ids["a"]], text)
+                    app.activate(ids["a"])
+                elif stage == 4:
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), text)
+                    self.assertEqual(app.typed[ids["a"]], text)
+                    app.compose.delete("1.0", "end")
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                    self.assertEqual(app.typed[ids["a"]], text, "test must retain stale cache")
+                    for ident in ids.values():
+                        self.assertEqual(app.api.request(thread_path(ident))["messages"], [])
+                    self.assertFalse(app.api.tasks())
+                    # The current empty widget supersedes the old cache.
+                    with patch("tkinter.messagebox.askyesno",
+                               side_effect=AssertionError("erased text is not a dirty draft")):
+                        app.root.tk.call(app.root.protocol("WM_DELETE_WINDOW"))
+                else:
+                    self.fail("clean ordinary stop should terminate without a prompt")
+                stage += 1
+                return False
+            fixture.run_app(db, drive)
+            self.assertEqual(observed, [True])
+            self.assertEqual(stage, 5)
+
     def test_hidden_other_chat_draft_requires_explicit_exit_before_discard(self):
         with TemporaryDirectory(prefix="native-attachment-draft-exit-") as directory:
             base = Path(directory)
@@ -271,6 +482,12 @@ class NativeAttachmentDraftExit(TestCase):
             self.assertFalse(any(p.endswith("/files") for p in writes))
 
     def test_windows_shell_hide_keeps_draft_and_only_stop_requires_confirmation(self):
+        self._windows_shell_draft_exit(attachments=True)
+
+    def test_windows_shell_hide_keeps_plain_text_and_only_stop_requires_confirmation(self):
+        self._windows_shell_draft_exit(attachments=False)
+
+    def _windows_shell_draft_exit(self, *, attachments):
         # Real windows_launcher GUI and ordinary loopback service on the
         # Linux fixture. This is NOT evidence of a Windows installed runtime.
         import tkinter as tk
@@ -312,7 +529,12 @@ class NativeAttachmentDraftExit(TestCase):
                     try:
                         message = str(script.call(name + ".msg", "cget", "-text"))
                         self.assertIn("1 个会话", message)
-                        self.assertIn("2 份附件", message)
+                        if attachments:
+                            self.assertIn("2 份附件", message)
+                            self.assertNotIn("保留未发送或尚待核对的文字输入", message)
+                        else:
+                            self.assertIn("文字输入", message)
+                            self.assertNotIn("份附件", message)
                         self.assertNotIn(question, message)
                         self.assertEqual(str(script.call(name + ".no", "cget", "-default")), "active")
                         observed["yes" if conf else "cancel"] += 1
@@ -342,10 +564,12 @@ class NativeAttachmentDraftExit(TestCase):
                             control, = [w for w in window.winfo_children() if isinstance(w, tk.Toplevel)
                                         and w.title() == launcher.CONTROL_TITLE]
                             if stage == 0:
-                                with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(paths)):
-                                    app.attach_button.invoke()
+                                if attachments:
+                                    with patch("tkinter.filedialog.askopenfilenames", return_value=tuple(paths)):
+                                        app.attach_button.invoke()
                             elif stage == 1:
-                                self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), raw)
+                                self.assertEqual(tuple(f.data for f in app.attachment_drafts.get(owner, ())),
+                                                 raw if attachments else ())
                                 app.compose.insert("1.0", question)
                                 window.tk.call(window.protocol("WM_DELETE_WINDOW"))
                                 self.assertEqual(window.state(), "withdrawn")
@@ -367,8 +591,9 @@ class NativeAttachmentDraftExit(TestCase):
                                     schedule()
                                     return
                                 self.assertEqual(app.compose.get("1.0", "end-1c"), question)
-                                self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), raw)
-                                self.assertEqual(app.attachment_list.size(), 2)
+                                self.assertEqual(tuple(f.data for f in app.attachment_drafts.get(owner, ())),
+                                                 raw if attachments else ())
+                                self.assertEqual(app.attachment_list.size(), 2 if attachments else 0)
                                 observed["restored"] += 1
                                 window.tk.call(window.protocol("WM_DELETE_WINDOW"))
                                 self.assertEqual(window.state(), "withdrawn")

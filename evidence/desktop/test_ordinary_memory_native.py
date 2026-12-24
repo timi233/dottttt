@@ -30,7 +30,7 @@ EDITED = "SAFE-B02 改后的合成笔记"
 @unittest.skipUnless(sys.platform in ("linux", "darwin") and (sys.platform == "darwin" or os.getenv("DISPLAY")),
                      "native Unix display required")
 class OrdinaryMemoryNative(unittest.TestCase):
-    def run_app(self, db, driver, *, argv=()):
+    def run_app(self, db, driver, *, argv=(), discard_verified_text=False):
         real = unix_launcher._window
         failures = []
 
@@ -44,7 +44,22 @@ class OrdinaryMemoryNative(unittest.TestCase):
                 failures.append("".join(traceback.format_exception(*problem))), owner().quit())
 
             def stop():
-                root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                if not discard_verified_text:
+                    root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                    return
+                # This fixture's caller intentionally ends with a checked,
+                # unsubmitted text draft. Supply that explicit final choice
+                # only at teardown, not to any earlier product confirmation.
+                seen = []
+                def confirm(title, message, **kwargs):
+                    self.assertEqual(title, "确认退出本机服务")
+                    self.assertIn("文字输入", message)
+                    self.assertEqual(kwargs["default"], "no")
+                    seen.append(True)
+                    return True
+                with patch("tkinter.messagebox.askyesno", new=confirm):
+                    root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                self.assertEqual(seen, [True])
 
             def poll():
                 try:

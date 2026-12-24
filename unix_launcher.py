@@ -11,6 +11,8 @@ import threading
 
 _MODEL_URL = "http://127.0.0.1:11434/v1/chat/completions"
 _WORKSPACE_LOCKED = "该数据库正被另一服务占用，或无法加锁。"
+_WORKSPACE_STORAGE = ("本机工作区存储无法打开或写入。请保留原数据库及所有辅助文件，检查本机卷和目录的读写状态，"
+                      "或在另一私有目录准备可读写的完整备份副本。")
 
 
 def _database(value):
@@ -89,6 +91,11 @@ class _OwnedService:
                 self.error = "SQLite 无法读取该数据文件；未重置数据。请先停止其他实例并完整备份。"
             elif primary in (sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_BUSY):
                 self.error = _WORKSPACE_LOCKED
+            elif primary in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY):
+                # These codes do not identify a specific cause (e.g. media,
+                # directory permissions or path availability). Still provide
+                # storage guidance instead of the default reinstall advice.
+                self.error = _WORKSPACE_STORAGE
         except ValueError as exc:
             if exc.args == (_WORKSPACE_LOCKED,):
                 self.error = _WORKSPACE_LOCKED

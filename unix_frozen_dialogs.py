@@ -10,6 +10,8 @@ _ERROR_TEXT = {
                   "若这个位置不是你在使用的工作区，请保留原资料，不要删除或替换。"),
     "access": ("工作区文件不能读写", "数据库或辅助文件没有给当前账号同时读写的权限。未启动服务。"
                "请保留原件，在另一私有目录准备可读写的完整副本，再从副本打开。"),
+    "storage": ("工作区存储无法打开或写入", "请保留原数据库及所有辅助文件。检查本机卷和目录的读写状态；"
+                "也可在另一私有目录准备可读写的完整备份副本。不要删除、覆盖或更改原件。"),
     "display": ("无法打开助理窗口", "请在登录图形桌面后重新打开小蛙。"
                 "应用不会替你搜索或迁移工作区。"),
     "port": ("本机服务暂时无法启动", "本机所需端口正在使用。先查看小蛙是否已经打开；"
@@ -32,9 +34,13 @@ def confirm_new_workspace(path):
     return choice if sys.platform == "linux" else choice is True
 
 
-def show_startup_error(kind="startup"):
+def show_startup_error(kind="startup", *, linux_recovery_help=False):
     """Show fixed recovery advice; never pass exception contents to the dialog."""
     title, advice = _ERROR_TEXT.get(kind, _ERROR_TEXT["startup"]) if type(kind) is str else _ERROR_TEXT["startup"]
+    if kind == "storage" and linux_recovery_help is True and sys.platform == "linux":
+        advice += ("\n\n如果已有符合要求的单文件冷备份（不是当前正在使用的工作区），"
+                   "可在终端查看取回一段聊天的帮助：\n/opt/dottttt/Dottttt recover-chat --help\n"
+                   "恢复时需明确选择备份和新目录，并确认查看及写入；不会自动恢复。")
     return _show(title, advice) is True
 
 

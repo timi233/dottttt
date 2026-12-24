@@ -15,7 +15,8 @@ class LinuxBundleEntry(TestCase):
             with patch("unix_frozen_entry.main", return_value=17) as desktop, \
                     patch("linux_recover_chat.main") as recover:
                 self.assertEqual(app.main(argv), 17)
-                desktop.assert_called_once_with(argv)
+                expected = {"linux_recovery_help": True} if sys.platform == "linux" else {}
+                desktop.assert_called_once_with(argv, **expected)
                 recover.assert_not_called()
 
     def test_recovery_needs_one_explicit_source_and_target_outside_program_tree(self):
