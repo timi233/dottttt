@@ -27,7 +27,7 @@ from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
 from evidence.browser.explicit_link_probe import ExplicitLinkProbe
 from evidence.browser.first_turn_commit_trace import AdmissionOutcome
-from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _stack
+from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _background_sample, _stack
 from server import Handler, Workbench
 
 
@@ -497,6 +497,19 @@ class LostReplyProbe:
         self.guard, self.active = Lock(), set()
         self.returned = self.raised = 0
         self.statuses = []
+        self.admission = AdmissionOutcome(lost_reply=True)
+        self.first_admission = False
+
+    def admit(self, original, *args, **kwargs):
+        # Fixture-local store hook; observe the first actual admission only
+        # inside the disposable conversation's matched POST dispatch.
+        with self.guard:
+            observe = get_ident() in self.active and not self.first_admission
+            if observe:
+                self.first_admission = True
+        if observe:
+            return self.admission.observe(original, *args, **kwargs)
+        return original(*args, **kwargs)
 
     @contextmanager
     def dispatch(self):
@@ -576,7 +589,13 @@ def lose_tracked_turn_reply(server, thread, *, commit, probe=None):
         wire.append(("socket-close-without-response", None))
         handler.close_connection = True
 
-    with patch.object(ServiceAPI, "handle", dispatch), patch.object(Handler, "reply", lose_response):
+    store = server.assistant.store
+    original_begin = store.begin_turn
+    def admit(*args, **kwargs):
+        return probe.admit(original_begin, *args, **kwargs)
+
+    with (patch.object(ServiceAPI, "handle", dispatch), patch.object(Handler, "reply", lose_response),
+          patch.object(store, "begin_turn", admit)):
         yield wire
 
 
@@ -1115,7 +1134,8 @@ class OrdinaryKeyboardBrowser(TestCase):
                 exc.add_note(f"Lost turn receipt: browser POSTs={len(attempted)}, "
                              f"browser failed POSTs={len(failed)}, server phases={[label for label, _ in wire]!r}, "
                              f"status GETs={len(lookups)} {status_codes!r}, page errors={len(self.errors)}; "
-                             f"{probe.snapshot()}")
+                             f"{probe.snapshot()}; first admission={probe.admission.after_failure()}; "
+                             f"same-service background: {_background_sample(self.service)}")
                 raise
         [payload] = attempted
         self.assertEqual(payload["text"], text)

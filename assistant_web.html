@@ -31,6 +31,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 #listSyncStatus:empty{min-height:0;margin:0}
+#turnReceiptOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -93,6 +94,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <p id="zoneHint" class="meta" role="status"></p></details>
 <p id="createReceiptHelp" class="meta" hidden>不能确认是否已新建会话。消息没有发送，草稿仍在。请<a href="#sessions-title">查看会话列表</a>，选择要继续的会话，或手动新建。</p>
 <div class="proposal-help" id="checkTurnReceiptRow" hidden><p id="turnReceiptStatus" role="status"></p>
+<details id="turnReceiptDetails" hidden><summary>查看待确认的原文</summary><p id="turnReceiptOriginal" dir="auto"></p></details>
 <button type="button" id="checkTurnReceipt" class="quiet" aria-describedby="turnReceiptStatus">核对上一条消息是否已保存</button></div>
 <div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
@@ -1709,13 +1711,23 @@ $('chatSeparateSend').onclick=async()=>{
 function paintTurnReceipt(){
  paintEmptyHistory();
  const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
- const uncertain=unacknowledgedTurns.get(active)?.unverified===true&&state.turn_resume_enabled;
+ const item=unacknowledgedTurns.get(active);
+ const waiting=item?.slow===true&&!!item.delivery&&!item.unverified;
+ const visible=!!state.turn_resume_enabled&&(waiting||item?.unverified===true);
  const checking=checkingTurnReceipt?.thread===active;
- $('checkTurnReceiptRow').hidden=!uncertain;
- const text=!uncertain?'':checking?'正在核对上一条消息，不会重新发送。':
+ $('checkTurnReceiptRow').hidden=!visible;
+ const details=$('turnReceiptDetails'),original=$('turnReceiptOriginal');
+ const showOriginal=visible&&!item.separate;
+ if(!showOriginal||original.textContent!==item.text)details.open=false;
+ details.hidden=!showOriginal;
+ const copy=showOriginal?item.text:'';
+ if(original.textContent!==copy)original.textContent=copy;
+ const text=!visible?'':checking?'正在核对上一条消息，不会重新发送。':
+  waiting?(item.lookupMiss?'目前还查不到匹配的保存回执。原请求仍在等待，不用重发。':
+    '正在等本机确认这条消息是否已保存。草稿还在，不用重发。'):
   '还不能确认上一条消息是否已保存。请先核对，不要重复发送。';
  if(status.textContent!==text)status.textContent=text;
- check.disabled=sending||threadBusy;
+ check.disabled=(sending&&!waiting)||threadBusy;
  check.setAttribute('aria-disabled',String(check.disabled||checking));
 }
 function cancelTurnReceipt(){
@@ -1728,6 +1740,13 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
   const found=await api(trackedPath(thread)+'/'+encodeURIComponent(pending.id),undefined,control.signal);
   if(control.signal.aborted||!current()||unacknowledgedTurns.get(thread)!==pending||
      !matchesTurnReceipt(found?.turn,thread,pending.id,pending.text))return false;
+  // An in-flight offline POST may be overtaken by the read. Only a matching,
+  // completed turn can retire that response wait; a pending row is not enough.
+  if(pending.delivery&&!pending.unverified){
+   if(found.turn.state!=='complete')return false;
+   pending.readConfirmed=true;
+   pending.delivery.abort();
+  }
   unacknowledgedTurns.delete(thread);
   if(pending.separate){
    clearSeparateText();renderChatFiles();
@@ -1741,15 +1760,18 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
 }
 $('checkTurnReceipt').onclick=async()=>{
  const thread=active,pending=unacknowledgedTurns.get(thread),rev=historyVersion;
- if(pending?.unverified!==true||!state.turn_resume_enabled||sending||threadBusy||checkingTurnReceipt?.thread===thread)return;
- cancelTurnReceipt();const request={thread,control:new AbortController()};checkingTurnReceipt=request;
- const current=()=>checkingTurnReceipt===request&&active===thread&&historyVersion===rev&&!sending&&!threadBusy;
+ const inFlight=!!pending?.delivery&&pending.slow===true&&!pending.unverified;
+ if((pending?.unverified!==true&&!inFlight)||!state.turn_resume_enabled||(sending&&!inFlight)||threadBusy||checkingTurnReceipt?.thread===thread)return;
+ cancelTurnReceipt();const request={thread,pending,control:new AbortController()};checkingTurnReceipt=request;
+ const current=()=>checkingTurnReceipt===request&&active===thread&&historyVersion===rev&&(!sending||inFlight)&&!threadBusy;
  paintTurnReceipt();paintSeparateText();say('正在核对上一条消息是否已保存，不会重新发送。');
  let returnFocus=false;
  try{
   if(await readTurnReceipt(thread,pending,current,request.control)){
    returnFocus=active===thread&&document.activeElement===$('checkTurnReceipt');
-  }else if(current())say('还不能确认这条消息是否已保存。没有重新发送。');
+  }else if(current()&&unacknowledgedTurns.get(thread)===pending){
+   pending.lookupMiss=true;say('还不能确认这条消息是否已保存。没有重新发送。');
+  }
  }finally{
   if(checkingTurnReceipt===request)checkingTurnReceipt=null;
   paintTurnReceipt();paintSeparateText();if(returnFocus)$('prompt').focus();
@@ -1761,7 +1783,7 @@ async function sendMessage(proposeFirst){
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
  cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
- let checking=false,workId=null,workThread=null;
+ let checking=false,workId=null,workThread=null,attempt=null,slowTimer=null;
  try{
   let id=active;
   if(!id){
@@ -1801,9 +1823,19 @@ async function sendMessage(proposeFirst){
   if(state.turn_resume_enabled&&typeof crypto.randomUUID==='function'){
    const previous=unacknowledgedTurns.get(id);
    workId=previous?.text===text?previous.id:crypto.randomUUID();
-   workThread=id;unacknowledgedTurns.set(id,{text,raw,id:workId});
+   workThread=id;attempt={text,raw,id:workId};unacknowledgedTurns.set(id,attempt);
+   // Ordinary offline chat only. Fast saves need no extra panel or requests.
+   if(state.model_enabled===false){
+    attempt.delivery=new AbortController();
+    slowTimer=setTimeout(()=>{
+     if(active===id&&unacknowledgedTurns.get(id)===attempt&&!attempt.unverified){
+      attempt.slow=true;paintTurnReceipt();
+     }
+    },1500);
+   }
    paintTurnReceipt();
-   reply=await api(trackedPath(id),{id:workId,text});
+   reply=await api(trackedPath(id),{id:workId,text},attempt.delivery?.signal);
+   if(attempt.readConfirmed)return;
    if(!matchesTurnReceipt(reply?.turn,id,workId,text))throw Error('这条消息的保存回执未能核实。');
   }else reply=await api('/threads/'+encodeURIComponent(id),{text});
   if(active!==id)return;
@@ -1815,6 +1847,7 @@ async function sendMessage(proposeFirst){
   // must not hold the composer or turn this into an unconfirmed send.
   void refresh().catch(()=>{});
  }catch(err){
+  if(attempt?.readConfirmed)return;
   if(checking){
    proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);
    if(active)void loadProposals(active);
@@ -1824,9 +1857,10 @@ async function sendMessage(proposeFirst){
    // Keep this warning with its composer even if a passive dashboard read
    // updates the global notice. A pending preflight is not a receipt error.
    paintTurnReceipt();say(err.message+' 请先核对已存消息或待继续回复，不要重复发送。');
-   await readTurnReceipt(workThread,pending,()=>active===workThread);
+   if(checkingTurnReceipt?.pending!==pending)
+    await readTurnReceipt(workThread,pending,()=>active===workThread);
   }else say(err.message+' 若连接曾中断，请先查看会话历史再决定是否重发。');
- }finally{sending=false;draw();paintTracked();if(active)void loadTracked(active)}
+ }finally{clearTimeout(slowTimer);sending=false;draw();paintTracked();if(active)void loadTracked(active)}
 }
 $('sendForm').onsubmit=e=>{
  e.preventDefault();

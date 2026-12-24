@@ -1,0 +1,226 @@
+"""A real, hosted-only source handoff. No user picker, .app export or file reader.
+
+We hold a synthetic ordinary workspace exactly as its foreground launcher does.
+An isolated QA child (never the SQLite parent) prepares the fixed archives
+subdirectory. A second event then either confirms the exact target or refuses.
+Only this test process constructs a candidate hash fixture; shipping is disabled.
+"""
+import ctypes
+import importlib.util
+import re
+import os
+from pathlib import Path
+import select
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import ordinary_history_archive as codec
+from ordinary_native_text_owner import NativeWorkspacePin
+import test_macos_archive_candidate_e2e as prior
+
+HERE = Path(__file__).resolve().parent
+LEAF = 'selected-chat.json'
+ROWS = (('user', '仅导出这一条合成会话。'), ('assistant', 'Keep the original order.'))
+RAW = codec.encode_history('验收样例', ROWS)
+
+# Only loaded inside the single-threaded QA child. No Python definition of
+# Apple struct layouts, no FD obtained by opening a chooser-provided pathname.
+SHIM = r'''
+#include "macos_archive_picker_scope.h"
+static struct pa_picker_scope scope;
+int prepare(int pin, const char *directory, const char *leaf) {
+    return pa_picker_scope_prepare(&scope,pin,directory,leaf);
+}
+int confirm(const char *directory, const char *leaf) {
+    return pa_picker_scope_confirm(&scope,directory,leaf);
+}
+int current(void) { return pa_picker_scope_check(&scope); }
+int anchor(void) { return scope.held.chain[0].fd; }
+int selected(void) { return scope.held.selected; }
+const char *relative(void) { return scope.relative; }
+const char *leafname(void) { return scope.leaf; }
+void finish(void) { pa_picker_scope_close(&scope); }
+'''
+
+
+def _broker(scratch, directory, pin):
+    # Do not run this private test driver on a user's Mac even when invoked
+    # on its own. Only the parent constructed the disposable fixture and pin.
+    if not prior.HOSTED or os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise RuntimeError('hosted disposable fixture required')
+    scratch = Path(scratch)
+    shim = ctypes.CDLL(str(scratch / 'scope.dylib'))
+    chars, integer = ctypes.c_char_p, ctypes.c_int
+    for name, args, result in (('prepare', (integer, chars, chars), integer),
+                               ('confirm', (chars, chars), integer), ('current', (), integer),
+                               ('anchor', (), integer), ('selected', (), integer),
+                               ('relative', (), chars), ('leafname', (), chars), ('finish', (), None)):
+        func = getattr(shim, name)
+        func.argtypes, func.restype = args, result
+    encoded = os.fsencode(directory)
+    if shim.prepare(int(pin), encoded, LEAF.encode()):
+        print('REFUSED_PREPARE', flush=True)
+        return
+    try:
+        print('REVIEW', flush=True)
+        decision = sys.stdin.buffer.readline(40)
+        if decision == b'cancel\n':
+            print('CANCELLED')
+            return
+        if decision not in (b'confirm\n', b'wrong-leaf\n', b'other-build\n'):
+            raise AssertionError('invalid test event')
+        reviewed_leaf = 'different.json' if decision == b'wrong-leaf\n' else LEAF
+        if shim.confirm(encoded, reviewed_leaf.encode()) or shim.current():
+            print('REFUSED_CONFIRM')
+            return
+        rel, leaf = shim.relative().decode(), shim.leafname().decode()
+        if (rel, leaf) != ('archives', LEAF):
+            raise AssertionError('selection no longer equals the reviewed destination')
+        other_build = decision == b'other-build\n'
+        try:
+            _export_fixture(scratch, shim.anchor(), shim.selected(), rel, leaf, other_build)
+        except (codec.ArchiveLocationRefused, codec.ArchivePublicationUnconfirmed):
+            if not other_build:
+                raise
+            print('NOT_PUBLISHED')
+            return
+        if other_build:
+            raise AssertionError('an incorrect helper pin must not be accepted')
+        if shim.current():
+            raise RuntimeError('scope changed; not a success receipt')
+        print('PUBLISHED')
+    finally:
+        shim.finish()
+
+
+def _export_fixture(scratch, anchor, selected, relative, leaf, other_build):
+    bridge_file = prior.SOURCE / 'macos_archive_export_bridge.py'
+    spec = importlib.util.spec_from_file_location('_qa_archive_export', bridge_file)
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    native = ctypes.CDLL(str(scratch / 'verified-launch.dylib'))
+    helper = scratch / 'macos_archive_capability_writer'
+    cdhash = (scratch / 'qa-cdhash').read_text(encoding='ascii')
+    if other_build:
+        # Still a well-formed 20-byte pin; unlike malformed inputs this must
+        # reach and exercise the native code-identity restriction.
+        cdhash = ('0' if cdhash[0] != '0' else '1') + cdhash[1:]
+    bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native)
+
+
+@unittest.skipUnless(prior.HOSTED, 'requires actual disposable hosted macOS; no user Mac')
+class HostedArchiveExportHandoff(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise RuntimeError('non-root runner required')
+        temp = Path(os.environ['RUNNER_TEMP'])
+        if not temp.is_absolute():
+            raise RuntimeError('isolated temporary parent required')
+        cls.scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory(
+            dir=temp.resolve(strict=True), prefix='pa-mac-handoff-')))
+        prior._fixture_acl_clear(cls.scratch)
+        if stat.S_IMODE(cls.scratch.stat().st_mode) != 0o700:
+            raise RuntimeError('private fixture directory required')
+        src = cls.scratch / 'shim.c'
+        src.write_text(SHIM, encoding='utf-8')
+        compile_ = ('/usr/bin/xcrun', '--sdk', 'macosx', 'clang', '-std=c11',
+                    '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror')
+        prior._run(*compile_, '-I', str(prior.SOURCE), '-dynamiclib', str(src),
+                   '-o', str(cls.scratch / 'scope.dylib'))
+        # The hash must cover an actual locally compiled Mach-O, never a
+        # shell script that prints success, mock subprocess or fake .app.
+        helper = cls.scratch / 'macos_archive_capability_writer'
+        prior._run(*compile_, str(prior.SOURCE / 'macos_archive_capability_writer.c'), '-o', str(helper))
+        prior._run('/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(helper))
+        helper.chmod(0o555)
+        details = subprocess.run(['/usr/bin/codesign', '-d', '--verbose=4', str(helper)],
+                                 check=True, capture_output=True, timeout=12)
+        found = re.findall(rb'^CDHash=([0-9a-fA-F]{40})$', details.stderr, re.MULTILINE)
+        if len(found) != 1:
+            raise AssertionError('could not identify the signed synthetic helper')
+        (cls.scratch / 'qa-cdhash').write_bytes(found[0].lower())
+        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library',
+                        str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o',
+                        str(cls.scratch / 'verified-launch.dylib')], check=True,
+                       capture_output=True, timeout=120)
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.scratch)))
+        prior._fixture_acl_clear(self.home)
+        self.dst = self.home / 'archives'
+        self.dst.mkdir(mode=0o700)
+        prior._fixture_acl_clear(self.dst)
+        db = self.home / 'fixture.sqlite'
+        db.touch(mode=0o600)
+        self.pin = NativeWorkspacePin(db)
+        self.addCleanup(self.pin.close)
+        self.assertTrue(self.pin.current())
+
+    def broker(self, action, expected, *, dest=None, before=None, prepare=True):
+        code = ('import sys;sys.path.insert(0,sys.argv[1]);'
+                'from test_macos_archive_export_handoff import _broker;_broker(*sys.argv[2:])')
+        env = {k:os.environ[k] for k in ('RUNNER_ENVIRONMENT','GITHUB_ACTIONS','RUNNER_OS','RUNNER_TEMP')}
+        env['HOME'] = str(self.home)
+        with subprocess.Popen([sys.executable, '-IB', '-c', code, str(HERE),
+                               str(self.scratch), str(dest or self.dst), str(self.pin._dir)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              cwd=self.scratch, env=env, pass_fds=(self.pin._dir,)) as child:
+            try:
+                first = b''
+                if prepare:
+                    self.assertTrue(select.select([child.stdout], [], [], 20)[0], 'no review event')
+                    first = child.stdout.readline()
+                if first == b'REVIEW\n' and before:
+                    before()
+                out, err = child.communicate(action, timeout=25)
+                self.assertEqual(child.returncode, 0, err.decode(errors='replace')[:500])
+                self.assertEqual(first + out, (b'REVIEW\n' if prepare else b'') + expected + b'\n')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=5)
+
+    def test_review_then_export_only_exact_canonical_new_file(self):
+        self.broker(b'confirm\n', b'PUBLISHED')
+        out = self.dst / LEAF
+        self.assertEqual(tuple(self.dst.iterdir()), (out,))
+        # Test-owned fixture output, not a general archive import.
+        self.assertEqual(out.read_bytes(), RAW)
+        self.assertEqual(codec.decode_history(RAW), ('验收样例', ROWS))
+        s = out.lstat()
+        self.assertEqual((stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),s.st_uid,s.st_nlink),
+                         (stat.S_IFREG,0o600,os.getuid(),1))
+        self.assertTrue(self.pin.current())
+
+    def test_confirmed_selection_still_needs_the_reviewed_helper_build(self):
+        self.broker(b'other-build\n', b'NOT_PUBLISHED')
+        self.assertEqual(list(self.dst.iterdir()), [])
+        self.assertTrue(self.pin.current())
+
+    def test_cancel_or_change_reviewed_leaf_creates_nothing(self):
+        for event, receipt in ((b'cancel\n',b'CANCELLED'),(b'wrong-leaf\n',b'REFUSED_CONFIRM')):
+            with self.subTest(event=event):
+                self.broker(event, receipt)
+                self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_replaced_selection_requires_fresh_review(self):
+        previous = self.home / 'previous'
+        def change():
+            self.dst.rename(previous)
+            self.dst.mkdir(0o700)
+            prior._fixture_acl_clear(self.dst)
+        self.broker(b'confirm\n', b'REFUSED_CONFIRM', before=change)
+        self.assertEqual(list(previous.iterdir()), [])
+        self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_unselected_sibling_never_reaches_review(self):
+        sibling = self.home / 'not-archives'
+        sibling.mkdir(0o700)
+        prior._fixture_acl_clear(sibling)
+        self.broker(b'', b'REFUSED_PREPARE', dest=sibling, prepare=False)
+        self.assertEqual(list(self.dst.iterdir()), [])
+        self.assertEqual(list(sibling.iterdir()), [])

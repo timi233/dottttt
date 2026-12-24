@@ -4,7 +4,8 @@ import sqlite3
 
 
 class AdmissionOutcome:
-    def __init__(self):
+    def __init__(self, *, lost_reply=False):
+        self._prefix = ("Lost receipt admission" if lost_reply else "First keyboard admission")
         self._lock = Lock()
         self._entered = self._failed = False
         self._result = None
@@ -32,7 +33,7 @@ class AdmissionOutcome:
             self._result = label
             late = self._failed
         if late:
-            print("First keyboard admission after failed assertion: " + label, flush=True)
+            print(self._prefix + " after failed assertion: " + label, flush=True)
 
     def after_failure(self):
         with self._lock:

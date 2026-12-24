@@ -2,6 +2,12 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 6722c70 后续托管复核
+
+[`6722c70`](https://github.com/timi233/dottttt/commit/6722c700734eb67a6d074a39c835d963c7010a5a) 的标准托管作业 6/8 通过（Linux 四项及 Mac 两项）。原 Windows 首条键盘消息与挂起列表条件在同提交实际 Edge 中通过；但 [Windows 安装任务](https://github.com/timi233/dottttt/actions/runs/51279687519/job/158404041049) 32 项中的另一个用例 `test_lost_post_response_recovers_exact_persisted_turn_once` 未达 5 秒：请求已派发，唯一写事务仍在 SQLite COMMIT，尚无 POST 响应或状态 GET，页面无异常。不能判定其他进程持锁或认为回复已经保存；不改正式 5 秒验收条件、事务耐久性或重试保护。Windows 源码的固定首写候选仍执行前拒绝旧 hash，保留严格准入。
+
+[macOS 原生源码](https://github.com/timi233/dottttt/actions/runs/51279687808/job/158404041296) 新增目录/能力核验 6/6、实际 APFS 写端 6/6、已持有 FD 子进程保留父 SQLite 锁 1/1 全部通过，仍不是普通用户目录选择器或任意路径读取的证明。未正式开启 Mac 存档入口。
+
 ## 12 月 23 日 130a470 后续托管复核
 
 [`130a470`](https://github.com/timi233/dottttt/commit/130a47071a125d396ccbbe47cb8897d25331615d) 的标准托管作业 **6/8** 通过：Linux 四项和 Mac 两项。Ubuntu [job 158387037299](https://github.com/timi233/dottttt/actions/runs/51274519141/job/158387037299)、Arch [job 158387036778](https://github.com/timi233/dottttt/actions/runs/51274519141/job/158387036778) 再次各有归档和逐条模型两个已安装 ELF 精确 PASS 收据。[Mac 源码](https://github.com/timi233/dottttt/actions/runs/51274519092/job/158387037647) 独立目录/ACL/clone/关闭入口锁保护 8/8 实际通过；Mac 归档读写仍未开放。Windows [已安装任务](https://github.com/timi233/dottttt/actions/runs/51274519085/job/158387036154) 在使用同提交 Web 服务的真实 Edge 键盘回归中 31/32；首次文字发送在挂起列表刷新时未于 5 秒内显示确认正文。日志明确显示 UI 已启动独立创建及发送，页面异常为 0，最后仍在 SQLite 提交回复。不能据此宣称整个安装验收通过、定位具体外部锁持有者或认定列表刷新阻塞。保持原时限、原件核对和不重复发送条件。Windows [源码作业](https://github.com/timi233/dottttt/actions/runs/51274519085/job/158387036633) 的常规 2000 项测试通过，既有固定首写候选依然执行前拒绝旧哈希，不能替代 Win11 标准用户证据。新版本已针对普通离线首发合并事务，[真实 Linux WebKitGTK 慢盘对照](evidence/browser/OFFLINE_FIRST_TURN_COMMIT.md) 通过原 5 秒条件，仍待同提交 Windows Edge 作业。
