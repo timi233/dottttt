@@ -14,7 +14,7 @@ from assistant_store import MODEL_NOTE_LIMIT, OFFLINE
 
 ROOT = "/api/assistant"
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
-LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders)/([0-9a-f]{32})\Z")
+LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups)/([0-9a-f]{32})\Z")
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
@@ -523,6 +523,8 @@ class AssistantAPI:
                     return s.draft_receipt(key)
                 if kind == "reminders":
                     return s.reminder_receipt(key)
+                if kind == "followups":
+                    return s.followup_receipt(key)
                 if self.actions is not None:
                     return self.actions.action_receipt(key)
                 raise ValueError("未知接口")
@@ -613,6 +615,10 @@ class AssistantAPI:
             if set(p) in ({"text", "next_step"}, {"text", "next_step", "due_at"}):
                 return result(s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
                                              field(p, "due_at", 64) if "due_at" in p else None))
+            if set(p) in ({"text", "next_step", "request_id"}, {"text", "next_step", "due_at", "request_id"}):
+                return s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
+                                      field(p, "due_at", 64) if "due_at" in p else None,
+                                      request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "complete"} and p["complete"] is True:
                 return result(s.complete_followup(field(p, "id", 128)))
         if path == ROOT + "/actions" and self.actions is not None:

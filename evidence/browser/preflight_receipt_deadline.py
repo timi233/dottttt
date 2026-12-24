@@ -4,6 +4,9 @@ The 5s product gate does not include the test client's polling/transport
 latency. Read the frozen browser-monotonic measurement with a bounded grace;
 a genuinely late UI still fails the unchanged limit.
 """
+from math import isfinite
+from time import monotonic, sleep
+
 LIMIT_MS = 5000
 READ_TIMEOUT_MS = 7000
 WITNESS = r"""([text, error]) => {
@@ -31,3 +34,30 @@ WITNESS = r"""([text, error]) => {
   observer.observe(chat,{subtree:true,childList:true,attributes:true,characterData:true});
   document.addEventListener('keydown',receiveKey,true);
 }"""
+
+
+# A direct function expression for the existing browser evaluation channel.
+# Do not pass a string predicate to wait_for_function: its in-page eval is
+# forbidden by the application's unchanged script-src CSP.
+READ_FROZEN_WITNESS = """() => {
+  const w=window.__rejectedPreflight;
+  return w && Object.isFrozen(w) && Number.isFinite(w.elapsed) && w.elapsed>=0 ? w.elapsed : null;
+}"""
+
+
+def read_frozen_witness(read):
+    """Poll only the frozen measurement. Never accept a late read response."""
+    deadline = monotonic() + READ_TIMEOUT_MS / 1000
+    while monotonic() < deadline:
+        elapsed = read()
+        remaining = deadline - monotonic()
+        if remaining < 0:
+            break
+        if elapsed is not None:
+            if type(elapsed) not in (int, float) or not isfinite(elapsed) or elapsed < 0:
+                raise AssertionError("invalid frozen preflight measurement")
+            return elapsed
+        if remaining <= 0:
+            break
+        sleep(min(.025, remaining))
+    raise AssertionError("frozen preflight measurement was not readable within 7000ms")

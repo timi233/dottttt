@@ -24,6 +24,7 @@ TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 DRAFT_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 _NEW_DRAFT_ID = object()  # Only the omitted keyword retains legacy creation.
 _NEW_REMINDER_ID = object()
+_NEW_FOLLOWUP_ID = object()
 
 
 
@@ -1280,23 +1281,78 @@ class AssistantStore:
             return self._rows("""SELECT * FROM assistant_followups
                 ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, rowid DESC""")
 
-    def new_followup(self, text, next_step, due_at=None):
+    @staticmethod
+    def _followup_request_id(value):
+        if type(value) is not str or not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError("需要完整的跟进请求编号")
+        return value
+
+    def _followup_receipt_locked(self, ident, *, missing_ok=False):
+        row = self._db.execute("SELECT * FROM assistant_followups WHERE id=?", (ident,)).fetchone()
+        if row is None:
+            if missing_ok:
+                return None
+            raise ValueError("找不到原跟进记录")
+        row = dict(row)
+        due, rid, completed = row["due_at"], row["reminder_id"], row["completed_at"]
+        field(row["text"], 160)
+        field(row["next_step"], 2048)
+        def canonical(stamp):
+            return isinstance(stamp, str) and utc(stamp) == stamp
+        if (row["id"] != ident or not canonical(row["created_at"])
+                or row["state"] not in ("open", "done")
+                or (not canonical(completed) if row["state"] == "done" else completed is not None)
+                or (due is None) != (rid is None)
+                or (due is not None and not canonical(due))):
+            raise ValueError("跟进回执格式不匹配")
+        reminder = None
+        if rid is not None:
+            self._reminder_request_id(rid)
+            reminder = self._reminder_receipt_locked(rid)
+            if ((reminder["text"], reminder["due_at"], reminder["created_at"]) !=
+                    (f"跟进：{row['text']} · {row['next_step']}", due, row["created_at"])
+                    or (row["state"] == "done" and reminder["state"] == "scheduled")):
+                raise ValueError("跟进关联提醒不匹配")
+            if (row["state"] == "done" and self._db.execute(
+                    "SELECT 1 FROM assistant_alerts WHERE reminder_id=? AND state='unread'", (rid,)
+                    ).fetchone() is not None):
+                raise ValueError("跟进关联通知状态不匹配")
+        return {"followup": row, "reminder": reminder}
+
+    def followup_receipt(self, request_id):
+        """Read one exact existing followup and its linked plan without ticking."""
+        ident = self._followup_request_id(request_id)
+        with self._tx():
+            return self._followup_receipt_locked(ident)
+
+    def new_followup(self, text, next_step, due_at=None, *, request_id=_NEW_FOLLOWUP_ID):
         text = field(text, 160)
         next_step = field(next_step, 2048)
         if due_at is not None and not isinstance(due_at, str):
             raise ValueError("提醒时间必须包含时区")
         due = utc(due_at) if due_at is not None else None
+        if request_id is _NEW_FOLLOWUP_ID:
+            with self._tx(True):
+                return self._insert_followup(text, next_step, due, utc())
+        ident = self._followup_request_id(request_id)
         with self._tx(True):
-            return self._insert_followup(text, next_step, due, utc())
+            receipt = self._followup_receipt_locked(ident, missing_ok=True)
+            if receipt is not None:
+                row = receipt["followup"]
+                if (row["text"], row["next_step"], row["due_at"]) != (text, next_step, due):
+                    raise ValueError("跟进请求编号已用于其他内容或时间，未新增跟进。")
+                return receipt
+            self._insert_followup(text, next_step, due, utc(), ident=ident)
+            return self._followup_receipt_locked(ident)
 
-    def _insert_followup(self, text, next_step, due, created):
+    def _insert_followup(self, text, next_step, due, created, *, ident=None):
         """Already inside the caller's write transaction."""
         reminder = None
         if due is not None:
             reminder = self._insert("reminders", id=new_id(),
                 text=f"跟进：{text} · {next_step}", created_at=created,
                 due_at=due, state="scheduled")["id"]
-        return self._insert("followups", id=new_id(), text=text, created_at=created,
+        return self._insert("followups", id=new_id() if ident is None else ident, text=text, created_at=created,
                             next_step=next_step, due_at=due, reminder_id=reminder,
                             state="open", completed_at=None)
 

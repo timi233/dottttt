@@ -1659,6 +1659,45 @@ class Workbench:
             cue = (projection.value, _chronology_binding(key, projection.value, result))
             projection = None
 
+        def exact_terminal(db, *, waiting=False):
+            current = db.execute("""SELECT outcome,result,error FROM workbench_tasks
+                WHERE id=?""", (key,)).fetchone()
+            if current is not None and current[0] == "running" and waiting:
+                # The previous attempt may have failed before publication.
+                # Continue only through the existing conditional transition.
+                return None
+            if current is None or tuple(current) != (state, result, error):
+                return False
+            # A terminal outcome by itself is not a complete receipt. The
+            # trigger's exact task alert must have committed along with it;
+            # an already dismissed notification still proves publication.
+            alert = db.execute("SELECT id,outcome,state FROM assistant_task_alerts WHERE task_id=?", (key,)).fetchone()
+            if alert is None or tuple(alert)[:2] != ("task:" + key, state) or alert[2] not in ("unread", "dismissed"):
+                return False
+            saved = db.execute("""SELECT projection FROM workbench_mobile_literal_results
+                WHERE task_id=?""", (key,)).fetchone()
+            hint = db.execute("""SELECT kind,binding FROM workbench_chronology_format
+                WHERE task_id=?""", (key,)).fetchone()
+            if ((saved[0] if saved else None) != projection
+                    or (tuple(hint) if hint is not None else None) != cue):
+                return False
+            if pair is not None:
+                bound = self._word_pair_source(db, key, thread=pair[0])
+                if bound is None or bound[0] != source:
+                    raise sqlite3.IntegrityError("word pair scope changed")
+                return bound[1:] == ("complete", result, None) and self._read_word_pair(db, pair[0], key) == pair[2:]
+            return db.execute("SELECT 1 FROM workbench_word_pairs WHERE task_id=?", (key,)).fetchone() is None
+
+        def observe(db, *, waiting=False):
+            # Coherent read only: an unrelated RESERVED writer does not block
+            # inspection of the previously committed rows in rollback-journal
+            # mode. No new writer reservation, no repeat alert, no false receipt.
+            db.execute("BEGIN")
+            try:
+                return exact_terminal(db, waiting=waiting)
+            finally:
+                db.rollback()
+
         def settle(db):
             # The existing transition and alert trigger also apply to
             # mobile results. A late worker can never overwrite a terminal
@@ -1668,7 +1707,7 @@ class Workbench:
                 if saved is None or saved[0] != source:
                     raise sqlite3.IntegrityError("word pair scope changed")
                 if saved[1:] == ("complete", result, None):
-                    return self._read_word_pair(db, pair[0], key) == pair[2:]
+                    return exact_terminal(db)
                 if saved[1:] != ("running", None, None):
                     return False
             count = db.execute("""
@@ -1685,17 +1724,13 @@ class Workbench:
                 return True
             if count != 0:
                 raise sqlite3.DatabaseError("unexpected terminal transition row count")
-            current = db.execute("""SELECT outcome,result,error FROM workbench_tasks
-                WHERE id=?""", (key,)).fetchone()
-            saved = db.execute("""SELECT projection FROM workbench_mobile_literal_results
-                WHERE task_id=?""", (key,)).fetchone()
-            hint = db.execute("""SELECT kind,binding FROM workbench_chronology_format
-                WHERE task_id=?""", (key,)).fetchone()
-            return (current is not None and tuple(current) == (state, result, error)
-                    and (saved[0] if saved else None) == projection
-                    and (tuple(hint) if hint is not None else None) == cue)
+            return exact_terminal(db) if db.in_transaction else observe(db)
+
+        attempted = False
 
         def store(db):
+            nonlocal attempted
+            attempted = True
             if projection is None and cue is None and pair is None:
                 return settle(db)  # Ordinary tasks retain the autocommit transition.
             # The terminal state, existing alert and safe projection become
@@ -1711,6 +1746,14 @@ class Workbench:
 
         deadline = monotonic() + _TERMINAL_WRITE_BUDGET_S
         while not self.stop.is_set() and monotonic() < deadline:
+            if attempted:
+                # A prior attempted write which returned no confirmed result
+                # may already have committed. Check the complete receipt before
+                # attempting any no-op writer acquisition. If still running,
+                # the existing conditional settlement remains safe to attempt.
+                settled = self._short_worker_db_access(lambda db: observe(db, waiting=True), deadline)
+                if settled is not None:
+                    return settled
             settled = self._short_worker_db_access(store, deadline)
             if settled is not None:
                 return settled
@@ -1895,7 +1938,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 raise Problem(403, "不允许跨站请求。")
             review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts",
-                                              "/api/assistant/reminders")
+                                              "/api/assistant/reminders", "/api/assistant/followups")
             if LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
                     self.command == "POST" and review_collection):
                 # Approval receipts contain private text. Explicit browser

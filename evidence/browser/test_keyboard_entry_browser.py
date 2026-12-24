@@ -28,6 +28,7 @@ import test_task_alerts as fixtures
 from evidence.browser.explicit_link_probe import ExplicitLinkProbe
 from evidence.browser.first_turn_commit_trace import AdmissionOutcome
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _background_sample, _stack
+from evidence.browser.workbench_lifecycle_trace import WorkbenchLifecycleTrace
 from server import Handler, Workbench
 
 
@@ -802,7 +803,9 @@ class OrdinaryKeyboardBrowser(TestCase):
 
         page.on("request", observe)
         page.route(re.compile(prefix + "proposals$"), reject_preview)
-        from evidence.browser.preflight_receipt_deadline import LIMIT_MS, READ_TIMEOUT_MS, WITNESS
+        from evidence.browser.preflight_receipt_deadline import (
+            LIMIT_MS, READ_FROZEN_WITNESS, WITNESS, read_frozen_witness,
+        )
         text = "Rejected before chat submission"
         page.locator("#prompt").fill(text)
         page.evaluate(WITNESS, [text, "Synthetic preflight rejected"])
@@ -810,8 +813,10 @@ class OrdinaryKeyboardBrowser(TestCase):
         # Test transport/polling may observe an already-complete DOM just
         # after 5s. A bounded read of the frozen browser-monotonic witness
         # does not extend the 5s product deadline, and covers the complete UI.
-        page.wait_for_function("window.__rejectedPreflight?.elapsed != null", timeout=READ_TIMEOUT_MS)
-        elapsed = page.evaluate("window.__rejectedPreflight.elapsed")
+        # A direct evaluate function reads only the frozen value. In-page
+        # eval (including a string wait_for_function predicate) is blocked by
+        # the strict production CSP; no policy bypass is requested.
+        elapsed = read_frozen_witness(lambda: page.evaluate(READ_FROZEN_WITNESS))
         self.assertLessEqual(elapsed, LIMIT_MS, "rejected preflight UI exceeded the 5s keyboard-to-complete-state gate")
         expect(page.locator("#proposalNotice")).to_contain_text("Synthetic preflight rejected")
         expect(page.locator("#send")).to_be_enabled()
@@ -1640,6 +1645,7 @@ class OrdinaryKeyboardBrowser(TestCase):
                 page.evaluate("() => window.stepWorkbenchPoll()")
             after_paint(page)
             self.assertEqual(len(held), 1)
+            lifecycle = self.enterContext(WorkbenchLifecycleTrace(self.service.workbench, key).observe())
             with page.expect_request_finished(lambda req: req.url == start_url and req.method == "POST"):
                 page.locator("#start").click()
             expect(page.locator("#state")).to_have_text("已排队")
@@ -1657,7 +1663,8 @@ class OrdinaryKeyboardBrowser(TestCase):
 
             def worker_at_timeout():
                 worker = self.workbench_worker
-                return _stack(worker.ident) if worker.is_alive() else "worker exited"
+                stack = _stack(worker.ident) if worker.is_alive() else "worker exited"
+                return stack + "; " + lifecycle.snapshot(failed=True)
 
             task = self.fixture.outcome(self.port, key, "complete", worker_at_timeout=worker_at_timeout)
             self.assertEqual([file["filename"] for file in task["files"]], ["receipt.txt"])

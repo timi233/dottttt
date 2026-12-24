@@ -106,7 +106,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><ul id="followups" class="recordlist"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
@@ -1074,6 +1074,137 @@ for(const area of reviewAreas){
   void refresh().catch(()=>{});
  };
 }
+// Reminder creation has its own one-shot ID and digest-only tab pointer.
+// A lost create means manual exact GET, never a retry or a guessed new plan.
+const reminderArea='reminders',reminderLock='reminders:new',createdReminders=new Map();
+let reminderPointer=loadReviewPointer(reminderArea),reminderNote='';
+function reminderPayload(){
+ const text=$('remText').value.trim(),time=$('remTime').value;
+ if(!text||!time||text.length>1000||text.includes('\0'))return null;
+ const due=new Date(time);
+ if(!Number.isFinite(+due))return null;
+ return {text,due_at:due.toISOString().replace(/Z$/,'000+00:00')};
+}
+const reminderProjection=payload=>[reminderArea,payload.text,payload.due_at];
+function reminderTime(value){
+ // Date.parse itself can normalize impossible dates. Require the parsed
+ // UTC millisecond prefix to be the same literal server date/time.
+ if(!reviewTime(value))return false;
+ try{return new Date(value).toISOString()===value.slice(0,23)+'Z'}catch{return false}
+}
+function reminderRowValid(row){
+ return !!row&&Object.keys(row).sort().join(',')==='cancelled_at,created_at,due_at,id,state,text'&&
+  isTaskId(row.id)&&typeof row.text==='string'&&row.text.length>0&&row.text===row.text.trim()&&
+  row.text.length<=1000&&!row.text.includes('\0')&&reminderTime(row.created_at)&&reminderTime(row.due_at)&&
+  (row.state==='cancelled'?reminderTime(row.cancelled_at):
+   ['scheduled','fired'].includes(row.state)&&row.cancelled_at===null);
+}
+function sameReminderCreate(a,b){
+ return !!a&&!!b&&a.id===b.id&&a.text===b.text&&a.due_at===b.due_at&&a.created_at===b.created_at;
+}
+function forwardReminder(a,b){
+ return sameReminderCreate(a,b)&&reminderRowValid(b)&&
+  (a.state==='scheduled'||a.state===b.state&&a.cancelled_at===b.cancelled_at);
+}
+function keepCreatedReminders(rows){
+ for(const [id,receipt] of createdReminders){
+  const matches=rows.filter(row=>row?.id===id);
+  if(matches.length===1&&forwardReminder(receipt,matches[0])){createdReminders.delete(id);continue}
+  rows=[receipt,...rows.filter(row=>row?.id!==id)];
+ }
+ return rows.sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
+}
+function paintReminderPointer(){
+ const item=reminderPointer,busy=pending.has(reminderLock);
+ $('reminderReviewPending').hidden=!item;
+ $('reminderReviewId').textContent=item?.id??'';
+ $('reminderReviewStatus').textContent=item?(reminderNote||
+  '这条提醒可能已经生效。只读核对原编号，不会重新提交。刷新后仅保留编号和内容摘要，不保留正文或原时间。'):'';
+ $('reminderReviewCheck').disabled=busy;$('reminderReviewForget').disabled=busy;
+}
+function noteReminder(text){reminderNote=text;paintReminderPointer();say(text)}
+function saveReminderPointer(item){
+ try{sessionStorage.setItem(reviewKey(reminderArea),JSON.stringify(item))}catch{return false}
+ reminderPointer=item;reminderNote='';return true;
+}
+function clearReminderPointer(){
+ try{sessionStorage.removeItem(reviewKey(reminderArea))}catch{/* stale pointer can only be read again */}
+ reminderPointer=null;reminderNote='';
+}
+async function exactReminderReceipt(item,row){
+ if(!reminderRowValid(row)||row.id!==item.id)return false;
+ try{return await reviewDigest(JSON.stringify(reminderProjection(row)))===item.digest}catch{return false}
+}
+function acceptReminderReceipt(item,receipt){
+ if(reminderPointer!==item)return null;
+ // An independently observed, matching terminal plan may be newer than a
+ // delayed scheduled create reply. Conflicting or absent overview data may
+ // not overwrite the exact receipt, especially not terminal -> scheduled.
+ const matches=state.reminders.filter(row=>row?.id===receipt.id),observed=matches[0];
+ if(matches.length===1&&sameReminderCreate(receipt,observed)&&reminderRowValid(observed)&&observed.state!=='scheduled'){
+  if(receipt.state==='scheduled')receipt=observed;
+  else if(!forwardReminder(observed,receipt))return null;
+ }
+ ++version;createdReminders.set(receipt.id,receipt);
+ state.reminders=[receipt,...state.reminders.filter(row=>row?.id!==receipt.id)]
+  .sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
+ clearReminderPointer();renderKey='';draw();
+ return receipt.state==='scheduled'?'提醒已设定。':receipt.state==='fired'?
+  '提醒已保存并已触发，请查看通知。':'提醒已保存，当前已撤回。';
+}
+async function reminderOperation(form,payload,checking){
+ if(pending.has(reminderLock))return;
+ if(!checking&&reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
+ if(checking&&!reminderPointer)return;
+ const fields=Array.from(form.querySelectorAll('input')),values=fields.map(f=>f.value);
+ const submit=form.querySelector('button'),label=submit.textContent;
+ let edited=false,item=reminderPointer;
+ const changed=()=>{edited=true};
+ pending.add(reminderLock);form.addEventListener('input',changed);
+ submit.disabled=true;submit.textContent=checking?'正在核对…':'正在保存…';paintReminderPointer();
+ try{
+  if(!checking){
+   let digest,id;
+   try{digest=await reviewDigest(JSON.stringify(reminderProjection(payload)));id=crypto.randomUUID().replace(/-/g,'')}catch{}
+   if(!validDigest(digest)||!isTaskId(id)||state.reminders.some(row=>row.id===id)){
+    say('无法生成核对编号和摘要；本次没有提交。');return
+   }
+   item={kind:reminderArea,id,digest};
+   if(!saveReminderPointer(item)){say('浏览器无法保留核对编号；本次没有提交。');return}
+   renderKey='';draw();
+  }
+  noteReminder(checking?'正在只读核对原编号，不会重新提交。':'正在等待本机创建回执，不会重新提交。');
+  let receipt;
+  try{receipt=checking?await actionRequest('/reminders/'+encodeURIComponent(item.id)):
+    await actionRequest('/reminders',{...payload,request_id:item.id})}
+  catch{
+   noteReminder(checking?'仍未核实此编号。可能已经保存；只允许再次只读核对，不会重发。':
+    '提醒保存未确认。原输入仍保留，可能已经生效；请只读核对原编号，不要重复提交。');return
+  }
+  if(reminderPointer!==item||!await exactReminderReceipt(item,receipt)){
+   noteReminder('本次'+(checking?'读取':'创建回执')+'与原编号或内容时间摘要不匹配；未确认保存，不会重发。');return
+  }
+  let matchesEditor=!checking;
+  if(checking&&payload)try{matchesEditor=await reviewDigest(JSON.stringify(reminderProjection(payload)))===item.digest}catch{}
+  let success=acceptReminderReceipt(item,receipt);
+  if(!success){noteReminder('原提醒回执与列表中的终态冲突，未确认保存；请只读核对原编号，不会重发。');return}
+  if(matchesEditor&&!edited&&fields.every((field,i)=>field.value===values[i]))for(const field of fields)field.value='';
+  else if(fields.some(field=>field.value.trim()))success+=' 输入框中的新内容尚未提交。';
+  reviewRefresh((checking?'已按原编号核对：':'')+success);
+ }finally{
+  form.removeEventListener('input',changed);submit.disabled=false;submit.textContent=label;
+  pending.delete(reminderLock);paintReminderPointer();
+ }
+}
+$('reminderReviewCheck').onclick=()=>void reminderOperation($('remForm'),reminderPayload(),true);
+$('reminderReviewForget').onclick=()=>{
+ const item=reminderPointer;
+ if(!item||pending.has(reminderLock)||!confirm('仅放下此次核对编号，不会撤回或删除已保存的提醒。另建可能重复；请先核对提醒与通知。确定吗？'))return;
+ clearReminderPointer();++version;
+ state.reminders=state.reminders.filter(row=>row.id!==item.id);
+ renderKey='';draw();paintReminderPointer();
+ say('已放下核对；未撤回、删除或创建提醒。');void refresh().catch(()=>{});
+};
 const unverifiedFollowups=new Map();
 function sameFollowup(row,target){
  return row?.id===target.id&&row.text===target.text&&row.next_step===target.next_step&&
@@ -1133,7 +1264,7 @@ async function checkFollowupCompletion(target){
 async function cancelReminder(target){
  const id=target?.id,lock='reminders:'+id;
  const same=row=>row?.id===id&&row.text===target.text&&row.due_at===target.due_at&&row.created_at===target.created_at;
- if(!isTaskId(id)||pending.has(lock)||!state.reminders.some(row=>same(row)&&decision(row)==='scheduled'))return;
+ if(!isTaskId(id)||reminderPointer?.id===id||pending.has(lock)||!state.reminders.some(row=>same(row)&&decision(row)==='scheduled'))return;
  if(!confirm('撤回这条提醒？'))return;
  pending.add(lock);
  const unknown='提醒撤回未确认，请先刷新核对。';
@@ -1142,6 +1273,7 @@ async function cancelReminder(target){
   const confirmed=same(receipt)&&receipt.state==='cancelled';
   const message=confirmed?'提醒已撤回。':unknown;
   if(confirmed){
+   createdReminders.delete(id); // A later explicit cancellation supersedes the create receipt.
    // An exact write receipt establishes cancellation even when the dashboard
    // read is unavailable. A fetch started before this receipt cannot undo it.
    ++version;
@@ -1731,6 +1863,7 @@ function draw(){
  }li.append(row)});
  records('reminders',state.reminders,'暂无提醒计划。',(li,r)=>{
  if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
+ if(reminderPointer?.id===r.id){li.append(tag('p','提醒创建回执待核对'),tag('small','只读核对原编号；可能已经生效。'));return}
  li.append(tag('p',textOf(r)));const row=tag('div',null,'line'),scheduled=decision(r)==='scheduled';
  const done=scheduled&&state.followups.some(f=>f.state==='done'&&f.reminder_id===r.id&&f.due_at===r.due_at);
  row.append(tag('small',[dt(r.due_at),done?'跟进已完成 · 原提醒状态待核对':stateNames[decision(r)]||decision(r)].filter(Boolean).join(' · ')));
@@ -1751,7 +1884,7 @@ function draw(){
  $('createReceiptHelp').hidden=!needsThreadChoice;
  $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();paintTurnReceipt();paintReviewPointers();
+ renderChatFiles();renderChatResume();paintTurnReceipt();paintReviewPointers();paintReminderPointer();
 }
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
@@ -1766,6 +1899,7 @@ async function refresh(signal){
   if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
   let next=Array.isArray(d[k])?d[k]:[];
   if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next);
+  if(k==='reminders')next=keepCreatedReminders(next);
   if(k==='drafts'&&draftChecks.size){
    next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
   }
@@ -1783,7 +1917,8 @@ async function refresh(signal){
  draw();
  // Only a current, applied dashboard snapshot resolves a dashboard read warning.
  const listWarning=createdReviews.actions.size||createdReviews.drafts.size?
-  '审批列表暂未核对完整，已收到回执的记录仍保留。':'';
+  '审批列表暂未核对完整，已收到回执的记录仍保留。':createdReminders.size?
+  '提醒列表暂未核对完整，已收到回执的记录仍保留。':'';
  if($('listSyncStatus').textContent!==listWarning)$('listSyncStatus').textContent=listWarning;
  if(first&&!active&&!sending&&!threadBusy){
   const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];
@@ -2164,11 +2299,15 @@ $('followupForm').onsubmit=e=>{e.preventDefault();const text=$('followText').val
  const payload={text,next_step};
  if(time){const due=new Date(time);if(Number.isNaN(+due)||+due<=Date.now()){say('请选择未来的本地提醒时间。');return}payload.due_at=due.toISOString()}
  void createPlan(e.currentTarget,'followups',payload,'跟进已记录。')};
-$('remForm').onsubmit=e=>{e.preventDefault();const text=$('remText').value.trim(),due=new Date($('remTime').value);
- if(!text||Number.isNaN(+due)||+due<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
- void createPlan(e.currentTarget,'reminders',{text,due_at:due.toISOString()},'提醒已设定。')};
+$('remForm').onsubmit=e=>{e.preventDefault();
+ if(reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
+ const payload=reminderPayload();
+ if(!payload||Date.parse(payload.due_at)<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
+ void reminderOperation(e.currentTarget,payload,false)};
+
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
-paintReviewPointers();
+paintReviewPointers();paintReminderPointer();
+if(reminderPointer)$('reminderPanel').open=true;
 for(const area of reviewAreas)if(reviewPointers[area])$(reviewPrefix(area)+'ReviewPending').closest('details').open=true;
 refresh().catch(()=>{if(!state.ready)say(initialReadUnavailable)});
 void prepareTaskAttach(initialAttach);

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from assistant_api import AssistantAPI
 from assistant_store import AssistantStore
 from evidence.browser.measure_offline_first_turn_webkit import ctrl_enter,private_display
-from evidence.browser.preflight_receipt_deadline import LIMIT_MS, WITNESS
+from evidence.browser.preflight_receipt_deadline import LIMIT_MS, READ_FROZEN_WITNESS, WITNESS, read_frozen_witness
 from evidence.browser.test_dashboard_poll_receipt_webkit import DashboardPollWebKit
 
 BASE="/api/assistant"
@@ -45,19 +45,30 @@ class PreflightDeadline(DashboardPollWebKit):
         with patch.object(AssistantAPI,"handle",handle),patch.object(AssistantStore,"_tx",delayed):
             b.act("const p=document.querySelector('#prompt');p.value="+json.dumps(SOURCE)+";p.focus();")
             b.act("("+WITNESS+")("+json.dumps([SOURCE,ERROR])+")")
+            # Try the prohibited dynamic-string path outside the automation
+            # call's execution scope, under the stock served page's CSP.
+            b.act("window.__cspEvalBlocked=null;setTimeout(()=>{try{eval('1+1');"
+                  "window.__cspEvalBlocked=false}catch(e){window.__cspEvalBlocked=e.name==='EvalError'}},0)")
+            b.expect("window.__cspEvalBlocked===true","stock page CSP did not block dynamic string evaluation")
             b.expect("document.activeElement.id==='prompt' && window.__rejectedPreflight.start===null","fixture editor not ready")
+            serial=0
+            def read():
+                nonlocal serial
+                serial+=1
+                prefix=f"measure:{serial}:"
+                # WebKit's direct evaluation channel executes the very same
+                # read function; title is only a synthetic result transport.
+                b.act("document.title="+json.dumps(prefix)+"+JSON.stringify(("+READ_FROZEN_WITNESS+")())")
+                end=monotonic()+.6
+                while monotonic()<end:
+                    b.spin(.015)
+                    title=b._title(b.view)
+                    if title and title.startswith(prefix.encode()):
+                        return json.loads(title.decode()[len(prefix):])
+                raise AssertionError("private WebKit witness read did not complete")
             start=monotonic();ctrl_enter(b.view)
-            b.expect("window.__rejectedPreflight.elapsed!==null","rejected preflight never settled")
+            val=read_frozen_witness(read)
             observed=(monotonic()-start)*1000
-            b.act("document.title='measure:'+window.__rejectedPreflight.elapsed")
-            end=monotonic()+1
-            val=None
-            while monotonic()<end:
-                b.spin(.025)
-                title=b._title(b.view)
-                if title and title.startswith(b"measure:"):
-                    val=float(title.decode().split(":")[1]);break
-            self.assertIsNotNone(val)
         self.assertEqual(len(posts),2)
         thread,=self.api.request(BASE)["threads"]
         self.assertEqual(posts,[BASE+"/threads",BASE+"/threads/"+thread["id"]+"/proposals"])

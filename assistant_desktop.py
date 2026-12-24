@@ -895,6 +895,9 @@ class AssistantWindow:
         self._unverified_reminders = {}
         self._followup_revision = 0
         self._unverified_followups = {}
+        self._pending_followup_create = None
+        self._pending_followup_link = None
+        self._confirmed_followup_creates = {}
         self.thread_rows = []
         self.typed = {}
         self.panels = {}
@@ -1241,6 +1244,9 @@ class AssistantWindow:
             self._reminder_new_button, self._cancel_plan_button = buttons
             self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
+        if key == "followups":
+            self._followup_new_button = buttons[0]
+            self._followup_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         if key == "alerts":
             self._open_alert_button = buttons[0]
             self._open_alert_button.configure(state="disabled")
@@ -2171,6 +2177,10 @@ class AssistantWindow:
                 ident = self._pending_reminder_create[0]
                 snapshot = {**snapshot, "reminders": [row for row in snapshot.get("reminders", [])
                                                      if row_id(row) != ident]}
+            observed_followups = snapshot.get("followups", [])
+            verified_done_links = {(row["reminder_id"], row["due_at"])
+                                   for row in self._confirmed_followup_creates.values()
+                                   if row["state"] == "done" and row["reminder_id"] is not None}
             was_checking_followups = bool(self._unverified_followups)
             stale_followups = followup_revision != self._followup_revision
             if stale_followups:
@@ -2186,11 +2196,52 @@ class AssistantWindow:
                         del self._unverified_followups[row_id(row)]
                         if self.status.get() == _FOLLOWUP_UNCONFIRMED:
                             self.status.set("已核对：跟进已完成。" if done else "已核对：这条跟进仍待完成。")
+            if not stale_followups and self._confirmed_followup_creates:
+                rows = snapshot.get("followups", [])
+                for ident, receipt in tuple(self._confirmed_followup_creates.items()):
+                    matches = [row for row in rows if row_id(row) == ident]
+                    if len(matches) == 1 and _same_followup(receipt, matches[0]):
+                        current = matches[0]
+                        advanced = (_completed_followup_receipt(receipt, current) and
+                                    (receipt["state"] == "open" or current == receipt))
+                        unchanged_open = (receipt["state"] == current.get("state") == "open"
+                                          and current.get("completed_at") is None)
+                        if advanced or unchanged_open:
+                            del self._confirmed_followup_creates[ident]
+                            continue
+                    rows = [receipt, *(row for row in rows if row_id(row) != ident)]
+                snapshot = {**snapshot, "followups": rows}
+            if self._pending_followup_create is not None:
+                # The overview cannot settle the missing create receipt.
+                # Do not offer this unverified row for a new completion.
+                pending = self._pending_followup_create
+                ident = pending[0]
+                matches = [row for row in observed_followups if row_id(row) == ident]
+                if len(matches) == 1 and pending[3] is not None:
+                    row = matches[0]
+                    linked = [item for item in snapshot.get("reminders", [])
+                              if row_id(item) == row.get("reminder_id")]
+                    if (len(linked) == 1 and self._matches_followup_create(
+                            pending, {"followup": row, "reminder": linked[0]})):
+                        # This broad-list binding is only used to withhold
+                        # cancellation of the proven linked plan, not to
+                        # confirm creation. Never guess by text/time alone.
+                        if self._pending_followup_link is None:
+                            self._pending_followup_link = linked[0]
+                snapshot = {**snapshot, "followups": [row for row in snapshot.get("followups", [])
+                                                      if row_id(row) != ident]}
+                if self._pending_followup_link is not None:
+                    snapshot = {**snapshot, "reminders": [
+                        row for row in snapshot.get("reminders", [])
+                        if not _same_reminder(self._pending_followup_link, row)]}
             stale_memory = memory_revision != self._memory_revision
             stale_alerts = alert_revision != self._alert_revision
             if stale_alerts:
                 # A poll captured before the read receipt must not bring it back.
                 snapshot = {**snapshot, "alerts": self.snapshot.get("alerts", [])}
+            if verified_done_links:
+                snapshot = {**snapshot, "alerts": [alert for alert in snapshot.get("alerts", [])
+                    if (alert.get("reminder_id"), alert.get("due_at")) not in verified_done_links]}
             if stale_memory:
                 # A captured GET can arrive after a successful local memory
                 # write. Keep its other panels, but never restore that old list.
@@ -2219,6 +2270,7 @@ class AssistantWindow:
                     and not stale_memory and not stale_alerts and not stale_writes and not stale_drafts
                     and self._pending_draft_create is None and self._pending_preview_create is None
                     and self._pending_reminder_create is None
+                    and self._pending_followup_create is None
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
@@ -3310,26 +3362,178 @@ class AssistantWindow:
         self.run("change-reminders", lambda: self.api.request(BASE + "/reminders", {"id": key, "cancel": True}),
                  resolved, on_error=lambda _: resolved(None), notice="正在撤回提醒…")
 
+    def _sync_followup_create_controls(self):
+        pending = self._pending_followup_create is not None
+        busy = "create-followup" in self.active
+        self._followup_new_button.configure(
+            text="查看并核对跟进…" if pending else "新建跟进", state="disabled" if busy else "normal")
+        notice = self._followup_create_notice
+        if pending:
+            notice.configure(text=("正在核对原跟进，请勿重复创建。" if busy else
+                "跟进保存尚未确认。关联提醒可能已经生效；核对只读取原编号，不会重复创建。"))
+            if not notice.winfo_manager():
+                notice.pack(before=self.panels["followups"][2], anchor="w", fill="x", pady=(0, 5))
+        else:
+            notice.pack_forget()
+
+    @staticmethod
+    def _matches_followup_create(pending, receipt):
+        if not isinstance(receipt, dict) or set(receipt) != {"followup", "reminder"}:
+            return False
+        row, reminder = receipt["followup"], receipt["reminder"]
+        if (not isinstance(row, dict)
+                or set(row) != {"id", "text", "next_step", "due_at", "reminder_id",
+                                "created_at", "state", "completed_at"}
+                or (row["id"], row["text"], row["next_step"], row["due_at"]) != pending
+                or row["state"] not in ("open", "done")):
+            return False
+        try:
+            stamp = row["created_at"]
+            if not (isinstance(stamp, str) and stamp.endswith("+00:00")
+                    and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp):
+                return False
+        except ValueError:
+            return False
+        if row["state"] == "done":
+            if not _completed_followup_receipt(row, row):
+                return False
+        elif row["completed_at"] is not None:
+            return False
+        if pending[3] is None:
+            return row["reminder_id"] is None and reminder is None
+        ident = row["reminder_id"]
+        if not isinstance(ident, str) or re.fullmatch(r"[0-9a-f]{32}", ident) is None:
+            return False
+        return (AssistantWindow._matches_reminder_create(
+                    (ident, f"跟进：{pending[1]} · {pending[2]}", pending[3]), reminder)
+                and reminder["created_at"] == stamp
+                and not (row["state"] == "done" and reminder["state"] == "scheduled"))
+
+    def _followup_create_result(self, pending, receipt, *, checked):
+        if self._pending_followup_create is not pending:
+            return
+        self._followup_revision += 1
+        if self._matches_followup_create(pending, receipt):
+            row = receipt["followup"]
+            self._pending_followup_create = None
+            self._pending_followup_link = None
+            self._confirmed_followup_creates[pending[0]] = row
+            reminder = receipt["reminder"]
+            if reminder is not None:
+                self._reminder_revision += 1
+                rid = reminder["id"]
+                self._confirmed_reminder_creates[rid] = reminder
+                reminders = [old for old in self.snapshot.get("reminders", []) if row_id(old) != rid]
+                reminders.append(reminder)
+                reminders.sort(key=lambda old: old.get("due_at") or "")
+                self.snapshot["reminders"] = reminders
+                self.fill_panel("reminders")
+                if row["state"] == "done":
+                    # The exact backend receipt proved there is no unread
+                    # notification left for this linked plan. No name/time
+                    # match can unseat an unrelated reminder or its alert.
+                    self._alert_revision += 1
+                    self.snapshot["alerts"] = [alert for alert in self.snapshot.get("alerts", [])
+                        if (alert.get("reminder_id"), alert.get("due_at")) != (rid, reminder["due_at"])]
+                    self.fill_panel("alerts")
+            rows = [row, *(old for old in self.snapshot.get("followups", []) if row_id(old) != pending[0])]
+            rows.sort(key=lambda item: item.get("state") != "open")
+            self.snapshot["followups"] = rows
+            self.fill_panel("followups")
+            label = "已完成" if row["state"] == "done" else "待完成"
+            self.status.set(("已核对原跟进" if checked else "跟进已保存") + f"（{label}）。")
+        else:
+            self.status.set("尚不能确认跟进是否保存。原内容已保留，请核对原记录，不要重复创建。")
+        self._sync_followup_create_controls()
+        self.refresh()
+
+    def _review_pending_followup(self, pending):
+        from tkinter import simpledialog, messagebox
+        from tkinter.scrolledtext import ScrolledText
+
+        class PendingReview(simpledialog.Dialog):
+            def body(dialog, frame):
+                self.ttk.Label(frame, text="保存状态尚未确认；核对不会再次创建跟进或提醒。",
+                               wraplength=540, justify="left").pack(anchor="w", pady=5)
+                self.ttk.Label(frame, text="请求编号：" + pending[0]).pack(anchor="w", pady=5)
+                timing = ("提醒时间：" + local_stamp(pending[3]) + "（本机时间）\nUTC：" + pending[3]
+                          if pending[3] is not None else "不设提醒")
+                self.ttk.Label(frame, text=timing).pack(anchor="w", pady=5)
+                body = ScrolledText(frame, width=54, height=8, wrap="word", padx=6, pady=6)
+                body.pack(fill="both", expand=True)
+                body.insert("1.0", "跟进：\n" + pending[1] + "\n\n下一步：\n" + pending[2])
+                body.configure(state="disabled")
+                return body
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def choose(choice):
+                    if choice == "forget" and not messagebox.askyesno(
+                            "停止本次核对？", "仅清除当前窗口的编号与原文，不会删除跟进或撤回提醒。"
+                            "此后请先核对跟进、提醒与通知列表，避免重复创建。", parent=dialog, default="no"):
+                        return
+                    dialog.result = choice
+                    dialog.cancel()
+                self.ttk.Button(bar, text="仅核对保存状态", command=lambda: choose("check")).pack(side="left")
+                self.ttk.Button(bar, text="停止本次核对…", command=lambda: choose("forget")).pack(side="left", padx=6)
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+        return PendingReview(self.root, title="未确认的跟进").result
+
     def add_followup(self):
         from tkinter import simpledialog
+        if "create-followup" in self.active:
+            return
+        pending = self._pending_followup_create
+        if pending is not None:
+            choice = self._review_pending_followup(pending)
+            if self._pending_followup_create is not pending or "create-followup" in self.active:
+                return
+            if choice == "check":
+                self.run("create-followup", lambda: self.api.request(BASE + "/followups/" + pending[0]),
+                         lambda receipt: self._followup_create_result(pending, receipt, checked=True),
+                         on_error=lambda _: self._followup_create_result(pending, None, checked=True),
+                         notice="正在读取原跟进，以核对保存状态…")
+            elif choice == "forget":
+                self._pending_followup_create = None
+                self._pending_followup_link = None
+                self._followup_revision += 1
+                self.status.set("已停止本次核对。不会删除跟进或撤回提醒，请先核对原列表。")
+                self.refresh()
+            self._sync_followup_create_controls()
+            return
         text = self.prompt_text("新建跟进", "跟进什么？")
         if not text:
             return
         step = self.prompt_text("下一步", "具体要做什么？")
         if not step:
             return
+        if len(text) > 160 or len(step) > 2048 or "\0" in text or "\0" in step:
+            self.status.set("跟进最多 160 个字符，下一步最多 2048 个字符，且不能包含空字符。")
+            return
         when = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分），不提醒就留空：",
                                       parent=self.root)
-        if when is None:
+        if when is None or self._pending_followup_create is not None or "create-followup" in self.active:
             return
-        payload = {"text": text, "next_step": step}
         try:
-            if when.strip():
-                payload["due_at"] = local_to_utc(when.strip())
+            due = (datetime.fromisoformat(local_to_utc(when.strip())).isoformat(timespec="microseconds")
+                   if when.strip() else None)
         except ValueError as exc:
             self.status.set(str(exc))
             return
-        self.mutate("followups", payload)
+        pending = (uuid4().hex, text, step, due)
+        payload = {"request_id": pending[0], "text": text, "next_step": step}
+        if due is not None:
+            payload["due_at"] = due
+        self._pending_followup_create = pending
+        self._pending_followup_link = None
+        self._followup_revision += 1
+        self.run("create-followup", lambda: self.api.request(BASE + "/followups", payload),
+                 lambda receipt: self._followup_create_result(pending, receipt, checked=False),
+                 on_error=lambda _: self._followup_create_result(pending, None, checked=False),
+                 notice="正在保存跟进至本机…")
+        self._sync_followup_create_controls()
 
     def complete_followup(self):
         from tkinter import messagebox
@@ -3337,6 +3541,9 @@ class AssistantWindow:
         if not r or r.get("state") != "open":
             return
         key = row_id(r)
+        if self._pending_followup_create is not None and self._pending_followup_create[0] == key:
+            self.status.set("请先核对跟进保存状态。")
+            return
         if key in self._unverified_followups:
             self.status.set(_FOLLOWUP_UNCONFIRMED)
             self.refresh()
@@ -3354,6 +3561,8 @@ class AssistantWindow:
                 self._unverified_followups[key] = r
                 self.status.set(_FOLLOWUP_UNCONFIRMED)
             else:
+                if key in self._confirmed_followup_creates:
+                    self._confirmed_followup_creates[key] = receipt
                 self.snapshot["followups"] = [
                     receipt if _same_followup(r, row) else row for row in self.snapshot.get("followups", [])]
                 rid = r.get("reminder_id")
