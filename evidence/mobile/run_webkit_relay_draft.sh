@@ -25,6 +25,7 @@ case "${1:-relay-draft}" in
   native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
+  slow-create-receipt) module=evidence.browser.check_slow_create_receipt_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \

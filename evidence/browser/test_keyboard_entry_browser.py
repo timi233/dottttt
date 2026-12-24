@@ -210,6 +210,18 @@ def trace_first_turn(test):
                                f"slow create sample: {create_sample or 'not observed'}; "
                                f"create POST worker at failure: {worker_snapshot('create')}; "
                                f"tracked POST worker at failure: {worker_snapshot('turn')}")
+                # Classify the displayed stage, without reading/logging any
+                # editor text or pretending an uncommitted turn passed 5s.
+                try:
+                    visible = page.evaluate("""() => ({
+                      waitingForThread: document.querySelector('#firstCreatePendingRow')?.hidden === false,
+                      waitingForTurn: document.querySelector('#checkTurnReceiptRow')?.hidden === false,
+                      savedHumanBubble: !!document.querySelector('#messages .human'),
+                      composerBlocked: document.querySelector('#send')?.disabled === true
+                    })""")
+                except Exception:
+                    visible = "not observed"
+                error.add_note(f"Displayed first-turn receipt stage at failure: {visible!r}")
                 raise
     return exercise
 

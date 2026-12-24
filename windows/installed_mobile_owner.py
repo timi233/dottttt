@@ -25,7 +25,7 @@ from playwright.sync_api import expect, sync_playwright
 from assistant_store import AssistantStore
 from mobile_first_party_chat import SEND_ROUTE
 from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE, BROWSER_CSRF_HEADER
-from mobile_readonly_protocol import COOKIE_NAME
+from mobile_readonly_protocol import COOKIE_NAME, MobileWireReply, _DENIED
 from mobile_sessions import _digest
 from server import DesktopMobileLoopback
 from test_mobile_browser_origin_contract import OPENSSL, _make_tls_assets
@@ -72,7 +72,9 @@ _PHASES = frozenset((
     "native-start", "native-loop", "native-window", "desktop-http", "context-open",
     "pair-page", "pair-claim", "pair-redeem", "pair-done", "status-checks", "send-allow",
     "phone-connect", "first-send", "first-request", "first-proof", "first-reply",
-    "native-revoke", "revoked-bootstrap", "revoked-continuation", "stale-send",
+    "native-revoke", "revoked-bootstrap", "revoked-continuation", "revoked-tap",
+    "revoked-response", "revoked-request", "revoked-scrub", "revoked-wire",
+    "revoked-unsubscribe", "revoked-checked", "stale-send",
     "stale-resolved", "context-close", "context-closed", "native-quit", "native-return",
     "desktop-return", "provider-return", "history-verified", "browser-close",
     "browser-closed", "playwright-close", "playwright-closed", "gc-start", "gc-done",
@@ -121,6 +123,34 @@ class InstalledOwnerBrowser(TestCase):
         _, status, caching, response = out
         self.assertEqual(caching, "no-store")
         return status, response
+
+    @contextmanager
+    def _continuation_emission(self, host):
+        # The shipped phone treats 403 at response-header time. It is not
+        # required to consume its body. Playwright Response.json()/body()
+        # RPC has no action timeout, so a header receipt is NOT evidence that
+        # this browser body RPC will finish. Instead, independently verify
+        # the exact request and denial at the real TLS server's completed
+        # emission. The actual browser header receipt and UI scrub are
+        # checked separately. Never intercept/replace bytes or replay POST.
+        emitted, guard, completed = Event(), Lock(), []
+        original = host._server._emit
+
+        def observe(conn, target, reply, body):
+            original(conn, target, reply, body)  # real TLS sendall, 2s bound
+            if target == BOOTSTRAP_ROUTE:
+                with guard:
+                    completed.append((body == b"{}", type(reply) is MobileWireReply
+                                      and reply == _DENIED))
+                emitted.set()
+
+        def verify():
+            self.assertTrue(emitted.wait(2), "continuation TLS emission not confirmed")
+            with guard:
+                self.assertEqual(completed, [(True, True)])
+
+        with patch.object(host._server, "_emit", new=observe):
+            yield verify
 
     @contextmanager
     def _browser_context(self, browser):
@@ -303,22 +333,34 @@ class InstalledOwnerBrowser(TestCase):
             stages.mark("revoked-continuation")
             page.on("request", observe)
             try:
-                with page.expect_response(lambda item: item.url == host.origin + BOOTSTRAP_ROUTE
-                                          and item.request.method == "POST") as checked:
-                    page.get_by_role("button", name="继续提问", exact=True).tap()
-                self.assertEqual((checked.value.status, checked.value.json()), DENIED)
-                self.assertEqual(checked.value.request.post_data_json, {})
-                expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
-                expect(box).to_be_disabled()
-                expect(box).to_have_value("")
-                expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
-                expect(page.locator("[data-el=question]")).to_have_text("")
-                expect(page.locator("[data-el=reply]")).to_have_text("")
-                expect(page.locator("[data-el=previousReply]")).to_have_text("")
-                self.assertEqual(continuation, [BOOTSTRAP_ROUTE])
-                self.assertEqual(len(calls()), 1)
+                with self._continuation_emission(host) as verify_emission:
+                    stages.mark("revoked-tap")
+                    with page.expect_response(lambda item: item.url == host.origin + BOOTSTRAP_ROUTE
+                                              and item.request.method == "POST",
+                                              timeout=_OWNER_POST_MS) as checked:
+                        page.get_by_role("button", name="继续提问", exact=True).tap(timeout=_OWNER_POST_MS)
+                    stages.mark("revoked-response")
+                    response = checked.value
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(response.headers.get("cache-control"), "no-store")
+                    stages.mark("revoked-request")
+                    self.assertEqual(response.request.post_data_json, {})
+                    stages.mark("revoked-scrub")
+                    expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
+                    expect(box).to_be_disabled()
+                    expect(box).to_have_value("")
+                    expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+                    expect(page.locator("[data-el=question]")).to_have_text("")
+                    expect(page.locator("[data-el=reply]")).to_have_text("")
+                    expect(page.locator("[data-el=previousReply]")).to_have_text("")
+                    stages.mark("revoked-wire")
+                    verify_emission()
+                    self.assertEqual(continuation, [BOOTSTRAP_ROUTE])
+                    self.assertEqual(len(calls()), 1)
             finally:
+                stages.mark("revoked-unsubscribe")
                 page.remove_listener("request", observe)
+            stages.mark("revoked-checked")
 
             # Independent hostile-client negative control: a new operation
             # with the same still-fresh proof from the actual first SEND.

@@ -31,7 +31,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 #listSyncStatus:empty{min-height:0;margin:0}
-#turnReceiptOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+#turnReceiptOriginal,#firstCreateOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -75,6 +75,12 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </section>
 <section id="turnTray" class="proposal-tray" aria-label="未完成的回复" hidden>
 <ul id="turnList" class="proposal-list" aria-live="polite"></ul></section>
+<section id="firstCreateRecovery" class="proposal-tray" aria-label="本页未发送的原稿" hidden>
+<p id="firstCreateRecoveryStatus" class="meta" role="status"></p>
+<details id="firstCreateRecoveryDetails"><summary>查看未关联会话的原稿</summary>
+<label class="fieldlabel" for="firstCreateRecoveryText">未发送原稿（只读）</label><textarea id="firstCreateRecoveryText" rows="3" readonly autocomplete="off" spellcheck="false" dir="auto"></textarea>
+<div class="line"><button type="button" id="firstCreateRecoverySelect" class="quiet">选中原稿以复制</button><button type="button" id="firstCreateRecoveryDiscard" class="quiet">清除本页原稿</button></div>
+</details></section>
 <form id="sendForm" class="composer"><label for="prompt" class="fieldlabel">发消息</label><textarea id="prompt" maxlength="8000" rows="3" placeholder="说说要做什么，或继续追问上一个回答。"></textarea>
 <section id="chatFileComposer" class="chat-files" aria-label="本会话的待发附件" hidden>
 <input id="chatFilePicker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log,.xlsx,.docx" hidden>
@@ -97,7 +103,9 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
 <button type="button" id="applyOffset" class="quiet">使用此偏移</button><button type="button" id="resetOffset" class="quiet" hidden>恢复设备时区</button></div>
 <p id="zoneHint" class="meta" role="status"></p></details>
-<p id="createReceiptHelp" class="meta" hidden>不能确认是否已新建会话。消息没有发送，草稿仍在。请<a href="#sessions-title">查看会话列表</a>，选择要继续的会话，或手动新建。</p>
+<div class="proposal-help" id="firstCreatePendingRow" hidden><p id="firstCreateStatus" role="status"></p>
+<details id="firstCreateDetails"><summary>查看本次待发送原文</summary><p id="firstCreateOriginal" dir="auto"></p></details></div>
+<p id="createReceiptHelp" class="meta" hidden>不能确认是否已新建会话。消息没有发送。请<a href="#sessions-title">查看会话列表</a>，选择要继续的会话，或手动新建。</p>
 <div class="proposal-help" id="checkTurnReceiptRow" hidden><p id="turnReceiptStatus" role="status"></p>
 <details id="turnReceiptDetails" hidden><summary>查看待确认的原文</summary><p id="turnReceiptOriginal" dir="auto"></p></details>
 <button type="button" id="checkTurnReceipt" class="quiet" aria-describedby="turnReceiptStatus">核对上一条消息是否已保存</button></div>
@@ -268,12 +276,45 @@ async function findMemory(){
   if(rev===memoryLookupVersion){memoryLookupController=null;$('memLookupRun').disabled=memoryWrites>0}
  }
 }
+function paintFirstCreatePending(){
+ // The initial thread has no acknowledged ID, so no message/status request
+ // can safely run yet. Keep the original text separate from saved history.
+ const item=!active&&sending?state.firstCreatePending:null;
+ const row=$('firstCreatePendingRow'),details=$('firstCreateDetails'),original=$('firstCreateOriginal'),status=$('firstCreateStatus');
+ const copy=item?.text??'',note=item?'正在等待本机确认新会话，消息尚未发送。可查看本次原文，不用重复发送。':'';
+ row.hidden=!item;if(!item||original.textContent!==copy)details.open=false;
+ if(original.textContent!==copy)original.textContent=copy;
+ if(status.textContent!==note)status.textContent=note;
+}
+function paintFirstCreateRecovery(){
+ // Not a conversation draft or saved history. Closed details do not expose
+ // their text in another conversation, and the content never leaves this page.
+ const item=state.firstCreateUnsubmitted;
+ const box=$('firstCreateRecovery'),details=$('firstCreateRecoveryDetails'),field=$('firstCreateRecoveryText'),status=$('firstCreateRecoveryStatus');
+ box.hidden=!item;if(!item)details.open=false;
+ const copy=item&&details.open?item.raw:'';
+ if(field.value!==copy)field.value=copy;
+ const note=item?'有一份未发送、未关联任何会话的原稿。只留在本页，关闭页面即丢失；可查看、复制或清除。'+
+   (!active?' 另一次自动新建前，请先处理这份原稿；仍可手动选择或新建会话。':''):'';
+ if(status.textContent!==note)status.textContent=note;
+}
+$('firstCreateRecoveryDetails').ontoggle=paintFirstCreateRecovery;
+$('firstCreateRecoverySelect').onclick=()=>{
+ if(!state.firstCreateUnsubmitted||!$('firstCreateRecoveryDetails').open)return;
+ const field=$('firstCreateRecoveryText');field.focus();field.select();
+};
+$('firstCreateRecoveryDiscard').onclick=()=>{
+ if(!state.firstCreateUnsubmitted)return;
+ delete state.firstCreateUnsubmitted;paintFirstCreateRecovery();draw();
+ $('prompt').focus();say('已清除本页未发送原稿。当前输入内容不变，没有发送消息。');
+};
 function paintEmptyHistory(){
  const hint=$('messages').firstElementChild;
  // Loading/error placeholders and actual messages aren't send indicators.
  if(!hint?.hasAttribute('data-empty-history')||renderedHistory?.thread!==active)return;
  const pending=unacknowledgedTurns.get(active);
  const text=pending?.unverified?'上一条消息是否已保存，还未确认。':
+   sending&&!active&&state.firstCreatePending?'正在等待本机确认新会话，消息尚未发送。':
    sending&&pending?'正在等待本机确认消息已保存…':sending?'正在处理当前请求，请稍候。':
    !active&&state.autoCreateUnconfirmed?'消息没有发送。请先核对会话列表。':
    active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
@@ -407,6 +448,7 @@ async function loadLinkedTasks(thread){
 function moveChatComposer(thread){
  if(thread===active)return;
  if(thread&&active===null)delete state.autoCreateUnconfirmed;
+ if(state.firstCreateUnsubmitted){$('firstCreateRecoveryDetails').open=false;paintFirstCreateRecovery()}
  cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
@@ -2373,11 +2415,11 @@ function draw(){
  });
  drawActions(state.actions);
  drawDrafts();
- const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true;
+ const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true,needsOriginalChoice=!active&&!!state.firstCreateUnsubmitted;
  $('createReceiptHelp').hidden=!needsThreadChoice;
- $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
+ $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
+ $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ renderChatFiles();renderChatResume();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
@@ -2821,8 +2863,12 @@ $('checkTurnReceipt').onclick=async()=>{
 async function sendMessage(proposeFirst){
  if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
  if(!active&&state.autoCreateUnconfirmed){say('消息没有发送。请先核对会话列表，选择会话后再发送。');return}
+ if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
+ // Page-memory-only snapshot for the actual initial create wait. It is not
+ // submitted, stored, rendered as a bubble, or used to recover a thread ID.
+ if(!active)state.firstCreatePending={text};
  cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
  let checking=false,workId=null,workThread=null,attempt=null,slowTimer=null;
  try{
@@ -2832,15 +2878,18 @@ async function sendMessage(proposeFirst){
    catch(error){
     // A thread request may have committed, but no message/proposal request has run.
     // Without the create receipt, a matching title never authorizes choosing a thread.
+    const changed=$('prompt').value!==raw;
+    if(changed){state.firstCreateUnsubmitted={raw};$('firstCreateRecoveryDetails').open=false;}
+    const draftNote=changed?'原稿仅留在本页的未发送原稿区。':'原稿仍在输入框。';
     if(error.serverRejection&&error.status>=400&&error.status<500&&error.status!==408){
-     say('新建会话被拒绝，消息没有发送，草稿仍在。'+error.message);
+     say('新建会话被拒绝，消息没有发送。'+draftNote+error.message);
     }else{
      state.autoCreateUnconfirmed=true;
-     say('不能确认是否已新建会话。消息没有发送，草稿仍在，请先核对会话列表。');
+     say('不能确认是否已新建会话。消息没有发送。'+draftNote+'请先核对会话列表。');
      void refresh().catch(()=>{});
     }
     return;
-   }
+   }finally{delete state.firstCreatePending;paintFirstCreatePending()}
   }
   if(proposeFirst&&state.chat_proposals_enabled){
    checking=true;++proposalRevision;
