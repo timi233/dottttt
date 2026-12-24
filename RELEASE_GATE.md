@@ -2,6 +2,22 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 提醒撤回回执、原件范围与首写/超时实验
+
+**本轮集成：** 私有 Xorg/回环/SQLite 全量 2179 项，2038 通过、141 平台或条件跳过、0 失败（494.907 秒）。新增原生非 root 控制在映射 root 环境故意跳过，独立真实非 root 27 项22通过5 Mac-only 跳过；真实 WebKit 13/13；实际 Tk 附件专项31项30通过1跳过。
+
+- 普通桌面 Web 提醒撤回：旧真实 WebKit 同名不同日期两条，第一条 POST 已实际 commit 但回包丢失、列表503；仍显示旧撤回按钮，真实收到同编号第二次 POST（2≠1）。新当前页一次提交丢回执进入原编号只读核对；读到仍计划也不得解锁重发。准确原 POST 回执可确认，旧接口未给出真实撤回时间时不编造；准确 GET 可核对已撤回或已触发，后者保留实际通知、不假称撤回。旧列表、错编号、会话变化不覆盖回执或草稿，保留兄弟控件焦点。根真实 WebKit 撤回 5/5（34.539秒，实际12001ms超时且原后端仍未 commit）、创建4/4（10.046秒）、关联跟进4/4（10.375秒）。实际同源同标签重载仍只有1次旧写、零自动 POST 和精确 GET；当前页待核对标记不持久化，重载后仍未 commit 时旧计划可见，**不声称防止重载后用户再次手动点击**。真实 Windows Edge 新结果待验，不改12秒限制、后端或数据表。
+- 真实普通附件答复之前仅显示“附件 N”出处，没有留存本次已授权原件顺序，两个同名长文件无法直接确定引用对象。成功的原文片段/逐份字段卡追加该次问题原文、最多8件获批顺序全名及完整 SHA-256；明确未引用不能视作无证据。清单从本次已验证不可变 preview 取值，不从模型推断，不新增读取/发送/持久记录。失败、不确定与历史不渲染此范围；实际切换新会话销毁范围，重启只显示原状态不重发。独立真实私有 Tk/Xorg 320×310及600×460 物理 PageDown/End 逐一读完整长名称、摘要及只读关闭焦点；根实际相关31项30通过1可选生产器跳过（39.524秒）。仅证据可用性改进，不提高语义盲测分数。
+- Windows 固定候选仍冻结。取历史两份精确 PRE 并原 patch 核对三份 POST 字节，新旧 isolated scratch 分别运行真实 SQLite，而非混用旧 store 与当前 API。现普通与实验注册首写38条 `sqlite_schema` 完全相同；current 普通 Workbench+Store+Markdown 与实验 composition 76 条逐字相同。旧/新各首 DDL、末 DDL、COMMIT 真实 authorizer 拒绝回滚（6项），TEMP/ATTACH 各自拒绝（4项），独立进程实测 pending 锁、未提交 catalog、真实暂存 journal 与回滚/commit 清理、连接同一身份、关闭 app 后 lease 仍忙直到 owner 释放。根独立 opt-in 核对通过；未改变历史 pin，不是 Win11/NTFS 或正式首写资格。真实普通 KnownFolder 仍未证明持续 no-delete handle custody 及冷启可信来源。
+- 新独立 Linux 非 root owner 见证 7/7，真实目录 SCM_RIGHTS、FD_CLOEXEC、固定合成正文和 child ACK 后仍活；关闭 M/A 前后阻止后续目录/正文发出，普通 NativeTextOwner 入口、关联旧确认及申请隔离，独立 SQLite 锁至实际 Popen.wait 后仍保留，按 NativeTextOwner→Store→Pin 关闭。迟到、异常及移动路径均未知或 retired；实际普通服务全部 owners/scheduler/UI 未统一接线。无真实模型/用户数据或生产归档。
+- 另一仅源码实验联合 v2 与真实目录权能：独立编译宏 C marker（非 APFS writer），M 后验证签名运行态才送2个新建临时目录 SCM_RIGHTS 与固定范围标签，A 后再次 attestation 才送固定合成 token，B 后 native wait(20ms) pending 保留同票据，关闭 quarantine、独立 SQLite 锁、迟到 C marker 均不能释放 lease；只有实际终止才解除。路径换位与坏 token 拒绝；独立 peer 发现 socket close 异常会跳过 wait，已用嵌套 finally 修复并注入真实关闭后 OSError，实际 EOF code53、再次借用拒绝、显式允许 wait 后才终态。根真实 Linux 非 root 相关27项22通过、5 Mac 跳过；新原生 Mac 5项尚待实际正常 CI。联合实验只证明 B 后隔离，不宣称 M/A 前关闭与传权串行；非真实归档写入、签名发行、进程执行前原子身份或 Darwin ambient FD 证明。普通入口继续禁用。
+
+## 12 月 24 日 d630266 后续托管复核
+
+[d630266](https://github.com/timi233/dottttt/commit/d630266d6aadcdc18bf85e9440be040aa1d7e127) 常规 **6/8**。Ubuntu [源码](https://github.com/timi233/dottttt/actions/runs/51539125742/job/159283495643) 2049 项、123 跳过无失败；Arch [源码](https://github.com/timi233/dottttt/actions/runs/51539125742/job/159283496010) 2049 项、159 跳过无失败；[两套安装包](https://github.com/timi233/dottttt/actions/runs/51539125666) 均有实际冻结归档和逐条合成模型回环通过。真实 [Windows 安装](https://github.com/timi233/dottttt/actions/runs/51539126051/job/159283496440) 全部通过，真实 Edge 记忆及下一稿保留通过，键盘32/32（151.795秒）；候选13242926B、SHA256 ab7b068d215dc87cc24009591185bb961a5ce477c29ca7ee48215a341659bc2f，dev0.2.0，尚未发行。Windows Server 2025 仍无普通 Win11 标准用户首写/恢复证明，`workspace_not_proved` 不会开启配对或 TLS；预建专用目录不能当普通首次创建证明。[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51539126051/job/159283496065) 普通2163项、633跳过、0失败（765.846秒），真实 E2E 通过；仅固定首写旧 pin 正确拒绝，未重新钉 pin。独立源码复核精确旧/现 `assistant_store.py` 9993f641…→a6be5e66…、`server.py` caadf42e…→aafcd174…；真实首写新增 native turn provenance 表、Workbench 原 autocommit 改事务，且当前 `assistant_api` 依赖旧固定源没有的 `OFFLINE`,`memory_create_id`。不能混用旧 overlay 和当前依赖或机械 re-pin。
+
+[macOS 源码](https://github.com/timi233/dottttt/actions/runs/51539125742/job/159283496014) 真 Apple silicon/Aqua 2148项、1820通过、328跳过、0失败（511.044秒），旧正常入口及 handoff 通过。实验 V2 实际原生4/4：静态错误签名 stage6/-67050 拒绝，正确 stage12/0→27/0；同票据经过截止仍 live、独占实际 wait、非零退出与 stale refusal；普通 flag off 断言通过。仍为无目录权限、无正文 marker，未接入产品。[冻结 app](https://github.com/timi233/dottttt/actions/runs/51539125690/job/159283495518) runner 容量未分派取消，不计新提交原生冻结通过，也非实际产品失败。真手机接力、真实模型语义质量、普通 Windows 私有存储、Mac 原生目录权限与 archive reader/发布签名仍未达门槛。
+
 ## 12 月 24 日 记忆截止、附件问题空白与 Mac 超时实验
 
 **本轮集成回归：** 私有 Xorg/回环/SQLite 全量 2163 项，2038 通过、125 条条件或平台跳过、0 失败（495.667 秒）；独立真实 WebKit 3/3，真实 Tk 附件专项与邻近 36 通过1跳过。独立非 root Linux Pin 控制 11/11（Mac 14 条平台跳过）。

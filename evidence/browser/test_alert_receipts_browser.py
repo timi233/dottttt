@@ -159,8 +159,10 @@ class AlertReceipts(TestCase):
         page.route(self.feed + "/reminders", wrong_receipt)
         with page.expect_request_finished(lambda req: req.url == self.feed, timeout=5000):
             cards.nth(0).get_by_role("button", name="撤回提醒", exact=True).click()
-        expect(page.locator("#notice")).to_have_text("提醒撤回未确认，请先刷新核对。")
-        expect(cards.get_by_role("button", name="撤回提醒", exact=True)).to_have_count(2)
+        expect(page.locator("#notice")).to_contain_text("提醒撤回未确认")
+        expect(cards.nth(0).get_by_role("button", name="仅核对撤回状态", exact=True)).to_have_count(1)
+        expect(cards.nth(0).get_by_role("button", name="撤回提醒", exact=True)).to_have_count(0)
+        expect(cards.nth(1).get_by_role("button", name="撤回提醒", exact=True)).to_have_count(1)
         self.assertEqual([row["state"] for row in client.request(BASE)["reminders"]], ["scheduled", "scheduled"])
         self.assertEqual(posts, [{"id": first["id"], "cancel": True}])
 

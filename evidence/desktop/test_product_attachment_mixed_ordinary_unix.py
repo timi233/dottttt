@@ -274,8 +274,86 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.configure("gbnf")
         self.check_mixed()
 
-    def check_mixed(self):
-        self.stage_files(originals())
+    def test_result_keeps_exact_original_scope_with_same_long_names(self):
+        files = tuple(("reference-" + "long-" * 16 + ".docx" if name == "signed.docx" else name, raw, units)
+                      for name, raw, units in originals())
+        self.check_mixed(files=files, audit_layout=True)
+
+    def check_scope_layout(self, app, source_map):
+        from evidence.desktop.check_native_long_proposal_layout import press, pump
+        from evidence.browser.measure_offline_first_turn_webkit import private_display
+        entry = app._product_attachment_entry
+        reader, dialog = entry.reader, entry.dialog
+        initial = reader.get("1.0", "end-1c")
+        self.assertIn(source_map, initial)
+        self.assertEqual(reader.cget("state"), "disabled")
+        # Inspect actual text ranges without replacing source text or invoking
+        # the backend. The private runner can also exercise genuine XTest keys.
+        try:
+            private_display()
+            keyboard = True
+        except (RuntimeError, ValueError):
+            keyboard = False
+        targets = []
+        for slot, (name, raw, _) in enumerate(self.files, 1):
+            heading = f"附件 {slot}：{name}"
+            start = reader.search(heading, "1.0", exact=True)
+            digest = reader.search(sha256(raw).hexdigest(), "1.0", exact=True)
+            self.assertTrue(start and digest)
+            targets.extend((start, reader.index(f"{start}+{len(heading)-1}c"), digest,
+                            reader.index(f"{digest}+63c")))
+        for width, height in ((320, 310), (600, 460)):
+            dialog.geometry(f"{width}x{height}")
+            pump(app.root)
+            self.assertEqual((dialog.winfo_width(), dialog.winfo_height()), (width, height))
+            self.assertEqual(reader.get("1.0", "end-1c"), initial)
+            close, = [w for w in entry.allow_button.master.winfo_children() if w.cget("text") == "关闭"]
+            self.assertTrue(close.winfo_viewable())
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            left = close.winfo_rootx() - dialog.winfo_rootx()
+            top = close.winfo_rooty() - dialog.winfo_rooty()
+            self.assertGreaterEqual(left, 0)
+            self.assertGreaterEqual(top, 0)
+            self.assertLessEqual(left + close.winfo_width(), width)
+            self.assertLessEqual(top + close.winfo_height(), height)
+            if keyboard:
+                # Mimic the absent window manager in the authenticated private
+                # fixture only (same pattern as native-long-proposal). The
+                # product never forces focus; actual keyboard events then
+                # exercise the visible read-only widget and Close tab stop.
+                self.assertTrue(dialog.winfo_viewable())
+                dialog.focus_force()
+                reader.focus_set()
+                reader.yview_moveto(0)
+                pump(app.root)
+                self.assertIs(dialog.focus_get(), reader)
+                self.assertLess(reader.yview()[1], 1)
+                seen = set()
+                for _ in range(40):
+                    seen.update(i for i in targets if reader.dlineinfo(i) is not None)
+                    if seen == set(targets):
+                        break
+                    press(app.root, 0xff56)  # X11 Next / PageDown
+                self.assertEqual(seen, set(targets))
+                # Some Tk themes leave a few pixels of final padding after
+                # PageDown; Ctrl+End reaches the exact terminal footer.
+                press(app.root, 0xffe3, 0xff57)
+                self.assertIsNotNone(reader.dlineinfo("end-2c"))
+                press(app.root, ord("x"))
+                self.assertEqual(reader.get("1.0", "end-1c"), initial)
+                press(app.root, 0xff09)  # Tab advances from the read-only text
+                self.assertIs(dialog.focus_get(), close)
+            else:
+                # Other explicitly isolated desktop test runners may not use
+                # the exact Xorg fixture. Still prove actual wrapped layout
+                # and scroll access; no XTest connection to another display.
+                for index in targets:
+                    reader.see(index)
+                    reader.update_idletasks()
+                    self.assertIsNotNone(reader.dlineinfo(index))
+
+    def check_mixed(self, *, files=None, audit_layout=False):
+        self.stage_files(originals() if files is None else files)
         def result(app):
             entry = app._product_attachment_entry
             text = entry.reader.get("1.0", "end-1c")
@@ -295,13 +373,49 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertIn("附件 4 工作表「记录」单元格 G19", text)
             self.assertNotIn("Gray 32", text)
             self.assertNotIn(self.raw, text)
+            # The original registration order is part of a useful citation.
+            # Both Word files have the same name; the ordinal and full SHA
+            # remain inspectable while the one-shot result is still open.
+            marker = "本次核对范围（按获批原件顺序）"
+            self.assertIn(marker, text)
+            self.assertIn("未引用的原件不代表没有相关证据", text)
+            self.assertIn("本次问题（原文）\n" + self.question, text)
+            source_map = "\n".join(f"附件 {i}：{name}\nSHA-256  {sha256(raw).hexdigest()}"
+                                   for i, (name, raw, _) in enumerate(self.files, 1))
+            self.assertIn(source_map, text)
+            self.assertGreater(text.index(marker), text.index("附件 4 工作表「记录」单元格 G19"))
+            if audit_layout:
+                self.check_scope_layout(app, source_map)
             self.assertTrue(self.reads)
             self.assertTrue(all(x == (True, self.task) for x in self.reads))
             self.assertEqual(self.attempts(), [(self.task, "received")])
             self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
             return True
+        def switch_off(app):
+            # Leave the result through the stock new-chat action, not a direct
+            # backend revoke. The scope and excerpts must disappear together.
+            with patch("tkinter.simpledialog.askstring", new=lambda *a, **kw: "另一合成会话"):
+                app.new_button.invoke()
+            return True
+        def isolated(app):
+            if not app.chat_id or app.chat_id == self.thread:
+                return False
+            entry = app._product_attachment_entry
+            self.assertIsNone(entry.dialog)
+            self.assertIsNone(entry.reader)
+            self.assertIsNone(entry.snap)
+            self.assertIsNone(entry.out)
+            text = app.attachment_card.get("1.0", "end-1c")
+            self.assertNotIn("本次核对范围（按获批原件顺序）", text)
+            self.assertNotIn(self.question, text)
+            for name, raw, _ in self.files:
+                self.assertNotIn(name, text)
+                self.assertNotIn(sha256(raw).hexdigest(), text)
+            self.assertEqual(len(self.posts()), 1)
+            return True
+        tail = (switch_off, isolated) if audit_layout else ()
         self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.cancel,
-                   self.open_card, self.approve, result)
+                   self.open_card, self.approve, result, *tail)
         (path, body), = self.posts()
         self.assertEqual(path, "/v1/chat/completions")
         http = json.loads(body)
@@ -352,6 +466,8 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertFalse(entry.allow_button.winfo_ismapped())
             self.assertNotIn(VALUE, text)
             self.assertNotIn("原文片段 · 未形成结论", text)
+            self.assertNotIn("本次核对范围（按获批原件顺序）", text)
+            self.assertNotIn("本次问题（原文）", text)
             return True
         self.approved = False
         self.drive(select_thread, self.history, self.open_card, status)
@@ -367,6 +483,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertNotIn(self.raw, dump)
             self.assertNotIn("原文片段 · 未形成结论", dump)
             self.assertNotIn("附件 4 工作表「记录」单元格 G19", dump)
+            self.assertNotIn("本次核对范围（按获批原件顺序）", dump)
 
     def test_ordinary_markdown_sibling_disables_model_action_before_any_body_read(self):
         self.stage_files((originals()[0], ("record.md", b"Ordinary workbench, not reviewer\n", [])))
@@ -443,6 +560,11 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertEqual(logical["question"], self.question)
             self.assertIn(reason, text)
             self.assertIn("不会自动重发", text)
+            if mode == "excerpts":
+                self.assertIn("本次核对范围（按获批原件顺序）", text)
+            else:
+                self.assertNotIn("本次核对范围（按获批原件顺序）", text)
+                self.assertNotIn("本次问题（原文）", text)
             self.assertFalse(entry.allow_button.winfo_ismapped())
             for banned in (inner, raw_sentinel, "未能连接", "暂不可用", "模型建议", "可能有冲突"):
                 self.assertNotIn(banned, text)

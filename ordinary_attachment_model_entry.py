@@ -108,7 +108,7 @@ def _consent_text(p):
     return "\n".join(lines)
 
 
-def _result(result):
+def _result(result, *, preview=None):
     # Only the local owner's result can carry checked source text; never read
     # raw replies, transport detail, or arbitrarily shaped backend objects.
     from attachment_model_workbench import ReviewResult
@@ -118,13 +118,33 @@ def _result(result):
     if kind in ("source_excerpts", "literal_field_agreement") and _plain(result.owner_text, 32768, lines=True):
         title = ("原文片段 · 未形成结论" if kind == "source_excerpts"
                  else "逐份核对的原文字段")
-        return title + "\n\n" + result.owner_text
+        text = title + "\n\n" + result.owner_text
+        if preview is not None:
+            # Only the already approved, immutable preview of THIS attempt;
+            # no filename/slot parsing from model prose, no file access and no
+            # historical title/receipt lookup. Every verified quote uses its
+            # original ordinal, including duplicate filenames.
+            scope = _preview(preview)
+            if scope is None:
+                return _FIXED["withheld"]
+            lines = ["", "", "本次问题（原文）", scope.question, "", "本次核对范围（按获批原件顺序）",
+                     "片段中的附件编号对应下列登记原件；未引用的原件不代表没有相关证据。"]
+            for slot, (name, digest) in enumerate(scope.files, 1):
+                lines += [f"附件 {slot}：{name}", "SHA-256  " + digest]
+            text += "\n".join(lines)
+        return text
     return _FIXED.get(kind, _FIXED["incomplete"])
 
 
-def _work(lease, output):
+def _work(lease, output, preview):
     try:
-        output.put(_result(lease.run_once()))
+        # Production never renders a successful result outside its consent
+        # scope; the main thread also rechecks the exact current lease before
+        # painting the queued text. An unknown or stale scope is not replayed.
+        if _preview(preview) is None:
+            output.put(_FIXED["unavailable"])
+            return
+        output.put(_result(lease.run_once(), preview=preview))
     except Exception:
         output.put(_FIXED["unavailable"])
 
@@ -514,7 +534,7 @@ class ProductEntry:
             return
         self.show("正在本机核对本批附件…\n\n关闭可撤回未用授权；不会自动重试。")
         self.out = SimpleQueue()
-        Thread(target=_work, args=(lease, self.out), daemon=True).start()
+        Thread(target=_work, args=(lease, self.out, self.snap), daemon=True).start()
 
     def unmapped(self, event):
         if not self.closed and event.widget in (self.app.root, self.app.attachment_tray):

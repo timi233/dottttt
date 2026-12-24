@@ -36,6 +36,34 @@ class ProjectionBoundary(unittest.TestCase):
                                   SimpleNamespace(kind=kind,owner_text="raw-secret")):
                     self.assertNotIn("raw-secret", _result(untrusted))
 
+    def test_result_scope_is_complete_approved_metadata_only_and_never_on_refusal(self):
+        # Test the exact formatter, not semantic trust. Same file name in every
+        # slot still maps independently by consent order and complete digest.
+        files = tuple(("same-" + "A" * 88 + ".txt", f"{n:064x}") for n in range(8))
+        preview = AttachmentModelPreview("原任务问题：\n编号是什么？", files, "fixture", 18222)
+        marker = "本次核对范围（按获批原件顺序）"
+        expected = "\n".join(f"附件 {i}：{name}\nSHA-256  {digest}"
+                              for i, (name, digest) in enumerate(files, 1))
+        for kind in ("source_excerpts", "literal_field_agreement"):
+            result = _result(ReviewResult(kind, "引用 1"), preview=preview)
+            self.assertIn(marker, result)
+            self.assertIn("本次问题（原文）\n" + preview.question, result)
+            self.assertIn(expected, result)
+            self.assertEqual(result.count("SHA-256"), 8)
+            self.assertIn("未引用的原件不代表没有相关证据", result)
+        for untrusted in (ReviewResult("withheld", "fake"), ReviewResult("timeout", "fake"),
+                          ReviewResult("candidate_insufficient", "fake"),
+                          ReviewResult("source_excerpts", "bad\0"),
+                          {"kind": "source_excerpts", "owner_text": "fake"}):
+            result = _result(untrusted, preview=preview)
+            self.assertNotIn(marker, result)
+            self.assertNotIn(preview.question, result)
+            self.assertNotIn(files[0][0], result)
+        invalid = AttachmentModelPreview(preview.question, files + files[:1], "fixture", 18222)
+        result = _result(ReviewResult("source_excerpts", "fake"), preview=invalid)
+        self.assertNotIn(marker, result)
+        self.assertNotIn("fake", result)
+
     def test_invalid_or_partial_manifest_not_presented_for_consent(self):
         files = tuple(("同名.txt", str(i)*64) for i in range(3))
         def preview(**override):
