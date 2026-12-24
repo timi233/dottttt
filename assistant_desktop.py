@@ -890,6 +890,8 @@ class AssistantWindow:
         self.snapshot = {}
         self._memory_revision = 0
         self._reminder_revision = 0
+        self._pending_reminder_create = None
+        self._confirmed_reminder_creates = {}
         self._unverified_reminders = {}
         self._followup_revision = 0
         self._unverified_followups = {}
@@ -1236,7 +1238,8 @@ class AssistantWindow:
             for button in self._memory_buttons:
                 button.configure(state="disabled")
         if key == "reminders":
-            self._cancel_plan_button = buttons[1]
+            self._reminder_new_button, self._cancel_plan_button = buttons
+            self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
         if key == "alerts":
             self._open_alert_button = buttons[0]
@@ -2146,6 +2149,28 @@ class AssistantWindow:
                     del self._unverified_reminders[row_id(row)]
                     if self.status.get() in (_REMINDER_UNCONFIRMED, "正在刷新…"):
                         self.status.set(notice)
+            if not stale_reminders and self._confirmed_reminder_creates:
+                # Keep a just-verified exact receipt until the overview has
+                # its own matching current row. Missing/conflicting same-ID
+                # rows or a terminal rollback cannot reopen its creation.
+                rows = snapshot.get("reminders", [])
+                for ident, receipt in tuple(self._confirmed_reminder_creates.items()):
+                    matches = [row for row in rows if row_id(row) == ident]
+                    pending = (ident, receipt["text"], receipt["due_at"])
+                    if (len(matches) == 1 and self._matches_reminder_create(pending, matches[0])
+                            and matches[0]["created_at"] == receipt["created_at"]
+                            and (receipt["state"] == "scheduled" or matches[0] == receipt)):
+                        del self._confirmed_reminder_creates[ident]
+                    else:
+                        rows = [receipt, *(row for row in rows if row_id(row) != ident)]
+                snapshot = {**snapshot, "reminders": rows}
+            if self._pending_reminder_create is not None:
+                # A broad poll may contain the committed plan, but cannot
+                # settle the unknown create. Keep its real alerts visible:
+                # a reminder can already have fired while its create is uncertain.
+                ident = self._pending_reminder_create[0]
+                snapshot = {**snapshot, "reminders": [row for row in snapshot.get("reminders", [])
+                                                     if row_id(row) != ident]}
             was_checking_followups = bool(self._unverified_followups)
             stale_followups = followup_revision != self._followup_revision
             if stale_followups:
@@ -2193,6 +2218,7 @@ class AssistantWindow:
                     and not was_checking_followups and not stale_followups
                     and not stale_memory and not stale_alerts and not stale_writes and not stale_drafts
                     and self._pending_draft_create is None and self._pending_preview_create is None
+                    and self._pending_reminder_create is None
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
@@ -3117,18 +3143,136 @@ class AssistantWindow:
                                    parent=self.root, default="no"):
                 self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)})
 
+    def _sync_reminder_create_controls(self):
+        pending = self._pending_reminder_create is not None
+        busy = "create-reminder" in self.active
+        self._reminder_new_button.configure(
+            text="查看并核对提醒…" if pending else "新建提醒", state="disabled" if busy else "normal")
+        notice = self._reminder_create_notice
+        if pending:
+            notice.configure(text=("正在核对原提醒，请勿重复创建。" if busy else
+                "提醒保存尚未确认。该提醒可能已经生效；核对只读取原编号，不会重复创建。"))
+            if not notice.winfo_manager():
+                notice.pack(before=self.panels["reminders"][2], anchor="w", fill="x", pady=(0, 5))
+        else:
+            notice.pack_forget()
+
+    @staticmethod
+    def _matches_reminder_create(pending, receipt):
+        if (not isinstance(receipt, dict)
+                or set(receipt) != {"id", "text", "due_at", "created_at", "state", "cancelled_at"}
+                or (receipt["id"], receipt["text"], receipt["due_at"]) != pending
+                or receipt["state"] not in ("scheduled", "fired", "cancelled")):
+            return False
+        def canonical(stamp):
+            try:
+                return (isinstance(stamp, str) and stamp.endswith("+00:00")
+                        and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+            except ValueError:
+                return False
+        return (canonical(receipt["created_at"]) and
+                (canonical(receipt["cancelled_at"]) if receipt["state"] == "cancelled"
+                 else receipt["cancelled_at"] is None))
+
+    def _reminder_create_result(self, pending, receipt, *, checked):
+        if self._pending_reminder_create is not pending:
+            return
+        self._reminder_revision += 1
+        if self._matches_reminder_create(pending, receipt):
+            self._pending_reminder_create = None
+            self._confirmed_reminder_creates[pending[0]] = receipt
+            rows = [row for row in self.snapshot.get("reminders", []) if row_id(row) != pending[0]]
+            rows.append(receipt)
+            rows.sort(key=lambda row: row.get("due_at") or "")
+            self.snapshot["reminders"] = rows
+            self.fill_panel("reminders")
+            label = {"scheduled":"待触发", "fired":"已触发", "cancelled":"已撤回"}[receipt["state"]]
+            self.status.set(("已核对原提醒" if checked else "提醒已保存") + f"（{label}）。")
+        else:
+            self.status.set("尚不能确认提醒是否保存。原内容已保留，请核对原记录，不要重复创建。")
+        self._sync_reminder_create_controls()
+        self.refresh()
+
+    def _review_pending_reminder(self, pending):
+        from tkinter import simpledialog, messagebox
+        from tkinter.scrolledtext import ScrolledText
+
+        class PendingReview(simpledialog.Dialog):
+            def body(dialog, frame):
+                self.ttk.Label(frame, text="这条提醒可能已经生效。原文与编号仅保留在本次窗口。"
+                    "核对只读取原编号；关闭或停止核对不会撤回已保存的提醒。",
+                    wraplength=440, justify="left").pack(anchor="w")
+                self.ttk.Label(frame, text="请求编号：" + pending[0]).pack(anchor="w", pady=5)
+                self.ttk.Label(frame, text="提醒时间：" + local_stamp(pending[2]) +
+                    "（本机时间）\nUTC：" + pending[2]).pack(anchor="w", pady=5)
+                body = ScrolledText(frame, width=54, height=7, wrap="word", padx=6, pady=6)
+                body.pack(fill="both", expand=True)
+                body.insert("1.0", pending[1])
+                body.configure(state="disabled")
+                return body
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def choose(choice):
+                    if choice == "forget" and not messagebox.askyesno(
+                            "停止本次核对？", "仅清除当前窗口的编号与原文，不会删除或撤回已保存的提醒。"
+                            "此后请先核对提醒与通知列表，避免重复创建。", parent=dialog, default="no"):
+                        return
+                    dialog.result = choice
+                    dialog.cancel()
+                self.ttk.Button(bar, text="仅核对保存状态", command=lambda: choose("check")).pack(side="left")
+                self.ttk.Button(bar, text="停止本次核对…", command=lambda: choose("forget")).pack(side="left", padx=6)
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+
+        return PendingReview(self.root, title="未确认的提醒").result
+
     def add_reminder(self):
         from tkinter import simpledialog
+        if "create-reminder" in self.active:
+            return
+        pending = self._pending_reminder_create
+        if pending is not None:
+            choice = self._review_pending_reminder(pending)
+            if self._pending_reminder_create is not pending or "create-reminder" in self.active:
+                return
+            if choice == "check":
+                self.run("create-reminder", lambda: self.api.request(BASE + "/reminders/" + pending[0]),
+                         lambda receipt: self._reminder_create_result(pending, receipt, checked=True),
+                         on_error=lambda _: self._reminder_create_result(pending, None, checked=True),
+                         notice="正在读取原提醒，以核对保存状态…")
+            elif choice == "forget":
+                self._pending_reminder_create = None
+                self._reminder_revision += 1
+                self.status.set("已停止本次核对。不会撤回提醒，请先检查原列表和通知。")
+                self.refresh()
+            self._sync_reminder_create_controls()
+            return
         text = self.prompt_text("新建提醒", "提醒你做什么？")
         if not text:
             return
+        if len(text) > 2048 or "\0" in text:
+            self.status.set("提醒正文最多 2048 个字符，且不能包含空字符。")
+            return
         start = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
         value = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分）：", parent=self.root, initialvalue=start)
-        if value is not None:
-            try:
-                self.mutate("reminders", {"text": text, "due_at": local_to_utc(value)})
-            except ValueError as exc:
-                self.status.set(str(exc))
+        if value is None or self._pending_reminder_create is not None or "create-reminder" in self.active:
+            return
+        try:
+            due = datetime.fromisoformat(local_to_utc(value)).isoformat(timespec="microseconds")
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        pending = (uuid4().hex, text, due)
+        self._pending_reminder_create = pending
+        self._reminder_revision += 1
+        self.run("create-reminder", lambda: self.api.request(BASE + "/reminders", {
+                     "request_id": pending[0], "text": pending[1], "due_at": pending[2]}),
+                 lambda receipt: self._reminder_create_result(pending, receipt, checked=False),
+                 on_error=lambda _: self._reminder_create_result(pending, None, checked=False),
+                 notice="正在保存提醒至本机…")
+        self._sync_reminder_create_controls()
 
     def cancel_reminder(self):
         from tkinter import messagebox
@@ -3150,6 +3294,8 @@ class AssistantWindow:
         def resolved(receipt):
             self._reminder_revision += 1
             if _same_reminder(target, receipt) and receipt.get("state") == "cancelled":
+                # A new explicit decision supersedes the older create receipt.
+                self._confirmed_reminder_creates.pop(key, None)
                 # The POST confirms only this plan, not any same-name sibling.
                 self.snapshot["reminders"] = [
                     {**row, "state": "cancelled"} if _same_reminder(target, row) else row

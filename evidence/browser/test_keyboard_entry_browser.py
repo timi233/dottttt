@@ -802,9 +802,17 @@ class OrdinaryKeyboardBrowser(TestCase):
 
         page.on("request", observe)
         page.route(re.compile(prefix + "proposals$"), reject_preview)
+        from evidence.browser.preflight_receipt_deadline import LIMIT_MS, READ_TIMEOUT_MS, WITNESS
         text = "Rejected before chat submission"
         page.locator("#prompt").fill(text)
+        page.evaluate(WITNESS, [text, "Synthetic preflight rejected"])
         page.keyboard.press("Control+Enter")
+        # Test transport/polling may observe an already-complete DOM just
+        # after 5s. A bounded read of the frozen browser-monotonic witness
+        # does not extend the 5s product deadline, and covers the complete UI.
+        page.wait_for_function("window.__rejectedPreflight?.elapsed != null", timeout=READ_TIMEOUT_MS)
+        elapsed = page.evaluate("window.__rejectedPreflight.elapsed")
+        self.assertLessEqual(elapsed, LIMIT_MS, "rejected preflight UI exceeded the 5s keyboard-to-complete-state gate")
         expect(page.locator("#proposalNotice")).to_contain_text("Synthetic preflight rejected")
         expect(page.locator("#send")).to_be_enabled()
         expect(page.locator("#messages")).to_have_text("会话已就绪。发送第一条消息即可开始。")

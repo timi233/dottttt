@@ -51,7 +51,7 @@ private func recordErrorStage(_ stage: Int32, _ error: Error) {}
 private func strictRequirement(_ expected: Data) -> SecRequirement? {
     let hex = expected.map { String(format: "%02x", $0) }.joined()
     var requirement: SecRequirement?
-    let status = SecRequirementCreateWithString("cdhash H'\(hex)'" as CFString,
+    let status = SecRequirementCreateWithString("cdhash H\"\(hex)\"" as CFString,
                                                 SecCSFlags(), &requirement)
     recordStage(2, status)
     guard status == errSecSuccess else { return nil }

@@ -23,6 +23,7 @@ OFFLINE = "当前未配置本机模型。这条消息已保存在本对话中，
 TURN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 DRAFT_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 _NEW_DRAFT_ID = object()  # Only the omitted keyword retains legacy creation.
+_NEW_REMINDER_ID = object()
 
 
 
@@ -959,8 +960,6 @@ class AssistantStore:
         is for local callers/tests. The incoming API must not accept these
         values or a prebuilt parser result from the client.
         """
-        from assistant_proposal import REASONS, propose
-
         with self._tx(True):
             moment = utc(now)
             source = self._proposal_source(thread_id, message_id)
@@ -969,50 +968,78 @@ class AssistantStore:
             """, (message_id, thread_id)).fetchone()
             if previous is not None:
                 return {"status": "proposal", "proposal": self._proposal_view(previous, moment)}
-            source_at = datetime.fromisoformat(source["created_at"])
-            if utc(source_at) > moment:
-                raise ValueError("source message timestamp is not yet valid")
-            freshness = utc(source_at + PROPOSAL_TTL)
-            if freshness <= moment:
-                return {"status": "abstain", "reason": "source_expired"}
-            try:
-                parsed = propose(source["text"], now=source_at, tz=tz)
-            except ZoneInfoNotFoundError:
-                raise ValueError("proposal timezone is unavailable") from None
-            if parsed["status"] != "proposal":
-                return parsed
+            return self._create_proposal_from_source(thread_id, source, tz=tz, moment=moment)
 
-            # Strict structural gate even though the parser is trusted local
-            # code; new parser action types must be added here deliberately.
-            kind = parsed["kind"]
-            payload = parsed["payload"]
-            if kind not in ("reminder", "followup") or parsed.get("requires_confirmation") is not True:
-                raise ValueError("unsupported local proposal kind")
-            keys = {"text", "due_at"} if kind == "reminder" else {"text", "next_step"}
-            if kind == "followup" and "due_at" in payload:
-                keys.add("due_at")
-            if set(payload) != keys:
-                raise ValueError("unexpected local proposal payload")
-            text = field(payload["text"], 8192 if kind == "reminder" else 160)
-            next_step = field(payload["next_step"], 2048) if kind == "followup" else None
-            due, preview = None, None
-            if "due_at" in payload:
-                due = utc(field(payload["due_at"], 128))
-                preview = field(parsed.get("preview_local_time"), 128)
-                if utc(preview) != due:
-                    raise ValueError("preview does not match exact reminder time")
-                if due <= moment:
-                    return {"status": "clarify", "kind": kind, "reason": "future_time_required",
-                            "message": REASONS["future_time_required"]}
-            elif "preview_local_time" in parsed:
-                raise ValueError("untimed follow-up cannot have a time preview")
-            row = self._insert("local_proposals", id=token_urlsafe(32), thread_id=thread_id,
-                message_id=message_id, kind=kind, text=text, next_step=next_step, due_at=due,
-                preview_local_time=preview, created_at=moment,
-                expires_at=min(freshness, due) if due is not None else freshness,
-                state="pending", receipt_id=None, decided_at=None,
-                target_reminder_id=None, target_followup_id=None)
-            return {"status": "proposal", "proposal": self._proposal_view(row, moment)}
+    def append_proposal(self, thread_id, text, *, tz, now=None):
+        """Admit a new ordinary chat proposal and its user anchor together.
+
+        Reparse the actual text at the source timestamp inside the write
+        transaction. If the preflight has become invalid, or publication of
+        either row fails, do not leave a message which has no proposal.
+        Previously persisted sources use create_proposal() separately.
+        """
+        text = field(text, 32768)
+        with self._tx(True):
+            self._one("threads", thread_id)
+            moment = utc(now)
+            source = {"id": new_id(), "text": text, "created_at": moment}
+            return self._create_proposal_from_source(thread_id, source, tz=tz, moment=moment,
+                                                     append_source=True)
+
+    def _create_proposal_from_source(self, thread_id, source, *, tz, moment, append_source=False):
+        # Both entry points own the same write transaction and validate its
+        # exact conversation. No parser result is accepted from the caller.
+        from assistant_proposal import REASONS, propose
+
+        source_at = datetime.fromisoformat(source["created_at"])
+        if utc(source_at) > moment:
+            raise ValueError("source message timestamp is not yet valid")
+        freshness = utc(source_at + PROPOSAL_TTL)
+        if freshness <= moment:
+            return {"status": "abstain", "reason": "source_expired"}
+        try:
+            parsed = propose(source["text"], now=source_at, tz=tz)
+        except ZoneInfoNotFoundError:
+            raise ValueError("proposal timezone is unavailable") from None
+        if parsed["status"] != "proposal":
+            return parsed
+
+        # Strict structural gate even though the parser is trusted local
+        # code; new parser action types must be added here deliberately.
+        kind = parsed["kind"]
+        payload = parsed["payload"]
+        if kind not in ("reminder", "followup") or parsed.get("requires_confirmation") is not True:
+            raise ValueError("unsupported local proposal kind")
+        keys = {"text", "due_at"} if kind == "reminder" else {"text", "next_step"}
+        if kind == "followup" and "due_at" in payload:
+            keys.add("due_at")
+        if set(payload) != keys:
+            raise ValueError("unexpected local proposal payload")
+        text = field(payload["text"], 8192 if kind == "reminder" else 160)
+        next_step = field(payload["next_step"], 2048) if kind == "followup" else None
+        due, preview = None, None
+        if "due_at" in payload:
+            due = utc(field(payload["due_at"], 128))
+            preview = field(parsed.get("preview_local_time"), 128)
+            if utc(preview) != due:
+                raise ValueError("preview does not match exact reminder time")
+            if due <= moment:
+                return {"status": "clarify", "kind": kind, "reason": "future_time_required",
+                        "message": REASONS["future_time_required"]}
+        elif "preview_local_time" in parsed:
+            raise ValueError("untimed follow-up cannot have a time preview")
+        if append_source:
+            # Only a fully validated pending proposal may append this fresh
+            # anchor. Any failure inserting the proposal rolls it back too.
+            self._insert("messages", id=source["id"], thread_id=thread_id, role="user",
+                         text=source["text"], created_at=source["created_at"])
+        row = self._insert("local_proposals", id=token_urlsafe(32), thread_id=thread_id,
+            message_id=source["id"], kind=kind, text=text, next_step=next_step, due_at=due,
+            preview_local_time=preview, created_at=moment,
+            expires_at=min(freshness, due) if due is not None else freshness,
+            state="pending", receipt_id=None, decided_at=None,
+            target_reminder_id=None, target_followup_id=None)
+        return {"status": "proposal", "proposal": self._proposal_view(row, moment)}
 
     def proposals(self, thread_id, *, now=None):
         """Most recent proposals in precisely this thread; listing never executes."""
@@ -1111,12 +1138,57 @@ class AssistantStore:
             return self._db.execute("DELETE FROM assistant_memory WHERE id=?",
                                     (field(id, 128),)).rowcount == 1
 
-    def schedule(self, text, due_at):
+    @staticmethod
+    def _reminder_request_id(value):
+        if type(value) is not str or not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError("需要完整的提醒请求编号")
+        return value
+
+    def _reminder_receipt_locked(self, ident, *, missing_ok=False):
+        row = self._db.execute("""SELECT r.*,c.cancelled_at
+            FROM assistant_reminders r LEFT JOIN assistant_reminder_cancellations c
+            ON c.reminder_id=r.id WHERE r.id=?""", (ident,)).fetchone()
+        if row is None:
+            if missing_ok:
+                return None
+            raise ValueError("找不到原提醒记录")
+        row = dict(row)
+        cancelled = row["cancelled_at"]
+        if (row["id"] != ident or row["state"] not in ("scheduled", "fired")
+                or any(not isinstance(row[k], str) or utc(row[k]) != row[k]
+                       for k in ("created_at", "due_at"))
+                or (cancelled is not None and (row["state"] != "scheduled"
+                    or not isinstance(cancelled, str) or utc(cancelled) != cancelled))):
+            raise ValueError("提醒回执格式不匹配")
+        field(row["text"], 8192)
+        if cancelled is not None:
+            row["state"] = "cancelled"
+        return row
+
+    def schedule(self, text, due_at, *, request_id=_NEW_REMINDER_ID):
         if not isinstance(due_at, str):
             raise ValueError("due_at must be an ISO-8601 timestamp with timezone")
+        if request_id is _NEW_REMINDER_ID:
+            # Compatibility: older callers deliberately create independent plans.
+            with self._tx(True):
+                return self._insert("reminders", id=new_id(), text=field(text, 8192), created_at=utc(),
+                                    due_at=utc(due_at), state="scheduled")
+        ident = self._reminder_request_id(request_id)
+        text, due = field(text, 8192).strip(), utc(due_at)
         with self._tx(True):
-            return self._insert("reminders", id=new_id(), text=field(text, 8192), created_at=utc(),
-                                due_at=utc(due_at), state="scheduled")
+            row = self._reminder_receipt_locked(ident, missing_ok=True)
+            if row is not None:
+                if (row["text"], row["due_at"]) != (text, due):
+                    raise ValueError("提醒请求编号已用于其他内容或时间，未新增提醒。")
+                return row
+            self._insert("reminders", id=ident, text=text, created_at=utc(), due_at=due, state="scheduled")
+            return self._reminder_receipt_locked(ident)
+
+    def reminder_receipt(self, request_id):
+        """Read only the exact existing plan; never tick, create, or cancel."""
+        ident = self._reminder_request_id(request_id)
+        with self._tx():
+            return self._reminder_receipt_locked(ident)
 
     def reminders(self):
         with self._tx():

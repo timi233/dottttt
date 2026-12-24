@@ -14,7 +14,7 @@ from assistant_store import MODEL_NOTE_LIMIT, OFFLINE
 
 ROOT = "/api/assistant"
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
-LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions)/([0-9a-f]{32})\Z")
+LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders)/([0-9a-f]{32})\Z")
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
@@ -502,10 +502,10 @@ class AssistantAPI:
         preview = propose(text, now=now, tz=zone)
         if preview["status"] != "proposal":
             return preview
-        message = self.store.append(thread_id, "user", text)
-        # The store computes the actual draft from its persisted user message
-        # and anchors it to that message's timestamp, not a client preview.
-        created = self.store.create_proposal(thread_id, message["id"], tz=zone)
+        # The store reparses the actual text at the new source's timestamp,
+        # and publishes both the user message and pending proposal atomically.
+        # A time-boundary clarification or failed insert leaves no orphan row.
+        created = self.store.append_proposal(thread_id, text, tz=zone)
         if "proposal" in created:
             return {**created, "proposal": proposal_wire(created["proposal"])}
         return created
@@ -521,6 +521,8 @@ class AssistantAPI:
                 kind, key = receipt.groups()
                 if kind == "drafts":
                     return s.draft_receipt(key)
+                if kind == "reminders":
+                    return s.reminder_receipt(key)
                 if self.actions is not None:
                     return self.actions.action_receipt(key)
                 raise ValueError("未知接口")
@@ -593,6 +595,9 @@ class AssistantAPI:
         if path == ROOT + "/reminders":
             if set(p) == {"text", "due_at"}:
                 return result(s.schedule(field(p, "text", 2048), field(p, "due_at", 64)))
+            if set(p) == {"text", "due_at", "request_id"}:
+                return s.schedule(field(p, "text", 2048), field(p, "due_at", 64),
+                                  request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "cancel"} and p["cancel"] is True:
                 return result(s.cancel_reminder(field(p, "id", 128)))
         if path == ROOT + "/alerts" and set(p) == {"id", "dismiss"} and p["dismiss"] is True:
