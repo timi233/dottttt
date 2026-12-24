@@ -219,6 +219,22 @@ class AttachmentProjection(unittest.TestCase):
             self.assertIn("附件 2 第 2 行：North rack / series: Amber", card.owner_text)
             self.assertNotIn("Green", card.owner_text)
 
+    def test_internal_tab_in_question_allows_exact_excerpts_not_new_field_promotion(self):
+        raw = reply(claim("鸢紫", (1, 2)))
+        q = "核对：\t色号是什么？".encode()
+        card = self.see(raw, q=q, h=digest(q))
+        self.assertEqual(card.kind, "source_excerpts")
+        self.assertIn("附件 1 第 2 行：色号：鸢紫。", card.owner_text)
+        self.assertEqual(self.see(raw, q=q, h=digest(q.replace(b"\t", b" "))).kind, "unavailable")
+        for control in ("\r", "\0", "\v", "\f", "\u202e", "\u2028"):
+            bad = q.replace(b"\t", control.encode())
+            self.assertEqual(self.see(raw, q=bad, h=digest(bad)).kind, "unavailable")
+        self.assertEqual(self.see(reply(claim("鸢紫\t", (1, 2))), q=q, h=digest(q)).kind,
+                         "unavailable")
+        agreement = self.explicit("查原文字段：\tNorth rack", ["North rack: Amber"] * 2,
+                                  reply(claim("Amber", (1, 1), (2, 1))))
+        self.assertEqual(agreement.kind, "source_excerpts")
+
     def test_field_claim_cannot_choose_wrong_entity_or_drop_qualifier(self):
         records = ["North code: Amber\nSouth code: Green"] * 2
         for q,v,r in [('What is "South code" in the attachments?', "Amber", 1),

@@ -266,6 +266,10 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
     def test_mixed_batch_through_native_click_real_post_and_same_thread_restart(self):
         self.check_mixed()
 
+    def test_internal_tab_in_admitted_mixed_question_preserves_exact_wire_and_receipt(self):
+        self.question = "核对签字记录：\t货架编号？"
+        self.check_mixed()
+
     def test_explicit_mixed_grammar_through_native_click_and_restart_without_resend(self):
         self.configure("gbnf")
         self.check_mixed()
@@ -277,6 +281,11 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             text = entry.reader.get("1.0", "end-1c")
             if "原文片段 · 未形成结论" not in text:
                 if "正在本机" not in text:
+                    # Terminal error is not a transport outage in this fixture.
+                    self.assertEqual(len(self.posts()), 1)
+                    logical = json.loads(json.loads(self.posts()[0][1])["messages"][1]["content"])
+                    self.assertEqual(logical["question"], self.question)
+                    self.assertEqual(self.attempts(), [(self.task, "withheld")])
                     self.fail("no grounded typed result: " + text)
                 return False
             self.assertNotIn("模型建议", text)
@@ -318,7 +327,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                      "format": name.rsplit(".", 1)[1], "units": [{"locator": p, "text": s} for p,s in units]}
                     for n,(name,data,units) in enumerate(self.files, 1)]
         self.assertEqual(json.loads(http["messages"][1]["content"]),
-                         {"dialect": "typed-source-v1", "question": Q, "originals": expected})
+                         {"dialect": "typed-source-v1", "question": self.question, "originals": expected})
         # Check the whole envelope too, not just the logical user message.
         from base64 import b64encode
         for name, raw, _ in self.files:
@@ -429,6 +438,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             text = entry.reader.get("1.0", "end-1c")
             if "正在本机" in text:
                 return False
+            self.assertEqual(len(self.posts()), 1)
+            logical = json.loads(json.loads(self.posts()[0][1])["messages"][1]["content"])
+            self.assertEqual(logical["question"], self.question)
             self.assertIn(reason, text)
             self.assertIn("不会自动重发", text)
             self.assertFalse(entry.allow_button.winfo_ismapped())
@@ -443,6 +455,8 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,visible)
         before = self.posts()
         self.assertEqual(len(before), 1)
+        logical = json.loads(json.loads(before[0][1])["messages"][1]["content"])
+        self.assertEqual(logical["question"], self.question)
         reads = list(self.reads)
         def select_thread(app):
             if app.chat_id != self.thread:
@@ -470,6 +484,10 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             dump = "\n".join(db.iterdump())
             self.assertNotIn(raw_sentinel,dump)
             self.assertNotIn(inner,dump)
+
+    def test_internal_tab_in_admitted_txt_question_preserves_exact_wire_and_receipt(self):
+        self.question = "核对这两份原文：\t记录号？"
+        self.check_receipt_reason("excerpts")
 
     def test_received_invalid_envelope_is_not_a_connection_failure(self):
         self.check_receipt_reason("invalid")

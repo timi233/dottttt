@@ -64,6 +64,23 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertNotIn("榆-7", card.owner_text)
         self.assertNotIn("楠-9", card.owner_text)
 
+    def test_admitted_question_tab_is_not_normalized_or_a_relaxed_citation(self):
+        q = "核对：\t哪批陶土有色卡？".encode()
+        digest = sha256(q).hexdigest()
+        valid = reply(claim("榆-7", (2, word(3)), (3, cell())))
+        def read(raw, question=q, pin=digest):
+            return project_typed_reply(question, self.rows, raw, sealed_manifest=pins(self.rows),
+                                       question_sha256=pin)
+        card = read(valid)
+        self.assertEqual(card.kind, "source_excerpts")
+        self.assertIn("附件 2 正文第 3 段", card.owner_text)
+        self.withheld(read(valid, pin=sha256(q.replace(b"\t", b" ")).hexdigest()))
+        self.withheld(read(reply(claim("榆-7", (3, cell("项目\t"))))))
+        self.withheld(read(reply(claim("榆-7\t", (2, word(3))))))
+        for control in ("\r", "\0", "\v", "\f", "\u202e", "\u2028"):
+            bad = q.replace(b"\t", control.encode())
+            self.withheld(read(valid, bad, sha256(bad).hexdigest()))
+
     def test_mixed_unit_anchors_and_plain_quotes_not_a_verdict(self):
         raw = reply(claim("榆-7", (2, word(3)), (3, cell()), (1, line(2))))
         card = self.see(raw)

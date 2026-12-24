@@ -126,7 +126,10 @@ def inspect_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
                  and type(question_sha256) is str and _HEX.fullmatch(question_sha256)
                  and sha256(question_utf8).hexdigest() == question_sha256)
         question = question_utf8.decode("utf-8")
-        _require(question.strip() and _printable(question.replace("\n", "")))
+        # The native one-shot request already admits LF and TAB in questions.
+        # Validate the exact digest above; ignore only those two for this
+        # character predicate, not for text, evidence or offsets below.
+        _require(question.strip() and _printable(question.replace("\n", "").replace("\t", "")))
         by_ref = _sources(originals, sealed_manifest, expected_count)
         _text(raw_reply, 16384)
         doc = json.loads(raw_reply, object_pairs_hook=_pairs, parse_constant=_reject, parse_float=_reject)

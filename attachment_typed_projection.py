@@ -127,7 +127,9 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
         _check(type(question_utf8) is bytes and 0 < len(question_utf8) <= 4096 and
                type(question_sha256) is str and sha256(question_utf8).hexdigest() == question_sha256)
         q = question_utf8.decode("utf-8")
-        _check(q.strip() and all(c == "\n" or c.isprintable() for c in q))
+        # Match the admitted question whitespace only; do not normalize its
+        # hash or relax candidate values, locators or source-unit validation.
+        _check(q.strip() and all(c in "\n\t" or c.isprintable() for c in q))
         _check(type(raw_reply) is str and 0 < len(raw_reply) <= _MAX_REPLY and
                len(raw_reply.encode()) <= _MAX_REPLY)
         doc = json.loads(raw_reply, object_pairs_hook=_unique, parse_constant=_invalid, parse_float=_invalid)

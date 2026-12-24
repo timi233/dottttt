@@ -119,6 +119,10 @@ def _field_agreement(question, docs, originals):
     # Only parse the entire OWNER question using the product's existing explicit
     # field command / lookup grammar. No inferred field, entity or qualifier,
     # and never take the field name from the model or from an original.
+    # Newly admitted TAB questions can show excerpts, but cannot silently
+    # acquire the stronger explicit whole-field agreement interpretation.
+    if "\t" in question:
+        return None
     try:
         fields = requested(question) or desktop_question(question)
     except ValueError:

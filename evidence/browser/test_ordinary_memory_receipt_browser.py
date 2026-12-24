@@ -260,7 +260,11 @@ def concurrent_owner_update(browser, work):
 def late_save_preserves_next_draft(browser, work):
     with ordinary_app(work, 1) as port, ordinary_web(browser, port, 1280) as (page, origin, writes):
         field = page.get_by_label("要记住的内容")
-        save = page.get_by_role("button", name="保存记忆", exact=True)
+        # During an outstanding receipt the same submit control is named
+        # "正在保存…". A live locator for its idle accessible name would
+        # wait until the request has already returned (or aborted).
+        save = page.locator("#memForm button[type=submit]")
+        expect(save).to_have_accessible_name("保存记忆")
         local = DesktopClient(port)
         # Read the expected server epoch before deliberately withholding the
         # browser's only POST. Do not spend its existing 12-second response
@@ -309,6 +313,7 @@ def late_save_preserves_next_draft(browser, work):
             if(typeof input!=='string'||new URL(input,location.href).href!==target||options?.method!=='POST')
               return original.call(this,input,options);
             const began=performance.now();
+            window.__qaMemoryCreateStarted=began;
             const note=label=>{if(phases.length<16)phases.push([Math.round(performance.now()-began),label])};
             note('fetch-enter');
             options.signal?.addEventListener('abort',()=>note('signal-aborted'),{once:true});
@@ -349,8 +354,15 @@ def late_save_preserves_next_draft(browser, work):
                 # its write committed. The browser hasn't received it yet.
                 assert statuses == []
                 field.fill(EDIT)
-                disabled_during_save = save.is_disabled()
                 mark("next-draft-edited")
+                # Inspect the actual stable control while the original
+                # browser request is still held, not an idle-name locator.
+                disabled_during_save = save.is_disabled(timeout=2000)
+                expect(save).to_have_accessible_name("正在保存…", timeout=2000)
+                mark("pending-submit-state")
+                assert disabled_during_save, "submit must remain disabled during the held receipt"
+                before_release = page.evaluate("performance.now()-window.__qaMemoryCreateStarted")
+                assert 0 <= before_release < 12000, "positive receipt fixture exceeded the browser deadline"
                 # Preserve the actual HTTP response/headers, and release
                 # promptly after the required input interaction. Verify the
                 # independent persisted row outside this held interval.
@@ -364,6 +376,13 @@ def late_save_preserves_next_draft(browser, work):
             mark("confirmed-notice")
             assert disabled_during_save
             expect(save).to_be_enabled()
+            expect(save).to_have_accessible_name("保存记忆")
+            # Actual unchanged fetch signal/clock: this is a positive
+            # delayed receipt, not a recovery after the real abort deadline.
+            wire = page.evaluate("window.__qaMemoryCreateTiming")
+            assert (len(wire) == 2 and wire[0][1] == "fetch-enter" and wire[1][1] == "headers-200"
+                    and 0 <= wire[0][0] <= wire[1][0] < 12000), wire
+            assert statuses == [200] and not failures
             assert writes == [payload], "typing must not enqueue the next draft"
             assert local.request(BASE)["memory"] == [receipt]
             save.click()
@@ -372,8 +391,10 @@ def late_save_preserves_next_draft(browser, work):
             first, second = writes
             assert first == payload and set(second) == set(first) and second["text"] == EDIT
             assert first["request_id"] != second["request_id"] and first["creation_epoch"] == second["creation_epoch"]
-            assert [row["id"] for row in local.request(BASE)["memory"]] == [
+            saved = local.request(BASE)["memory"]
+            assert [row["id"] for row in saved] == [
                 memory_create_id(second["creation_epoch"],second["request_id"]), exact_id]
+            assert [row["text"] for row in saved] == [EDIT, OLD] and saved[1] == receipt
         except Exception as exc:
             try:
                 wire = page.evaluate("window.__qaMemoryCreateTiming")
@@ -383,7 +404,7 @@ def late_save_preserves_next_draft(browser, work):
                          f"failure categories={failures!r}; original fetch clock={wire!r}")
             raise
     with ordinary_app(work, 2) as port:
-        assert [row["text"] for row in DesktopClient(port).request(BASE)["memory"]] == [EDIT, OLD]
+        assert DesktopClient(port).request(BASE)["memory"] == saved
 
 
 if __name__ == "__main__":

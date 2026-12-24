@@ -2,6 +2,21 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 记忆截止、附件问题空白与 Mac 超时实验
+
+**本轮集成回归：** 私有 Xorg/回环/SQLite 全量 2163 项，2038 通过、125 条条件或平台跳过、0 失败（495.667 秒）；独立真实 WebKit 3/3，真实 Tk 附件专项与邻近 36 通过1跳过。独立非 root Linux Pin 控制 11/11（Mac 14 条平台跳过）。
+
+- 上轮真实 Edge 记忆迟到回执诊断：47ms browser request/route hold/fetch、78ms 已提交正确 200，12047ms net::ERR_ABORTED，原 fetch clock 12002ms signal abort/12003ms AbortError，12125ms 下一稿标记及代理 fulfill。故 12 秒真实截止正确。夹具 live exact-name 定位“保存记忆”，产品 pending 同一按钮实际改名“正在保存…”，is_disabled 在旧名字恢复前等待，标记在该 probe 之后，实际 fill 时间先前未单测。改为稳定 submit 控件，并分别断言 pending/idle 精确名称与 disabled、记录 fill 后立即时间、必须在原 12 秒前释放真实上游响应、真实 headers 200 且无 abort，原始两条独立 ID、原文、草稿、整行冷重启核对不放宽；生产不变。根实际 WebKit 3/3（34.463 秒）：保持回执3.178秒真实200、按钮正确地 pending/disabled，下一稿保持；12.057秒实际 abort、只读核对；新真实同源同标签冷重启12.068秒实际 abort，迟到响应不能确认、原未确认指针/未发送编辑保留，后者未提交；旧 HTTP/socket/SQLite 真关闭、新 epoch 同一端口打开，页面只保留摘要指针，无明文，明确一次 GET 才核对原行，两个服务生命周期共 1 POST / 1 durable row / 1 explicit exact GET，刷新不复活、不重播。独立真实 XTest（5.093 秒）：原 POST 已持久20.2ms但响应扣留且普通 overview HTTP 同时扣留，焦点仍在编辑器，Ctrl+A 逐字输入下一稿耗322.9ms、开始后485.2ms完成；pending Enter 不重投，独立精确 GET 核对原行，原回执释放后1.993s显示确认且焦点及下一稿不变，明确下一次 Enter 才产生不同 ID。此为私有 Linux/WebKit，不冒认目标 Edge；等待新 CI。
+- 普通附件一次性问题已允许内嵌 TAB 且精确 UTF-8/hash 发出，但旧 typed 和 TXT 回执检查硬拒合法问题，导致正确的有出处固定合成回复仍被 withheld，消耗一次授权。旧真实 stock Tk/Xorg 两条同构（混合 TXT/同名 DOCX/XLSX、纯 TXT），各一次真实 synthetic HTTP POST、exact 问题和 withheld 已持久，不能自动重发。新只对已准入问题的 TAB 字符放行，原字节/hash 不归一化，候选值、出处、原文和控制字符检查不放宽；带 TAB 的纯 TXT 问题只允许原文片段，不新增字段一致结论。错误 hash、值/locator 中 TAB、CR/NUL/VT/FF/bidi/U+2028 等仍拒绝。根实际混合/纯 TXT 两条真 Tk 重启无重发，邻近37项36通过1条件跳过0失败（4.000秒）。另独立私有 synthetic 1–8 槽 JSON/GBNF 共16实际固定 HTTP：有序原文、同名不同原件、locator 和请求 hash 完整；缺失/倒序/改 pin 拒绝、隐藏 Word/公式 XLSX/坏 UTF8/超单元限制四项无 socket；未改原件解析或提示词，非真实模型语义正确率，不访问留出题或金标。
+- Mac 归档实验仍未安装。新增仅 PA_ARCHIVE_TIMEOUT_FIXTURE 编译旗标的 Swift v2，重用严格原签名 launcher，内部保留 Run、单调不回绕 ticket、锁外等待原 Process termination semaphore，pending 保留原 ticket（不写状态/不消费），仅真正观察退出才单次消费；错误、并发、旧票据不等同终止。正常 v1/bridge/产品不变。新 hosted 测试只用签名无权限 marker 子进程及 socket，绝无目录 SCM_RIGHTS、归档正文或用户数据；正确/错误 pin、pending 再 wait、非零正常退出、并发唯一消费，另旧构建不能导出 v2 ABI。实际 Linux C marker 3/3（E=0/F=37/EOF=45），Swift/Apple SDK 及 5 项 native 证据均尚待 routine Mac 源码执行。非零正常退出不是 native uncaught signal 证据；launch/attest 仍持锁，非完全 UI 非阻塞 API。
+- 独立 Linux 非 root 真实 NativeWorkspacePin 单一 owner 测试 7/7：worker 在同一线程实际持有/结束原 pin 目录租约，UI 小锁 busy refusal/close quarantine，不冒认 SQLite 可关闭，不暴露 FD/Popen、不唤醒第二操作。确证 child exit 前（包括 marker 完成但未取 wait）不能释放 lease，实际独立 SQLite writer 锁在 deadline 及真实退出后均 BUSY，直到原 owner 合法关闭；真实 abnormal code33 为 UNKNOWN、目录移动/还原不复活 retired pin。根真实非 root 25 项11通过14 Mac 条件跳过；其中现有4+新7真 Linux 通过。非 root 控制在私有 Xorg 映射 root 刻意跳过。真实产品 raw pin 当前仍可绕过测试 adapter 并阻塞，所有入口及关窗必须统一所有权，不能假设 kernel I/O 有界。未连接 Swift v2 到工作区，未放开产品、签名发布或 Mac reader。
+
+## 12 月 24 日 ce0bd9c 后续托管复核
+
+[ce0bd9c](https://github.com/timi233/dottttt/commit/ce0bd9cf32394bd2e7e26e2127d643f80c9b3bff) 常规最终 **6/8**。Ubuntu [源码](https://github.com/timi233/dottttt/actions/runs/51534549857/job/159268594826) 2035/118 skip，Arch [源码](https://github.com/timi233/dottttt/actions/runs/51534549857/job/159268595347) 2035/147 skip，0失败；[两套安装包](https://github.com/timi233/dottttt/actions/runs/51534549829) 实际冻结 archive 与 one-shot controls 皆 PASS。Mac [源码](https://github.com/timi233/dottttt/actions/runs/51534549857/job/159268595436) 2134/1813通过/321跳过0失败504.381秒、真实旧源码安装流程与 handoff pass；[冻结 app](https://github.com/timi233/dottttt/actions/runs/51534549882/job/159268595759) 真 arm64 LaunchServices 三次可见 Aqua、同会话三条、重复实例拒绝、占用端口保持、归档实验未安装。仍非正式签名发行或真实手机。
+
+[Windows 安装](https://github.com/timi233/dottttt/actions/runs/51534549749/job/159268595094) 上轮 Word 第34行的 5 秒条件所在实际安装测试已通过；安装/重启/卸载、后续真实 Edge Word 3/3、inline 各1/1、审批通过，记忆脚本第14步诊断为上文真实截止；非整体安装通过，后续键盘全组未完成。一次候选 13,237,222B SHA256 84ed877c39aa7c5ad8aa980a4c41d891c74b57789dd14f61803152a89d180bfc，未发行，普通 workspace_not_proved。[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51534549749/job/159268594500) 2149/1528通过/621跳过/0失败610.667秒，真实 E2E HTTP/Tk 通过，旧固定首写 pin 在 stage 前拒绝 assistant_store.py base changed。没有重新钉 pin 或额外执行特殊 workflow。仍不是 Win11 标准用户本地工作区保护证明。
+
 ## 12 月 24 日 文档整批排队及回执延迟
 
 **本轮集成回归：** 私有 Xorg/回环/SQLite 全量 2149 项，2036 通过、113 条条件或平台跳过、0 失败（497.157 秒）。独立非 root FD 见证 4/4；实际 WebKit 3/3。

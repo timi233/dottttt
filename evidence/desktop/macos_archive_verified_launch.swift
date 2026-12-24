@@ -165,3 +165,78 @@ public func paArchiveFinish(_ raw: UnsafeMutableRawPointer?, _ milliseconds: Int
     }
     return run.process.terminationReason == .exit ? run.process.terminationStatus : 13
 }
+
+// Lifetime experiment ONLY. This flag is never used by the ordinary bridge,
+// product build or v1 tests. The signed disposable marker fixture has only an
+// empty socket, no workspace, directory rights, archive packet or user data.
+// A ticket does not expose a Run pointer and cannot be passed to finish_v1.
+// This is not a directory lease coordinator or an installed API.
+#if PA_ARCHIVE_TIMEOUT_FIXTURE
+private let timeoutFixtureLock = NSLock()
+private var timeoutFixtureLast: UInt64 = 0
+private var timeoutFixtureOwner: Run?
+private var timeoutFixtureWaiting = false
+
+@_cdecl("pa_archive_timeout_fixture_launch_v2")
+public func paArchiveTimeoutFixtureLaunch(_ path: UnsafePointer<CChar>?,
+                                          _ pin: UnsafePointer<UInt8>?,
+                                          _ fd: Int32) -> UInt64 {
+    timeoutFixtureLock.lock()
+    defer { timeoutFixtureLock.unlock() }
+    // One live or unobserved child at a time. Never wrap a consumed ticket or
+    // replace an older retained Run merely because the caller stopped waiting.
+    guard timeoutFixtureOwner == nil, timeoutFixtureLast < UInt64.max,
+          let raw = paArchiveLaunch(path, pin, fd)
+    else { return 0 }
+    timeoutFixtureOwner = Unmanaged<Run>.fromOpaque(raw).takeRetainedValue()
+    timeoutFixtureLast += 1
+    return timeoutFixtureLast
+}
+
+@_cdecl("pa_archive_timeout_fixture_attest_v2")
+public func paArchiveTimeoutFixtureAttest(_ ticket: UInt64) -> Int32 {
+    timeoutFixtureLock.lock()
+    defer { timeoutFixtureLock.unlock() }
+    guard ticket != 0, ticket == timeoutFixtureLast,
+          !timeoutFixtureWaiting, let run = timeoutFixtureOwner
+    else { return 12 }
+    // This temporary borrow cannot escape the locked scope. No v1 handle has
+    // been returned to the test caller. Use the original live identity check.
+    return paArchiveAttest(Unmanaged.passUnretained(run).toOpaque())
+}
+
+// Outcome is separate from the Process exit code. 0 = verified .exit, 1 =
+// deadline/pending, 2 = verified non-.exit termination, 3 = invalid/busy.
+// Only 0 or 2 writes status AND consumes this exact ticket. There is no
+// signal, PID lookup, retry, replacement, file removal or timeout finalizer.
+@_cdecl("pa_archive_timeout_fixture_wait_v2")
+public func paArchiveTimeoutFixtureWait(_ ticket: UInt64, _ milliseconds: Int32,
+                                        _ status: UnsafeMutablePointer<Int32>?) -> Int32 {
+    guard let status = status else { return 3 }
+    timeoutFixtureLock.lock()
+    guard ticket != 0, ticket == timeoutFixtureLast,
+          !timeoutFixtureWaiting, let run = timeoutFixtureOwner
+    else {
+        timeoutFixtureLock.unlock()
+        return 3
+    }
+    timeoutFixtureWaiting = true
+    timeoutFixtureLock.unlock()
+
+    let bounded = min(20000, max(0, Int(milliseconds)))
+    // The retained, exact Process termination handler signals this semaphore.
+    // A timed-out wait does not consume its eventual signal or release Run.
+    let finished = run.done.wait(timeout: .now() + .milliseconds(bounded)) == .success
+
+    timeoutFixtureLock.lock()
+    defer {
+        timeoutFixtureWaiting = false
+        timeoutFixtureLock.unlock()
+    }
+    guard finished else { return 1 }
+    let outcome: Int32 = run.process.terminationReason == .exit ? 0 : 2
+    status.pointee = run.process.terminationStatus
+    timeoutFixtureOwner = nil
+    return outcome
+}
+#endif

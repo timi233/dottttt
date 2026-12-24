@@ -261,6 +261,11 @@ class HostedCodeIdentityControl(unittest.TestCase):
         _fixture_diagnostic(self.native)
         return result
 
+    def test_timeout_experiment_requires_its_separate_fixture_build_flag(self):
+        for suffix in ('launch', 'attest', 'wait'):
+            with self.assertRaises(AttributeError):
+                getattr(self.native, f'pa_archive_timeout_fixture_{suffix}_v2')
+
     def test_other_genuine_signed_image_is_not_accepted_as_static_pin(self):
         # This is a second real valid signature, not malformed hex; the first
         # executable cannot match it. No workspace is created in this class.
