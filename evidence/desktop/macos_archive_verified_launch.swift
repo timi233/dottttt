@@ -15,32 +15,70 @@ private final class Run {
     init(_ requirement: SecRequirement) { self.requirement = requirement }
 }
 
+// Synthetic CI builds can expose only the most recent fixed stage number and
+// OSStatus (or a numeric NSError code for throwing APIs). There is no logging,
+// pathname, code hash, permission change, bypass or output in ordinary builds.
+#if PA_FIXTURE_DIAGNOSTIC
+private let fixtureDiagnosticLock = NSLock()
+private var fixtureStage: Int32 = 0
+private var fixtureStatus: Int32 = 0
+private func recordStage(_ stage: Int32, _ status: Int32 = 0) {
+    fixtureDiagnosticLock.lock()
+    fixtureStage = stage
+    fixtureStatus = status
+    fixtureDiagnosticLock.unlock()
+}
+private func recordErrorStage(_ stage: Int32, _ error: Error) {
+    recordStage(stage, Int32(clamping: (error as NSError).code))
+}
+@_cdecl("pa_archive_fixture_stage_v1")
+public func paArchiveFixtureStage(_ stage: UnsafeMutablePointer<Int32>?,
+                                  _ status: UnsafeMutablePointer<Int32>?) {
+    guard let stage = stage, let status = status else { return }
+    fixtureDiagnosticLock.lock()
+    stage.pointee = fixtureStage
+    status.pointee = fixtureStatus
+    fixtureDiagnosticLock.unlock()
+}
+#else
+private func recordStage(_ stage: Int32, _ status: Int32 = 0) {}
+private func recordErrorStage(_ stage: Int32, _ error: Error) {}
+#endif
+
 // The expected hash is supplied by the independently sealed fixture/build,
 // never computed from the file chosen for this invocation. A real developer
 // signing identity/dependency policy is a separate, unsatisfied release gate.
 private func strictRequirement(_ expected: Data) -> SecRequirement? {
     let hex = expected.map { String(format: "%02x", $0) }.joined()
     var requirement: SecRequirement?
-    guard SecRequirementCreateWithString("cdhash H'\(hex)'" as CFString,
-                                          SecCSFlags(), &requirement) == errSecSuccess
-    else { return nil }
+    let status = SecRequirementCreateWithString("cdhash H'\(hex)'" as CFString,
+                                                SecCSFlags(), &requirement)
+    recordStage(2, status)
+    guard status == errSecSuccess else { return nil }
+    if requirement == nil { recordStage(3) }
     return requirement
 }
 
 private func checkStatic(_ url: URL, _ expected: Data,
                          _ requirement: SecRequirement) -> Bool {
     var candidate: SecStaticCode?
-    guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &candidate) == errSecSuccess,
-          let candidate = candidate,
-          SecStaticCodeCheckValidity(candidate,
-              SecCSFlags(rawValue: UInt32(kSecCSStrictValidate)), requirement) == errSecSuccess
-    else { return false }
+    let createStatus = SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &candidate)
+    recordStage(4, createStatus)
+    guard createStatus == errSecSuccess else { return false }
+    guard let candidate = candidate else { recordStage(5); return false }
+    let verifyStatus = SecStaticCodeCheckValidity(candidate,
+        SecCSFlags(rawValue: UInt32(kSecCSStrictValidate)), requirement)
+    recordStage(6, verifyStatus)
+    guard verifyStatus == errSecSuccess else { return false }
     var details: CFDictionary?
-    guard SecCodeCopySigningInformation(candidate,
-            SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &details) == errSecSuccess,
-          let fields = details as? [String: Any],
+    let infoStatus = SecCodeCopySigningInformation(candidate,
+        SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &details)
+    recordStage(7, infoStatus)
+    guard infoStatus == errSecSuccess else { return false }
+    guard let fields = details as? [String: Any],
           let hash = fields[kSecCodeInfoUnique as String] as? Data
-    else { return false }
+    else { recordStage(8); return false }
+    recordStage(9)
     return hash == expected
 }
 
@@ -49,6 +87,7 @@ private func checkStatic(_ url: URL, _ expected: Data,
 @_cdecl("pa_archive_launch_v1")
 public func paArchiveLaunch(_ path: UnsafePointer<CChar>?, _ pin: UnsafePointer<UInt8>?,
                             _ fd: Int32) -> UnsafeMutableRawPointer? {
+    recordStage(1)
     guard #available(macOS 14.4, *), let path = path, let pin = pin, fd >= 3,
           let name = String(validatingUTF8: path), name.hasPrefix("/"),
           URL(fileURLWithPath: name).lastPathComponent == "macos_archive_capability_writer"
@@ -61,6 +100,11 @@ public func paArchiveLaunch(_ path: UnsafePointer<CChar>?, _ pin: UnsafePointer<
     let run = Run(requirement)
     do {
         run.process.launchRequirement = try LaunchCodeRequirement.allOf { CodeDirectoryHash(expected) }
+    } catch {
+        recordErrorStage(10, error)
+        return nil
+    }
+    do {
         run.process.executableURL = url
         run.process.arguments = []
         run.process.environment = ["LC_ALL": "C"]
@@ -71,8 +115,12 @@ public func paArchiveLaunch(_ path: UnsafePointer<CChar>?, _ pin: UnsafePointer<
         let done = run.done
         run.process.terminationHandler = { _ in done.signal() }
         try run.process.run()
+        recordStage(12)
         return Unmanaged.passRetained(run).toOpaque()
-    } catch { return nil }
+    } catch {
+        recordErrorStage(11, error)
+        return nil
+    }
 }
 
 // This is a *dynamic guest* check. It must not query the helper's current
@@ -82,18 +130,24 @@ public func paArchiveLaunch(_ path: UnsafePointer<CChar>?, _ pin: UnsafePointer<
 // earlier unexpected launchRequirement result remains an ordinary release NO-GO.
 @_cdecl("pa_archive_attest_v1")
 public func paArchiveAttest(_ raw: UnsafeMutableRawPointer?) -> Int32 {
+    recordStage(20)
     guard let raw = raw else { return 12 }
     let run = Unmanaged<Run>.fromOpaque(raw).takeUnretainedValue()
-    guard run.process.isRunning else { return 12 }
+    guard run.process.isRunning else { recordStage(21); return 12 }
     let pid = run.process.processIdentifier
-    guard pid > 0, run.process.isRunning else { return 12 }
+    guard pid > 0, run.process.isRunning else { recordStage(22); return 12 }
     var guest: SecCode?
     let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
-    guard SecCodeCopyGuestWithAttributes(nil, attributes, SecCSFlags(), &guest) == errSecSuccess,
-          let guest = guest,
-          SecCodeCheckValidity(guest, SecCSFlags(), run.requirement) == errSecSuccess,
-          run.process.isRunning, run.process.processIdentifier == pid
-    else { return 12 }
+    let guestStatus = SecCodeCopyGuestWithAttributes(nil, attributes, SecCSFlags(), &guest)
+    recordStage(23, guestStatus)
+    guard guestStatus == errSecSuccess else { return 12 }
+    guard let guest = guest else { recordStage(24); return 12 }
+    let liveStatus = SecCodeCheckValidity(guest, SecCSFlags(), run.requirement)
+    recordStage(25, liveStatus)
+    guard liveStatus == errSecSuccess else { return 12 }
+    guard run.process.isRunning, run.process.processIdentifier == pid
+    else { recordStage(26); return 12 }
+    recordStage(27)
     return 0
 }
 

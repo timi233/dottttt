@@ -118,12 +118,41 @@ def action_page(browser, port, *, open_panel=True):
         context.close()
 
 
-def make_preview(page, title):
+def creation_payload(row):
+    return {"title": row["title"], "text": BODY, "request_id": row["id"]}
+
+
+def assert_creation_receipt(native, writes, before, title, receipt):
+    # Observe the actual browser POST, rather than inventing an ID from the
+    # server list. The one request ID must address that same immutable preview.
+    assert len(writes) == before + 1, "preview creation unexpectedly posted more than once"
+    payload = writes[before]
+    assert type(payload) is dict and set(payload) == {"title", "text", "request_id"}
+    key = payload["request_id"]
+    assert type(key) is str and re.fullmatch(r"[0-9a-f]{32}", key)
+    assert key not in {p["request_id"] for p in writes[:before] if "request_id" in p}, "preview ID reused"
+    assert payload == {"title": title, "text": BODY, "request_id": key}
+    assert (receipt["id"], receipt["title"], receipt["text"], receipt["state"]) == (key, title, BODY, "pending")
+    assert receipt["kind"] == "write_local_markdown_v1"
+    assert receipt["content_sha256"] == sha256(EXPECTED).hexdigest()
+    assert receipt["decided_at"] is None and receipt["written_at"] is None
+    assert native.request(ACTIONS + "/" + key) == receipt, "exact read-back differs from original receipt"
+    return receipt
+
+
+def make_preview(page, title, native, writes):
+    before = len(writes)
+    url = page.url.rsplit("/assistant", 1)[0] + ACTIONS
     page.locator("#actionTitle").fill(title)
     page.locator("#actionText").fill(BODY)
-    page.get_by_role("button", name="生成写入预览", exact=True).click()
+    with page.expect_response(lambda r: r.url == url and r.request.method == "POST") as response:
+        page.get_by_role("button", name="生成写入预览", exact=True).click()
+    result = response.value
+    assert result.status == 200
+    receipt = result.json()
     expect(page.locator("#actions strong").filter(has_text=title)).to_be_visible()
     expect(page.locator("#notice")).to_have_text("仅生成了预览，未写入文件。")
+    return assert_creation_receipt(native, writes, before, title, receipt)
 
 
 def focused_card(page, row, state_label):
@@ -156,7 +185,9 @@ def click_decision(page, card, row, *, approve, confirm):
 
 def action_records(native):
     rows = native.request(BASE)["actions"]
-    return {row["title"]: row for row in rows}
+    indexed = {row["title"]: row for row in rows}
+    assert len(indexed) == len(rows), "unexpected duplicate fixture preview"
+    return indexed
 
 
 def deny(native, payload, reason):
@@ -182,17 +213,17 @@ def verify(browser, folder):
     sibling = exports / "unrelated-export.md"
     with application(folder, 1) as (port, app), action_page(browser, port) as (page, origin, writes):
         native = DesktopClient(port)
-        make_preview(page, REJECT)
-        make_preview(page, ACCEPT)
+        reject = make_preview(page, REJECT, native, writes)
+        approve = make_preview(page, ACCEPT, native, writes)
         preview = action_records(native)
+        assert preview == {REJECT: reject, ACCEPT: approve}
         assert len(preview) == 2 and all(row["state"] == "pending" and row["text"] == BODY
                                          and row["content_sha256"] == sha256(EXPECTED).hexdigest()
                                          for row in preview.values())
-        reject, approve = preview[REJECT], preview[ACCEPT]
         b, a = Path(reject["destination"]), Path(approve["destination"])
         assert a == exports / (approve["id"] + ".md") and b == exports / (reject["id"] + ".md") and a != b
         assert not exports.exists()
-        assert writes == [{"title": REJECT, "text": BODY}, {"title": ACCEPT, "text": BODY}]
+        assert writes == [creation_payload(reject), creation_payload(approve)]
 
         denial = {"id": reject["id"], "binding": reject["binding"], "approve": False}
         approval = {"id": approve["id"], "binding": approve["binding"], "approve": True}
@@ -226,7 +257,8 @@ def verify(browser, folder):
         click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=True)
         expect(page.locator("#notice")).to_have_text("已核对：这份文件已写入。")
         expect(focused_card(page, approve, "已写入").get_by_role("button")).to_have_count(0)
-        assert len(returned) == 1 and writes[-1] == approval and len(writes) == 4
+        assert len(returned) == 1 and writes == [creation_payload(reject), creation_payload(approve),
+                                                  denial, approval]
         [receipt] = returned
         assert receipt["state"] == "written" and receipt["decided_at"] and receipt["written_at"]
         assert receipt == {**approve, "state": "written", "decided_at": receipt["decided_at"],
@@ -275,10 +307,11 @@ def verify_interrupted_decisions(browser, folder):
     with application(folder, 1) as (port, _app), action_page(browser, port) as (page, origin, writes):
         page.set_viewport_size({"width": 320, "height": 640})
         native = DesktopClient(port)
-        make_preview(page, REJECT)
-        make_preview(page, ACCEPT)
+        refuse = make_preview(page, REJECT, native, writes)
+        approve = make_preview(page, ACCEPT, native, writes)
         previews = action_records(native)
-        refuse, approve = previews[REJECT], previews[ACCEPT]
+        assert previews == {REJECT: refuse, ACCEPT: approve}
+        assert writes == [creation_payload(refuse), creation_payload(approve)]
         exports = Path(refuse["destination"]).parent
         assert not exports.exists()
         returned = []
@@ -359,8 +392,9 @@ def verify_interrupted_decisions(browser, folder):
 
         # The service can persist explicit approval but refuse to overwrite a
         # pre-existing owner file. Do not mistake that for a write receipt.
-        make_preview(page, "已有文件")
-        blocked = action_records(native)["已有文件"]
+        blocked = make_preview(page, "已有文件", native, writes)
+        assert blocked["id"] not in {refuse["id"], approve["id"]}
+        assert action_records(native)["已有文件"] == blocked
         target = Path(blocked["destination"])
         target.write_bytes(OWNER_FILE)
         initial = snapshot(target)
@@ -368,7 +402,14 @@ def verify_interrupted_decisions(browser, folder):
         expect(page.locator("#notice")).to_contain_text("尚无写入回执")
         approved = focused_card(page, blocked, "已批准，等待写入回执")
         expect(approved.get_by_role("button")).to_have_text("重试同一写入")
-        assert len(writes) == 7 and snapshot(target) == initial
+        assert writes == [
+            creation_payload(refuse), creation_payload(approve),
+            {"id": refuse["id"], "binding": refuse["binding"], "approve": False},
+            {"id": approve["id"], "binding": approve["binding"], "approve": True},
+            {"id": approve["id"], "binding": approve["binding"], "approve": True},
+            creation_payload(blocked),
+            {"id": blocked["id"], "binding": blocked["binding"], "approve": True},
+        ] and snapshot(target) == initial
         assert action_records(native)["已有文件"]["written_at"] is None
 
     # A fresh offline service and browser must surface an unfinished delivery

@@ -19,6 +19,8 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from assistant_store import MEMORY_CHANGED, PROPOSAL_ID, memory_match
+from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
+                             _receipt_state as _markdown_receipt_state, _text as _markdown_text)
 from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI
 from docx_evidence import read_docx
 from inbox import _filename
@@ -901,6 +903,8 @@ class AssistantWindow:
         self._pending_draft_create = None  # (request ID, canonical original text), process memory only
         self._confirmed_draft_creates = {}  # exact receipts awaiting a matching overview
         self._write_revision = 0
+        self._pending_preview_create = None  # (request ID, canonical title, canonical body), memory only
+        self._confirmed_preview_creates = {}  # exact creation receipts awaiting a matching overview
         self._sending_write = None
         self._unverified_writes = {}
         self.labels = {"written": "已写入", "pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
@@ -1242,8 +1246,9 @@ class AssistantWindow:
             for button in buttons:
                 button.configure(state="disabled")
         if key == "drafts":
-            self._draft_new_button = buttons[0]
+            self._draft_new_button, self._preview_create_button = buttons[:2]
             self._draft_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
+            self._preview_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         box = self.tk.Listbox(frame, height=7, exportselection=False)
         box.pack(fill="x")
         detail = ScrolledText(frame, wrap="word", height=4, width=40, state="disabled", padx=8, pady=8)
@@ -1984,6 +1989,7 @@ class AssistantWindow:
 
     def update_controls(self):
         self._sync_draft_create_controls()
+        self._sync_preview_create_controls()
         self._refresh_word_save_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
@@ -2110,8 +2116,10 @@ class AssistantWindow:
             stale_writes = write_revision != self._write_revision
             if stale_writes or self._sending_write:
                 snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
-            elif self._unverified_writes:
-                snapshot = {**snapshot, "actions": self._check_writes(snapshot.get("actions") or [])}
+            else:
+                observed = snapshot.get("actions") or []
+                rows = self._check_writes(observed) if self._unverified_writes else observed
+                snapshot = {**snapshot, "actions": self._reconcile_preview_creates(observed, rows)}
             stale_reminders = reminder_revision != self._reminder_revision
             was_checking_reminders = bool(self._unverified_reminders)
             if stale_reminders:
@@ -2184,7 +2192,7 @@ class AssistantWindow:
             if (explicit and not was_checking_reminders and not stale_reminders
                     and not was_checking_followups and not stale_followups
                     and not stale_memory and not stale_alerts and not stale_writes and not stale_drafts
-                    and self._pending_draft_create is None
+                    and self._pending_draft_create is None and self._pending_preview_create is None
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if self.chat_id is None and self.thread_rows and not active_chat:
@@ -2333,13 +2341,16 @@ class AssistantWindow:
         if key == "actions":
             allow, reject, check = self._write_buttons
             unknown = bool(row and row["id"] in self._unverified_writes)
-            state = row["state"] if row and not unknown and not self._sending_write else None
+            unconfirmed_create = bool(row and self._preview_create_unconfirmed(row["id"]))
+            state = row["state"] if row and not unknown and not unconfirmed_create and not self._sending_write else None
             allow.configure(state="normal" if state in ("pending", "approved") else "disabled")
             reject.configure(state="normal" if state == "pending" else "disabled")
             check.configure(state="normal" if unknown and not self._sending_write else "disabled")
             if row:
                 label = self._write_label(row)
-                if unknown:
+                if unconfirmed_create:
+                    label = "预览创建尚未确认。请在草稿页核对原编号，不要提交决定。"
+                elif unknown:
                     label += "。核对只读取记录，不会重新提交决定。"
                 elif row["state"] == "written":
                     label += f"\n写入时间：{local_stamp(row['written_at'])}（本机时间）。历史回执不代表文件仍在原处。"
@@ -3507,19 +3518,181 @@ class AssistantWindow:
             return False
         return True
 
+    def _sync_preview_create_controls(self):
+        pending = self._pending_preview_create is not None
+        busy = "preview-write" in self.active
+        self._preview_create_button.configure(text="查看并核对写入预览…" if pending else "生成写入预览",
+                                              state="disabled" if busy else "normal")
+        notice = self._preview_create_notice
+        if pending:
+            notice.configure(text=("正在核对原预览；未提交批准或写入。" if busy else
+                                  "预览创建尚未确认。原文仍在当前窗口；核对只读取原记录，不会重新生成。"))
+            if not notice.winfo_manager():
+                notice.pack(before=self.panels["drafts"][2], anchor="w", fill="x", pady=(0, 5))
+        else:
+            notice.pack_forget()
+
+    def _preview_create_unconfirmed(self, ident):
+        pending = self._pending_preview_create
+        return pending is not None and ident == pending[0]
+
+    @staticmethod
+    def _matches_preview_create(pending, row):
+        if (type(row) is not dict or set(row) != {"id", "title", "text", "destination", "binding", "state",
+                "created_at", "decided_at", "written_at", "kind", "content_sha256"}
+                or tuple(row[k] for k in ("id", "title", "text")) != pending
+                or row["kind"] != _MARKDOWN_KIND or type(row["destination"]) is not str):
+            return False
+        try:
+            path = Path(row["destination"])
+            # The local API owns the actual private root and validates it on
+            # exact receipt reads. The client never opens it; it verifies the
+            # absolute generated destination and its complete content binding.
+            return (path.is_absolute() and str(path) == row["destination"] and ".." not in path.parts
+                    and path.name == pending[0] + ".md" and path.parent.name.endswith(".artifacts")
+                    and len(path.parent.name) > len(".artifacts")
+                    and all(c.isprintable() for c in row["destination"])
+                    and _markdown_text(row["title"], row["text"]) == pending[1:]
+                    and _markdown_receipt_state(row)
+                    and sha256(row["text"].encode("utf-8")).hexdigest() == row["content_sha256"]
+                    and _markdown_binding(row) == row["binding"])
+        except (TypeError, ValueError, OSError):
+            return False
+
+    @classmethod
+    def _preview_progresses(cls, receipt, candidate):
+        if (not cls._matches_preview_create(tuple(receipt[k] for k in ("id", "title", "text")), candidate)
+                or any(candidate[k] != receipt[k] for k in ("destination", "binding", "created_at"))):
+            return False
+        if receipt["state"] == "pending":
+            return True
+        if receipt["state"] == "approved":
+            return candidate["state"] in ("approved", "written") and candidate["decided_at"] == receipt["decided_at"]
+        return candidate == receipt
+
+    def _reconcile_preview_creates(self, observed, rows):
+        # Use the actual overview, not a row retained by the existing uncertain
+        # decision checker, as evidence of a current matching creation receipt.
+        for ident, receipt in tuple(self._confirmed_preview_creates.items()):
+            hits = [row for row in observed if row_id(row) == ident]
+            if len(hits) == 1 and self._preview_progresses(receipt, hits[0]):
+                del self._confirmed_preview_creates[ident]
+            elif ident not in self._unverified_writes:
+                rows = [receipt, *(row for row in rows if row_id(row) != ident)]
+        if self._pending_preview_create is not None:
+            ident = self._pending_preview_create[0]
+            rows = [row for row in rows if row_id(row) != ident]
+        return rows
+
+    def _preview_create_result(self, pending, receipt, *, source=None):
+        if self._pending_preview_create is not pending:
+            return
+        self._write_revision += 1
+        if self._matches_preview_create(pending, receipt):
+            self._pending_preview_create = None
+            self._confirmed_preview_creates[pending[0]] = receipt
+            rows = self.snapshot.get("actions", [])
+            if any(row_id(row) == pending[0] for row in rows):
+                rows = [receipt if row_id(row) == pending[0] else row for row in rows]
+            else:
+                rows = [receipt, *rows]
+            self.snapshot["actions"] = rows
+            frame, _, box, _ = self.panels["actions"]
+            # Preserve the user's unrelated active tab and action selection.
+            # Keep the old convenient jump only for a direct successful create
+            # while the original draft is still selected and no modal is open.
+            navigate = (source is not None and self.tabs.select() == str(self.panels["drafts"][0])
+                        and self.selected_record("drafts") == source and self.root.grab_current() is None
+                        and self._sending_write is None)
+            if navigate:
+                box._focus_id = pending[0]
+            self.fill_panel("actions")
+            if navigate:
+                self.tabs.select(frame)
+            state = receipt["state"]
+            self.status.set("已核对原预览：" + self._write_label(receipt) + "。本次未提交决定或写入。"
+                            if state != "pending" or source is None else "仅生成了预览，未写入文件。")
+        else:
+            self.status.set("尚不能确认预览是否已生成；原文已保留。请核对原记录，不要重复生成。")
+        self._sync_preview_create_controls()
+        self.refresh()
+
+    def _review_pending_preview(self, pending):
+        from tkinter import simpledialog, messagebox
+        from tkinter.scrolledtext import ScrolledText
+
+        class PendingReview(simpledialog.Dialog):
+            def body(dialog, frame):
+                self.ttk.Label(frame, text="原始标题与正文只保留在当前窗口；核对只读取原编号，不会重新生成或批准写入。",
+                               wraplength=440, justify="left").pack(anchor="w")
+                self.ttk.Label(frame, text="请求编号：" + pending[0]).pack(anchor="w", pady=5)
+                self.ttk.Label(frame, text="标题：" + pending[1], wraplength=440, justify="left").pack(anchor="w")
+                box = ScrolledText(frame, width=54, height=7, wrap="word", padx=6, pady=6)
+                box.pack(fill="both", expand=True)
+                box.insert("1.0", pending[2])
+                box.configure(state="disabled")
+                return box
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def choose(choice):
+                    if choice == "forget" and not messagebox.askyesno(
+                            "停止本次核对？", "将清除当前窗口保留的标题、正文与编号，不会删除本机预览。"
+                            "这不代表原请求未保存；请先复制所需原文并核对记录。", parent=dialog):
+                        return
+                    dialog.result = choice
+                    dialog.cancel()
+                self.ttk.Button(bar, text="仅核对预览状态", command=lambda: choose("check")).pack(side="left")
+                self.ttk.Button(bar, text="停止本次核对…", command=lambda: choose("forget")).pack(side="left", padx=6)
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+
+        return PendingReview(self.root, title="未确认的写入预览").result
+
     def preview_write(self):
+        if "preview-write" in self.active:
+            return
+        pending = self._pending_preview_create
+        if pending is not None:
+            choice = self._review_pending_preview(pending)
+            if self._pending_preview_create is not pending or "preview-write" in self.active:
+                return
+            if choice == "check":
+                self.run("preview-write", lambda: self.api.request(BASE + "/actions/" + pending[0]),
+                         lambda receipt: self._preview_create_result(pending, receipt),
+                         on_error=lambda _: self._preview_create_result(pending, None),
+                         notice="正在读取原预览，以核对状态…")
+            elif choice == "forget":
+                self._pending_preview_create = None
+                self._write_revision += 1
+                self._sync_preview_create_controls()
+                self.status.set("已停止核对；没有删除、重新生成或批准预览。")
+                self.refresh()
+            return
         r = self.require_selection("drafts")
         if not self._draft_action_allowed(r):
             return
         title = self.prompt_text("本机文件写入", "给这份交付物起个标题（不会作为路径）：")
-        if not title or not self._draft_action_allowed(r):
+        if (not title or not self._draft_action_allowed(r) or self._pending_preview_create is not None
+                or "preview-write" in self.active):
             return
-        def show(preview):
-            self.panels["actions"][2]._focus_id = preview["id"]
-            self.tabs.select(self.panels["actions"][0])
-            self.status.set("仅生成了预览，未写入文件。")
-            self.refresh()
-        self.run("preview-write", lambda: self.api.request(BASE+"/actions", {"title": title, "text":r["text"]}), show)
+        if self.selected_record("drafts") != r:
+            self.status.set("原草稿已变更，未生成预览。请重新核对。")
+            return
+        try:
+            title, body = _markdown_text(title, r["text"])
+        except (TypeError, ValueError) as exc:
+            self.status.set(str(exc) or "标题或正文无效，未生成预览。")
+            return
+        pending = (uuid4().hex, title, body)
+        self._pending_preview_create = pending
+        self._write_revision += 1
+        self.run("preview-write", lambda: self.api.request(BASE + "/actions",
+                    {"title": title, "text": body, "request_id": pending[0]}),
+                 lambda receipt: self._preview_create_result(pending, receipt, source=r),
+                 on_error=lambda _: self._preview_create_result(pending, None, source=r),
+                 notice="正在生成待确认的本机写入预览…")
 
     def _write_label(self, row):
         if row["id"] == self._sending_write:
@@ -3567,7 +3740,8 @@ class AssistantWindow:
     def decide_write(self, approve):
         from tkinter import messagebox
         r = self.require_selection("actions")
-        if (not r or self._sending_write or r["id"] in self._unverified_writes
+        if (not r or self._sending_write or self._preview_create_unconfirmed(r["id"])
+                or r["id"] in self._unverified_writes
                 or r["state"] not in (("pending", "approved") if approve else ("pending",))):
             return
         frame, _, box, _ = self.panels["actions"]
@@ -3576,7 +3750,8 @@ class AssistantWindow:
 
         def still_current():
             return (self.tabs.select() == str(frame)
-                    and not self._sending_write and r["id"] not in self._unverified_writes
+                    and not self._sending_write and not self._preview_create_unconfirmed(r["id"])
+                    and r["id"] not in self._unverified_writes
                     and getattr(box, "_action_preview_revision", 0) == revision
                     and getattr(box, "_action_preview", None) == shown
                     and self._action_preview_key(self.selected_record("actions")) == shown)
@@ -3599,6 +3774,7 @@ class AssistantWindow:
             self._sending_write = None
             self._write_revision += 1
             if self._matches_write(r, receipt) and receipt["state"] == ("written" if approve else "rejected"):
+                self._confirmed_preview_creates.pop(r["id"], None)
                 self.snapshot["actions"] = [receipt if row["id"] == r["id"] else row
                                             for row in self.snapshot["actions"]]
                 self.status.set("已收到文件写入回执。" if approve else "已拒绝，未写入。")

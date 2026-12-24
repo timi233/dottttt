@@ -1,6 +1,7 @@
 """Native Tk file approval at the real loopback HTTP and filesystem boundary."""
 from contextlib import ExitStack
 import gc
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -28,16 +29,44 @@ class DelayedPreviewAPI(desktop.AssistantAPI):
         self.saved_new = Event()
         self.deliver_new = Event()
         self.decisions = []
+        self.creates = []
+        self.exact_reads = []
+        self.create_fault = None
+        self.read_fault = None
+
+    @staticmethod
+    def corrupt(result, fault):
+        if fault == "id":
+            return {**result, "id": "f"*32 if result["id"] != "f"*32 else "e"*32}
+        if fault == "binding":
+            return {**result, "binding": "0"*64 if result["binding"] != "0"*64 else "1"*64}
+        return result
 
     def request(self, path, data=None):
         if path == ACTIONS and data is not None and "approve" in data:
             self.decisions.append(data.copy())
+        creation = path == ACTIONS and data is not None and "title" in data
+        if creation:
+            self.creates.append(data.copy())
+            if (set(data) != {"title", "text", "request_id"} or data["title"] != TITLE
+                    or data["text"] != NEW or not isinstance(data["request_id"], str)
+                    or not re.fullmatch(r"[0-9a-f]{32}", data["request_id"])):
+                raise AssertionError("preview request lost its exact body or durable ID")
+        exact_read = path.startswith(ACTIONS + "/") and data is None
+        if exact_read:
+            self.exact_reads.append(path)
         result = super().request(path, data)
-        if path == ACTIONS and data == {"title": TITLE, "text": NEW}:
+        if creation:
             self.saved_new.set()
             if not self.deliver_new.wait(6):
                 raise AssertionError("synthetic preview reply did not get released")
+            if self.create_fault == "lost":
+                raise desktop.ClientError("合成已保存但未收到创建回执")
+            return self.corrupt(result, self.create_fault)
+        if exact_read:
+            return self.corrupt(result, self.read_fault)
         return result
+
 
 
 class NativeApprovalSelection(TestCase):
@@ -117,7 +146,88 @@ class NativeApprovalSelection(TestCase):
         self.assertTrue(self.api.saved_new.wait(4), "did not reach the real API before holding the preview response")
         new = self.records()[NEW]
         self.assertNotEqual(new["destination"], self.old["destination"])
+        self.assertEqual(self.api.creates, [{"title":TITLE, "text":NEW, "request_id":new["id"]}])
         return new
+
+    def select_action(self, identifier):
+        self.panel("actions")
+        box = self.app.panels["actions"][2]
+        index, = [i for i, row in enumerate(self.app.snapshot["actions"]) if row["id"] == identifier]
+        box.see(index)
+        self.root.update_idletasks()
+        self.assertTrue(box.winfo_viewable())
+        _, y, _, height = box.bbox(index)
+        # Exercise the real Listbox mouse bindings, instead of replacing its
+        # selected_record(), focus ID, detail text, or modal state.
+        box.event_generate("<ButtonPress-1>", x=6, y=y+height//2)
+        box.event_generate("<ButtonRelease-1>", x=6, y=y+height//2)
+        self.root.update()
+        self.assertEqual(self.app.selected_record("actions")["id"], identifier)
+
+    def control_rows(self):
+        return {row["id"]:row for row in self.app.snapshot.get("actions", [])}
+
+    def assert_no_unreviewed_create(self, new):
+        self.assertEqual(len(self.api.creates), 1)
+        self.assertEqual(self.api.decisions, [])
+        self.assertFalse(Path(new["destination"]).parent.exists())
+        self.assertNotIn(new["id"], self.control_rows())
+        self.assertIn(self.old["id"], self.control_rows())
+        self.assertEqual(self.app._preview_create_button.cget("text"), "查看并核对写入预览…")
+
+    def pending_dialog(self, new, button_name="仅核对预览状态"):
+        # Drive the actual modal in Tk's nested event loop, not the internal
+        # recovery method. Inspect the visible original title/body/ID and
+        # read-only text before explicitly pressing its control.
+        self.panel("drafts")
+        deadline = monotonic() + 4
+        done, errors = [], []
+        timer = None
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def drive():
+            nonlocal timer
+            timer = None
+            windows = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+            dialog = next((w for w in windows if w.title() == "未确认的写入预览"), None)
+            if dialog is None or not dialog.winfo_viewable():
+                if monotonic() < deadline:
+                    timer = self.root.after(15, drive)
+                    return
+                errors.append(AssertionError("没有出现实际待核对预览窗口"))
+                for w in windows:
+                    w.destroy()
+                return
+            try:
+                widgets = list(descendants(dialog))
+                labels = [w.cget("text") for w in widgets if w.winfo_class() in ("TLabel", "Label")]
+                texts = [w.get("1.0", "end-1c") for w in widgets if w.winfo_class() == "Text"]
+                self.assertIn(new["id"], "\n".join(labels + texts))
+                self.assertIn(TITLE, "\n".join(labels + texts))
+                self.assertIn(NEW, "\n".join(texts))
+                self.assertTrue(all(w.cget("state") == "disabled" for w in widgets if w.winfo_class() == "Text"))
+                button, = [w for w in widgets if w.winfo_class() == "TButton" and w.cget("text") == button_name]
+                done.append(button_name)
+                button.invoke()
+            except BaseException as exc:
+                errors.append(exc)
+                dialog.destroy()
+
+        timer = self.root.after(15, drive)
+        try:
+            self.app._preview_create_button.invoke()
+        finally:
+            if timer is not None:
+                self.root.after_cancel(timer)
+        if errors:
+            raise errors[0]
+        self.assertEqual(done, [button_name])
+        self.pump(lambda: not self.app.active)
+
 
     def test_late_preview_changes_visible_selection_during_confirmation(self):
         new = self.start_new_preview()
@@ -133,7 +243,15 @@ class NativeApprovalSelection(TestCase):
             # nested event loop is active. Only emulate the Yes response; all
             # list/detail changes are the real desktop/HTTP callbacks.
             self.api.deliver_new.set()
-            self.pump(lambda: new["destination"] in self.displayed() and NEW in self.displayed())
+            self.pump(lambda: new["id"] in self.control_rows())
+            self.assertIn(OLD, self.displayed())
+            self.assertNotIn(NEW, self.displayed())
+            # The late response must not steal an unrelated selection.
+            # A real change of selection in the nested confirmation still
+            # invalidates the old confirmation, even with identical titles.
+            self.select_action(new["id"])
+            self.assertIn(new["destination"], self.displayed())
+            self.assertIn(NEW, self.displayed())
             self.assertNotIn(OLD, self.displayed())
             return True
 
@@ -167,6 +285,94 @@ class NativeApprovalSelection(TestCase):
         artifact = Path(new["destination"])
         self.assertEqual(set(exports.iterdir()), {artifact})
         self.assertEqual(artifact.read_bytes(), NEW.encode("utf-8"))
+
+    def test_late_preview_during_unrelated_panel_never_switches_focus_or_writes(self):
+        new = self.start_new_preview()
+        other = self.panel("memory")
+        self.api.deliver_new.set()
+        self.pump(lambda: new["id"] in self.control_rows() and not self.app.active)
+        self.assertEqual(self.app.tabs.select(), str(other))
+        self.assertEqual(self.app.selected_record("actions"), self.old)
+        self.assertEqual(self.api.exact_reads, [])
+        self.assertEqual(self.api.decisions, [])
+        self.assertFalse(Path(new["destination"]).parent.exists())
+
+    def test_unchanged_old_confirmation_remains_bound_despite_late_new_preview(self):
+        new = self.start_new_preview()
+        self.panel("actions")
+        def confirm(_title, prompt, **_options):
+            self.assertIn(self.old["destination"], prompt)
+            self.assertNotIn(new["destination"], prompt)
+            self.api.deliver_new.set()
+            self.pump(lambda: new["id"] in self.control_rows())
+            self.assertIn(OLD, self.displayed())
+            self.assertNotIn(NEW, self.displayed())
+            return True
+        with patch("tkinter.messagebox.askyesno", side_effect=confirm):
+            self.button("actions", "批准并写入 / 重试").invoke()
+        self.pump(lambda: not self.app.active)
+        self.assertEqual(self.api.decisions, [{"id":self.old["id"], "binding":self.old["binding"], "approve":True}])
+        self.assertEqual(Path(self.old["destination"]).read_bytes(), OLD.encode("utf-8"))
+        self.assertFalse(Path(new["destination"]).exists())
+
+    def test_lost_preview_reply_requires_exact_manual_check_and_preserves_terminal_state(self):
+        self.api.create_fault = "lost"
+        new = self.start_new_preview()
+        self.api.deliver_new.set()
+        self.pump(lambda: not self.app.active)
+        self.assert_no_unreviewed_create(new)
+        self.assertEqual(self.api.exact_reads, [])
+        # Closing the real modal is not a GET, POST, or discard of authority.
+        self.pending_dialog(new, "关闭")
+        self.assert_no_unreviewed_create(new)
+        self.assertEqual(self.api.exact_reads, [])
+
+        for count, fault in enumerate(("id", "binding"), 1):
+            self.api.read_fault = fault
+            self.pending_dialog(new)
+            self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"]] * count)
+            self.assert_no_unreviewed_create(new)
+
+        # A separate genuine explicit rejection may occur before recovery.
+        # The manual exact GET must report it faithfully, not create a new
+        # pending proposal or automatically submit a decision.
+        terminal = self.local.request(ACTIONS, {"id":new["id"],"binding":new["binding"],"approve":False})
+        self.assertEqual(terminal["state"], "rejected")
+        self.api.read_fault = None
+        self.pending_dialog(new)
+        self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"]] * 3)
+        self.assertEqual(self.control_rows()[new["id"]], terminal)
+        self.select_action(new["id"])
+        self.assertIn("状态：已拒绝", self.displayed())
+        self.assertTrue(self.button("actions", "拒绝写入").instate(["disabled"]))
+        self.assertTrue(self.button("actions", "批准并写入 / 重试").instate(["disabled"]))
+        self.assertEqual(len(self.api.creates), 1)
+        self.assertEqual(self.api.decisions, [])
+        self.assertEqual(len(self.records()), 2)
+        self.assertFalse(Path(new["destination"]).parent.exists())
+
+    def recover_corrupt_initial(self, fault):
+        self.api.create_fault = fault
+        new = self.start_new_preview()
+        self.api.deliver_new.set()
+        self.pump(lambda: not self.app.active)
+        self.assert_no_unreviewed_create(new)
+        self.assertEqual(self.api.exact_reads, [])
+        self.pending_dialog(new)
+        self.assertEqual(self.api.exact_reads,[ACTIONS + "/" + new["id"]])
+        self.assertEqual(self.control_rows()[new["id"]],new)
+        self.select_action(new["id"])
+        self.assertIn(new["destination"],self.displayed())
+        self.assertIn(NEW,self.displayed())
+        self.assertEqual(self.api.decisions,[])
+        self.assertEqual(len(self.api.creates),1)
+        self.assertFalse(Path(new["destination"]).parent.exists())
+
+    def test_wrong_initial_preview_id_never_authorizes_another_record(self):
+        self.recover_corrupt_initial("id")
+
+    def test_wrong_initial_preview_binding_never_authorizes_another_record(self):
+        self.recover_corrupt_initial("binding")
 
     def test_confirmed_receipt_survives_stale_snapshot_without_another_read(self):
         self.panel("actions")

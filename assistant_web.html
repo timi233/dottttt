@@ -121,7 +121,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <p id="memTagHint" class="meta wrap">想以后按标签查？可以保存或编辑成 <code>记忆[来信称呼]：小张</code>，查询时只填「来信称呼」。普通记忆不用加标签。</p>
 <button type="submit" class="quiet">保存记忆</button></form><ul id="memory" class="recordlist"></ul></details>
 <details id="actionPanel"><summary>本机文件写入 <span id="actionCount" class="count"></span></summary><p class="meta">只会在本工作区的交付目录新建 UTF-8 Markdown 文件。先生成预览，批准后才写入；不会发送、打开或覆盖文件。</p><form id="actionForm" class="stack"><label for="actionTitle">标题</label><input id="actionTitle" maxlength="120" required><label for="actionText">Markdown 正文</label><textarea id="actionText" maxlength="8192" rows="3" required></textarea><button class="quiet" type="submit">生成写入预览</button></form><section id="actionReviewPending" class="proposal-help" hidden><p id="actionReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="actionReviewId"></code></p><div class="line"><button type="button" id="actionReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="actionReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="actions" class="recordlist"></ul></details>
-<details><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
+<details id="draftPanel"><summary>草稿审批 <span id="draftCount" class="count"></span></summary><p class="meta">先看正文，再批准或拒绝。这里记录本机决策，批准不等于对外发送。</p><form id="draftForm" class="stack"><label for="draftText" class="fieldlabel">草稿内容</label><textarea id="draftText" maxlength="4000" required rows="2" placeholder="写下需要审核的草稿"></textarea><button type="submit" class="quiet">加入审批</button></form><section id="draftReviewPending" class="proposal-help" hidden><p id="draftReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="draftReviewId"></code></p><div class="line"><button type="button" id="draftReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="draftReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="drafts" class="recordlist"></ul></details>
 </aside></main><p class="foot meta">提醒在本机服务运行时检查；浏览器页面只显示已记录的通知，不会向手机推送。</p>
 <script>
 'use strict';
@@ -1628,18 +1628,50 @@ function drawActions(rows,localId){
 const draftChecks=new Map();
 let draftRevision=0;
 const sameDraft=(r,x)=>x&&['id','text','created_at'].every(k=>r[k]===x[k]);
+let draftCards=new Map();
+const draftCardIdentity=new WeakMap();
+function makeDraftCard(r,phase){
+ const li=tag('li',null,'record'),status=decision(r),row=tag('div',null,'line');
+ const label=tag('small',({sending:'正在提交决定…',checking:'正在核对草稿…',unknown:'决定待核对',creating:'创建回执待核对'})[phase]||stateNames[status]||status);
+ li.dataset.draftId=r.id;draftCardIdentity.set(li,r);label.tabIndex=-1;li.append(tag('p',textOf(r)));row.append(label);
+ if(phase==='unknown')row.append(btn('核对草稿状态',()=>decideDraft(r)));
+ if(!phase&&status==='pending')row.append(btn('批准',()=>decideDraft(r,true)),btn('拒绝',()=>decideDraft(r,false),'danger'));
+ if(!phase&&status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(r.id);link.download='approved-draft.md';row.append(link)}
+ li.append(row);return li;
+}
 function drawDrafts(){
- const list=$('drafts'),focus=list.contains(document.activeElement)?document.activeElement.closest('li')?.dataset.draftId:null;
- records('drafts',state.drafts,'暂无待审批草稿。',(li,r)=>{
-  const phase=reviewPointers.drafts?.id===r.id?'creating':draftChecks.get(r.id)?.phase,status=decision(r),row=tag('div',null,'line');
-  const label=tag('small',({sending:'正在提交决定…',checking:'正在核对草稿…',unknown:'决定待核对',creating:'创建回执待核对'})[phase]||stateNames[status]||status);
-  li.dataset.draftId=r.id;label.tabIndex=-1;li.append(tag('p',textOf(r)));row.append(label);
-  if(phase==='unknown')row.append(btn('核对草稿状态',()=>decideDraft(r)));
-  if(!phase&&status==='pending')row.append(btn('批准',()=>decideDraft(r,true)),btn('拒绝',()=>decideDraft(r,false),'danger'));
-  if(!phase&&status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(r.id);link.download='approved-draft.md';row.append(link)}
-  li.append(row);
- });
- if(focus)Array.from(list.children).find(n=>n.dataset.draftId===focus)?.querySelector('small')?.focus({preventScroll:true});
+ const list=$('drafts'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const prior=focused?draftCardIdentity.get(focused.closest('li')):null,cards=new Map();
+ for(const r of state.drafts){
+  const phase=reviewPointers.drafts?.id===r.id?'creating':draftChecks.get(r.id)?.phase;
+  // Neither a same-caption record nor a changed decision can inherit an
+  // existing focused control. Preserve the node only for exact identity.
+  const key=JSON.stringify([r.id,r.text,r.created_at,r.state,phase]);
+  cards.set(key,draftCards.get(key)||makeDraftCard(r,phase));
+ }
+ if(!cards.size)cards.set('',draftCards.get('')||tag('li','暂无待审批草稿。','meta'));
+ if(cards.size===draftCards.size&&[...cards.values()].every((li,i)=>li===list.children[i]))return;
+ for(const [key,li] of draftCards)if(!cards.has(key))li.remove();
+ draftCards=cards;
+ let cursor=list.firstElementChild;
+ for(const li of cards.values()){
+  if(cursor===li)cursor=li.nextElementSibling;
+  else list.insertBefore(li,cursor);
+ }
+ if(focused){
+  if(list.contains(focused)){
+   if(document.activeElement!==focused)focused.focus({preventScroll:true});
+   // A newer row should not push the exact focused control out of the list.
+   const box=list.getBoundingClientRect(),item=focused.getBoundingClientRect();
+   if(item.top<box.top)list.scrollTop+=item.top-box.top;
+   else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
+  }else{
+   // The old control is no longer valid. Land on its own inert status only
+   // if the immutable draft still matches, otherwise return to the panel.
+   const updated=prior&&[...cards.values()].find(li=>sameDraft(prior,draftCardIdentity.get(li)));
+   (updated?.querySelector('small')||$('draftPanel').querySelector('summary')).focus();
+  }
+ }
 }
 async function decideDraft(r,approve){
  const reading=approve===undefined,previous=draftChecks.get(r.id);

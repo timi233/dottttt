@@ -334,6 +334,43 @@ class ReviewCreation(DashboardPollWebKit):
         self.assertEqual(row["state"],"pending")
         self.assertEqual(row["text"],fields["draftText"].strip())
 
+    def test_draft_focus_stays_exact_until_state_changes(self):
+        # Keyboard navigation must distinguish same-content records by ID.
+        a, b = [self.api.request(BASE+"/drafts", {"text":"Same synthetic draft"}) for _ in range(2)]
+        self.b.act("window.testPoll()")
+        css = f"#drafts li[data-draft-id='{a['id']}']"
+        button_css = css+" button"
+        self.b.act("document.querySelector('#draftForm').closest('details').open=true")
+        self.b.expect(f"!!document.querySelector({json.dumps(button_css)})","original draft card not rendered")
+        self.b.act(f"window.originalApprove=document.querySelector({json.dumps(button_css)});window.originalApprove.focus()")
+        self.b.expect("document.activeElement===window.originalApprove","approval control not focused")
+        self.api.request(BASE+"/memory",{"text":"Synthetic unrelated list update"})
+        self.b.act("window.testPoll()")
+        self.b.expect("document.querySelector('#memCount').textContent==='(1)'","unrelated list updated")
+        self.b.expect("document.activeElement===window.originalApprove && window.originalApprove.isConnected",
+                      "unrelated refresh destroyed the exact focused draft approval control")
+        c=self.api.request(BASE+"/drafts",{"text":"Same synthetic draft"})
+        self.b.act("window.testPoll()")
+        other_css=f"#drafts li[data-draft-id='{c['id']}']"
+        self.b.expect(f"!!document.querySelector({json.dumps(other_css)})",
+                      "same-content new row not rendered")
+        self.b.expect("document.activeElement===window.originalApprove && window.originalApprove.isConnected",
+                      "same-content new row stole exact approval focus")
+        self.api.request(BASE+"/drafts",{"id":a["id"],"approve":False})
+        self.b.act("window.testPoll()")
+        self.b.expect(f"document.querySelector({json.dumps(css)}).textContent.includes('已拒绝') && "
+                      f"!document.querySelector({json.dumps(button_css)})",
+                      "decided row kept approval control")
+        # Focus must land on a non-mutating label or panel heading, never
+        # another approve/reject button merely because its caption matches.
+        self.b.expect("document.activeElement.tagName==='SMALL' || document.activeElement.tagName==='SUMMARY'",
+                      "late decision handed focus to an unsafe or missing control")
+        self.b.expect("!document.querySelector('#drafts').contains(document.activeElement) || "
+                      f"document.activeElement.closest('li')?.dataset.draftId==={json.dumps(a['id'])}",
+                      "late decision handed focus to another draft")
+        rows={r["id"]:r["state"] for r in self.api.request(BASE)["drafts"]}
+        self.assertEqual(rows,{a["id"]:"rejected",b["id"]:"pending",c["id"]:"pending"})
+
     def test_draft_late(self):
         self.check_late("drafts")
 
@@ -353,5 +390,6 @@ if __name__ == "__main__":
         "test_draft_late", "test_action_late", "test_draft_mismatched", "test_action_mismatched",
         "test_stale_list_after_exact_draft_receipt", "test_timeout_preserves_original_without_repost",
         "test_reload_lost_draft", "test_reload_lost_preview",
-        "test_missing_after_reload_requires_exact_original_and_explicit_same_id_choice"))
+        "test_missing_after_reload_requires_exact_original_and_explicit_same_id_choice",
+        "test_draft_focus_stays_exact_until_state_changes"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

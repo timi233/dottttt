@@ -58,7 +58,7 @@ def _broker(scratch, directory, pin, anchor_absolute):
     pin = int(pin)
     os.set_inheritable(pin, False)
     scratch = Path(scratch)
-    shim = ctypes.CDLL(str(scratch / 'scope.dylib'))
+    shim = ctypes.CDLL(str(scratch / 'macos_archive_scope_fixture.dylib'))
     chars, integer = ctypes.c_char_p, ctypes.c_int
     for name, args, result in (('prepare', (integer, chars, chars), integer),
                                ('confirm', (chars, chars), integer), ('current', (), integer),
@@ -111,15 +111,32 @@ def _broker(scratch, directory, pin, anchor_absolute):
         shim.finish()
 
 
+def _fixture_diagnostic(native):
+    """Only the diagnostic-enabled hosted build exports the two numeric fields.
+
+    Do not echo error objects, selected paths, signing metadata or archive bytes.
+    """
+    try:
+        query = native.pa_archive_fixture_stage_v1
+    except (AttributeError, OSError):
+        raise AssertionError('missing hosted fixture diagnostic symbol') from None
+    query.argtypes = (ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32))
+    query.restype = None
+    stage, status = ctypes.c_int32(), ctypes.c_int32()
+    query(ctypes.byref(stage), ctypes.byref(status))
+    print(f'PA_FIXTURE_DIAGNOSTIC stage={stage.value} status={status.value}',
+          file=sys.stderr, flush=True)
+
+
 def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anchor_absolute,
                     moved_at_handoff):
     bridge_file = prior.SOURCE / 'macos_archive_export_bridge.py'
     spec = importlib.util.spec_from_file_location('_qa_archive_export', bridge_file)
     bridge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bridge)
-    native = ctypes.CDLL(str(scratch / 'verified-launch.dylib'))
+    native = ctypes.CDLL(str(scratch / 'macos_archive_verified_launch_fixture.dylib'))
     helper = scratch / 'macos_archive_capability_writer'
-    cdhash = (scratch / 'qa-cdhash').read_text(encoding='ascii')
+    cdhash = (scratch / 'macos_archive_qa_cdhash').read_text(encoding='ascii')
     if other_build:
         # Still a well-formed 20-byte pin; unlike malformed inputs this must
         # reach and exercise the native code-identity restriction.
@@ -144,6 +161,7 @@ def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anch
         bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native,
                                    anchor_absolute=anchor_absolute)
     finally:
+        _fixture_diagnostic(native)
         if moved_at_handoff and calls != 2:
             # If the native helper accepted the changed anchor, the bridge
             # would reach its third validation; a Python-only refusal there
@@ -177,7 +195,7 @@ def _identity_probe_sources(second):
     # The next executable is compiled/sign-pinned before launch and both
     # scripts are emitted only under the newly owned synthetic directory.
     code_a = ('#include <unistd.h>\n'
-              'int main(void) { char event; char name[] = "next-witness";'
+              'int main(void) { char event; char name[] = "macos_archive_next_witness";'
               'char *args[] = {name,0};'
               'if (write(0,"L",1)!=1 || read(0,&event,1)!=1 || event!=88) return 40;'
               'execv("' + next_name + '", args); return 41;}\n')
@@ -207,7 +225,7 @@ class HostedCodeIdentityControl(unittest.TestCase):
         if stat.S_IMODE(cls.scratch.stat().st_mode) != 0o700:
             raise RuntimeError('private fixture directory required')
         cls.first = cls.scratch / 'macos_archive_capability_writer'
-        cls.second = cls.scratch / 'next-witness'
+        cls.second = cls.scratch / 'macos_archive_next_witness'
         code_a, code_b = _identity_probe_sources(cls.second)
         pins = []
         for exe, source in ((cls.second, code_b), (cls.first, code_a)):
@@ -219,8 +237,8 @@ class HostedCodeIdentityControl(unittest.TestCase):
         cls.pin_b, cls.pin_a = pins
         if cls.pin_a == cls.pin_b:
             raise AssertionError('the two native signed code identities must differ')
-        native = cls.scratch / 'verified-launch.dylib'
-        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library',
+        native = cls.scratch / 'macos_archive_verified_launch_fixture.dylib'
+        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-D', 'PA_FIXTURE_DIAGNOSTIC', '-emit-library',
                         str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o', str(native)],
                        check=True, capture_output=True, timeout=120)
         cls.native = ctypes.CDLL(str(native))
@@ -234,7 +252,14 @@ class HostedCodeIdentityControl(unittest.TestCase):
 
     def start(self, socket_fd, expected):
         pin = (ctypes.c_uint8 * 20).from_buffer_copy(expected)
-        return self.native.pa_archive_launch_v1(os.fsencode(self.first), pin, socket_fd)
+        handle = self.native.pa_archive_launch_v1(os.fsencode(self.first), pin, socket_fd)
+        _fixture_diagnostic(self.native)
+        return handle
+
+    def attest(self, handle):
+        result = self.native.pa_archive_attest_v1(handle)
+        _fixture_diagnostic(self.native)
+        return result
 
     def test_other_genuine_signed_image_is_not_accepted_as_static_pin(self):
         # This is a second real valid signature, not malformed hex; the first
@@ -262,11 +287,11 @@ class HostedCodeIdentityControl(unittest.TestCase):
                 self.assertTrue(handle, 'valid signed image did not start')
                 parent.settimeout(5)
                 self.assertEqual(parent.recv(1), b'L', 'did not observe the positive image alive')
-                self.assertEqual(self.native.pa_archive_attest_v1(handle), 0,
+                self.assertEqual(self.attest(handle), 0,
                                  'live identity rejected the correct signed running image')
                 parent.sendall(b'X')  # fixture-only event; never SCM_RIGHTS
                 self.assertEqual(parent.recv(1), b'R', 'did not observe the second image after exec')
-                self.assertNotEqual(self.native.pa_archive_attest_v1(handle), 0,
+                self.assertNotEqual(self.attest(handle), 0,
                                     'live identity accepted a changed running image')
                 parent.shutdown(socket.SHUT_WR)
             finally:
@@ -291,20 +316,20 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         prior._fixture_acl_clear(cls.scratch)
         if stat.S_IMODE(cls.scratch.stat().st_mode) != 0o700:
             raise RuntimeError('private fixture directory required')
-        src = cls.scratch / 'shim.c'
+        src = cls.scratch / 'macos_archive_scope_fixture.c'
         src.write_text(SHIM, encoding='utf-8')
         compile_ = ('/usr/bin/xcrun', '--sdk', 'macosx', 'clang', '-std=c11',
                     '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra', '-Werror')
         prior._run(*compile_, '-I', str(prior.SOURCE), '-dynamiclib', str(src),
-                   '-o', str(cls.scratch / 'scope.dylib'))
+                   '-o', str(cls.scratch / 'macos_archive_scope_fixture.dylib'))
         # The hash must cover an actual locally compiled Mach-O, never a
         # shell script that prints success, mock subprocess or fake .app.
         helper = cls.scratch / 'macos_archive_capability_writer'
         prior._run(*compile_, str(prior.SOURCE / 'macos_archive_capability_writer.c'), '-o', str(helper))
-        (cls.scratch / 'qa-cdhash').write_text(_sign_and_pin(helper), encoding='ascii')
-        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library',
+        (cls.scratch / 'macos_archive_qa_cdhash').write_text(_sign_and_pin(helper), encoding='ascii')
+        subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-D', 'PA_FIXTURE_DIAGNOSTIC', '-emit-library',
                         str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o',
-                        str(cls.scratch / 'verified-launch.dylib')], check=True,
+                        str(cls.scratch / 'macos_archive_verified_launch_fixture.dylib')], check=True,
                        capture_output=True, timeout=120)
 
     def setUp(self):
@@ -363,7 +388,13 @@ class HostedArchiveExportHandoff(unittest.TestCase):
                     after()
                     action = b'proceed\n'
                 out, err = child.communicate(action, timeout=25)
-                self.assertEqual(child.returncode, 0, err.decode(errors='replace')[:500])
+                # Report only the diagnostic build's numeric receipt, including
+                # expected refusal cases whose child stderr was never exposed.
+                for record in re.findall(
+                        rb'^PA_FIXTURE_DIAGNOSTIC stage=[0-9]{1,2} status=-?[0-9]{1,10}$',
+                        err, re.MULTILINE):
+                    print(record.decode('ascii'), file=sys.stderr, flush=True)
+                self.assertEqual(child.returncode, 0, 'hosted child failed: see numeric diagnostic receipt')
                 self.assertEqual(first + out, expected_events + expected + b'\n')
             finally:
                 if child.poll() is None:
