@@ -541,6 +541,103 @@ class TaskLinkReceipt(DashboardPollWebKit):
             print("ACTUAL_WEBKIT_TASK_LINK_BOUNDED capacity16=1 no_eviction=1 existing_read_frees_one=1 unrelated_post=1 corrupt_no_write=1",flush=True)
 
 
+    def test_open_count_collecting_task_real_preview_and_exact_link(self):
+        # The hosted Edge fixture deliberately seeds expected=None, a real
+        # ordinary manual-collection task (not a zero-file text-model task).
+        thread=self.api.request(BASE+"/threads",{"title":"Synthetic chosen conversation"})["id"]
+        fixture=TaskAlertsTests();port=self.srv.server_port;wb=self.srv.workbench
+        task=fixture.new_task(port,label="Exact synthetic attachment",expected=None)
+        self.assertIsNone(wb.status(task)["expected"]);self.assertEqual(wb.status(task)["state"],"collecting")
+        self.b.navigate(f"http://127.0.0.1:{port}/#task={task}")
+        self.b.expect("document.querySelector('#state').textContent==='收集中'&&"
+                      f"document.querySelector('#attachToChat').getAttribute('href')==='/assistant#attach={task}'", "actual collecting task entry unavailable")
+        original_reply,original_link=Handler.reply,Workbench.link_chat_task
+        observed=[];writes=[]
+        def reply(handler,status,body,html=False):
+            if handler.server is self.srv and handler.command=="GET" and handler.path=="/api/tasks/"+task and status==200:
+                observed.append((status,body["expected"],body["instruction"],body["state"]))
+            return original_reply(handler,status,body,html)
+        def link(owner,selected,payload):
+            if owner is wb:writes.append((selected,dict(payload)))
+            return original_link(owner,selected,payload)
+        with patch.object(Handler,"reply",reply),patch.object(Workbench,"link_chat_task",link):
+            start=monotonic();self.b.act("document.querySelector('#attachToChat').click()")
+            try:
+                self.b.expect("document.querySelector('#taskAttachPreview').textContent==='待关联：Exact synthetic attachment'", "real null expected preview rejected")
+                self.assertLessEqual(monotonic()-start,5,"preview missed existing five-second gate")
+            except AssertionError:
+                if (200,None,"Exact synthetic attachment","collecting") in observed:
+                    self.b.expect("document.querySelector('#taskAttachPreview').textContent===''&&"
+                                  "document.querySelector('#taskAttachStatus').textContent.includes('未能核对这个本机附件任务')", "null rejection diagnostic missing")
+                    print("ACTUAL_BASELINE_NULL_PREVIEW real_get200=1 expected_null=1 collecting=1 preview_empty=1 rejected=1",flush=True)
+                raise
+            self.assertIn((200,None,"Exact synthetic attachment","collecting"),observed)
+            self.b.expect("document.querySelector('#taskAttachThread').textContent.includes('Synthetic chosen conversation')&&"
+                          "!document.querySelector('#taskAttachConfirm').disabled", "valid open-count task not ready for explicit association")
+            start=monotonic();self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect(f"document.querySelector('#linkedTaskList a')?.getAttribute('href')==='/#task={task}'&&"
+                          "document.querySelector('#taskAttachTray').hidden", "real open-count association receipt missing")
+            self.assertLessEqual(monotonic()-start,5,"real link missed existing five-second gate")
+            self.assertEqual(writes,[(thread,{"task_id":task})])
+            self.assertEqual(wb.chat_task_links(thread)["tasks"],[{"task_id":task,"state":"collecting"}])
+            self.assertIsNone(wb.status(task)["expected"])
+            self.b.expect(f"!sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})", "confirmed null association retained pending marker")
+            print("ACTUAL_WEBKIT_NULL_PREVIEW real_get200=1 expected_null=1 exact_preview_under5=1 exact_link_under5=1 one_post=1",flush=True)
+
+
+    def test_open_count_lost_link_then_manual_seal_same_digest_exact_read(self):
+        a,b=[self.api.request(BASE+"/threads",{"title":title})["id"]
+             for title in ("合成原会话甲","合成另一会话乙")]
+        fixture=TaskAlertsTests();port=self.srv.server_port;wb=self.srv.workbench
+        task=fixture.new_task(port,label="合成待关联附件",expected=None)
+        epoch=self.api.request(BASE)["memory_create_epoch"]
+        self.b.navigate(f"http://127.0.0.1:{port}/#task={task}")
+        self.b.expect("document.querySelector('#state').textContent==='收集中'&&"
+                      f"document.querySelector('#attachToChat').getAttribute('href')==='/assistant#attach={task}'", "open manual-count task entry missing")
+        self.b.act("document.querySelector('#attachToChat').click()")
+        self.b.expect("document.querySelector('#taskAttachPreview').textContent==='待关联：合成待关联附件'", "open-count preview missing")
+        self.select_thread(a,"合成原会话甲")
+        self.b.expect("!document.querySelector('#taskAttachConfirm').disabled", "open-count association not ready")
+        original_post,original_get,original_reply=Workbench.link_chat_task,Workbench.chat_task_links,Handler.reply
+        writes=[];reads=[];lost=Event()
+        def link(owner,thread,payload):
+            if owner is wb:writes.append((thread,dict(payload)))
+            return original_post(owner,thread,payload)
+        def read(owner,thread):
+            if owner is wb:reads.append(thread)
+            return original_get(owner,thread)
+        def drop(handler,status,body,html=False):
+            if (handler.server is self.srv and handler.command=="POST" and status==200 and
+                    handler.path==BASE+"/threads/"+a+"/task-links"):
+                lost.set();handler.connection.shutdown(socket.SHUT_RDWR);handler.close_connection=True;return
+            return original_reply(handler,status,body,html)
+        with patch.object(Workbench,"link_chat_task",link),patch.object(Workbench,"chat_task_links",read),patch.object(Handler,"reply",drop):
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.held(lost)
+            self.b.expect("document.querySelector('#taskAttachConfirm').textContent==='仅核对原会话关联'&&"
+                          "!document.querySelector('#taskAttachConfirm').disabled", "lost valid null-count receipt not protected")
+            self.link_pointer(task,a,epoch)
+            self.assertEqual(writes,[(a,{"task_id":task})]);self.assertEqual(original_get(wb,a)["tasks"],[{"task_id":task,"state":"collecting"}])
+            self.select_thread(b,"合成另一会话乙")
+            # Genuine manual collection -> upload -> start. The real Inbox
+            # seals state, not count; the original null digest stays exact.
+            fixture.upload(port,task)
+            self.assertIsNone(wb.status(task)["expected"]);self.assertEqual(wb.status(task)["state"],"collecting")
+            fixture.request(port,f"/api/tasks/{task}/start",{});fixture.outcome(port,task,"complete")
+            self.assertIsNone(wb.status(task)["expected"]);self.link_pointer(task,a,epoch)
+            before=reads.count(a)
+            self.reload_handoff(task,b);self.new_draft();self.link_pointer(task,a,epoch)
+            self.assertEqual(reads.count(a),before);self.assertEqual(writes,[(a,{"task_id":task})])
+            self.b.act("document.querySelector('#taskAttachConfirm').click()")
+            self.b.expect("document.querySelector('#taskAttachTray').hidden&&"
+                          "document.querySelector('#notice').textContent.includes('已核对')&&"
+                          "document.querySelector('#notice').textContent.includes('合成原会话甲')&&"
+                          f"!sessionStorage.getItem({json.dumps(TASK_LINK_KEY)})", "sealed null task could not verify original exact pointer")
+            self.current_b(b);self.assertEqual(reads.count(a),before+1);self.assertEqual(writes,[(a,{"task_id":task})])
+            self.assertEqual(original_get(wb,a)["tasks"],[{"task_id":task,"state":"complete"}]);self.assertEqual(original_get(wb,b)["tasks"],[])
+            print("ACTUAL_WEBKIT_NULL_SEAL original_null_digest=1 stored_link=1 sealed_still_null=1 exact_read=1 one_post=1 b_preserved=1",flush=True)
+
+
 if __name__=="__main__":
     private_display()
     suite=unittest.TestSuite(TaskLinkReceipt(name) for name in (
@@ -551,5 +648,7 @@ if __name__=="__main__":
         "test_service_epoch_change_prevents_old_a_receipt_or_later_read_from_confirming",
         "test_actual_deadline_reload_preserves_original_a_and_cannot_bind_b",
         "test_storage_write_clear_failure_and_digest_mismatch_never_rebind",
-        "test_bounded_tab_map_keeps_unrelated_tasks_available_and_corruption_fails_closed"))
+        "test_bounded_tab_map_keeps_unrelated_tasks_available_and_corruption_fails_closed",
+        "test_open_count_collecting_task_real_preview_and_exact_link",
+        "test_open_count_lost_link_then_manual_seal_same_digest_exact_read"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

@@ -778,7 +778,9 @@ async function prepareTaskAttach(id){
   if(!response.ok)throw Error();
   const row=await response.json();
   if(attachCandidate!==id)return;
-  if(row?.batch_id!==id||row.source==='feishu'||!Number.isInteger(row.expected)||row.expected<=0||typeof row.instruction!=='string'||
+  // Manual collection has a legitimate null expected count, including
+  // after sealing. Zero remains the separate text/model-only task.
+  if(row?.batch_id!==id||row.source==='feishu'||!(row.expected===null||Number.isInteger(row.expected)&&row.expected>0)||typeof row.instruction!=='string'||
      !(row.source==null||typeof row.source==='string'))throw Error();
   attachTask={id,instruction:row.instruction.slice(0,180),fullInstruction:row.instruction,expected:row.expected,source:row.source??null};
   $('taskAttachStatus').textContent=attachAttempt?'关联尚未确认。本标签刷新后仅保留原编号和摘要，只读核对原会话，不会重新关联或改绑。':'请核对任务和当前会话，再确认。';

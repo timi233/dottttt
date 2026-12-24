@@ -1096,16 +1096,23 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             expect(page.locator("[data-el=replyTitle]")).to_be_focused()
             page.keyboard.press("Tab")
             expect(page.locator("[data-el=again]")).to_be_focused()
-            page.keyboard.press("Enter")
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as next_scope:
+                page.keyboard.press("Enter")
+            self.assertEqual(next_scope.value.post_data_json, {})
             expect(editor).to_be_focused()
+            expect(editor).to_be_editable()
+            expect(editor).to_have_value("")
             rows = selected.record()[start:]
             # Submit and its exact-ID retry use the SEND grant already
-            # renewed on Continue. No duplicate probe or second operation.
+            # renewed on Continue. Only the explicit second Continue checks
+            # the fresh scope once, with no operation or reply read.
             self.assertEqual([(route, status) for route, status, _ in rows],
-                             [(SEND_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200)])
+                             [(SEND_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200),
+                              (BOOTSTRAP_ROUTE, 200)])
             operation = rows[0][2]
             self.assertIsNotNone(operation)
-            self.assertTrue(all(op == operation for _, _, op in rows))
+            self.assertTrue(all(op == operation for _, _, op in rows[:3]))
+            self.assertIsNone(rows[3][2])
             self.assertNotIn(operation, [op for _, _, op in selected.record()[:before_continue]])
             self.assertEqual(len(captured()), 2)
             self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 2)

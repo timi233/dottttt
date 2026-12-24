@@ -5,6 +5,8 @@ external service. The fixture uses the registered native close callback and a
 real modal default-cancel / explicit-exit path when present.
 """
 import os
+import gc
+from weakref import ref
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -17,6 +19,23 @@ from evidence.desktop import test_ordinary_memory_native as native
 
 @skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "private Linux Tk display required")
 class NativeAttachmentDraftExit(TestCase):
+    def setUp(self):
+        self._native_witnesses = []
+        self.addCleanup(self._assert_owner_release)
+        self.addCleanup(gc.collect)
+
+    def _watch_native(self, app):
+        from tkinter import Variable
+        if any(name == "root" and witness() is app.root for name, witness in self._native_witnesses):
+            return
+        self._native_witnesses.append(("root", ref(app.root)))
+        self._native_witnesses.extend((name, ref(value)) for name, value in vars(app).items()
+                                      if isinstance(value, Variable))
+
+    def _assert_owner_release(self):
+        self.assertEqual([name for name, witness in self._native_witnesses if witness() is not None], [],
+                         "draft-exit fixture retained native objects after owner teardown")
+
     def test_hidden_other_chat_draft_requires_explicit_exit_before_discard(self):
         with TemporaryDirectory(prefix="native-attachment-draft-exit-") as directory:
             base = Path(directory)
@@ -82,6 +101,7 @@ class NativeAttachmentDraftExit(TestCase):
                 app.root.tk.call(app.root.protocol("WM_DELETE_WINDOW"))
             def drive(app):
                 nonlocal owner, other, stage
+                self._watch_native(app)
                 if not app.snapshot or app.active:
                     return False
                 if stage == 0:
@@ -130,6 +150,7 @@ class NativeAttachmentDraftExit(TestCase):
             # Even on the old red, verify the concrete loss after actual
             # restart, rather than assuming the in-memory draft disappeared.
             def reopened(app):
+                self._watch_native(app)
                 if not app.snapshot or app.active or len(app.thread_rows) != 2:
                     return False
                 if app.chat_id != owner:
@@ -195,6 +216,7 @@ class NativeAttachmentDraftExit(TestCase):
                     raise
             def drive(app):
                 nonlocal owner, stage
+                self._watch_native(app)
                 if not app.snapshot or app.active:
                     return False
                 if stage == 0:
@@ -226,6 +248,7 @@ class NativeAttachmentDraftExit(TestCase):
                 fixture.run_app(db, drive)
                 count = len(writes)
                 def reopened(app):
+                    self._watch_native(app)
                     if not app.snapshot or app.active or not app.attachment_resume_rows.get(owner):
                         return False
                     self.assertEqual(app.chat_id, owner)
@@ -300,17 +323,21 @@ class NativeAttachmentDraftExit(TestCase):
                         root.quit()
                 def build(window, *args, **kwargs):
                     app = real(window, *args, **kwargs)
+                    self._watch_native(app)
                     def button(control, label):
                         box, = control.winfo_children()
                         item, = [w for w in box.winfo_children() if w.winfo_class()=="TButton" and w.cget("text")==label]
                         self.assertTrue(item.winfo_viewable())
                         return item
+                    def schedule():
+                        if callback := drive_ref():
+                            window.after(25, callback)
                     def drive():
                         nonlocal stage
                         try:
                             self.assertLess(monotonic(), limit)
                             if not app.snapshot or app.active or app.chat_id != owner:
-                                window.after(25, drive)
+                                schedule()
                                 return
                             control, = [w for w in window.winfo_children() if isinstance(w, tk.Toplevel)
                                         and w.title() == launcher.CONTROL_TITLE]
@@ -325,7 +352,7 @@ class NativeAttachmentDraftExit(TestCase):
                                 observed["hidden"] += 1
                             elif stage == 2:
                                 if not control.winfo_viewable():
-                                    window.after(25, drive)
+                                    schedule()
                                     return
                                 self.assertEqual(observed["cancel"], 0)
                                 control.after(15, modal, control, False)
@@ -337,7 +364,7 @@ class NativeAttachmentDraftExit(TestCase):
                                 button(control, "返回助手").invoke()
                             elif stage == 4:
                                 if not window.winfo_viewable():
-                                    window.after(25, drive)
+                                    schedule()
                                     return
                                 self.assertEqual(app.compose.get("1.0", "end-1c"), question)
                                 self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), raw)
@@ -348,17 +375,18 @@ class NativeAttachmentDraftExit(TestCase):
                                 observed["hidden"] += 1
                             elif stage == 5:
                                 if not control.winfo_viewable():
-                                    window.after(25, drive)
+                                    schedule()
                                     return
                                 control.after(15, modal, control, True)
                                 button(control, "退出本机服务").invoke()
                                 self.assertEqual(observed["yes"], 1)
                                 return
                             stage += 1
-                            window.after(25, drive)
+                            schedule()
                         except Exception:
                             errors.append(traceback.format_exc())
                             window.quit()
+                    drive_ref = ref(drive)
                     window.after(50, drive)
                     return app
                 with patch.object(launcher, "InstalledWindow", build):

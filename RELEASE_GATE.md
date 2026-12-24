@@ -2,6 +2,23 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 24 日 托管失败定位与未定数量任务
+
+**集成验收：** 根实际私有 Tk 草稿退出→历史顺序 11/11（6.955 秒），实际 WebKit 关联10/10（47.766 秒），全量精确复测 **2231 项、2078 通过、153 条平台或条件跳过、0 失败（503.326 秒）**。
+
+- Ubuntu 的 Tk 退出134不是附件断言失败：新草稿退出3项实际通过后，运行同标题历史时，重复 Python3.12 Variable.__del__ 跨线程警告，最后 Tcl_AsyncDelete。独立真实 Linux Python3.13/Tk8.6 初始 fresh history8/8与顺序11/11偶然正常；诊断旧 selected-older 裸窗口销毁后闭包仍保留 root+9个 Tk StringVar，实际让后一个 worker 运行正常 GC 就确定复现同类 exit134。改仅测试夹具，在 owner 线程采用已有 launcher timer 清理/销毁/解除 trace/释放 view，闭包不保留、owner cleanup GC 后 weakref 必须归零。相同 worker GC 对照实际11/11（7.226秒），无跨线程 finalizer 或 abort；fresh8/8 3.095秒，顺序11/11 7.225秒。未关闭 GC 或吞掉异常，真实点击/HTTP/源身份断言不减，无生产代码修改。预装Python3.12/Tk9因本机缺可用字体在 Tk 初始化失败132，非 Hosted 同一环境；等待真正 Ubuntu3.12/Tk8.6。
+- Edge 键盘工作台预览实际 5 秒内为空，不是关联写入慢：真实合法 `expected:null` 即附件数量未定的 collecting 任务，被 R40 新输入判断误拒。先用真实 WebKit 复现 GET200/null/collecting/正确标题但预览空，修为只接纳合法 null 或正整数，0、非法及飞书仍拒，原始摘要与 API、12秒/5秒门槛不改。两新增实际网页控制通过：正常单 POST，真实预览与关联各在5秒内；另一未定数量任务丢关联回执后在原任务明确上传和封存，`expected`仍null、原摘要匹配，同标签重载在 B 仅明确原 A 只读核对，单写、B草稿/焦点不变。根真实当前整组10/10、旧8例仍通过，等待 Windows Edge。
+- Edge 手机键盘34项中33通过，旧断言要求后续 SEND/SEND/REPLY 而 R40 已改明确 Continue 一次空 BOOT；真实额外 BOOT200正确。只修测试，要求最后 BOOT 严格空JSON无 operation、原3请求同原编号、无额外发送/模型/历史。独立真实 WebKit 合成重试→键盘续聊同编号和焦点、空稿及准确请求序列1/1（5.011秒）、原撤权/过期1/1（4.26秒）。
+- Windows 安装附件测试前13组124项全部实际通过；唯一 owner 测试旧line155要求撤权后仍可编辑，实际上 R40在续聊前真实空 BOOT403已拒。只修测试：exact 空BOOT403，禁用清空输入及旧回复、0 UI SEND。独立真实同源负控用当前测试会话首发仍未过期的旧 proof、新 operation，产品一致 strict-origin/redirect:error，真实 adapter resolver 同会话/旧proof比对成功但拒绝解析，actual403/no-store，仍一条合成 provider/会话记录。真实私有 Tk owner + WebKit/HTTPS/SQLite 两次对照通过；非实际 Windows 安装/真机结果。没有保存或输出 proof，无权限或 timeout 变化。
+
+**既有独立真机验收补充记录（未执行）：** 从全新手机配对到精确同电脑会话续聊，记录人工步骤、是否需额外账号或隧道、断线/失回执后后台再开并只保留一次原发送和一次准确可查的持久结果、撤权或过期时真实界面行为。目标仍为 Dot 全产品体验；这是现有真机门槛的可观察指标，并非新增推送或外部服务要求。不用浏览器模拟冒充真 iPhone。
+
+## 12 月 24 日 9ff5680 后续托管复核
+
+[9ff5680](https://github.com/timi233/dottttt/commit/9ff5680021b159e219cc2d8889f6f4f2e035edcd) 常规最终 **4/8**。[Arch 源码](https://github.com/timi233/dottttt/actions/runs/51566545275/job/159374478883) 2117 项187跳过0失败（429.946秒），[Ubuntu与Arch实际安装包](https://github.com/timi233/dottttt/actions/runs/51566545306) 通过；[Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/51566545275/job/159374478809) 实际 Tcl_AsyncDelete/exit134，未跑完，不计成功。[Mac 源码](https://github.com/timi233/dottttt/actions/runs/51566545275/job/159374478354) 真 arm64 2216项1858通过358跳过0失败（498.732秒），实际 signed controls 保持；[Mac 冻结app](https://github.com/timi233/dottttt/actions/runs/51566545359/job/159374478771) 取消无步骤，不宣称当前冻结包通过。
+
+[Windows 源码](https://github.com/timi233/dottttt/actions/runs/51566545332/job/159374478800) 普通2231项1558通过673跳过0失败（594.054秒），旧独立首写候选严格拒绝改动的 assistant_store.py，未重钉。[Windows 安装](https://github.com/timi233/dottttt/actions/runs/51566545332/job/159374479260) 第12步手机键盘33/34（146.641秒）实际多一个预期空BOOT200但旧断言拒绝；第14步32项31/32（156.689秒）真实未定数量任务预览失败；第15步前13组124项全通过，独立 owner 旧撤权条件不成立（9.441秒）；新修复见上，不承诺未跑的当前Edge。真 Win11 普通用户安全、真机配对同会话、真实模型、归档/签名发行仍未完成。
+
 ## 12 月 24 日 普通使用路径六项实际缺陷
 
 **集成验收：** 首次私有 Xorg/HTTP/SQLite 全量 2231 项、2078 通过、153 条平台或条件跳过、0 失败（504.211 秒）。独立真非 root 安装随后发现新模块触及既有 112 文件上限；容量修复后完整精确复测 **2231 项、2078 通过、153 跳过、0 失败（496.180 秒）**。六项均有独立的真实界面/事务红转绿，而非仅静态推测。

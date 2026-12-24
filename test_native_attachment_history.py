@@ -1,5 +1,7 @@
 """Read-only, exact-thread native attachment history and result presentation."""
 from copy import deepcopy
+import gc
+from weakref import ref
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +14,31 @@ from assistant_desktop import (AssistantAPI, AssistantWindow, BASE, ChatAttachme
                                ChatAttachmentBatch, ClientError, attachment_history_rows,
                                read_attachment_card, submit_chat_attachments, thread_path)
 from test_task_alerts import running_service
+
+
+def _retire_fixture_view(root, app):
+    # Match the native launchers' owner-thread teardown. Destroying a Tcl
+    # window alone does not drop Python callback cycles or StringVars.
+    from windows_launcher import _clear_owned_timers, _release_tk_view
+    _clear_owned_timers(root)
+    root.destroy()
+    if app is not None:
+        app._detach_memory_search()
+        _release_tk_view(app, {"api", "inbox"})
+
+
+def _expect_owner_release(case, root, app):
+    """Verify destroyed native fixtures cannot reach a later worker GC."""
+    import tkinter as tk
+    witnesses = [("root", ref(root)), *((name, ref(value)) for name, value in vars(app).items()
+                                        if isinstance(value, tk.Variable))]
+    def verify():
+        retained = [name for name, witness in witnesses if witness() is not None]
+        case.assertEqual(retained, [], "native Tk objects escaped their owner fixture")
+    # Both run after the test body/frame and its disposal callback release
+    # strong references, on the owner thread, before another service starts.
+    case.addCleanup(verify)
+    case.addCleanup(gc.collect)
 
 
 class AttachmentHistory(TestCase):
@@ -93,6 +120,7 @@ class AttachmentHistory(TestCase):
             root = tk.Tk()
         except tk.TclError:
             self.skipTest("native Tk display required")
+        app = None
         try:
             with TemporaryDirectory() as td, running_service(Path(td, "handoff.sqlite")) as port, \
                     patch("server.ask_model", side_effect=AssertionError) as model, \
@@ -118,6 +146,7 @@ class AttachmentHistory(TestCase):
                     self.fail("native receipt handoff did not settle")
                 wait(lambda: all(api.task(t)["state"] == "complete" for t in (old, recent, foreign)))
                 app = AssistantWindow(root, api)
+                _expect_owner_release(self, root, app)
                 wait(lambda: app.chat_id == owner and len(app.attachment_history_rows) == 2 and not app.active)
                 app.compose.insert("1.0", "保留的新草稿")
                 app.attachment_history_button.invoke()
@@ -263,9 +292,8 @@ class AttachmentHistory(TestCase):
                 self.assertEqual(api.task(foreign)["state"], "complete")
                 model.assert_not_called()
         finally:
-            for timer in root.tk.splitlist(root.tk.call("after", "info")):
-                root.after_cancel(timer)
-            root.destroy()
+            _retire_fixture_view(root, app)
+            app = root = None
 
     def test_two_batches_exact_same_title_right_result_and_stale_read_cannot_paint(self):
         import tkinter as tk
@@ -274,6 +302,7 @@ class AttachmentHistory(TestCase):
             root = tk.Tk()
         except tk.TclError:
             self.skipTest("native Tk display required")
+        app = None
         try:
             with TemporaryDirectory() as td, running_service(Path(td, "test.sqlite")) as port, \
                     patch("server.ask_model", side_effect=AssertionError) as model:
@@ -298,6 +327,7 @@ class AttachmentHistory(TestCase):
                     self.fail("native history state did not settle")
                 wait(lambda: all(api.task(t).get("state") == "complete" for t in [old,new,foreign]))
                 app = AssistantWindow(root, api)
+                _expect_owner_release(self, root, app)
                 wait(lambda: app.chat_id == owner and len(app.attachment_history_rows) == 2)
                 self.assertEqual(app.attachment_history_rows, ((new, "complete"), (old, "complete")))
                 app.compose.insert("1.0", "不应丢失的草稿")
@@ -349,9 +379,8 @@ class AttachmentHistory(TestCase):
                 self.assertEqual(len(api.tasks()), 3)
                 model.assert_not_called()
         finally:
-            for timer in root.tk.splitlist(root.tk.call("after", "info")):
-                root.after_cancel(timer)
-            root.destroy()
+            _retire_fixture_view(root, app)
+            app = root = None
 
 class AttachmentHistoryControls(TestCase):
     """Exercise the actual tray at the widths available on a dragged split pane."""
@@ -363,7 +392,8 @@ class AttachmentHistoryControls(TestCase):
             root = self.root = tk.Tk()
         except tk.TclError:
             self.skipTest("native Tk display required")
-        self.addCleanup(root.destroy)
+        self.app = None
+        self.addCleanup(self._retire_if_setup_failed)
         self.app = a = AssistantWindow.__new__(AssistantWindow)
         a.tk, a.ttk, a.root = tk, ttk, root
         a.chat_id, a.active = "2" * 32, set()
@@ -371,6 +401,8 @@ class AttachmentHistoryControls(TestCase):
         a.load_chat_attachment_resumes = Mock()
         root.geometry("480x400")
         a._init_chat_attachments(root)
+        _expect_owner_release(self, root, a)
+        self.addCleanup(self._retire_controls)
         a.compose = tk.Text(root, height=2, width=1)
         a.compose.bind("<Shift-Tab>", lambda event: a.traverse_composer(event, reverse=True))
         if root.tk.call("tk", "windowingsystem") == "x11":
@@ -380,6 +412,15 @@ class AttachmentHistoryControls(TestCase):
         root.update()
         a.compose.focus_force()
         root.update()
+
+    def _retire_controls(self):
+        _retire_fixture_view(self.root, self.app)
+        self.root = self.app = None
+
+    def _retire_if_setup_failed(self):
+        if self.root is not None:
+            self._retire_controls()
+            gc.collect()
 
     def test_empty_loading_and_failure_are_distinct_and_never_read_a_result(self):
         a = self.app

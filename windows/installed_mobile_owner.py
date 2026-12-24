@@ -3,6 +3,7 @@
 The native Tk code is the installed CArchive script and PYZ, run by the
 test interpreter. This is not an opt-in route in ordinary Dottttt.exe.
 """
+from base64 import urlsafe_b64decode
 from contextlib import closing
 import gc
 from hashlib import sha256
@@ -12,17 +13,20 @@ from pathlib import Path
 import socket
 import sqlite3
 from tempfile import TemporaryDirectory
-from time import monotonic
+from threading import Lock
+from time import monotonic, time
 from traceback import extract_tb
 from unittest import TestCase
 from unittest.mock import patch
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 from assistant_store import AssistantStore
 from mobile_first_party_chat import SEND_ROUTE
-from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE
+from mobile_first_party_send_bootstrap import BOOTSTRAP_HEADER, BOOTSTRAP_ROUTE, BROWSER_CSRF_HEADER
 from mobile_readonly_protocol import COOKIE_NAME
+from mobile_sessions import _digest
 from server import DesktopMobileLoopback
 from test_mobile_browser_origin_contract import OPENSSL, _make_tls_assets
 from test_mobile_first_party_pair_page_tls import ActualPairingPageTLS
@@ -136,7 +140,24 @@ class InstalledOwnerBrowser(TestCase):
             box = page.get_by_role("textbox", name="想接着说点什么？")
             expect(box).to_be_enabled()
             box.fill(PROMPT)
-            page.get_by_role("button", name="发送", exact=True).tap()
+            with page.expect_request(lambda item: item.url == host.origin + SEND_ROUTE
+                                     and item.method == "POST") as submitted:
+                page.get_by_role("button", name="发送", exact=True).tap()
+            # Capture the actual browser's already admitted synchronizer, in
+            # memory only. Never log it, mint a replacement or inject a fake
+            # session. The old proof must remain fresh in the negative control;
+            # expiry alone would not prove that native withdrawal fenced it.
+            first = submitted.value
+            stale_send = first.header_value(BROWSER_CSRF_HEADER)
+            self.assertTrue(type(stale_send) is str and len(stale_send) == 66,
+                            "missing actual browser SEND proof")
+            wire_token = urlsafe_b64decode(stale_send + "==")
+            self.assertTrue(len(wire_token) == 49 and wire_token[:1] == b"\x01",
+                            "unexpected browser SEND proof envelope")
+            expires = int.from_bytes(wire_token[9:17], "big")
+            sent_body = first.post_data_json
+            self.assertEqual(set(sent_body), {"thread_id", "operation_id", "prompt"})
+            self.assertEqual((sent_body["thread_id"], sent_body["prompt"]), (shared, PROMPT))
             expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
             (model_route, request), = calls()
             self.assertEqual(model_route, "/v1/chat/completions")
@@ -149,15 +170,72 @@ class InstalledOwnerBrowser(TestCase):
                 consent._revoke_button.invoke()
             self.assertEqual(host.owner_controls.snapshot(phone, shared).state, "available")
             self.assertEqual(bootstrap(), DENIED)
-            page.get_by_role("button", name="继续提问", exact=True).tap()
-            # The page still holds its old in-memory permit; the native revoke
-            # must fence it before a second model call, not just hide a button.
-            expect(box).to_be_enabled()
-            box.fill(WITHHELD)
-            with page.expect_response(lambda item: item.url == host.origin + SEND_ROUTE) as denied:
-                page.get_by_role("button", name="发送", exact=True).tap()
-            self.assertEqual(denied.value.status, 403)
+            # Current ordinary phone UI checks authorization on the explicit
+            # continuation BEFORE it invites a new draft. Require the real
+            # empty preflight denial and scrub, with no UI-generated SEND.
+            continuation = []
+            def observe(request):
+                if request.method == "POST" and request.url.startswith(host.origin + "/"):
+                    continuation.append(request.url.removeprefix(host.origin))
+            page.on("request", observe)
+            try:
+                with page.expect_response(lambda item: item.url == host.origin + BOOTSTRAP_ROUTE
+                                          and item.request.method == "POST") as checked:
+                    page.get_by_role("button", name="继续提问", exact=True).tap()
+                self.assertEqual((checked.value.status, checked.value.json()), DENIED)
+                self.assertEqual(checked.value.request.post_data_json, {})
+                expect(page.locator("#connection-title")).to_have_text("续聊权限或回复未能确认")
+                expect(box).to_be_disabled()
+                expect(box).to_have_value("")
+                expect(page.get_by_role("button", name="发送", exact=True)).to_be_disabled()
+                expect(page.locator("[data-el=question]")).to_have_text("")
+                expect(page.locator("[data-el=reply]")).to_have_text("")
+                expect(page.locator("[data-el=previousReply]")).to_have_text("")
+                self.assertEqual(continuation, [BOOTSTRAP_ROUTE])
+                self.assertEqual(len(calls()), 1)
+            finally:
+                page.remove_listener("request", observe)
+
+            # Independent hostile-client negative control: a new operation
+            # with the same still-fresh proof from the actual first SEND.
+            # This goes through the real same-origin TLS server and paired
+            # cookie even though the stock UI correctly refuses to send.
+            late_id = str(uuid4())
+            self.assertNotEqual(late_id, sent_body["operation_id"])
+            self.assertTrue(time() < expires, "revocation control proof expired before request")
+            resolution, guard = [], Lock()
+            original_resolve = host._server.chat._resolve
+            def observe_resolve(db, *, action, session_digest, browser_csrf):
+                result = original_resolve(db, action=action, session_digest=session_digest,
+                                          browser_csrf=browser_csrf)
+                # A pass-through observation of the real resolver: it is
+                # reached only after the server accepted the HTTP/body/scope
+                # framing. Keep just booleans, never the proof/session value.
+                if action == SEND_ROUTE:
+                    with guard:
+                        resolution.append((session_digest == _digest("session", cookie["value"]),
+                                           browser_csrf == stale_send, result is None))
+                return result
+
+            envelope = {"thread_id": shared, "operation_id": late_id, "prompt": WITHHELD}
+            with patch.object(host._server.chat, "_resolve", new=observe_resolve):
+                # Match the stock phone fetch policy. Without strict-origin,
+                # some WebKit engines omit Origin and the parser may deny
+                # before the revoked-owner resolver is even reached.
+                status, caching, result = page.evaluate('''async ([route, data, headers]) => {
+                    const r = await fetch(route, {method:'POST', mode:'same-origin',
+                        credentials:'same-origin', cache:'no-store', redirect:'error',
+                        referrerPolicy:'strict-origin',
+                        headers:{'Content-Type':'application/json',...headers},
+                        body: JSON.stringify(data)});
+                    return [r.status, r.headers.get('Cache-Control'), await r.json()];
+                }''', [SEND_ROUTE, envelope, {BROWSER_CSRF_HEADER: stale_send}])
+            self.assertEqual((status, caching, result), (403, "no-store", DENIED[1]))
+            with guard:
+                self.assertEqual(resolution, [(True, True, True)])
+            self.assertTrue(time() < expires, "revocation control proof expired during request")
             expect(box).to_be_disabled()
+            expect(box).to_have_value("")
             self.assertEqual(len(calls()), 1)
             self.assertEqual(host.pairing.snapshot().phones, (phone,))
             self.assertFalse(foreign, "the phone UI requested a foreign destination")
