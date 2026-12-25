@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
+  thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;

@@ -508,7 +508,16 @@ def gui_loop(root,*args):
 def snapshot(root,port,**kw):
     app=old_window(root,port,**kw)
     def inspect():
+        # The scheduled timer can expire before any native Map event or
+        # the first real overview callback (root is still being launched).
+        # Wait for those independent prerequisites, not for the assertion's
+        # actual child button/label. The enclosing process timeout is unchanged.
+        if not root.winfo_viewable() or 'snapshot' in app.active:
+            root.after(15,inspect)
+            return
+        root.update_idletasks()
         try:
+            assert app.snapshot and app._intro_snapshot_ok
             entry=app._native_text_entry
             assert entry is app._ordinary_native_text and entry.app is app
             assert type(entry) is view.NativeTextEntry and type(entry.owner) is own.NativeTextOwner
@@ -539,7 +548,8 @@ def snapshot(root,port,**kw):
             assert app.api.request('/api/config')['mode']=='offline'
             marks.append('visible native entry')
         except BaseException as e:
-            errors.append(repr(e))
+            import traceback
+            errors.append(traceback.format_exc())
         root.tk.call(root.protocol('WM_DELETE_WINDOW'))
     root.after(180,inspect)
     return app

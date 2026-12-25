@@ -58,6 +58,7 @@ class OfficeUnit:
     original_sha256: str
     locator: BodyParagraph | SheetCell
     literal: str
+    cell_type: str | None = None
 
 
 def _require(ok, reason, slot=None):
@@ -140,7 +141,7 @@ def _plain_paragraphs(blob, slot):
         _require(section is None or len({el.tag for el in section}) == len(section),
                  "unsupported_layout", slot)
     for number, text in enumerate(paragraphs, 1):
-        yield BodyParagraph(number), text
+        yield BodyParagraph(number), text, None
 
 
 _SHEET_TAGS = {
@@ -249,7 +250,7 @@ def _plain_cells(blob, slot):
     for sheet, cells in book.items():
         _require(_visible(sheet), "unsupported_literal", slot)
         for address, literal in cells.items():
-            yield SheetCell(sheet, address), literal
+            yield SheetCell(sheet, address), literal, book.cell_types[sheet][address]
 
 
 def read_office_units(originals, *, sealed_manifest):
@@ -267,7 +268,7 @@ def read_office_units(originals, *, sealed_manifest):
         start = len(units)
         reader = _plain_paragraphs if name.lower().endswith(".docx") else _plain_cells
         try:
-            for locator, literal in reader(blob, slot):
+            for locator, literal, cell_type in reader(blob, slot):
                 if not literal.strip():
                     continue
                 _require(_visible(literal), "unsupported_literal", slot)
@@ -275,7 +276,7 @@ def read_office_units(originals, *, sealed_manifest):
                 used += size
                 _require(size <= MAX_UNIT_BYTES and len(units) < MAX_UNITS
                          and used <= MAX_TEXT_BYTES, "over_budget", slot)
-                units.append(OfficeUnit(slot, name, digest, locator, literal))
+                units.append(OfficeUnit(slot, name, digest, locator, literal, cell_type))
         except DocxLimitError:
             raise OfficeSourceError("over_budget", slot) from None
         except (DocxError, XlsxError):

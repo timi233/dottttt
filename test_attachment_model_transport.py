@@ -410,7 +410,8 @@ class TypedTransportTests(unittest.TestCase):
                 [({"kind":"word_paragraph", "paragraph":1}, "另一份")], [(loc, "清单=孔雀蓝")]]
             self.assertEqual(logical["originals"], [
                 {"format":fmt, "slot":i, "name":name, "sha256":digest,
-                 "units":[{"locator":where, "text":text} for where,text in unit]}
+                 "units":[{"locator":where, "text":text, **({"cell_type":"text"} if fmt=="xlsx" else {})}
+                          for where,text in unit]}
                 for i, ((name, _, digest), fmt, unit) in enumerate(zip(src, ("txt","docx","docx","xlsx"), units), 1)])
             if grammar:
                 g = request["grammar"]

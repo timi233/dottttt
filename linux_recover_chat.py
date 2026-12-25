@@ -264,13 +264,9 @@ def select(root, plan):
     root.title("Dottttt · 取回一段聊天")
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
-    ttk.Label(frame, text="从备份取回聊天", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
-    notice = (f"只读备份：{plan.source}\n新工作区：{plan.target}\n"
-              "这会从冷备份创建可单独打开的新工作区，不是打开只读聊天存档。"
-              "只复制所选聊天文字，不复制附件、任务或批准；不覆盖原工作区，不自动启动。"
-              + ("\n仅显示最近 16 段会话。" if plan.more else ""))
-    ttk.Label(frame, text=notice, wraplength=600, justify="left").pack(anchor="w", pady=8)
-    # Keep Cancel and the explicit write action on screen on short displays.
+    # Reserve the action bar and selected-chat review before packing
+    # potentially tall content. Full paths may legally be thousands of
+    # characters; they must not displace the list or confirmation controls.
     bar = ttk.Frame(frame)
     bar.pack(side="bottom", fill="x", pady=(8, 0))
     detail_panel = ttk.Frame(frame)
@@ -281,6 +277,32 @@ def select(root, plan):
     scroll.pack(side="right", fill="y")
     detail.configure(yscrollcommand=scroll.set)
     detail.pack(fill="both", expand=True)
+    ttk.Label(frame, text="从备份取回聊天", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
+    notice = ttk.Label(
+        frame, text=("这会从冷备份创建可单独打开的新工作区，不是打开只读聊天存档。"
+                     "只复制所选聊天文字，不复制附件、任务或批准；不覆盖原工作区，不自动启动。"
+                     + ("\n仅显示最近 16 段会话。" if plan.more else "")),
+        wraplength=600, justify="left")
+    notice.pack(anchor="w", pady=(4, 6), fill="x")
+    # Keep the exact source and destination reviewable without increasing
+    # natural window height according to a path's length. No elision and
+    # no editable control that could change either bound path.
+    ttk.Label(frame, text="核对完整路径（可滚动查看）").pack(anchor="w")
+    paths_panel = ttk.Frame(frame)
+    paths_panel.pack(fill="x", pady=(2, 6))
+    paths = tk.Text(paths_panel, name="recovery_paths", height=3, width=1,
+                    wrap="char", exportselection=False, undo=False, takefocus=True)
+    path_scroll = ttk.Scrollbar(paths_panel, orient="vertical", command=paths.yview)
+    path_scroll.pack(side="right", fill="y")
+    paths.configure(yscrollcommand=path_scroll.set)
+    paths.pack(fill="x", expand=True)
+    paths.insert("1.0", f"只读备份：{plan.source}\n新工作区：{plan.target}")
+    paths.configure(state="disabled")
+    def fit_notice(event):
+        if event.widget is frame:
+            notice.configure(wraplength=max(160, min(600, event.width - 32)))
+    frame.bind("<Configure>", fit_notice)
+
     box = tk.Listbox(frame, name="chats", width=74, height=6, exportselection=False)
     box.pack(fill="both", expand=True)
     for i, row in enumerate(plan.rows):
@@ -325,6 +347,10 @@ def select(root, plan):
     ok.pack(side="right")
     box.bind("<<ListboxSelect>>", lambda _: render_selected(selection()))
     render_selected(None)
+    for field in (paths, detail):
+        field.bind("<Tab>", lambda event: (event.widget.tk_focusNext().focus_set(), "break")[1])
+        field.bind("<Shift-Tab>", lambda event: (event.widget.tk_focusPrev().focus_set(), "break")[1])
+        field.bind("<ISO_Left_Tab>", lambda event: (event.widget.tk_focusPrev().focus_set(), "break")[1])
     root.protocol("WM_DELETE_WINDOW", root.quit)
     root.bind("<Escape>", lambda _: root.quit())
     cancel.focus_set()

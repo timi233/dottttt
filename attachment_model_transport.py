@@ -41,6 +41,9 @@ _TYPED_SYSTEM = (
     "Copy that unit's integer slot and complete locator exactly: text_line uses line; "
     "word_paragraph uses paragraph; xlsx_cell uses sheet and address. "
     "Use the original sheet name and A1 address, not a rendered row or line number. "
+    "An xlsx cell includes cell_type (text, number, boolean, date). Its text is the "
+    "stored literal, not formatted display. Boolean 1/0 encodes true/false, not a number. "
+    "Do not group cells with different cell_type as one claim merely because their stored text matches. "
     "Cite all and only material evidence. Do not invent a locator, value or file."
 )
 # Optional llama.cpp GBNF: only enabled by an explicit per-endpoint selection.

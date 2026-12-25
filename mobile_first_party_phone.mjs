@@ -968,18 +968,17 @@ const canContinue = current => current.operation ? current.operation.ordinaryRel
 async function recheckContinuation() {
   const current = link;
   if (!current || (coordinated && !canContinue(current))) return false;
-  // A normal same-page confirmed ACK needs no extra check. After an
-  // unconfirmed ACK or cold recovery, recheck the existing scope before
-  // dropping the shown reply or opening a new editor.
+  // A confirmed ACK releases the previous operation's slot, not the
+  // scope for the next turn. Recheck before dropping the shown reply or
+  // opening a new editor, including normal same-page acknowledged replies.
   const operation = current.operation;
   const recoveryId = operation ? (operation.replyAckPending ? operation.id : null)
     : current.recovering?.operation_id;
-  // A cached direct SEND proof can still be live in the browser after the
+  // A cached SEND proof can still be live in the browser after the
   // owner has withdrawn it. Check once on the user's explicit continuation
   // before inviting a new draft. Keep the already displayed reply if the
   // empty scope check is offline; scrub on a different/refused scope.
   // No automatic polling, plaintext transmission or replay happens here.
-  if (!recoveryId && coordinated) return true;
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');

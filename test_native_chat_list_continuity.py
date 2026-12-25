@@ -96,3 +96,57 @@ class ChatListContinuity(unittest.TestCase):
             step += 1
             return False
         native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
+
+    def test_undo_is_local_to_the_visible_chat_draft(self):
+        step = 0
+        a, b = self.ids[35:37]
+        secret = "仅甲会话可见的未发送草稿"
+        other = "仅乙会话草稿"
+
+        def undo(app):
+            app.compose.focus_force()
+            app.compose.event_generate("<<Undo>>")
+
+        def driver(app):
+            nonlocal step
+            if not app.snapshot or app.active:
+                return False
+            if step == 0:
+                self.click_row(app, 35)
+            elif step == 1:
+                self.assertEqual(app.chat_id, a)
+                app.compose.insert("1.0", secret)
+                self.click_row(app, 36)
+            elif step == 2:
+                self.assertEqual(app.chat_id, b)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                undo(app)
+            elif step == 3:
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "",
+                                 "Undo in the second chat must never expose the first chat's draft")
+                self.assertEqual(app.typed[a], secret)
+                # Undo still works for ordinary edits made in this conversation.
+                app.compose.insert("1.0", other)
+                undo(app)
+            elif step == 4:
+                self.assertEqual(app.compose.get("1.0", "end-1c"), "")
+                app.compose.insert("1.0", other)
+                self.click_row(app, 35)
+            elif step == 5:
+                self.assertEqual(app.chat_id, a)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), secret)
+                undo(app)
+            elif step == 6:
+                self.assertEqual(app.compose.get("1.0", "end-1c"), secret)
+                self.click_row(app, 36)
+            else:
+                self.assertEqual(app.chat_id, b)
+                self.assertEqual(app.compose.get("1.0", "end-1c"), other)
+                for ident in (a, b):
+                    record = app.api.request(BASE + "/threads/" + ident)
+                    self.assertEqual([m["text"] for m in record["messages"]], [f"记录 {ident}"])
+                return True
+            step += 1
+            return False
+
+        native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)

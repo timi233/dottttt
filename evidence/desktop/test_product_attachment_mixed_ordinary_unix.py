@@ -596,7 +596,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 self.assertNotIn(literal, grammar)
         self.assertEqual(set(http), keys)
         expected = [{"slot": n, "name": name, "sha256": sha256(data).hexdigest(),
-                     "format": name.rsplit(".", 1)[1], "units": [{"locator": p, "text": s} for p,s in units]}
+                     "format": name.rsplit(".", 1)[1],
+                     "units": [{"locator": p, "text": s,
+                                **({"cell_type":"text"} if p["kind"]=="xlsx_cell" else {})} for p,s in units]}
                     for n,(name,data,units) in enumerate(self.files, 1)]
         self.assertEqual(json.loads(http["messages"][1]["content"]),
                          {"dialect": "typed-source-v1", "question": self.question, "originals": expected})
@@ -871,6 +873,56 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_exact_field_mixed_ordinary_rejects_same_value_wrong_cell(self):
         self.check_mixed_field_sources(wrong_cell=True)
+
+    def check_typed_cell_original_kinds(self, *, mixed_claim):
+        # All four cells contain the same stored character; their original
+        # XLSX types are different (and column positions are not inferred).
+        self.question = "Show the exact source fragments in the inspection sheets."
+        body = ('<row r="3"><c r="B3" t="b"><v>1</v></c>'
+                '<c r="C3"><v>1</v></c>'
+                '<c r="D3" t="inlineStr"><is><t>1</t></is></c>'
+                '<c r="E3" t="b"><v>0</v></c></row>')
+        self.stage_files((("journal.txt",b"Inspection sheet\n",[]),
+                          ("certificate.docx",document("Inspection record"),[]),
+                          ("measurements.xlsx",packed(parts(sheet(body))),[])))
+        refs = [{"slot":3,"locator":cell("项目",addr)} for addr in ("B3","C3","D3")]
+        claims = [{"value":"1","citations":refs if mixed_claim else refs[:1]}]
+        inner = json.dumps({"status":"answer","claims":claims})
+        self.response.write_text(json.dumps({"model":MODEL,"choices":[{"finish_reason":"stop",
+                        "message":{"role":"assistant","content":inner}}]}), encoding="utf-8")
+
+        def check(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0","end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            if mixed_claim:
+                self.assertIn("无法用本次原件核实其依据",text)
+                self.assertNotIn("所选文字：1",text)
+                self.assertNotIn("单元格 B3",text)
+            else:
+                self.assertIn("原文片段 · 未形成结论",text)
+                self.assertIn("附件 3 工作表「项目」单元格 B3：1",text)
+                self.assertIn("原始单元格类型：布尔值（1 = TRUE）",text)
+                self.assertNotIn("单元格 C3",text)
+                self.assertNotIn("单元格 E3",text)
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,check)
+        self.assertEqual(len(self.posts()),1)
+        posted = json.loads(json.loads(self.posts()[0][1])["messages"][1]["content"])
+        self.assertEqual(posted["originals"][2]["units"], [
+            {"locator":cell("项目",address),"text":literal,"cell_type":kind}
+            for address,literal,kind in (("B3","1","boolean"),("C3","1","number"),
+                                         ("D3","1","text"),("E3","0","boolean"))])
+        self.assertEqual(self.attempts(),[(self.task,"withheld" if mixed_claim else "received")])
+        self.assertTrue(self.reads and all(r==(True,self.task) for r in self.reads))
+
+    def test_excel_boolean_encoding_identified_in_ordinary_owner_review(self):
+        self.check_typed_cell_original_kinds(mixed_claim=False)
+
+    def test_excel_boolean_number_and_text_not_grouped_as_one_candidate(self):
+        self.check_typed_cell_original_kinds(mixed_claim=True)
 
     def check_offline_field_action(self, mode):
         # Three new originals, including two different formats sharing one stem.

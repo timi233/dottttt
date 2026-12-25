@@ -281,10 +281,12 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
                 expect(reply).to_have_text(ANSWER)
                 self.assertEqual(mailbox.status(phone, op), "acknowledged")
                 page.get_by_role("button", name="继续提问").tap()
+                expect(box).to_be_enabled()
                 expect(box).to_have_value("")
             self.assertEqual([route for route, _ in events],
                              [CLAIM_ROUTE, REDEEM_ROUTE, REDEEM_ROUTE, BOOTSTRAP_ROUTE, BOOTSTRAP_ROUTE,
-                              SEND_ROUTE, REPLY_ROUTE, REPLY_ROUTE, ACK_ROUTE, SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE])
+                              SEND_ROUTE, REPLY_ROUTE, REPLY_ROUTE, ACK_ROUTE, BOOTSTRAP_ROUTE,
+                              SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE, BOOTSTRAP_ROUTE])
             for route, payload in events:
                 if route in {REPLY_ROUTE, ACK_ROUTE}:
                     self.assertEqual(set(payload), {"thread_id", "operation_id"})
@@ -336,8 +338,9 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(revise).to_be_hidden()
             expect(question).to_have_text("可能已由电脑收到的另一条合成问题。")
             page.get_by_role("button", name="写一条新消息").tap()
+            expect(box).to_be_enabled()
             expect(box).to_have_value("")
-            self.assertEqual([route for route, _ in events[before_unknown:]], [REPLY_ROUTE])
+            self.assertEqual([route for route, _ in events[before_unknown:]], [REPLY_ROUTE, BOOTSTRAP_ROUTE])
 
             # An already acknowledged reply does not get a false 'unknown'
             # or a second ACK from this page.
@@ -357,8 +360,9 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             expect(reply).to_have_text("")
             expect(check).to_be_hidden()
             page.get_by_role("button", name="继续提问").tap()
+            expect(box).to_be_enabled()
             expect(box).to_have_value("")
-            self.assertEqual([route for route, _ in events[before_claimed:]], [REPLY_ROUTE])
+            self.assertEqual([route for route, _ in events[before_claimed:]], [REPLY_ROUTE, BOOTSTRAP_ROUTE])
 
             # A 403 has no authenticated reason. Do not keep text or label it
             # a per-message refusal when it could be a revoked session.

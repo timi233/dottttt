@@ -78,6 +78,22 @@ def _where(slot, pos):
     return f"附件 {slot} 工作表「{pos.sheet}」单元格 {pos.address}"
 
 
+def _cell_type_label(unit):
+    if unit.cell_type == "boolean":
+        _check(unit.literal in ("0", "1"))
+        return "布尔值（1 = TRUE）" if unit.literal == "1" else "布尔值（0 = FALSE）"
+    labels = {"text": "文本", "number": "数值（未格式化）", "date": "日期（未格式化）"}
+    _check(unit.cell_type in labels)
+    return labels[unit.cell_type]
+
+
+def _source_quote(key, unit):
+    quote = f"{_where(*key)}：{unit.literal}"
+    if type(unit.locator) is XlsxCell:
+        quote += " 〔原始单元格类型：" + _cell_type_label(unit) + "〕"
+    return quote
+
+
 def _locate(literal, candidate):
     """One exact whole span; offsets are UTF-8 bytes IN THIS UNIT, not OOXML."""
     found = None
@@ -146,7 +162,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
             return TypedProjection("candidate_insufficient",
                                    "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。", scope)
         _check((2 if status == "conflict" else 1) <= len(claims) <= 8)
-        units = {(src.slot, u.locator): u.literal for src in sources for u in src.units}
+        units = {(src.slot, u.locator): u for src in sources for u in src.units}
         cited, values, groups, selections, occupied = set(), set(), [], [], {}
         for claim in claims:
             _keys(claim, "value", "citations")
@@ -157,24 +173,37 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
             _check(type(refs) is list and 1 <= len(refs) <= 8)
             values.add(candidate)
             seen, group, locations, selected_literal = set(), [], [], None
+            cell_types = set()
             for citation in refs:
                 key = _key(citation)
                 _check(key in units and key not in seen)
-                start, end, quoted = _locate(units[key], candidate)
+                unit = units[key]
+                start, end, quoted = _locate(unit.literal, candidate)
+                if type(unit.locator) is XlsxCell:
+                    # The same raw token can denote different typed values.
+                    # In particular boolean 1 does not corroborate numeric 1.
+                    _check(unit.cell_type in {"text", "number", "boolean", "date"})
+                    cell_types.add(unit.cell_type)
+                    _check(len(cell_types) == 1)
                 _check(_reserve_span(occupied, key, start, end))
                 _check(selected_literal is None or selected_literal == quoted)
                 selected_literal = quoted
                 group.append(_Anchor(*key, start, end))
-                locations.append(_where(*key))
+                location = _where(*key)
+                if type(unit.locator) is XlsxCell and unit.cell_type == "boolean":
+                    # The selected-span list precedes the full excerpts. Do
+                    # not show an unqualified '1' there as numeric evidence.
+                    location += "〔原始单元格类型：" + _cell_type_label(unit) + "〕"
+                locations.append(location)
                 seen.add(key)
                 cited.add(key)
             groups.append(tuple(group))
             selections.append((selected_literal, tuple(locations)))
 
         # Show only cited originals, in original order and at most once per unit.
-        rows = [(key, text) for key, text in units.items() if key in cited]
-        _check(sum(len(text.encode()) for _, text in rows) <= _MAX_QUOTED)
-        quotes = [f"{_where(*key)}：{text}" for key, text in rows]
+        rows = [(key, unit) for key, unit in units.items() if key in cited]
+        _check(sum(len(unit.literal.encode()) for _, unit in rows) <= _MAX_QUOTED)
+        quotes = [_source_quote(key, unit) for key, unit in rows]
         field = _exact_owner_field(q)
         if field is not None:
             # Ordinary open-ended replies remain excerpts. Only an exact

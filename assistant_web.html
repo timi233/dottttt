@@ -997,6 +997,9 @@ async function select(id,focus=false,source=null){
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
+ // Explicit conversation selection focuses its editor now, never when a
+ // delayed history response arrives after the user moved elsewhere.
+ if(focus&&!source)$('prompt').focus();
  try{const d=source??await api('/threads/'+encodeURIComponent(id));
  if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true);
  if(source){
@@ -1005,7 +1008,7 @@ async function select(id,focus=false,source=null){
    anchor.tabIndex=-1;anchor.focus({preventScroll:true});anchor.scrollIntoView({block:'center',inline:'nearest'});
   }
   say('已回到原对话。通知仍未读。');
- }else if(focus)$('prompt').focus();
+ }
  }catch(e){
   if(rev!==historyVersion||active!==id)return;
   $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
@@ -1014,12 +1017,40 @@ async function select(id,focus=false,source=null){
  }
 }
 function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
+let threadListEpoch=null;
 function drawThreads(){
- const list=$('threads');list.replaceChildren();for(const t of state.threads){
-  const li=tag('li'),id=idOf(t);const b=btn(threadTitle(t),()=>{say('');select(id,true)},'');
-  b.setAttribute('aria-current',String(id===active));b.dataset.threadId=id;b.disabled=sending||threadBusy;li.append(b);list.append(li);
+ const list=$('threads'),focused=list.contains(document.activeElement)?document.activeElement:null,
+  epoch=state.memory_create_epoch,sameEpoch=epoch===threadListEpoch;
+ threadListEpoch=epoch;
+ const existing=sameEpoch?new Map(Array.from(list.querySelectorAll('button[data-thread-id]'),b=>[b.dataset.threadId,b])):new Map();
+ const rows=[];
+ for(const t of state.threads){
+  const id=idOf(t),title=threadTitle(t);let b=existing.get(id);
+  if(b)existing.delete(id);
+  else{const li=tag('li');b=btn(title,()=>{say('');select(id,true)},'');b.dataset.threadId=id;li.append(b)}
+  if(b.textContent!==title)b.textContent=title;
+  b.setAttribute('aria-current',String(id===active));b.disabled=sending||threadBusy;
+  rows.push(b.parentElement);
  }
- if(!state.threads.length)list.append(tag('li','暂无历史会话。','meta'));
+ if(!rows.length)rows.push(tag('li','暂无历史会话。','meta'));
+ // Keep the real same-ID control attached during unrelated refreshes or
+ // insertions. A reordering may still blur it; restore only that exact node.
+ const keep=new Set(rows);
+ for(const li of Array.from(list.children))if(!keep.has(li))li.remove();
+ let cursor=list.firstElementChild;
+ for(const li of rows){
+  if(cursor===li)cursor=li.nextElementSibling;
+  else list.insertBefore(li,cursor);
+ }
+ if(focused){
+  if(!list.contains(focused)||focused.disabled)$('sessions-title').focus({preventScroll:true});
+  else{
+   if(document.activeElement!==focused)focused.focus({preventScroll:true});
+   const box=list.getBoundingClientRect(),item=focused.getBoundingClientRect();
+   if(item.top<box.top)list.scrollTop+=item.top-box.top;
+   else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
+  }
+ }
  $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
 }
 function records(id,rows,empty,build){

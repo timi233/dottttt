@@ -55,6 +55,7 @@ class XlsxCell:
 class TypedUnit:
     locator: TextLine | WordParagraph | XlsxCell
     literal: str
+    cell_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -129,7 +130,7 @@ def _office_units(row, pin, slot):
             locator = XlsxCell(pos.sheet, pos.address)
         else:
             raise TypedSourceError("unsupported_locator", slot)
-        yield TypedUnit(locator, unit.literal)
+        yield TypedUnit(locator, unit.literal, unit.cell_type)
 
 
 def pack_sources(originals, *, sealed_manifest) -> tuple[TypedSource, ...]:
@@ -177,5 +178,6 @@ def _wire_locator(pos):
 def wire_sources(sources):
     """Fresh JSON containers from pack_sources; not an untrusted-input validator."""
     return [{"slot": src.slot, "name": src.name, "sha256": src.sha256, "format": src.format,
-             "units": [{"locator": _wire_locator(unit.locator), "text": unit.literal}
+             "units": [{"locator": _wire_locator(unit.locator), "text": unit.literal,
+                        **({"cell_type": unit.cell_type} if type(unit.locator) is XlsxCell else {})}
                        for unit in src.units]} for src in sources]

@@ -88,6 +88,7 @@ class OfficeSourceTest(TestCase):
         units = read(row("示例.xlsx", book))
         self.assertEqual([(v.locator, v.literal) for v in units],
                          [(SheetCell("项目", "K7"), "1.5000"), (SheetCell("项目", "Z7"), "0")])
+        self.assertEqual([u.cell_type for u in units], ["number", "boolean"])
 
     def test_no_formula_cache_hidden_errors_styling_macro_or_external_content(self):
         good = row("安全.docx", document("正常正文"))

@@ -19,9 +19,9 @@ from uuid import uuid4
 
 from evidence.desktop.frozen_unix_acceptance import loopback_only_linux
 from mobile_coordinator_mailbox import open_coordinator_mailbox
-from mobile_coordinator_phone import open_coordinator_phone_adapter
+from mobile_coordinator_phone import ACK_ROUTE, open_coordinator_phone_adapter
 from mobile_coordinator_service import _PhoneServer
-from mobile_first_party_chat import SEND_ROUTE
+from mobile_first_party_chat import REPLY_ROUTE, SEND_ROUTE
 from mobile_first_party_host import _Server
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_pairing_owner import OwnerMobilePairing
@@ -106,18 +106,24 @@ class Observed:
     def __init__(self, adapter, origin):
         self.adapter, self.origin = adapter, origin
         self.drop = Event()
-        self.lock, self.events = Lock(), []
+        self.lock, self.events, self.receipts = Lock(), [], []
 
     def reply(self, **kwargs):
         headers = {k.lower(): v for k, v in kwargs["headers"]}
         same = (headers.get("origin") == self.origin and headers.get("sec-fetch-site") == "same-origin"
                 and headers.get("sec-fetch-mode") == "same-origin" and headers.get("sec-fetch-dest") == "empty"
                 and headers.get("referer") in (None, self.origin + "/"))
+        route = kwargs["raw_target"]
+        if route == BOOTSTRAP_ROUTE:
+            require(kwargs["body"] == b"{}", "empty scope check carried content")
         with self.lock:
-            self.events.append((kwargs["raw_target"], same))
+            self.events.append((route, same))
         if self.drop.is_set():
             raise TimeoutError
-        return self.adapter.reply(**kwargs)
+        result = self.adapter.reply(**kwargs)
+        with self.lock:
+            self.receipts.append((route, result.status))
+        return result
 
     def paths(self):
         with self.lock:
@@ -215,9 +221,68 @@ def exercise(folder):
         require(chat.paths()[offset:] == [BOOTSTRAP_ROUTE], "reconnect sent automatically")
         browser.act("q('send').click()")
         browser.expect("q('state').textContent==='等待电脑接收'", "explicit send acknowledgement")
-        require(mailbox.desktop_exchange(desk, "poll", {"scope": scope})["prompt"] == "改后原文",
-                "wrong submitted draft")
+        claim = mailbox.desktop_exchange(desk, "poll", {"scope": scope})
+        require(claim["prompt"] == "改后原文", "wrong submitted draft")
         require(chat.paths()[offset:] == [BOOTSTRAP_ROUTE, BOOTSTRAP_ROUTE, SEND_ROUTE], "not exactly one send")
+        # A genuine ACK releases one operation's mailbox slot. It says
+        # nothing about permission to start the next operation.
+        answer = "合成回复，仅为验证继续提问的授权。"
+        def complete(claim):
+            op = claim["operation_id"]
+            select = {"scope": scope, "operation_id": op}
+            require(mailbox.desktop_exchange(desk, "ready", select)["state"] == "ready", "exact ready")
+            require(mailbox.desktop_exchange(desk, "publish", dict(select, reply=answer))["state"] == "accepted",
+                    "exact publish")
+            browser.act("q('check').click()")
+            browser.expect("q('reply').textContent===" + json.dumps(answer) +
+                           "&&q('again').getClientRects().length", "exact acknowledged reply rendered")
+            require(mailbox.status(phone, op) == "acknowledged", "browser did not release exact slot")
+            return op
+
+        first = complete(claim)
+        before = chat.paths()
+        chat.drop.set()
+        browser.act("q('again').click()")
+        browser.expect("q('draft').disabled&&!q('again').disabled&&q('again').getClientRects().length"
+                       "&&q('reply').textContent===" + json.dumps(answer) +
+                       "&&document.querySelector('#connection-title').textContent==='暂时无法核对续聊权限'",
+                       "confirmed ACK with offline scope falsely opened new editor")
+        require(chat.paths() == before + [BOOTSTRAP_ROUTE], "continuation made a write or no explicit check")
+        chat.drop.clear()
+        browser.act("dispatchEvent(new Event('online'))")
+        browser.spin(.25)
+        require(chat.paths() == before + [BOOTSTRAP_ROUTE], "online event probed or sent automatically")
+        browser.act("q('again').click()")
+        browser.expect("!q('draft').disabled&&!q('draft').value&&"
+                       "q('previousReply').textContent===" + json.dumps(answer), "new same-scope editor")
+        require(chat.paths() == before + [BOOTSTRAP_ROUTE] * 2, "explicit continue should only bootstrap")
+        browser.act("edit('第二条合成消息');q('send').click()")
+        browser.expect("q('state').textContent==='等待电脑接收'", "only explicit second send")
+        claim = mailbox.desktop_exchange(desk, "poll", {"scope": scope})
+        require(claim["prompt"] == "第二条合成消息" and claim["operation_id"] != first, "second prompt reused slot")
+        complete(claim)
+        require(chat.paths() == before + [BOOTSTRAP_ROUTE] * 2 + [SEND_ROUTE, REPLY_ROUTE, ACK_ROUTE],
+                "unexpected write or read in second operation")
+
+        # Revoke the actual phone session and retire its exact scope before
+        # the confirmed second reply's immediate continuation (fresh proof).
+        def retire(device):
+            require(device == paired.device_id, "unexpected revocation device")
+            mailbox.revoke()
+            leases.clear()
+            return True
+        require(pair.adapter.revoke(paired, confirmed=True, retire=retire), "owner revocation failed")
+        before = chat.paths()
+        browser.act("q('again').click()")
+        browser.expect("q('draft').disabled&&!q('draft').value&&!q('question').textContent&&"
+                       "!q('reply').textContent&&!q('previousReply').textContent&&"
+                       "document.querySelector('#connection-title').textContent==='续聊权限或回复未能确认'",
+                       "fresh confirmed ACK invited new draft after owner revoked grant")
+        require(chat.paths() == before + [BOOTSTRAP_ROUTE], "revocation check wrote or failed to query")
+        with chat.lock:
+            require(chat.receipts[-1] == (BOOTSTRAP_ROUTE, 403), "expected actual revoked-scope denial")
+        print("ACTUAL_WEBKIT relay continuation: confirmed ACK remained read-only offline; two explicit SEND,"
+              " exact original ACK; revoked phone denied before composing; no automatic check/send.", flush=True)
         browser.expect("performance.getEntriesByType('resource').every(x=>new URL(x.name).origin===location.origin)",
                        "document fetched a non-owner resource")
 
@@ -229,4 +294,4 @@ if __name__ == "__main__":
             "use the private display launcher")
     with TemporaryDirectory() as root:
         exercise(Path(root))
-    print("PASS: Linux WebKitGTK relay pairing and draft recovery; explicit send once; invalid origins refused.")
+    print("PASS: Linux WebKitGTK relay pairing and draft recovery; explicit sends only; invalid origins refused.")

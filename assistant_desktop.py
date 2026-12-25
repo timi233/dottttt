@@ -2549,6 +2549,26 @@ class AssistantWindow:
         index = self.panels[key][2].curselection()
         return rows[index[0]] if index and index[0] < len(rows) else None
 
+    def _linked_reminder_status(self, row):
+        """A completed/uncertain follow-up cannot leave an actionable old plan."""
+        if row is None or row.get("state") != "scheduled":
+            return None
+        linked = [item for item in self.snapshot.get("followups", [])
+                  if item.get("reminder_id") == row.get("id")]
+        if len(linked) != 1:
+            return None
+        item = linked[0]
+        if (not item.get("due_at") or item["due_at"] != row.get("due_at")
+                or item.get("created_at") != row.get("created_at")
+                or f"跟进：{item.get('text')} · {item.get('next_step')}" != row.get("text")):
+            return None
+        if _completed_followup_receipt(item, item):
+            return "关联跟进已完成，提醒是已触发还是已撤回尚待核对。请刷新列表，不要再次撤回。"
+        target = self._unverified_followups.get(row_id(item))
+        if target is not None and _same_followup(target, item):
+            return "关联跟进完成尚未确认，提醒状态待核对。请刷新列表，不要再次撤回。"
+        return None
+
     def fill_panel(self, key, *, locally_deleted_memory=None):
         frame, title, box, detail = self.panels[key]
         rows = self.snapshot.get(key) or []
@@ -2582,6 +2602,8 @@ class AssistantWindow:
             if row_id(r) == previous:
                 choice = i
             state = self._write_label(r) if key == "actions" else self.labels.get(r.get("state"), "")
+            if key == "reminders" and self._linked_reminder_status(r):
+                state = "待核对"
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
@@ -2623,12 +2645,16 @@ class AssistantWindow:
             elif not row and waiting_memory and self._memory_rows:
                 value = "请选择一条记忆，再编辑或删除。"
         if key == "reminders":
+            linked_pending = self._linked_reminder_status(row)
             checking = bool(row and row_id(row) in self._unverified_reminders)
             self._cancel_plan_button.configure(text="核对撤回状态" if checking else "撤回所选",
-                state="normal" if checking or row and row.get("state") == "scheduled" else "disabled")
+                state="normal" if not linked_pending and (checking or row and row.get("state") == "scheduled")
+                else "disabled")
             if row:
                 value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
-                if checking:
+                if linked_pending:
+                    value += "\n\n" + linked_pending
+                elif checking:
                     value += "\n\n撤回结果待核对。核对只读取提醒记录，不会再次撤回。"
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
@@ -2750,7 +2776,8 @@ class AssistantWindow:
     def activate(self, identifier):
         if not identifier:
             return
-        if identifier != self.chat_id:
+        changed_chat = identifier != self.chat_id
+        if changed_chat:
             entry = getattr(self, "_ordinary_native_text", None)
             if entry is not None:
                 entry.changed()
@@ -2763,8 +2790,13 @@ class AssistantWindow:
         self.tracked_turn = None
         self.paint_tracked_turn()
         self.render_chat_proposal()
-        self.compose.delete("1.0", "end")
-        self.compose.insert("1.0", self.typed.get(identifier, ""))
+        if changed_chat:
+            self.compose.delete("1.0", "end")
+            self.compose.insert("1.0", self.typed.get(identifier, ""))
+            # The widget is reused for every conversation. Its undo/redo
+            # stack includes programmatic deletes/inserts; retaining it lets
+            # Ctrl+Z reveal another conversation's unsent draft here.
+            self.compose.edit_reset()
         self._paint_chat_attachments()
         self.mark_thread()
         self.write_history([], empty="正在读取会话…")
@@ -3825,6 +3857,9 @@ class AssistantWindow:
         if not target or "change-reminders" in self.active:
             return
         key = row_id(target)
+        if linked_pending := self._linked_reminder_status(target):
+            self.status.set(linked_pending)
+            return
         if key in self._unverified_reminders:
             self.status.set(_REMINDER_UNCONFIRMED)
             self.refresh()
@@ -3834,6 +3869,12 @@ class AssistantWindow:
             return
         if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(target), 100)}",
                                    parent=self.root, default="no"):
+            return
+        current = [row for row in self.snapshot.get("reminders", []) if _same_reminder(target, row)]
+        if (len(current) != 1 or current[0].get("state") != "scheduled"
+                or self._linked_reminder_status(current[0]) or key in self._unverified_reminders
+                or "change-reminders" in self.active):
+            self.status.set("提醒状态已变化，未再次撤回。请核对当前列表。")
             return
 
         def resolved(receipt):
@@ -4065,6 +4106,10 @@ class AssistantWindow:
                 self.fill_panel("followups")
                 self.fill_panel("alerts")
                 self.status.set("跟进已完成。")
+            # The completion receipt alone does not say whether its linked
+            # reminder was cancelled or fired. Render the exact old scheduled
+            # row as awaiting a fresh overview, without inventing a state.
+            self.fill_panel("reminders")
             self.refresh()
 
         self.run("change-followups", lambda: self.api.request(BASE + "/followups", {"id": key, "complete": True}),

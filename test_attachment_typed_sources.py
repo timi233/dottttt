@@ -65,7 +65,7 @@ class TypedSourcesTest(TestCase):
         self.assertEqual({"locator": {"kind": "word_paragraph", "paragraph": 3}, "text":"  字三  "},
                          out[1]["units"][1])
         self.assertEqual([{"locator": {"kind": "xlsx_cell", "sheet": "项目", "address": "G19"},
-                           "text": "001.200"}], out[2]["units"])
+                           "text": "001.200", "cell_type":"number"}], out[2]["units"])
         self.assertEqual([{"locator": {"kind": "word_paragraph", "paragraph": 1},
                            "text": "另一份同名"}], out[3]["units"])
         for s in out:
@@ -178,7 +178,7 @@ class TypedSourcesTest(TestCase):
         self.assertEqual(wires[1]["units"], [{"locator": {"kind":"word_paragraph", "paragraph":2},
                                               "text":"真正段落一"}])
         self.assertEqual(wires[2]["units"], [{"locator":{"kind":"xlsx_cell","sheet":"清单","address":"C7"},
-                                              "text":"真正单元格"}])
+                                              "text":"真正单元格","cell_type":"text"}])
         doc.styles["Normal"].font.color.rgb = RGBColor.from_string("FFFFFF")
         with self.assertRaises(TypedSourceError) as changed:
             pack(text, saved("甲.docx",doc), b)

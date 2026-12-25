@@ -79,6 +79,10 @@ class Workbook(dict):
 
     def __init__(self):
         super().__init__()
+        # Keep original logical types beside (not in place of) literal strings.
+        # Numeric 1, textual '1', and the boolean true encoding 1 must not
+        # be represented as the same typed cell.
+        self.cell_types: dict[str, dict[str, str]] = {}
         self.formula_cells: dict[str, frozenset[str]] = {}
         self.error_cells: dict[str, frozenset[str]] = {}
         self.merged_cells: dict[str, frozenset[str]] = {}
@@ -408,7 +412,7 @@ def _sheet(root, shared, budget):
             if left > right or len(column) or _hidden(column) or _zero_size(column.get("width")):
                 _fail("工作簿含隐藏或无效的列。")
     aliases = _merges(tags["mergeCells"][0], budget) if "mergeCells" in tags else frozenset()
-    values, formulas, errors, rows = {}, set(), set(), set()
+    values, types, formulas, errors, rows = {}, {}, set(), set(), set()
     for row in _children(tags["sheetData"][0], {"row"}, repeats={"row"}).get("row", []):
         index = _number(row.get("r"), 1048576)
         if index in rows or _hidden(row) or _zero_size(row.get("ht")):
@@ -434,7 +438,12 @@ def _sheet(root, shared, budget):
                 if budget[1] < 0:
                     _fail("工作簿的原文字段总量超出限制。")
                 values[ref] = value
-    return values, frozenset(formulas), frozenset(errors), aliases
+                # _cell has already validated the raw type and literal. Only
+                # actual emitted cells have a type witness; no cached formula
+                # or error is converted into a value.
+                types[ref] = {"s":"text", "inlineStr":"text", "n":"number",
+                              "b":"boolean", "d":"date"}[cell.get("t", "n")]
+    return values, types, frozenset(formulas), frozenset(errors), aliases
 
 
 def _check_calc_chain(root, known, sheets):
@@ -532,8 +541,9 @@ def _consume(data):
         _literal(name)
         sheet_names.add(name.casefold())
         sheet_ids[ident] = name
-        original, formulas, errors, aliases = _sheet(part("worksheet", pending.pop(rel)), shared, budget)
+        original, types, formulas, errors, aliases = _sheet(part("worksheet", pending.pop(rel)), shared, budget)
         result[name] = original
+        result.cell_types[name] = types
         result.formula_cells[name] = formulas
         result.error_cells[name] = errors
         result.merged_cells[name] = aliases

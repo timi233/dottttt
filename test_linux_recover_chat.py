@@ -320,6 +320,86 @@ else:
         self.assertEqual(before, self.state(self.source))
 
     @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
+    def test_long_source_and_destination_keep_exact_review_and_choice_reachable(self):
+        import tkinter as tk
+        src = self.home / "backup" / Path(*[
+            ("long-directory-chunk-" + str(i)) * 8 for i in range(16)]) / "assistant.sqlite"
+        dst = self.home / "output" / Path(*[
+            ("long-target-chunk-" + str(i)) * 8 for i in range(2)]) / "recovered-weekend"
+        for path in (src.parent, dst.parent):
+            path.mkdir(parents=True, mode=0o700)
+        src.write_bytes(self.source.read_bytes())
+        src.chmod(0o600)
+        before = self.state(src)
+        plan = flow.inspect(src, dst)
+        index = next(i for i, row in enumerate(plan.rows) if row.id == _SECOND)
+        root = tk.Tk()
+        root.geometry("680x440")
+        done, errors = [], []
+        def drive():
+            try:
+                root.update_idletasks()
+                widgets = {w.winfo_name(): w for w in self.walk(root)}
+                # No hidden/one-pixel controls: the real short window must
+                # admit the visible selection and both final actions.
+                box, field, ok, cancel = (widgets[k] for k in
+                                           ("chats", "selected_chat", "confirm", "cancel"))
+                for item in (box, field, ok, cancel):
+                    self.assertTrue(item.winfo_viewable(), item.winfo_name())
+                    self.assertGreater(item.winfo_height(), 18)
+                    self.assertLessEqual(item.winfo_rooty() + item.winfo_height(),
+                                         root.winfo_rooty() + root.winfo_height())
+                paths = widgets["recovery_paths"]
+                self.assertEqual(paths.cget("state"), "disabled")
+                self.assertEqual(paths.get("1.0", "end-1c"),
+                                 f"只读备份：{src}\n新工作区：{dst}")
+                paths.see("end")
+                root.update_idletasks()
+                self.assertEqual(paths.yview()[1], 1.0)
+                self.assertTrue(ok.instate(["disabled"]))
+                self.assertEqual(box.curselection(), ())
+                box.see(index)
+                root.update_idletasks()
+                _, y, _, h = box.bbox(index)
+                self.assertLessEqual(y + h, box.winfo_height())
+                box.event_generate("<ButtonPress-1>", x=8, y=y + h//2)
+                box.event_generate("<ButtonRelease-1>", x=8, y=y + h//2)
+                root.update()
+                self.assertEqual(box.curselection(), (index,))
+                self.assertIn(_SECOND, field.get("1.0", "end-1c"))
+                self.assertFalse(ok.instate(["disabled"]))
+                done.append(True)
+                ok.invoke()
+            except BaseException as exc:
+                errors.append(exc)
+                root.quit()
+        driver = root.after(100, drive)
+        watchdog = root.after(3000, root.quit)
+        try:
+            chosen = flow.select(root, plan)
+            if errors:
+                raise errors[0]
+            self.assertEqual(done, [True])
+            self.assertEqual(chosen, _SECOND)
+        finally:
+            root.after_cancel(driver)
+            root.after_cancel(watchdog)
+            root.destroy()
+        self.assertFalse(dst.exists(), "picker must not write while reviewing")
+        self.assertTrue(flow.recover(plan, chosen, confirmed=True))
+        with closing(sqlite3.connect((dst / "assistant.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT id FROM assistant_threads").fetchall(), [(_SECOND,)])
+        for _ in range(2):
+            service, api = self.start(dst / "assistant.sqlite")
+            try:
+                self.assertEqual([row["id"] for row in api.request("/api/assistant")["threads"]], [_SECOND])
+                self.assertEqual([m["id"] for m in api.request("/api/assistant/threads/" + _SECOND)["messages"]],
+                                 [_MSGS[1]])
+            finally:
+                service.close()
+        self.assertEqual(before, self.state(src))
+
+    @unittest.skipUnless(os.getenv("DISPLAY"), "requires real X11")
     def test_tk_selection_then_two_offline_service_lifetimes(self):
         import gc
         import tkinter as tk

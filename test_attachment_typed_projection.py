@@ -277,6 +277,33 @@ class TypedProjectionTest(unittest.TestCase):
                 self.withheld(self.see(reply(claim(truncated, (1, cell()))), rows))
                 self.assertEqual(self.see(reply(claim(unit, (1, cell()))), rows).kind, "source_excerpts")
 
+    def test_excel_original_cell_types_are_not_interchangeable(self):
+        body = ('<row r="8"><c r="A8" t="b"><v>1</v></c><c r="B8"><v>1</v></c>'
+                '<c r="C8" t="inlineStr"><is><t>1</t></is></c>'
+                '<c r="D8" t="b"><v>1</v></c><c r="E8" t="b"><v>0</v></c>'
+                '<c r="F8" t="d"><v>2027-01-04</v></c>'
+                '<c r="G8" t="inlineStr"><is><t>2027-01-04</t></is></c></row>')
+        rows = (row("raw.xlsx",packed(parts(sheet(body)))), row("raw.docx",document("Note")))
+        def at(a):
+            return (1, cell(addr=a))
+        for a, b, value in (("A8","B8","1"), ("A8","C8","1"), ("B8","C8","1"),
+                            ("F8","G8","2027-01-04")):
+            with self.subTest(a=a,b=b):
+                self.withheld(self.see(reply(claim(value, at(a), at(b))), rows))
+        same_type = self.see(reply(claim("1", at("A8"), at("D8")),
+                                   claim("0", at("E8")), status="answer"), rows)
+        self.assertEqual(same_type.kind, "source_excerpts")
+        self.assertIn("所选文字：1\n   模型所列位置：附件 1 工作表「项目」单元格 A8"
+                      "〔原始单元格类型：布尔值（1 = TRUE）〕", same_type.owner_text)
+        self.assertIn("原始单元格类型：布尔值（0 = FALSE）", same_type.owner_text)
+        self.assertNotIn("单元格 B8",same_type.owner_text)
+        self.assertNotIn("boolean", json.dumps(same_type.receipt()))
+        for pos, value, label in (("B8","1","数值（未格式化）"),("C8","1","文本"),
+                                  ("F8","2027-01-04","日期（未格式化）"),("G8","2027-01-04","文本")):
+            p = self.see(reply(claim(value, at(pos))), rows)
+            self.assertEqual(p.kind, "source_excerpts")
+            self.assertIn(f"单元格 {pos}：{value} 〔原始单元格类型：{label}〕", p.owner_text)
+
     def test_raw_numeric_or_duplicate_fields_unsalvaged_and_no_extra_results(self):
         for raw in (None, {}, '{"status":"missing","status":"answer","claims":[]}',
                     '{"status":"missing","claims":[],"extra":"SOURCE"}', '{"status":"missing","claims":NaN}',
