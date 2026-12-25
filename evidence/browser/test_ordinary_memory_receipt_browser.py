@@ -30,15 +30,45 @@ READY = re.compile(rb"^Local Assistant: http://127\.0\.0\.1:([0-9]{1,5})/  \[off
 _FRESH_DIRS = {}
 
 
-def _dir_identity(path):
+def _dir_registration(path):
+    # Same proof as before, but preserve the fixed reason when issuance fails.
     try:
         info = path.lstat()
-        if (path.is_absolute() and path.resolve(strict=True) == path
-                and stat.S_ISDIR(info.st_mode) and info.st_ino
-                and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
-            return info.st_dev, info.st_ino
+        if not path.is_absolute() or path.resolve(strict=True) != path:
+            return None, "noncanonical directory"
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None, "not a plain directory"
+        if not info.st_ino:
+            return None, "directory identity unavailable"
+        return (info.st_dev, info.st_ino), "registered"
     except (OSError, ValueError, RuntimeError):
-        pass  # Optional evidence cannot affect startup.
+        return None, "directory metadata unavailable"
+
+
+def _dir_identity(path):
+    return _dir_registration(path)[0]
+
+
+def _reaped_output_evidence(output, child):
+    """Observe only the child's original capture, never as a late grant of readiness."""
+    if child.returncode is None:
+        return "not reaped"
+    try:
+        info = os.fstat(output.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return "not inspected (type or size)"
+        output.seek(0)
+        data = output.read(4097)
+        if len(data) > 4096:
+            return "not inspected (type or size)"
+        if not data:
+            return "empty"
+        match = READY.search(data)
+        if match and 0 < int(match[1]) <= 65535:
+            return "offline marker present at reap"
+        return "other output"
+    except (OSError, ValueError):
+        return "unavailable"
 
 
 def _closed_schema_evidence(work, owned, child):
@@ -86,20 +116,20 @@ def _closed_schema_evidence(work, owned, child):
 
 @contextmanager
 def ordinary_app(work, run):
-    owned = _FRESH_DIRS.pop(work, None)
+    owned, reason = _FRESH_DIRS.pop(work, (None, "unregistered"))
     if run != 1:
-        owned = None
+        owned, reason = None, "restart"
     if owned is not None:
         try:
             (work / "ordinary.sqlite").lstat()
         except FileNotFoundError:
             pass
         except OSError:
-            owned = None
+            owned, reason = None, "preflight unavailable"
         else:
-            owned = None  # Never inspect a pre-existing database.
+            owned, reason = None, "database already existed"
     log = work / f"offline-app-{run}.log"
-    with log.open("wb") as output:
+    with log.open("w+b") as output:
         child = subprocess.Popen([sys.executable, "-B", "-u", str(ROOT / "server.py"),
                                   "--db", str(work / "ordinary.sqlite"), "--port", "0"],
                                  cwd=work, stdout=output, stderr=subprocess.STDOUT,
@@ -121,7 +151,9 @@ def ordinary_app(work, run):
                     child.kill()
                     child.wait(timeout=5)
         detail = _closed_schema_evidence(work, owned, child) if exit_code is None else "not-inspected"
-        raise AssertionError(f"ordinary offline server did not start (exit={exit_code}); cold catalog: {detail}")
+        captured = _reaped_output_evidence(output, child)
+        raise AssertionError(f"ordinary offline server did not start; output={captured}; fixture={reason} "
+                             f"(exit={exit_code}); cold catalog: {detail}")
 
 
 @contextmanager
@@ -419,7 +451,7 @@ if __name__ == "__main__":
             destinations = [work / name for name in ("narrow", "wide", "unknown", "conflict", "late-create")]
             for candidate in destinations:
                 candidate.mkdir()
-                _FRESH_DIRS[candidate] = _dir_identity(candidate)
+                _FRESH_DIRS[candidate] = _dir_registration(candidate)
             committed_delete_when_list_response_lost(browser, destinations[0], 320)
             committed_delete_when_list_response_lost(browser, destinations[1], 1440)
             unknown_delete_response_never_claims_success_or_repeats(browser, destinations[2])

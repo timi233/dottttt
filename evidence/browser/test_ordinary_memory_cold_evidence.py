@@ -2,7 +2,10 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -68,6 +71,62 @@ class ColdEvidence(unittest.TestCase):
             db.write_bytes(b"not a database; synthetic private value")
             self.assertEqual("not-inspected (catalog query unavailable)", check())
 
+    def test_original_child_output_is_bounded_redacted_and_requires_reap(self):
+        with TemporaryDirectory() as t:
+            work = Path(t).resolve()
+            capture = work / "stdout"
+            for payload, expected in (
+                    (b"", "empty"), (b"secret-dir:43219", "other output"),
+                    (b"Local Assistant: http://127.0.0.1:43219/  [offline]\r\n", "offline marker present at reap"),
+                    (b"Local Assistant: http://127.0.0.1:43219/  [local-model]\n", "other output"),
+                    (b"Local Assistant: http://127.0.0.1:99999/  [offline]\n", "other output"),
+                    (b"x" * 4097, "not inspected (type or size)")):
+                with self.subTest(expected=expected), capture.open("w+b") as output:
+                    # Actual child inherits the original output handle.
+                    child = subprocess.Popen([sys.executable, "-B", "-c",
+                        "import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))", payload.hex()],
+                        stdout=output, stderr=subprocess.STDOUT)
+                    self.assertEqual(child.wait(timeout=5), 0)
+                    with patch.object(Path, "open", side_effect=AssertionError("must not reopen path")):
+                        self.assertEqual(fixture._reaped_output_evidence(output, child), expected)
+            self.assertEqual(fixture._reaped_output_evidence(None, SimpleNamespace(returncode=None)), "not reaped")
+
+    def test_real_offline_marker_at_reap_never_turns_missed_observation_into_success(self):
+        with TemporaryDirectory() as t:
+            work = Path(t).resolve()
+            ticks = []
+            def clock():
+                if not ticks:
+                    ticks.append(True)
+                    return 0
+                # Arrange the boundary, not a real timeout: the child has printed
+                # READY but the parent has not observed it inside its poll loop.
+                limit = monotonic() + 12
+                while monotonic() < limit:
+                    if fixture.READY.search((work / "offline-app-1.log").read_bytes()):
+                        return 13
+                    sleep(.025)
+                self.fail("control child never produced its real ready marker")
+            with patch.object(fixture, "monotonic", side_effect=clock), \
+                 patch.object(sqlite3, "connect", side_effect=AssertionError("unregistered database inspection")):
+                with self.assertRaisesRegex(AssertionError, r"output=offline marker present at reap; fixture=unregistered"):
+                    with fixture.ordinary_app(work, 1):
+                        self.fail("never grant late readiness")
+            # Unmodified clock: the same actual CLI may start normally without
+            # any diagnostic capture deciding success or a duplicate request.
+            with fixture.ordinary_app(work, 2) as port:
+                self.assertEqual(fixture.DesktopClient(port).request(fixture.BASE)["memory"], [])
+
+    def test_unregistered_noncanonical_and_preexisting_remain_ineligible(self):
+        with TemporaryDirectory() as t:
+            work = Path(t).resolve()
+            plain, reason = fixture._dir_registration(work)
+            self.assertIsNotNone(plain)
+            self.assertEqual(reason, "registered")
+            self.assertEqual(fixture._dir_registration(work / ".." / work.name), (None, "noncanonical directory"))
+            self.assertEqual(fixture._dir_registration(work / "absent"), (None, "directory metadata unavailable"))
+            self.assertEqual(fixture._dir_identity(work / ".." / work.name), None)
+
     def test_warm_and_preexisting_never_acquire_cold_evidence(self):
         with TemporaryDirectory() as t:
             work = Path(t).resolve()
@@ -76,13 +135,14 @@ class ColdEvidence(unittest.TestCase):
             child = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout: 0, returncode=0)
             for run, preexisting in ((2, False), (1, True)):
                 with self.subTest(run=run):
-                    fixture._FRESH_DIRS[work] = fixture._dir_identity(work)
+                    fixture._FRESH_DIRS[work] = fixture._dir_registration(work)
                     if preexisting:
                         (work / "ordinary.sqlite").touch()
                     with patch.object(fixture.subprocess, "Popen", return_value=child) as start, \
                          patch.object(fixture, "monotonic", side_effect=[0.0, 13.0]), \
                          patch.object(sqlite3, "connect", side_effect=AssertionError("unexpected DB access")):
-                        with self.assertRaisesRegex(AssertionError, r"exit=None\); cold catalog: not-inspected \(fresh empty workspace not proved\)$"):
+                        reason = "database already existed" if preexisting else "restart"
+                        with self.assertRaisesRegex(AssertionError, rf"output=empty; fixture={reason} \(exit=None\); cold catalog: not-inspected \(fresh empty workspace not proved\)$"):
                             with fixture.ordinary_app(work, run):
                                 self.fail("must not start")
                         self.assertEqual(1, start.call_count)
