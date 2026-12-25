@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from subprocess import check_output
 from types import SimpleNamespace
+from threading import Event
 import tkinter as tk
 import unittest
 
@@ -281,14 +282,57 @@ class Recovery(roots.EnrolledConversationKernel):
                 release.connection.shutdown(socket.SHUT_RDWR)
             return original(release, reply, witness, **kwargs)
 
-        with patch.object(_PairingRelease, "write_once", first_header_missing):
-            self.assertEqual(self.wire(REDEEM_ROUTE, challenge), b"")
-        self.assertEqual(len(offers), 1)
-        self.assertEqual(offers[0][1], 0)
-        self.assertIsNotNone(offers[0][0][2])
-        self.assertEqual(self.active_rows(), [])
+        # The forced SHUT_RDWR lets the client see EOF before the
+        # server's _serve records its native handoff. Hold that exact
+        # interval to prove a stale earlier observation is not an active
+        # pairing, then sample the actual REDEEM disposition only after
+        # the request worker has finished. No extra network request.
+        reply_returned, publish, served = Event(), Event(), Event()
+        released = []
+        actual_reply, actual_serve = self.pairer._reply, self.listener_handle._serve
+
+        def held_reply(**kwargs):
+            result = actual_reply(**kwargs)
+            if kwargs["raw_target"] == REDEEM_ROUTE:
+                reply_returned.set()
+                released.append(publish.wait(3))
+            return result
+
+        def observed_serve(raw):
+            try:
+                return actual_serve(raw)
+            finally:
+                served.set()
+
+        with patch.object(self.pairer, "_reply", held_reply), patch.object(
+                self.listener_handle, "_serve", observed_serve), patch.object(
+                _PairingRelease, "write_once", first_header_missing):
+            try:
+                self.assertEqual(self.wire(REDEEM_ROUTE, challenge), b"")
+                self.assertTrue(reply_returned.wait(3), "native reply never completed")
+                self.assertEqual(len(offers), 1)
+                self.assertEqual(offers[0][1], 0)
+                self.assertIsNotNone(offers[0][0][2])
+                self.assertEqual(self.candidate(), offers[0])
+                self.assertEqual(self.active_rows(), [])
+                old = self.listener_handle.latest()
+                self.assertEqual(old.target, CLAIM_ROUTE)
+                self.assertFalse(old.candidate_committed)
+                self.assertFalse(old.pairing_committed)
+                self.assertTrue(self.listener_handle._runner.is_alive())
+                self.assertFalse(served.is_set())
+            finally:
+                publish.set()
+            self.assertTrue(served.wait(3), "native request worker did not finish")
+        self.assertEqual(released, [True])
+        self.assertTrue(self.listener_handle._runner.is_alive())
+        self.assertEqual(self.listener_handle.latest().target, REDEEM_ROUTE)
         self.assertTrue(self.listener_handle.latest().candidate_committed)
         self.assertFalse(self.listener_handle.latest().pairing_committed)
+        self.assertNotEqual(self.listener_handle.latest().handoff, "complete")
+        self.assertEqual(self.candidate(), offers[0])
+        self.assertEqual(self.active_rows(), [])
+        print("ACTUAL_EOF_BEFORE_LATEST no_cookie=1 durable_candidate=1 active_devices=0 prior_claim=1 exact_redeem_after_worker=1", flush=True)
         self.assertEqual(self.wire(REDEEM_ROUTE, challenge), b"")
         self.assertTrue(self.pairer.abandon_provisional(self.pairer._candidate, confirmed=True))
         good, cookie = self.fresh()

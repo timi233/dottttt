@@ -3200,6 +3200,12 @@ class AssistantWindow:
                     self.choose_chat_attachments(_first_confirmed=(
                         identifier, self._attachment_selection_revision, draft))
             else:
+                # The create receipt belongs to the original navigation
+                # visit. Even an A→B→A return is a newer explicit choice.
+                if self._attachment_selection_revision != visit:
+                    self.status.set("新会话已创建，保留当前会话和草稿。")
+                    self.refresh()
+                    return
                 self.activate(row_id(row))
             self.refresh()
         self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title}),

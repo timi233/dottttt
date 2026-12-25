@@ -5,8 +5,10 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from threading import Event
+from unittest.mock import patch
 
-from assistant_desktop import BASE
+from assistant_desktop import BASE, AssistantAPI
 from assistant_store import AssistantStore
 from evidence.desktop import test_ordinary_memory_native as native
 
@@ -150,3 +152,82 @@ class ChatListContinuity(unittest.TestCase):
             return False
 
         native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
+
+
+    def test_bound_new_thread_receipt_does_not_steal_later_selection(self):
+        from tkinter import simpledialog
+
+        for scenario in ("switch", "return", "unchanged"):
+            with self.subTest(scenario=scenario):
+                a, b = self.ids[35:37]
+                submitted = "新建独立会话-" + scenario
+                draft_a, draft_b = "甲未发草稿", "乙未发草稿"
+                posts, created = [], []
+                held, release = Event(), Event()
+                original = AssistantAPI.request
+                step = 0
+
+                def wire(client, path, data=None, **kwargs):
+                    reply = original(client, path, data, **kwargs)
+                    if data is not None:
+                        posts.append((path, data))
+                    if path == BASE + "/threads" and data == {"title": submitted}:
+                        created.append(reply["thread"]["id"] if "thread" in reply else reply["id"])
+                        held.set()
+                        if not release.wait(8):
+                            raise AssertionError("held create receipt was never released")
+                    return reply
+
+                def select(app, ident):
+                    self.click_row(app, next(i for i, row in enumerate(app.thread_rows)
+                                             if row["id"] == ident))
+
+                def driver(app):
+                    nonlocal step
+                    if not app.snapshot:
+                        return False
+                    if step == 0:
+                        if app.active:
+                            return False
+                        select(app, a)
+                    elif step == 1:
+                        if app.active or app.chat_id != a:
+                            return False
+                        app.compose.delete("1.0", "end")
+                        app.compose.insert("1.0", draft_a)
+                        with patch.object(simpledialog, "askstring", return_value=submitted):
+                            app.new_button.invoke()
+                    elif step == 2:
+                        if not held.is_set():
+                            return False
+                        if scenario != "unchanged":
+                            select(app, b)
+                    elif step == 3:
+                        if scenario != "unchanged":
+                            if app.chat_id != b:
+                                return False
+                            app.compose.delete("1.0", "end")
+                            app.compose.insert("1.0", draft_b)
+                            if scenario == "return":
+                                select(app, a)
+                        release.set()
+                    else:
+                        if app.active:
+                            return False
+                        new, = created
+                        self.assertIn(new, [r["id"] for r in app.thread_rows])
+                        expected = {"switch": b, "return": a, "unchanged": new}[scenario]
+                        expected_draft = {"switch": draft_b, "return": draft_a, "unchanged": ""}[scenario]
+                        self.assertEqual(app.chat_id, expected, "late creation receipt moved current selection")
+                        self.assertEqual(app.compose.get("1.0", "end-1c"), expected_draft)
+                        self.assertEqual(app.api.request(BASE + "/threads/" + new)["messages"], [])
+                        self.assertEqual(posts, [(BASE + "/threads", {"title": submitted})])
+                        return True
+                    step += 1
+                    return False
+
+                try:
+                    with patch.object(AssistantAPI, "request", wire):
+                        native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
+                finally:
+                    release.set()

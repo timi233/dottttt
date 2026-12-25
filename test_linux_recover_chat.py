@@ -36,6 +36,81 @@ class PersonalRecovery(unittest.TestCase):
         self.assertFalse(flow.recover(self.page, "nonexistent", confirmed=True))
         self.assertEqual(list(self.target.parent.iterdir()), [])
 
+    def _target_with_db_bytes(self, root, total):
+        target = root / "recovered-path"
+        extra = total - len(os.fsencode(target / flow._MAIN))
+        self.assertGreaterEqual(extra, 2)
+        remaining = extra
+        while remaining > 160:
+            root /= "d" * 159
+            remaining -= 160
+        if remaining == 1:
+            target = root / "recovered-patha"
+        elif remaining:
+            root /= "d" * (remaining - 1)
+            target = root / "recovered-path"
+        else:
+            target = root / "recovered-path"
+        target.parent.mkdir(mode=0o700, parents=True)
+        self.assertEqual(len(os.fsencode(target / flow._MAIN)), total)
+        return target
+
+    def _real_sqlite_lease_path_works(self, total):
+        # Independent actual database path (not the new target). Exercise a
+        # write transaction using the same interpreter, no product probe.
+        witness = self._target_with_db_bytes(self.home / f"witness-{total}", total)
+        witness.mkdir(mode=0o700)
+        lease = witness / (flow._MAIN + ".service-lock")
+        try:
+            with closing(sqlite3.connect(lease, isolation_level=None)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE witness(value INTEGER)")
+                db.execute("INSERT INTO witness VALUES(1)")
+                db.commit()
+                self.assertEqual(db.execute("SELECT value FROM witness").fetchall(), [(1,)])
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CANTOPEN:
+                raise
+            return False
+        return True
+
+    def test_runtime_rejects_overlong_destination_without_publishing(self):
+        # A stock VFS rejects the lease path at 492 main bytes. Pick a
+        # demonstrably rejected path at runtime rather than hard-coding a
+        # product cutoff; standard Linux PATH_MAX permits these fixtures.
+        total = next((n for n in (492, 1024, 2048, 3000)
+                      if not self._real_sqlite_lease_path_works(n)), None)
+        self.assertIsNotNone(total, "fixture did not reach SQLite native path refusal")
+        target = self._target_with_db_bytes(self.home / "overlong", total)
+        before = self.state(self.source)
+        plan = flow.inspect(self.source, target)
+        self.assertFalse(flow.recover(plan, _SECOND, confirmed=True))
+        self.assertFalse(target.exists())
+        self.assertEqual(list(target.parent.iterdir()), [])
+        self.assertEqual(before, self.state(self.source))
+
+    def test_near_lease_boundary_recovery_can_reopen_the_original_chat(self):
+        total = next((n for n in (491, 480, 440, 350, 250)
+                      if self._real_sqlite_lease_path_works(n)), None)
+        self.assertIsNotNone(total)
+        target = self._target_with_db_bytes(self.home / "near-boundary", total)
+        before = self.state(self.source)
+        with patch.object(flow, "_probe_recovery_path", side_effect=AssertionError("probe before consent")):
+            plan = flow.inspect(self.source, target)
+            self.assertFalse(flow.recover(plan, _SECOND, confirmed=False))
+            self.assertFalse(flow.recover(plan, "unknown-id", confirmed=True))
+        self.assertEqual(list(target.parent.iterdir()), [])
+        self.assertTrue(flow.recover(plan, _SECOND, confirmed=True))
+        for _ in range(2):
+            service, api = self.start(target / flow._MAIN)
+            try:
+                self.assertEqual([r["id"] for r in api.request("/api/assistant")["threads"]], [_SECOND])
+                self.assertEqual([m["id"] for m in api.request("/api/assistant/threads/" + _SECOND)["messages"]],
+                                 [_MSGS[1]])
+            finally:
+                service.close()
+        self.assertEqual(before, self.state(self.source))
+
     def test_changed_source_and_changed_destination_parent_are_refused(self):
         (self.source.parent / "assistant.sqlite-wal").write_text("never open")
         self.assertFalse(self.copy(confirmed=True))

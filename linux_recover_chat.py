@@ -10,6 +10,7 @@ import re
 import sqlite3
 import stat
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
@@ -192,6 +193,48 @@ def _publish(parent, stage, target):
         raise OSError(ctypes.get_errno(), "未发布")
 
 
+def _probe_recovery_path(target, check):
+    """Test this Python's SQLite filename budget using only synthetic scratch.
+
+    The ordinary Workbench opens a separate SQLite service-lock database,
+    which has a longer pathname than assistant.sqlite and its own journal.
+    A filesystem can accept our FD-based publish even if SQLite cannot
+    reopen it. Probe at least that many encoded pathname bytes, using the
+    same default VFS and an actual rollback-journal transaction. No arbitrary
+    SQLite length constant, no SQLite data open of the source or target.
+    """
+    required = len(os.fsencode(target / (_MAIN + ".service-lock")))
+    with TemporaryDirectory(prefix="dottttt-recovery-path-", dir="/tmp") as scratch:
+        parent = Path(scratch).resolve(strict=True)
+        base = "probe.sqlite"
+        minimum = len(os.fsencode(parent / base))
+        total = max(required, minimum)
+        # Bound the synthetic allocation by the scratch filesystem's path
+        # capability including the associated journal; this is not a
+        # hard-coded SQLite VFS limit and does not inspect the destination.
+        bound = os.pathconf(parent, "PC_PATH_MAX")
+        _require(0 < bound and total + len("-journal") < bound)
+        extra = total - minimum
+        while extra > 160:
+            check()
+            parent /= "d" * 159
+            parent.mkdir(mode=0o700)
+            extra -= 160
+        probe = parent / ("p" * extra + base)
+        _require(len(os.fsencode(probe)) == total)
+        probe.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(probe.as_uri() + "?mode=rw", uri=True,
+                                     isolation_level=None, timeout=0)) as db:
+            _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE path_probe(value INTEGER)")
+            db.execute("INSERT INTO path_probe VALUES(1)")
+            _require(probe.with_name(probe.name + "-journal").is_file())
+            db.commit()
+            _require(db.execute("SELECT value FROM path_probe").fetchall() == [(1,)])
+        check()
+
+
 def _save(plan, data, check_source):
     check = _timer()
     with _parent(plan.target) as parent:
@@ -246,6 +289,7 @@ def recover(plan, ident, *, confirmed=False):
                 (t,) = rows.threads
                 _require((t.id, t.title, t.created_at, len(rows.messages)) ==
                          (row.id, row.title, row.created_at, row.message_count))
+            _probe_recovery_path(plan.target, check)
             output = _clean_copy(rows, check)
             review()
             _save(plan, output, review)
@@ -390,7 +434,8 @@ def main(argv=None):
         messagebox.showinfo("已取回一段聊天", f"新工作区：{plan.target}\n未启动服务。", parent=root)
         return 0
     except (*_ERRORS, tk.TclError):
-        messagebox.showerror("未确认恢复成功", "请保留原件和可能的暂存目录，不要启动未确认的副本。", parent=root)
+        messagebox.showerror("未确认恢复成功", "请保留原件和可能的暂存目录，不要启动未确认的副本。"
+                             "若新目录路径过长，请改用更短的私有目录并重新核对确认。", parent=root)
         return 2
     finally:
         root.destroy()
