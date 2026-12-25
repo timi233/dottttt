@@ -24,7 +24,7 @@ _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
      "6fb1a67bb9ce4282b1be6ea0d6dab2c37394c06a5f1a773aef4b7a6c32d4f64e", "cors", "script"),
     (Action.ENROLLED_PAIR_STYLE, "mobile_first_party_pair.css", "text/css",
-     "e6087e2ee02e3f2308e7e9a93707c1c62a7c3d035416a07b0668f027bbf1d937", "no-cors", "style"),
+     "615d6985f53100e9d15baf6e35c8afd2baa780c21299387f285e78219538b7ae", "no-cors", "style"),
 )
 
 

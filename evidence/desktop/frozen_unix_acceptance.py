@@ -11,6 +11,7 @@ Optional managed-Linux DOTTTTT_TEST_FONT_DIR selects an existing trusted
 TTF fixture using a private fontconfig file. No real profile used.
 """
 import argparse
+from collections import deque
 from contextlib import closing, contextmanager
 import ctypes
 from hashlib import sha256
@@ -483,12 +484,85 @@ def macos_archive_distribution_boundary(bundle, scripts, modules):
         for name in toc:
             checked(name)
 
-    def fail(error):
-        raise error
+    # The installed, disposable .app may have relative Frameworks/Resources
+    # cross-links and nested framework Versions/Current links (PyInstaller
+    # 6.16). A neutral name must not hide an alias outside the reviewed bundle.
+    # Inventory only actual entries and their metadata; do not follow symlinks
+    # or open file contents. This is a sealed-build QA snapshot, not a live
+    # hostile-mutation lock or a detector of arbitrary renamed/copied bytes.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    nodes, links, regular = {(): "directory"}, {}, {}
 
-    for _, dirs, files in os.walk(bundle, followlinks=False, onerror=fail):
-        for name in (*dirs, *files):
-            checked(name)
+    def inventory(fd, relative):
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                name = entry.name
+                checked(name)
+                path = relative + (name,)
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    # Read the link's own text, never stat its target.
+                    links[path] = os.readlink(name, dir_fd=fd)
+                    nodes[path] = "link"
+                elif stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, flags, dir_fd=fd)
+                    try:
+                        require(os.path.samestat(info, os.fstat(child)),
+                                "bundle directory changed during archive exclusion check")
+                        nodes[path] = "directory"
+                        inventory(child, path)
+                    finally:
+                        os.close(child)
+                elif stat.S_ISREG(info.st_mode):
+                    nodes[path] = "file"
+                    key = (info.st_dev, info.st_ino)
+                    require(info.st_ino and info.st_nlink > 0, "unproved bundle file identity")
+                    # Count every real in-bundle hardlink name. An outside
+                    # name for the same inode is not an isolated installed copy.
+                    link_count, seen = regular.get(key, (info.st_nlink, 0))
+                    require(link_count == info.st_nlink, "bundle link count changed during inventory")
+                    regular[key] = (link_count, seen + 1)
+                else:
+                    raise RuntimeError("nonregular bundle entry in archive exclusion check")
+
+    root = os.open(bundle, flags)
+    try:
+        inventory(root, ())
+    finally:
+        os.close(root)
+    require(all(count == seen for count, seen in regular.values()),
+            "bundle hardlink leaves the installed package")
+
+    def resolve_alias(path):
+        # Resolve from the real scanned bundle root, entirely in memory. In
+        # particular, link/.. is relative to the resolved directory, not a
+        # lexical normalization of the original spelling. No external lstat,
+        # realpath, directory scan or file read can be triggered by a target.
+        here, todo, hops = (), deque(path), 0
+        while todo:
+            require(nodes[here] == "directory", "bundle alias traverses a non-directory")
+            part = todo.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                require(bool(here), "bundle alias leaves the installed package")
+                here = here[:-1]
+                continue
+            candidate = here + (part,)
+            kind = nodes.get(candidate)
+            require(kind is not None, "bundle alias points to an absent entry")
+            if kind == "link":
+                target = links[candidate]
+                require(target and not target.startswith("/"),
+                        "bundle alias leaves relative package closure")
+                hops += 1
+                require(hops <= 40, "bundle alias contains a cycle or excessive link depth")
+                todo.extendleft(reversed(target.split("/")))
+            else:
+                here = candidate
+
+    for path in links:
+        resolve_alias(path)
 
 
 def verify_macos_archive_distribution(binary):

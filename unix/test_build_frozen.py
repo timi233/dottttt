@@ -1,4 +1,5 @@
 """Focused, local-only checks for the Unix frozen packaging contract."""
+import os
 from pathlib import Path
 import plistlib
 import sys
@@ -112,6 +113,119 @@ class FrozenBuildTests(unittest.TestCase):
                     check(bundle, scripts, modules)
             finally:
                 loose.unlink()
+
+    def archive_gate_fixture(self):
+        from evidence.desktop.frozen_unix_acceptance import macos_archive_distribution_boundary as check
+        _, _, hidden, _ = builder.take_sources(builder.ROOT, target="darwin")
+        bundle, _, runtime, resources = self.layout("darwin")
+        scripts, modules = {builder.ENTRY: ()}, dict.fromkeys(hidden)
+        return bundle, runtime, resources, lambda: check(bundle, scripts, modules)
+
+    def test_macos_archive_boundary_rejects_disguised_external_file_and_directory_aliases(self):
+        bundle, runtime, resources, check = self.archive_gate_fixture()
+        outside = self.home / "qa-candidate"
+        outside.mkdir()
+        helper = outside / "macos_archive_capability_writer"
+        helper.write_bytes(b"synthetic dormant helper, not executable")
+        for name, target, directory in (
+                ("normal-dylib", helper, False),            # absolute file
+                ("ordinary-data", os.path.relpath(outside, runtime), True),  # relative directory
+                ("relative-binary", os.path.relpath(helper, resources), False),
+        ):
+            with self.subTest(alias=name):
+                parent = resources if name == "relative-binary" else runtime
+                link = parent / name
+                link.symlink_to(target, target_is_directory=directory)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "bundle alias leaves"):
+                        check()
+                finally:
+                    link.unlink()
+        # Path spelling can look internal, while link/.. is relative to
+        # the link's real directory. Check expansion, never lexical normpath.
+        top_alias, escape = runtime / "package-root", runtime / "apparently-local"
+        top_alias.symlink_to("../..", target_is_directory=True)
+        escape.symlink_to("package-root/../qa-candidate/macos_archive_capability_writer")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "bundle alias leaves"):
+                check()
+        finally:
+            escape.unlink(); top_alias.unlink()
+        self.assertEqual(helper.read_bytes(), b"synthetic dormant helper, not executable")
+
+    def test_macos_archive_boundary_resolves_only_internal_alias_chains(self):
+        bundle, runtime, resources, check = self.archive_gate_fixture()
+        framework = runtime / "Python.framework"
+        version = framework / "Versions" / "3.12"
+        version.mkdir(parents=True)
+        (version / "Python").write_bytes(b"ordinary synthetic framework")
+        (version / "Resources").mkdir()
+        (version / "Resources" / "Info.plist").write_bytes(b"ordinary metadata")
+        (framework / "Versions" / "Current").symlink_to("3.12", target_is_directory=True)
+        (framework / "Python").symlink_to("Versions/Current/Python")
+        (framework / "Resources").symlink_to("Versions/Current/Resources", target_is_directory=True)
+        (runtime / "Python").symlink_to("Python.framework/Python")
+        (resources / "framework-info").symlink_to("../Frameworks/Python.framework/Resources/Info.plist")
+        (runtime / "version-alias").symlink_to("Python.framework/Versions/Current/../3.12/Python")
+        # Standard cross-links in the documented PyInstaller-style layout.
+        # Observe actual opens: this gate visits directories only (all
+        # descriptor-relative, O_NOFOLLOW after the owned bundle root), not
+        # the original file, aliased data or any executable content.
+        real_open, opened = os.open, []
+        def observe_open(path, flags, *args, **kwargs):
+            opened.append((path, flags, kwargs.get("dir_fd")))
+            return real_open(path, flags, *args, **kwargs)
+        with patch.object(os, "open", side_effect=observe_open), \
+             patch.object(Path, "read_bytes", side_effect=AssertionError("no package file content")), \
+             patch.object(Path, "resolve", side_effect=AssertionError("no alias target resolution")):
+            check()
+        self.assertEqual((opened[0][0], opened[0][2]), (bundle, None))
+        mandatory = os.O_DIRECTORY | os.O_NOFOLLOW
+        self.assertTrue(all(flags & mandatory == mandatory for _, flags, _ in opened))
+        self.assertTrue(all(type(child) is str and "/" not in child and parent is not None
+                            for child, _, parent in opened[1:]))
+        for name, target in (("missing", "absent"), ("self-cycle", "self-cycle"),
+                             ("invalid-traversal", "Python/.."),
+                             ("absolute-internal", str(version / "Python"))):
+            with self.subTest(alias=name):
+                link = runtime / name
+                link.symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "bundle alias"):
+                        check()
+                finally:
+                    link.unlink()
+        left, right = runtime / "left", runtime / "right"
+        left.symlink_to("right"); right.symlink_to("left")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "bundle alias"):
+                check()
+        finally:
+            left.unlink(); right.unlink()
+        check()
+
+    def test_macos_archive_boundary_rejects_external_hardlink_and_nonregular_entries(self):
+        bundle, runtime, _, check = self.archive_gate_fixture()
+        outside = self.home / "macos_archive_writer_helper"
+        outside.write_bytes(b"synthetic dormant fixture")
+        alias = runtime / "neutral-helper"
+        os.link(outside, alias)
+        with self.assertRaisesRegex(RuntimeError, "bundle hardlink leaves"):
+            check()
+        self.assertEqual(outside.read_bytes(), b"synthetic dormant fixture")
+        alias.unlink()
+        original = runtime / "ordinary-native-library"
+        original.write_bytes(b"ordinary synthetic dependency")
+        os.link(original, alias)
+        check()  # Both paths of the same inode are accounted for in the bundle.
+        alias.unlink()
+        fifo = runtime / "not-a-package-file"
+        os.mkfifo(fifo)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "nonregular bundle entry"):
+                check()
+        finally:
+            fifo.unlink()
 
     def test_linux_resources_require_exact_set_and_original_bytes(self):
         top, exe, runtime, resources = self.layout("linux")

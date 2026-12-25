@@ -138,6 +138,26 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertEqual((bad.kind,bad.receipt()["groups"]),("unavailable",[]))
         self.assertNotIn("ELM-39",bad.owner_text)
 
+    def test_distinct_model_claim_groups_require_disjoint_physical_spans(self):
+        text="Pressure: Cedar 85 kPa ; Spare: Willow 17"
+        rows=(row("label.txt",(text+"\n").encode()),
+              row("label.docx",document(text)),
+              row("label.xlsx",packed(parts(sheet(xml(text))))))
+        for slot,loc in ((1,line(1)),(2,word(1)),(3,cell())):
+            for status in ("answer","conflict"):
+                with self.subTest(slot=slot,status=status):
+                    overlap=self.see(reply(claim("Cedar 85",(slot,loc)),claim("85 kPa",(slot,loc)),
+                                           claim("Willow 17",(1,line(1))),status=status),rows)
+                    self.assertEqual((overlap.kind,overlap.receipt()["groups"]),("unavailable",[]))
+                    self.assertNotIn("Cedar",overlap.owner_text)
+                    self.assertNotIn("Willow",overlap.owner_text)
+        disjoint=self.see(reply(claim("Cedar 85",(1,line(1)),(3,cell())),
+                                claim("85 kPa",(2,word(1))),claim("Willow 17",(3,cell())),
+                                status="conflict"),rows)
+        self.assertEqual(disjoint.kind,"source_excerpts")
+        self.assertEqual([len(g) for g in disjoint.receipt()["groups"]],[2,1,1])
+        self.assertIn(text,disjoint.owner_text)
+
     def test_missing_is_not_absence_and_binds_to_question_and_order(self):
         raw = reply(status="missing")
         card = self.see(raw)

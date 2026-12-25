@@ -32,3 +32,7 @@ body{margin:0}
 .pair-footer details[open] summary::before{content:"▾"}
 :focus-visible{outline:3px solid #2c7655;outline-offset:3px}
 @media(min-width:740px){.pair-shell{padding-top:46px}.pair-card{padding:22px}.pair-heading{margin-bottom:22px}}
+
+/* Ambiguous redeem: checking an existing session is the first explicit action. */
+.pair-card .pair-recovery-link{display:flex;align-items:center;justify-content:center;min-height:46px;margin:0 0 14px;padding:8px 12px;border:1px solid #285942;border-radius:11px;background:#285942;color:white;font-size:.91rem;font-weight:700;text-decoration:none;touch-action:manipulation}
+.pair-invite-fallback #claim-action:not(:disabled){background:#f0f5ee;color:#355846}

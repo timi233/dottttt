@@ -20,6 +20,8 @@ const redeemButton = el('redeem-action');
 const resetButton = el('reset-action');
 const clearInvalid = el('clear-invalid-action');
 const feedback = el('pair-status');
+const openChat = el('open-chat');
+const footer = openChat.parentElement;
 const secureLink = window.isSecureContext && location.protocol === 'https:' && location.pathname === PAIR;
 // Pairing is not useful if the same browser cannot open first-party chat.
 // Keep these required capabilities aligned with mobile_first_party_phone.mjs.
@@ -37,7 +39,18 @@ let current = null;
 let hidden = false;
 
 const say = (text) => { feedback.textContent = text; };
-function showInvite(message = '', focus = false, offerClear = false) {
+// Only change the existing, fixed same-origin navigation affordance. A lost
+// redeem receipt neither proves a cookie nor licenses a new invitation.
+// The user can first check continuation and still choose to pair again.
+function preferContinuation(prefer) {
+  if (prefer) {
+    if (openChat.parentElement === footer) form.before(openChat);
+  } else if (openChat.parentElement !== footer) footer.prepend(openChat);
+  openChat.textContent = prefer ? '先检查续聊状态' : '已经配对？打开续聊';
+  openChat.classList.toggle('pair-recovery-link', prefer);
+  form.classList.toggle('pair-invite-fallback', prefer);
+}
+function showInvite(message = '', focus = false, offerClear = false, preferChat = false) {
   clearTimeout(expiryTimer);
   expiryTimer = null;
   claim = null;
@@ -50,6 +63,7 @@ function showInvite(message = '', focus = false, offerClear = false) {
   invite.disabled = claimButton.disabled = !secure || hidden;
   redeemButton.disabled = resetButton.disabled = true;
   clearInvalid.hidden = clearInvalid.disabled = !secure || hidden || !offerClear;
+  preferContinuation(preferChat);
   say(message);
   if (focus && !invite.disabled) invite.focus();
 }
@@ -127,6 +141,8 @@ form.addEventListener('submit', async (event) => {
     showInvite('请粘贴电脑生成的完整邀请串，不是六位配对码。', true);
     return;
   }
+  // A new invitation is an explicit alternative, not an automatic replay.
+  preferContinuation(false);
   invite.disabled = claimButton.disabled = clearInvalid.disabled = true;
   say('正在向电脑核对邀请…');
   claimWall = Date.now();
@@ -150,6 +166,7 @@ form.addEventListener('submit', async (event) => {
 redeemButton.addEventListener('click', async () => {
   if (!secure || hidden || current || claim === null) return;
   if (remaining() <= 0) return expireComparison();
+  const ownedFocus = document.activeElement === redeemButton;
   redeemButton.disabled = resetButton.disabled = true;
   say('正在查看电脑是否已确认…');
   const {state, result} = await request(REDEEM, {claim});
@@ -169,7 +186,13 @@ redeemButton.addEventListener('click', async () => {
     redeemButton.focus();
     return;
   }
-  showInvite('未能确认配对结果。先打开续聊看看；如未配对，请用新邀请。', true);
+  const focused = document.activeElement;
+  const followControl = focused === openChat ||
+    ownedFocus && (focused === redeemButton || focused === document.body);
+  showInvite('未能确认配对结果。先检查续聊状态；若还不能续聊，请在电脑核对或使用新邀请。', false, false, true);
+  // Do not pull the keyboard onto a new invitation, or steal focus from
+  // help the user chose while the network request was pending.
+  if (followControl && !document.hidden) openChat.focus();
 });
 
 resetButton.addEventListener('click', () => {

@@ -7,6 +7,7 @@ case "${1:-relay-draft}" in
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
+  reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
@@ -20,10 +21,13 @@ case "${1:-relay-draft}" in
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   fresh-followup) module=evidence.mobile.test_fresh_followup_webkit ;;
   first-draft-return) module=evidence.mobile.test_first_draft_return_webkit ;;
+  pair-recovery-navigation) module=evidence.mobile.test_pair_recovery_navigation_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;
   native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;
+  current-ordinary-boundary) module=evidence.desktop.check_current_ordinary_storage_boundary ;;
+  supplied-text-reader) module=test_macos_archive_supplied_text_view_candidate ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   slow-create-receipt) module=evidence.browser.check_slow_create_receipt_webkit ;;

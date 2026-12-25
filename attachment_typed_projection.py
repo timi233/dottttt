@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from attachment_model_projection import _excerpt_card, _whole
+from attachment_model_projection import _excerpt_card, _reserve_span, _whole
 from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
 
 _MAX_REPLY = 16384
@@ -146,7 +146,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                                    "模型没有找到有出处的候选答案。这不代表所选原件中没有答案。", scope)
         _check((2 if status == "conflict" else 1) <= len(claims) <= 8)
         units = {(src.slot, u.locator): u.literal for src in sources for u in src.units}
-        cited, values, groups, selections = set(), set(), [], []
+        cited, values, groups, selections, occupied = set(), set(), [], [], {}
         for claim in claims:
             _keys(claim, "value", "citations")
             candidate, refs = claim["value"], claim["citations"]
@@ -160,6 +160,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                 key = _key(citation)
                 _check(key in units and key not in seen)
                 start, end, quoted = _locate(units[key], candidate)
+                _check(_reserve_span(occupied, key, start, end))
                 _check(selected_literal is None or selected_literal == quoted)
                 selected_literal = quoted
                 group.append(_Anchor(*key, start, end))

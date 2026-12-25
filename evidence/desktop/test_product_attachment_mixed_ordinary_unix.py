@@ -336,6 +336,91 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
     def test_text_excerpts_keep_literal_selection_and_physical_group_associations(self):
         self.check_grouped_source_spans(typed=False)
 
+    def check_rejected_grounding(self, *, typed):
+        # Deliberately wrong, fixed response over new synthetic originals.
+        # One approved real loopback request, no model invocation. The first
+        # case mixes physically valid wrong-field records and a contrary
+        # actual field; the second counts one physical span as two claims.
+        if typed:
+            value="Glaze: Marigold 26 mm ; Spare: Flint 97"
+            self.stage_files((("sizes.txt",b"Packing note only\n",[]),
+                              ("sizes.docx",document(value),[]),
+                              ("sizes.xlsx",packed(parts(sheet(cell_row("Flint 97")))),[])))
+            self.question="Which selected measurements can be checked against the records?"
+            ref={"slot":2,"locator":paragraph(1)}
+            claims=[{"value":"Marigold 26","citations":[ref]},
+                    {"value":"26 mm","citations":[ref]},
+                    {"value":"Flint 97","citations":[{"slot":3,"locator":cell("项目","G19")}]}]
+            proposal={"status":"conflict","claims":claims}
+            forbidden=("Marigold 26","26 mm","Flint 97")
+        else:
+            records=("Dock seal: Flint 38\nDispatch seal: Pear 19",
+                     "Dispatch seal: Pear 19\nDock seal: Flint 38",
+                     "Dock seal: Cedar 61")
+            self.stage_files(tuple(("seals.txt",(x+"\n").encode(),[]) for x in records))
+            self.question='What is "Dock seal" in the attachments?'
+            self.ordinary_mode="literal-fields"
+            proposal={"status":"answer","claims":[{"value":"Pear 19","citations":[
+                {"slot":1,"line":2},{"slot":2,"line":1}]}]}
+            forbidden=("Pear 19","Flint 38","Cedar 61")
+        inner=json.dumps(proposal,ensure_ascii=False,separators=(",",":"))
+        self.response.write_text(json.dumps({"model":MODEL,"choices":[{"finish_reason":"stop",
+            "message":{"role":"assistant","content":inner}}]}),encoding="utf-8")
+
+        def visible(app):
+            entry=app._product_attachment_entry
+            text=entry.reader.get("1.0","end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertEqual(len(self.posts()),1)
+            self.assertIn("无法用本次原件核实其依据",text)
+            self.assertIn("不会自动重发",text)
+            self.assertNotIn("原文片段 · 未形成结论",text)
+            self.assertNotIn("逐份核对的原文字段",text)
+            for value in (*forbidden,inner):
+                self.assertNotIn(value,text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertEqual(self.attempts(),[(self.task,"withheld")])
+            self.assertEqual(app.api.task(self.task)["result"],self.ordinary_result)
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,visible)
+        before=self.posts()
+        self.assertEqual(len(before),1)
+        logical=json.loads(json.loads(before[0][1])["messages"][1]["content"])
+        self.assertEqual(logical["question"],self.question)
+        self.assertEqual([row["slot"] for row in logical["originals"]],[1,2,3])
+        reads=list(self.reads)
+        self.assertTrue(reads and all(x==(True,self.task) for x in reads))
+        def select(app):
+            if app.chat_id!=self.thread:
+                app.activate(self.thread)
+                return False
+            return True
+        def prior(app):
+            entry=app._product_attachment_entry
+            if entry.reader is None:
+                return False
+            text=entry.reader.get("1.0","end-1c")
+            self.assertIn("未形成可核对的结论",text)
+            self.assertIn("仅查看状态",text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            for value in (*forbidden,inner):
+                self.assertNotIn(value,text)
+            return True
+        self.approved=False
+        self.drive(select,self.history,self.open_card,prior)
+        self.assertEqual(self.posts(),before)
+        self.assertEqual(self.reads,reads)
+        self.assertEqual(self.attempts(),[(self.task,"withheld")])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertNotIn(inner,"\n".join(db.iterdump()))
+
+    def test_exact_text_field_rejects_wrong_entity_and_incomplete_source_set(self):
+        self.check_rejected_grounding(typed=False)
+
+    def test_mixed_reply_does_not_duplicate_overlapping_physical_claims(self):
+        self.check_rejected_grounding(typed=True)
+
     def test_mixed_batch_through_native_click_real_post_and_same_thread_restart(self):
         self.check_mixed()
 

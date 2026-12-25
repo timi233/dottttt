@@ -237,12 +237,15 @@ class AttachmentProjection(unittest.TestCase):
 
     def test_field_claim_cannot_choose_wrong_entity_or_drop_qualifier(self):
         records = ["North code: Amber\nSouth code: Green"] * 2
-        for q,v,r in [('What is "South code" in the attachments?', "Amber", 1),
-                      ('What is "North code" in the attachments for the most recent inspection?', "Amber", 1),
-                      ('What is the code for North?', "Amber", 1),
-                      ('查原文字段：North code、South code', "Green", 2)]:
+        for q,v,r,kind in [('What is "South code" in the attachments?', "Amber", 1,"unavailable"),
+                      ('What is "North code" in the attachments for the most recent inspection?', "Amber", 1,"source_excerpts"),
+                      ('What is the code for North?', "Amber", 1,"source_excerpts"),
+                      ('查原文字段：North code、South code', "Green", 2,"source_excerpts")]:
             card = self.explicit(q, records, reply(claim(v, (1,r), (2,r))))
-            self.assertEqual(card.kind, "source_excerpts")
+            self.assertEqual(card.kind, kind)
+            if kind=="unavailable":
+                self.assertEqual(card.receipt()["groups"],[])
+                self.assertNotIn(v,card.owner_text)
             self.assertNotIn("原文记录的值为", card.owner_text)
             self.assertNotIn("「"+v+"」", card.owner_text)
 
@@ -252,8 +255,62 @@ class AttachmentProjection(unittest.TestCase):
                              (["北架编号: H3", "南架编号: H3"], ((1,1),(2,1))),
                              (["北架编号: H3", "北架编号: H3\n北架编号: T4"], ((1,1),(2,1)))]:
             card=self.explicit(q,records,reply(claim("H3",*refs)))
-            self.assertEqual(card.kind,"source_excerpts")
-            self.assertNotIn("「H3」",card.owner_text)
+            self.assertEqual((card.kind,card.receipt()["groups"]),("unavailable",[]))
+            self.assertNotIn("H3",card.owner_text)
+
+    def test_explicit_single_field_never_falls_back_to_known_wrong_or_partial_claim(self):
+        q='What is "Receiving seal" in the attachments?'
+        records=["Receiving seal: Flint 38\nDispatch seal: Pear 19",
+                 "Dispatch seal: Pear 19\nReceiving seal: Flint 38",
+                 "Receiving seal: Flint 38"]
+        for candidate in (
+            reply(claim("Pear 19",(1,2),(2,1))),  # literal, wrong field
+            reply(claim("Flint",(1,1),(2,2),(3,1))),  # incomplete full field
+            reply(claim("Flint 38",(1,1),(2,2))),  # missing independently pinned original
+            reply(claim("Flint 38",(1,1)),claim("Pear 19",(2,1)),status="conflict"),
+        ):
+            card=self.explicit(q,records,candidate)
+            self.assertEqual((card.kind,card.receipt()["groups"]),("unavailable",[]))
+            self.assertNotIn("Pear 19",card.owner_text)
+            self.assertNotIn("Flint 38",card.owner_text)
+        exact=self.explicit(q,records,reply(claim("Flint 38",(1,1),(2,2),(3,1))))
+        self.assertEqual(exact.kind,"literal_field_agreement")
+        self.assertIn("原文记录的值为「Flint 38」",exact.owner_text)
+        self.assertEqual(len(exact.receipt()["groups"][0]),3)
+
+    def test_explicit_field_true_conflict_or_missing_sibling_is_not_a_model_result(self):
+        q="查原文字段：封签号"
+        contradict=["封签号: CEDAR 61","封签号: IRIS 73","封签号: CEDAR 61"]
+        for raw in (reply(claim("CEDAR 61",(1,1),(3,1))),
+                    reply(claim("CEDAR 61",(1,1),(3,1)),claim("IRIS 73",(2,1)),status="conflict")):
+            p=self.explicit(q,contradict,raw)
+            self.assertEqual((p.kind,p.receipt()["groups"]),("unavailable",[]))
+            self.assertNotIn("CEDAR 61",p.owner_text)
+            self.assertNotIn("IRIS 73",p.owner_text)
+        missing=self.explicit(q,["封签号: CEDAR 61","其他标签: CEDAR 61"],
+                              reply(claim("CEDAR 61",(1,1),(2,1))))
+        self.assertEqual(missing.kind,"unavailable")
+        no_candidate=self.explicit(q,contradict,reply(status="missing"))
+        self.assertEqual(no_candidate.kind,"candidate_insufficient")
+        self.assertIn("不代表",no_candidate.owner_text)
+
+    def test_same_physical_span_cannot_be_presented_as_distinct_model_claims(self):
+        text="Gauge: Indigo 74 kPa ; Backup: Silver 29"
+        other="Auxiliary: Indigo 74 kPa"
+        q="Locate the selected phrases for manual checking."
+        for status in ("answer","conflict"):
+            bad=self.explicit(q,[text,other],reply(
+                claim("Indigo 74", (1,1),(2,1)),
+                claim("74 kPa", (2,1)),claim("Silver 29",(1,1)),status=status))
+            self.assertEqual((bad.kind,bad.receipt()["groups"]),("unavailable",[]))
+            self.assertNotIn("Indigo",bad.owner_text)
+            self.assertNotIn("Silver",bad.owner_text)
+        good=self.explicit(q,[text,other],reply(
+            claim("Indigo 74",(1,1)),claim("74 kPa",(2,1)),claim("Silver 29",(1,1)),status="conflict"))
+        self.assertEqual(good.kind,"source_excerpts")
+        self.assertEqual([len(g) for g in good.receipt()["groups"]],[1,1,1])
+        self.assertIn(text,good.owner_text)
+        self.assertIn(other,good.owner_text)
 
     def test_two_different_entities_do_not_become_a_conflict_via_model_status(self):
         claims = (claim("Amber", (1,1)), claim("Green",(2,1)))

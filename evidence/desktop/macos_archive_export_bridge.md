@@ -85,3 +85,23 @@ do not verify Foundation, Security.framework, code signing, APFS, ACLs, a signed
 app, an audit-token/peer identity boundary, or a user's Mac. Native positive and wrong-identity
 tests must both execute in the ordinary disposable hosted gate before
 considering even this candidate validated on macOS. No user testing is implied.
+
+## Installed packaging exclusion is a separate QA guard
+
+The exact 489ad06 hosted source run (159544800584) passed the signed
+synthetic metadata/timeout/early-close controls; the frozen run (159544800055)
+reported native arm64 Aqua, three offline lifetimes and experimental-member
+absence. Neither job installed or authorized an archive helper. The frozen
+archive-name check now also requires package-local link closure: every real
+member is inventoried without opening file contents or following symlinks;
+relative alias chains must resolve entirely within that inventory, and every
+regular hardlink name must be accounted for inside the installed bundle.
+This admits the [documented PyInstaller 6.16.0 Resources/Frameworks cross-links](https://pyinstaller.org/en/v6.16.0/usage.html)
+and standard internal framework links, but rejects outside, dangling,
+nonterminating, or nonregular targets even when an alias has a neutral name.
+The portable temporary-bundle controls are not a native installed acceptance
+until routine Mac QA runs this revised guard. The staged source allowlist,
+CArchive/PYZ name checks and independent native code-signing/peer/custody
+requirements remain. A metadata/name snapshot cannot identify all arbitrary
+renamed byte copies, prove a release signature, or prevent hostile mutation
+after the snapshot. These tests do not activate or package the writer.

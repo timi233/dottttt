@@ -108,6 +108,18 @@ def _anchor(row, value, document):
     return result
 
 
+def _reserve_span(occupied, source_unit, start, end):
+    # Two distinct claim groups cannot use overlapping bytes at the same
+    # physical position as independent evidence. Separate slots/units (even
+    # byte-identical ones) and disjoint spans in one unit remain distinguishable.
+    spans = occupied.setdefault(source_unit, [])
+    if any(start < previous_end and previous_start < end
+           for previous_start, previous_end in spans):
+        return False
+    spans.append((start, end))
+    return True
+
+
 def _excerpt_card(quotes, selections):
     """Literal positions, NOT model propositions, entity matches or verdicts.
 
@@ -125,28 +137,30 @@ def _excerpt_card(quotes, selections):
     return "\n".join(lines)
 
 
-def _field_agreement(question, docs, originals):
+def _exact_owner_field(question):
     # Only parse the entire OWNER question using the product's existing explicit
     # field command / lookup grammar. No inferred field, entity or qualifier,
     # and never take the field name from the model or from an original.
-    # Newly admitted TAB questions can show excerpts, but cannot silently
-    # acquire the stronger explicit whole-field agreement interpretation.
+    # Admitted TAB/qualified/general questions retain excerpt-only semantics.
     if "\t" in question:
         return None
     try:
         fields = requested(question) or desktop_question(question)
     except ValueError:
         return None
-    if (not fields or len(fields) != 1 or docs["status"] != "answer"
-            or len(docs["claims"]) != 1):
+    return fields[0] if fields and len(fields) == 1 else None
+
+
+def _field_agreement(field, docs, originals):
+    if docs["status"] != "answer" or len(docs["claims"]) != 1:
         return None
     claim = docs["claims"][0]
     proposal = {"value": claim["value"], "citations": [
         {"attachment": ref["slot"], "line": ref["line"]} for ref in claim["citations"]]}
-    proof = verify_answer(fields[0], originals, proposal, expected=len(originals))
+    proof = verify_answer(field, originals, proposal, expected=len(originals))
     if proof["status"] != "verified":
         return None
-    return (f"逐份核对了 {len(originals)} 份原件的字段「{fields[0]}」。"
+    return (f"逐份核对了 {len(originals)} 份原件的字段「{field}」。"
             f"原文记录的值为「{proof['value']}」。仅核对该完整字段，不判断记录是否属实。")
 
 
@@ -173,7 +187,7 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     # locators, complete schema, source sizes, order and independently pinned hashes.
     doc = json.loads(raw_reply)
     by_ref = {(row.slot, row.line): row for row in verified.lines}
-    groups, selections = [], []
+    groups, selections, occupied = [], [], {}
     for claim in doc["claims"]:
         value = claim["value"]
         if value != value.strip() or not value.isprintable() or len(value.encode("utf-8")) > 256:
@@ -185,6 +199,8 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
             if match is None:
                 return _UNAVAILABLE
             anchor, literal = match
+            if not _reserve_span(occupied, (anchor.slot, anchor.line), anchor.byte_start, anchor.byte_end):
+                return _UNAVAILABLE
             if selected_literal is not None and literal != selected_literal:
                 return _UNAVAILABLE
             selected_literal = literal
@@ -193,7 +209,15 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
         groups.append(tuple(group))
         selections.append((selected_literal, tuple(locations)))
     quotes = [f"附件 {r.slot} 第 {r.line} 行：{r.text}" for r in verified.lines]
-    agreed = _field_agreement(question_utf8.decode("utf-8"), doc, originals)
-    if agreed is not None:
+    field = _exact_owner_field(question_utf8.decode("utf-8"))
+    if field is not None:
+        # When the trusted owner grammar identifies one exact field, the
+        # independent whole-batch verifier can reject wrong entities, partial
+        # values or contrary records. Do not then surface those same candidate
+        # values as a generic excerpt card. The ordinary offline field report
+        # remains available; no model verdict or inferred replacement value.
+        agreed = _field_agreement(field, doc, originals)
+        if agreed is None:
+            return _UNAVAILABLE
         return Projection("literal_field_agreement", "\n".join([agreed, *quotes]), tuple(groups))
     return Projection("source_excerpts", _excerpt_card(quotes, selections), tuple(groups))

@@ -464,14 +464,25 @@ def _matches_chat_turn_receipt(doc, thread, operation, text):
 
 
 def local_to_utc(text):
-    # astimezone() applies the host's time zone for the specified local date.
     try:
-        value = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").astimezone()
+        local = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M")
     except ValueError:
         raise ValueError("时间格式应为 2026-12-18 14:30（本机时间）。") from None
+    # astimezone() interprets a naive datetime in the host's zone for that
+    # date. Both folds must map back to the actual requested wall time: a
+    # clock gap has no valid instant and a repeated time has two. Never
+    # silently shift the user's plan or pick a side of a DST transition.
+    try:
+        candidates = {local.replace(fold=fold).astimezone(timezone.utc) for fold in (0, 1)}
+        valid = {value for value in candidates if value.astimezone().replace(tzinfo=None) == local}
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("无法核对这个本机时间，请选择另一个明确时刻。") from None
+    if len(valid) != 1:
+        raise ValueError("这个本机时间不存在或重复（例如切换夏令时），请选择另一个明确时刻。")
+    value = valid.pop()
     if value <= datetime.now(timezone.utc):
         raise ValueError("请选择将来的提醒时间。")
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return value.isoformat(timespec="seconds")
 
 
 def local_stamp(raw):

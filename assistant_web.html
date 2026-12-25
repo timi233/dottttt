@@ -1264,12 +1264,37 @@ for(const area of reviewAreas){
 // A lost create means manual exact GET, never a retry or a guessed new plan.
 const reminderArea='reminders',reminderLock='reminders:new',createdReminders=new Map();
 let reminderPointer=loadReviewPointer(reminderArea),reminderNote='';
+function uniqueLocalReminderUTC(time){
+ // datetime-local is a wall clock, not a uniquely identified instant. Date
+ // alone normalizes skipped times and picks one side of a repeated time.
+ const fields=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(time);
+ if(!fields)return null;
+ const [,y,m,d,h,min,sec='0',fraction='0']=fields;
+ const ms=Number(fraction.padEnd(3,'0'));
+ const matches=value=>value.getFullYear()===+y&&value.getMonth()+1===+m&&value.getDate()===+d&&
+  value.getHours()===+h&&value.getMinutes()===+min&&value.getSeconds()===+sec&&value.getMilliseconds()===ms;
+ const first=new Date(time),firstOffset=first.getTimezoneOffset();
+ if(!Number.isFinite(+first)||!matches(first)||!Number.isInteger(firstOffset)||Math.abs(firstOffset)>1440)return null;
+ const wall=+first-firstOffset*60000;
+ // Check each possible minute offset within +/-24 hours, not only the usual
+ // one-hour DST shift. An alternate instant is valid only if the engine's
+ // zone at that instant has that offset and every local field matches.
+ let unique=null;
+ for(let offset=-1440;offset<=1440;offset++){
+  const candidate=new Date(wall+offset*60000);
+  if(candidate.getTimezoneOffset()!==offset||!matches(candidate))continue;
+  if(unique!==null)return null;
+  unique=candidate;
+ }
+ // Do not reinterpret a different host zone if it changed during the check.
+ if(unique===null||+unique!==+first||first.getTimezoneOffset()!==firstOffset||!matches(first))return null;
+ return unique.toISOString().replace(/Z$/,'000+00:00');
+}
 function reminderPayload(){
  const text=$('remText').value.trim(),time=$('remTime').value;
  if(!text||!time||text.length>1000||text.includes('\0'))return null;
- const due=new Date(time);
- if(!Number.isFinite(+due))return null;
- return {text,due_at:due.toISOString().replace(/Z$/,'000+00:00')};
+ const due=uniqueLocalReminderUTC(time);
+ return due===null?null:{text,due_at:due};
 }
 const reminderProjection=payload=>[reminderArea,payload.text,payload.due_at];
 function reminderTime(value){
@@ -1399,8 +1424,8 @@ function followupPayload(){
  const text=$('followText').value.trim(),next_step=$('followStep').value.trim(),time=$('followTime').value;
  if(!text||!next_step||text.length>160||next_step.length>2048||text.includes('\0')||next_step.includes('\0'))return null;
  if(!time)return {text,next_step,due_at:null};
- const date=new Date(time);
- return Number.isFinite(+date)?{text,next_step,due_at:date.toISOString().replace(/Z$/,'000+00:00')}:null;
+ const due=uniqueLocalReminderUTC(time);
+ return due===null?null:{text,next_step,due_at:due};
 }
 const followupProjection=row=>[followupArea,row.text,row.next_step,row.due_at];
 function followupDatumValid(row){
@@ -3005,13 +3030,13 @@ $('watchForm').onsubmit=e=>{e.preventDefault();const filename=$('watchName').val
 $('followupForm').onsubmit=e=>{e.preventDefault();
  if(followupPointer){say('先只读核对原创建编号，不要重复提交。未创建新跟进。');return}
  const payload=followupPayload();
- if(!payload||payload.due_at!==null&&Date.parse(payload.due_at)<=Date.now()){say('请填写事项、下一步，并在需要提醒时选择未来的本地时间。');return}
+ if(!payload||payload.due_at!==null&&Date.parse(payload.due_at)<=Date.now()){say('请填写事项、下一步，并在需要提醒时选择未来的明确本地时间；夏令时重复或不存在的时刻请换一个时间。');return}
  void followupOperation(e.currentTarget,payload,false)};
 
 $('remForm').onsubmit=e=>{e.preventDefault();
  if(reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
  const payload=reminderPayload();
- if(!payload||Date.parse(payload.due_at)<=Date.now()){say('请填写提醒内容，并选择未来的本地时间。');return}
+ if(!payload||Date.parse(payload.due_at)<=Date.now()){say('请填写提醒内容，并选择未来的明确本地时间；夏令时重复或不存在的时刻请换一个时间。');return}
  void reminderOperation(e.currentTarget,payload,false)};
 
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
