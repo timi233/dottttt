@@ -25,7 +25,8 @@ class TerminalProbe:
         self.attempts = 0
         self.lost = Event()
         self.durable = Event()
-        self.observation_attempted = Event()
+        self.observation_finished = Event()
+        self.observation_errorcode = None
         self.writer = None
         self.observations = 0
 
@@ -34,7 +35,16 @@ class TerminalProbe:
         terminal = command.startswith('UPDATE WORKBENCH_TASKS SET OUTCOME=?')
         if self.lost.is_set() and command.startswith('SELECT OUTCOME,RESULT,ERROR FROM WORKBENCH_TASKS'):
             self.observations += 1
-            self.observation_attempted.set()
+            # Release the EXCLUSIVE writer only after SQLite itself has
+            # returned (or rejected) the final read. Signalling before execute
+            # allowed an exact, valid read to race with the intended BUSY case.
+            try:
+                return self.real.execute(sql, *args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                self.observation_errorcode = getattr(exc, "sqlite_errorcode", None)
+                raise
+            finally:
+                self.observation_finished.set()
         if terminal:
             self.attempts += 1
         cursor = self.real.execute(sql, *args, **kwargs)
@@ -132,7 +142,9 @@ class WorkbenchTerminalReadReconciliation(unittest.TestCase):
                         else:
                             self.assertEqual(observer.execute(statement, (key,)).fetchone(), ('complete',))
                     if fault == 'busy-observation':
-                        self.assertTrue(probe.observation_attempted.wait(5), 'final read did not reach SQLite')
+                        self.assertTrue(probe.observation_finished.wait(5), 'final SQLite read did not return')
+                        self.assertIsInstance(probe.observation_errorcode, int)
+                        self.assertEqual(probe.observation_errorcode & 255, sqlite3.SQLITE_BUSY)
                         self.assertFalse(completed.is_set(), 'busy read must not be treated as an exact receipt')
                         self.assertEqual(probe.attempts, 1)
                         self.assertTrue(probe.writer.in_transaction)

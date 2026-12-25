@@ -98,28 +98,32 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         target = self.url + BASE + "/threads"
         held = []
 
+        button = self.page.locator("#newForm button")
+
         def hold(route):
             self.assertEqual(route.request.method, "POST")
             held.append(route)
+            self.assertEqual(len(held), 1)
+            # Pending DOM is set before fetch dispatch. Exercise the fault only
+            # once this exact browser POST is intercepted and still unanswered.
+            expect(button).to_have_text("正在新建…")
+            expect(button).to_be_disabled()
+            expect(self.page.locator("#notice")).to_contain_text("收到确认后会切换")
+            expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
+            expect(self.prompt).to_have_value("Unsent in B")
+            self.assertTrue(route.fetch().ok)  # Actual SQLite write commits before loss.
+            if outcome == 'unavailable':
+                route.fulfill(status=503, json={"error": "Synthetic late 503"})
+            elif outcome == 'malformed':
+                route.fulfill(status=200, content_type="application/json", body="{")
+            elif outcome == 'old_row':
+                route.fulfill(status=200, json={"id": self.a, "title": name})
+            else:
+                self.assertEqual(outcome, 'disconnect')
+                route.abort()
+
         self.page.route(target, hold)
-        button = self.page.locator("#newForm button")
         button.click()
-        expect(button).to_have_text("正在新建…")
-        expect(button).to_be_disabled()
-        expect(self.page.locator("#notice")).to_contain_text("收到确认后会切换")
-        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
-        expect(self.prompt).to_have_value("Unsent in B")
-        [route] = held
-        self.assertTrue(route.fetch().ok)  # Actual SQLite write commits before loss.
-        if outcome == 'unavailable':
-            route.fulfill(status=503, json={"error": "Synthetic late 503"})
-        elif outcome == 'malformed':
-            route.fulfill(status=200, content_type="application/json", body="{")
-        elif outcome == 'old_row':
-            route.fulfill(status=200, json={"id": self.a, "title": name})
-        else:
-            self.assertEqual(outcome, 'disconnect')
-            route.abort()
         expect(self.page.locator("#notice")).to_contain_text("不要重复创建")
         expect(self.page.get_by_role("button", name=name, exact=True)).to_have_count(2)
         expect(button).to_be_enabled()

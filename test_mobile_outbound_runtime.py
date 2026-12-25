@@ -328,18 +328,47 @@ class OutboundRuntimeTests(unittest.TestCase):
         self.assertEqual(self.transport.replies, [])
 
     def test_unix_owned_service_binds_the_same_native_runtime_and_closes_it(self):
-        backend = _OwnedService(self.db, 0, serve, LoopbackPortUnavailable, desktop_outbound=self.config)
+        phases = Queue()
+
+        def owner_ready(owner):
+            self.config.on_owner_ready(owner)
+            phases.put(("owner ready", owner))
+
+        def observed_serve(*args, **kwargs):
+            try:
+                serve(*args, **kwargs)
+            except Exception as exc:
+                phases.put(("serve raised " + type(exc).__name__, None))
+                raise
+            else:
+                phases.put(("serve returned", None))
+
+        config = replace(self.config, on_owner_ready=owner_ready)
+        backend = _OwnedService(self.db, 0, observed_serve, LoopbackPortUnavailable, desktop_outbound=config)
         self.addCleanup(backend.close)
         backend.worker.start()
-        self.assertTrue(backend.available.wait(5))
+        # Cold schema/SQLite startup precedes the owner-to-launcher handoff.
+        # Bound that fixture phase separately, and report an early exit/error.
+        try:
+            phase, announced = phases.get(timeout=30)
+        except Empty:
+            self.fail("real serve did not construct an outbound owner or exit during startup")
+        self.assertEqual(phase, "owner ready")
+        self.assertTrue(backend.available.wait(5), "outbound owner was not handed to the launcher")
+        self.assertTrue(backend.worker.is_alive())
+        self.assertFalse(backend.finished.is_set())
         self.assertIsNotNone(backend.server)
         self.assertEqual(backend.server.server_address[0], "127.0.0.1")
         owner = backend.desktop_outbound_owner
-        self.assertIs(owner, self.ready[0])
+        self.assertIs(type(owner), DesktopOutboundRuntime)
+        self.assertIs(owner, announced)
+        self.assertEqual(self.ready, [owner])
         review = owner.prepare_review(self.thread)
         self.assertEqual(owner.state(review), "pending")
         self.assertEqual(self.transport.polls, [])
         backend.close()
+        self.assertTrue(backend.finished.is_set())
+        self.assertFalse(backend.worker.is_alive())
         self.assertEqual(owner.state(review), "ended")
         self.assertIsNone(backend.desktop_outbound_owner)
         self.assertEqual(self.calls(), ())
