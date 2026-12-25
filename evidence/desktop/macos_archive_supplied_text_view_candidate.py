@@ -6,9 +6,7 @@ chooses a file, opens a path/URL/stream, or attaches to a live workspace.
 The existing byte-review session binds only the supplied UTF-8 text, never
 the file identity, original encoding/provenance or truth of an archive.
 """
-from evidence.desktop.macos_archive_bytes_review_candidate import (
-    BytesReviewSession, literal_preview_text,
-)
+from evidence.desktop.macos_archive_bytes_review_candidate import BytesReviewSession
 from ordinary_history_archive import MAX_FILE_BYTES
 
 
@@ -85,6 +83,9 @@ class SuppliedTextReviewView:
         self.reader = ScrolledText(self.result_frame, wrap="word", width=30, height=6,
                                    undo=False, exportselection=False, padx=5, pady=5,
                                    state="disabled")
+        self.reader.tag_configure("archive-role", font="TkHeadingFont", spacing1=5,
+                                  lmargin1=0, lmargin2=0)
+        self.reader.tag_configure("archive-body", lmargin1=18, lmargin2=18)
         self.reader.pack(fill="both", expand=True)
         self._readonly_navigation(self.reader)
         if win.tk.call("tk", "windowingsystem") == "x11":
@@ -211,18 +212,25 @@ class SuppliedTextReviewView:
             return
         # No HTML/URL parser or mutable/live chat rendering. Widget text is
         # inert even if user supplied commands, links, markup or role words.
-        rendered = literal_preview_text(literal)
         self._retire_offer()
         self.phase = "read-only"
         self.source_frame.pack_forget()
         self.editor.delete("1.0", "end")
         self.editor.edit_modified(False)
         self.reader.configure(state="normal")
-        self.reader.insert("1.0", rendered)
+        # Only the exact, already-validated immutable result of confirm_paste
+        # reaches here. Do not export it again: a legal exact-limit input
+        # need not include the exporter's final newline. Never infer who
+        # spoke from the words in a message, or use supplied text as a tag.
+        self.reader.insert("end-1c", literal.title + "\n", ())
+        for index, (role, body) in enumerate(literal.messages, 1):
+            speaker = "用户" if role == "user" else "助手"
+            self.reader.insert("end-1c", f"第 {index} 条 · {speaker}\n", ("archive-role",))
+            self.reader.insert("end-1c", body + "\n\n", ("archive-body",))
         self.reader.configure(state="disabled")
         self.reader.see("1.0")
         self.result_frame.pack(fill="both", expand=True)
-        self._set_meta(self._metadata(review, "只读文字已展示；不是原文件验真。"))
+        self._set_meta(self._metadata(review, "只读文字已展示。编号是归档所标角色，缩进是原话；不验证发言者身份。"))
         self.reader.focus_set()
 
     def reset(self):

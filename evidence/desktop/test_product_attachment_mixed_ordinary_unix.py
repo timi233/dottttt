@@ -828,6 +828,50 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.assertEqual(len(self.posts()),1)
         self.assertEqual(self.attempts(),[(self.task,"received")])
 
+    def check_mixed_field_sources(self, *, wrong_cell):
+        # Same batch and identical fully cited value in BOTH Excel rows.
+        # Only the value cell belonging to the requested field may qualify.
+        from test_attachment_typed_field import cols
+        key, value = "Kiln mark", "Fern 47"
+        self.question = f'What is "{key}" in the attachments?'
+        grid = cols(1, "Field", "Value") + cols(5, key, value) + cols(9, "Reserve", value)
+        self.stage_files((("ledger.txt", f"{key}: {value}\n".encode(), []),
+                          ("ledger.docx", document("", f"{key}: {value}"), []),
+                          ("ledger.xlsx", packed(parts(sheet(grid))), [])))
+        refs = [{"slot": 1, "locator": line(1)}, {"slot": 2, "locator": paragraph(2)},
+                {"slot": 3, "locator": cell("项目", "B9" if wrong_cell else "B5")}]
+        inner = json.dumps({"status":"answer","claims":[{"value":value,"citations":refs}]})
+        self.response.write_text(json.dumps({"model":MODEL,"choices":[{"finish_reason":"stop",
+                        "message":{"role":"assistant","content":inner}}]}), encoding="utf-8")
+        def check(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0","end-1c")
+            if "正在本机" in text:
+                return False
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertNotIn(inner, text)
+            self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            if wrong_cell:
+                self.assertIn("无法用本次原件核实其依据", text)
+                self.assertNotIn(value, text)
+                self.assertNotIn("字段 A5 / 值 B5", text)
+            else:
+                for piece in ("逐份核对的原文字段", "3 份原件的字段「Kiln mark」", "原文记录的值为「Fern 47」",
+                              "附件 1 第 1 行", "附件 2 正文第 2 段", "字段 A5 / 值 B5",
+                              "附件 3 工作表「项目」单元格 B5", "不判断记录是否属实"):
+                    self.assertIn(piece, text)
+                self.assertNotIn("B9", text)
+            return True
+        self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,check)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.attempts(), [(self.task, "withheld" if wrong_cell else "received")])
+
+    def test_exact_field_mixed_ordinary_owner_card_agreement(self):
+        self.check_mixed_field_sources(wrong_cell=False)
+
+    def test_exact_field_mixed_ordinary_rejects_same_value_wrong_cell(self):
+        self.check_mixed_field_sources(wrong_cell=True)
+
     def check_offline_field_action(self, mode):
         # Three new originals, including two different formats sharing one stem.
         # Use the real ordinary stock app/SQLite and retain a loopback trap for

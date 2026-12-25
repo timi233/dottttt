@@ -876,7 +876,7 @@ def _ordinary_direct_directory(path):
 
 
 def _check_ordinary_database_companions(data):
-    """Do not open an apparently new DB over remnants of an earlier SQLite run.
+    """Check fixed SQLite leaves before either first start or normal reopen.
 
     This is a read-only startup diagnostic, not a private-workspace proof,
     file identity check, or permission to pair. Never list the directory or
@@ -888,28 +888,37 @@ def _check_ordinary_database_companions(data):
             note + "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
             "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。")
 
+    def direct_leaf(info, label):
+        if not stat.S_ISREG(info.st_mode) or _ordinary_static_redirect(info):
+            raise incomplete(label + "不是直接的常规文件，可能是链接或重解析点。")
+        # Only a static refusal on directly observed file metadata. This
+        # does not replace the dormant continuous handle-custody gate.
+        if info.st_nlink != 1:
+            raise incomplete(label + "无法核对为单一硬链接的常规文件。")
+
     try:
         try:
             primary = (data / "assistant.sqlite").lstat()
         except FileNotFoundError:
-            pass
-        else:
-            # Workbench resolves its DB path before opening SQLite. Reject
-            # a directly observed indirection/nonregular file before it
-            # can mutate a different workspace or create its service lease.
-            if not stat.S_ISREG(primary.st_mode) or _ordinary_static_redirect(primary):
-                raise incomplete("主数据库不是直接的常规文件，可能是链接或重解析点。")
+            primary = None
+        if primary is not None:
+            direct_leaf(primary, "主数据库")
             # SQLite accepts a zero-byte file as a new database. Don't let
             # initialization turn a partial restore into an empty workbench.
             if primary.st_size == 0:
                 raise incomplete("主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。")
-            return
-        for suffix in (".service-lock", "-wal", "-shm", "-journal"):
+        # The service lease itself uses SQLite and may also have companions.
+        # Regular files (including a zero-byte lease or live rollback
+        # journal) are not damage. Leave their contents and recovery to SQLite.
+        for suffix in (".service-lock", "-wal", "-shm", "-journal",
+                       ".service-lock-wal", ".service-lock-shm", ".service-lock-journal"):
             try:
-                (data / ("assistant.sqlite" + suffix)).lstat()
+                leaf = (data / ("assistant.sqlite" + suffix)).lstat()
             except FileNotFoundError:
                 continue
-            raise incomplete("找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。")
+            if primary is None:
+                raise incomplete("找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。")
+            direct_leaf(leaf, "数据库相关文件")
     except OSError:
         raise StartupFailure("Dottttt · 无法检查本机数据目录",
                              "无法确认原数据库和相关文件的状态。请检查数据目录是否可访问；"

@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from attachment_model_projection import _excerpt_card, _reserve_span, _whole
+from attachment_model_projection import _exact_owner_field, _excerpt_card, _reserve_span, _whole
+from attachment_typed_field import verify_typed_field_selection
 from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
 
 _MAX_REPLY = 16384
@@ -174,6 +175,15 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
         rows = [(key, text) for key, text in units.items() if key in cited]
         _check(sum(len(text.encode()) for _, text in rows) <= _MAX_QUOTED)
         quotes = [f"{_where(*key)}：{text}" for key, text in rows]
+        field = _exact_owner_field(q)
+        if field is not None:
+            # Ordinary open-ended replies remain excerpts. Only an exact
+            # owner-specified field, one answer claim and a complete proof
+            # using the offline field reader can cross the agreement gate.
+            _check(status == "answer" and len(selections) == 1)
+            agreed = verify_typed_field_selection(field, sources, originals, selections[0][0], cited)
+            _check(agreed is not None)
+            return TypedProjection("literal_field_agreement", "\n".join([agreed, *quotes]), scope, tuple(groups))
         # A matching value in a cell/paragraph cannot establish which entity,
         # version or field its surrounding document assigns it to. A model's
         # answer/conflict flag must not change what this owner view asserts.

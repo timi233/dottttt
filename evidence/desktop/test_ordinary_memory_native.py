@@ -361,3 +361,88 @@ class OrdinaryMemoryNative(unittest.TestCase):
             return True
 
         self.run_app(db, reopen)
+
+    @unittest.skipUnless(sys.platform == "linux", "actual X11 edit dialog and loopback")
+    def test_late_edit_receipt_does_not_restore_a_superseded_or_deleted_memory(self):
+        real = AssistantAPI.request
+        for later in (None, "SAFE-C01 other window", OLD, EDITED):
+            with self.subTest(later=later), TemporaryDirectory(prefix="late-memory-edit-") as folder:
+                db = Path(folder).resolve() / "owned.sqlite"
+                records = []
+                def seed(app):
+                    if not app.snapshot:
+                        return False
+                    records.extend(real(app.api, NOTES, {"text": OLD}) for _ in range(2))
+                    return True
+                self.run_app(db, seed)
+                sibling, target = records
+                # Positive control: the same newer overview may instead record
+                # a sibling-only edit. The exact target receipt then remains valid.
+                sibling_only = later == EDITED
+                expected = ([{**target, "text": later}] if later is not None else []) + [
+                    {**sibling, "text": KEEP} if sibling_only else sibling]
+                detail = later if later is not None else "请选择一条记忆，再编辑或删除。"
+                committed, release, next_poll, resume_poll = (Event() for _ in range(4))
+                stage, posts = ["edit"], []
+                def held(api, path, data=None):
+                    result = real(api, path, data)
+                    if path == NOTES and data is not None:
+                        posts.append((data, result))
+                        committed.set()
+                        self.assertTrue(release.wait(6), "edit receipt not released")
+                    elif path == BASE and data is None and release.is_set() and not next_poll.is_set():
+                        next_poll.set()
+                        self.assertTrue(resume_poll.wait(6), "overview not released")
+                    return result
+
+                def race(app):
+                    if not app.snapshot:
+                        return False
+                    if stage[0] == "edit" and not app.active:
+                        self.assertEqual(app.selected_record("memory")["id"], target["id"])
+                        self.edit_dialog(app, "编辑所选", title="编辑记忆", default=OLD, value=EDITED)
+                        stage[0] = "committed"
+                    elif stage[0] == "committed" and committed.is_set():
+                        request = {"id": target["id"], "if_match": memory_match(target["id"], EDITED)}
+                        request.update({"delete": True} if later is None else {"text": later})
+                        if sibling_only:
+                            request = {"id": sibling["id"], "if_match": memory_match(sibling["id"], OLD), "text": KEEP}
+                        real(AssistantAPI(app.api.port), NOTES, request)
+                        app.refresh()
+                        stage[0] = "observe"
+                    elif stage[0] == "observe" and "snapshot" not in app.active:
+                        self.assertEqual(app.snapshot["memory"], expected)
+                        self.pane(app, [row["text"] for row in expected], detail=detail)
+                        release.set()
+                        stage[0] = "late"
+                    elif stage[0] == "late" and next_poll.is_set():
+                        # Even if the next read is slow/offline, an old successful
+                        # edit must not overwrite the newer visible value/deletion.
+                        try:
+                            self.assertEqual(app.snapshot["memory"], expected)
+                            self.pane(app, [row["text"] for row in expected], detail=detail)
+                            if sibling_only:
+                                self.assertEqual(app.status.get(), "记忆已更新。")
+                            else:
+                                self.assertIn("与列表不一致", app.status.get())
+                        finally:
+                            resume_poll.set()
+                        stage[0] = "settled"
+                    elif stage[0] == "settled" and not app.active:
+                        self.assertEqual(app.snapshot["memory"], expected)
+                        self.assertEqual(posts, [({"id": target["id"], "text": EDITED,
+                            "if_match": memory_match(target["id"], OLD)}, {**target, "text": EDITED})])
+                        return True
+                    return False
+                with patch.object(AssistantAPI, "request", held):
+                    try:
+                        self.run_app(db, race)
+                    finally:
+                        release.set()
+                        resume_poll.set()
+                def reopen(app):
+                    if not app.snapshot:
+                        return False
+                    self.assertEqual(app.snapshot["memory"], expected)
+                    return True
+                self.run_app(db, reopen)

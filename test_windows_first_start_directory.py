@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import stat
+import subprocess
 from types import SimpleNamespace
 import sys
 from tempfile import TemporaryDirectory
@@ -334,6 +335,110 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
                     self._refuse_static_path(expected)
         self.assertEqual(primary.read_bytes(), before)
         self.assertEqual(list(self.data.iterdir()), [primary])
+
+    def test_existing_main_requires_direct_regular_sqlite_companions_before_start(self):
+        self.gui.side_effect = None
+        self.data.mkdir(parents=True)
+        primary = self.data / "assistant.sqlite"
+        before = self._make_unrelated_database(primary)
+        for suffix in (".service-lock", "-journal", "-wal", "-shm",
+                       ".service-lock-journal", ".service-lock-wal", ".service-lock-shm"):
+            with self.subTest(suffix=suffix):
+                leaf = self.data / ("assistant.sqlite" + suffix)
+                leaf.mkdir()  # A directory in a partial restore, not a database file.
+                try:
+                    with patch.object(launcher, "Backend") as backend:
+                        self.assertEqual(launcher.main(["--port", "8765"]), 1)
+                        backend.assert_not_called()
+                    title, note = self.dialog.call_args.args
+                    self.assertEqual(title, "Dottttt · 本机数据目录不完整")
+                    self.assertIn("相关文件", note)
+                    self.assertNotIn(str(self.data), note)
+                    self.assertEqual(primary.read_bytes(), before)
+                    self.assertEqual(set(self.data.iterdir()), {primary, leaf})
+                finally:
+                    leaf.rmdir()
+        self.gui.assert_not_called()
+
+    def test_observed_multiple_names_for_main_or_companion_prevent_open(self):
+        self.gui.side_effect = None
+        self.data.mkdir(parents=True)
+        primary = self.data / "assistant.sqlite"
+        before = self._make_unrelated_database(primary)
+        lease = self.data / "assistant.sqlite.service-lock"
+        lease.touch()  # An empty plain service-lock is valid.
+        real_lstat = Path.lstat
+        for leaf in (primary, lease):
+            with self.subTest(leaf=leaf.name):
+                def sampled(path, *args, **kw):
+                    actual = real_lstat(path, *args, **kw)
+                    if path != leaf:
+                        return actual
+                    return SimpleNamespace(st_mode=actual.st_mode, st_size=actual.st_size,
+                                           st_nlink=2, st_file_attributes=0)
+                with patch.object(Path, "lstat", sampled), patch.object(launcher, "Backend") as backend:
+                    self.assertEqual(launcher.main(["--port", "8765"]), 1)
+                    backend.assert_not_called()
+                self.assertIn("硬链接", self.dialog.call_args.args[1])
+        self.assertEqual(primary.read_bytes(), before)
+        self.assertEqual(lease.read_bytes(), b"")
+        self.assertEqual(set(self.data.iterdir()), {primary, lease})
+        self.gui.assert_not_called()
+
+    def test_absent_primary_with_only_detached_lease_journal_is_not_first_run(self):
+        self.gui.side_effect = None
+        self.data.mkdir(parents=True)
+        leaf = self.data / "assistant.sqlite.service-lock-journal"
+        leaf.write_bytes(b"partial synthetic restore")
+        with patch.object(launcher, "Backend") as backend:
+            self.assertEqual(launcher.main(["--port", "8765"]), 1)
+            backend.assert_not_called()
+        self.assertIn("找不到主数据库", self.dialog.call_args.args[1])
+        self.assertEqual(list(self.data.iterdir()), [leaf])
+        self.assertEqual(leaf.read_bytes(), b"partial synthetic restore")
+        self.gui.assert_not_called()
+
+    def test_regular_hot_journal_allows_sqlite_to_recover_committed_conversation(self):
+        created = []
+        def create(port, web, **_settings):
+            created.append(launcher.AssistantAPI(port).request(
+                "/api/assistant/threads", {"title": "synthetic committed title"}))
+        self.gui.side_effect = create
+        with socket.socket() as probe:
+            port = exclusive(probe)
+        args = ["--port", str(port)]
+        self.assertEqual(launcher.main(args), 0)
+        primary = self.data / "assistant.sqlite"
+        # A synthetic interrupted write. A small cache spills dirty pages,
+        # giving ordinary SQLite a genuine rollback journal to recover.
+        child = """import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+assert db.execute('PRAGMA journal_mode').fetchone() == ('delete',)
+db.execute('PRAGMA cache_size=2')
+db.execute('BEGIN IMMEDIATE')
+db.execute('UPDATE assistant_threads SET title=? WHERE id=?', ('uncommitted', sys.argv[2]))
+db.execute('CREATE TABLE transient_fixture(data BLOB)')
+db.execute('INSERT INTO transient_fixture VALUES(zeroblob(524288))')
+os._exit(73)
+"""
+        proc = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", child,
+                               str(primary), created[0]["id"]], capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 73, proc.stderr)
+        journal = self.data / "assistant.sqlite-journal"
+        with journal.open("rb") as stream:
+            self.assertEqual(stream.read(8), bytes.fromhex("d9d505f920a163d7"))
+        observed = []
+        def read(port, web, **_settings):
+            observed.extend(launcher.AssistantAPI(port).request("/api/assistant")["threads"])
+        self.gui.side_effect = read
+        self.assertEqual(launcher.main(args), 0)
+        self.assertEqual([(row["id"], row["title"]) for row in observed],
+                         [(created[0]["id"], "synthetic committed title")])
+        with closing(sqlite3.connect(primary.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name='transient_fixture'").fetchall(), [])
+        self.assertFalse(journal.exists())
+        self.dialog.assert_not_called()
 
     def test_unreadable_companion_status_is_not_treated_as_missing(self):
         self.data.mkdir(parents=True)

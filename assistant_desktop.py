@@ -900,6 +900,7 @@ class AssistantWindow:
         self.chat_id, self.history_number = None, 0
         self.snapshot = {}
         self._memory_revision = 0
+        self._memory_view_serial = 0  # advances only on an applied, non-stale overview
         self._pending_memory_create = None  # exact row ID, original text; current window only
         self._memory_create_observed = False
         self._reminder_revision = 0
@@ -2478,8 +2479,10 @@ class AssistantWindow:
             # Remember if a fresh overview arrived during an exact request;
             # its contradictory current contents must not be overwritten by
             # a late receipt. Only another explicit exact read can settle it.
-            if not stale_memory and self._pending_memory_create is not None:
-                self._memory_create_observed = True
+            if not stale_memory:
+                self._memory_view_serial += 1
+                if self._pending_memory_create is not None:
+                    self._memory_create_observed = True
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
             self._refresh_empty_intro()
@@ -3447,6 +3450,7 @@ class AssistantWindow:
         self.run("send", work, received, on_error=failed, notice=TEXT_SEND_PENDING)
 
     def mutate(self, area, data):
+        memory_view = self._memory_view_serial if area == "memory" else None
         def unconfirmed(message=None):
             if message == MEMORY_CHANGED:
                 # A GET already in flight can predate the other window's
@@ -3460,7 +3464,7 @@ class AssistantWindow:
 
         def done(receipt):
             if area == "memory":
-                if not self._apply_memory_receipt(data, receipt):
+                if not self._apply_memory_receipt(data, receipt, memory_view):
                     unconfirmed()
                     return
             else:
@@ -3469,7 +3473,7 @@ class AssistantWindow:
         self.run("change-" + area, lambda: self.api.request(BASE + "/" + area, data), done,
                  on_error=unconfirmed if area == "memory" else None, notice="正在保存至本机…")
 
-    def _apply_memory_receipt(self, data, receipt):
+    def _apply_memory_receipt(self, data, receipt, memory_view):
         deleting = data.get("delete") is True
         requested = data.get("id")
         identifier = requested if deleting else receipt.get("id")
@@ -3479,6 +3483,15 @@ class AssistantWindow:
                                       or (requested is not None and identifier != requested)))):
             return False
         rows = self.snapshot.get("memory") or []
+        if (not deleting and requested is not None and memory_view != self._memory_view_serial
+                and [row for row in rows if row_id(row) == identifier] != [receipt]):
+            # HTTP success confirms an edit happened, not that it is still
+            # current. Another window can replace it (even back to the original
+            # text) or delete it before this callback. The caller refreshes;
+            # do not roll back the observed list/selection in the meantime.
+            self._memory_revision += 1
+            self.status.set("已收到编辑回执，但与列表不一致。保留当前列表，未重复编辑。")
+            return True
         if deleting:
             rows = [row for row in rows if row_id(row) != identifier]
         elif any(row_id(row) == identifier for row in rows):

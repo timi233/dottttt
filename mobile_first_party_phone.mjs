@@ -37,6 +37,7 @@ const NOTICE = {
   relayClaimed: ['回复已被取回', '这一条回复已结束，不会重复领取。'],
   recoveryUnavailable: ['这条回复已无法取回', '请在电脑的原对话核对。这页不会重发原消息。'],
   recoveryNextChecking: ['正在核对能否继续', '只核对当前授权，没有发送新消息。'],
+  recoveryNextInterrupted: ['返回后请重新核对', '已显示的回复还在。请再点一次「继续提问」，核对后再写下一条。'],
   recoveryNextOffline: ['暂时无法核对续聊权限', '已取回的回复仍留在本页。连接恢复后再试。'],
   recoveryNextHeld: ['还有回复没有取回', '上一条回复尚未结束，暂不能在本页发送新消息。'],
   recoveryAckPending: ['回复已显示，取回状态待确认',
@@ -830,6 +831,7 @@ async function dispatch(route, requestData) {
     // Refresh only for a new explicit send or an exact guarded reply read.
     // An old operation never enters the send route with a new credential.
     if (sending) render('rechecking');
+    const checkedBefore = directBackground;
     const renewed = await bootstrap(requestData.signal);
     if (link !== current || requestData.signal.aborted) return notPaired();
     if (renewed.kind === 'offline') {
@@ -853,6 +855,14 @@ async function dispatch(route, requestData) {
         : (changed ? 'turnChanged' : 'turnUnconfirmed');
       reset(state, true);
       return notPaired();
+    }
+    // A direct, previously unsent draft was waiting only for this empty
+    // check. An app switch retires that positive receipt, even if it arrives
+    // after returning. Preserve the draft; no plaintext POST has started.
+    if (!coordinated && sending && (document.hidden || checkedBefore !== directBackground)) {
+      current.send = null;
+      render('unsent');
+      return SEND_NOT_STARTED;
     }
     if (sending) current.send = token = renewed.send;
     current.reply = renewed.reply;
@@ -973,6 +983,7 @@ async function recheckContinuation() {
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');
+  const checkedBefore = directBackground;
   const refreshed = await bootstrap(check.signal);
   if (link !== current || check.signal.aborted) return false;
   current.continuation = null;
@@ -982,6 +993,11 @@ async function recheckContinuation() {
   }
   if (refreshed.kind !== 'ok' || scope(refreshed) !== scope(current) || !live(refreshed.send)) {
     reset(refreshed.kind === 'ok' && scope(refreshed) !== scope(current) ? 'changed' : 'refused', true);
+    return false;
+  }
+  if (!coordinated && (document.hidden || checkedBefore !== directBackground)) {
+    current.send = null;
+    render('recoveryNextInterrupted');
     return false;
   }
   if (refreshed.recoverable !== null) {
@@ -1098,13 +1114,11 @@ document.addEventListener('visibilitychange', () => {
   }
   if (!coordinated && document.hidden) {
     directBackground += 1;
-    // A normal app switch is not a new consent or SEND. Keep the first,
-    // in-memory draft, but retire its idle SEND proof and truthful status.
-    // The existing explicit SEND preflight will make one empty scope check;
-    // never send or poll here, and never alter an already dispatched turn.
-    if (link && !link.operation && connectionState === 'ready') {
+    // The composer knows whether the user is editing (first OR follow-up
+    // draft). The transport can still remember a completed prior operation.
+    // Never change the state of a submitted, waiting or displayed turn.
+    if (link && connectionState === 'ready' && composer.requireScopeCheck()) {
       link.send = null;
-      composer.requireScopeCheck();
       render('returnPending');
     }
   }

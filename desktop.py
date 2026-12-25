@@ -700,10 +700,19 @@ class Desktop:
             self.status.set(f"已连接 · 共 {len(items)} 个任务")
         self.async_call("正在刷新…", fetch, done)
 
-    def apply_task(self, task, message):
+    def _visible_task(self):
+        # A queued TreeviewSelect may not yet have updated self.selected.
+        selected = self.tree.selection()
+        return selected[0] if selected else None
+
+    def apply_task(self, task, message, origin):
+        # A durable receipt belongs to the original task. It can update that
+        # row, but must not switch the user away from a subsequent selection.
+        current = self._visible_task()
+        changed = current is not None and current != origin
         existing = [t for i, t in self.items.items() if i != task["batch_id"]]
-        self.display([task] + existing, task["batch_id"])
-        self.status.set(message)
+        self.display([task] + existing, current if changed else task["batch_id"])
+        self.status.set(("已保留当前选择。上一项任务：" if changed else "") + message)
 
     def toggle_mode(self):
         self.count.configure(state="disabled" if self.text_only.get() else "normal")
@@ -738,21 +747,34 @@ class Desktop:
             self.status.set("可改成其他字段。逐份核对 TXT、LOG 或纯文本 MD 的“字段：值”行，不调用模型。")
 
     def create(self):
-        instruction = self.prompt.get("1.0", "end-1c").strip()
+        def form():
+            return self.prompt.get("1.0", "end-1c"), self.count.get(), bool(self.text_only.get())
+
+        submitted = form()
+        raw, count, text_only = submitted
+        instruction = raw.strip()
         if not instruction or len(instruction) > 8192:
             self.status.set("请填写任务说明（1 至 8192 字）。")
             return
         try:
-            expected = 0 if self.text_only.get() else count_value(self.count.get())
+            expected = 0 if text_only else count_value(count)
         except ClientError as exc:
             self.status.set(str(exc))
             return
+        origin = self._visible_task()
         def done(t):
-            self.prompt.delete("1.0", "end")
-            self.text_only.set(False)
-            self.toggle_mode()
-            self.count.delete(0, "end")
-            self.apply_task(t, "已提交纯文本任务。" if expected == 0 else "已新建任务。现在可以添加文件。")
+            # The editable form can already describe the user's next task.
+            # Clear only the exact raw form that this request submitted.
+            if form() == submitted:
+                self.prompt.delete("1.0", "end")
+                self.text_only.set(False)
+                self.toggle_mode()
+                self.count.delete(0, "end")
+                note = ""
+            else:
+                note = "表单里的新草稿已保留，尚未提交。"
+            message = "已提交纯文本任务。" if expected == 0 else "已新建任务。可向该任务添加文件。"
+            self.apply_task(t, message + note, origin)
         self.async_call("正在新建任务…", lambda: self.api.create(instruction, expected), done)
 
     def add(self):
@@ -784,13 +806,13 @@ class Desktop:
                     message = str(exc) if isinstance(exc, ClientError) else "文件无法读取。"
                     return t, f"已确认 {i-1}/{len(paths)} 个；在 {Path(path).name} 处停止。{message} 请刷新核对。"
             return t, f"已确认本次选择的 {len(paths)} 个文件。"
-        self.async_call("正在添加文件…", work, lambda pair: self.apply_task(*pair))
+        self.async_call("正在添加文件…", work, lambda pair: self.apply_task(*pair, origin=batch))
 
     def start(self):
         batch = self.selected
         if batch:
             self.async_call("正在提交处理…", lambda: self.api.start(batch),
-                            lambda t: self.apply_task(t, "已提交处理。"))
+                            lambda t: self.apply_task(t, "已提交处理。", origin=batch))
 
 
 def main(argv=None):

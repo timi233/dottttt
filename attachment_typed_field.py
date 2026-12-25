@@ -145,7 +145,7 @@ def _word_rows(src):
         else:
             if not _KEY.fullmatch(a.literal) or a.literal != a.literal.strip():
                 raise _Layout
-            yield a.literal,b.literal,f"正文第 {pos.table} 张表，第 {pos.row} 行（字段第 1 列 / 值第 2 列）"
+            yield a.literal,b.literal,b.locator,f"正文第 {pos.table} 张表，第 {pos.row} 行（字段第 1 列 / 值第 2 列）"
 
 
 def field_table_batch(names):
@@ -161,7 +161,7 @@ def is_field_table(name, raw):
     digest = sha256(raw).hexdigest()
     try:
         src, = _pack(((name,raw,digest),),((name,digest),),lambda row,pin,slot:_stock_table_cells(row[1],slot))
-        return src.format == "docx" and all(_KEY.fullmatch(key) for key,_value,_where in _word_rows(src))
+        return src.format == "docx" and all(_KEY.fullmatch(key) for key,_value,_loc,_where in _word_rows(src))
     except (ValueError,OSError,KeyError,OverflowError,BadZipFile,ParseError,StructError,ZipError):
         return False
 
@@ -184,7 +184,7 @@ def _text_records(src):
             where = f"正文第 {pos.paragraph} 段"
         else:
             raise _Layout
-        yield label, text, where
+        yield label, text, pos, where
 
 
 def _text_cells_only(raw):
@@ -230,7 +230,59 @@ def _sheet_records(src, raw):
                 raise _Layout
             # The pinned reader omits blank cells. A key with a blank value
             # is an incomplete record; it may NOT be called absent.
-            yield key, row.get("B", ""), f"工作表 {_quote(sheet)}，字段 A{n} / 值 B{n}"
+            yield key, row.get("B", ""), XlsxCell(sheet, f"B{n}"), f"工作表 {_quote(sheet)}，字段 A{n} / 值 B{n}"
+
+
+def _scan_field(field, sources, originals):
+    issues, confirmed = [], []
+    for src in sources:
+        word_table = type(src.units[0].locator) is _WordTableCell
+        tabular = word_table or src.format == "xlsx"
+        records = (_word_rows(src) if word_table else _sheet_records(src, originals[src.slot - 1][1])
+                   if src.format == "xlsx" else _text_records(src))
+        hits = []
+        try:
+            for label, literal, locator, where in records:
+                if label != field and tabular and not literal:
+                    raise _Layout  # unpaired table record; no partial lookup
+                if label == field:
+                    value = _literal_value(literal, len(literal.encode()) <= 256, comparison=True)
+                    # A sheet value has no field separator/padding. Never strip
+                    # a meaningful leading/trailing space to manufacture agreement.
+                    if value and (not value.isprintable() or tabular and value != literal):
+                        value = None
+                    hits.append((value, where, locator))
+        except _Layout:
+            issues.append(("unsupported", _label(src) + "：格式不支持。"
+                           + ("每张非空工作表须用 A/B 两列文本单元格，首行为「字段 / 值」或「Field / Value」。"
+                              if src.format == "xlsx" else "每张 Word 表须为「字段 / 值」或「Field / Value」两列表。"
+                              if word_table else "每个非空行或正文段落都须为「字段：值」。")))
+            continue
+        if not hits:
+            issues.append(("missing", _label(src) + "：在受支持的字段记录中未找到这个完整字段名。"))
+        elif len(hits) != 1:
+            issues.append(("ambiguous", _label(src) + f"：字段出现 {len(hits)} 次，未选择其中一条。"))
+        elif hits[0][0] is None:
+            issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
+        else:
+            confirmed.append((hits[0][0], _label(src) + " · " + hits[0][1], (src.slot, hits[0][2])))
+    return issues, confirmed
+
+
+def verify_typed_field_selection(field, sources, originals, value, positions):
+    """Use only the caller's full, independently repacked batch after consent.
+
+    A matching value in a different cell/paragraph is not evidence, even
+    where the selected field happens to contain that same value elsewhere.
+    Never substitute the offline result for an incomplete model selection.
+    """
+    issues, confirmed = _scan_field(field, sources, originals)
+    if (issues or not confirmed or any(v != value for v, _, _ in confirmed)
+            or positions != {key for _, _, key in confirmed}):
+        return None
+    return (f"逐份核对了 {len(confirmed)} 份原件的字段「{field}」。"
+            f"原文记录的值为「{confirmed[0][0]}」。仅核对该完整字段，不判断记录是否属实。\n"
+            + "\n".join(where for _, where, _ in confirmed))
 
 
 def check_typed_field(field, originals, *, sealed_manifest):
@@ -245,50 +297,19 @@ def check_typed_field(field, originals, *, sealed_manifest):
         prefix = f"附件 {e.slot}" if type(e.slot) is int else "这批附件"
         return FieldCheck("unsupported", prefix + " 无法完整读取为受支持的可见原文，未给出部分结果。")
 
-    issues, confirmed = [], []
-    for src in sources:
-        word_table = type(src.units[0].locator) is _WordTableCell
-        tabular = word_table or src.format == "xlsx"
-        records = (_word_rows(src) if word_table else _sheet_records(src, originals[src.slot - 1][1])
-                   if src.format == "xlsx" else _text_records(src))
-        hits = []
-        try:
-            for label, literal, where in records:
-                if label != field and tabular and not literal:
-                    raise _Layout  # unpaired table record; no partial lookup
-                if label == field:
-                    value = _literal_value(literal, len(literal.encode()) <= 256, comparison=True)
-                    # A sheet value has no field separator/padding. Never strip
-                    # a meaningful leading/trailing space to manufacture agreement.
-                    if value and (not value.isprintable() or tabular and value != literal):
-                        value = None
-                    hits.append((value, where))
-        except _Layout:
-            issues.append(("unsupported", _label(src) + "：格式不支持。"
-                           + ("每张非空工作表须用 A/B 两列文本单元格，首行为「字段 / 值」或「Field / Value」。"
-                              if src.format == "xlsx" else "每张 Word 表须为「字段 / 值」或「Field / Value」两列表。"
-                              if word_table else "每个非空行或正文段落都须为「字段：值」。")))
-            continue
-        if not hits:
-            issues.append(("missing", _label(src) + "：在受支持的字段记录中未找到这个完整字段名。"))
-        elif len(hits) != 1:
-            issues.append(("ambiguous", _label(src) + f"：字段出现 {len(hits)} 次，未选择其中一条。"))
-        elif hits[0][0] is None:
-            issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
-        else:
-            confirmed.append((hits[0][0], _label(src) + " · " + hits[0][1]))
+    issues, confirmed = _scan_field(field, sources, originals)
     if issues:
         # Private values from other originals cannot appear beside an incomplete
         # batch. Keep all missing/ambiguous slots actionable without ranking them.
         kinds = {k for k,_ in issues}
         return FieldCheck(next(iter(kinds)) if len(kinds) == 1 else "incomplete",
                           "未完成整批字段核对，不显示部分值。\n" + "\n".join(s for _,s in issues))
-    values = {v for v,_ in confirmed}
+    values = {v for v,_,_ in confirmed}
     if len(values) == 1:
         status = "agreement"
         head = f"已逐份核对字段「{field}」：{len(sources)} 份原件均记录为 {_quote(confirmed[0][0])}。"
     else:
         status = "different"
         head = f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"
-    rows = [f"{loc}：{_quote(val)}" for val, loc in confirmed]
+    rows = [f"{loc}：{_quote(val)}" for val, loc,_ in confirmed]
     return FieldCheck(status, "\n".join([head, *rows, "仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。"]))

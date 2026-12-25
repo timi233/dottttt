@@ -1,4 +1,4 @@
-"""Actual private WebKitGTK return/reopen before a direct page's first send.
+"""Actual private WebKitGTK return/reopen before first and subsequent direct sends.
 
 Run in the isolated network/mount/display fixture only. The native GTK
 window is hidden and shown, producing real document visibility events. All
@@ -96,7 +96,7 @@ class ReturnControl(unittest.TestCase):
                          "document.querySelector('.mc-shell').dataset.phase==='scope_pending'&&"
                          "getComputedStyle(document.querySelector('.mc-light')).backgroundColor==='rgb(138, 88, 31)'&&"
                          "document.querySelector('#connection-title').textContent==='连接待重新核对'",
-                         "backgrounded first-send proof advertised fresh readiness")
+                         "backgrounded draft advertised fresh readiness")
 
             before = routes()
             leave()
@@ -127,6 +127,67 @@ class ReturnControl(unittest.TestCase):
             expected=[("user",edited),("assistant",_ANSWER)]
             self.assertEqual([(row["role"],row["text"]) for row in self.app.history(self.shared)],expected)
 
+            # Continuing after an actual reply creates a new idle draft,
+            # not a replay of the operation whose reply is on screen.
+            def wait_held():
+                deadline=monotonic()+5
+                while not entered.is_set() and monotonic()<deadline:
+                    b.spin(.025)
+                self.assertTrue(entered.is_set())
+            def hold_next():
+                entered.clear()
+                release.clear()
+                hold.set()
+            followup = "Synthetic second message after returning to this window"
+            hold_next()
+            before=routes()
+            try:
+                b.activate("[data-el=again]")
+                wait_held()
+                leave()
+                enter()
+                release.set()
+                b.expect("q('draft').disabled&&q('reply').textContent==="+json.dumps(_ANSWER)+
+                         "&&q('again').getClientRects().length&&!q('again').disabled&&"
+                         "document.querySelector('#connection-title').textContent==='返回后请重新核对'",
+                         "scope receipt minted before background opened an editor after returning")
+                self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)])
+            finally:
+                release.set()
+
+            b.activate("[data-el=again]")
+            b.expect("!q('draft').disabled&&q('previousReply').textContent==="+json.dumps(_ANSWER),
+                     "explicit foreground continuation")
+            edit(followup)
+            before=routes()
+            leave()
+            enter()
+            pending(followup)
+            b.expect("!q('previousReply').textContent", "old reply was kept as a draft reference")
+            self.assertEqual(routes(),before)
+            hold_next()
+            try:
+                b.activate("[data-el=send]")
+                wait_held()
+                leave()
+                enter()
+                release.set()
+                b.expect("!q('send').disabled&&q('draft').value==="+json.dumps(followup)+
+                         "&&document.querySelector('#connection-title').textContent==='消息没有发出'",
+                         "interrupted empty check sent the draft or lost the text")
+                self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)])
+                self.assertEqual(len(model()),1)
+                self.assertEqual([(row["role"],row["text"]) for row in self.app.history(self.shared)],expected)
+            finally:
+                release.set()
+            b.activate("[data-el=send]")
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&q('again').getClientRects().length",
+                     "manual follow-up after foreground scope check")
+            self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)]*2+[(SEND_ROUTE,200),(REPLY_ROUTE,200)])
+            self.assertEqual(len(model()),2)
+            expected.extend([("user",followup),("assistant",_ANSWER)])
+            self.assertEqual([(row["role"],row["text"]) for row in self.app.history(self.shared)],expected)
+
             # Actual new document on the same private link: pairing stays
             # valid, but no prior question, reply, editor or operation returns.
             before = routes()
@@ -155,7 +216,7 @@ class ReturnControl(unittest.TestCase):
             # interval must also be retired even if it arrives after return.
             self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
             before=routes()
-            hold.set()
+            hold_next()
             try:
                 b.activate("#connection-action")
                 deadline=monotonic()+5
@@ -179,12 +240,15 @@ class ReturnControl(unittest.TestCase):
             with lock:
                 self.assertTrue(all(body=={} for route,_,body in seen if route==BOOTSTRAP_ROUTE))
                 moves=[body for route,_,body in seen if route in (SEND_ROUTE,REPLY_ROUTE)]
-            self.assertEqual(len(moves),2)
-            self.assertTrue(all(body["thread_id"]==self.shared and body["prompt"]==edited for body in moves))
+            self.assertEqual(len(moves),4)
+            self.assertTrue(all(body["thread_id"]==self.shared for body in moves))
+            self.assertEqual([body["prompt"] for body in moves],[edited,edited,followup,followup])
             self.assertEqual(moves[0]["operation_id"],moves[1]["operation_id"])
-            self.assertEqual(len(model()),1)
+            self.assertEqual(moves[2]["operation_id"],moves[3]["operation_id"])
+            self.assertNotEqual(moves[0]["operation_id"],moves[2]["operation_id"])
+            self.assertEqual(len(model()),2)
             self.assertEqual([(row["role"],row["text"]) for row in self.app.history(self.shared)],expected)
             self.assertEqual(self.app.history(other),[])
-            print("ACTUAL_WEBKIT first-return: native hidden/visible, no automatic chat probe; offline preserved exact draft; explicit edit sent once; cold document empty; revoked/late proof checked before SEND.",flush=True)
+            print("ACTUAL_WEBKIT direct draft return: actual window hidden/visible; interrupted checks preserved draft or reply; no automatic probe or send; two explicit sends in one thread; cold page empty.",flush=True)
 if __name__ == "__main__":
     unittest.main()

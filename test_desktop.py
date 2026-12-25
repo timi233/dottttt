@@ -165,6 +165,8 @@ class DesktopTest(unittest.TestCase):
 
     def test_explicit_text_mode_submits_zero_manual_sends_null(self):
         gui = object.__new__(desktop.Desktop)
+        gui.tree = MagicMock()
+        gui.tree.selection.return_value = ()
         gui.prompt = MagicMock()
         gui.prompt.get.return_value = "只回答一个问题"
         gui.count = MagicMock()

@@ -2,9 +2,11 @@
 from pathlib import Path
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
+import gc
 import os
 import sys
 import unittest
+from weakref import ref
 from evidence.desktop import test_ordinary_memory_native as native
 
 
@@ -14,9 +16,24 @@ class WorkbenchTaskKeyboard(unittest.TestCase):
     def test_keyboard_author_then_read_without_changing_the_draft(self):
         sample = '展签核对\n只收齐文件'
         step = 0
+        owners = []
+
+        def retire():
+            # This launcher fixture runs a complete Tk lifetime. Keep its
+            # interpreter alive through HTTP/worker shutdown; a later XLSX
+            # request must not be the thread that collects the old widget graph.
+            closed = [ref(root) for root in owners]
+            owners.clear()
+            gc.collect()
+            self.assertTrue(all(w() is None for w in closed),
+                            "closed keyboard fixture still holds its Tk owner")
+
+        self.addCleanup(retire)
         with TemporaryDirectory(prefix='native-workbench-keys-') as work:
             def drive(app):
                 nonlocal step
+                if not owners:
+                    owners.append(app.root)
                 if not app.snapshot or app.active:
                     return False
                 if step == 0:

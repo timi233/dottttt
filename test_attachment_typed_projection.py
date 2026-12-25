@@ -158,6 +158,48 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertEqual([len(g) for g in disjoint.receipt()["groups"]],[2,1,1])
         self.assertIn(text,disjoint.owner_text)
 
+    def test_exact_field_across_mixed_originals_requires_the_full_value_at_the_right_place(self):
+        from test_attachment_typed_field import cols
+        key, value, wrong = "Firing label", "Orchid 35", "Ochre 18"
+        header = cols(1, "Field", "Value")
+        def records(word_value=value, sheet_value=value, extra="", label=key):
+            return (row("record.txt", f"Spare: {wrong}\n{key}: {value}\n".encode()),
+                    row("record.docx", document(f"{key}: {word_value}", "", f"Spare: {wrong}")),
+                    row("record.xlsx", packed(parts(sheet(header + cols(7, label, sheet_value) +
+                                                          cols(8, "Spare", wrong) + extra)))))
+        q = b'What is "Firing label" in the attachments?'
+        correct = ((3, cell(addr="B7")), (1, line(2)), (2, word(1)))
+        def show(rows, raw, question=q):
+            return project_typed_reply(question, rows, raw, question_sha256=sha256(question).hexdigest(),
+                                       sealed_manifest=pins(rows))
+        raw = reply(claim(value, *correct))
+        ok = show(records(), raw)
+        self.assertEqual(ok.kind, "literal_field_agreement")
+        self.assertIn("3 份原件", ok.owner_text)
+        self.assertIn(value, ok.owner_text)
+        self.assertIn("字段 A7 / 值 B7", ok.owner_text)
+        self.assertNotIn(wrong, ok.owner_text)
+        self.assertEqual([a["slot"] for a in ok.receipt()["groups"][0]], [3, 1, 2])
+        self.assertNotIn(value, json.dumps(ok.receipt()))
+        negatives = [(records(), reply(claim(wrong, (1, line(1)), (2, word(3)), (3, cell(addr="B8"))))),
+                     (records(), reply(claim(value, *correct[:2]))),
+                     (records(), reply(claim("Orchid", *correct))),
+                     (records(), reply(claim(value, *correct), claim(wrong, (2,word(3))), status="conflict")),
+                     (records(extra=cols(10, "Other", value)), reply(claim(value, (3,cell(addr="B10")), *correct[1:]))),
+                     (records(extra=cols(9, key, value)), raw),
+                     (records(extra=cols(9, key, wrong)), raw),
+                     (records(extra=cols(9, key, None)), raw),
+                     (records(label="Earlier firing label"), raw)]
+        for rows, proposed in negatives:
+            with self.subTest(proposed=proposed):
+                blocked = show(rows, proposed)
+                self.assertEqual((blocked.kind, blocked.receipt()["groups"]), ("unavailable", []))
+                self.assertNotIn(wrong, blocked.owner_text)
+                self.assertNotIn(value, blocked.owner_text)
+        broad = show(records(), raw, b"Which sample label applies to the current batch?")
+        self.assertEqual(broad.kind, "source_excerpts")
+        self.assertIn("不能据此作答", broad.owner_text)
+
     def test_missing_is_not_absence_and_binds_to_question_and_order(self):
         raw = reply(status="missing")
         card = self.see(raw)
