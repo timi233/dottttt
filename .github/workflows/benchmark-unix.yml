@@ -141,7 +141,7 @@ jobs:
             evidence.desktop.test_native_chat_alert_source evidence.desktop.test_native_followup_decision_receipt \
             evidence.desktop.test_native_notice_attachment_return
           xvfb-run -a /usr/bin/python3 -B -m unittest -v unix.test_install
-          xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry
+          xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry evidence.desktop.test_native_attachment_coalesced_history
           xvfb-run -a /usr/bin/python3 -B -m unittest -v evidence.desktop.test_attachment_order_examples_native evidence.desktop.test_withheld_evidence_native
           xvfb-run -a /usr/bin/python3 -B evidence/desktop/installed_local_acceptance.py
           /usr/bin/python3 benchmark_smoke.py
@@ -181,7 +181,7 @@ jobs:
           xvfb-run -a /usr/bin/python evidence/desktop/unix_runtime_smoke.py
           xvfb-run -a /usr/bin/python -m unittest discover -v
           xvfb-run -a /usr/bin/python -B -m unittest -v unix.test_install
-          xvfb-run -a /usr/bin/python -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry
+          xvfb-run -a /usr/bin/python -B -m unittest -v evidence.desktop.test_unix_native_attachment_entry evidence.desktop.test_native_attachment_coalesced_history
           xvfb-run -a /usr/bin/python -B evidence/desktop/installed_local_acceptance.py
           /usr/bin/python benchmark_smoke.py
           /usr/bin/python -IB unix/install.py source-id

@@ -165,8 +165,11 @@ class InstalledLocalAcceptance(InstallerTests):
                     self.assertEqual(request(port, pending.task + "/result.md"), export)
                     self.assertEqual(fixture.alerts(port, pending), [notice])
                     for i, paragraph in enumerate(originals):
-                        self.assertEqual(request(port, pending.task + f"/sources/{i}", {}),
-                                         {"kind": "docx", "text": "正文第 1 段：交接资料\n\n正文第 2 段：" + paragraph})
+                        self.assertEqual(request(port, pending.task + f"/sources/{i}", {}), {
+                            "kind": "docx", "text": "正文第 1 段：交接资料\n\n正文第 2 段：" + paragraph,
+                            "word_locator": {"task_id": pending.task_id, "attachment": i + 1,
+                                             "sha256": sha256(raw[i]).hexdigest(), "paragraph_count": 2},
+                        })
                 with closing(sqlite3.connect(profile.as_uri() + "?mode=ro", uri=True)) as db:
                     self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
                     self.assertEqual(db.execute("SELECT id, outcome FROM workbench_tasks").fetchall(),

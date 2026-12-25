@@ -2140,7 +2140,14 @@ class AssistantWindow:
         if self.snapshot.get("inline_attachments_enabled") is not True:
             self._paint_attachment_history((), "hidden")
             return
-        if self.attachment_history_phase == "hidden":
+        known = self.attachment_links.get(identifier)
+        # A confirmed non-collecting receipt makes an older empty history
+        # stale. Keep the last-upload link when collapsed, but do not present
+        # an empty list as current while its replacement read is in flight.
+        if self.attachment_history_phase == "hidden" or (
+                self.chat_id == identifier and self.attachment_history_phase == "ready"
+                and not self.attachment_history_rows and known and known[1] != "collecting"
+                and "send" not in self.active and identifier not in self.attachment_pending):
             self._paint_attachment_history((), "loading")
         self.load_chat_attachment_resumes(identifier)
         version = self.attachment_link_version
@@ -2150,6 +2157,15 @@ class AssistantWindow:
             # A -> B -> A can coalesce the new A read with its old in-flight
             # one. Never repaint the old reply; ask once for the current visit.
             if self.chat_id == identifier and epoch != self._attachment_selection_revision:
+                self.load_chat_attachment_links(identifier)
+                return
+            # A confirmed send/resume may likewise have coalesced its new
+            # read with a pre-mutation request. The old callback's run key
+            # has retired; fetch the current scope once instead of waiting
+            # for the next passive tick. Never refresh an abandoned scope or
+            # compete with a still-unconfirmed send.
+            if (self.chat_id == identifier and version != self.attachment_link_version
+                    and "send" not in self.active and identifier not in self.attachment_pending):
                 self.load_chat_attachment_links(identifier)
                 return
             if (self.chat_id != identifier or "send" in self.active or identifier in self.attachment_pending

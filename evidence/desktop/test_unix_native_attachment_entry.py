@@ -90,7 +90,22 @@ class UnixNativeAttachmentEntry(unittest.TestCase):
                             self.fail("stock Unix native attachment send failed before receiving a task receipt")
                         return False
                     self.assertEqual(app.attachment_list.size(), 0)
+                    # A completed HTTP callback can pack the button just
+                    # before this timer runs. Settle Tk's pending geometry,
+                    # not the service or a new event-loop/read retry.
+                    target = (identifier, app._attachment_selection_revision, False, task, "complete")
+                    self.assertEqual(app._attachment_task_link_target, target)
+                    self.assertEqual(app.attachment_link.winfo_manager(), "pack")
+                    app.root.update_idletasks()
+                    self.assertEqual(app._attachment_task_link_target, target)
+                    self.assertEqual(app._attachment_task_target(), target)
+                    self.assertEqual(app.tabs.select(), str(app.chat_tab))
                     self.assertTrue(app.attachment_link.winfo_viewable())
+                    # Real widget command, with only the final browser launch
+                    # captured to keep this isolated test on loopback.
+                    with patch("assistant_desktop.webbrowser.open", return_value=True) as opened:
+                        app.attachment_link.invoke()
+                    opened.assert_called_once_with(f"http://127.0.0.1:{app.api.port}/#task={task}", new=2)
                     self.assertEqual(app.api.request(thread_path(identifier) + "/task-links"), {
                         "tasks": [{"task_id": task, "state": "complete", "inline": True}],
                     })

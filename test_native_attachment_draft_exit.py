@@ -549,6 +549,14 @@ class NativeAttachmentDraftExit(TestCase):
                     def button(control, label):
                         box, = control.winfo_children()
                         item, = [w for w in box.winfo_children() if w.winfo_class()=="TButton" and w.cget("text")==label]
+                        # Deiconify can map the service Toplevel before its
+                        # packed children receive Tk's geometry idle. Settle
+                        # that native layout before asserting the button is real.
+                        self.assertEqual(control.state(), "normal")
+                        self.assertTrue(control.winfo_viewable())
+                        self.assertEqual(box.winfo_manager(), "pack")
+                        self.assertEqual(item.winfo_manager(), "pack")
+                        control.update_idletasks()
                         self.assertTrue(item.winfo_viewable())
                         return item
                     def schedule():
