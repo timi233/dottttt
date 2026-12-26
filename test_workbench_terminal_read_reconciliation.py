@@ -20,8 +20,9 @@ from test_task_alerts import running_httpd
 
 
 class TerminalProbe:
-    def __init__(self, db, real, fault, *, late=False):
+    def __init__(self, db, real, fault, *, scheduler_lock, late=False):
         self.path, self.real, self.fault, self.late = db, real, fault, late
+        self.scheduler_lock = scheduler_lock
         self.attempts = 0
         self.lost = Event()
         self.durable = Event()
@@ -50,17 +51,23 @@ class TerminalProbe:
         cursor = self.real.execute(sql, *args, **kwargs)
         if terminal and cursor.rowcount == 1 and self.fault and not self.lost.is_set():
             # The real UPDATE has already committed, including its alert.
-            self.writer = sqlite3.connect(self.path, timeout=0, isolation_level=None, check_same_thread=False)
-            if self.fault == 'missing-alert':
-                # Deliberately corrupt only this disposable DB: a persisted
-                # complete row without its alert is not an exact receipt.
-                self.writer.execute('DELETE FROM assistant_task_alerts')
-            elif self.fault == 'dismissed-alert':
-                self.writer.execute("UPDATE assistant_task_alerts SET state='dismissed'")
-            elif self.fault == 'wrong-result':
-                # A second writer can publish a different persisted result.
-                self.writer.execute("UPDATE workbench_tasks SET result='{}' WHERE outcome='complete'")
-            self.writer.execute('BEGIN EXCLUSIVE' if self.fault == 'busy-observation' else 'BEGIN IMMEDIATE')
+            # An idle reminder tick can hold a short SHARED read lock on its
+            # own connection. After the real UPDATE, serialize *only* our
+            # zero-timeout fixture writes with that reader. Otherwise DELETE
+            # can raise SQLITE_BUSY, which the product correctly treats as
+            # an ambiguous commit, before this fixture even arms its fault.
+            with self.scheduler_lock:
+                self.writer = sqlite3.connect(self.path, timeout=0, isolation_level=None, check_same_thread=False)
+                if self.fault == 'missing-alert':
+                    # Deliberately corrupt only this disposable DB: a persisted
+                    # complete row without its alert is not an exact receipt.
+                    self.writer.execute('DELETE FROM assistant_task_alerts')
+                elif self.fault == 'dismissed-alert':
+                    self.writer.execute("UPDATE assistant_task_alerts SET state='dismissed'")
+                elif self.fault == 'wrong-result':
+                    # A second writer can publish a different persisted result.
+                    self.writer.execute("UPDATE workbench_tasks SET result='{}' WHERE outcome='complete'")
+                self.writer.execute('BEGIN EXCLUSIVE' if self.fault == 'busy-observation' else 'BEGIN IMMEDIATE')
             self.durable.set()
             if self.late:
                 # A completed SQLite write may outlast the worker's deadline
@@ -95,7 +102,8 @@ class WorkbenchTerminalReadReconciliation(unittest.TestCase):
         def prepare(app):
             nonlocal probe
             with app.workbench.lock:
-                probe = TerminalProbe(path, app.workbench.db, fault, late=late)
+                probe = TerminalProbe(path, app.workbench.db, fault,
+                                      scheduler_lock=app.assistant.store._lock, late=late)
                 app.workbench.db = probe
 
         def process(owner, key, scope):

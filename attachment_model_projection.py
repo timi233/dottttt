@@ -8,10 +8,11 @@ alone does not grant access and is not a replay token.
 """
 from dataclasses import dataclass, field
 import json
+import re
 import unicodedata
 
 from attachment_answer_verifier import verify_answer
-from literal_fields import NaturalFieldIntent, desktop_question, natural_field_intent, requested
+from literal_fields import model_common_field_scope as _owner_field_scope
 from openqa_physical_evidence import inspect_reply
 
 
@@ -87,13 +88,61 @@ def _whole(text, start, end):
             and (not right or right.isspace() or right in _RIGHT_DELIMS))
 
 
-def _anchor(row, value, document):
+# This small grammar is for a *literal excerpt*, never an inferred count.
+# Delimit names explicitly: treating an arbitrary run of Han characters as a
+# delimiter would admit negations, partial names, qualifiers and other items.
+_COUNT_ENTITY = r"(?P<entity>「[\u4e00-\u9fff]{1,32}」)"
+_COUNT_ITEM = r"(?P<item>「[\u4e00-\u9fff]{1,32}」)"
+_COUNT_UNIT = r"(?P<unit>[只件张本枚册把台辆套份])"
+_COUNT_OWN = re.compile(_COUNT_ENTITY + "的" + _COUNT_ITEM + "(?:共)?有多少" + _COUNT_UNIT + "[？?]")
+_COUNT_IN = re.compile(_COUNT_ENTITY + "里(?:共)?有多少" + _COUNT_UNIT + _COUNT_ITEM + "[？?]")
+_COUNT_DIGITS = re.compile(r"(?:0|[1-9][0-9]{0,8})")
+
+
+def _count_positions(scope, doc, by_ref, originals):
+    """Exact complete affirmative record per file; missing/mixed records fail.
+
+    Positions are character offsets inside the pinned physical line. Only the
+    literal integer with the exact owner-specified classifier may be selected.
+    Quoted or historic assertions, bare numbers, extra prose and all other
+    layouts are out of scope; no inferred count or semantic aggregation.
+    """
+    if doc["status"] != "answer" or len(doc["claims"]) != 1:
+        return None
+    claim, positions = doc["claims"][0], {}
+    value = claim["value"]
+    entity, item, unit = scope.group("entity", "item", "unit")
+    if value[-1] != unit or not _COUNT_DIGITS.fullmatch(value[:-1]):
+        return None
+    # The complete line, not an isolated substring, must express the same
+    # affirmative relation between the two literal names. Drop nothing but
+    # the optional full stop in these exact source sentence forms.
+    # Possession and physical presence are different relations.
+    prefix, suffix = ((entity + "的" + item, "") if scope.re is _COUNT_OWN
+                      else (entity + "里", item))
+    for row in by_ref.values():
+        raw = originals[row.slot - 1][1]
+        if row.slot in positions or raw.strip(b"\n") != row.text.encode("utf-8"):
+            return None
+        for verb in ("有", "共有"):
+            left = prefix + verb
+            body = left + value + suffix
+            if row.text == body or row.text == body + "。":
+                positions[row.slot] = len(left)
+                break
+        else:
+            return None
+    return positions if len(positions) == len(originals) else None
+
+
+def _anchor(row, value, document, *, scoped_pos=None):
     # Neither Unicode normalization nor case folding is permitted.
     result = None
     pos = row.text.find(value)
     while pos >= 0:
         end = pos + len(value)
-        if _whole(row.text, pos, end):
+        whole = _whole(row.text, pos, end) if scoped_pos is None else pos == scoped_pos
+        if whole:
             if result is not None:  # slot+line does not identify which occurrence
                 return None
             start = row.byte_start + len(row.text[:pos].encode("utf-8"))
@@ -137,25 +186,6 @@ def _excerpt_card(quotes, selections):
     return "\n".join(lines)
 
 
-def _owner_field_scope(question):
-    # Reuse the desktop's complete-question grammars, never a label proposed
-    # by a model or inferred from an original. Preserve any stated batch size.
-    # No new mobile grants, filtered questions, or TAB-based promotion.
-    if "\t" in question:
-        return None
-    try:
-        natural = natural_field_intent(question)
-    except ValueError:
-        natural = None
-    if natural is not None:
-        return natural
-    try:
-        fields = requested(question) or desktop_question(question)
-    except ValueError:
-        return None
-    return NaturalFieldIntent(fields[0], None) if fields and len(fields) == 1 else None
-
-
 def _field_agreement(field, docs, originals):
     if docs["status"] != "answer" or len(docs["claims"]) != 1:
         return None
@@ -185,7 +215,8 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
                              distinguish_missing=True, expected_count=len(sealed_manifest))
     if verified.kind not in ("source_lines_only", "no_citations_proposed"):
         return _UNAVAILABLE
-    scope = _owner_field_scope(question_utf8.decode("utf-8"))
+    question = question_utf8.decode("utf-8")
+    scope = _owner_field_scope(question)
     if scope is not None and scope.source_count not in (None, len(sealed_manifest)):
         return _UNAVAILABLE
     if verified.kind == "no_citations_proposed":
@@ -195,6 +226,12 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     # locators, complete schema, source sizes, order and independently pinned hashes.
     doc = json.loads(raw_reply)
     by_ref = {(row.slot, row.line): row for row in verified.lines}
+    count_scope = _COUNT_OWN.fullmatch(question) or _COUNT_IN.fullmatch(question)
+    count_positions = {}
+    if count_scope is not None:
+        count_positions = _count_positions(count_scope, doc, by_ref, originals)
+        if count_positions is None:
+            return _UNAVAILABLE  # never salvage a subset as a generic excerpt
     groups, selections, occupied = [], [], {}
     for claim in doc["claims"]:
         value = claim["value"]
@@ -203,7 +240,8 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
         group, locations, selected_literal = [], [], None
         for ref in claim["citations"]:
             row = by_ref[ref["slot"], ref["line"]]
-            match = _anchor(row, value, originals[row.slot - 1][1])
+            match = _anchor(row, value, originals[row.slot - 1][1],
+                            scoped_pos=count_positions.get(row.slot))
             if match is None:
                 return _UNAVAILABLE
             anchor, literal = match

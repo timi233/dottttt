@@ -20,7 +20,7 @@ import unix_launcher
 from desktop_local_model_settings import LocalModelPreferences, preview_model_setting
 from evidence.desktop import test_ordinary_memory_native as native
 from evidence.desktop import test_pinned_local_attachment_wire as synthetic
-from attachment_model_transport import LocalModelConfig, prepare_request
+from attachment_model_transport import LocalModelConfig, prepare_grouped_request
 
 Q = "Which shelf marker belongs to the confirmed shipment?"
 MODEL = "dot-isolated-qwen-fixture"
@@ -105,7 +105,7 @@ class ProductAttachmentOrdinaryUnix(unittest.TestCase):
         envelope["choices"][0]["message"]["content"] = raw
         child, port = synthetic.LocalWire.child(self, synthetic.canonical(envelope))
         files = tuple(("same.txt", body, sha256(body).hexdigest()) for body in bodies)
-        expected = prepare_request(LocalModelConfig(MODEL, port, grammar), Q, files).intent.request_sha256
+        expected = prepare_grouped_request(LocalModelConfig(MODEL, port, grammar), Q, files).intent.request_sha256
 
         def no_post():
             self.assertEqual(select([child.stdout], [], [], 0)[0], [])

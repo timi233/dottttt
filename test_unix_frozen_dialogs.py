@@ -55,14 +55,16 @@ class NativeLaunchDialog(TestCase):
 
             fallback = root.after(3000, timeout)
 
-            def interact():
+            # Pass the next invocation as an argument. Closing over interact
+            # itself would keep the destroyed root alive until arbitrary-thread GC.
+            def interact(again):
                 # A scale/font change can keep Tk busy laying out the original
                 # and compact views. Observe mapped controls within the same
                 # 3s watchdog; a missing/unreachable button is still a failure.
                 if setup:
                     buttons = [w for w in _widgets(root) if w.winfo_class() == "TButton"]
                     if not buttons or not all(w.winfo_ismapped() for w in buttons):
-                        root.after(10, interact)
+                        root.after(10, again, again)
                         return
                 root.after_cancel(fallback)
                 try:
@@ -74,7 +76,7 @@ class NativeLaunchDialog(TestCase):
                     failures.append(exc)
                     root.quit()
 
-            root.after(100, interact)
+            root.after(100, interact, interact)
             return root
 
         with patch.object(tk, "Tk", side_effect=factory):
@@ -83,6 +85,28 @@ class NativeLaunchDialog(TestCase):
             raise failures[0]
         self.assertEqual(seen, [1])
         return result
+
+    def test_drive_releases_closed_interpreter_before_any_worker_can_collect(self):
+        import gc
+        from weakref import ref
+
+        # Do not collect on a worker to test this: a regression would abort
+        # the entire suite in Tcl rather than report an ordinary failure.
+        owners = []
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            self.assertTrue(self.drive(
+                lambda: dialogs.show_startup_error("port"),
+                lambda root, _widgets: root.tk.call(root.protocol("WM_DELETE_WINDOW")),
+                setup=lambda root: owners.append(ref(root)),
+            ))
+            self.assertEqual(len(owners), 1)
+            self.assertIsNone(owners[0](), "fixture retained the destroyed Tcl interpreter")
+        finally:
+            gc.collect()  # on the owner thread, including the failed-test path
+            if was_enabled:
+                gc.enable()
 
     def test_large_type_short_display_keeps_actions_visible_and_full_advice_readable(self):
         from tkinter import font, ttk

@@ -14,7 +14,7 @@ from threading import Lock, current_thread, main_thread
 from uuid import uuid4
 
 from attachment_model_owner import AttachmentModelOwner, DesktopSelection
-from attachment_model_transport import LocalModelConfig, prepare_request
+from attachment_model_transport import LocalModelConfig, prepare_grouped_request
 from attachment_model_projection import project_reply
 from attachment_typed_projection import project_typed_reply
 from attachment_typed_sources import TypedSourceError
@@ -267,7 +267,7 @@ class _Lease:
             def build(review, question, originals):
                 nonlocal failure
                 try:
-                    return prepare_request(config, question, originals,
+                    return prepare_grouped_request(config, question, originals,
                         sealed_manifest=tuple((n,h) for n,_size,h in review.sources))
                 except TypedSourceError:
                     failure = "unsupported_source"

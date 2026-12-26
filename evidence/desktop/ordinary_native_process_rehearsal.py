@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from attachment_model_transport import LocalModelConfig, prepare_request
+from attachment_model_transport import LocalModelConfig, prepare_grouped_request
 from native_attachment_review import isolated
 from ordinary_native_case_child import NAME, save, slate
 
@@ -144,7 +144,7 @@ class Peer:
         # success and abort, rather than disposing them in a later case.
         self.server.daemon_threads = False
         self.port = self.server.server_port
-        self.pin = prepare_request(LocalModelConfig(NAME, self.port, True),
+        self.pin = prepare_grouped_request(LocalModelConfig(NAME, self.port, True),
                                    question, sources, sealed_manifest=self.files).intent.request_sha256
         self.worker = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02})
         self.worker.start()
@@ -158,13 +158,17 @@ class Peer:
 
 
 def freeze_case(number):
-    """Only the public ART slate: no model, socket, real benchmark or score."""
+    """Freeze a new grouped-contract plan for this synthetic rehearsal only.
+
+    Never rewrite stored request digests or treat older benchmark requests as
+    this version. No model, socket, real benchmark or score is used here.
+    """
     question, files, _ = slate(number)
     sources = tuple((name, data.encode(), sha256(data.encode()).hexdigest()) for name, data in files)
     manifest = tuple((name, digest) for name, _, digest in sources)
     # A port is required to build the request, but is not included in its
     # body digest; no connection is made here. The actual peer must match.
-    pin = prepare_request(LocalModelConfig(NAME, 18080, True), question, sources,
+    pin = prepare_grouped_request(LocalModelConfig(NAME, 18080, True), question, sources,
                           sealed_manifest=manifest).intent.request_sha256
     return {'case': number, 'question_sha256': sha256(question.encode()).hexdigest(),
             'manifest': [list(row) for row in manifest], 'request_sha256': pin}

@@ -415,7 +415,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertNotIn(inner,"\n".join(db.iterdump()))
 
-    def check_counted_field_owner(self, *, typed, use_spare):
+    def check_counted_field_owner(self, *, typed, use_spare, grammar=False):
+        if grammar:
+            self.configure("gbnf")
         # Independent same-value decoys: bytes and candidate token really
         # match in EVERY file, but a spare label is not the requested field.
         key, value = "Primary stencil", "Larch 82"
@@ -455,6 +457,64 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, visible)
         self.assertEqual(len(self.posts()), 1)
         self.assertEqual(self.attempts(), [(self.task, "withheld" if use_spare else "received")])
+        if grammar:
+            wire = json.loads(self.posts()[0][1])
+            rules = dict(r.split(" ::= ", 1) for r in wire["grammar"].splitlines())
+            for slot, kind in enumerate(("text_line", "word_paragraph", "xlsx_cell"), 1):
+                self.assertIn(kind, rules[f"common-slot-{slot}"])
+            self.assertNotIn("Primary stencil", wire["grammar"])
+            self.assertNotIn(value, wire["grammar"])
+
+    def test_common_field_gbnf_mixed_positional_witnesses_accepted(self):
+        self.check_counted_field_owner(typed=True, use_spare=False, grammar=True)
+
+    def check_print_stock_contract(self, *, split):
+        # New stockroom records. Model output is an inert fixed fixture and
+        # the fake peer can deliberately ignore the requested grammar.
+        self.configure("gbnf")
+        key, value = "Card stock", "Kite-68"
+        self.question = 'What is "Card stock" across all three attachments?'
+        self.ordinary_mode = "literal-fields"
+        self.stage_files(tuple(("card.txt", (f"Tray: {i}\n{key}: {value}\n").encode(), [])
+                               for i in range(1, 4)))
+        refs = [{"slot": i, "line": 2} for i in range(1, 4)]
+        claims = ([{"value": value, "citations": [ref]} for ref in refs] if split
+                  else [{"value": value, "citations": refs}])
+        content = json.dumps({"status": "answer", "claims": claims})
+        self.response.write_text(json.dumps({"model": MODEL, "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": content}}]}), encoding="utf-8")
+
+        def visible(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "正在本机" in text:
+                return False
+            if split:
+                self.assertIn("无法用本次原件核实其依据", text)
+                self.assertNotIn(value, text)
+                self.assertIn("不会自动重发", text)
+            else:
+                self.assertIn(f"3 份原件的字段「{key}」", text)
+                self.assertIn(f"原文记录的值为「{value}」", text)
+                for slot in (1, 2, 3):
+                    self.assertIn(f"附件 {slot} 第 2 行", text)
+            self.assertNotIn(content, text)
+            self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            return True
+
+        self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, visible)
+        (path, body), = self.posts()
+        wire = json.loads(body)
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertIn("One claim per distinct value", wire["messages"][0]["content"])
+        self.assertIn('common-slot-1 "," common-slot-2 "," common-slot-3', wire["grammar"])
+        self.assertEqual(self.attempts(), [(self.task, "withheld" if split else "received")])
+
+    def test_common_field_gbnf_complete_same_value_is_one_checked_claim(self):
+        self.check_print_stock_contract(split=False)
+
+    def test_common_field_gbnf_peer_splitting_one_value_still_withheld(self):
+        self.check_print_stock_contract(split=True)
 
     def test_natural_counted_text_rejects_right_value_from_wrong_label(self):
         self.check_counted_field_owner(typed=False, use_spare=True)

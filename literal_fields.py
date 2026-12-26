@@ -350,6 +350,25 @@ def natural_field_intent(instruction):
                               _source_count(scope["count"]))
 
 
+def model_common_field_scope(question):
+    # Reuse the desktop's complete-question grammars, never a label proposed
+    # by a model or inferred from an original. Preserve any stated batch size.
+    # No new mobile grants, filtered questions, or TAB-based promotion.
+    if "\t" in question:
+        return None
+    try:
+        natural = natural_field_intent(question)
+    except ValueError:
+        natural = None
+    if natural is not None:
+        return natural
+    try:
+        fields = requested(question) or desktop_question(question)
+    except ValueError:
+        return None
+    return NaturalFieldIntent(fields[0], None) if fields and len(fields) == 1 else None
+
+
 def _unsafe(s):
     return any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} and c != "\t" for c in s)
 
