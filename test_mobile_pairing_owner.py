@@ -80,6 +80,33 @@ class OwnerMobilePairingTests(unittest.TestCase):
         self.assertFalse(self.panel.approve(next_view, next_claim.comparison_code))
         self.assertIsNone(self.sessions.redeem_claim(next_claim.claim_secret))
 
+    def test_awaiting_exchange_excludes_secrets_and_requires_current_live_approval(self):
+        first, comparison = self._begin()
+        self.assertTrue(self.panel.approve(comparison, first.comparison_code))
+        view = self.panel.snapshot()
+        self.assertEqual(view.state, "awaiting_exchange")
+        self.assertIsNone(view.comparison)
+        self.assertIsNone(self.sessions.pending_pair())
+        self.assertEqual(set(vars(view.awaiting_exchange)), {"pair_id"})
+        self.assertFalse(self.panel.withdraw_approval(view.awaiting_exchange))
+        self.assertFalse(self.panel.withdraw_approval(comparison, confirmed=True))
+        self.ready = False
+        self.assertIsNone(self.panel.snapshot().awaiting_exchange)
+        self.assertFalse(self.panel.withdraw_approval(view.awaiting_exchange, confirmed=True))
+        self.ready = True
+        self.assertIsNotNone(self.sessions.redeem_claim(first.claim_secret))
+        self.assertFalse(self.panel.withdraw_approval(view.awaiting_exchange, confirmed=True))
+        second, comparison = self._begin()
+        self.assertTrue(self.panel.approve(comparison, second.comparison_code))
+        fresh = self.panel.snapshot().awaiting_exchange
+        self.assertFalse(self.panel.withdraw_approval(view.awaiting_exchange, confirmed=True))
+        self.assertEqual(self.panel.snapshot().awaiting_exchange, fresh)
+        self.now += INVITE_TTL_S
+        self.assertFalse(self.panel.withdraw_approval(fresh, confirmed=True))
+        self.assertIsNone(self.panel.snapshot().awaiting_exchange)
+        self.assertIsNone(self.sessions.redeem_claim(second.claim_secret))
+        self.assertEqual(len(self.panel.snapshot().phones), 1)
+
     def test_reject_is_explicit_and_makes_claim_unusable(self):
         claim, comparison = self._begin()
         self.assertTrue(self.panel.reject(comparison))

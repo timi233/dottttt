@@ -51,6 +51,11 @@ def _database(value):
         if suffix:
             has_companion = True
         else:
+            # SQLite also accepts an existing zero-byte main as a *new*
+            # database. This may be a truncated copy of the selected
+            # workspace, not an instruction to initialize over it.
+            if entry.st_size == 0:
+                raise ValueError("工作区主数据库是空文件。未初始化或改写；请保留原文件及辅助文件，核对备份。新建工作区请指定尚不存在的数据库路径。")
             has_main = True
     # A clean close can leave just the service-lock database. If its primary
     # has since disappeared, treating the old path as a fresh workspace makes

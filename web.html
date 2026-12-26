@@ -170,7 +170,12 @@ let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
 const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
 let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
-const eventIds=new WeakMap(),WORKBENCH_FILE_LIMIT=256*1024;
+// Keep the active pick's File wrappers strongly held: WebKit may recover a
+// wrapper reachable only through FileList after a response. Never let GC
+// discard an original's previously allocated event/receipt. Clear the
+// bounded selection on an explicit new pick, switch, or successful receipt.
+const uploadAttempts=new Map(),WORKBENCH_FILE_LIMIT=256*1024;
+function clearUploadSelection(){el('picker').value='';uploadAttempts.clear()}
 const isWorkbook=filename=>typeof filename==='string'&&/\.xlsx$/i.test(filename);
 const notice=text=>{el('notice').textContent=text};
 async function api(path,payload,expectedStatus,readSignal){
@@ -634,7 +639,7 @@ function drawTaskList(){
   if(!row){
    row=document.createElement('li');row.dataset.taskId=id;
    const button=document.createElement('button');button.type='button';
-   button.onclick=()=>{selected=id;el('picker').value='';notice('');draw()};row.append(button);
+   button.onclick=()=>{selected=id;clearUploadSelection();notice('');draw()};row.append(button);
   }
   const button=row.firstElementChild,label=(names[t.state]||t.state)+' · '+t.instruction.slice(0,36);
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
@@ -676,7 +681,7 @@ el('wordCheckOrigin').onclick=event=>{
  event.preventDefault();
  const target=el('wordCheckOrigin').getAttribute('href');
  if(!target)return;
- location.hash=target.slice(1);location.reload();
+ clearUploadSelection();location.hash=target.slice(1);location.reload();
 };
 function drawWordCheck(task,withheld){
  const canUse=withheld&&task?.word_check_available===true;
@@ -731,12 +736,20 @@ function draw(){
   const wordAnchor=xlsxSources?sheet:guide;
   if(wordAnchor.nextElementSibling!==word)wordAnchor.after(word);
  }else if(word.nextElementSibling!==el('textMode'))el('textMode').before(word);
- if(!task)return;
+ if(!task){if(uploadAttempts.size)clearUploadSelection();return}
  el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
  el('files').replaceChildren();for(const f of task.files)line(el('files'),f.filename);
  if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');
  el('add').hidden=task.state!=='collecting'||task.inline_collecting===true;el('picker').disabled=busy;el('upload').disabled=busy;
+ if(Array.from(uploadAttempts.values()).some(attempt=>attempt.task!==task.batch_id))clearUploadSelection();
+ const picked=Array.from(el('picker').files);
+ for(const [file,attempt] of uploadAttempts){
+  if(attempt.task!==task.batch_id||!picked.includes(file))uploadAttempts.delete(file);
+ }
+ const resuming=picked.some(file=>uploadAttempts.has(file));
+ const uploadLabel=resuming?'核对并补齐所选文件':'添加所选文件';
+ if(el('upload').textContent!==uploadLabel)el('upload').textContent=uploadLabel;
  el('start').disabled=busy||!task.ready||(task.expected!==null&&task.ready<task.expected);
  const hasSources=task.state==='complete'&&Array.isArray(r?.files)&&r.files.length>0;
  el('withheldNote').hidden=!withheld;el('withheldNextStep').hidden=!withheld;
@@ -858,7 +871,7 @@ async function action(fn){
   busy=false;draw();
  }
 }
-el('new').onclick=()=>{selected=null;el('picker').value='';notice('');draw();el('prompt').focus()};
+el('new').onclick=()=>{selected=null;clearUploadSelection();notice('');draw();el('prompt').focus()};
 el('reviewTaskRecords').onclick=()=>{
  if(!createReceiptUnknown||busy)return;
  el('taskRecordsHeading').focus();
@@ -886,7 +899,7 @@ el('create').onclick=()=>action(async()=>{
   if(el('createReceiptStatus').textContent!==message)el('createReceiptStatus').textContent=message;
   return;
  }
- selected=t.batch_id;el('prompt').value='';el('count').value='';el('picker').value='';
+ selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
 });
 const wordCheckTaskId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
 const wordCheckFiles=source=>source.result.files.map(({filename,sha256})=>({filename,sha256}));
@@ -960,30 +973,66 @@ el('wordCheckSubmit').onclick=()=>action(async()=>{
  showWordCheck(source,receipt);
  return true;
 });
+const selectedAttempt=(file,task)=>{
+ const attempt=uploadAttempts.get(file);
+ return attempt?.task===task.batch_id?attempt:null;
+};
+const uploadMismatch=()=>new TaskReceiptMismatch('没有收到匹配的任务回执。请先核对任务记录，不要重复提交。');
+function exactUploadRow(rows,file,attempt){
+ const matches=rows.filter(row=>row?.event_id===attempt.event);
+ if(!matches.length)return false;
+ if(matches.length!==1||matches[0].filename!==file.name||matches[0].sha256!==attempt.digest
+    ||matches[0].status!=='ready')throw uploadMismatch();
+ return true;
+}
+el('picker').onchange=()=>{if(!busy){uploadAttempts.clear();draw()}};
 el('upload').onclick=()=>action(async()=>{
  const files=Array.from(el('picker').files),t=items.find(v=>v.batch_id===selected);
  if(t?.state!=='collecting'||t.inline_collecting)throw Error('这条任务当前不能添加附件。');
  if(!files.length)throw Error('请先选择文件。');
- const fresh=files.filter(f=>!t.files.some(item=>item.event_id===eventIds.get(f)));
- if(fresh.length+t.ready>(t.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
  const oversized=files.find(f=>f.size>WORKBENCH_FILE_LIMIT);
  if(oversized)throw Error(oversized.name+' 超过 256 KiB。');
- for(const [index,f] of files.entries()){
-  notice('正在准备第 '+(index+1)+' / '+files.length+' 个附件，请稍候。不要重复提交。');
-  if(!eventIds.has(f))eventIds.set(f,crypto.randomUUID());
-  const event=eventIds.get(f),bytes=new Uint8Array(await f.arrayBuffer());let binary='';
+ let current=t,fresh=files;
+ if(files.some(f=>selectedAttempt(f,t))){
+  // A previous click on this same picker may have committed even when its
+  // response was lost. One read of the exact task before any further write.
+  notice('正在核对这批文件的收件记录，尚未重新发送。');
+  const read=new AbortController(),deadline=setTimeout(()=>read.abort(),6000);
+  try{current=await api('/'+t.batch_id,undefined,200,read.signal)}
+  catch{throw new TaskReceiptMismatch('暂时无法核对收件记录，未补传任何文件。可稍后再试。')}
+  finally{clearTimeout(deadline)}
+  if(current?.batch_id!==t.batch_id||current.instruction!==t.instruction||current.expected!==t.expected
+     ||current.source==='feishu'||current.inline_collecting||!Object.hasOwn(names,current.state)
+     ||!Array.isArray(current.files)||!Number.isInteger(current.ready)
+     ||current.ready!==current.files.filter(row=>row?.status==='ready').length)throw uploadMismatch();
+  fresh=files.filter(file=>{
+   const attempt=selectedAttempt(file,t);
+   if(!attempt)return true;
+   if(exactUploadRow(current.files,file,attempt)){attempt.confirmed=true;return false}
+   if(attempt.confirmed)throw uploadMismatch(); // Never replay a positively acknowledged original.
+   return true;
+  });
+  if(fresh.length&&current.state!=='collecting')throw uploadMismatch();
+ }
+ if(fresh.length+current.ready>(current.expected??32))throw Error('所选文件超出剩余名额，请减少文件数量。');
+ for(const [index,f] of fresh.entries()){
+  notice('正在准备第 '+(index+1)+' / '+fresh.length+' 个附件，请稍候。不要重复提交。');
+  const bytes=new Uint8Array(await f.arrayBuffer());let binary='';
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
-  // The original write can still be committing. Show only a pending state;
-  // keep the same task/picker/one request until its exact receipt or error.
-  notice('正在提交第 '+(index+1)+' / '+files.length+' 个附件，等待本机确认。不要重复提交。');
-  const receipt=await api('/'+t.batch_id+'/files',{event_id:event,filename:f.name,data:btoa(binary)},200);
-  const matches=Array.isArray(receipt?.files)?receipt.files.filter(row=>row?.event_id===event):[];
-  acceptTaskReceipt(t,receipt,matches.length===1&&matches[0].filename===f.name
-    &&matches[0].sha256===digest&&matches[0].status==='ready');
+  let attempt=selectedAttempt(f,t);
+  if(attempt&&attempt.digest!==digest)throw uploadMismatch();
+  if(!attempt){attempt={task:t.batch_id,event:crypto.randomUUID(),digest,confirmed:false};uploadAttempts.set(f,attempt)}
+  notice('正在提交第 '+(index+1)+' / '+fresh.length+' 个附件，等待本机确认。不要重复提交。');
+  const receipt=await api('/'+t.batch_id+'/files',{event_id:attempt.event,filename:f.name,data:btoa(binary)},200);
+  acceptTaskReceipt(t,receipt,Array.isArray(receipt?.files)&&exactUploadRow(receipt.files,f,attempt)
+    &&files.every(file=>{const prior=selectedAttempt(file,t);return !prior?.confirmed||exactUploadRow(receipt.files,file,prior)}));
+  attempt.confirmed=true;
  }
- el('picker').value='';notice('附件已添加。');
+ if(!fresh.length)acceptTaskReceipt(t,current,true);
+ clearUploadSelection();
+ notice(fresh.length===files.length?'附件已添加。':fresh.length?'已补齐 '+fresh.length+' 份，其余文件已收到，没有重传。':'所选文件均已收到，没有重传。');
  startQueuedUploadRead(items.find(task=>task.batch_id===t.batch_id));
  return true;
 });

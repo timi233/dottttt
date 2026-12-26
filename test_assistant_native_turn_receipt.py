@@ -155,6 +155,68 @@ class NativeTurnReceiptTests(unittest.TestCase):
         self.assertEqual(api.request(thread_path(key) + "/proposals")["proposals"], [])
         self.assertEqual(api.request(BASE)["reminders"], [])
 
+    def test_month_end_plan_to_one_linked_followup_after_separate_confirmation(self):
+        import calendar
+        from datetime import datetime, timedelta, timezone
+        import sqlite3
+        from contextlib import closing
+        import tkinter as tk
+
+        tmp = self.enterContext(TemporaryDirectory(prefix="native-month-end-"))
+        db = Path(tmp) / "assistant.sqlite"
+        zone = timezone(timedelta(hours=8))
+        with running_service(db) as port:
+            api = AssistantAPI(port)
+            key = api.request(BASE + "/threads", {"title": "合成月度对账"})["id"]
+            root = tk.Tk()
+            self.addCleanup(self.close_tk, root)
+            app = AssistantWindow(root, api)
+            self.wait_tk(root, lambda: app.chat_id == key and
+                         app.snapshot.get("turn_resume_enabled") is True and not app.active)
+            app.proposal_timezone.set("+08:00")
+            query = "预览每月31日 09:00 的提醒日期"
+            app.compose.insert("1.0", query)
+            app.send_button.invoke()
+            self.wait_tk(root, lambda: "未安排提醒" in app.status.get() and not app.active)
+            self.assertIn("跳过", app.status.get())
+            self.assertEqual(app.status.get().count("-31 09:00+08:00"), 3)
+            self.assertEqual(app.compose.get("1.0", "end-1c"), query)
+            self.assertEqual(api.request(thread_path(key))["messages"], [])
+            self.assertEqual(api.request(thread_path(key) + "/proposals")["proposals"], [])
+            self.assertEqual(api.request(BASE)["reminders"], [])
+            once = "记录一个跟进：核对账单；下一步：核对金额；提醒时间：下个月最后一天 09:00"
+            app.compose.delete("1.0", "end")
+            app.compose.insert("1.0", once)
+            app.send_button.invoke()
+            self.wait_tk(root, lambda: app.chat_proposals and not app.active)
+            draft = app.chat_proposals[0]
+            self.assertEqual(draft["state"], "pending")
+            created = datetime.fromisoformat(draft["created_at"]).astimezone(zone)
+            month = created.month % 12 + 1
+            year = created.year + (created.month == 12)
+            end = datetime(year, month, calendar.monthrange(year, month)[1], 9, tzinfo=zone)
+            self.assertTrue(app.proposal_body.winfo_ismapped())
+            card = app.proposal_body.get("1.0", "end-1c")
+            self.assertIn(end.isoformat(sep=" "), card)
+            self.assertIn("下一步：核对金额", card)
+            self.assertTrue(app.proposal_approve.winfo_ismapped())
+            before = api.request(BASE)
+            self.assertEqual((before["reminders"], before["followups"], before["alerts"]), ([], [], []))
+            app.proposal_approve.invoke()
+            self.wait_tk(root, lambda: app.chat_proposals[0]["state"] == "approved" and not app.active)
+            receipt = app.chat_proposals[0]["receipt"]
+        # Cold service reopening the same SQLite file cannot manufacture the
+        # second/third preview dates or relink the confirmed one-off.
+        with running_service(db) as again:
+            state = AssistantAPI(again).request(BASE)
+            self.assertEqual([r["id"] for r in state["reminders"]], [receipt["reminder_id"]])
+            self.assertEqual([f["id"] for f in state["followups"]], [receipt["target_id"]])
+            self.assertEqual(state["followups"][0]["reminder_id"], receipt["reminder_id"])
+            self.assertEqual(state["alerts"], [])
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            self.assertEqual(conn.execute("SELECT id, state, due_at FROM assistant_reminders").fetchall(),
+                             [(receipt["reminder_id"], "scheduled", end.astimezone(timezone.utc).isoformat(timespec="microseconds"))])
+
     def test_mismatched_read_cannot_consume_unsaved_text(self):
         self.exercise("wrong-status")
 

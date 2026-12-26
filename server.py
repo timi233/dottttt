@@ -1041,8 +1041,15 @@ class Workbench:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 self._require_assistant_thread(thread_id)
-                task = self.row(task_id)
-                if task["feishu_scope"] is not None:
+                # Authorization needs existence and source membership only. Keep both
+                # checks in this writer transaction, without materializing potentially
+                # large saved result/error text or the remote routing scope.
+                source = self.db.execute("""SELECT f.id IS NOT NULL
+                    FROM workbench_tasks w LEFT JOIN workbench_feishu_jobs f ON f.id=w.id
+                    WHERE w.id=?""", (task_id,)).fetchone()
+                if source is None:
+                    raise Problem(404, "找不到这个任务。")
+                if source[0]:
                     raise Problem(403, "飞书任务保留在原会话，不能关联到本机助理会话。")
                 link = self.db.execute("SELECT assistant_thread_id FROM workbench_chat_task_links "
                                        "WHERE task_id=?", (task_id,)).fetchone()

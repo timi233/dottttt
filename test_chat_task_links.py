@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from unittest.mock import patch
 import unittest
 
 from feishu_intake import FeishuIntake
@@ -80,6 +82,33 @@ class ChatTaskLinkTests(unittest.TestCase):
             self.assertEqual(409, self.link(port, b, key)[0])
             self.assertEqual((200, {"task_id": key}), self.link(port, a, key))
             self.assertEqual(2, len(self.fixture.alerts(port)))
+
+    def test_explicit_link_reads_task_identity_not_saved_result_or_remote_scope(self):
+        with test_task_alerts.running_httpd(self.db) as app:
+            port, wb = app.server_port, app.workbench
+            thread = self.thread(port, "Synthetic owner")
+            key = self.fixture.new_task(port)
+            link, reads = wb.link_chat_task, set()
+
+            def observe(action, table, column, database, trigger):
+                if action == sqlite3.SQLITE_READ and table in ("workbench_tasks", "workbench_feishu_jobs"):
+                    reads.add((table, column))
+                return sqlite3.SQLITE_OK
+
+            def observed(*args):
+                # Only the exact real link POST, never the queue worker's reads.
+                with wb.lock:
+                    wb.db.set_authorizer(observe)
+                    try:
+                        return link(*args)
+                    finally:
+                        wb.db.set_authorizer(None)
+
+            with patch.object(wb, "link_chat_task", observed):
+                self.assertEqual((200, {"task_id": key}), self.link(port, thread, key))
+            self.assertEqual({("workbench_tasks", "id"), ("workbench_feishu_jobs", "id")}, reads)
+            self.assertEqual((200, {"tasks": [{"task_id": key, "state": "collecting"}]}),
+                             self.links(port, thread))
 
     def test_explicit_same_origin_and_exact_payload_required_before_link(self):
         with running_service(self.db) as port:

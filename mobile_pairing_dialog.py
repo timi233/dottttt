@@ -8,6 +8,7 @@ from mobile_pairing_owner import OwnerMobilePairing
 from mobile_sessions import MAX_DEVICES
 
 _POLL_MS = 800
+_APPROVED_NOTICE = "已同意这条配对请求。"
 _PHONE_CODE = re.compile(r"[0-9]{6}")
 
 
@@ -34,7 +35,7 @@ class MobilePairingDialog(tk.Toplevel):
         self._clock = clock
         self._timer = None
         self._deadline = None
-        self._comparison = None
+        self._comparison = self._awaiting_exchange = None
         self._phones = object()
         self._device_rows = {}
         self._device_placeholder = None
@@ -85,6 +86,13 @@ class MobilePairingDialog(tk.Toplevel):
         self._reject_button = ttk.Button(prompt, text="拒绝", command=self._reject)
         self._reject_button.pack(side="left")
         self._code_entry.bind("<Return>", self._approve_from_keyboard)
+
+        self._awaiting_frame = ttk.Frame(outer)
+        ttk.Label(self._awaiting_frame, text="请回到手机完成配对。这台手机尚未加入设备列表。",
+                  wraplength=420, justify="left").pack(anchor="w")
+        self._withdraw_button = ttk.Button(self._awaiting_frame, text="撤回这次配对确认…",
+                                           command=self._withdraw_approval)
+        self._withdraw_button.pack(anchor="w", pady=(4, 0))
 
         self._device_frame = ttk.LabelFrame(outer, text="已配对设备", padding=8)
         if self._injected:
@@ -255,6 +263,7 @@ class MobilePairingDialog(tk.Toplevel):
             self._status.set("暂时无法读取本机配对状态")
             self._hide_invite()
             self._show_comparison(None)
+            self._show_awaiting(None)
             self._render_devices(None)
             self.refresh_attachment_scope()
             self._invite_button.state(["disabled"])
@@ -269,18 +278,47 @@ class MobilePairingDialog(tk.Toplevel):
         has_controls = available or self._injected
         self._revoke_all_button.state(["!disabled"] if has_controls else ["disabled"])
         self._show_comparison(view.comparison)
+        self._show_awaiting(view.awaiting_exchange)
         phones_changed = self._phones != view.phones
         self._render_devices(view.phones)
         self.refresh_attachment_scope(refresh_dialog=phones_changed)
         if self._deadline is not None:
             seconds = self._deadline - self._clock()
-            if not available or view.comparison is not None or seconds <= 0:
+            if not available or view.comparison is not None or view.awaiting_exchange is not None or seconds <= 0:
                 self._hide_invite()
             else:
                 self._invite_hint.set(
                     f"{int(seconds + 0.999)} 秒后失效。只在自己的手机配对页面输入，不要转发或截图。"
                 )
         return True
+
+    def _show_awaiting(self, selected):
+        if self._awaiting_exchange is not None and self._awaiting_exchange != selected:
+            # The phone may have finished, the request expired, or a second
+            # owner window replaced it. Never claim which without a receipt.
+            if self._notice.get() == _APPROVED_NOTICE:
+                self._notice.set("")
+        self._awaiting_exchange = selected
+        if selected is None:
+            self._awaiting_frame.pack_forget()
+        elif not self._awaiting_frame.winfo_manager():
+            self._awaiting_frame.pack(fill="x", pady=(6, 0), before=self._device_frame)
+
+    def _withdraw_approval(self):
+        shown = self._awaiting_exchange
+        if shown is None or not messagebox.askyesno(
+            "撤回这次配对确认？", "仅撤回尚未在手机上完成的这次配对。其他已配对设备及其权限不受影响。",
+            parent=self, default="no",
+        ):
+            return
+        if not self.winfo_exists():
+            return
+        withdrawn = self._action(lambda: self._controller.withdraw_approval(shown, confirmed=True))
+        if withdrawn is True:
+            self._notice.set("已撤回这次未完成的配对。")
+        elif withdrawn is False:
+            self._notice.set("未能撤回这次确认，请核对当前状态。未更改任何设备。")
+        self._refresh()
 
     def _show_comparison(self, comparison):
         if comparison != self._comparison:
@@ -334,7 +372,7 @@ class MobilePairingDialog(tk.Toplevel):
         approved = self._action(lambda: self._controller.approve(shown, code))
         self._phone_code.set("")
         if approved is True:
-            self._notice.set("已同意。请回到手机完成配对；设备出现在下方列表才算成功。")
+            self._notice.set(_APPROVED_NOTICE)
         elif approved is False:
             self._notice.set("核对码不匹配，或这条请求已经失效。没有配对任何新设备。")
         self._refresh()
@@ -385,7 +423,7 @@ class MobilePairingDialog(tk.Toplevel):
         self._hide_invite()
         self._phone_code.set("")
         self._desk_code.set("")
-        self._comparison = None
+        self._comparison = self._awaiting_exchange = None
         injected_scope = self._share_thread is not None or self._on_revoked is not None
         self._share_thread = self._on_revoked = self._select_attachment = None
         attachment_dialog, self._attachment_dialog = self._attachment_dialog, None

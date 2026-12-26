@@ -12,6 +12,7 @@ DATE = re.compile(
     rf"(?P<iso>{DIGIT}{{4}}(?P<sep>[-/]){DIGIT}{{1,2}}(?P=sep){DIGIT}{{1,2}})"
     rf"|(?:(?P<year>{DIGIT}{{4}})年|(?P<rel_year>今年|明年))"
     rf"(?P<month>{DIGIT}{{1,2}})月(?P<day>{DIGIT}{{1,2}})[日号]"
+    rf"|(?P<rel_month>本月|这个月|下个月|下月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号])"
     r"|(?P<relative>大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)"
     r"|(?P<week>本周|这周|下周|本星期|下星期)(?P<weekday>[一二三四五六日天])")
 WEEKDAY = "一二三四五六日"
@@ -54,6 +55,10 @@ CADENCE_CLAUSE = re.compile(
     r"|隔\s*(?:天|日|周|月|年))\s*"
     r"(?:(?:都\s*)?提醒我|(?:(?:(?:重复|提醒我?)\s*)?[一1１]次"
     rf"|(?:{PERIOD.pattern})?\s*(?:{COLON.pattern}|{O_CLOCK.pattern}))?\s*(?=[,，;；。！？!?？]|$))")
+# A separate cadence clause can use a measure word (“以后每个月最后一天重复”).
+# Do not mistake an embedded noun phrase (“核对每个月的账单”) for an instruction.
+MEASURED_CADENCE_CLAUSE = re.compile(
+    r"(?:^|[,，;；。]|此后|以后|之后|往后|后续)\s*(?:再\s*)?每\s*个\s*(?:月|星期|周)")
 # The local chat parser is Chinese-only. Accept a standalone English
 # recurrence *qualifier* on an otherwise recognized request, not English
 # task prose, instructions or an expanded action vocabulary.
@@ -67,7 +72,8 @@ OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|�
 UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
 SEP = " \t,，;；：:"
 PREVIEW_CADENCE = re.compile(
-    r"预览\s*(?P<cadence>每周一(?:到|至)周五|每周[一二三四五六日天]|每天|每日)\s*"
+    rf"预览\s*(?P<cadence>每周一(?:到|至)周五|每周[一二三四五六日天]|每天|每日|"
+    rf"(?P<monthly>每个?月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号]))\s*"
     rf"(?P<clock>(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern}))\s*的提醒日期")
 REASONS = {
     "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
@@ -77,7 +83,7 @@ REASONS = {
     "future_time_required": "这个时间已经过去，请说一个将来的时间。",
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
     "recurring_not_supported": "不能安排循环提醒。可说「预览每周一 09:00 的提醒日期」，或给一个明确日期和时间，单独设一次。",
-    "recurrence_preview_format": "仅支持预览每天、每周一到周五或每周某一天的明确时刻，不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
+    "recurrence_preview_format": "可预览每天、周一到周五、每周某天、每月指定日期或每月最后一天的明确时刻；不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
     "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
     "reminder_text_required": "请告诉我要提醒你做什么。",
@@ -102,12 +108,31 @@ def _number(raw):
     return CVALUE[raw]
 
 
+def _calendar_month(today, offset, numbered):
+    # A missing numbered date must not silently become the last day or
+    # roll into the following month. Use the actual calendar, not 30-day arithmetic.
+    from calendar import monthrange
+    year, month0 = divmod(today.year * 12 + today.month - 1 + offset, 12)
+    if not 1 <= year <= 9999:
+        raise OverflowError("local calendar boundary")
+    last = monthrange(year, month0 + 1)[1]
+    if numbered is not None and not 1 <= numbered <= last:
+        return None
+    return date(year, month0 + 1, last if numbered is None else numbered)
+
+
 def _day(token, today):
     if token["iso"]:
         return date(*(int(x) for x in token["iso"].split(token["sep"]))), ""
     if token["year"] or token["rel_year"]:
         year = int(token["year"]) if token["year"] else today.year + (token["rel_year"] == "明年")
         return date(year, int(token["month"]), int(token["day"])), ""
+    if token["rel_month"]:
+        numbered = int(token["month_day"]) if token["month_day"] is not None else None
+        day = _calendar_month(today, int(token["rel_month"].startswith("下")), numbered)
+        if day is None:
+            raise ValueError("date does not exist in the named month")
+        return day, ""
     if token["relative"]:
         offset, implied = RELATIVE[token["relative"]]
         return today + timedelta(days=offset), implied
@@ -218,20 +243,30 @@ def _recurrence_date_preview(text, now, tz):
     if not match:
         return _clarify("reminder", "recurrence_preview_format")
     cadence = match["cadence"]
-    if cadence in ("每天", "每日"):
-        days = range(7)
-    elif cadence in ("每周一到周五", "每周一至周五"):
-        days = range(5)  # Weekdays, NOT a business/holiday calendar.
-    else:
-        days = (WEEKDAY.index(cadence[-1].replace("天", "日")),)
     local_today = now.astimezone(tz).date()
-    dates = []
-    for offset in range(22):  # Third weekly occurrence can be 21 days away.
-        try:
-            day = local_today + timedelta(days=offset)
-        except OverflowError:
+    monthly = match["monthly"] is not None
+    numbered = int(match["month_day"]) if match["month_day"] is not None else None
+    if monthly:
+        if numbered is not None and not 1 <= numbered <= 31:
             return _clarify("reminder", "date_invalid")
-        if day.weekday() not in days:
+        # Even the 31st occurs at least three times in the next six months.
+        candidates = (_calendar_month(local_today, n, numbered) for n in range(7))
+    else:
+        if cadence in ("每天", "每日"):
+            days = range(7)
+        elif cadence in ("每周一到周五", "每周一至周五"):
+            days = range(5)  # Weekdays, NOT a business/holiday calendar.
+        else:
+            days = (WEEKDAY.index(cadence[-1].replace("天", "日")),)
+        candidates = (local_today + timedelta(days=n) for n in range(22)
+                      if (local_today.weekday() + n) % 7 in days)
+    dates = []
+    while True:
+        try:
+            day = next(candidates)
+        except (StopIteration, OverflowError, ValueError):
+            return _clarify("reminder", "date_invalid")
+        if day is None or day < local_today:
             continue
         due, tail, reason = _time_prefix(f"{day.isoformat()} {match['clock']}", now, tz)
         if reason == "future_time_required":
@@ -240,11 +275,11 @@ def _recurrence_date_preview(text, now, tz):
             return _clarify("reminder", reason or "recurrence_preview_format")
         dates.append(due.astimezone(tz).isoformat(sep=" ", timespec="minutes"))
         if len(dates) == 3:
+            rule = "。不含指定日期的月份跳过" if numbered is not None and numbered >= 29 else ""
             return {"status": "clarify", "kind": "reminder", "reason": "recurrence_date_preview",
-                    "message": "仅预览，未安排提醒。最近三次：" + "、".join(dates) +
+                    "message": "仅预览，未安排提醒。最近三次：" + "、".join(dates) + rule +
                                "。只设其中一次可说「" + dates[0][:16] +
                                " 提醒我核对清单」，替换日期和事项后再单独确认。"}
-    return _clarify("reminder", "date_invalid")
 
 
 def _proposal(kind, payload, due, tz):
@@ -331,7 +366,7 @@ def propose(text, *, now, tz):
     head = FOLLOWUP.match(clean)
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):
-        if RECURRENCE.search(clean) or CADENCE_CLAUSE.search(clean) or EN_CADENCE_CLAUSE.search(clean):
+        if any(rule.search(clean) for rule in (RECURRENCE, CADENCE_CLAUSE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
             return _clarify(kind, "recurring_not_supported")
         if OTHER_TZ.search(clean):
             return _clarify(kind, "timezone_not_supported")

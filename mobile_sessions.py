@@ -56,6 +56,12 @@ class PendingPair:
 
 
 @dataclass(frozen=True, repr=False)
+class AwaitingPhoneExchange:
+    """Native owner-only selection. No invitation, comparison code or phone credential."""
+    pair_id: str
+
+
+@dataclass(frozen=True, repr=False)
 class SessionSecrets:
     device_id: str
     session_secret: str
@@ -209,12 +215,19 @@ class MobileSessionStore:
             return PairClaim(secret, code)
 
     def pending_pair(self):
-        """Local owner only. Return no invitation/claim/session credentials."""
+        """Compatibility view: only a request still awaiting owner comparison."""
+        current = self.pair_for_owner()
+        return current if isinstance(current, PendingPair) else None
+
+    def pair_for_owner(self):
+        """Read one live request state without disclosing codes after approval."""
         with self._tx() as db:
             now = self._checked_time(db)
             row = self._pair(db, now) if now is not None else None
-            if row is None or row["pair_id"] is None or row["approved"]:
+            if row is None or row["pair_id"] is None:
                 return None
+            if row["approved"]:
+                return AwaitingPhoneExchange(row["pair_id"])
             return PendingPair(row["pair_id"], row["comparison_code"], row["expires_at"])
 
     def approve_pair(self, pair_id, comparison_code):
@@ -236,6 +249,16 @@ class MobileSessionStore:
             return False
         with self._tx() as db:
             return db.execute("DELETE FROM mobile_pair WHERE pair_id=?", (pair_id,)).rowcount == 1
+
+    def withdraw_awaiting_exchange(self, selected):
+        """Only the same live approved request, never a replacement or paired device."""
+        if type(selected) is not AwaitingPhoneExchange or not _valid(_PUBLIC_ID, selected.pair_id):
+            return False
+        with self._tx() as db:
+            now = self._checked_time(db)
+            return now is not None and db.execute(
+                "DELETE FROM mobile_pair WHERE pair_id=? AND approved=1 AND expires_at>?",
+                (selected.pair_id, now)).rowcount == 1
 
     def redeem_claim(self, claim_secret):
         """Phone step: atomically exchange one separately approved claim."""

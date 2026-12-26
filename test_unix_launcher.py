@@ -100,6 +100,19 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(launcher._database(self.root/"new.sqlite"),self.root/"new.sqlite")
         self.assertEqual(list(self.root.iterdir()),[self.db])
 
+    def test_existing_zero_byte_main_never_means_create_even_without_companions(self):
+        self.db.touch(mode=0o600, exist_ok=False)
+        before = self.db.stat()
+        with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
+            code, note = self.run_preflight(self.db)
+        self.assertEqual(code, 1)
+        self.assertIn("未初始化或改写", note)
+        self.assertEqual([self.db], list(self.root.iterdir()))
+        after = self.db.stat()
+        self.assertEqual((after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size),
+                         (before.st_dev, before.st_ino, before.st_mtime_ns, 0))
+        self.assertEqual(launcher._database(self.root / "unused.sqlite"), self.root / "unused.sqlite")
+
     def test_missing_primary_with_any_existing_companion_is_not_a_new_workspace(self):
         with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
             for suffix in ("-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",

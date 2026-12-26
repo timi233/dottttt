@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 from threading import Lock, get_ident
 from unittest.mock import patch
 
+from evidence.browser.pending_sqlite_commit import PendingCommit
 from evidence.browser.workbench_seed_trace import _stack
 from server import CHAT_TASK_LINKS_ROUTE
 
@@ -13,6 +14,7 @@ class ExplicitLinkProbe:
         self.origin = f"http://127.0.0.1:{server.server_port}"
         self.url = f"{self.origin}/api/assistant/threads/{thread}/task-links"
         self.lock, self.events, self.workers = Lock(), [], {}
+        self.commit = PendingCommit("explicit link")
 
     def note(self, label):
         with self.lock:
@@ -43,7 +45,8 @@ class ExplicitLinkProbe:
                 self.workers[ident] = kind
             self.note(kind + "-entered")
             try:
-                result = operation(*args)
+                result = (self.commit.observe(self.wb.db, operation, *args) if kind == "post-exact"
+                          else operation(*args))
                 self.note(kind + "-" + classify(result))
                 return result
             except Exception:

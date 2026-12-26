@@ -9,7 +9,7 @@ This module opens no listener, grants no resources and cannot test liveness.
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
-from mobile_sessions import INVITE_TTL_S, MAX_DEVICES, MobileSessionStore
+from mobile_sessions import AwaitingPhoneExchange, INVITE_TTL_S, MAX_DEVICES, MobileSessionStore
 
 
 def _not_available():
@@ -47,12 +47,14 @@ class OwnerPairingView:
     state: str
     phones: tuple[PairedPhone, ...] = ()
     comparison: OwnerComparison | None = field(default=None, repr=False)
+    awaiting_exchange: AwaitingPhoneExchange | None = field(default=None, repr=False)
 
     @property
     def status_text(self):
         return {
             "unavailable": "手机未连接 · 私有连接未启用",
             "comparison": "等待核对手机上的配对码",
+            "awaiting_exchange": "本次配对已在电脑确认 · 等待手机完成",
             "unpaired": "可以发起配对 · 暂无已配对设备",
             "paired": "设备已配对 · 不代表当前在线",
         }[self.state]
@@ -88,9 +90,11 @@ class OwnerMobilePairing:
                 # A standalone owner can still revoke offline. A composed
                 # owner instead retires and revokes on transport loss.
                 return OwnerPairingView("unavailable", phones if self._owner_scope is _standalone_scope else ())
-            pending = self._sessions.pending_pair()
+            pending = self._sessions.pair_for_owner()
             if not self._still_live():
                 return OwnerPairingView("unavailable")
+            if type(pending) is AwaitingPhoneExchange:
+                return OwnerPairingView("awaiting_exchange", phones, awaiting_exchange=pending)
             if pending is not None:
                 return OwnerPairingView("comparison", phones, OwnerComparison(
                     pending.pair_id, pending.comparison_code, pending.expires_at))
@@ -126,6 +130,11 @@ class OwnerMobilePairing:
         with self._owner_scope() as current:
             return (current is True and self._sessions is not None and type(shown) is OwnerComparison
                     and self._sessions.reject_pair(shown.pair_id))
+
+    def withdraw_approval(self, selected, *, confirmed=False):
+        with self._owner_scope() as current:
+            return (confirmed is True and current is True and self._ready()
+                    and self._sessions.withdraw_awaiting_exchange(selected))
 
     def revoke(self, selected, *, confirmed=False):
         """Unpair the exact confirmed device. Existing store clears its grants."""

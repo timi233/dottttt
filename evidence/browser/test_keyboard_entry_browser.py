@@ -27,6 +27,7 @@ from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
 from evidence.browser.explicit_link_probe import ExplicitLinkProbe
 from evidence.browser.first_turn_commit_trace import AdmissionOutcome
+from evidence.browser.pending_sqlite_commit import PendingCommit
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _background_sample, _stack
 from evidence.browser.workbench_lifecycle_trace import WorkbenchLifecycleTrace
 from server import Handler, Workbench
@@ -103,6 +104,7 @@ def trace_first_turn(test):
         workers, observed, worker_guard = {"create": set(), "turn": set()}, set(), Lock()
         create_sample = None
         admission = AdmissionOutcome()
+        create_commit = PendingCommit("create")
         receive, reply = Handler.do_POST, Handler.reply
 
         def sample_create(ident):
@@ -182,6 +184,9 @@ def trace_first_turn(test):
             def checkpoint(*args, **kwargs):
                 if getattr(wire, "kind", None) != kind:
                     return original(*args, **kwargs)
+                if operation == "new_thread" and kind == "create":
+                    return phase("store-" + operation, create_commit.observe, args[0]._db,
+                                 original, *args, **kwargs)
                 if operation == "begin_turn" and wire.first_turn:
                     return phase("store-" + operation, admission.observe, original, *args, **kwargs)
                 return phase("store-" + operation, original, *args, **kwargs)
@@ -204,6 +209,7 @@ def trace_first_turn(test):
                 note("test-failed")
                 work = self.workbench_worker
                 queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
+                error.add_note("First create durable operation: " + create_commit.after_failure())
                 error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +
                                "; first begin_turn outcome at failure: " + admission.after_failure())
                 error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "
@@ -358,6 +364,7 @@ class ExplicitLinkEvidence(TestCase):
                     finally:
                         release.set()
                     self.assertEqual(future.result(3), (200, {"task_id": task}))
+                    self.assertRegex(probe.commit.after_failure(), r"^commit returned, commit_ms=\d+$")
                 entered.clear()
                 release.clear()
                 with patch.object(wb, "chat_task_links", hold(read)), probe.observe():
@@ -1462,6 +1469,7 @@ class OrdinaryKeyboardBrowser(TestCase):
                 expect(linked).to_have_attribute("href", "/#task=" + task)
             except Exception as error:
                 at_deadline = probe.snapshot()
+                error.add_note("Explicit link durable operation: " + probe.commit.after_failure())
                 try:
                     dispatch = page.evaluate("() => [window.confirmEvidence?.enter === true, "
                                              "window.confirmEvidence?.click === true]")

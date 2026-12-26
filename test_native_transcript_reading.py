@@ -1,0 +1,144 @@
+"""A long conversation remains readable across exact local history refreshes."""
+import gc
+import os
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+import unittest
+from unittest.mock import patch
+
+from assistant_desktop import AssistantAPI, AssistantWindow, BASE, thread_path
+from test_task_alerts import running_service
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY") or sys.platform in ("win32", "darwin"), "native display required")
+class NativeTranscriptReading(unittest.TestCase):
+    def settle(self, predicate):
+        end = monotonic() + 5
+        while monotonic() < end:
+            self.root.update()
+            if predicate():
+                return
+            sleep(.01)
+        self.fail("native transcript did not settle")
+
+    def setUp(self):
+        import tkinter as tk
+        gc.collect()
+        if gc.isenabled():
+            gc.disable()
+            self.addCleanup(gc.enable)
+        self.addCleanup(gc.collect)
+        self.dir = self.enterContext(TemporaryDirectory())
+        self.api = AssistantAPI(self.enterContext(running_service(Path(self.dir) / "synthetic.sqlite")))
+        self.a, self.b = [self.api.request(BASE + "/threads", {"title": "同名笔记"})["id"] for _ in range(2)]
+        self.long = "\n".join(f"第 {n:03d} 行 本地合成阅读资料" for n in range(100))
+        self.api.chat(self.a, self.long)
+        self.api.chat(self.b, self.long + "\nB 私有末行")
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("native display required")
+        self.addCleanup(self.destroy)
+        with patch.object(AssistantWindow, "tick", lambda _app: None):
+            self.app = AssistantWindow(self.root, self.api)
+        self.settle(lambda: self.app.snapshot and not self.app.active)
+        self.app.activate(self.a)
+        self.settle(lambda: not self.app.active)
+        self.h = self.app.history
+
+    def destroy(self):
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.after_cancel(job)
+        self.root.destroy()
+
+    def mark_reading(self):
+        self.h.yview("35.0")
+        self.h.tag_add("sel", "36.0", "36.end")
+        self.h.focus_force()
+        self.root.update()
+        self.assertLess(self.h.yview()[1], .9)
+        return self.witness()
+
+    def witness(self):
+        sel = self.h.tag_ranges("sel")
+        return self.h.index("@3,3"), tuple(map(str, sel)), self.h.get(*sel) if sel else None
+
+    def refresh(self):
+        # The real Refresh control also reloads the exact conversation.
+        self.app.refresh(True)
+        self.settle(lambda: not self.app.active)
+        self.assertEqual(self.h.cget("state"), "disabled")
+
+    def test_refresh_preserves_the_visible_line_and_selected_text(self):
+        before = self.mark_reading()
+        self.refresh()
+        self.assertEqual(self.witness(), before)
+        self.assertIs(self.root.focus_get(), self.h)
+
+    def test_append_keeps_older_reading_position_but_follows_when_at_tail(self):
+        before = self.mark_reading()
+        self.api.chat(self.a, "新到的本地记录甲")
+        self.refresh()
+        self.assertIn("新到的本地记录甲", self.h.get("1.0", "end"))
+        self.assertEqual(self.witness(), before)
+        self.h.tag_remove("sel", "1.0", "end")
+        self.h.see("end")
+        self.root.update()
+        self.assertEqual(self.h.yview()[1], 1)
+        self.api.chat(self.a, "新到的本地记录乙\n" * 20)
+        self.refresh()
+        self.assertEqual(self.h.yview()[1], 1)
+
+    def test_new_message_affordance_reveals_tail_without_a_request_or_resend(self):
+        self.mark_reading()
+        self.api.chat(self.a, "只看最新消息")
+        self.refresh()
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+        button = next((w for w in walk(self.root) if w.winfo_class() == "TButton"
+                       and w.cget("text") == "查看新消息"), None)
+        self.assertIsNotNone(button)
+        self.assertTrue(button.winfo_viewable())
+        with patch.object(self.api, "request", side_effect=AssertionError("must be local")) as get, \
+                patch.object(self.api, "chat_post", side_effect=AssertionError("must not resend")) as post:
+            button.invoke()
+            self.root.update()
+            self.assertEqual(self.h.yview()[1], 1)
+            self.assertFalse(button.winfo_ismapped())
+            self.assertIs(self.root.focus_get(), self.h)
+            get.assert_not_called()
+            post.assert_not_called()
+        self.mark_reading()
+        self.api.chat(self.a, "第二条新消息")
+        self.refresh()
+        self.assertTrue(button.winfo_viewable())
+        self.h.see("end")
+        self.root.update()
+        self.assertFalse(button.winfo_ismapped())
+
+    def test_same_title_other_thread_clears_selection_and_opens_its_own_tail(self):
+        self.mark_reading()
+        self.app.activate(self.b)
+        self.settle(lambda: not self.app.active)
+        self.assertFalse(self.h.tag_ranges("sel"))
+        self.assertEqual(self.h.yview()[1], 1)
+        self.assertIn("B 私有末行", self.h.get("1.0", "end"))
+        self.app.activate(self.a)
+        self.settle(lambda: not self.app.active)
+        self.assertNotIn("B 私有末行", self.h.get("1.0", "end"))
+        self.assertFalse(self.h.tag_ranges("sel"))
+
+    def test_replacement_must_redraw_not_apply_a_stale_selection(self):
+        self.mark_reading()
+        # An authoritative non-prefix snapshot, e.g. a restored/replaced history.
+        rows = self.api.request(thread_path(self.a))["messages"]
+        revised = [dict(m, text="替换后的本地原文") if m["role"] == "user" else m for m in rows]
+        self.app.write_history(revised)
+        self.root.update()
+        self.assertNotIn("第 035 行", self.h.get("1.0", "end"))
+        self.assertIn("替换后的本地原文", self.h.get("1.0", "end"))
+        self.assertFalse(self.h.tag_ranges("sel"))

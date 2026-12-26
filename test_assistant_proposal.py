@@ -176,6 +176,57 @@ class ProposalTests(unittest.TestCase):
         self.clarify("每周五09:00提醒我核对清单", "recurring_not_supported", now=at)
         self.assertEqual(propose("不要预览每天 09:00 的提醒日期", now=at, tz=CHINA)['status'], 'abstain')
 
+    def test_monthly_exact_day_skips_missing_month_instead_of_moving_it(self):
+        at = datetime(2027, 12, 31, 9, tzinfo=CHINA)
+        for cadence, expected in [
+                ("每月３１号", ("2028-01-31", "2028-03-31", "2028-05-31")),
+                ("每月最后一天", ("2028-01-31", "2028-02-29", "2028-03-31")),
+                ("每个月的最后一天", ("2028-01-31", "2028-02-29", "2028-03-31")),
+                ("每月15日", ("2028-01-15", "2028-02-15", "2028-03-15"))]:
+            with self.subTest(cadence=cadence):
+                result = propose(f"预览{cadence} 09:00 的提醒日期", now=at, tz=CHINA)
+                self.assertEqual(result["reason"], "recurrence_date_preview")
+                self.assertNotIn("payload", result)
+                self.assertEqual(result["message"].count("+08:00"), 3)
+                for day in expected:
+                    self.assertIn(day + " 09:00+08:00", result["message"])
+                if cadence == "每月３１号":
+                    self.assertIn("跳过", result["message"])
+        for day in ("0", "32"):
+            self.clarify(f"预览每月{day}日 09:00 的提醒日期", "date_invalid", now=at)
+        self.clarify("预览每月最后一个工作日 09:00 的提醒日期", "recurrence_preview_format", now=at)
+        self.clarify("每月最后一天 09:00 提醒我对账", "recurring_not_supported", now=at)
+
+    def test_one_off_month_relative_uses_explicit_local_month_not_next_valid_day(self):
+        # UTC is still January; the workspace is already February (leap year).
+        instant = datetime(2028, 1, 31, 18, tzinfo=timezone.utc)
+        self.reminder("本月最后一天09:00提醒我对账", "对账", "2028-02-29T01:00:00+00:00", now=instant)
+        self.reminder("下个月31号09:00提醒我对账", "对账", "2028-03-31T01:00:00+00:00", now=instant)
+        self.clarify("本月31日09:00提醒我对账", "date_invalid", now=instant)
+        self.clarify("本月1日01:00提醒我对账", "future_time_required", now=instant)
+        ambiguous = propose("月底提醒我对账", now=instant, tz=CHINA)
+        self.assertNotEqual(ambiguous["status"], "proposal")
+        # Never register a disguised recurring request as one time.
+        self.clarify("下月最后一天09:00提醒我对账，此后每月一次", "recurring_not_supported")
+        for suffix in ("，以后每个月一次", "，之后每个星期一次", "，此后每个月最后一天重复"):
+            self.clarify("下月最后一天09:00提醒我对账" + suffix, "recurring_not_supported")
+        self.reminder("下月最后一天09:00提醒我核对每个月的账单", "核对每个月的账单",
+                      "2027-01-31T01:00:00+00:00")
+        maximum = datetime(9999, 12, 2, tzinfo=CHINA)
+        self.clarify("下月1日09:00提醒我对账", "date_invalid", now=maximum)
+        self.clarify("预览每月31号 09:00 的提醒日期", "date_invalid", now=maximum)
+        # No guessing a business calendar, or changing a named zone.
+        self.clarify("预览每月1日伦敦时间 09:00 的提醒日期", "timezone_not_supported", now=instant)
+
+    def test_monthly_dst_conflict_refuses_the_whole_preview(self):
+        try:
+            east = ZoneInfo("America/New_York")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA database not installed")
+        for day, clock, at in ((14, "02:30", datetime(2027, 2, 2, tzinfo=east)),
+                               (7, "01:30", datetime(2027, 10, 2, tzinfo=east))):
+            self.clarify(f"预览每月{day}日 {clock} 的提醒日期", "local_clock_gap_or_fold", now=at, tz=east)
+
     def test_calendar_preview_never_guesses_or_skips_dst_gap_or_fold(self):
         try:
             eastern = ZoneInfo("America/New_York")

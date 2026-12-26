@@ -974,6 +974,17 @@ class AssistantWindow:
         # transcript the remaining height, even with larger toolkit fonts.
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
         self.history.pack(fill="both", expand=True, pady=7)
+        self._transcript_thread, self._transcript_rows = None, ()
+        self._latest_pack = {"side": "right", "before": chat_title_label}
+        def show_latest():
+            self.history.see("end")
+            self.history.focus_set()
+        self._latest_button = ttk.Button(chat_heading, text="查看新消息", width=0, command=show_latest)
+        def scroll_history(first, last):
+            self.history.vbar.set(first, last)
+            if float(last) >= 1.0 and self._latest_button.winfo_manager():
+                self._latest_button.pack_forget()
+        self.history.configure(yscrollcommand=scroll_history)
         self.proposal_frame = ttk.LabelFrame(conv, text="待确认 · 仅本机", padding=10)
         self.proposal_text = tk.StringVar()
         # A valid follow-up can contain over two thousand characters. A
@@ -3213,32 +3224,60 @@ class AssistantWindow:
         if archive is not None:
             archive.invalidate_render()
         seen = [] if archive is not None and messages and len(messages) <= 500 else None
-        if not messages and empty is None:
-            self._intro_owner = (self.chat_id,)
-            self._refresh_empty_intro()
-            return
+        if not messages:
+            # An empty, loading or unconfirmed view is a hard boundary. Do
+            # not retain the old selection or rendered rows across visits.
+            self._transcript_thread, self._transcript_rows = None, ()
+            self._latest_button.pack_forget()
+            if empty is None:
+                self._intro_owner = (self.chat_id,)
+                self._refresh_empty_intro()
+                return
         self._intro_owner = self._intro_key = None
         self._remove_intro_button()
-        self.history.configure(state="normal")
-        self.history.delete("1.0", "end")
-        if not messages:
-            self.history.insert("end", empty)
         speakers = {"user": "你", "assistant": "助手", "system": "系统"}
+        rows = []
+        same_owner = bool(messages and self.chat_id)
         for m in messages:
-            role = speakers.get(m.get("role"), "消息")
+            role = m.get("role")
             stamp = local_stamp(m.get("created_at"))
-            self.history.insert("end", role + ("   " + stamp if stamp else "") + "\n", "speaker")
+            heading = speakers.get(role, "消息") + ("   " + stamp if stamp else "")
             body = row_text(m)
-            self.history.insert("end", body + "\n\n")
-            if seen is not None:
-                if m.get("thread_id") != self.chat_id:
+            rows.append((m.get("id"), role, heading, body))
+            if m.get("thread_id") != self.chat_id:
+                same_owner = False
+                seen = None
+            elif seen is not None:
+                if role in ("user", "assistant") and m.get("text") == body:
+                    seen.append((role, body))
+                elif role != "system":
                     seen = None
-                elif m.get("role") in ("user", "assistant") and m.get("text") == body:
-                    seen.append((m["role"], body))
-                elif m.get("role") != "system":
-                    seen = None
-        self.history.configure(state="disabled")
-        self.history.see("end")
+
+        # Only extend an exact, still-visible prefix of this conversation.
+        # Leaving existing Tk ranges untouched also preserves wrapped scroll
+        # positions, selections and keyboard focus while a reader looks back.
+        rows = tuple(rows)
+        previous = self._transcript_rows
+        extend = same_owner and self._transcript_thread == self.chat_id and rows[:len(previous)] == previous
+        start = len(previous) if extend else 0
+        if not extend or len(rows) > start:
+            follow = not extend or self.history.yview()[1] >= 1.0
+            self.history.configure(state="normal")
+            if not extend:
+                self.history.delete("1.0", "end")
+            if not messages:
+                self.history.insert("end", empty)
+            for _, _, heading, body in rows[start:]:
+                self.history.insert("end", heading + "\n", "speaker")
+                self.history.insert("end", body + "\n\n", ())
+            self.history.configure(state="disabled")
+            if follow:
+                self._latest_button.pack_forget()
+                self.history.see("end")
+            elif not self._latest_button.winfo_manager():
+                self._latest_button.pack(**self._latest_pack)
+        self._transcript_thread = self.chat_id if same_owner else None
+        self._transcript_rows = rows if same_owner else ()
         if seen:
             archive.rendered(seen)
 

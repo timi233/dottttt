@@ -44,30 +44,45 @@ class NativeLaunchDialog(TestCase):
         failures = []
         seen = []
 
+        from time import monotonic
+        real_mainloop = real_tk.mainloop
+        begin = None
+
         def factory(*args, **kwargs):
+            nonlocal begin
             root = real_tk(*args, **kwargs)
             if setup:
                 setup(root)
+            begin = monotonic()
+            return root
 
+        def loop(root, *args, **kwargs):
+            # Start delivering the test gestures only in the actual modal
+            # loop. Preserve the original 3s budget from construction,
+            # including any time already spent laying out the window.
+            pending = None
             def timeout():
                 failures.append(AssertionError("native dialog did not close"))
                 root.quit()
 
-            fallback = root.after(3000, timeout)
+            remaining = max(0, int((begin + 3 - monotonic()) * 1000))
+            fallback = root.after(remaining, timeout)
 
             # Pass the next invocation as an argument. Closing over interact
-            # itself would keep the destroyed root alive until arbitrary-thread GC.
+            # itself would keep a destroyed root alive until arbitrary-thread GC.
             def interact(again):
-                # A scale/font change can keep Tk busy laying out the original
-                # and compact views. Observe mapped controls within the same
-                # 3s watchdog; a missing/unreachable button is still a failure.
-                if setup:
+                nonlocal pending
+                pending = None
+                try:
+                    # The product schedules its initial cancel focus at idle.
+                    # Under long startup a timer can beat that idle, clobbering
+                    # an explicitly chosen button. Finish the initial idle work
+                    # before any simulated choice; do not alter default focus.
+                    root.update_idletasks()
                     buttons = [w for w in _widgets(root) if w.winfo_class() == "TButton"]
                     if not buttons or not all(w.winfo_ismapped() for w in buttons):
-                        root.after(10, again, again)
+                        pending = root.after(10, again, again)
                         return
-                root.after_cancel(fallback)
-                try:
                     seen.append(root.winfo_ismapped())
                     self.assertGreater(root.winfo_width(), 200)
                     self.assertTrue(root.title().endswith(" · 小蛙"))
@@ -76,15 +91,54 @@ class NativeLaunchDialog(TestCase):
                     failures.append(exc)
                     root.quit()
 
-            root.after(100, interact, interact)
-            return root
+            pending = root.after(min(remaining, max(0, int((begin + .1 - monotonic()) * 1000))),
+                                 interact, interact)
+            try:
+                # Keep the same watchdog armed until the actual modal loop
+                # returns. A lost key or non-closing choice must not hang CI.
+                return real_mainloop(root, *args, **kwargs)
+            finally:
+                root.after_cancel(fallback)
+                if pending is not None:
+                    root.after_cancel(pending)
 
-        with patch.object(tk, "Tk", side_effect=factory):
+        with patch.object(tk, "Tk", side_effect=factory), patch.object(real_tk, "mainloop", loop):
             result = show()
         if failures:
             raise failures[0]
         self.assertEqual(seen, [1])
         return result
+
+    def test_drive_bounds_missing_dialog_close_even_after_gesture(self):
+        from time import monotonic
+
+        seen = []
+        start = monotonic()
+        with self.assertRaisesRegex(AssertionError, "native dialog did not close"):
+            self.drive(lambda: dialogs.show_startup_error("port"),
+                       lambda root, _widgets: seen.append(root.winfo_ismapped()))
+        self.assertEqual(seen, [1])
+        self.assertLess(monotonic() - start, 6)  # CI guard includes teardown/startup overhead.
+
+    def test_due_gesture_waits_for_initial_default_focus(self):
+        # Deterministically let the gesture's 100ms due time pass before
+        # deiconify; the product will still schedule its own idle focus.
+        from time import sleep
+        original_deiconify = tk.Tk.deiconify
+
+        def delayed(root):
+            sleep(.16)
+            return original_deiconify(root)
+
+        def choose(root, widgets):
+            create = next(w for w in widgets if w.winfo_name() == "create")
+            create.focus_force()
+            root.event_generate("<Return>")
+
+        with TemporaryDirectory() as folder, patch.object(tk.Tk, "deiconify", delayed):
+            db = Path(folder) / "assistant.sqlite"
+            self.assertIs(self.drive(lambda: dialogs.confirm_new_workspace(db), choose), True)
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_drive_releases_closed_interpreter_before_any_worker_can_collect(self):
         import gc

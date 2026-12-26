@@ -146,6 +146,28 @@ class MobilePairingDialogTests(unittest.TestCase):
         self.assertIn("不代表当前在线", self.panel._status.get())
         self.assertEqual(set(self.panel._device_buttons), {actual.device_id})
 
+    def test_replacement_while_withdraw_dialog_is_open_keeps_new_approval(self):
+        first = self._claim()
+        self.panel._phone_code.set(first.comparison_code)
+        self.panel._approve_button.invoke()
+        self.assertTrue(self.panel._awaiting_frame.winfo_manager())
+        newer = []
+        def replace_while_confirming(*args, **kwargs):
+            next_claim = self.sessions.claim_invite(self.sessions.new_invite())
+            current = self.sessions.pending_pair()
+            self.assertTrue(self.sessions.approve_pair(current.pair_id, next_claim.comparison_code))
+            newer.append(next_claim)
+            self.panel._refresh()  # A normal idle timer can tick inside the modal.
+            return True
+        with patch("mobile_pairing_dialog.messagebox.askyesno", side_effect=replace_while_confirming):
+            self.panel._withdraw_button.invoke()
+        self.assertIn("未更改任何设备", self.panel._notice.get())
+        self.assertIsNone(self.sessions.redeem_claim(first.claim_secret))
+        self.assertIsNotNone(self.sessions.redeem_claim(newer[0].claim_secret))
+        self.panel._refresh()
+        self.assertEqual(self.panel._awaiting_frame.winfo_manager(), "")
+        self.assertEqual(len(self.panel._device_buttons), 1)
+
     def test_stale_request_and_expiry_fail_closed_and_invite_is_transient(self):
         first = self._claim()
         old = self.panel._comparison

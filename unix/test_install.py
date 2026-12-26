@@ -159,6 +159,23 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes()),
                          (retained[0].st_ino, retained[0].st_mtime_ns, retained[1]))
         self.assertEqual(sha256(original.read_bytes()).hexdigest(), original_hash)
+        # An interrupted copy can also leave a regular but empty file at the
+        # old path. SQLite normally accepts that file as a brand-new DB.
+        self.db.touch(mode=0o600, exist_ok=False)
+        empty = self.db.stat()
+        denied = self.managed("run", "--db", self.db, "--port", "0")
+        self.check(denied, code=1, detail="未初始化或改写")
+        self.assertNotIn("Local Assistant:", denied.stdout)
+        self.assertEqual(set(self.data.iterdir()), {self.db, lock})
+        after = self.db.stat()
+        self.assertEqual((after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size),
+                         (empty.st_dev, empty.st_ino, empty.st_mtime_ns, 0))
+        self.assertEqual((lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes()),
+                         (retained[0].st_ino, retained[0].st_mtime_ns, retained[1]))
+        self.assertEqual(sha256(original.read_bytes()).hexdigest(), original_hash)
+        # Restore only our synthetic intact main, like an operator selecting a
+        # known complete backup; the failed launches have not changed the lock.
+        self.db.unlink()
         original.rename(self.db)
         with self.app(self.db) as port:
             self.assertEqual([row["id"] for row in query(port, BASE)["threads"]], [thread["id"]])
