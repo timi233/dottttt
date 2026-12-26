@@ -126,7 +126,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label class="fieldlabel" for="rcText">提醒内容</label><input id="rcText" required maxlength="160" placeholder="例如：整理本周工作记录">
 <label class="fieldlabel" for="rcRepeat">重复</label><select id="rcRepeat"><option value="">每天</option><option value="0">每周一</option><option value="1">每周二</option><option value="2">每周三</option><option value="3">每周四</option><option value="4">每周五</option><option value="5">每周六</option><option value="6">每周日</option></select>
 <label class="fieldlabel" for="rcTime">当地时间</label><input id="rcTime" type="time" required step="60">
-<label class="fieldlabel" for="rcZone">时区</label><input id="rcZone" required maxlength="64" placeholder="例如：Asia/Shanghai">
+<label class="fieldlabel" for="rcZone">时区</label><input id="rcZone" required maxlength="64" aria-describedby="rcZoneHelp" placeholder="Asia/Shanghai 或 UTC+08:00">
+<small id="rcZoneHelp">地区时区可随夏令时调整；固定偏移（如 UTC+08:00）不随夏令时变化。</small>
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
 <p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>

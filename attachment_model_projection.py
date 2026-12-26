@@ -12,7 +12,7 @@ import re
 import unicodedata
 
 from attachment_answer_verifier import verify_answer
-from literal_fields import model_common_field_scope as _owner_field_scope
+from literal_fields import _record_parts, model_common_field_scope as _owner_field_scope
 from openqa_physical_evidence import inspect_reply
 
 
@@ -135,6 +135,22 @@ def _count_positions(scope, doc, by_ref, originals):
     return positions if len(positions) == len(originals) else None
 
 
+def _field_value_start(text, field, candidate):
+    """Character offset in a strict key:value unit, never a free-text guess.
+
+    Only horizontal record padding may differ. The owner selected the field;
+    the exact parser and whole-batch verifier (not this offset) prove agreement.
+    """
+    try:
+        label, rhs = _record_parts(text, question=True)
+    except ValueError:
+        return None
+    if label != field or rhs is None or rhs.strip(" \t") != candidate:
+        return None
+    start = len(text) - len(rhs.lstrip(" \t"))
+    return start if _whole(text, start, start + len(candidate)) else None
+
+
 def _anchor(row, value, document, *, scoped_pos=None):
     # Neither Unicode normalization nor case folding is permitted.
     result = None
@@ -240,8 +256,12 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
         group, locations, selected_literal = [], [], None
         for ref in claim["citations"]:
             row = by_ref[ref["slot"], ref["line"]]
-            match = _anchor(row, value, originals[row.slot - 1][1],
-                            scoped_pos=count_positions.get(row.slot))
+            scoped_pos = count_positions.get(row.slot)
+            if scope is not None:
+                scoped_pos = _field_value_start(row.text, scope.field, value)
+                if scoped_pos is None:
+                    return _UNAVAILABLE
+            match = _anchor(row, value, originals[row.slot - 1][1], scoped_pos=scoped_pos)
             if match is None:
                 return _UNAVAILABLE
             anchor, literal = match

@@ -70,12 +70,16 @@ def _only_db(folder):
         return first is not None and first.name == _MAIN and next(members, None) is None
 
 
+class _DestinationExists(ValueError):
+    """The requested new leaf already exists; never overwrite it."""
+
+
 def _absent(folder, name):
     try:
         os.stat(name, dir_fd=folder, follow_symlinks=False)
     except FileNotFoundError:
         return
-    raise ValueError("目标已经存在")
+    raise _DestinationExists("目标已经存在")
 
 
 def _source_file(s):
@@ -460,12 +464,16 @@ def main(argv=None):
     except tk.TclError:
         print("无法打开桌面；未读取备份或创建工作区。", file=sys.stderr)
         return 2
+    write_requested = False
     try:
         root.withdraw()
         if not messagebox.askokcancel("查看备份的会话目录？", f"将读取：{_label(str(args.backup))}\n"
                                       "只列出会话，不会自动恢复。", parent=root, default="cancel"):
             return 0
         plan = inspect(args.backup, args.new_workspace)
+        if not plan.rows:
+            messagebox.showinfo("没有可取回的聊天", "这个备份里没有会话。未创建新工作区。", parent=root)
+            return 0
         root.protocol("WM_DELETE_WINDOW", root.quit)
         root.bind("<Escape>", lambda _: root.quit())
         root.deiconify()
@@ -477,13 +485,25 @@ def main(argv=None):
         if chosen is None:
             return 0
         root.withdraw()
+        write_requested = True
         if not recover(plan, chosen, confirmed=True):
             raise ValueError("未通过核对")
         messagebox.showinfo("已取回一段聊天", f"新工作区：{plan.target}\n未启动服务。", parent=root)
         return 0
-    except (*_ERRORS, tk.TclError):
-        messagebox.showerror("未确认恢复成功", "请保留原件和可能的暂存目录，不要启动未确认的副本。"
-                             "若新目录路径过长，请改用更短的私有目录并重新核对确认。", parent=root)
+    except (*_ERRORS, tk.TclError) as exc:
+        if write_requested:
+            title = "未确认恢复成功"
+            message = ("请保留原件和可能的暂存目录，不要启动未确认的副本。"
+                       "若新目录路径过长，请改用更短的私有目录并重新核对确认。")
+        elif isinstance(exc, _DestinationExists):
+            title = "目标已存在，未恢复"
+            message = ("尚未创建或覆盖任何工作区。请保留已有目录，用一个尚不存在的"
+                       " recovered- 开头的新目录名重新运行。")
+        else:
+            title = "没有进入恢复步骤"
+            message = ("只读核对未通过，或选择窗口未能完成。尚未写入新工作区。"
+                       "请核对备份、私有目录和新目录名后再试。")
+        messagebox.showerror(title, message, parent=root)
         return 2
     finally:
         root.destroy()

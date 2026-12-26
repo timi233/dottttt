@@ -269,7 +269,22 @@ if action=='copy':
         # Verifies staged runtime source bytes offline; not a native ELF run.
         self._exercise_recovery_entry(frozen_inputs=True)
 
-    def _exercise_recovery_entry(self, *, frozen_inputs):
+    def test_installed_recovery_existing_destination_keeps_existing_workspace(self):
+        self._exercise_recovery_entry(frozen_inputs=False, scenario="collision")
+
+    def test_installed_recovery_unknown_schema_not_a_partial_write(self):
+        self._exercise_recovery_entry(frozen_inputs=False, scenario="invalid")
+
+    def test_installed_recovery_empty_catalog_has_a_terminal_result(self):
+        self._exercise_recovery_entry(frozen_inputs=False, scenario="empty")
+
+    def test_installed_recovery_destination_appears_after_catalog_review(self):
+        self._exercise_recovery_entry(frozen_inputs=False, scenario="late_collision")
+
+    def _exercise_recovery_entry(self, *, frozen_inputs, scenario=None):
+        if not (sys.platform == "linux" and os.getenv("DISPLAY") and all(
+                os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS"))):
+            self.skipTest("private X11 Linux acceptance namespace required")
         # Observe only our exact child PID in a fresh, private X server; never
         # enumerate a user's desktop or install a product-side testing hook.
         import tkinter as tk
@@ -283,10 +298,22 @@ if action=='copy':
         def crowded(db):
             db.executemany("INSERT INTO assistant_threads VALUES(?,?,?)",
                            ((f"{i:032x}", _TITLE, _EARLY) for i in range(1, 33)))
-        original.write_bytes(_fixture(None if frozen_inputs else crowded))
+        def empty(db):
+            for table in ("assistant_turn_operations", "assistant_messages", "assistant_threads"):
+                db.execute("DELETE FROM " + table)
+        prepare = None if frozen_inputs or scenario else crowded
+        if scenario == "empty":
+            prepare = empty
+        elif scenario == "invalid":
+            prepare = lambda db: db.execute("CREATE TABLE unknown_revision(v TEXT)")
+        original.write_bytes(_fixture(prepare))
         original.chmod(0o600)
         before = original.read_bytes()
         target = self.home / "recovered-shift"
+        if scenario == "collision":
+            target.mkdir(mode=0o700)
+            (target / "original-note").write_bytes(b"unchanged")
+        listing = set(target.parent.iterdir())
         args = ("recover-chat", "--backup", str(original), "--new-workspace", str(target))
         if frozen_inputs:
             from unix import build_frozen
@@ -348,10 +375,37 @@ if action=='copy':
         dialog = ".__tk__messagebox"
         wait_for(dialog + ".ok")
         self.assertEqual(call("wm", "title", dialog), "查看备份的会话目录？")
-        self.assertFalse(target.exists())
-        if not frozen_inputs:  # the user-directory installer holds its own installation lease
+        self.assertEqual(target.exists(), scenario == "collision")
+        if not frozen_inputs and not scenario:  # the user-directory installer holds its own installation lease
             self.check(self.managed("remove"), code=1, detail="正在使用")
         click(dialog + ".ok")
+        if scenario in ("collision", "invalid", "empty"):
+            # Wait for the *next* title, not the old OK button disappearing:
+            # Tk reuses the same native message box pathname for both.
+            def result_or_picker():
+                # Read existence and title together in one child Tk callback.
+                observed = str(call("if {[winfo exists .__tk__messagebox.ok]} "
+                                    "{wm title .__tk__messagebox} elseif {[winfo exists .!frame.chats]} "
+                                    "{list picker}"))
+                return observed if observed and observed != "查看备份的会话目录？" else None
+            observed = until(result_or_picker)
+            title, contains, code = {
+                "collision": ("目标已存在，未恢复", "尚未创建或覆盖任何工作区", 2),
+                "invalid": ("没有进入恢复步骤", "只读核对未通过", 2),
+                "empty": ("没有可取回的聊天", "没有会话", 0),
+            }[scenario]
+            self.assertEqual(observed, title)
+            self.assertIn(contains, str(call(dialog + ".msg", "cget", "-text")))
+            click(dialog + ".ok")
+            out, err = proc.communicate(timeout=6)
+            self.assertEqual((proc.returncode, out, err), (code, b"", b""))
+            self.assertEqual(original.read_bytes(), before)
+            self.assertEqual(list(original.parent.iterdir()), [original])
+            self.assertEqual(set(target.parent.iterdir()), listing | {decoy})
+            if scenario == "collision":
+                self.assertEqual(list(target.iterdir()), [target / "original-note"])
+                self.assertEqual((target / "original-note").read_bytes(), b"unchanged")
+            return
         box, button = ".!frame.chats", ".!frame.!frame.confirm"
         wait_for(box)
         self.assertEqual(str(call(box, "curselection")), "")
@@ -381,7 +435,7 @@ if action=='copy':
             return text.splitlines()[-1]
         # Same titles can be legitimate. Click each row and use precisely the
         # full ID shown in the review pane (not a list prefix or opaque index).
-        if not frozen_inputs:
+        if not frozen_inputs and not scenario:
             for step in ("older", "newer", "older", "older"):
                 self.assertEqual(len(rows), 16)
                 # Select deliberately, then navigate rather than confirming.
@@ -413,9 +467,24 @@ if action=='copy':
         self.assertIn("完整会话编号：" + _FIRST, reviewed)
         self.assertEqual(choose(reviewed.index(wanted_id)), wanted_id)
         self.assertFalse(target.exists())
+        if scenario == "late_collision":
+            # A different writer takes the leaf after review, before final confirmation.
+            target.mkdir(mode=0o700)
+            (target / "original-note").write_bytes(b"late arrival")
         user_click(button, int(call("winfo", "width", button))//2,
                    int(call("winfo", "height", button))//2)
         wait_for(dialog + ".ok")
+        if scenario == "late_collision":
+            self.assertEqual(call("wm", "title", dialog), "未确认恢复成功")
+            self.assertIn("可能的暂存目录", str(call(dialog + ".msg", "cget", "-text")))
+            click(dialog + ".ok")
+            out, err = proc.communicate(timeout=6)
+            self.assertEqual((proc.returncode, out, err), (2, b"", b""))
+            self.assertEqual(original.read_bytes(), before)
+            self.assertEqual(set(target.parent.iterdir()), listing | {target, decoy})
+            self.assertEqual(list(target.iterdir()), [target / "original-note"])
+            self.assertEqual((target / "original-note").read_bytes(), b"late arrival")
+            return
         self.assertEqual(call("wm", "title", dialog), "已取回一段聊天")
         click(dialog + ".ok")
         out, err = proc.communicate(timeout=6)

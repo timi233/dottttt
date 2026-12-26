@@ -16,7 +16,7 @@ from mobile_first_party_chat import SEND_ROUTE, REPLY_ROUTE
 from mobile_first_party_host import open_first_party_mobile_host
 from mobile_first_party_send_bootstrap import BOOTSTRAP_ROUTE
 from mobile_loopback_text_provider import LoopbackMobileTextProvider
-from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
+from mobile_readonly_protocol import CLAIM_ROUTE, CLEAR_INVALID_ROUTE, REDEEM_ROUTE
 from test_mobile_local_provider_composed import _synthetic_provider
 
 
@@ -56,7 +56,8 @@ class PairRecoveryNavigation(unittest.TestCase):
             offer=host.pairing.new_invitation(confirmed=True)
             b.act("const i=document.querySelector('#invite');i.value="+json.dumps(offer.secret)+
                   ";i.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#claim-action').click()")
-            b.expect("!document.querySelector('#compare-step').hidden","normal compare")
+            b.expect("!document.querySelector('#compare-step').hidden&&document.activeElement.id==='compare-title'",
+                     "normal keyboard path did not advance to comparison")
             comparison=host.pairing.snapshot().comparison
             self.assertTrue(host.pairing.approve(comparison,comparison.code))
             b.activate("#redeem-action")
@@ -68,6 +69,80 @@ class PairRecoveryNavigation(unittest.TestCase):
             self.assertEqual(model(),())
             self.assertEqual(self.app.history(self.shared),[])
             print("ACTUAL_WEBKIT_PAIR_NORMAL exact_successful_redeem=1 direct_chat_without_grant=1 no_send=1",flush=True)
+
+    def test_pairing_receipts_preserve_help_until_explicit_retry(self):
+        # The help link remains interactive during pairing: a late response
+        # must not move a reader back into a text field or another action.
+        with ExitStack() as stack:
+            port, model = stack.enter_context(_synthetic_provider(lambda _: 200))
+            host = stack.enter_context(open_first_party_mobile_host(
+                enabled=True, assistant=self.app, workbench=self.work, thread_id=self.shared,
+                cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
+                local_model=LoopbackMobileTextProvider("synthetic", port, enabled=True, timeout_seconds=12)))
+            original, wire, gates = host._server._emit, [], {}
+            def emit(conn, route, reply, body):
+                if route in (CLAIM_ROUTE, CLEAR_INVALID_ROUTE, REDEEM_ROUTE, BOOTSTRAP_ROUTE,
+                             SEND_ROUTE, REPLY_ROUTE):
+                    wire.append((route, reply.status))
+                gate = gates.get((route, reply.status))
+                if gate:
+                    entered, release = gate
+                    entered.set()
+                    if not release.wait(10):
+                        raise AssertionError("pair receipt was never released")
+                return original(conn, route, reply, body)
+            stack.enter_context(patch.object(host._server, "_emit", emit))
+            b = fixture.TouchWindow(stack, self.cert)
+            b.size(320, 568)
+            b.navigate(host.origin + "/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length", "pair ready")
+            def review_help_during(route, status, action, done):
+                entered, release = Event(), Event()
+                gates[(route, status)] = entered, release
+                try:
+                    action()
+                    deadline = monotonic() + 5
+                    while not entered.is_set() and monotonic() < deadline:
+                        b.spin(.025)
+                    self.assertTrue(entered.is_set(), "expected real pairing status")
+                    b.act("{const h=document.querySelector('.pair-footer summary');"
+                          "if(!h.parentElement.open)h.click();h.focus()}")
+                    at_help = "document.activeElement===document.querySelector('.pair-footer summary')"
+                    b.expect(at_help, "reader did not reach help")
+                    release.set()
+                    b.expect(done, "receipt not applied")
+                    b.expect(at_help + "&&document.querySelector('.pair-footer details').open",
+                             "late pairing receipt stole the reader's place in help")
+                finally:
+                    release.set()
+                    del gates[(route, status)]
+            def submit(secret):
+                b.act("{const i=document.querySelector('#invite');i.focus();i.value=" +
+                      json.dumps(secret) + ";i.form.requestSubmit()}")
+            review_help_during(CLAIM_ROUTE, 403, lambda: submit("A" * 43),
+                               "!document.querySelector('#clear-invalid-action').hidden")
+            review_help_during(CLEAR_INVALID_ROUTE, 403, lambda: b.activate("#clear-invalid-action"),
+                               "document.querySelector('#pair-status').textContent.includes('没有清除')")
+            invite = host.pairing.new_invitation(confirmed=True)
+            review_help_during(CLAIM_ROUTE, 200, lambda: submit(invite.secret),
+                               "!document.querySelector('#compare-step').hidden")
+            compare = host.pairing.snapshot().comparison
+            review_help_during(REDEEM_ROUTE, 403, lambda: b.activate("#redeem-action"),
+                               "document.querySelector('#pair-status').textContent.includes('还不能完成配对')")
+            b.expect("document.querySelector('#comparison-code').textContent===" + json.dumps(compare.code),
+                     "denied redeem discarded comparison before explicit retry")
+            self.assertFalse(host.pairing.snapshot().phones)
+            self.assertEqual(wire, [(CLAIM_ROUTE, 403), (CLEAR_INVALID_ROUTE, 403),
+                                    (CLAIM_ROUTE, 200), (REDEEM_ROUTE, 403)])
+            self.assertTrue(host.pairing.approve(compare, compare.code))
+            b.activate("#redeem-action")
+            b.expect("location.pathname==='/mobile/chat/'&&"
+                     "document.querySelector('#connection-title').textContent==='未获得续聊权限'&&"
+                     "document.querySelector('[data-el=draft]').disabled", "approved explicit retry")
+            self.assertEqual(wire, [(CLAIM_ROUTE, 403), (CLEAR_INVALID_ROUTE, 403), (CLAIM_ROUTE, 200),
+                                    (REDEEM_ROUTE, 403), (REDEEM_ROUTE, 200), (BOOTSTRAP_ROUTE, 403)])
+            self.assertEqual(len(host.pairing.snapshot().phones), 1)
+            self.assertEqual((model(), self.app.history(self.shared)), ((), []))
 
     def check_unknown_redeem(self, *, cookie_delivered, restore=None):
         def restore_page(browser):

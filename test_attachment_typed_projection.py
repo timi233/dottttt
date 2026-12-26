@@ -208,6 +208,47 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertEqual(broad.kind, "source_excerpts")
         self.assertIn("不能据此作答", broad.owner_text)
 
+    def test_exact_field_anchors_only_complete_rhs_not_matching_key_or_neighbor(self):
+        from test_attachment_typed_field import cols
+        key, value = "印章 槐木 型号", "槐木"
+        q = f'What is "{key}" in the attachments?'.encode()
+        text = f"{key}：  {value}  "
+        paragraph = f"  {key}: {value}"
+        grid = cols(1, "Field", "Value") + cols(4, key, value) + cols(7, "Other", value)
+        def make(t=text, p=paragraph, extra=()):
+            return (row("seal.txt", ("Other: " + value + "\n" + t).encode()),
+                    row("seal.docx", document("", p, *extra)),
+                    row("seal.xlsx", packed(parts(sheet(grid)))))
+        rows = make()
+        refs = ((1, line(2)), (2, word(2)), (3, cell(addr="B4")))
+        def see(rs, proposed, question=q, manifest=None):
+            return project_typed_reply(question, rs, proposed, question_sha256=sha256(question).hexdigest(),
+                                       sealed_manifest=pins(rs) if manifest is None else manifest)
+        raw = reply(claim(value, *refs))
+        ok = see(rows, raw)
+        self.assertEqual(ok.kind, "literal_field_agreement")
+        self.assertIn(f"原文记录的值为「{value}」", ok.owner_text)
+        group, = ok.receipt()["groups"]
+        for item, (slot, loc), unit in zip(group, refs, (text, paragraph, value), strict=True):
+            # Same token is also a whole word in the key: verify the physical
+            # UTF-8 offset on the RHS, not merely that slicing yields the token.
+            start = unit.encode().rindex(value.encode())
+            self.assertEqual(item, dict(slot=slot, locator=loc, unit_utf8_start=start,
+                                        unit_utf8_end=start + len(value.encode())))
+        negatives = [
+            see(rows, raw, b"Which seal is approved?"),  # ambiguous open-ended span
+            see(make(t=f"{key}: {value} paired"), raw),  # key matches; whole RHS does not
+            see(make(p=f"{key}: {value} {value}"), raw),
+            see(make(extra=(paragraph,)), raw),         # right record occurs twice
+            see(make(p="Other: " + value), raw),        # requested field absent
+            see(rows, reply(claim(value, (1, line(1)), *refs[1:]))),
+            see(rows, reply(claim(value, *refs[:2], (3, cell(addr="B7"))))),
+            see(rows, reply(claim(value, *refs[:2]))),
+            see(make(t=text + " "), raw, manifest=pins(rows))]
+        for denied in negatives:
+            self.assertEqual((denied.kind, denied.receipt()["groups"]), ("unavailable", []))
+            self.assertNotIn(value, denied.owner_text)
+
     def test_missing_is_not_absence_and_binds_to_question_and_order(self):
         raw = reply(status="missing")
         card = self.see(raw)

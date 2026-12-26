@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from attachment_model_projection import _owner_field_scope, _excerpt_card, _reserve_span, _whole
+from attachment_model_projection import _owner_field_scope, _excerpt_card, _field_value_start, _reserve_span, _whole
 from attachment_typed_field import verify_typed_field_selection
 from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
 
@@ -94,13 +94,13 @@ def _source_quote(key, unit):
     return quote
 
 
-def _locate(literal, candidate):
+def _locate(literal, candidate, *, scoped_pos=None):
     """One exact whole span; offsets are UTF-8 bytes IN THIS UNIT, not OOXML."""
     found = None
     i = literal.find(candidate)
     while i != -1:
         j = i + len(candidate)
-        if _whole(literal, i, j):
+        if (scoped_pos is None or i == scoped_pos) and _whole(literal, i, j):
             _check(found is None)
             start = len(literal[:i].encode())
             quoted = literal[i:j]
@@ -180,7 +180,11 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
                 key = _key(citation)
                 _check(key in units and key not in seen)
                 unit = units[key]
-                start, end, quoted = _locate(unit.literal, candidate)
+                scoped_pos = None
+                if owner_scope is not None and type(unit.locator) in (TextLine, WordParagraph):
+                    scoped_pos = _field_value_start(unit.literal, owner_scope.field, candidate)
+                    _check(scoped_pos is not None)
+                start, end, quoted = _locate(unit.literal, candidate, scoped_pos=scoped_pos)
                 if type(unit.locator) is XlsxCell:
                     # The same raw token can denote different typed values.
                     # In particular boolean 1 does not corroborate numeric 1.

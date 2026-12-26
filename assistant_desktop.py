@@ -880,6 +880,241 @@ def _style_native_workspace(app, outer, top, side, conv, connection, status):
     return True
 
 
+class _NativeRecurringRules:
+    """Ordinary local rule editor. Only an explicit click may issue one POST."""
+    route = BASE + "/recurring"
+    days = ("每天", "每周一", "每周二", "每周三", "每周四", "每周五", "每周六", "每周日")
+    spec = ("text", "zone", "minute", "weekday")
+
+    def __init__(self, owner):
+        from weakref import proxy
+        self.owner = proxy(owner)
+        tk, ttk = owner.tk, owner.ttk
+        self.window = w = tk.Toplevel(owner.root)
+        w.withdraw()
+        w.title("周期提醒")
+        w.transient(owner.root)
+        w.protocol("WM_DELETE_WINDOW", w.withdraw)
+        outer = ttk.Frame(w, padding=12)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(1, weight=1)
+        outer.rowconfigure(6, weight=1)
+        ttk.Label(outer, text="只在本机服务运行时提醒。服务重启后，须手动启用，不补发停用期间的提醒。",
+                  wraplength=530).grid(row=0, columnspan=3, sticky="w", pady=(0, 7))
+        ttk.Label(outer, text="提醒内容").grid(row=1, column=0, sticky="w")
+        self.text = ttk.Entry(outer)
+        self.text.grid(row=1, column=1, columnspan=2, sticky="ew")
+        ttk.Label(outer, text="重复").grid(row=2, column=0, sticky="w")
+        self.day = ttk.Combobox(outer, values=self.days, state="readonly", width=8)
+        self.day.current(0)
+        self.day.grid(row=2, column=1, sticky="w")
+        ttk.Label(outer, text="时间（24 小时）").grid(row=3, column=0, sticky="w")
+        self.minute = ttk.Entry(outer, width=8)
+        self.minute.insert(0, "09:00")
+        self.minute.grid(row=3, column=1, sticky="w")
+        ttk.Label(outer, text="时区").grid(row=4, column=0, sticky="w")
+        self.zone = ttk.Combobox(outer, values=("UTC", "Asia/Shanghai", "UTC+08:00"), width=22)
+        self.zone.set("UTC")
+        self.zone.grid(row=4, column=1, sticky="w")
+        self.create_button = ttk.Button(outer, text="创建并启用", command=self.create)
+        self.create_button.grid(row=4, column=2, sticky="e")
+        ttk.Separator(outer).grid(row=5, columnspan=3, sticky="ew", pady=9)
+        list_frame = ttk.Frame(outer)
+        list_frame.grid(row=6, columnspan=3, sticky="nsew")
+        self.list = ttk.Treeview(list_frame, show="headings", selectmode="browse",
+                                 columns=("state", "when", "text"), height=6)
+        for name, title, width in (("state", "状态", 55), ("when", "时间", 175), ("text", "提醒内容", 200)):
+            self.list.heading(name, text=title)
+            self.list.column(name, width=width, minwidth=45, stretch=name!="state")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.list.yview)
+        scroll.pack(side="right", fill="y")
+        self.list.pack(fill="both", expand=True)
+        self.list.configure(yscrollcommand=scroll.set)
+        self.detail = ttk.Label(outer, wraplength=510, justify="left")
+        self.detail.grid(row=7, columnspan=3, sticky="w", pady=3)
+        bar = ttk.Frame(outer)
+        bar.grid(row=8, columnspan=3, sticky="ew", pady=3)
+        self.buttons = {}
+        for op, name in (("start", "启用"), ("stop", "停用"), ("delete", "删除…")):
+            self.buttons[op] = ttk.Button(bar, text=name, command=lambda action=op: self.change(action))
+            self.buttons[op].pack(side="left", padx=(0, 4))
+        self.refresh_button = ttk.Button(bar, text="刷新 / 核对", command=self.refresh)
+        self.refresh_button.pack(side="left", padx=2)
+        self.forget_button = ttk.Button(bar, text="结束核对…", command=self.forget)
+        self.forget_button.pack(side="left", padx=2)
+        self.notice = ttk.Label(outer, wraplength=510, justify="left")
+        self.notice.grid(row=9, columnspan=3, sticky="w", pady=(4, 0))
+        self.rows, self.epoch, self.pending, self.busy = {}, None, None, False
+        self.list.bind("<<TreeviewSelect>>", lambda _: self.sync())
+        self.sync()
+
+    def open(self):
+        self.window.deiconify()
+        self.window.lift()
+        self.refresh()  # reopening (including after a lost receipt) is read-only
+
+    def selected(self):
+        selection = self.list.selection()
+        return self.rows.get(selection[0]) if len(selection) == 1 else None
+
+    def sync(self):
+        row = self.selected()
+        self.detail.configure(text=row["text"] if row else "选择一条规则后可查看完整内容。")
+        write_ok = bool(self.epoch and not self.busy and not self.pending)
+        self.create_button.configure(state="normal" if write_ok else "disabled")
+        for op, button in self.buttons.items():
+            allowed = write_ok and row and (row["active"] if op == "stop" else not row["active"])
+            button.configure(state="normal" if allowed else "disabled")
+        self.refresh_button.configure(state="disabled" if self.busy else "normal")
+        self.forget_button.configure(state="normal" if self.pending and not self.busy else "disabled")
+
+    @staticmethod
+    def valid_id(value):
+        return isinstance(value, str) and bool(_TASK_ID.fullmatch(value))
+
+    @classmethod
+    def valid_row(cls, row):
+        return (type(row) is dict and set(row) == {"id", *cls.spec, "revision", "last_day", "active"}
+                and cls.valid_id(row["id"]) and type(row["active"]) is bool
+                and type(row["revision"]) is int and 1 <= row["revision"] < 2**53
+                and type(row["text"]) is str and 0 < len(row["text"]) <= 160 and row["text"].strip()==row["text"]
+                and row["text"].isprintable() and type(row["zone"]) is str
+                and 1 <= len(row["zone"]) <= 64 and re.fullmatch(r"[A-Za-z0-9_+:\-/]+", row["zone"])
+                and type(row["minute"]) is str and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", row["minute"])
+                and (row["weekday"] is None or (type(row["weekday"]) is int and 0 <= row["weekday"] <= 6))
+                and (row["last_day"] is None or (type(row["last_day"]) is str
+                     and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row["last_day"]))))
+
+    @classmethod
+    def matches(cls, payload, expected, row):
+        """Never match on display label alone or accept a different revision/active state."""
+        if payload["op"] == "delete":
+            return row is None
+        return (cls.valid_row(row) and row["id"] == payload["id"]
+                and all(row[k] == expected[k] for k in cls.spec)
+                and row["revision"] == payload.get("revision", 0) + 1
+                and row["active"] is (payload["op"] != "stop"))
+
+    def refresh(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.notice.configure(text="正在读取本机规则…")
+        self.sync()
+        request, route = self.owner.api.request, self.route
+        self.owner.run("recurring-read", lambda: request(route), self.loaded, on_error=self.read_failed)
+
+    def read_failed(self, _):
+        self.busy, self.epoch, self.rows = False, None, {}
+        self.list.delete(*self.list.get_children())
+        self.notice.configure(text="未能读取可靠的规则列表。可再次刷新；不会自动启用或重发。")
+        self.sync()
+
+    def loaded(self, reply):
+        if not (type(reply) is dict and set(reply) == {"epoch", "rules"} and self.valid_id(reply["epoch"])
+                and type(reply["rules"]) is list and len(reply["rules"]) <= 128
+                and all(self.valid_row(r) for r in reply["rules"])):
+            return self.read_failed(None)
+        rows = {r["id"]: r for r in reply["rules"]}
+        if len(rows) != len(reply["rules"]):
+            return self.read_failed(None)
+        selected = self.list.selection()
+        same_service = self.epoch == reply["epoch"]
+        self.busy, self.epoch, self.rows = False, reply["epoch"], rows
+        self.list.delete(*self.list.get_children())
+        chosen = selected[0] if selected and same_service else None
+        note = f"共 {len(rows)} 条规则。" if rows else "还没有周期提醒。"
+        if self.pending:
+            p, expected = self.pending
+            if self.epoch != p["epoch"]:
+                note = "本机服务已重启。不能用新服务确认上次操作；结束核对后再选择规则。"
+            elif self.matches(p, expected, rows.get(p["id"])):
+                note = ("已核对当前列表：该规则已不在列表。" if p["op"] == "delete"
+                        else "已核对当前规则的内容、状态和版本。")
+                if selected == self.pending_selection:
+                    chosen = p["id"]
+                if p["op"] == "create" and self.form() == expected:
+                    self.text.delete(0, "end")
+                self.pending = None
+            else:
+                note = "当前列表与上次操作的预期状态不同，无法确认结果。不会重发；可结束核对。"
+        for r in rows.values():
+            day = self.days[0 if r["weekday"] is None else r["weekday"]+1]
+            self.list.insert("", "end", iid=r["id"], values=(
+                "启用" if r["active"] else "停用", f'{day} {r["minute"]} {r["zone"]}', r["text"]))
+        if chosen in rows:
+            self.list.selection_set(chosen)
+            self.list.see(chosen)
+        self.notice.configure(text=note)
+        self.sync()
+
+    def form(self):
+        idx = self.day.current()
+        return dict(text=self.text.get().strip(), zone=self.zone.get().strip(),
+                    minute=self.minute.get().strip(), weekday=None if idx == 0 else idx - 1)
+
+    def create(self):
+        if self.busy or self.pending or not self.epoch:
+            return
+        expected = self.form()
+        if not self.valid_row(dict(expected, id="0"*32, revision=1, active=True, last_day=None)):
+            self.notice.configure(text="请填写 1–160 字单行内容、有效的时区、24 小时时间和重复日期。")
+            return
+        self.submit(dict(expected, op="create", id=uuid4().hex, epoch=self.epoch), expected)
+
+    def change(self, op):
+        from tkinter.messagebox import askyesno
+        row = self.selected()
+        if (self.busy or self.pending or not self.epoch or not row
+                or op not in self.buttons or row["active"] != (op == "stop")):
+            return
+        payload = dict(op=op, epoch=self.epoch, id=row["id"], revision=row["revision"])
+        if op == "delete":
+            if not askyesno("删除这条周期提醒？", row["text"] + "\n删除规则不会删除已经收到的提醒。",
+                            parent=self.window, default="no"):
+                return
+            # A modal runs a nested Tk loop. Bind the approval to the captured row and owner.
+            if self.busy or self.pending or self.epoch != payload["epoch"] or self.selected() != row:
+                return
+        self.submit(payload, row)
+
+    def submit(self, payload, expected):
+        self.pending, self.busy = (payload, expected), True
+        self.pending_selection = self.list.selection()
+        self.notice.configure(text="正在等待本机回执；不会自动重试。")
+        self.sync()
+        request, route = self.owner.api.request, self.route
+        def sent(reply):
+            valid = type(reply) is dict and reply.get("epoch") == payload["epoch"]
+            if payload["op"] == "delete":
+                valid = valid and set(reply) == {"epoch","deleted"} and reply["deleted"] == payload["id"]
+            else:
+                valid = valid and set(reply) == {"epoch","rule"} and self.matches(payload, expected, reply["rule"])
+            if not valid:
+                self.uncertain("回执与所选规则不符。")
+                return
+            self.busy = False
+            self.refresh()  # receipt alone is not a current list snapshot
+        self.owner.run("recurring-write", lambda: request(route, payload), sent, on_error=self.uncertain)
+
+    def uncertain(self, reason):
+        self.busy = False
+        self.notice.configure(text=f"{str(reason)[:160]} 操作结果未确认，请刷新核对。不会重发。")
+        self.sync()
+
+    def forget(self):
+        from tkinter.messagebox import askyesno
+        pending = self.pending
+        if self.busy or not pending:
+            return
+        if not askyesno("结束上次核对？", "不会撤销、重发或新建规则。将重新读取当前列表。",
+                        parent=self.window, default="no"):
+            return
+        if self.pending is pending and not self.busy:
+            self.pending = self.epoch = None
+            self.refresh()
+
+
 class AssistantWindow:
     def __init__(self, root, api, *, mobile_pairing=None, mobile_thread_access=None):
         import tkinter as tk
@@ -1150,7 +1385,8 @@ class AssistantWindow:
             widget.bind("<Configure>", schedule_chat_layout, add="+")
 
         self.make_panel("memory", "记忆", "这里是你主动保存的本机记忆。修改或删除不会改写已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
-        self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder)])
+        self.make_panel("reminders", "提醒", "按本机时间添加提醒。本地服务须保持运行。", [("新建提醒", self.add_reminder), ("撤回所选", self.cancel_reminder),
+                ("周期提醒…", self.open_recurring_rules)])
         self.make_panel("followups", "跟进", "记录下一步，必要时设一次提醒。",
                         [("新建跟进", self.add_followup), ("完成所选", self.complete_followup)])
         self.make_panel("alerts", "通知", "提醒、任务结果和本机文件变更显示在这里。",
@@ -1286,7 +1522,7 @@ class AssistantWindow:
             for button in self._memory_buttons:
                 button.configure(state="disabled")
         if key == "reminders":
-            self._reminder_new_button, self._cancel_plan_button = buttons
+            self._reminder_new_button, self._cancel_plan_button, self._recurring_button = buttons
             self._reminder_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._cancel_plan_button.configure(state="disabled")
         if key == "followups":
@@ -4010,6 +4246,11 @@ class AssistantWindow:
 
         return PendingReview(self.root, title="未确认的提醒").result
 
+    def open_recurring_rules(self):
+        if not hasattr(self, '_recurring_rules_view'):
+            self._recurring_rules_view = _NativeRecurringRules(self)
+        self._recurring_rules_view.open()
+
     def add_reminder(self):
         from tkinter import simpledialog
         if "create-reminder" in self.active:
@@ -4322,7 +4563,17 @@ class AssistantWindow:
             self.refresh()
             return
         if "change-followups" in self.active or not messagebox.askyesno(
-                "完成跟进", "确认完成？该事项未响的提醒会撤回。", parent=self.root):
+                "完成跟进", f"完成这条跟进？\n\n{brief(r['text'], 100)}\n下一步：{brief(r['next_step'], 100)}"
+                "\n\n尚未触发的关联提醒会撤回。", parent=self.root, default="no"):
+            return
+        # A native modal keeps processing events: the overview or selection
+        # can change before Yes. Never act on an already superseded review.
+        current = self.selected_record("followups")
+        if (not _same_followup(r, current) or current.get("state") != "open"
+                or current.get("completed_at") is not None or key in self._unverified_followups
+                or (self._pending_followup_create is not None and self._pending_followup_create[0] == key)
+                or "change-followups" in self.active):
+            self.status.set("跟进已变化，未提交完成操作。请核对当前列表。")
             return
 
         def resolved(receipt):

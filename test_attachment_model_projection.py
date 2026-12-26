@@ -207,6 +207,20 @@ class AttachmentProjection(unittest.TestCase):
         q = question.encode()
         return self.see(answer, sources=src, pins=tuple((n,h) for n,_,h in src), q=q, h=digest(q))
 
+    def test_field_anchor_in_value_not_key_with_file_absolute_offsets(self):
+        q, key, value = 'What is "Cedar seal" in the attachments?', "Cedar seal", "Cedar"
+        data = [f"备注：早班\n{key}：  {value}  ", f"{key}: {value}"]
+        raw = reply(claim(value, (1,2), (2,1)))
+        card = self.explicit(q, data, raw)
+        self.assertEqual(card.kind, "literal_field_agreement")
+        for anchor, body in zip(card.receipt()["groups"][0], data, strict=True):
+            start = body.encode().rindex(value.encode())
+            self.assertEqual((anchor["byte_start"], anchor["byte_end"]), (start, start + len(value)))
+        for rejected in (self.explicit("Which seal?", data, raw),
+                         self.explicit(q, [data[0], f"{key}: {value} seal"], raw),
+                         self.explicit(q, [data[0], f"Other: {value}"], raw)):
+            self.assertEqual((rejected.kind, rejected.receipt()["groups"]), ("unavailable", []))
+
     def test_named_literal_field_is_verified_against_all_records(self):
         records = ["North rack / series: Amber\nSouth rack / series: Green",
                    "South rack / series: Pink\nNorth rack / series: Amber"]

@@ -43,6 +43,12 @@ let redeemNeedsCheck = false;
 const UNKNOWN_REDEEM = '未能确认配对结果。先检查续聊状态；若还不能续聊，请在电脑核对或使用新邀请。';
 
 const say = (text) => { feedback.textContent = text; };
+// While a receipt is in flight, the reader can move to Help or the
+// continuation link. Don't reopen the keyboard or drag them back into the
+// pairing form. Disabled controls may legitimately leave focus on body.
+const followPairAction = (...controls) => !document.hidden &&
+  (document.activeElement === document.body || controls.includes(document.activeElement));
+
 // Only change the existing, fixed same-origin navigation affordance. A lost
 // redeem receipt neither proves a cookie nor licenses a new invitation.
 // The user can first check continuation and still choose to pair again.
@@ -95,7 +101,7 @@ function armComparison() {
   expiryTimer = setTimeout(expireComparison, Math.ceil(left));
 }
 
-function showCompare(result) {
+function showCompare(result, focus) {
   claim = result.claim;
   armComparison();
   if (claim === null) return;
@@ -107,7 +113,7 @@ function showCompare(result) {
   redeemButton.disabled = resetButton.disabled = false;
   clearInvalid.hidden = clearInvalid.disabled = true;
   say('配对码已生成。请先在电脑上核对。');
-  el('compare-title').focus();
+  if (focus) el('compare-title').focus();
 }
 
 async function request(path, data, headers = {}) {
@@ -156,16 +162,17 @@ form.addEventListener('submit', async (event) => {
   value = '';
   const {state, result} = await waiting;
   if (state === 'ignored' || hidden) return;
+  const follow = followPairAction(invite, claimButton);
   if (state === 'denied') {
-    showInvite('邀请无法使用。如果原配对已失效，可以先清除再试；已配对则可直接打开续聊。', true, true);
+    showInvite('邀请无法使用。如果原配对已失效，可以先清除再试；已配对则可直接打开续聊。', follow, true);
     return;
   }
   if (state !== 'ok' || !result || typeof result.claim !== 'string' || typeof result.code !== 'string' ||
       !TOKEN.test(result.claim) || !CODE.test(result.code)) {
-    showInvite('没能确认邀请是否有效。它可能已经用过，请生成新邀请再试。', true);
+    showInvite('没能确认邀请是否有效。它可能已经用过，请生成新邀请再试。', follow);
     return;
   }
-  showCompare(result);
+  showCompare(result, follow);
 });
 
 redeemButton.addEventListener('click', async () => {
@@ -193,7 +200,7 @@ redeemButton.addEventListener('click', async () => {
     // expired/rejected/used. Keep only the exact claim for an explicit retry.
     redeemButton.disabled = resetButton.disabled = false;
     say('还不能完成配对。请先在电脑上确认；已确认仍不行时，使用新邀请。');
-    redeemButton.focus();
+    if (followPairAction(redeemButton)) redeemButton.focus();
     return;
   }
   const focused = document.activeElement;
@@ -215,12 +222,13 @@ clearInvalid.addEventListener('click', async () => {
   say('正在请电脑核对失效配对…');
   const {state, result} = await request(CLEAR_INVALID, {}, {'X-Dot-Mobile-Clear-Invalid':'v1'});
   if (state === 'ignored' || hidden) return;
+  const follow = followPairAction(clearInvalid);
   if (state === 'ok' && result?.state === 'cleared') {
-    showInvite('已清除失效配对。请粘贴有效的邀请，再次配对。', true);
+    showInvite('已清除失效配对。请粘贴有效的邀请，再次配对。', follow);
   } else if (state === 'denied') {
-    showInvite('电脑没有清除配对。已配对可直接打开续聊；如无法续聊，可用新无痕窗口配对。', true);
+    showInvite('电脑没有清除配对。已配对可直接打开续聊；如无法续聊，可用新无痕窗口配对。', follow);
   } else {
-    showInvite('没能确认是否清除。请重新粘贴有效的邀请再试。', true);
+    showInvite('没能确认是否清除。请重新粘贴有效的邀请再试。', follow);
   }
 });
 document.addEventListener('visibilitychange', () => {

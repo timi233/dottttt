@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from zoneinfo import ZoneInfoNotFoundError
 
 from assistant_desktop import BASE
 from evidence.browser.test_dashboard_poll_receipt_webkit import DashboardPollWebKit as _Harness
@@ -85,6 +86,24 @@ class RecurringWorkspaceWebKit(TestCase):
             self.b.act("$('rcRefresh').click()")
             self.b.expect("!$('rcCreate').disabled&&$('rcRules').textContent.includes('还没有')", "rejected form not recoverable")
             self.assertEqual(posts,[400])
+
+    def test_explicit_fixed_offset_after_unavailable_region(self):
+        with self.traffic() as (posts, _), patch("assistant_store.ZoneInfo", side_effect=ZoneInfoNotFoundError("fixture")):
+            self.b.expect("$('rcZone').getAttribute('aria-describedby')==='rcZoneHelp'&&"
+                          "$('rcZoneHelp').textContent.includes('不随夏令时变化')", "no fixed-offset explanation")
+            self.b.act("$('rcText').value='晨间阅读';$('rcTime').value='08:30';"
+                       "$('rcZone').value='Asia/Shanghai';$('rcCreate').click()")
+            self.b.expect("$('rcStatus').textContent.includes('UTC+08:00')&&$('rcZone').value==='Asia/Shanghai'",
+                          "unavailable region was changed or usable alternatives hidden")
+            self.assertEqual(self.api.request(BASE+'/recurring')["rules"], [])
+            self.b.act("$('rcRefresh').click()")
+            self.b.expect("!$('rcCreate').disabled&&$('rcText').value==='晨间阅读'", "draft not preserved")
+            self.assertEqual(posts,[400])
+            self.b.act("$('rcZone').value='UTC+05:45';$('rcCreate').click()")
+            self.b.expect("$('rcRules').textContent.includes('每天 08:30 · UTC+05:45')", "explicit rule not shown")
+            rule,=self.api.request(BASE+'/recurring')["rules"]
+            self.assertEqual((rule["zone"],rule["text"],rule["active"]),("UTC+05:45","晨间阅读",True))
+            self.assertEqual(posts,[400,200])
 
     def test_delete_only_stopped_rule_after_second_confirmation(self):
         with self.traffic() as (posts, _):

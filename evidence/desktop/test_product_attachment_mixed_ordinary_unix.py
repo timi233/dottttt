@@ -940,11 +940,10 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.assertEqual(len(self.posts()),1)
         self.assertEqual(self.attempts(),[(self.task,"received")])
 
-    def check_mixed_field_sources(self, *, wrong_cell):
+    def check_mixed_field_sources(self, *, wrong_cell, key="Kiln mark", value="Fern 47"):
         # Same batch and identical fully cited value in BOTH Excel rows.
         # Only the value cell belonging to the requested field may qualify.
         from test_attachment_typed_field import cols
-        key, value = "Kiln mark", "Fern 47"
         self.question = f'What is "{key}" in the attachments?'
         grid = cols(1, "Field", "Value") + cols(5, key, value) + cols(9, "Reserve", value)
         self.stage_files((("ledger.txt", f"{key}: {value}\n".encode(), []),
@@ -968,7 +967,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 self.assertNotIn(value, text)
                 self.assertNotIn("字段 A5 / 值 B5", text)
             else:
-                for piece in ("逐份核对的原文字段", "3 份原件的字段「Kiln mark」", "原文记录的值为「Fern 47」",
+                for piece in ("逐份核对的原文字段", f"3 份原件的字段「{key}」", f"原文记录的值为「{value}」",
                               "附件 1 第 1 行", "附件 2 正文第 2 段", "字段 A5 / 值 B5",
                               "附件 3 工作表「项目」单元格 B5", "不判断记录是否属实"):
                     self.assertIn(piece, text)
@@ -980,6 +979,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_exact_field_mixed_ordinary_owner_card_agreement(self):
         self.check_mixed_field_sources(wrong_cell=False)
+
+    def test_field_value_also_in_label_agrees_in_ordinary_mixed_card(self):
+        self.check_mixed_field_sources(wrong_cell=False, key="Cedar seal", value="Cedar")
+
+    def test_field_value_also_in_label_rejects_wrong_cell_in_ordinary_mixed_card(self):
+        self.check_mixed_field_sources(wrong_cell=True, key="Cedar seal", value="Cedar")
 
     def test_exact_field_mixed_ordinary_rejects_same_value_wrong_cell(self):
         self.check_mixed_field_sources(wrong_cell=True)

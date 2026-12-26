@@ -1,0 +1,126 @@
+"""Review the exact follow-up in a real Tk modal; an observed completion voids stale consent."""
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+from assistant_desktop import AssistantAPI, BASE
+from assistant_store import AssistantStore
+from evidence.desktop import test_ordinary_memory_native as native
+
+ROUTE = BASE + "/followups"
+
+
+def lifetime(folder, mode):
+    fix = native.OrdinaryMemoryNative()
+    db = Path(folder).resolve() / "private.sqlite"
+    with closing(AssistantStore(db)) as store:
+        a, b = [store.new_followup("同名跟进", step, "2099-05-01T08:00:00+08:00")
+                for step in ("确认第一个预约", "保留第二个预约")]
+    original = AssistantAPI.request
+    writes, dialog, selected, failures = [], [], [], []
+    independent = []
+    def wire(client, path, data=None, **kwargs):
+        if data is not None:
+            writes.append((path, data.copy()))
+        return original(client, path, data, **kwargs)
+
+    def expected_dashboard(app):
+        states = {r["id"]: r["state"] for r in app.snapshot["followups"]}
+        plans = {r["id"]: r["state"] for r in app.snapshot["reminders"]}
+        completed = mode != "cancel"
+        fix.assertEqual(states[a["id"]], "done" if completed else "open")
+        fix.assertEqual(states[b["id"]], "open")
+        fix.assertEqual(plans[a["reminder_id"]], "cancelled" if completed else "scheduled")
+        fix.assertEqual(plans[b["reminder_id"]], "scheduled")
+        fix.assertEqual(app.snapshot["alerts"], [])
+
+    def drive(app):
+        if not app.snapshot or app.active:
+            return False
+        if selected:
+            expected_dashboard(app)
+            return True
+        selected.append(a["id"])
+        frame, _, box, _ = app.panels["followups"]
+        app.tabs.select(frame)
+        ids = [r["id"] for r in app.snapshot["followups"]]
+        box.selection_clear(0, "end")
+        box.selection_set(ids.index(a["id"]))
+        app.panel_detail("followups")
+        root = app.root
+        tk = root.tk
+        modal = ".__tk__messagebox"
+        deadline = monotonic() + 4
+        def handle():
+            try:
+                fix.assertLess(monotonic(), deadline, "review did not observe refreshed selection")
+                if not int(tk.call("winfo", "exists", modal)):
+                    root.after(10, handle)
+                    return
+                if not dialog:
+                    dialog.append((str(tk.call(modal + ".msg", "cget", "-text")),
+                                   str(tk.call(modal + ".no", "cget", "-default"))))
+                    if mode != "cancel":
+                        if mode == "other":
+                            independent.append(original(app.api, ROUTE, {"id": a["id"], "complete": True}))
+                        else:
+                            # The overview reorders open rows. The same selected target remains valid.
+                            independent.append(original(app.api, ROUTE, {"text":"另一个事项", "next_step":"仅插入"}))
+                        app.refresh()
+                if mode != "cancel" and not any(r["id"] == independent[0]["id"] and
+                        r["state"] == independent[0]["state"] for r in app.snapshot["followups"]):
+                    root.after(10, handle)
+                    return
+                tk.call(modal + (".no" if mode == "cancel" else ".yes"), "invoke")
+            except Exception as exc:
+                failures.append(exc)
+                if int(tk.call("winfo", "exists", modal)):
+                    tk.call(modal + ".no", "invoke")
+        root.after(10, handle)
+        fix.click(frame, "完成所选")
+        if failures:
+            raise failures[0]
+        return False
+
+    def reopened(app):
+        if not app.snapshot or app.active:
+            return False
+        expected_dashboard(app)
+        return True
+
+    with patch.object(AssistantAPI, "request", wire):
+        fix.run_app(db, drive)
+        fix.run_app(db, reopened)
+    fix.assertEqual(writes, [(ROUTE, {"id": a["id"], "complete": True})] if mode == "valid" else [])
+    fix.assertEqual(len(dialog), 1)
+    fix.assertIn(a["text"], dialog[0][0])
+    fix.assertIn(a["next_step"], dialog[0][0])
+    fix.assertNotIn(b["next_step"], dialog[0][0])
+    fix.assertEqual(dialog[0][1], "active")  # default action is No
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        persisted = conn.execute("SELECT reminder_id FROM assistant_reminder_cancellations").fetchall()
+        fix.assertEqual(persisted, [] if mode == "cancel" else [(a["reminder_id"],)])
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "real Tk/X11 required")
+class NativeFollowupCompletionReview(unittest.TestCase):
+    def test_review_with_concurrent_completion_positive_reorder_and_decline(self):
+        for mode in ("other", "valid", "cancel"):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
+                p = subprocess.run([sys.executable, "-B", __file__, folder, mode], timeout=25,
+                                   text=True, capture_output=True)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr[-1900:])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3:
+        lifetime(*sys.argv[1:])
+    else:
+        unittest.main()

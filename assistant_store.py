@@ -1267,14 +1267,27 @@ class AssistantStore:
         if (type(text) is not str or not text.strip() or len(text) > 160
                 or not text.isprintable()
                 or type(zone) is not str or len(zone) > 64
-                or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone)
                 or type(minute) is not str or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", minute)
                 or (weekday is not None and (type(weekday) is not int or not 0 <= weekday <= 6))):
-            raise ValueError("请填写单行提醒、IANA 时区、24 小时时刻，以及有效的星期")
-        try:
-            tz = timezone.utc if zone == "UTC" else ZoneInfo(zone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("本机不可用的时区；请核对，不会猜测偏移") from None
+            raise ValueError("请填写单行提醒、时区、24 小时时刻，以及有效的星期")
+        if zone == "UTC":
+            tz = timezone.utc
+        elif zone.startswith(("UTC+", "UTC-")):
+            fixed = re.fullmatch(r"UTC([+-])([0-9]{2}):([0-9]{2})", zone)
+            if not fixed:
+                raise ValueError("固定偏移请按 UTC+08:00 或 UTC-03:30 的格式填写")
+            sign, hours, minutes = fixed.groups()
+            total = int(hours) * 60 + int(minutes)
+            if int(minutes) >= 60 or total > 14 * 60 or (sign == "-" and total == 0):
+                raise ValueError("固定偏移最大为正负 14:00；零时区请用 UTC 或 UTC+00:00")
+            tz = timezone(timedelta(minutes=total if sign == "+" else -total))
+        elif re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone):
+            try:
+                tz = ZoneInfo(zone)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise ValueError("本机不可用的地区时区；不会猜测。也可明确指定固定偏移，例如 UTC+08:00（不随夏令时变化）") from None
+        else:
+            raise ValueError("请填写地区时区、UTC 或明确的固定偏移，例如 UTC+08:00")
         return (text.strip(), zone, minute, weekday), tz
 
     @staticmethod
