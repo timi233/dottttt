@@ -163,6 +163,29 @@ class DesktopTest(unittest.TestCase):
         self.api.request.assert_called_once_with(
             f"/api/tasks/{key}/sources/0", {}, source_preview=True)
 
+    def test_word_paragraph_locator_requires_selected_original_and_sequential_projection(self):
+        task, digest = "a" * 32, "c" * 64
+        locator = {"task_id": task, "attachment": 1, "sha256": digest, "paragraph_count": 2}
+        projected = "正文第 1 段：内文写到 正文第 2 段：\n\n正文第 2 段："
+        record = {"kind": "docx", "text": projected, "word_locator": locator}
+        self.api.request = MagicMock(return_value=record)
+        for bad in (None, "", "sha", "A" * 64):
+            with self.assertRaises(desktop.ClientError):
+                self.api.word_paragraph_preview(task, 0, bad)
+        self.api.request.assert_not_called()
+        self.assertEqual(self.api.word_paragraph_preview(task, 0, digest), (projected, 2))
+        for wrong in ({"kind": "text"}, {"word_locator": None},
+                      *({"word_locator": {**locator, key: value}} for key, value in (
+                          ("task_id", "b" * 32), ("attachment", 2), ("attachment", True),
+                          ("sha256", "d" * 64), ("paragraph_count", True), ("paragraph_count", 513),
+                          ("paragraph_count", 1))),
+                      {"text": projected.replace("段：内文", "段：\n内文")},
+                      {"text": projected.replace("正文第 1 段：", "正文第 2 段：")},
+                      {"text": projected + "\r"}):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(desktop.ClientError, "未显示原文"):
+                self.api.request.return_value = {**record, **wrong}
+                self.api.word_paragraph_preview(task, 0, digest)
+
     def test_explicit_text_mode_submits_zero_manual_sends_null(self):
         gui = object.__new__(desktop.Desktop)
         gui.tree = MagicMock()

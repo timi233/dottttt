@@ -1224,7 +1224,11 @@ class Workbench:
             except BaseException:
                 self.db.rollback()
                 raise
-            wake_after_unlock()
+            # New collectors have no outbox row. Only a text task is runnable
+            # now; uploading the last file or explicitly starting the batch
+            # already signals after its own durable write and receipt lock.
+            if text_draft is not None:
+                wake_after_unlock()
             return self.status(key)
 
     def _web_scope(self, key):

@@ -212,7 +212,12 @@ const deciding=new Set();
 const uncheckedProposals=new Map();
 const deviceZone=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}})();
 const say=text=>{$('notice').textContent=text};
-const initialReadUnavailable='暂时无法读取本机记录；连接恢复后会打开上次的会话。';
+const initialReadUnavailable='暂时无法读取本机记录；连接恢复后会核对会话列表。';
+// The first overview may arrive after someone starts composing under “开始新的对话”.
+// Even an IME preedit with no committed textarea value owns that destination.
+let promptComposing=false;
+$('prompt').addEventListener('compositionstart',()=>{promptComposing=true});
+$('prompt').addEventListener('compositionend',()=>{promptComposing=false});
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
@@ -223,7 +228,7 @@ async function api(path='',data,signal){
  if(!r.ok){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
    error.code=v?.code||v?.reason;error.status=r.status;error.serverRejection=typeof v?.error==='string';throw error}return v;
 }
-let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0,memoryReceipt=0;
+let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0,memoryReceipt=0,memoryListReads=0;
 function memoryLookupResult(message='',value=null){
  $('memLookupStatus').textContent=message;
  $('memLookupValue').textContent=value??'';
@@ -2553,6 +2558,7 @@ async function refresh(signal){
   }
   if(k==='memory'){
    if(!memoryListUsable)continue; // malformed/missing overview is not deletion evidence
+   ++memoryListReads;
    if(state.ready&&JSON.stringify(state.memory)!==JSON.stringify(next))invalidateMemoryLookup();
    if(memoryObservation&&memoryPointer===memoryAt){
     memoryObserved=true;
@@ -2589,7 +2595,11 @@ async function refresh(signal){
  if($('listSyncStatus').textContent!==listWarning)$('listSyncStatus').textContent=listWarning;
  if(first&&!active&&!sending&&!threadBusy){
   const saved=savedActive(),t=state.threads.find(x=>idOf(x)===saved)||state.threads[0];
-  await select(t?idOf(t):null);
+  if(t&&($('prompt').value!==''||promptComposing)){
+   // Do not bind a draft to old history or rewrite the editor/caret. A
+   // deliberate send creates a new thread; opening an old one stays explicit.
+   msgList([]);say('草稿仍在新对话里，没有发送。直接发送会新建会话，也可以先从历史会话中选择。');
+  }else await select(t?idOf(t):null);
  }
 }
 // A memory is mutable/deletable: one-shot creation, then current-row
@@ -2741,26 +2751,38 @@ async function changeMemory(id,old,change,success,stillCurrent){
  if(!stillCurrent()){say('列表或筛选已变化；未提交。请重新选择记忆。');return}
  return act('memory',{id,...change,if_match:digest},success);
 }
-function applyMemoryReceipt(payload,receipt){
- const removing=payload.delete===true,id=removing?payload.id:receipt?.id;
- if(typeof id!=='string'||!id||(removing?receipt?.ok!==true:receipt?.text!==payload.text||(payload.id!=null&&id!==payload.id)))
+function applyMemoryReceipt(payload,receipt,at){
+ const removing=payload.delete===true,id=payload.id;
+ if(!at.stamp||typeof id!=='string'||!id||(removing?receipt?.ok!==true:
+    !usableMemoryOverview([receipt])||receipt.id!==id||receipt.text!==payload.text||receipt.created_at!==at.stamp))
   throw Error('未收到有效的记忆回执。');
- if(removing)state.memory=state.memory.filter(row=>idOf(row)!==id);
- else if(state.memory.some(row=>idOf(row)===id))state.memory=state.memory.map(row=>idOf(row)===id?receipt:row);
- else state.memory=[receipt,...state.memory];
- draw();
+ // A POST confirms its own write, not the current value of a mutable row.
+ // Never replace a valid intervening overview, even if the newest body is
+ // the original one (another client may have explicitly reverted the edit).
+ if(state.memory_create_epoch!==at.epoch)return false;
+ const current=state.memory.find(row=>row.id===id);
+ if(memoryListReads!==at.reads)return removing?!current:
+  !!current&&current.created_at===receipt.created_at&&current.text===receipt.text;
+ if(removing)state.memory=state.memory.filter(row=>row.id!==id);
+ else if(current)state.memory=state.memory.map(row=>row.id===id?receipt:row);
+ else return false;
+ draw();return true;
 }
 async function act(path,payload,success,after){
  if(path==='memory'&&(!payload.id||memoryPointer?.id===payload.id)){
   say('请使用一次性保存，或先核对原记忆再修改。未提交。');return
  }
  const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
- if(path==='memory'){++memoryWrites;invalidateMemoryLookup()}
+ const memoryAt=path==='memory'?{reads:memoryListReads,epoch:state.memory_create_epoch,
+  stamp:state.memory.find(r=>r.id===payload.id)?.created_at}:null;
+ if(memoryAt){++memoryWrites;invalidateMemoryLookup()}
  try{
   const receipt=await api('/'+path,payload);
   if(path==='memory'){
    // The mutation receipt, not the next best-effort GET, confirms the change.
-   applyMemoryReceipt(payload,receipt);success=after?.()??success;say(success);
+   const current=applyMemoryReceipt(payload,receipt,memoryAt);
+   success=current?(after?.()??success):'已收到本次操作的回执。列表保留最近读取的记录，没有用旧回执覆盖。';
+   say(success);
    const rev=++memoryReceipt;
    void refresh().catch(()=>{
     if(rev===memoryReceipt&&$('notice').textContent===success)say(success+' 其他变化暂未核对，请稍后刷新。');

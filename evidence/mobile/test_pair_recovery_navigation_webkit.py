@@ -29,6 +29,12 @@ class PairRecoveryNavigation(unittest.TestCase):
     def test_no_cookie_delivered_requires_pairing_without_replay_or_focus_theft(self):
         self.check_unknown_redeem(cookie_delivered=False)
 
+    def test_restored_page_after_lost_body_keeps_existing_continuation_first(self):
+        self.check_unknown_redeem(cookie_delivered=True, restore="after")
+
+    def test_restored_page_during_redeem_never_replays_or_assumes_authority(self):
+        self.check_unknown_redeem(cookie_delivered=False, restore="during")
+
     def test_normal_pairing_still_opens_chat_without_any_conversation_grant(self):
         with ExitStack() as stack:
             port,model=stack.enter_context(_synthetic_provider(lambda _:200))
@@ -63,7 +69,16 @@ class PairRecoveryNavigation(unittest.TestCase):
             self.assertEqual(self.app.history(self.shared),[])
             print("ACTUAL_WEBKIT_PAIR_NORMAL exact_successful_redeem=1 direct_chat_without_grant=1 no_send=1",flush=True)
 
-    def check_unknown_redeem(self, *, cookie_delivered):
+    def check_unknown_redeem(self, *, cookie_delivered, restore=None):
+        def restore_page(browser):
+            # Exercise the shipped lifecycle handlers on an actual WebKit page;
+            # a physical iPhone/cache admission is not part of this fixture.
+            browser.act("dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+            browser.expect("document.querySelector('#invite').disabled&&"
+                           "document.querySelector('#comparison-code').textContent===''",
+                           "pagehide retained a live pairing control or comparison")
+            browser.act("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+
         with ExitStack() as stack:
             port, model = stack.enter_context(_synthetic_provider(lambda _: 200))
             host = stack.enter_context(open_first_party_mobile_host(enabled=True, assistant=self.app,
@@ -104,13 +119,37 @@ class PairRecoveryNavigation(unittest.TestCase):
             b.size(320,568)
             b.navigate(host.origin+"/mobile/pair/")
             b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","ordinary invitation ready")
-            offer=host.pairing.new_invitation(confirmed=True)
-            b.act("const el=document.querySelector('#invite');el.value="+json.dumps(offer.secret)+
+            if restore:
+                restore_page(b)
+                b.expect("document.querySelector('.pair-footer #open-chat')&&document.querySelector('#invite:not(:disabled)')",
+                         "unattempted invitation restore should not imply an unknown redemption")
+                from mobile_pairing_dialog import MobilePairingDialog
+                import gc
+                import tkinter as tk
+                root = tk.Tk()
+                stack.callback(gc.collect)
+                stack.callback(root.destroy)
+                panel = MobilePairingDialog(root, host.pairing)
+                stack.callback(panel.destroy)
+                root.update()
+                with patch("mobile_pairing_dialog.messagebox.askyesno", return_value=True):
+                    panel._invite_button.invoke()
+                secret = panel._invite_secret.get()
+            else:
+                secret=host.pairing.new_invitation(confirmed=True).secret
+            b.act("const el=document.querySelector('#invite');el.value="+json.dumps(secret)+
                   ";el.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#claim-action').click()")
             b.expect("document.querySelector('#compare-step:not([hidden])')?.getClientRects().length","comparison")
             compare=host.pairing.snapshot().comparison
             b.expect("document.querySelector('#comparison-code').textContent==="+json.dumps(compare.code),"exact comparison")
-            self.assertTrue(host.pairing.approve(compare,compare.code))
+            if restore:
+                panel._refresh()
+                panel._phone_code.set(compare.code)
+                panel._approve_button.invoke()
+                root.update()
+                self.assertTrue(panel._withdraw_button.winfo_ismapped())
+            else:
+                self.assertTrue(host.pairing.approve(compare,compare.code))
             b.activate("#redeem-action")
             deadline=monotonic()+5
             while not entered.is_set() and monotonic()<deadline:b.spin(.025)
@@ -121,17 +160,29 @@ class PairRecoveryNavigation(unittest.TestCase):
             # or by the browser recovery affordance.
             self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
             self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
-            if not cookie_delivered:
+            if not cookie_delivered and not restore:
                 # An unrelated user focus must not be redirected when the
                 # late response arrives.
                 b.act("document.querySelector('.pair-footer summary').focus()")
                 b.expect("document.activeElement===document.querySelector('.pair-footer summary')","unrelated focus")
+            if restore == "during":
+                restore_page(b)
             release.set()
+            if restore == "after":
+                b.expect("document.querySelector('.pair-card #open-chat')&&"
+                         "document.querySelector('#pair-status').textContent.includes('未能确认配对结果')",
+                         "expected the initial lost-receipt navigation before cache return")
+                restore_page(b)
             b.expect("location.pathname==='/mobile/pair/'&&document.querySelector('#pair-status').textContent.includes('未能确认配对结果')&&"
                      "document.querySelector('#compare-step').hidden&&document.querySelector('#comparison-code').textContent===''&&"
                      "document.querySelector('#invite').value===''",
-                     "unknown redeem was automatically retried, paired or retained a secret")
-            if cookie_delivered:
+                     "unknown redemption did not preserve recovery with secrets cleared")
+            if restore:
+                self.assertEqual(routes(), [(CLAIM_ROUTE,200), (REDEEM_ROUTE,200)])
+                b.expect("localStorage.length===0 && sessionStorage.length===0 && history.state===null && "
+                         "document.cookie==='' && location.search==='' && location.hash===''",
+                         "pairing restore retained browser-visible state")
+            if cookie_delivered and not restore:
                 try:
                     b.expect("document.activeElement.matches('a[href=\"/mobile/chat/\"]')&&"
                              "document.activeElement.closest('.pair-card')&&document.activeElement.textContent.includes('续聊')",
@@ -143,7 +194,7 @@ class PairRecoveryNavigation(unittest.TestCase):
                     self.assertEqual(routes(),[(CLAIM_ROUTE,200),(REDEEM_ROUTE,200)])
                     print("ACTUAL_BASELINE_PAIR_UNKNOWN paired_owner=1 credential_cleared=1 focus_wrong_new_invite=1 existing_chat_link_footer=1 no_auto_boot=1",flush=True)
                     raise
-            else:
+            elif not restore:
                 b.expect("document.activeElement===document.querySelector('.pair-footer summary')",
                          "late unknown redeem stole the user's unrelated focus")
             b.expect("document.querySelector('.pair-card a[href=\"/mobile/chat/\"]').getBoundingClientRect().height>=44&&"
@@ -177,7 +228,7 @@ class PairRecoveryNavigation(unittest.TestCase):
             self.assertEqual(len(host.pairing.snapshot().phones),1)
             self.assertEqual(model(),())
             self.assertEqual(self.app.history(self.shared),[])
-            print(f"ACTUAL_WEBKIT_PAIR_RECOVERY cookie_delivered={int(cookie_delivered)} single_claim=1 single_redeem=1 no_automatic_probe=1 explicit_empty_boot={200 if cookie_delivered else 403} no_send=1 owner_isolation=1",flush=True)
+            print(f"ACTUAL_WEBKIT_PAIR_RECOVERY cookie_delivered={int(cookie_delivered)} restore={restore or 'none'} single_claim=1 single_redeem=1 no_automatic_probe=1 explicit_empty_boot={200 if cookie_delivered else 403} no_send=1 owner_isolation=1",flush=True)
 
 
 if __name__=="__main__":

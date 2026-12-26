@@ -213,6 +213,51 @@ class FreshOrdinaryShutdownHandoff(unittest.TestCase):
                 sleep(.01)
             self.assert_pending_writer(fixture, release)
 
+    def test_published_helpers_first_scheduled_after_close_stay_owned_until_writer_releases(self):
+        # The listener may already accept and commit a request before either
+        # helper gets CPU to inspect RUNNING. Control that ordering, not the
+        # actual request drain, shutdown receipt, SQLite lease or 4/8s budgets.
+        names = ("local-assistant", "owned-fresh-ordinary-reminders")
+        checking = {name: Event() for name in names}
+        checked = {name: Event() for name in names}
+        resume = Event()
+        state = runtime.OrdinaryShutdownSignal.state
+
+        def delayed_state(signal):
+            name = current_thread().name
+            if name not in checking:
+                return state(signal)
+            checking[name].set()
+            if not resume.wait(8):
+                raise AssertionError("delayed helper was not released")
+            result = state(signal)
+            checked[name].set()
+            return result
+
+        with (patch.object(runtime.OrdinaryShutdownSignal, "state", delayed_state),
+              patch.object(Workbench, "_run") as work,
+              patch.object(runtime.WindowsFreshOrdinaryRuntime, "_run_reminders") as tick):
+            with self.accepted_creation_at_writer() as (fixture, release):
+                try:
+                    self.assertTrue(all(event.wait(4) for event in checking.values()))
+                    self.assertTrue(fixture.request_close())
+                    self.assertFalse(fixture.request_close())
+                    deadline = monotonic() + 4
+                    while fixture.signal.state() is State.WAITING and monotonic() < deadline:
+                        sleep(.01)
+                    self.assertIs(fixture.signal.state(), State.CUSTODY_RETAINED)
+                    resume.set()
+                    self.assertTrue(all(event.wait(4) for event in checked.values()))
+                    # Give a buggy target the chance to return, without ever
+                    # releasing the admitted response or joining indefinitely.
+                    self.reminders.join(.1)
+                    self.work.worker.join(.1)
+                    self.assert_pending_writer(fixture, release)
+                finally:
+                    resume.set()
+            work.assert_not_called()
+            tick.assert_not_called()
+
     def test_observation_does_not_request_close_or_claim_a_pending_writer_exited(self):
         with self.accepted_creation_at_writer() as (fixture, release):
             owner = fixture._runtime

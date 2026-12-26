@@ -37,6 +37,10 @@ let expires = 0, claimWall = 0;
 let expiryTimer = null;
 let current = null;
 let hidden = false;
+// In-document navigation hint only. It never carries a credential, survives a
+// reload, declares pairing success, or permits an automatic bootstrap/POST.
+let redeemNeedsCheck = false;
+const UNKNOWN_REDEEM = '未能确认配对结果。先检查续聊状态；若还不能续聊，请在电脑核对或使用新邀请。';
 
 const say = (text) => { feedback.textContent = text; };
 // Only change the existing, fixed same-origin navigation affordance. A lost
@@ -142,6 +146,7 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   // A new invitation is an explicit alternative, not an automatic replay.
+  redeemNeedsCheck = false;
   preferContinuation(false);
   invite.disabled = claimButton.disabled = clearInvalid.disabled = true;
   say('正在向电脑核对邀请…');
@@ -168,15 +173,20 @@ redeemButton.addEventListener('click', async () => {
   if (remaining() <= 0) return expireComparison();
   const ownedFocus = document.activeElement === redeemButton;
   redeemButton.disabled = resetButton.disabled = true;
+  // The computer can commit before this document is put away. Mark the
+  // unknown state before issuing the request, not after a failed response.
+  redeemNeedsCheck = true;
   say('正在查看电脑是否已确认…');
   const {state, result} = await request(REDEEM, {claim});
   if (state === 'ignored' || hidden) return;
   if (state === 'ok' && result?.state === 'paired') {
+    redeemNeedsCheck = false;
     showInvite('配对完成，正在打开续聊。');
     location.replace(CHAT);
     return;
   }
   if (state === 'denied') {
+    redeemNeedsCheck = false;
     armComparison();
     if (claim === null) return;
     // The server deliberately does not distinguish not-yet-approved from
@@ -189,7 +199,7 @@ redeemButton.addEventListener('click', async () => {
   const focused = document.activeElement;
   const followControl = focused === openChat ||
     ownedFocus && (focused === redeemButton || focused === document.body);
-  showInvite('未能确认配对结果。先检查续聊状态；若还不能续聊，请在电脑核对或使用新邀请。', false, false, true);
+  showInvite(UNKNOWN_REDEEM, false, false, true);
   // Do not pull the keyboard onto a new invitation, or steal focus from
   // help the user chose while the network request was pending.
   if (followControl && !document.hidden) openChat.focus();
@@ -226,7 +236,8 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) {
     hidden = false;
-    showInvite(secure ? '请在电脑上生成新邀请。' : unavailable);
+    if (secure && redeemNeedsCheck) showInvite(UNKNOWN_REDEEM, false, false, true);
+    else showInvite(secure ? '请在电脑上生成新邀请。' : unavailable);
   }
 });
 if (secure && location.hash) history.replaceState(null, '', PAIR);

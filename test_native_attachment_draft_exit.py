@@ -262,15 +262,16 @@ class NativeAttachmentDraftExit(TestCase):
             fixture = native.OrdinaryMemoryNative()
             owner, other = None, None
             stage = 0
-            observed = {"cancelled": False, "confirmed": False, "reopened": False}
-            def modal_choice(app, confirm):
+            extra = "；刚补充的限制条件"
+            observed = {"cancelled": False, "changed": False, "reconfirmed": False, "reopened": False}
+            def modal_choice(app, confirm, change_text):
                 # Real Tk messagebox, not a substituted boolean reply. Its
                 # nested event loop runs this callback while root's WM close
                 # is waiting for the user. No real window manager is needed.
                 tk = app.root.tk
                 name = ".__tk__messagebox"
                 if not int(tk.call("winfo", "exists", name)):
-                    app.root.after(15, modal_choice, app, confirm)
+                    app.root.after(15, modal_choice, app, confirm, change_text)
                     return
                 try:
                     message = str(tk.call(name + ".msg", "cget", "-text"))
@@ -281,10 +282,13 @@ class NativeAttachmentDraftExit(TestCase):
                     self.assertNotIn("same.txt", message)
                     button = name + (".yes" if confirm else ".no")
                     if not int(tk.call("winfo", "ismapped", button)):
-                        app.root.after(15, modal_choice, app, confirm)
+                        app.root.after(15, modal_choice, app, confirm, change_text)
                         return
                     self.assertEqual(str(tk.call(name + ".no", "cget", "-default")), "active")
-                    observed["confirmed" if confirm else "cancelled"] = True
+                    self.assertNotIn(extra, message)
+                    if change_text:
+                        app.compose.insert("end-1c", extra)
+                    observed["changed" if change_text else ("reconfirmed" if confirm else "cancelled")] = True
                     # Use genuine keyboard Return on the default No when the
                     # private X11 fixture is fully attested. Other native
                     # fixture layouts still exercise the actual button.
@@ -307,8 +311,8 @@ class NativeAttachmentDraftExit(TestCase):
                     # Avoid hanging a development test inside a native modal.
                     tk.call(name + ".no", "invoke")
                     raise
-            def close(app, *, confirm):
-                app.root.after(15, modal_choice, app, confirm)
+            def close(app, *, confirm, change_text=False):
+                app.root.after(15, modal_choice, app, confirm, change_text)
                 app.root.tk.call(app.root.protocol("WM_DELETE_WINDOW"))
             def drive(app):
                 nonlocal owner, other, stage
@@ -352,6 +356,12 @@ class NativeAttachmentDraftExit(TestCase):
                     self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), original)
                     self.assertEqual(app.attachment_list.size(), 2)
                     self.assertFalse(app.api.tasks())
+                    close(app, confirm=True, change_text=True)
+                elif stage == 6:
+                    self.assertIn("重新确认退出", app.status.get())
+                    self.assertEqual(app.compose.get("1.0", "end-1c"), question + extra)
+                    self.assertEqual(tuple(f.data for f in app.attachment_drafts[owner]), original)
+                    self.assertFalse(app.api.tasks())
                     close(app, confirm=True)
                 else:
                     self.fail("explicit native close did not terminate")
@@ -375,7 +385,7 @@ class NativeAttachmentDraftExit(TestCase):
                 observed["reopened"] = True
                 return True
             fixture.run_app(db, reopened)
-            self.assertEqual(observed, {"cancelled": True, "confirmed": True, "reopened": True},
+            self.assertEqual(observed, {"cancelled": True, "changed": True, "reconfirmed": True, "reopened": True},
                              "close discarded another chat's unsubmitted originals/question without an explicit choice")
 
     def test_lost_registration_receipt_exit_warns_and_reopens_exact_collecting_task(self):

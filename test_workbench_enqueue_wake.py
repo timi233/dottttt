@@ -72,7 +72,7 @@ class EnqueueWakeTests(TestCase):
                 read.execute("SELECT COUNT(*) FROM files WHERE batch_id=?", (key,)).fetchone()[0],
             )
 
-    def hold_receipt(self, action, *, raises=False, after_commit=None, shutdown=False):
+    def hold_receipt(self, action, *, raises=False, after_commit=None, shutdown=False, wakes=1):
         work = self.work
         entered, release = Event(), Event()
         real_status, real_set = work.status, work.wake.set
@@ -121,7 +121,7 @@ class EnqueueWakeTests(TestCase):
                     pending.result(10)
             else:
                 self.assertEqual(pending.result(10), receipt)
-            self.assertEqual(len(signals), 2 if shutdown else 1)  # stop wake is separate
+            self.assertEqual(len(signals), wakes + int(shutdown))  # stop wake is separate
         return receipt
 
     def assert_finished(self, key, settled, executions):
@@ -162,16 +162,17 @@ class EnqueueWakeTests(TestCase):
 
     def test_collecting_and_text_creation_receipts_do_not_spend_wake_under_lock(self):
         self.work.model = "synthetic-unused"
-        for expected in (3, 0):
+        for expected in (None, 3, 0):
             with self.subTest(expected=expected):
                 def persisted(receipt):
-                    state = "collecting" if expected else "queued"
+                    state = "queued" if expected == 0 else "collecting"
                     self.assertEqual(receipt["state"], state)
                     self.assertEqual(self.stored(receipt["batch_id"]), ((state, None), 0))
 
                 # No worker is started for the model-requiring text task.
-                self.hold_receipt(lambda: self.work.new({"instruction": "Synthetic new task",
-                                                         "expected": expected}), after_commit=persisted)
+                payload = {"instruction": "Synthetic new task", "expected": expected}
+                self.hold_receipt(lambda: self.work.new(payload), after_commit=persisted,
+                                  wakes=int(expected == 0))
 
     def test_word_check_child_wakes_only_after_receipt(self):
         source = self.collecting(instruction="请总结这批 Word 文档，并推断交接风险")
@@ -206,3 +207,32 @@ class EnqueueWakeTests(TestCase):
         with closing(sqlite3.connect(self.path)) as read:
             self.assertEqual(read.execute("SELECT outcome FROM assistant_task_alerts WHERE task_id=?",
                                           (key,)).fetchall(), [("complete",)])
+
+
+class CollectingCreationHTTPTests(TestCase):
+    def test_new_collectors_do_not_wake_workers_but_upload_and_start_still_run(self):
+        from test_task_alerts import TaskAlertsTests, running_httpd
+
+        db = Path(self.enterContext(TemporaryDirectory())) / "ordinary.sqlite"
+        service = self.enterContext(running_httpd(db))
+        port, api = service.server_port, TaskAlertsTests()
+        work = service.workbench
+        with patch.object(work.wake, "set", wraps=work.wake.set) as wake:
+            # Different requests on the ordinary 5s HTTP path; the real queue
+            # and scheduler continue running. Count signals, not wall time.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                manual, exact = list(pool.map(lambda n: api.new_task(port, expected=n), (None, 1)))
+            self.assertEqual(wake.call_count, 0)
+            with closing(sqlite3.connect(db)) as dbread:
+                self.assertEqual(dict(dbread.execute("SELECT id,state FROM batches")),
+                                 {manual: "collecting", exact: "collecting"})
+                self.assertEqual(dbread.execute("SELECT COUNT(*) FROM outbox").fetchone(), (0,))
+            self.assertEqual(api.upload(port, manual)["state"], "collecting")
+            before = wake.call_count
+            self.assertEqual(api.upload(port, exact)["state"], "queued")
+            self.assertEqual(wake.call_count, before + 1)
+            self.assertEqual(api.request(port, "/api/tasks/" + manual + "/start", {})["state"], "queued")
+            self.assertEqual(wake.call_count, before + 2)
+            for key in (exact, manual):
+                self.assertEqual(api.outcome(port, key, "complete")["batch_id"], key)
+            self.assertCountEqual([r["task_id"] for r in api.alerts(port)], [exact, manual])

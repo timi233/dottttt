@@ -40,7 +40,7 @@ class AtomicTaskCreation(unittest.TestCase):
         # Recovery on the very same connection; no implicit retry or duplicate.
         result = self.work.new({"instruction": "试着整理", "expected": expected})
         self.assertEqual(self.counts(), (2, int(expected == 0), 2))
-        self.assertTrue(self.work.wake.is_set())
+        self.assertEqual(self.work.wake.is_set(), expected == 0)
         self.assertEqual(result["expected"], expected)
         self.assertEqual(result["state"], "queued" if expected == 0 else "collecting")
         self.assertEqual(result["ready"], 0)

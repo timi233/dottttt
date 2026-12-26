@@ -84,14 +84,37 @@ class LocalAPI:
     def task(self, batch):
         return self.request(self.path(batch))
 
-    def preview_source(self, batch, index):
+    def _source_record(self, batch, index):
         if (not isinstance(batch, str) or re.fullmatch(r"[a-f0-9]{32}", batch) is None
                 or type(index) is not int or not 0 <= index < 32):
             raise ClientError("原文位置无效。")
         result = self.request(self.path(batch) + f"/sources/{index}", {}, source_preview=True)
         if not isinstance(result.get("text"), str):
             raise ClientError("未能核对原文。")
-        return result["text"]
+        return result
+
+    def preview_source(self, batch, index):
+        return self._source_record(batch, index)["text"]
+
+    def word_paragraph_preview(self, batch, index, digest):
+        """Bind the checked paragraph projection to the manifest slot selected in the UI."""
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ClientError("无法核对当前 Word 原件的段号信息，未显示原文。")
+        record = self._source_record(batch, index)
+        proof = record.get("word_locator")
+        text = record["text"]
+        count = proof.get("paragraph_count") if isinstance(proof, dict) else None
+        if (record.get("kind") != "docx" or type(count) is not int or not 0 <= count <= 512
+                or proof.get("task_id") != batch or type(proof.get("attachment")) is not int
+                or proof["attachment"] != index + 1 or proof.get("sha256") != digest):
+            raise ClientError("无法核对当前 Word 原件的段号信息，未显示原文。")
+        # Physical paragraphs, including blanks, not wrapped screen lines or
+        # apparent paragraph numbers embedded in the document's own words.
+        blocks = text.split("\n\n") if text else []
+        if (len(blocks) != count or any(not block.startswith(f"正文第 {n} 段：")
+                or "\n" in block or "\r" in block for n, block in enumerate(blocks, 1))):
+            raise ClientError("无法核对当前 Word 原件的段号信息，未显示原文。")
+        return text, count
 
     def file_types(self):
         types = self.request("/api/config").get("file_types")
@@ -495,7 +518,7 @@ class Desktop:
             return (self._source_epoch == epoch and self._source_set == bound
                     and self.source_selection.current() == index)
 
-        def show(text):
+        def show(text, paragraph_count=None):
             # The picker remains usable while reading an original. If the
             # owner changes their mind, do not open a stale source popup.
             if not still_selected():
@@ -508,18 +531,20 @@ class Desktop:
             popup.geometry("640x410")
             ttk.Label(popup, text=f"附件 {index + 1} / {len(files)} · {name}",
                       wraplength=560).pack(anchor="w", padx=10, pady=6)
-            ttk.Label(popup, text="已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
+            word = paragraph_count is not None
+            ttk.Label(popup, text="已核对 SHA-256。这是 Word 主正文段落，不是排版预览。" if word
+                      else "已核对原始字节的 SHA-256。").pack(anchor="w", padx=10)
             view = ScrolledText(popup, wrap="word", padx=6, pady=6, takefocus=True)
             _workbench_text_traversal(view)
             line_entry = None
-            if text and Path(name).suffix.lower() in (".txt", ".log", ".md"):
+            if text and (word or Path(name).suffix.lower() in (".txt", ".log", ".md")):
                 # These are LF-delimited original records, not wrapped display
                 # rows. Do not count the Text widget's implicit final newline.
                 separators = text.count("\n")
-                count = separators + (not text.endswith("\n"))
+                count = paragraph_count if word else separators + (not text.endswith("\n"))
                 controls = ttk.Frame(popup)
                 controls.pack(fill="x", padx=10, pady=(6, 0))
-                ttk.Label(controls, text="原文行号").pack(side="left")
+                ttk.Label(controls, text="Word 正文段号" if word else "原文行号").pack(side="left")
                 line_entry = ttk.Entry(controls, width=7)
                 line_entry.pack(side="left", padx=6)
                 message = self.tk.StringVar(master=popup)
@@ -533,14 +558,15 @@ class Desktop:
                         return "break"
                     raw = line_entry.get().strip()
                     if re.fullmatch(r"[1-9][0-9]{0,5}", raw) is None:
-                        message.set("请输入有效的原文行号。")
+                        message.set("请输入有效的正文段号。" if word else "请输入有效的原文行号。")
                         return "break"
                     number = int(raw)
                     if number > count:
-                        message.set(f"原文只有 {count} 行。")
+                        message.set(f"Word 正文只有 {count} 段。" if word else f"原文只有 {count} 行。")
                         return "break"
-                    start, end = f"{number}.0", f"{number}.end"
-                    if number <= separators and view.compare(start, "<", end):
+                    row = 2 * number - 1 if word else number
+                    start, end = f"{row}.0", f"{row}.end"
+                    if not word and number <= separators and view.compare(start, "<", end):
                         before_lf = f"{end} -1c"
                         if view.get(before_lf, end) == "\r":
                             end = before_lf
@@ -548,13 +574,13 @@ class Desktop:
                         end = f"{start} +1c"
                     view.tag_add("source_line", start, end)
                     view.see(start)
-                    message.set(f"已定位到原文第 {number} 行。")
+                    message.set(f"已定位到 Word 正文第 {number} 段。" if word else f"已定位到原文第 {number} 行。")
                     return "break"
 
-                ttk.Button(controls, text="跳到行", command=jump).pack(side="left")
+                ttk.Button(controls, text="跳到段" if word else "跳到行", command=jump).pack(side="left")
                 line_entry.bind("<Return>", jump)
             view.pack(fill="both", expand=True, padx=10, pady=6)
-            view.insert("1.0", text if text else "这是空文件。")
+            view.insert("1.0", text or ("这份 Word 没有正文段落。" if word else "这是空文件。"))
             view.configure(state="disabled")
             btn = ttk.Button(popup, text="关闭原文", command=popup.destroy)
             btn.pack(pady=(0, 6))
@@ -563,7 +589,12 @@ class Desktop:
             self.paint()
             (line_entry or btn).focus_set()
 
-        self.async_call("正在核对原文…", lambda: self.api.preview_source(task_id, index), show)
+        if Path(name).suffix.lower() == ".docx":
+            self.async_call("正在核对原文…",
+                            lambda: self.api.word_paragraph_preview(task_id, index, files[index].get("sha256")),
+                            lambda checked: show(*checked))
+        else:
+            self.async_call("正在核对原文…", lambda: self.api.preview_source(task_id, index), show)
 
     def save_workbook(self, task_id, index, file, bound):
         from tkinter import filedialog

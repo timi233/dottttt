@@ -213,3 +213,100 @@ class PerFileWorkbenchNative(TestCase):
         self.assertEqual(sorted((t["expected"], t["instruction"]) for t in api.tasks()),
                          [(2, "下一项还没写完"), (3, "先处理三份原件")])
         model.assert_not_called()
+
+    def test_mixed_originals_locate_verified_word_paragraph_without_reread(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from evidence.office.docx_fixture import document
+        from evidence.office.xlsx_fixture import synthetic_workbook
+        from server import Workbench
+
+        directory, api, view, model, wait_for = self.workbench()
+        paragraphs = ["合成段落 " + str(i) for i in range(1, 77)]
+        paragraphs[0] = "正文第 70 段：这是字面内容，不是段落定位依据。"
+        paragraphs[48] = ""
+        paragraphs[69] = "正确原件：南厅🙂"
+        originals = (("说明.docx", document(*paragraphs)),
+                     ("汇总.xlsx", synthetic_workbook(flat=True)),
+                     ("记录.txt", "记录：只读".encode()),
+                     ("说明.docx", document("另一原件：北厅")))
+        paths = []
+        for n, (name, data) in enumerate(originals):
+            folder = directory / str(n)
+            folder.mkdir()
+            path = folder / name
+            path.write_bytes(data)
+            paths.append(str(path))
+        view.count.insert(0, "4")
+        view.prompt.insert("1.0", "核对这批附件")
+        view.new_btn.invoke()
+        wait_for(lambda: view.selected is not None)
+        task = view.selected
+        with patch("tkinter.filedialog.askopenfilenames", return_value=paths):
+            view.add_btn.invoke()
+        wait_for(lambda: view.items[task]["state"] == "complete")
+        before = api.task(task)
+        def popups():
+            return [w for w in view.win.winfo_children() if isinstance(w, tk.Toplevel)]
+        def inside(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from inside(child)
+        def select(n):
+            view.source_selection.current(n)
+            view.source_selection.event_generate("<<ComboboxSelected>>")
+            view.win.update()
+
+        with patch.object(api, "request", wraps=api.request) as calls:
+            select(0)
+            view.source_btn.invoke()
+            wait_for(lambda: bool(popups()))
+            popup, = popups()
+            children = list(inside(popup))
+            self.assertIn("Word 正文段号", [w.cget("text") for w in children if isinstance(w, ttk.Label)])
+            entry, = [w for w in children if isinstance(w, ttk.Entry)]
+            jump, = [w for w in children if isinstance(w, ttk.Button) and w.cget("text") == "跳到段"]
+            text, = [w for w in children if isinstance(w, tk.Text)]
+            for n in (70, 49, 1):
+                entry.delete(0, "end")
+                entry.insert(0, str(n))
+                jump.invoke()
+                view.win.update()
+                span = text.tag_ranges("source_line")
+                self.assertEqual(text.get(*span), f"正文第 {n} 段：" + paragraphs[n - 1])
+                self.assertIsNotNone(text.dlineinfo(span[0]))
+            for raw in ("0", "７０", "77"):
+                entry.delete(0, "end")
+                entry.insert(0, raw)
+                jump.invoke()
+                self.assertFalse(text.tag_ranges("source_line"))
+            select(3)
+            select(0)
+            entry.delete(0, "end")
+            entry.insert(0, "70")
+            jump.invoke()
+            self.assertFalse(text.tag_ranges("source_line"), "even an ABA cannot revive an old locator")
+            popup.destroy()
+            self.assertEqual([c.args for c in calls.call_args_list if c.kwargs.get("source_preview")],
+                             [(api.path(task) + "/sources/0", {})])
+
+            # Have the genuine HTTP route return the other same-name original's
+            # real parser receipt. No wrong original text may enter a viewer.
+            checked = Workbench.preview_desktop_source
+            with patch.object(Workbench, "preview_desktop_source",
+                              lambda wb, key, idx: checked(wb, key, 3)):
+                view.source_btn.invoke()
+                wait_for(lambda: "未显示原文" in view.status.get() or bool(popups()))
+                self.assertFalse(popups())
+                self.assertIn("未显示原文", view.status.get())
+            select(3)
+            view.source_btn.invoke()
+            wait_for(lambda: bool(popups()))
+            other, = popups()
+            contents, = [w for w in inside(other) if isinstance(w, tk.Text)]
+            self.assertEqual(contents.get("1.0", "end-1c"), "正文第 1 段：另一原件：北厅")
+            other.destroy()
+            self.assertEqual([c.args for c in calls.call_args_list if len(c.args) > 1],
+                             [(api.path(task) + f"/sources/{slot}", {}) for slot in (0, 0, 3)])
+        self.assertEqual(api.task(task), before)
+        model.assert_not_called()

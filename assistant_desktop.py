@@ -1670,10 +1670,11 @@ class AssistantWindow:
             # drafts and unconfirmed batches already have their own warning.
             # Exact text is retained only locally for this modal's loss scope.
             inputs = {**self.typed, self.chat_id: self.compose.get("1.0", "end-1c")}
-            plain = {thread: value for thread, value in inputs.items()
-                     if value.strip() and not self.attachment_drafts.get(thread)
-                     and thread not in self.attachment_pending}
-            return drafts, pending, "attach-read" in self.active, plain
+            # A question can change while its originals (or pending receipt)
+            # stay identical. Bind the choice to every unsent text, even when
+            # the attachment warning already describes that conversation.
+            texts = {thread: value for thread, value in inputs.items() if value.strip()}
+            return drafts, pending, "attach-read" in self.active, texts
 
         def same_rows(old, new):
             return len(old) == len(new) and all(a == b and x is y for (a, x), (b, y) in zip(old, new))
@@ -1681,7 +1682,9 @@ class AssistantWindow:
         if self._attachment_exit_prompt_open:
             return False
         before = scope()
-        drafts, pending, reading, plain = before
+        drafts, pending, reading, texts = before
+        plain = [thread for thread in texts if not self.attachment_drafts.get(thread)
+                 and thread not in self.attachment_pending]
         if not (drafts or pending or reading or plain):
             return True
         try:
@@ -1720,7 +1723,7 @@ class AssistantWindow:
         # Modal callbacks can change text or complete an upload/read.
         # Never apply an old confirmation to a changed loss scope.
         after = scope()
-        if (after[2] != reading or after[3] != plain
+        if (after[2] != reading or after[3] != texts
                 or not same_rows(drafts, after[0]) or not same_rows(pending, after[1])):
             self.status.set("聊天文字、附件草稿或提交状态已变化，请重新确认退出。")
             return False

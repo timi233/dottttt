@@ -183,8 +183,16 @@ class WindowsFreshOrdinaryRuntime:
                         # covers start, and an uncommitted startup admits neither
                         # a Workbench claim nor an AssistantStore reminder tick.
                         activation.wait()
-                        if published and signal.state() is State.RUNNING:
+                        if not published:
+                            return
+                        if signal.state() is State.RUNNING:
                             action(*args)
+                        else:
+                            # The listener may have admitted a writer before
+                            # this published helper first got CPU. Do not
+                            # begin new work during retirement; stay owned
+                            # until that listener drains its accepted response.
+                            stop.wait()
 
                     # The provider's deferred worker has never started. Keep
                     # the same target and the Workbench's normal join ownership.

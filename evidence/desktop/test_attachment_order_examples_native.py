@@ -233,7 +233,8 @@ class AttachmentOrderExamplesNative(TestCase):
                         button.invoke()
                         self.assertFalse(text.tag_ranges("source_line"))
                 else:
-                    self.assertEqual((entries, buttons), ([], []), name)
+                    self.assertFalse(buttons, "Word paragraphs and CSV rows are not text-file line numbers")
+                    self.assertEqual(len(entries), int(slot == 5), name)
                     self.assertIn("a,b" if slot == 4 else "只是原文字面内容", text.get("1.0", "end-1c"))
                 self.assertEqual(requests.call_count, before + 1, "locating text must not issue another request")
                 window.destroy()
