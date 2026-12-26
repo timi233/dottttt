@@ -18,7 +18,7 @@ import linux_recover_chat as cold
 from ordinary_history_archive import _destination, _file, _fs, _not_in_use, encode_history
 from mobile_windows_app_preflight import _clean_header
 from windows_ordinary_backup import _LEGACY_MUST_BE_EMPTY, _MAX_BYTES
-from windows_ordinary_backup_schema import V1, V2
+from windows_ordinary_backup_schema import V1, V2, V4
 from windows_ordinary_backup_chat_catalog import _ChatCatalogRow, _catalog_rows
 from windows_ordinary_backup_chat_projection import _id, _project_rows
 
@@ -96,7 +96,7 @@ def _source_db(image, check):
                       db.execute("PRAGMA page_count").fetchone()[0] == len(image)
                       and db.execute("PRAGMA main.user_version").fetchone() == (0,)
                       and db.execute("PRAGMA main.application_id").fetchone() == (0,)
-                      and cold._schema(db) in (V1, V2, cold.V3))
+                      and cold._schema(db) in (V1, V2, cold.V3, V4))
         cold._require(all(db.execute(f'SELECT 1 FROM main."{name}" LIMIT 1').fetchone() is None
                           for name in _LEGACY_MUST_BE_EMPTY)
                       and db.execute("PRAGMA main.integrity_check(1)").fetchone() == ("ok",)

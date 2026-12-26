@@ -4,6 +4,7 @@ Run: bash evidence/mobile/run_webkit_relay_draft.sh attachment-read-retry
 Not a real handset, provider, LAN or desktop file-sharing test.
 """
 from contextlib import ExitStack
+from ctypes import CDLL, c_void_p
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from evidence.mobile import test_matching_originals_webkit as fixture
+from evidence.mobile.run_webkit_relay_draft import bind
 from mobile_first_party_attachment_protocol import (
     ATTACHMENT_BOOTSTRAP_ROUTE as BATCH, ATTACHMENT_RESULT_BOOTSTRAP_ROUTE as GRANT,
     ATTACHMENT_RESULT_READ_ROUTE as READ, ATTACHMENT_UPLOAD_ROUTE as UPLOAD,
@@ -41,7 +43,7 @@ class RetryTests(unittest.TestCase):
                 cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
                 loopback_attachment_batch=LoopbackAttachmentBatch(task, 1), confirm_loopback_attachments=True))
             real_emit = host._server._emit
-            seen, lock = [], Lock()
+            seen, statuses, lock = [], [], Lock()
             drop, hold = set(), set()
             held, release = Event(), Event()
             stack.callback(release.set)
@@ -49,7 +51,8 @@ class RetryTests(unittest.TestCase):
             def emit(conn, target, reply, body):
                 with lock:
                     seen.append(target)
-                    truncate, wait = target in drop, target in hold
+                    statuses.append((target, reply.status))
+                    truncate, wait = target in drop, target in hold and reply.status == 200
                 if reply.status == 200 and truncate:
                     # Genuine result already computed; socket closes before the promised body.
                     conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
@@ -220,6 +223,61 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(self.counts(task), (1, 1, 1, 1))
             self.assertEqual(self.app.history(self.shared), [])
             self.assertEqual(model(), ())
+
+            # A positive batch capability was genuinely issued and the TLS
+            # response was delayed. It must not resurrect a result card or
+            # attachment status after a native app switch and owner revoke.
+            self.assertTrue(owner.grant_result(phone, confirmed=True))
+            b.activate("#connection-action")
+            b.expect(ordinary+" && !"+fields+".children.length", "fresh result grant; no read")
+            b.act("window.visibilityLog=[];document.addEventListener('visibilitychange',"
+                  "()=>visibilityLog.push(document.visibilityState))")
+            held.clear()
+            release.clear()
+            with lock:
+                hold.clear()
+                hold.add(BATCH)
+                before = len(statuses)
+            try:
+                b.activate("#connection-action")
+                end = monotonic()+3
+                while not held.is_set() and monotonic() < end:
+                    b.spin(.025)
+                self.assertTrue(held.is_set(), "positive batch receipt not held")
+                gtk = CDLL("libgtk-3.so.0")
+                bind(gtk, "gtk_widget_hide", None, c_void_p)(b.window)
+                b.expect("document.hidden && visibilityLog.at(-1)==='hidden'", "actual native window hidden")
+                self.assertTrue(owner.revoke(phone, confirmed=True))
+                bind(gtk, "gtk_widget_show_all", None, c_void_p)(b.window)
+                bind(gtk, "gtk_window_present", None, c_void_p)(b.window)
+                b.expect("!document.hidden && visibilityLog.at(-1)==='visible'", "actual native window shown")
+                # Require the new empty read while the old positive receipt is
+                # still held. Do not wait for timeouts or the periodic poll.
+                end = monotonic()+3
+                while monotonic() < end:
+                    with lock:
+                        if (BATCH,403) in statuses[before:]:
+                            break
+                    b.spin(.025)
+                with lock:
+                    self.assertEqual([r for r in statuses[before:] if r[0]==BATCH],
+                                     [(BATCH,200),(BATCH,403)],
+                                     "backgrounded scope read blocked a fresh foreground denial")
+                b.expect("document.getElementById('attachment-panel').hidden && "
+                         "document.getElementById('attachment-result').hidden && !"+fields+".textContent",
+                         "fresh revoke did not hide attachment and result cards")
+            finally:
+                release.set()
+            b.spin(.35)
+            b.expect("document.getElementById('attachment-panel').hidden && "
+                     "document.getElementById('attachment-result').hidden && !"+fields+".textContent",
+                     "late retired batch receipt resurrected attachment or result affordance")
+            self.assertEqual((count(READ), count(UPLOAD), count(SEND_ROUTE)), (4, 1, 0))
+            self.assertEqual(self.counts(task), (1, 1, 1, 1))
+            self.assertEqual(self.app.history(self.shared), [])
+            self.assertEqual(model(), ())
+            print("ACTUAL_WEBKIT foreground attachment status: delayed prior 200 retired; fresh 403 "
+                  "observed before release; no late result card, replay or extra read.", flush=True)
 
 
 if __name__ == "__main__":

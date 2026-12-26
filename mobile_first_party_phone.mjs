@@ -810,8 +810,18 @@ function mountAttachmentPanel() {
   ui.retry.addEventListener('click', () => { void (started ? sendFiles() : check(true)); });
   window.addEventListener('focus', () => { void check(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { stopTimers(); clearResult(); }
-    else { render(); void check(); }
+    if (document.hidden) {
+      stopTimers();
+      clearResult();
+      // Retire the old empty scope request before a background return.
+      // A receipt minted before an owner revoke must not block the fresh
+      // foreground check or re-adopt its stale attachment grant. Pending
+      // uploads have their own explicit scope/receipt controls; do not
+      // replay or reassign them here.
+      const pending = probe;
+      probe = null;
+      pending?.abort();
+    } else { render(); void check(); }
   });
   void check();
   return Object.freeze({check: () => check(true), close: () => forget(true)});

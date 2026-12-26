@@ -545,7 +545,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (elements.state.textContent !== title) elements.state.textContent = title;
     if (elements.detail.textContent !== help) elements.detail.textContent = help;
     elements.draft.setAttribute('aria-invalid', String(Boolean(view.draftIssue)));
-    if (!view.draftIssue && elements.draft.value !== view.draft) elements.draft.value = view.draft;
+    // The live editor owns uncommitted IME text and its selected range.
+    // Status/reference changes can repaint without an input event (notably
+    // on background return). Never overwrite that buffer with the previous
+    // committed draft. A disconnect still replaces and blanks the editor.
+    if (!composing && !view.draftIssue && elements.draft.value !== view.draft) elements.draft.value = view.draft;
     // Keep the receipt next to the message, even when the separate
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
@@ -564,7 +568,7 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
       elements.previousReply.textContent = view.previousReply;
     }
     elements.previous.hidden = !view.previousReply;
-    elements.send.disabled = !view.canSend;
+    elements.send.disabled = composing || !view.canSend;
     elements.form.setAttribute('aria-busy', String(view.phase === 'sending' || view.phase === 'checking'));
     elements.questionBlock.hidden = !view.question;
     elements.replyBlock.hidden = !view.reply;
@@ -603,7 +607,10 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     if (!composing && !event.isComposing && !machine.writeDraft(elements.draft.value)) paint(machine.getView());
   });
   elements.form.addEventListener('compositionstart', event => {
-    if (event.target === elements.draft) composing = true;
+    if (event.target === elements.draft) {
+      composing = true;
+      elements.send.disabled = true;
+    }
   });
   elements.form.addEventListener('compositionend', event => {
     if (event.target !== elements.draft) return;

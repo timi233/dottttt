@@ -274,13 +274,16 @@ if action=='copy':
         # enumerate a user's desktop or install a product-side testing hook.
         import tkinter as tk
         from time import sleep
-        from test_windows_ordinary_backup_chat_projection import _FIRST, _SECOND, _MSGS, _fixture
+        from test_windows_ordinary_backup_chat_projection import _FIRST, _SECOND, _MSGS, _fixture, _TITLE, _EARLY
         for kind in ("net", "mnt"):
             self.assertNotEqual(os.readlink("/proc/self/ns/" + kind),
                                 os.environ["DOT_TEST_PARENT_" + kind.upper() + "NS"])
         self.check(self.source("install"))
         original = self.data / "assistant.sqlite"
-        original.write_bytes(_fixture())
+        def crowded(db):
+            db.executemany("INSERT INTO assistant_threads VALUES(?,?,?)",
+                           ((f"{i:032x}", _TITLE, _EARLY) for i in range(1, 33)))
+        original.write_bytes(_fixture(None if frozen_inputs else crowded))
         original.chmod(0o600)
         before = original.read_bytes()
         target = self.home / "recovered-shift"
@@ -378,6 +381,32 @@ if action=='copy':
             return text.splitlines()[-1]
         # Same titles can be legitimate. Click each row and use precisely the
         # full ID shown in the review pane (not a list prefix or opaque index).
+        if not frozen_inputs:
+            for step in ("older", "newer", "older", "older"):
+                self.assertEqual(len(rows), 16)
+                # Select deliberately, then navigate rather than confirming.
+                # A prior choice must not carry over even after returning.
+                choose(0)
+                previous = box.rsplit(".", 1)[0]
+                nav = previous + ".pages." + step
+                self.assertEqual(str(call(nav, "cget", "-state")), "normal")
+                user_click(nav, int(call("winfo", "width", nav))//2,
+                           int(call("winfo", "height", nav))//2)
+                def mapped_page():
+                    for child in root.tk.splitlist(call("winfo", "children", ".")):
+                        prefix = str(child)
+                        if (prefix != previous and int(call("winfo", "exists", prefix + ".chats")) and
+                                int(call("winfo", "viewable", prefix + ".chats")) and
+                                int(call("winfo", "viewable", prefix + ".!frame.confirm"))):
+                            return prefix
+                page = until(mapped_page)
+                box, detail, button = page + ".chats", page + ".!frame2.selected_chat", page + ".!frame.confirm"
+                self.assertEqual(str(call(box, "curselection")), "")
+                self.assertEqual(str(call(button, "cget", "-state")), "disabled")
+                self.assertFalse(target.exists())
+                rows = root.tk.splitlist(call(box, "get", 0, "end"))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(str(call(page + ".pages.older", "cget", "-state")), "disabled")
         reviewed = [choose(i) for i in range(len(rows))]
         wanted_id = "完整会话编号：" + _SECOND
         self.assertEqual(reviewed.count(wanted_id), 1)

@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing, contextmanager
 import ctypes
 from dataclasses import dataclass
+from enum import Enum
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from uuid import uuid4
 
 from unix_frozen_entry import _absolute, _identity, _parent
 from windows_ordinary_backup import _COPY_SECONDS, _MAX_BYTES, _schema
-from windows_ordinary_backup_chat_catalog import _catalog_rows
+from windows_ordinary_backup_chat_catalog import _catalog_page, _catalog_rows
 from windows_ordinary_backup_chat_projection import _project_rows
 from windows_ordinary_backup_preflight import _validated_image
 from windows_ordinary_backup_schema import V3
@@ -144,6 +145,7 @@ class Selection:
     binding: tuple
     rows: tuple
     more: bool
+    number: int = 1
 
 
 def inspect(source, target):
@@ -152,6 +154,28 @@ def inspect(source, target):
         with _validated_image(image, check) as db:
             rows, more = _catalog_rows(db, check)
     return Selection(source, target, binding, rows, more)
+
+
+class _PageStep(Enum):
+    NEWER = -1
+    OLDER = 1
+
+
+def _change_page(plan, step):
+    _require(type(plan) is Selection and plan.rows and type(step) is _PageStep)
+    newer = step is _PageStep.NEWER
+    _require(plan.number > 1 if newer else plan.more)
+    anchor = (plan.rows[0] if newer else plan.rows[-1]).id
+    # An explicit page gesture authorizes only another bounded catalog read.
+    # Bind all pages to the same source image, inode and destination parent;
+    # do not auto-restart at page 1 or retain a prior selection upon failure.
+    with _image(plan.source, plan.target) as (image, binding, check, _):
+        _require(binding == plan.binding)
+        with _validated_image(image, check) as db:
+            rows, more_in_direction = _catalog_page(db, check, anchor=anchor, newer=newer)
+            _require(rows and (not newer or more_in_direction == (plan.number > 2)))
+    return Selection(plan.source, plan.target, binding, rows, True if newer else more_in_direction,
+                     plan.number + step.value)
 
 
 def _clean_copy(rows, check):
@@ -324,8 +348,7 @@ def select(root, plan):
     ttk.Label(frame, text="从备份取回聊天", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
     notice = ttk.Label(
         frame, text=("这会从冷备份创建可单独打开的新工作区，不是打开只读聊天存档。"
-                     "只复制所选聊天文字，不复制附件、任务或批准；不覆盖原工作区，不自动启动。"
-                     + ("\n仅显示最近 16 段会话。" if plan.more else "")),
+                     "只复制所选聊天文字，不复制附件、任务或批准；不覆盖原工作区，不自动启动。"),
         wraplength=600, justify="left")
     notice.pack(anchor="w", pady=(4, 6), fill="x")
     # Keep the exact source and destination reviewable without increasing
@@ -347,6 +370,13 @@ def select(root, plan):
             notice.configure(wraplength=max(160, min(600, event.width - 32)))
     frame.bind("<Configure>", fit_notice)
 
+    # Keep paging controls away from the cancel/write row. A short/narrow
+    # desktop should never have to hide the final explicit decision.
+    pager = None
+    if plan.more or plan.number > 1:
+        pager = ttk.Frame(frame, name="pages")
+        pager.pack(fill="x")
+        ttk.Label(pager, text=f"第 {plan.number} 页 · 每页最多 16 段").pack(side="left")
     box = tk.Listbox(frame, name="chats", width=74, height=6, exportselection=False)
     box.pack(fill="both", expand=True)
     for i, row in enumerate(plan.rows):
@@ -389,16 +419,28 @@ def select(root, plan):
     cancel.pack(side="left")
     ok = ttk.Button(bar, name="confirm", text="仅将所选聊天写入上述新目录", state="disabled", command=submit)
     ok.pack(side="right")
+    if pager is not None:
+        def browse(step):
+            nonlocal choice
+            choice = step
+            root.quit()
+        for name, label, step, enabled in (
+            ("newer", "较新一页", _PageStep.NEWER, plan.number > 1),
+            ("older", "更早一页", _PageStep.OLDER, plan.more),
+        ):
+            ttk.Button(pager, name=name, text=label, state="normal" if enabled else "disabled",
+                       command=lambda step=step: browse(step)).pack(side="left", padx=(4, 0))
     box.bind("<<ListboxSelect>>", lambda _: render_selected(selection()))
     render_selected(None)
     for field in (paths, detail):
         field.bind("<Tab>", lambda event: (event.widget.tk_focusNext().focus_set(), "break")[1])
         field.bind("<Shift-Tab>", lambda event: (event.widget.tk_focusPrev().focus_set(), "break")[1])
         field.bind("<ISO_Left_Tab>", lambda event: (event.widget.tk_focusPrev().focus_set(), "break")[1])
-    root.protocol("WM_DELETE_WINDOW", root.quit)
-    root.bind("<Escape>", lambda _: root.quit())
     cancel.focus_set()
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        frame.destroy()
     return choice
 
 
@@ -424,8 +466,14 @@ def main(argv=None):
                                       "只列出会话，不会自动恢复。", parent=root, default="cancel"):
             return 0
         plan = inspect(args.backup, args.new_workspace)
+        root.protocol("WM_DELETE_WINDOW", root.quit)
+        root.bind("<Escape>", lambda _: root.quit())
         root.deiconify()
-        chosen = select(root, plan)
+        while True:
+            chosen = select(root, plan)
+            if not isinstance(chosen, _PageStep):
+                break
+            plan = _change_page(plan, chosen)
         if chosen is None:
             return 0
         root.withdraw()

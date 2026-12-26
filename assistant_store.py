@@ -10,7 +10,7 @@ from secrets import token_urlsafe
 import re
 import sqlite3
 from uuid import uuid4
-from zoneinfo import ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 PROPOSAL_TTL = timedelta(minutes=15)
@@ -26,6 +26,13 @@ _NEW_DRAFT_ID = object()  # Only the omitted keyword retains legacy creation.
 _NEW_REMINDER_ID = object()
 _NEW_FOLLOWUP_ID = object()
 
+
+
+RECURRENCE_DDL = """CREATE TABLE assistant_recurring_rules(
+    id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, zone TEXT NOT NULL,
+    minute TEXT NOT NULL, weekday INTEGER CHECK(weekday BETWEEN 0 AND 6),
+    revision INTEGER NOT NULL CHECK(revision>=1), last_day TEXT
+) WITHOUT ROWID"""
 
 
 TASK_ALERT_SCHEMA = """CREATE TABLE IF NOT EXISTS assistant_task_alerts(
@@ -114,6 +121,9 @@ class AssistantStore:
     def __init__(self, db_path):
         self._lock = RLock()
         self._native_mobile = local()
+        self._recurring_epoch = new_id()
+        self._recurring_active = {}
+        self._recurring_deleted = set()
         self._db = sqlite3.connect(db_path, timeout=20, isolation_level=None,
                                    check_same_thread=False)
         try:
@@ -1242,6 +1252,162 @@ class AssistantStore:
                 (reminder_id,cancelled_at) VALUES (?,?)""", (id, utc()))
             return {**current, "state": "cancelled"}
 
+    def _recurring_exists(self):
+        rows = self._db.execute("""SELECT type,sql FROM main.sqlite_schema
+            WHERE name='assistant_recurring_rules' OR tbl_name='assistant_recurring_rules'
+            LIMIT 2""").fetchall()
+        if not rows:
+            return False
+        if len(rows) != 1 or tuple(rows[0]) != ("table", RECURRENCE_DDL):
+            raise ValueError("周期规则资料格式不匹配")
+        return True
+
+    @staticmethod
+    def _rule_spec(text, zone, minute, weekday):
+        if (type(text) is not str or not text.strip() or len(text) > 160
+                or not text.isprintable()
+                or type(zone) is not str or len(zone) > 64
+                or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone)
+                or type(minute) is not str or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", minute)
+                or (weekday is not None and (type(weekday) is not int or not 0 <= weekday <= 6))):
+            raise ValueError("请填写单行提醒、IANA 时区、24 小时时刻，以及有效的星期")
+        try:
+            tz = timezone.utc if zone == "UTC" else ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("本机不可用的时区；请核对，不会猜测偏移") from None
+        return (text.strip(), zone, minute, weekday), tz
+
+    @staticmethod
+    def _rule_signature(row):
+        return tuple(row[k] for k in ("text", "zone", "minute", "weekday", "revision"))
+
+    def _rule_wire(self, row):
+        grant = self._recurring_active.get(row["id"])
+        return {**dict(row), "active": grant is not None and grant[0] == self._rule_signature(row)}
+
+    def recurring_rules(self):
+        # No implicit activation, schema creation, scan or reminder firing.
+        with self._tx():
+            rows = (self._db.execute("SELECT * FROM main.assistant_recurring_rules ORDER BY id LIMIT 129")
+                    if self._recurring_exists() else ())
+            rules = [self._rule_wire(row) for row in rows]
+            if len(rules) > 128:
+                raise ValueError("周期规则数超出当前上限")
+            return {"epoch": self._recurring_epoch, "rules": rules}
+
+    def recurring_change(self, payload, *, at=None):
+        # The outer lock spans the COMMIT and in-memory grant publication.
+        # Thus a failed COMMIT cannot enable a rule; concurrent stop/tick
+        # linearize on the same owner lock. No grant comes from a copied DB.
+        if not isinstance(payload, dict) or payload.get("epoch") != self._recurring_epoch:
+            raise ValueError("本次服务已改变，请重新打开规则列表")
+        ident = self._reminder_request_id(payload.get("id"))
+        op = payload.get("op")
+        if op == "create" and set(payload) == {"op","id","epoch","text","minute","zone","weekday"}:
+            spec, tz = self._rule_spec(*(payload[k] for k in ("text","zone","minute","weekday")))
+        elif (op not in ("start", "stop", "delete") or set(payload) != {"op","id","epoch","revision"}
+              or type(payload["revision"]) is not int or not 1 <= payload["revision"] < 2**53):
+            raise ValueError("无效的周期规则操作")
+        with self._lock:
+            since = utc(at)
+            grant = None
+            with self._tx(True):
+                if not self._recurring_exists():
+                    if op != "create":
+                        raise ValueError("未找到周期规则")
+                    self._db.execute(RECURRENCE_DDL)
+                query = "SELECT * FROM main.assistant_recurring_rules WHERE id=?"
+                row = self._db.execute(query, (ident,)).fetchone()
+                if op == "create":
+                    if ident in self._recurring_deleted:
+                        raise ValueError("已删除的规则不能通过旧请求重建")
+                    if row is not None:
+                        if self._rule_signature(row)[:4] != spec:
+                            raise ValueError("请求编号已经用于其他规则")
+                        # An identical delayed creation never re-enables a stopped rule.
+                        return {"epoch": self._recurring_epoch, "rule": self._rule_wire(row)}
+                    if self._db.execute("SELECT count(*) FROM main.assistant_recurring_rules").fetchone()[0] >= 128:
+                        raise ValueError("本工作区已达 128 条周期规则上限")
+                    self._db.execute("""INSERT INTO main.assistant_recurring_rules
+                        (id,text,zone,minute,weekday,revision,last_day) VALUES (?,?,?,?,?,1,NULL)""",
+                                     (ident, *spec))
+                    grant = (spec + (1,), since, tz)
+                else:
+                    if row is None or row["revision"] != payload["revision"]:
+                        raise ValueError("规则已变更，请重新核对")
+                    if op == "delete":
+                        if self._rule_wire(row)["active"]:
+                            raise ValueError("请先停用，再单独确认删除")
+                        if len(self._recurring_deleted) >= 4096:
+                            raise ValueError("本次服务的删除回执已满，请重启后重新确认")
+                        self._db.execute("DELETE FROM main.assistant_recurring_rules WHERE id=?", (ident,))
+                    elif ((op == "start" and self._rule_wire(row)["active"])
+                          or (op == "stop" and ident not in self._recurring_active)):
+                        return {"epoch": self._recurring_epoch, "rule": self._rule_wire(row)}
+                    if op == "start":
+                        spec, tz = self._rule_spec(*(row[k] for k in ("text","zone","minute","weekday")))
+                        grant = (spec + (row["revision"] + 1,), since, tz)
+                    if op != "delete":
+                        self._db.execute("UPDATE main.assistant_recurring_rules SET revision=revision+1 WHERE id=?", (ident,))
+                row = self._db.execute(query, (ident,)).fetchone()
+            if op == "delete":
+                self._recurring_active.pop(ident, None)
+                self._recurring_deleted.add(ident)
+                return {"epoch": self._recurring_epoch, "deleted": ident}
+            if grant is None:
+                self._recurring_active.pop(ident, None)
+            else:
+                self._recurring_active[ident] = grant
+            return {"epoch": self._recurring_epoch, "rule": self._rule_wire(row)}
+
+    def _recurring_due(self, moment):
+        if not self._recurring_active:
+            return
+        try:
+            if not self._recurring_exists():
+                self._recurring_active.clear()
+                return
+        except ValueError:
+            # Quarantine a changed rule catalog, without killing or starving
+            # the unrelated scheduler for ordinary one-time reminders.
+            self._recurring_active.clear()
+            return
+        now = datetime.fromisoformat(moment)
+        # Bounded, per-service grants only. Offline/sleep advances at most
+        # the latest valid occurrence; nonexistent local times are skipped,
+        # a repeated time uses its first instant. No stopped-period catch-up.
+        for row in self._db.execute("SELECT * FROM main.assistant_recurring_rules LIMIT 129"):
+            grant = self._recurring_active.get(row["id"])
+            if not grant:
+                continue
+            watermark = row["last_day"]
+            if (grant[0] != self._rule_signature(row)
+                    or (watermark is not None and (type(watermark) is not str
+                        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", watermark)))):
+                self._recurring_active.pop(row["id"], None)
+                continue
+            _, since, tz = grant
+            today = now.astimezone(tz).date()
+            for back in range(15):
+                if back >= today.toordinal():
+                    break
+                day = today - timedelta(days=back)
+                key = day.isoformat()
+                if row["last_day"] is not None and key <= row["last_day"]:
+                    break
+                if row["weekday"] is not None and day.weekday() != row["weekday"]:
+                    continue
+                local = datetime.fromisoformat(key + "T" + row["minute"])
+                due = local.replace(tzinfo=tz, fold=0).astimezone(timezone.utc)
+                if due.astimezone(tz).replace(tzinfo=None) != local:
+                    continue
+                when = utc(due)
+                if when < since:
+                    break
+                if when <= moment:
+                    yield row, key, when
+                    break
+
     def tick(self, now=None):
         moment = utc(now)
         pending = """FROM assistant_reminders
@@ -1252,9 +1418,14 @@ class AssistantStore:
         # this read before acquiring a writer, then recheck eligibility so
         # another scheduler or a cancellation can win in the gap.
         with self._tx():
-            if self._db.execute("SELECT 1 " + pending + " LIMIT 1", (moment,)).fetchone() is None:
+            if (self._db.execute("SELECT 1 " + pending + " LIMIT 1", (moment,)).fetchone() is None
+                    and next(self._recurring_due(moment), None) is None):
                 return []
         with self._tx(True):
+            for row, day, when in list(self._recurring_due(moment)):
+                self._insert("reminders", id=new_id(), text=row["text"], created_at=moment,
+                             due_at=when, state="scheduled")
+                self._db.execute("UPDATE main.assistant_recurring_rules SET last_day=? WHERE id=?", (day, row["id"]))
             due = self._rows("SELECT * " + pending + " ORDER BY due_at,rowid", (moment,))
             alerts = []
             for record in due:

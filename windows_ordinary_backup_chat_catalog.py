@@ -46,18 +46,37 @@ def _authorize_catalog(action, table, column, schema, context):
 
 
 def _catalog_rows(db, in_budget):
+    # Existing Windows inventory intentionally stays first-page only.
+    return _catalog_page(db, in_budget)
+
+
+def _catalog_page(db, in_budget, *, anchor=None, newer=False):
+    """Read at most one checked page next to an exact ID in a validated image."""
+    if type(newer) is not bool or (anchor is None and newer) or (anchor is not None and not _id(anchor)):
+        raise ValueError("invalid page boundary")
     if db.execute("PRAGMA main.encoding").fetchone() != ("UTF-8",):
         raise ValueError("unsupported chat encoding")
     db.set_authorizer(_authorize_catalog)
+    # Keyset navigation: neither enumerate prior rows nor retain row history.
+    # IDs and boundaries come only from metadata, never user-provided SQL.
+    boundary, values = "", (_PAGE + 1,)
+    if anchor is not None:
+        bound = db.execute("SELECT rowid FROM main.assistant_threads WHERE id = ?", (anchor,)).fetchone()
+        if not bound or type(bound[0]) is not int or bound[0] <= 0:
+            raise ValueError("missing page boundary")
+        boundary = "WHERE rowid > ?" if newer else "WHERE rowid < ?"
+        values = (bound[0], _PAGE + 1)
+    order = "ASC" if newer else "DESC"
     query = f"""
         SELECT rowid,{_capped('id', 32)},{_capped('title', 4 * _TITLE_CHARS)},{_capped('created_at', 32)}
-        FROM main.assistant_threads ORDER BY rowid DESC LIMIT ?
+        FROM main.assistant_threads {boundary} ORDER BY rowid {order} LIMIT ?
     """
     previous, seen, rows = None, set(), []
     more = False
-    for rowid, ident, title, created in db.execute(query, (_PAGE + 1,)):
+    for rowid, ident, title, created in db.execute(query, values):
         in_budget()
-        if (type(rowid) is not int or rowid <= 0 or (previous is not None and rowid >= previous)
+        if (type(rowid) is not int or rowid <= 0 or (previous is not None and
+                (rowid <= previous if newer else rowid >= previous))
                 or not _id(ident) or ident in seen or not _text(title, _TITLE_CHARS) or not _stamp(created)):
             raise ValueError("unsupported catalog row")
         if len(rows) == _PAGE:
@@ -70,6 +89,8 @@ def _catalog_rows(db, in_budget):
             raise ValueError("unsupported catalog count")
         rows.append(_ChatCatalogRow(ident, title, created, n))
     in_budget()
+    if newer:
+        rows.reverse()
     return tuple(rows), more
 
 

@@ -2074,8 +2074,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "不允许跨站请求。")
             review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts",
                                               "/api/assistant/reminders", "/api/assistant/followups",
-                                              "/api/assistant/memory/once")
-            if LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
+                                              "/api/assistant/memory/once", "/api/assistant/recurring")
+            if self.path == "/api/assistant/recurring" or LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
                     self.command == "POST" and review_collection):
                 # Approval receipts contain private text. Explicit browser
                 # Fetch Metadata must be exactly this origin; native clients

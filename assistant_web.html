@@ -32,6 +32,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 }
 #listSyncStatus:empty{min-height:0;margin:0}
 #turnReceiptOriginal,#firstCreateOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+#rcRepeat{width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #a4b9aa;border-radius:8px;padding:.48rem .62rem}
 </style>
 </head>
 <body>
@@ -119,6 +120,16 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack" autocomplete="off"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><section id="followupReviewPending" class="proposal-help" hidden><p id="followupReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="followupReviewId"></code></p><div class="line"><button type="button" id="followupReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="followupReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="followups" class="recordlist"></ul></details>
+<details id="recurringPanel"><summary>周期提醒</summary>
+<p class="meta">每天或每周，在本机通知里提醒。服务重启后需要重新启用，不会向手机推送。</p>
+<form id="recurringForm" class="stack" autocomplete="off">
+<label class="fieldlabel" for="rcText">提醒内容</label><input id="rcText" required maxlength="160" placeholder="例如：整理本周工作记录">
+<label class="fieldlabel" for="rcRepeat">重复</label><select id="rcRepeat"><option value="">每天</option><option value="0">每周一</option><option value="1">每周二</option><option value="2">每周三</option><option value="3">每周四</option><option value="4">每周五</option><option value="5">每周六</option><option value="6">每周日</option></select>
+<label class="fieldlabel" for="rcTime">当地时间</label><input id="rcTime" type="time" required step="60">
+<label class="fieldlabel" for="rcZone">时区</label><input id="rcZone" required maxlength="64" placeholder="例如：Asia/Shanghai">
+<button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
+<p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
+<ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
 <details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
@@ -151,7 +162,7 @@ const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\
 function savedOffset(){
  try{const value=localStorage.getItem(offsetKey);return validOffset(value)?value:''}catch{return ''}
 }
-let proposalThread=null,proposalRevision=0,proposalRows=[],zoneOverride=savedOffset();
+let proposalThread=null,proposalRevision=0,proposalRows=[],chatOnlyDraft=null,zoneOverride=savedOffset();
 let trackedRows=[], trackedRevision=0;
 const unacknowledgedTurns=new Map();
 let checkingTurnReceipt=null;
@@ -2078,10 +2089,14 @@ function setZoneLabel(){
  $('proposalZoneLabel').textContent='本机提议时区 · '+(zoneOverride?'固定 '+zoneOverride:deviceZone||'尚未识别');
  $('resetOffset').hidden=!zoneOverride;
 }
-function proposalHint(message='',allowChat=false){
+function chatOnlyMatches(draft){
+ return !!draft&&active===draft.thread&&proposalThread===draft.thread&&!promptComposing&&$('prompt').value===draft.raw;
+}
+function proposalHint(message='',draft=null){
+ chatOnlyDraft=chatOnlyMatches(draft)?draft:null;
  $('proposalNotice').textContent=message;
  $('proposalHelp').hidden=!message;
- $('chatOnly').hidden=!allowChat;
+ $('chatOnly').hidden=!chatOnlyDraft;
 }
 function resetProposals(thread){
  ++proposalRevision;proposalThread=thread;
@@ -2991,7 +3006,7 @@ async function sendMessage(proposeFirst){
  // submitted, stored, rendered as a bubble, or used to recover a thread ID.
  if(!active)state.firstCreatePending={text};
  cancelTurnReceipt();sending=true;++historyVersion;draw();paintTracked();say('');proposalHint();
- let checking=false,workId=null,workThread=null,attempt=null,slowTimer=null;
+ let checkedDraft=null,checking=false,workId=null,workThread=null,attempt=null,slowTimer=null;
  try{
   let id=active;
   if(!id){
@@ -3013,11 +3028,14 @@ async function sendMessage(proposeFirst){
    }finally{delete state.firstCreatePending;paintFirstCreatePending()}
   }
   if(proposeFirst&&state.chat_proposals_enabled){
-   checking=true;++proposalRevision;
+   checking=true;checkedDraft={thread:id,raw};++proposalRevision;
    const result=await api(proposalPath(id),{text,timezone:currentZone()});
    if(active!==id||proposalThread!==id)return;
    if(result.status==='clarify'){
-    proposalHint(typeof result.message==='string'?result.message:'请补充明确的日期、时间或下一步。',true);
+    if(!chatOnlyMatches(checkedDraft)){
+     proposalHint('上一条消息需要补充信息，没有发送。当前草稿已更改，请按「发送」重新预览。');return;
+    }
+    proposalHint(typeof result.message==='string'?result.message:'请补充明确的日期、时间或下一步。',checkedDraft);
     if(result.reason==='invalid_timezone'){$('proposalZone').open=true;$('proposalOffset').focus()}
     else if($('prompt').value===raw)$('prompt').focus();
     return;
@@ -3068,7 +3086,10 @@ async function sendMessage(proposeFirst){
  }catch(err){
   if(attempt?.readConfirmed)return;
   if(checking){
-   proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',true);
+   // An uncertain receipt may follow a committed proposal. Do not offer
+   // to send it a second time as an ordinary chat turn.
+   const rejected=err.serverRejection&&err.status>=400&&err.status<500&&err.status!==408;
+   proposalHint(err.message+' 请先检查当前会话的提议，再决定是否重试。',rejected?checkedDraft:null);
    if(active)void loadProposals(active);
   }else if(workId&&active===workThread){
    const pending=unacknowledgedTurns.get(workThread);
@@ -3086,7 +3107,17 @@ $('sendForm').onsubmit=e=>{
  if(chatFileDraft()?.files.length){if(e.submitter===$('send')&&!$('send').disabled)void submitChatFiles();return}
  void sendMessage(true);
 };
-$('chatOnly').onclick=()=>{if(!$('chatOnly').hidden)void sendMessage(false)};
+// Clarification applied only to the exact submitted draft. Editing (including
+// the beginning of IME preedit) retires the alternative; check again on click
+// for value changes that did not dispatch input.
+function retireChatOnly(){if(chatOnlyDraft)proposalHint()}
+$('prompt').addEventListener('compositionstart',retireChatOnly);
+$('prompt').addEventListener('input',()=>{if(chatOnlyDraft&&!chatOnlyMatches(chatOnlyDraft))retireChatOnly()});
+$('chatOnly').onclick=()=>{
+ if($('chatOnly').hidden)return;
+ if(!chatOnlyMatches(chatOnlyDraft)){retireChatOnly();return}
+ void sendMessage(false);
+};
 $('applyOffset').onclick=()=>{
  const value=$('proposalOffset').value.trim();
  if(!validOffset(value)){
@@ -3146,6 +3177,123 @@ $('remForm').onsubmit=e=>{e.preventDefault();
  void reminderOperation(e.currentTarget,payload,false)};
 
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}
+// Recurrence is opt-in. Opening the panel only reads the current service;
+// a persisted pointer can check a previous action but can never replay one.
+(()=>{
+ const key='dottttt.recurring-review.v1',days=['周一','周二','周三','周四','周五','周六','周日'];
+ let snapshot=null,busy=false,held=null,storageOK=true,removal=null;
+ const record=p=>p&&isTaskId(p.id)&&isTaskId(p.epoch)&&validDigest(p.digest)&&
+  ['create','start','stop','delete'].includes(p.op)&&Number.isSafeInteger(p.before)&&p.before>=0;
+ try{
+  const saved=sessionStorage.getItem(key);
+  if(saved){held=JSON.parse(saved);if(!record(held)){held=null;storageOK=false}}
+ }catch{storageOK=false}
+ const note=s=>{$('rcStatus').textContent=s};
+ const minuteOK=m=>typeof m==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(m);
+ const rowOK=r=>r&&isTaskId(r.id)&&typeof r.text==='string'&&r.text.trim()&&typeof r.zone==='string'&&r.zone&&minuteOK(r.minute)&&
+  (r.weekday===null||Number.isInteger(r.weekday)&&r.weekday>=0&&r.weekday<=6)&&typeof r.active==='boolean'&&
+  Number.isSafeInteger(r.revision)&&r.revision>=1&&(r.last_day===null||typeof r.last_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(r.last_day));
+ const fingerprint=r=>reviewDigest(JSON.stringify([r.id,r.text,r.zone,r.minute,r.weekday]));
+ const matches=(p,r)=>p.op==='create'||(r.active===(p.op==='start')&&r.revision===p.before+1);
+ function save(p){
+  // No schedule text, zone, or control token is stored in browser storage.
+  try{if(p)sessionStorage.setItem(key,JSON.stringify(p));else sessionStorage.removeItem(key);held=p;return true}
+  catch{storageOK=false;return false}
+ }
+ function paint(){
+  const disabled=busy||!snapshot||!!held||!storageOK;
+  $('rcCreate').disabled=disabled;$('rcRefresh').disabled=busy;
+  $('rcRefresh').textContent=held?'只读核对原操作':'刷新规则';
+  $('rcForget').hidden=!held;$('rcForget').disabled=busy;
+  for(const id of ['rcText','rcRepeat','rcTime','rcZone'])$(id).disabled=busy;
+  const list=$('rcRules'),focus=list.contains(document.activeElement)?document.activeElement.dataset.rcId:null;
+  const rows=snapshot?.rules??[];
+  list.replaceChildren();
+  if(!rows.length)list.append(tag('li',snapshot?'还没有周期规则。':'尚未读取规则。','meta'));
+  for(const r of rows){
+   const li=tag('li',null,'record'),when=(r.weekday===null?'每天':'每'+days[r.weekday])+' '+r.minute+' · '+r.zone;
+   li.append(tag('p',r.text),tag('small',when));const actions=tag('div',null,'line');
+   actions.append(tag('small',r.active?'已启用':'未启用'));
+   const b=btn(r.active?'停用':'启用',()=>operate(r.active?'stop':'start',r));b.disabled=disabled;
+   b.dataset.rcId=r.id;b.setAttribute('aria-label',(r.active?'停用':'启用')+'：'+r.text+'，'+when);
+   actions.append(b);
+   if(!r.active){
+    const removing=removal===r;
+    const remove=btn(removing?'确认删除此规则':'删除规则',()=>{
+     if(disabled||!snapshot?.rules.includes(r))return;
+     if(removal===r){void operate('delete',r);return}
+     removal=r;paint();$('rcRules').querySelector('[data-rc-cancel]')?.focus();
+    },'danger');
+    remove.disabled=disabled;actions.append(remove);
+    if(removing){const cancel=btn('保留规则',()=>{removal=null;paint();list.querySelector('[data-rc-id="'+r.id+'"]')?.focus()});
+     cancel.dataset.rcCancel='';actions.append(cancel)}
+   }
+   li.append(actions);list.append(li);
+  }
+  if(focus&&!busy)list.querySelector('button[data-rc-id="'+focus+'"]:not(:disabled)')?.focus({preventScroll:true});
+ }
+ async function read(){
+  if(busy)return;busy=true;removal=null;paint();note(held?'正在只读核对，不会重新提交。':'正在读取本机规则…');
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
+  try{
+   const s=await api('/recurring',undefined,ctl.signal);
+   if(!s||!isTaskId(s.epoch)||!Array.isArray(s.rules)||!s.rules.every(rowOK)||new Set(s.rules.map(r=>r.id)).size!==s.rules.length)throw Error('本机返回的规则列表不完整。');
+   snapshot=s;
+   if(held){
+    const row=s.rules.find(r=>r.id===held.id);
+    if(s.epoch!==held.epoch)note('当前服务与上次不同，不能核对原操作。没有重新提交。');
+    else if(held.op==='delete'&&!row){if(save(null))note('已核对：当前规则列表里没有该编号。没有重新删除。')}
+    else if(held.op!=='delete'&&row&&await fingerprint(row)===held.digest&&matches(held,row)){
+     if(save(null))note('已核对原规则，当前为'+(row.active?'启用':'停用')+'。本次没有重新提交。');
+    }else note('尚未找到匹配的操作回执。没有重新提交；可以稍后再核对。');
+   }else note(rowsNote(s.rules.length));
+  }catch(e){snapshot=null;note('暂时无法读取周期规则。'+e.message)}
+  finally{clearTimeout(timer);busy=false;paint();if(!storageOK)note('本页无法安全保留操作编号，仅可查看规则。')}
+ }
+ const rowsNote=n=>n?'共 '+n+' 条规则。':'保存规则后，即会在本次服务运行期间启用。';
+ async function operate(op,row){
+  if(busy||held||!snapshot||!storageOK)return;
+  if(op!=='create'&&!snapshot.rules.includes(row))return;
+  if(op==='delete'&&(row.active||removal!==row))return;
+  removal=null;
+  const epoch=snapshot.epoch,t=$('rcTime').value;
+  if(op==='create'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)){note('请选择精确到分钟的时间。');return}
+  const spec=op==='create'?{id:crypto.randomUUID().replaceAll('-',''),text:$('rcText').value.trim(),zone:$('rcZone').value.trim(),
+   minute:t,weekday:$('rcRepeat').value===''?null:Number($('rcRepeat').value)}:row;
+  if(!spec.text||!spec.zone){note('请填写提醒内容和时区。');return}
+  busy=true;paint();const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
+  try{
+   const pointer={id:spec.id,epoch,op,before:op==='create'?0:row.revision,digest:await fingerprint(spec)};
+   if(!save(pointer)){note('无法保留操作编号，没有发送。');return}
+   const req=op==='create'?{op,epoch,...spec}:{op,epoch,id:row.id,revision:row.revision};
+   const reply=await api('/recurring',req,ctl.signal),r=reply?.rule;
+   if(op==='delete'){
+    if(reply?.epoch!==epoch||reply?.deleted!==row.id)throw Error('不匹配的删除回执');
+    snapshot={epoch,rules:snapshot.rules.filter(x=>x.id!==row.id)};
+    if(save(null))note('已删除这条未启用的规则。');return;
+   }
+   if(reply?.epoch!==epoch||!rowOK(r)||r.id!==spec.id||await fingerprint(r)!==pointer.digest||
+      !matches(pointer,r)||op==='create'&&r.active!==true)throw Error('不匹配的保存回执');
+   snapshot={epoch,rules:[r,...snapshot.rules.filter(x=>x.id!==r.id)]};
+   if(!save(null)){note('操作收到回执，但无法清除本页编号。请核对规则。');return}
+   if(op==='create'){$('rcText').value='';note('规则已保存并启用。')}
+   else note(op==='start'?'已启用这条规则。':'已停用这条规则。');
+  }catch(e){
+   if(e.serverRejection&&e.status===400){save(null);snapshot=null;note('未执行。'+e.message+' 请刷新规则后再操作。')}
+   else note(held?'未确认操作结果。'+e.message+' 请只读核对，不要重复提交。':'没有发送。'+e.message);
+  }
+  finally{clearTimeout(timer);busy=false;paint()}
+ }
+ $('rcZone').value=deviceZone||'';
+ $('recurringPanel').ontoggle=()=>{if($('recurringPanel').open)void read()};
+ $('rcRefresh').onclick=read;
+ $('rcForget').onclick=()=>{
+  if(!held||busy||!confirm('只放下核对，不撤销或重复原操作。先核对规则列表，再决定是否另建。'))return;
+  if(save(null)){snapshot=null;paint();void read()}
+ };
+ $('recurringForm').onsubmit=e=>{e.preventDefault();void operate('create')};
+})();
+
 paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 if(memoryPointer)$('memPanel').open=true;
 if(followupPointer)$('followupPanel').open=true;

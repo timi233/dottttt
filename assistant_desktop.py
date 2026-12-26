@@ -911,6 +911,7 @@ class AssistantWindow:
         self._unverified_followups = {}
         self._pending_followup_create = None
         self._pending_followup_link = None
+        self._pending_followup_terminal = None
         self._confirmed_followup_creates = {}
         self.thread_rows = []
         self.typed = {}
@@ -1336,6 +1337,7 @@ class AssistantWindow:
         self._attachment_selection_revision = 0
         self.attachment_notices = {}
         self.attachment_resume_rows = {}
+        self._painted_resume_target = None
         self._attachment_resume_dialog = False
         self._attachment_painted_thread = None
         self._attachment_painted_keys = ()
@@ -1498,6 +1500,15 @@ class AssistantWindow:
         index = self.attachment_choice.current()
         return self.attachment_history_rows[index] if 0 <= index < len(self.attachment_history_rows) else None
 
+    def _visible_resume_rows(self):
+        rows = self.attachment_resume_rows.get(self.chat_id, ())
+        if not self.attachment_history_open:
+            return rows
+        link = self._selected_attachment_task_link()
+        if not link or link[1] != "collecting":
+            return ()
+        return tuple(row for row in rows if row.task_id == link[0])
+
     def _attachment_task_target(self):
         link = self._selected_attachment_task_link()
         if (not self.chat_id or self.snapshot.get("inline_attachments_enabled") is not True
@@ -1530,8 +1541,13 @@ class AssistantWindow:
         self.attachment_summary.set(summary)
         self._sync_attachment_task_link()
         self._show_attachment_widget(self.attachment_edit, frozen, side="right")
-        recoverable = not frozen and self.snapshot.get("inline_attachments_enabled") is True \
-            and bool(self.attachment_resume_rows.get(identifier))
+        resume_rows = self._visible_resume_rows()
+        # The combobox can already point elsewhere before its selection event.
+        # Never let a click on the previously painted button choose a new task.
+        self._painted_resume_target = (self.attachment_history_open, tuple(r.task_id for r in resume_rows))
+        self.attachment_resume.configure(text=("续传所选批次…" if self.attachment_history_open
+                                               else "继续未收齐的附件…"))
+        recoverable = not frozen and self.snapshot.get("inline_attachments_enabled") is True and bool(resume_rows)
         self._show_attachment_widget(self.attachment_resume, recoverable, side="right", padx=(5, 0))
         note = self.attachment_notices.get(identifier, "")
         if not note and items and not frozen:
@@ -1843,15 +1859,17 @@ class AssistantWindow:
     def choose_chat_attachment_resume(self):
         from tkinter import simpledialog
         identifier = self.chat_id
-        rows = self.attachment_resume_rows.get(identifier, ())
-        if (not rows or self._attachment_resume_dialog or identifier in self.attachment_pending
-                or {"send", "attach-read"} & self.active):
+        rows = self._visible_resume_rows()
+        target = (self.attachment_history_open, tuple(r.task_id for r in rows))
+        if (not rows or target != self._painted_resume_target or self._attachment_resume_dialog
+                or identifier in self.attachment_pending or {"send", "attach-read"} & self.active):
             return
         # A native dialog pumps Tk events. Coming back to the same thread ID
         # does not revive file selection or confirmation from the old visit.
         revision = self._attachment_selection_revision
         if not self._thread_visit_current(identifier, revision):
             return
+        visit = (revision, self.attachment_history_open, self.attachment_card_revision)
         index = 0
         if len(rows) > 1:
             details = "\n".join(f"{i}. {brief(row.instruction, 40)}（剩 {len(row.missing)} 份）"
@@ -1865,18 +1883,21 @@ class AssistantWindow:
             if choice is None:
                 return
             index = choice - 1
-        self._select_chat_resume_files(rows[index], (), revision)
+        self._select_chat_resume_files(rows[index], (), visit)
 
-    def _chat_resume_current(self, candidate, revision):
+    def _chat_resume_current(self, candidate, visit):
+        revision, expanded, card_revision = visit
         return (self._thread_visit_current(candidate.thread_id, revision)
+                and self.attachment_history_open == expanded
+                and (not expanded or card_revision == self.attachment_card_revision)
                 and self.chat_id not in self.attachment_pending
                 and self.snapshot.get("inline_attachments_enabled") is True
-                and candidate in self.attachment_resume_rows.get(self.chat_id, ())
+                and candidate in self._visible_resume_rows()
                 and not ({"send", "attach-read"} & self.active))
 
-    def _select_chat_resume_files(self, candidate, selected, revision):
+    def _select_chat_resume_files(self, candidate, selected, visit):
         from tkinter import filedialog, messagebox
-        if not self._chat_resume_current(candidate, revision):
+        if not self._chat_resume_current(candidate, visit):
             return
         remaining = candidate.missing[len(selected):]
         self._attachment_resume_dialog = True
@@ -1886,7 +1907,10 @@ class AssistantWindow:
                 filetypes=[("本机工作台支持的文件", tuple("*" + ext for ext in _ATTACH_EXTENSIONS))])
         finally:
             self._attachment_resume_dialog = False
-        if not paths or not self._chat_resume_current(candidate, revision):
+        if not self._chat_resume_current(candidate, visit):
+            return
+        if not paths:
+            self.status.set("已取消本次续传，没有上传文件。")
             return
         paths = tuple(self.root.tk.splitlist(paths) if isinstance(paths, str) else paths)
         field_tables = self._field_table_picker_ready()
@@ -1900,7 +1924,7 @@ class AssistantWindow:
             return verified_missing_prefix(candidate, selected, files)
 
         def ready(verified):
-            if not self._chat_resume_current(candidate, revision):
+            if not self._chat_resume_current(candidate, visit):
                 return
             missing = candidate.missing[len(verified):]
             if missing:
@@ -1913,7 +1937,9 @@ class AssistantWindow:
                 finally:
                     self._attachment_resume_dialog = False
                 if keep_going:
-                    self._select_chat_resume_files(candidate, verified, revision)
+                    self._select_chat_resume_files(candidate, verified, visit)
+                elif self._chat_resume_current(candidate, visit):
+                    self.status.set("已取消本次续传，没有上传文件。")
                 return
 
             filenames = "\n".join(f"{i}. {name}" for i, (name, _) in
@@ -1927,11 +1953,14 @@ class AssistantWindow:
                     parent=self.root)
             finally:
                 self._attachment_resume_dialog = False
-            if confirmed and self._chat_resume_current(candidate, revision):
-                self._resume_verified_chat_attachments(candidate, verified)
+            if self._chat_resume_current(candidate, visit):
+                if confirmed:
+                    self._resume_verified_chat_attachments(candidate, verified)
+                else:
+                    self.status.set("已取消本次续传，没有上传文件。")
 
         def failed(message):
-            if self._chat_resume_current(candidate, revision):
+            if self._chat_resume_current(candidate, visit):
                 self.status.set(message)
 
         self.run("attach-read", verify, ready, on_error=failed, notice="正在核对你选中的原件；尚未上传…")
@@ -2380,6 +2409,7 @@ class AssistantWindow:
                 observed = snapshot.get("actions") or []
                 rows = self._check_writes(observed) if self._unverified_writes else observed
                 snapshot = {**snapshot, "actions": self._reconcile_preview_creates(observed, rows)}
+            observed_reminders = snapshot.get("reminders", [])
             stale_reminders = reminder_revision != self._reminder_revision
             was_checking_reminders = bool(self._unverified_reminders)
             if stale_reminders:
@@ -2468,6 +2498,8 @@ class AssistantWindow:
                 pending = self._pending_followup_create
                 ident = pending[0]
                 matches = [row for row in observed_followups if row_id(row) == ident]
+                if len(matches) == 1 and not stale_followups and (pending[3] is None or not stale_reminders):
+                    self._observe_pending_followup(pending, matches[0], observed_reminders)
                 if len(matches) == 1 and pending[3] is not None:
                     row = matches[0]
                     linked = [item for item in snapshot.get("reminders", [])
@@ -4116,12 +4148,42 @@ class AssistantWindow:
                 and reminder["created_at"] == stamp
                 and not (row["state"] == "done" and reminder["state"] == "scheduled"))
 
+    def _observe_pending_followup(self, pending, row, reminders):
+        # An overview cannot confirm a create. It can disqualify older
+        # receipts: completion, firing and cancellation cannot be undone
+        # for the same follow-up / linked plan.
+        linked = None
+        if pending[3] is not None:
+            hits = [item for item in reminders if row_id(item) == row.get("reminder_id")]
+            if len(hits) != 1:
+                return
+            linked = hits[0]
+        if row.get("state") != "done" and (linked is None or linked.get("state") == "scheduled"):
+            return
+        observed = {"followup": row, "reminder": linked}
+        if (self._matches_followup_create(pending, observed)
+                and self._followup_not_older(self._pending_followup_terminal, observed)):
+            self._pending_followup_terminal = observed
+
+    @staticmethod
+    def _followup_not_older(observed, receipt):
+        if observed is None:
+            return True
+        before, after = observed["followup"], receipt["followup"]
+        if not _same_followup(before, after) or (before["state"] == "done" and after != before):
+            return False
+        plan, current = observed["reminder"], receipt["reminder"]
+        return (current is None if plan is None else
+                _same_reminder(plan, current) and (plan["state"] == "scheduled" or current == plan))
+
     def _followup_create_result(self, pending, receipt, *, checked):
         if self._pending_followup_create is not pending:
             return
         self._followup_revision += 1
-        if self._matches_followup_create(pending, receipt):
+        matched = self._matches_followup_create(pending, receipt)
+        if matched and self._followup_not_older(self._pending_followup_terminal, receipt):
             row = receipt["followup"]
+            self._pending_followup_terminal = None
             self._pending_followup_create = None
             self._pending_followup_link = None
             self._confirmed_followup_creates[pending[0]] = row
@@ -4149,6 +4211,8 @@ class AssistantWindow:
             self.fill_panel("followups")
             label = "已完成" if row["state"] == "done" else "待完成"
             self.status.set(("已核对原跟进" if checked else "跟进已保存") + f"（{label}）。")
+        elif matched:
+            self.status.set("回执与已看到的跟进或提醒状态不一致。请核对原记录，不要重复创建。")
         else:
             self.status.set("尚不能确认跟进是否保存。原内容已保留，请核对原记录，不要重复创建。")
         self._sync_followup_create_controls()
@@ -4205,6 +4269,7 @@ class AssistantWindow:
             elif choice == "forget":
                 self._pending_followup_create = None
                 self._pending_followup_link = None
+                self._pending_followup_terminal = None
                 self._followup_revision += 1
                 self.status.set("已停止本次核对。不会删除跟进或撤回提醒，请先核对原列表。")
                 self.refresh()
@@ -4234,6 +4299,7 @@ class AssistantWindow:
         if due is not None:
             payload["due_at"] = due
         self._pending_followup_create = pending
+        self._pending_followup_terminal = None
         self._pending_followup_link = None
         self._followup_revision += 1
         self.run("create-followup", lambda: self.api.request(BASE + "/followups", payload),

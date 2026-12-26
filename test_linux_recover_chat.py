@@ -30,6 +30,69 @@ class PersonalRecovery(unittest.TestCase):
     def copy(self, **kwargs):
         return flow.recover(self.page, _SECOND, **kwargs)
 
+    def crowded_backup(self, filler=32):
+        from test_windows_ordinary_backup_chat_projection import _EARLY
+        with closing(sqlite3.connect(self.source)) as db:
+            db.executemany("INSERT INTO assistant_threads VALUES(?,?,?)",
+                           ((f"{i:032x}", _TITLE, _EARLY) for i in range(1, filler + 1)))
+            db.commit()
+        return flow.inspect(self.source, self.target)
+
+    def test_catalog_pages_keep_exact_order_and_limit_across_boundaries(self):
+        from test_windows_ordinary_backup_chat_projection import _DECOY
+        older, newer = flow._PageStep.OLDER, flow._PageStep.NEWER
+        original = self.source.read_bytes()
+        for total in (16, 17, 32, 33, 49):
+            with self.subTest(total=total):
+                self.source.write_bytes(original)
+                first = self.crowded_backup(total - 3)
+                before = self.state(self.source)
+                expected = [f"{i:032x}" for i in range(total - 3, 0, -1)] + [_SECOND, _DECOY, _FIRST]
+                current, pages = first, []
+                with self.assertRaises(ValueError):
+                    flow._change_page(first, newer)
+                for pos in range(0, total, 16):
+                    self.assertEqual([r.id for r in current.rows], expected[pos:pos+16])
+                    self.assertEqual(current.number, pos // 16 + 1)
+                    self.assertEqual(current.more, pos + 16 < total)
+                    pages.append(current)
+                    if current.more:
+                        current = flow._change_page(current, older)
+                with self.assertRaises(ValueError):
+                    flow._change_page(current, older)
+                for page in reversed(pages[:-1]):
+                    current = flow._change_page(current, newer)
+                    self.assertEqual(current, page)
+                self.assertEqual(current, first)
+                self.assertEqual(before, self.state(self.source))
+                self.assertFalse(self.target.exists())
+
+    def test_page_change_preserves_original_binding_and_denies_cross_page_recovery(self):
+        first = self.crowded_backup(16)
+        second = flow._change_page(first, flow._PageStep.OLDER)
+        self.assertFalse(flow.recover(first, _SECOND, confirmed=True))
+        self.assertFalse(flow.recover(second, first.rows[-1].id, confirmed=True))
+        self.assertFalse(self.target.exists())
+        # Exact bytes but different inode do not let an older page silently
+        # replace the backup selected when the recovery window first opened.
+        saved = self.home / "original"
+        self.source.rename(saved)
+        self.source.write_bytes(saved.read_bytes())
+        self.source.chmod(0o600)
+        with self.assertRaises(ValueError):
+            flow._change_page(first, flow._PageStep.OLDER)
+        self.assertFalse(flow.recover(second, _SECOND, confirmed=True))
+        self.assertFalse(self.target.exists())
+        self.source.unlink()
+        saved.rename(self.source)
+        first = flow.inspect(self.source, self.target)
+        # Destination change between explicit page clicks cannot rebind it.
+        self.target.parent.rename(self.home / "saved-parent")
+        self.target.parent.mkdir(mode=0o700)
+        with self.assertRaises(ValueError):
+            flow._change_page(first, flow._PageStep.OLDER)
+        self.assertFalse(self.target.exists())
+
     def test_no_confirmation_or_unknown_id_writes_nothing(self):
         for value in (False, None, 1):
             self.assertFalse(self.copy(confirmed=value))

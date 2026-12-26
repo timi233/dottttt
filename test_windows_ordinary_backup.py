@@ -128,6 +128,35 @@ class OrdinaryBackupAcceptance(unittest.TestCase):
             self.assertTrue(all(copied.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
                                 for table in backup._MUST_BE_EMPTY))
 
+    def test_explicit_lazy_recurring_template_backup_contains_no_dispatch_grant(self):
+        from assistant_store import AssistantStore
+        from windows_ordinary_backup_schema import V4
+        path = "/api/assistant/recurring"
+        with self.running() as (app, client):
+            epoch = client.request(path)["epoch"]
+            rule = client.request(path, {"op":"create", "epoch":epoch, "id":"a"*32,
+                                         "text":"local weekly", "zone":"UTC", "minute":"09:00",
+                                         "weekday":0})["rule"]
+            self.assertTrue(rule["active"])
+            self.assertTrue(app.request_backup_and_close(self.leaf, confirmed=True))
+        self.assertIs(app.backup_state, runtime.OrdinaryBackupState.COPIED)
+        raw = self.vendor / self.leaf / _APP
+        with self.database(raw) as copied:
+            self.assertEqual(backup._schema(copied), V4)
+            self.assertEqual(copied.execute("SELECT text FROM assistant_recurring_rules").fetchall(),
+                             [("local weekly",)])
+        # Reopen a disposable independent copy; the protected backup stays read-only.
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        dest = Path(self.enterContext(TemporaryDirectory())) / "standalone-test-copy.sqlite"
+        dest.write_bytes(raw.read_bytes())
+        with closing(AssistantStore(dest)) as restored:
+            state = restored.recurring_rules()
+            self.assertNotEqual(state["epoch"], epoch)
+            self.assertFalse(state["rules"][0]["active"])
+            self.assertEqual(restored.tick("2099-03-03T10:00:00+00:00"), [])
+            self.assertEqual(restored.alerts(), [])
+
     def test_accepted_http_write_waits_without_copy_until_response_finishes(self):
         entered, release = Event(), Event()
         failures, accepted = [], []

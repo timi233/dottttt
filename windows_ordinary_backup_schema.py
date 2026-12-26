@@ -102,3 +102,8 @@ V3 = tuple(sorted((*V2,
      "              origin_binding BLOB NOT NULL CHECK(typeof(origin_binding)='blob'\n"
      "                                                   AND length(origin_binding)=32)) WITHOUT ROWID"),
 ), key=lambda item: (item[0], item[1])))
+
+# V4 optionally adds inert recurring rule definitions. No activation grant
+# is ever serialized. A selected chat always restores into a clean V3.
+V4 = tuple(sorted((*V3, ('table', 'assistant_recurring_rules', 'assistant_recurring_rules',
+    'CREATE TABLE assistant_recurring_rules(\n    id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, zone TEXT NOT NULL,\n    minute TEXT NOT NULL, weekday INTEGER CHECK(weekday BETWEEN 0 AND 6),\n    revision INTEGER NOT NULL CHECK(revision>=1), last_day TEXT\n) WITHOUT ROWID')), key=lambda item: (item[0], item[1])))

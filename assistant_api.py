@@ -541,6 +541,12 @@ class AssistantAPI:
         match = THREAD.fullmatch(path)
         proposal_match = PROPOSALS.fullmatch(path)
         turn_match = TRACKED_TURNS.fullmatch(path)
+        if path == ROOT + "/recurring":
+            if method == "GET":
+                return s.recurring_rules()
+            if method == "POST":
+                return s.recurring_change(payload)
+            raise ValueError("无效的周期规则操作")
         if method == "GET":
             receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
             if receipt:

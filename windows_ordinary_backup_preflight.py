@@ -14,7 +14,7 @@ from mobile_windows_private_workspace import _APP, _checked_close, _held_creatio
 from windows_ordinary_backup import (
     _BACKUP_NAME, _COPY_SECONDS, _MAX_BYTES, _LEGACY_MUST_BE_EMPTY, _MUST_BE_EMPTY, _backup_leaf, _schema,
 )
-from windows_ordinary_backup_schema import V1, V2, V3
+from windows_ordinary_backup_schema import V1, V2, V3, V4
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +103,10 @@ def _validated_image(image, check_time):
                     * db.execute("PRAGMA page_count").fetchone()[0] != len(image))
                 or db.execute("PRAGMA main.user_version").fetchone() != (0,)
                 or db.execute("PRAGMA main.application_id").fetchone() != (0,)
-                or (schema := _schema(db)) not in (V1, V2, V3)):
+                or (schema := _schema(db)) not in (V1, V2, V3, V4)):
             raise ValueError("unsupported ordinary schema")
         if (any(db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone()
-                for table in (_MUST_BE_EMPTY if schema == V3 else _LEGACY_MUST_BE_EMPTY))
+                for table in (_MUST_BE_EMPTY if schema in (V3, V4) else _LEGACY_MUST_BE_EMPTY))
                 or db.execute("PRAGMA main.integrity_check(1)").fetchone() != ('ok',)
                 or db.execute("PRAGMA main.foreign_key_check").fetchone() is not None):
             raise ValueError("ordinary data format not verified")

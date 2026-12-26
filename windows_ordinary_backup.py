@@ -126,9 +126,14 @@ def _snapshot_main(api, vendor, owner, main, source_review, initial, leaf):
         read.execute("PRAGMA trusted_schema=OFF")
         read.execute("PRAGMA query_only=ON")
         read.execute("BEGIN")  # Pin the exact snapshot verified below.
+        from windows_ordinary_backup_schema import V3, V4
+        current = _schema(read)
+        # The only admitted live catalog transition is the exact V3 -> V4
+        # on explicit creation of an inert template. No other DDL admitted.
+        tables = _TABLES | {"assistant_recurring_rules"} if current == V4 else _TABLES
         if (read.execute("PRAGMA main.journal_mode").fetchone() != ("delete",)
-                or _schema(read) != initial or len(initial) >= 129
-                or {name for kind, name, _table, _sql in initial if kind == "table"} != _TABLES
+                or (current != initial and (initial != V3 or current != V4)) or len(current) >= 129
+                or {name for kind, name, _table, _sql in current if kind == "table"} != tables
                 or any(read.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
                        for table in _MUST_BE_EMPTY)):
             raise ValueError("backup source is not the approved ordinary fresh schema")
@@ -145,7 +150,7 @@ def _snapshot_main(api, vendor, owner, main, source_review, initial, leaf):
                 read.backup(written, pages=32, progress=progress, sleep=0)
                 written.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
                 if (written.execute("PRAGMA main.quick_check(1)").fetchall() != [("ok",)]
-                        or _schema(written) != initial):
+                        or _schema(written) != current):
                     raise ValueError("backup contents did not verify")
                 in_budget()
             verify(complete=True)

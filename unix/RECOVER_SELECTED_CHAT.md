@@ -8,7 +8,7 @@
 python3 linux_recover_chat.py --backup "/home/me/private-backups/snapshot/assistant.sqlite" --new-workspace "/home/me/private-workspaces/recovered-weekend"
 ```
 
-目标父目录必须已存在、归自己所有且私有，目标必须不存在。目标名称使用 `recovered-` 后接 1 至 40 个小写字母、数字或连字符，首字符不能是连字符。确认查看备份后，选择带有原始 ID、消息数和标题的会话（最近 16 段），再明确确认写入新目标。默认不选择，取消不写入。成功后如需继续聊天，可从源码运行：
+目标父目录必须已存在、归自己所有且私有，目标必须不存在。目标名称使用 `recovered-` 后接 1 至 40 个小写字母、数字或连字符，首字符不能是连字符。确认查看备份后，先显示最近录入的 16 段会话。可点「更早一页」或「较新一页」查找旧聊天；每页重新核对同一份备份和目标，不会沿用上一页的选择。选中后核对原始 ID、消息数和完整标题，再明确确认写入新目标。默认不选择，翻页或取消都不写入。成功后如需继续聊天，可从源码运行：
 
 ```sh
 python3 unix_launcher.py --db "/home/me/private-workspaces/recovered-weekend/assistant.sqlite"

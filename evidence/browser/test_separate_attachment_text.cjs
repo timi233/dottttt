@@ -37,10 +37,12 @@ const releaseGate=()=>{
  const document={activeElement:null};
  const nodes=new Map(),wire=[];
  const $=id=>{
-  if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',disabled:false,readOnly:false,hidden:false,
+  // Native EventTarget supplies real listener registration and dispatch for
+  // the extracted composer. IDL handlers remain explicit fixture calls.
+  if(!nodes.has(id))nodes.set(id,Object.assign(new EventTarget(),{value:'',textContent:'',disabled:false,readOnly:false,hidden:false,
    focus(){document.activeElement=this},setAttribute(k,v){this[k]=v},
    contains(element){return element===this||((element===$('chatSeparateText')||element===$('chatSeparateSend'))&&id==='chatSeparatePane')},
-   replaceChildren(){},append(){}});
+   replaceChildren(){},append(){}}));
   return nodes.get(id);
  };
  for(const id of ['chatSeparatePane','chatSeparateOpen','chatSeparateSend','chatSeparateClose','chatSeparateText'])
@@ -51,6 +53,7 @@ const releaseGate=()=>{
   base,idOf:r=>r.id,threadTitle:r=>r.title,active:A,sending:false,threadBusy:false,proposals:[],parkedComposer:new Map(),
   renderedFiles:'',separateEditor:null,resumeDraft:null,resumePicker:null,filePickerThread:null,fileWork:null,
   chatFileDrafts:new Map(),unacknowledgedTurns:new Map(),checkingTurnReceipt:null,historyVersion:0,
+  chatOnlyDraft:null,promptComposing:false,
   CHAT_FILES_MAX:8,CHAT_FILE_BYTES:256*1024,crypto:{randomUUID:()=>webcrypto.randomUUID(),subtle:webcrypto.subtle},btoa,
   paintTracked(){},draw:()=>host.renderChatFiles(),proposalHint(){},loadLinkedTasks(){},loadTracked(){},loadProposals(){},
   confirm:()=>true,localActive(){},resetTracked(){},resetProposals(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
@@ -107,7 +110,7 @@ const releaseGate=()=>{
  const unsent='  只留在原批次的独立文字\n保留换行  ';
  prepare(unsent);await host.select(B);
  assert.equal(plain.value,'');assert(open.hidden);assert.equal(prompt.value,'');
- prompt.value='同名 B 的独立主草稿';
+ prompt.value='同名 B 的独立主草稿';prompt.dispatchEvent(new Event('input'));
  await host.select(A);assert.equal(prompt.value,primary);
  assert.equal(host.separateEditor,null);assert.equal(plain.value,'');
  assert.equal(open.textContent,'继续写独立文字…');
@@ -144,7 +147,7 @@ const releaseGate=()=>{
  const stale=releaseGate();heldStatus=stale;
  const lookup=$('checkTurnReceipt').onclick();await stale.ready;
  assert(open.disabled);
- await host.select(B);prompt.value='另外一个同名会话的草稿';
+ await host.select(B);prompt.value='另外一个同名会话的草稿';prompt.dispatchEvent(new Event('input'));
  assert.equal(plain.value,'');
  await host.select(A);stale.release();await lookup;
  assert.equal(host.unacknowledgedTurns.get(A),unresolved);

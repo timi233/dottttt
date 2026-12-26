@@ -83,6 +83,27 @@ class ReturnControl(unittest.TestCase):
             gtk = CDLL("libgtk-3.so.0")
             hide = bind(gtk, "gtk_widget_hide", None, c_void_p)
             show = bind(gtk, "gtk_widget_show_all", None, c_void_p)
+            # Script only the IME event sequence: there is no mobile OS IME
+            # here. Scope paint and visibility changes use the real WebKit DOM
+            # and GTK window, followed by real requests and durable history.
+            def preedit(committed):
+                full_text = committed + "，明天去济南"
+                b.act("""(()=>{
+                    const e=q('draft'); window.activeIME=e;
+                    e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+                    e.value=%s;e.setSelectionRange(e.value.length-2,e.value.length);
+                    e.dispatchEvent(new InputEvent('input',
+                        {bubbles:true,inputType:'insertCompositionText',data:'济南',isComposing:true}));
+                })()""" % json.dumps(full_text))
+                b.expect("q('send').disabled", "preedit mistakenly showed the committed draft as sendable")
+                return full_text
+            def commit_preedit(value):
+                b.expect("q('draft')===activeIME&&q('draft').value==="+json.dumps(value)+
+                         "&&q('draft').selectionStart===q('draft').value.length-2"+
+                         "&&q('draft').selectionEnd===q('draft').value.length",
+                         "scope repaint replaced the user's in-progress Chinese composition")
+                b.act("activeIME.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'济南'}));"
+                      "delete window.activeIME")
             def leave():
                 hide(b.window)
                 b.expect("document.hidden&&lifecycle.at(-1)==='hidden'", "actual native window hidden")
@@ -98,9 +119,11 @@ class ReturnControl(unittest.TestCase):
                          "document.querySelector('#connection-title').textContent==='连接待重新核对'",
                          "backgrounded draft advertised fresh readiness")
 
+            original = preedit(original)
             before = routes()
             leave()
             enter()
+            commit_preedit(original)
             pending(original)
             self.assertEqual(routes(), before)  # No foreground preflight or polling.
             self.assertEqual(len(model()), 0)
@@ -159,9 +182,11 @@ class ReturnControl(unittest.TestCase):
             b.expect("!q('draft').disabled&&q('previousReply').textContent==="+json.dumps(_ANSWER),
                      "explicit foreground continuation")
             edit(followup)
+            followup = preedit(followup)
             before=routes()
             leave()
             enter()
+            commit_preedit(followup)
             pending(followup)
             b.expect("!q('previousReply').textContent", "old reply was kept as a draft reference")
             self.assertEqual(routes(),before)
@@ -236,6 +261,24 @@ class ReturnControl(unittest.TestCase):
             b.expect("q('draft').disabled&&!q('draft').value&&document.querySelector('#connection-title').textContent==='这条草稿没有发出'",
                      "late initial approval permitted a stale SEND")
             self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200),(BOOTSTRAP_ROUTE,403)])
+
+            # Disconnect must still scrub an uncommitted editor. A delayed
+            # IME completion from its detached node cannot seed a new link.
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            b.activate("#connection-action")
+            b.expect("!q('draft').disabled", "fresh link for explicit disconnect")
+            edit("Discard this local draft")
+            preedit("Discard this local draft")
+            before=routes()
+            b.activate("#connection-action")
+            b.expect("q('draft').disabled&&!q('draft').value&&!activeIME.value&&!activeIME.isConnected",
+                     "disconnect kept preedit or attached old editor")
+            b.activate("#connection-action")
+            b.expect("!q('draft').disabled&&!q('draft').value", "fresh empty editor")
+            b.act("activeIME.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'济南'}));"
+                  "delete window.activeIME")
+            b.expect("!q('draft').value&&q('send').disabled", "retired edit leaked into the fresh link")
+            self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)])
 
             with lock:
                 self.assertTrue(all(body=={} for route,_,body in seen if route==BOOTSTRAP_ROUTE))
