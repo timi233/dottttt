@@ -2922,6 +2922,7 @@ async function sendMessage(proposeFirst){
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
+ const sendFocus=document.activeElement;
  // Page-memory-only snapshot for the actual initial create wait. It is not
  // submitted, stored, rendered as a bubble, or used to recover a thread ID.
  if(!active)state.firstCreatePending={text};
@@ -2959,8 +2960,16 @@ async function sendMessage(proposeFirst){
    }
    if(result.status==='proposal'){
     if(result.proposal?.state!=='pending')throw Error('未收到待确认的提议。');
-    putProposal(id,result.proposal);if($('prompt').value===raw)$('prompt').value='';
-    $('proposalTitle').focus();reopenHistory(id);void loadProposals(id);return;
+    const unchanged=$('prompt').value===raw,focus=document.activeElement;
+    putProposal(id,result.proposal);
+    if(unchanged){
+     $('prompt').value='';
+     // An ordinary immediate submission moves focus to its review. A late
+     // receipt must not interrupt typing a different draft or another field.
+     if(focus===$('prompt')||focus===$('send')||
+        (focus===document.body&&(sendFocus===$('send')||sendFocus===document.body)))$('proposalTitle').focus();
+    }
+    reopenHistory(id);void loadProposals(id);return;
    }
    if(result.status!=='abstain')throw Error('本机未返回可识别的提议状态。');
    checking=false;

@@ -20,7 +20,7 @@
 #xlsxVerifiedCells th:first-child{width:6.2rem}
 #xlsxVerifiedCells td{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 #xlsxVerifiedCells tr:last-child>*{border-bottom:0}
-#sourceBody:focus-visible{outline:2px solid #21654d;outline-offset:2px}
+#result:focus-visible,#sourceBody:focus-visible{outline:2px solid #21654d;outline-offset:2px}
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
 #sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:6rem;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
 #sourceLineForm button{min-height:44px}#sourceLineStatus:empty{display:none}
@@ -112,7 +112,7 @@
 <label for="xlsxCitationCell">结果中的单元格</label><select id="xlsxCitationCell"></select>
 <button type="button" id="xlsxCitationOpen" class="secondary" aria-controls="sourcePreview" aria-expanded="false">核对原单元格</button>
 <button type="button" id="xlsxCitationOpenAll" class="secondary" aria-controls="sourcePreview" aria-expanded="false" hidden>核对全部引用</button>
-</div><pre id="result" hidden></pre>
+</div><pre id="result" role="region" aria-label="处理结果" tabindex="0" hidden></pre>
 <section id="chronologyFormatHelp" aria-labelledby="chronologyFormatTitle" hidden>
 <p id="chronologyFormatTitle">按原件整理字段再核对</p>
 <p class="muted wrap">可另存为 UTF-8 TXT、LOG 或普通 MD，每个非空行写一个「字段：值」。说明可省略，不参与排序。示例不是附件里的值：</p>

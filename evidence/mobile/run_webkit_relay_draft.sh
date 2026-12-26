@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
@@ -29,6 +30,7 @@ case "${1:-relay-draft}" in
   native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;
   current-ordinary-boundary) module=evidence.desktop.check_current_ordinary_storage_boundary ;;
   supplied-text-reader) module=test_macos_archive_supplied_text_view_candidate ;;
+  direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   slow-create-receipt) module=evidence.browser.check_slow_create_receipt_webkit ;;
