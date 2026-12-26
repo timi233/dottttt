@@ -37,6 +37,7 @@ case "${1:-relay-draft}" in
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
+  manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;
   slow-create-receipt) module=evidence.browser.check_slow_create_receipt_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac

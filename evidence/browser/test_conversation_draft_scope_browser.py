@@ -3,12 +3,14 @@ from http.client import RemoteDisconnected
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 from assistant_desktop import AssistantAPI, BASE, thread_path
+from evidence.browser.manual_create_fault import hold_create_reply
 from evidence.browser.test_keyboard_entry_browser import LostReplyProbe, lose_tracked_turn_reply
 from test_proposal_http import request
 from test_task_alerts import running_httpd
@@ -95,42 +97,33 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         self.prompt.fill("Unsent in B")
         name = "Synthetic scoped A"  # Existing names cannot be used to identify the new row.
         self.page.locator("#title").fill(name)
-        target = self.url + BASE + "/threads"
-        held = []
-
         button = self.page.locator("#newForm button")
-
-        def hold(route):
-            self.assertEqual(route.request.method, "POST")
-            held.append(route)
-            self.assertEqual(len(held), 1)
-            # Pending DOM is set before fetch dispatch. Exercise the fault only
-            # once this exact browser POST is intercepted and still unanswered.
-            expect(button).to_have_text("正在新建…")
-            expect(button).to_be_disabled()
-            expect(self.page.locator("#notice")).to_contain_text("收到确认后会切换")
-            expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
-            expect(self.prompt).to_have_value("Unsent in B")
-            self.assertTrue(route.fetch().ok)  # Actual SQLite write commits before loss.
-            if outcome == 'unavailable':
-                route.fulfill(status=503, json={"error": "Synthetic late 503"})
-            elif outcome == 'malformed':
-                route.fulfill(status=200, content_type="application/json", body="{")
-            elif outcome == 'old_row':
-                route.fulfill(status=200, json={"id": self.a, "title": name})
-            else:
-                self.assertEqual(outcome, 'disconnect')
-                route.abort()
-
-        self.page.route(target, hold)
-        button.click()
-        expect(self.page.locator("#notice")).to_contain_text("不要重复创建")
+        with hold_create_reply(self.service, name, self.a, outcome) as (release, phases):
+            button.click()
+            # Keep one five-second budget for *all* checks after the click.
+            # Never charge a second APIRequestContext POST to the UI gate.
+            deadline = monotonic() + 5
+            def remaining_ms():
+                left = int((deadline - monotonic()) * 1000)
+                self.assertGreater(left, 0, "manual create exceeded the original UI gate")
+                return left
+            try:
+                expect(button).to_have_text("正在新建…", timeout=remaining_ms())
+                expect(button).to_be_disabled(timeout=remaining_ms())
+                expect(self.page.locator("#notice")).to_contain_text("收到确认后会切换", timeout=remaining_ms())
+                expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B", timeout=remaining_ms())
+                expect(self.prompt).to_have_value("Unsent in B", timeout=remaining_ms())
+                release.set()
+                expect(self.page.locator("#notice")).to_contain_text("不要重复创建", timeout=remaining_ms())
+            except AssertionError as error:
+                error.add_note(f"Manual create socket phases: {phases!r}")
+                raise
+            self.assertEqual(phases, ["committed", outcome])
         expect(self.page.get_by_role("button", name=name, exact=True)).to_have_count(2)
         expect(button).to_be_enabled()
         expect(self.page.locator("#title")).to_have_value(name)
         expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped B")
         expect(self.prompt).to_have_value("Unsent in B")
-        self.assertEqual(len(held), 1)
         rows = self.api.request(BASE)["threads"]
         self.assertEqual(len(rows), 3)
         self.assertEqual(self.users(self.b), [])
