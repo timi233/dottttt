@@ -236,3 +236,84 @@ class CollectingCreationHTTPTests(TestCase):
             for key in (exact, manual):
                 self.assertEqual(api.outcome(port, key, "complete")["batch_id"], key)
             self.assertCountEqual([r["task_id"] for r in api.alerts(port)], [exact, manual])
+
+    def test_same_name_partial_uploads_remain_collecting_without_consumer_signals(self):
+        """Ordinary scheduler and HTTP server, including a dismissed task across exits."""
+        from test_task_alerts import TaskAlertsTests, running_httpd
+
+        db = Path(self.enterContext(TemporaryDirectory())) / "ordinary-word.sqlite"
+        api = TaskAlertsTests()
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
+        self.addCleanup(model.assert_not_called)
+
+        with running_httpd(db) as first:
+            port = first.server_port
+            earlier = api.new_task(port, expected=1)
+            api.upload(port, earlier)
+            result = api.outcome(port, earlier, "complete")["result"]
+            old_alert, = api.alerts(port)
+
+        with running_httpd(db) as second:
+            port = second.server_port
+            self.assertEqual(api.alerts(port), [old_alert])
+            api.request(port, "/api/assistant/alerts", {"id": old_alert["id"], "dismiss": True})
+            self.assertEqual(api.alerts(port), [])
+
+        with running_httpd(db) as service:
+            port, work = service.server_port, service.workbench
+            self.assertEqual(api.alerts(port), [])
+            self.assertEqual(api.outcome(port, earlier, "complete")["result"], result)
+            with (patch.object(work.wake, "set", wraps=work.wake.set) as wake,
+                  patch.object(work, "_process", wraps=work._process) as process):
+                for expected in (3, None):
+                    with self.subTest(expected=expected):
+                        before = wake.call_count
+                        key = api.new_task(port, QUERY, expected)
+                        path = "/api/tasks/" + key
+                        self.assertEqual(wake.call_count, before)
+
+                        for index, raw in enumerate(DOCS, 1):
+                            body = item("交接.docx", raw, index)
+                            row = api.request(port, path + "/files", body)
+                            queued = expected is not None and index == expected
+                            self.assertEqual((row["ready"], row["state"]),
+                                             (index, "queued" if queued else "collecting"))
+                            if not queued:
+                                # Same duplicate/rejected conflicting original cannot
+                                # enqueue or wake before the batch is complete.
+                                self.assertEqual(api.request(port, path + "/files", body), row)
+                                conflict = item("交接.docx", DOCS[(index + 1) % len(DOCS)], index)
+                                api.request(port, path + "/files", conflict, 400)
+                                with closing(sqlite3.connect(db)) as persisted:
+                                    self.assertEqual(persisted.execute(
+                                        "SELECT COUNT(*) FROM files WHERE batch_id=?", (key,)
+                                    ).fetchone(), (index,))
+                                    self.assertEqual(persisted.execute(
+                                        "SELECT COUNT(*) FROM outbox WHERE batch_id=?", (key,)
+                                    ).fetchone(), (0,))
+                                self.assertEqual(wake.call_count, before, "collector signalled consumer")
+                                self.assertFalse(any(a.args[0] == key for a in process.call_args_list))
+
+                        if expected is None:
+                            self.assertEqual(api.request(port, path + "/start", {})["state"], "queued")
+                        self.assertEqual(wake.call_count, before + 1)
+                        end = api.outcome(port, key, "complete")
+                        self.assertEqual(end["result"]["mode"], "literal-fields")
+                        self.assertEqual(end["result"]["files"], MANIFEST)
+                        self.assertEqual([(s["attachment"], s["paragraph"], s["quote"])
+                                          for s in end["result"]["word_citations"]["sources"]],
+                                         [(1, 2, "负责人：北组"), (2, 3, "负责人：南组"),
+                                          (3, 3, "负责人：南组")])
+                        # Preserve the existing positive duplicate receipt/wake
+                        # for an already queued/processed batch, without reprocessing.
+                        self.assertEqual(api.request(port, path + "/files",
+                                                     item("交接.docx", DOCS[2], 3)), end)
+                        self.assertEqual(wake.call_count, before + 2)
+                        self.assertEqual(api.outcome(port, key, "complete"), end)
+                        self.assertEqual(sum(a.args[0] == key for a in process.call_args_list), 1)
+                        self.assertEqual(sum(a["task_id"] == key for a in api.alerts(port)), 1)
+                        with closing(sqlite3.connect(db)) as persisted:
+                            self.assertEqual(persisted.execute(
+                                "SELECT COUNT(*) FROM outbox WHERE batch_id=?", (key,)
+                            ).fetchone(), (1,))
+                self.assertFalse(any(a["task_id"] == earlier for a in api.alerts(port)))

@@ -1311,8 +1311,14 @@ class Workbench:
             else:
                 text_file(name, b)
             # No collector can share a scope with another task, even across restarts.
-            self.core._receive_to_batch(scope, key, p.get("event_id"), p.get("filename"), b)
-            wake_after_unlock()
+            receipt = self.core._receive_to_batch(scope, key, p.get("event_id"), p.get("filename"), b)
+            # Incomplete durable uploads have no outbox entry to consume.
+            # Waking for them makes the consumer compete with the next
+            # upload for this workspace without any runnable work. Retain
+            # the signal for a newly sealed batch or a queued duplicate;
+            # manual start, receipt-lock ordering and idle checks are unchanged.
+            if receipt["state"] == "queued":
+                wake_after_unlock()
             return self.status(key)
 
     def start(self, key):

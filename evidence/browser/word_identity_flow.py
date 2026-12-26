@@ -4,6 +4,7 @@ from hashlib import sha256
 from playwright.sync_api import expect
 
 from evidence.office.docx_fixture import QUERY, document
+from evidence.browser.word_upload_observation import WordUploadObservation
 
 
 def exercise_same_name_identity(page, port):
@@ -30,8 +31,16 @@ def exercise_same_name_identity(page, port):
     expect(page.locator("#counts")).to_have_text("已就绪 0 / 3")
     expect(page.locator("#picker")).to_be_enabled()
     page.locator("#picker").set_input_files(inputs)
-    page.locator("#upload").click()
-    expect(page.locator("#state")).to_have_text("已完成")
+    # Keep the existing 5s gate and all original identity assertions. If
+    # it fails, distinguish no request, pending HTTP, returned receipts and
+    # a stale UI without a second read/write or any filenames in the log.
+    with WordUploadObservation(page, origin, batch).watch() as observation:
+        page.locator("#upload").click()
+        try:
+            expect(page.locator("#state")).to_have_text("已完成")
+        except AssertionError:
+            print("Word upload gate evidence: " + observation.report(), flush=True)
+            raise
     expect(page.locator("#hint")).to_have_text("原文字段核对 · 未调用模型")
     citations = page.locator("#wordCitationLinks")
     first = citations.get_by_role("button", name="查看附件 1 · 正文第 2 段", exact=True)
