@@ -1284,6 +1284,9 @@ class AssistantWindow:
                 button.configure(state="disabled")
         if key == "drafts":
             self._draft_new_button, self._preview_create_button = buttons[:2]
+            self._draft_decision_buttons = buttons[2:]
+            for button in self._draft_decision_buttons:
+                button.configure(state="disabled")
             self._draft_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._preview_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         box = self.tk.Listbox(frame, height=7, exportselection=False)
@@ -2223,6 +2226,7 @@ class AssistantWindow:
     def update_controls(self):
         self._sync_memory_create_controls()
         self._sync_draft_create_controls()
+        self._sync_draft_decision_controls(self.selected_record("drafts"))
         self._sync_preview_create_controls()
         self._refresh_word_save_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
@@ -2704,11 +2708,19 @@ class AssistantWindow:
                     label += "。不会自动重试。请先核对目标文件和目录权限。"
                 value = (f"操作：新建本机 Markdown 文件（不覆盖）\n标题：{row['title']}\n"
                          f"路径：{row['destination']}\n状态：{label}\n\n正文：\n{row['text']}")
-        if row and key == "drafts":
-            value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
+        draft_changed = False
+        if key == "drafts":
+            rendered = self._draft_review_key(row)
+            draft_changed = rendered != getattr(box, "_draft_review", None)
+            if draft_changed:
+                box._draft_review = rendered
+                box._draft_review_revision = getattr(box, "_draft_review_revision", 0) + 1
+            self._sync_draft_decision_controls(row)
+            if row:
+                value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
         # An unchanged seven-second poll should not jump back to the top
         # while the owner is reading a long preview.
-        if key not in ("actions", "memory") or detail.get("1.0", "end-1c") != value:
+        if draft_changed or key not in ("actions", "memory", "drafts") or detail.get("1.0", "end-1c") != value:
             detail.configure(state="normal")
             detail.delete("1.0", "end")
             detail.insert("end", value)
@@ -3429,6 +3441,8 @@ class AssistantWindow:
         def received(pair):
             self._ordinary_send_owner = None
             identifier, doc = pair
+            # The service receives trimmed text; only the exact editor snapshot
+            # may be cleared. A new line or indentation is already a draft edit.
             proposal_state = doc.get("status")
             if tracked:
                 self.unacknowledged_turns.pop(identifier, None)
@@ -3441,7 +3455,7 @@ class AssistantWindow:
                         self.write_history([])  # A first clarification created a conversation, not a message.
                     self.status.set(doc.get("message") or "请补充时间或下一步。")
                 else:
-                    if self.compose.get("1.0", "end-1c").strip() == text:
+                    if self.compose.get("1.0", "end-1c") == raw:
                         self.compose.delete("1.0", "end")
                     self.chat_proposals = [doc["proposal"]]
                     self.proposal_index = 0
@@ -3454,10 +3468,10 @@ class AssistantWindow:
             if self.chat_id == initial or self.chat_id == identifier:
                 self.chat_id = identifier
                 self.history_number += 1
-                if self.compose.get("1.0", "end-1c").strip() == text:
+                if self.compose.get("1.0", "end-1c") == raw:
                     self.compose.delete("1.0", "end")
                 self.write_history(doc.get("messages", []))
-            elif self.typed.get(initial, "").strip() == text:
+            elif self.typed.get(initial) == raw:
                 self.typed.pop(initial, None)
             if self.chat_id == identifier:
                 result_state = (doc.get("turn") or {}).get("state", "complete")
@@ -4689,13 +4703,45 @@ class AssistantWindow:
             self._sending_write = r["id"]
             self.fill_panel("actions")
 
+    @staticmethod
+    def _draft_review_key(row):
+        return tuple(row.get(k) for k in ("id", "text", "created_at", "state")) if row else None
+
+    def _sync_draft_decision_controls(self, row):
+        waiting = self._pending_draft_create
+        allowed = (row and row.get("state") == "pending" and "change-drafts" not in self.active
+                   and not (waiting and row["id"] == waiting[0]))
+        for button in self._draft_decision_buttons:
+            button.configure(state="normal" if allowed else "disabled")
+
     def approve(self, approved):
         from tkinter import messagebox
         r = self.require_selection("drafts")
-        if self._draft_action_allowed(r) and messagebox.askyesno(
-                "确认操作", ("批准" if approved else "拒绝") + f"这条草稿？\n\n{brief(row_text(r), 140)}",
-                parent=self.root) and self._draft_action_allowed(r):
-            self.mutate("drafts", {"id": row_id(r), "approve": approved})
+        if (not self._draft_action_allowed(r) or r.get("state") != "pending"
+                or "change-drafts" in self.active):
+            return
+        frame, _, box, _ = self.panels["drafts"]
+        reviewed = self._draft_review_key(r)
+        revision = getattr(box, "_draft_review_revision", 0)
+
+        def current():
+            return (self.tabs.select() == str(frame) and "change-drafts" not in self.active
+                    and getattr(box, "_draft_review_revision", 0) == revision
+                    and getattr(box, "_draft_review", None) == reviewed
+                    and self._draft_review_key(self.selected_record("drafts")) == reviewed
+                    and self._draft_action_allowed(r))
+
+        changed = "草稿预览已变更，未提交决定。请重新核对全文。"
+        if not current():
+            self.status.set(changed)
+            return
+        if not messagebox.askyesno("确认操作", ("批准" if approved else "拒绝") +
+                                    f"这条草稿？\n\n{brief(row_text(r), 140)}", parent=self.root):
+            return
+        if not current():
+            self.status.set(changed)
+            return
+        self.mutate("drafts", {"id": row_id(r), "approve": approved})
 
     def open_files(self):
         try:

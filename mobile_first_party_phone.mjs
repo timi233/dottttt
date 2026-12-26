@@ -238,7 +238,7 @@ function mountAttachmentPanel() {
   let poll = 0, expiry = 0;
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
   // A failed read keeps only an in-page pointer, never a proof or a field value.
-  let resultRetry = null, openingResult = false;
+  let resultRetry = null, openingResult = false, paintedDisclosure = null;
   const resultUI = Object.fromEntries(['result', 'result-title', 'open-result', 'result-status', 'result-fields']
     .map(name => [name, document.getElementById('attachment-' + name)]));
   const resultStatus = {'missing': '未找到精确匹配', 'ambiguous': '找到多处，无法唯一确定',
@@ -266,8 +266,13 @@ function mountAttachmentPanel() {
       ui.status.textContent = '电脑已收齐 ' + access.expected + ' 个附件。' + (retry ? '无需再次上传。' : visible
         ? '已授权查看本批次结果。' : '收齐不代表处理完成，电脑端可以查看任务状态。');
     }
-    fields.replaceChildren();
-    fields.hidden = true;
+    const shown = visible && !retry && disclosed && disclosed.generation === resultAccess?.generation
+      && performance.now() < disclosed.deadline;
+    if (!shown) {
+      paintedDisclosure = null;
+      fields.replaceChildren();
+      fields.hidden = true;
+    }
     if (!visible) {
       action.hidden = true;
       action.disabled = false;
@@ -276,8 +281,6 @@ function mountAttachmentPanel() {
       if (focused && !ui.panel.hidden) ui.status.focus({preventScroll: true});
       return;
     }
-    const shown = !retry && disclosed && disclosed.generation === resultAccess?.generation
-      && performance.now() < disclosed.deadline;
     action.hidden = !!shown;
     // Disabling a focused native button sends keyboard focus back to the
     // document. Keep this exact action focused during its pending read;
@@ -291,7 +294,10 @@ function mountAttachmentPanel() {
       ? '按原文字段核对，未调用模型。要看原文或导出，请在电脑上打开同一项任务（多附件工作台 → 任务记录）。展开「原始附件」后点「查看原文」，或点「下载结果与来源（Markdown）」。'
       : openingResult ? '正在核对授权…' : retry ? '结果暂未取回。连接恢复后点「重新查看结果」，只读取这一批的结果，不会重传附件。'
       : '只显示电脑授权的字段和来源位置。';
-    if (shown) {
+    // Replacing unchanged nodes collapses the browser's text selection while
+    // someone is copying a field. Only reuse nodes for the same live read;
+    // expiry, loss of access or a new grant still removes them above.
+    if (shown && paintedDisclosure !== disclosed) {
       fields.replaceChildren(...disclosed.fields.map(row => {
         const item = document.createElement('li');
         const label = item.appendChild(document.createElement('strong'));
@@ -305,6 +311,7 @@ function mountAttachmentPanel() {
         return item;
       }));
       fields.hidden = false;
+      paintedDisclosure = disclosed;
     }
   }
 

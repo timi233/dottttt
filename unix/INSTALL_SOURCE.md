@@ -27,7 +27,7 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 "$HOME/.dottttt-program/dottttt" run --db "/原资料目录/assistant.sqlite"
 ```
 
-普通运行打开的是可读写工作区。启动前检查现有主库或 SQLite 辅助文件的所有者读写权限位；缺少其中一项时拒绝，不为这次拒绝创建锁文件或更改权限。只读冷备份请保留原件，在 Linux 上使用下文的恢复命令，或在另一个私有目录准备已核对的可读写完整副本。
+普通运行打开的是可读写工作区。启动前检查现有主库或 SQLite 辅助文件的所有者读写权限位；缺少其中一项时拒绝，不为这次拒绝创建锁文件或更改权限。若主数据库缺失但还有 SQLite 辅助文件（包括正常退出后可能留下的服务锁文件），不会在原处新建空库。请保留所有文件，核对原资料路径；不要删锁文件来强行启动。只读冷备份请保留原件，在 Linux 上使用下文的恢复命令，或在另一个私有目录准备已核对的可读写完整副本。
 
 默认离线，服务只开在 `127.0.0.1:8765`。冲突时可明确另选 `--port 8766`；不接管占用端口的应用。关闭助理主窗口或按 Ctrl+C，退出这次启动的服务。不启动手机服务。
 
@@ -56,7 +56,7 @@ python3 -IB unix/install.py update --expect-source-sha256 "$expected"
 
 先确认只读查看备份目录，再按会话 ID 选择并确认写入。即使标题相同也不会合并。取消不写入；目标已存在则拒绝，不覆盖。成功不自动运行。需要续聊时用同一安装入口的 `run --db "/home/me/private-workspaces/recovered-weekend/assistant.sqlite"`。只取回所选聊天的文字，不带附件、审批、任务或设备授权。
 
-使用旧的固定入口时，`update` 不会替换入口本身。若安装入口的 `--help` 没有 `recover-chat`，先按下文从可信的新源码完成更新，再以 `python3 -IB unix/install.py recover-chat` 代替示例的第一段命令；仍只运行已安装且核验过的版本。旧版或回退版缺模块会拒绝。详细备份和目标要求见 [单会话恢复](RECOVER_SELECTED_CHAT.md)。系统 .deb/Arch 包及 macOS 不提供此命令。
+使用旧的固定入口时，`update` 不会替换入口本身。若安装入口的 `--help` 没有 `recover-chat`，先按下文从可信的新源码完成更新，再以 `python3 -IB unix/install.py recover-chat` 代替示例的第一段命令；仍只运行已安装且核验过的版本。旧版或回退版缺模块会拒绝。详细备份和目标要求见 [单会话恢复](RECOVER_SELECTED_CHAT.md)。较新的 Linux 安装包也提供 [取回聊天命令](../INSTALL_LINUX_PACKAGES.md#备份和卸载)；macOS 不提供此命令。
 
 ## 升级、回退、卸载
 

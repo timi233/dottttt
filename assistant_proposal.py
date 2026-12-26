@@ -45,6 +45,23 @@ REPORTED = re.compile(
     r"说(?!明|服|法|话|辞)|让我|让你|叫我|叫你|"
     r"(?:他|她|老板|主管|经理|客户|同事|对方)(?:刚才|刚|之前|在群里)?(?:要求|指示|写道|发来)")
 RECURRENCE = re.compile(r"每\s*(?:天|日|周|星期|月|年|隔|逢|次|[一二两三四五六七八九十0-9０-９]+\s*(?:分钟|小时))|定期|循环|反复|直到")
+# An explicit cadence clause is not reminder text. The scheduler only
+# supports a single instant. Do not turn this intent into one silent fire,
+# or reject an item merely because it names a biweekly report.
+CADENCE_CLAUSE = re.compile(
+    r"(?:^|[,，;；。]|此后|以后|之后|往后|后续)\s*(?:再\s*)?"
+    rf"(?:每\s*(?:{NUMBER}\s*个?\s*(?:工作日|天|日|周|星期|月|年)|个?\s*工作日)"
+    r"|隔\s*(?:天|日|周|月|年))\s*"
+    r"(?:(?:都\s*)?提醒我|(?:(?:(?:重复|提醒我?)\s*)?[一1１]次"
+    rf"|(?:{PERIOD.pattern})?\s*(?:{COLON.pattern}|{O_CLOCK.pattern}))?\s*(?=[,，;；。！？!?？]|$))")
+# The local chat parser is Chinese-only. Accept a standalone English
+# recurrence *qualifier* on an otherwise recognized request, not English
+# task prose, instructions or an expanded action vocabulary.
+EN_CADENCE_CLAUSE = re.compile(
+    r"(?:^|[,，;；。])\s*(?:(?:and\s+)?then\s+)?(?:repeat\s+)?every\s+"
+    r"(?:(?:other|[0-9]{1,3}|one|two|three|four|five|six|seven)\s+)?"
+    r"(?:(?:business|working)\s+)?(?:days?|weeks?|months?|years?|weekdays?)"
+    r"\s*(?=[,，;；。.！？!?？]|$)", re.I)
 OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|英国|美国|欧洲|当地|格林尼治)时间|"
                       r"时区|[东西][一二三四五六七八九十0-9]+区|GMT|UTC|PST|EST|CST|Z(?=\s|$)", re.I)
 UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
@@ -271,7 +288,7 @@ def propose(text, *, now, tz):
     head = FOLLOWUP.match(clean)
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):
-        if RECURRENCE.search(clean):
+        if RECURRENCE.search(clean) or CADENCE_CLAUSE.search(clean) or EN_CADENCE_CLAUSE.search(clean):
             return _clarify(kind, "recurring_not_supported")
         if OTHER_TZ.search(clean):
             return _clarify(kind, "timezone_not_supported")

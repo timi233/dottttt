@@ -162,9 +162,38 @@ class RetryTests(unittest.TestCase):
             b.expect(fields+".textContent.includes('本地-003') && document.activeElement.id==='attachment-result-title'", "confirmed read")
             self.assertEqual(count(READ), 2)
 
+            # A person selecting an exact value to copy must not lose the
+            # selection during an ordinary background refresh of this grant.
+            # No polling invocation or DOM rendering is mocked.
+            b.act("const p=document.querySelector('#attachment-result-fields p');"
+                  "const s=getSelection(),r=document.createRange();r.selectNodeContents(p);"
+                  "s.removeAllRanges();s.addRange(r)")
+            selected="getSelection().toString()==='本地-003'"
+            b.expect(selected, "selected displayed literal")
+            grants = count(GRANT)
+            end = monotonic()+13
+            while count(GRANT) == grants and monotonic() < end:
+                b.spin(.05)
+            self.assertGreater(count(GRANT), grants, "normal result-grant poll did not run")
+            b.expect(selected+" && "+fields+".contains(getSelection().anchorNode)",
+                     "background poll cleared the visible literal selection")
+            self.assertEqual((count(READ), count(UPLOAD), count(SEND_ROUTE)), (2, 1, 0))
+
+            # A replacement grant on the exact same batch cannot inherit old
+            # fields, a selection, or consent to read the new generation.
+            self.assertTrue(owner.revoke_result(phone, confirmed=True))
+            self.assertTrue(owner.grant_result(phone, confirmed=True))
+            b.act("window.dispatchEvent(new Event('focus'))")
+            b.expect(ordinary+" && !"+fields+".children.length && !getSelection().toString()",
+                     "new grant cleared selected field and requires another click")
+            self.assertEqual(count(READ), 2)
+
             # A reload discards fields/retry. Its bootstrap must never auto-read them.
+            b.act("document.documentElement.dataset.beforeResultReload='1'")
+            b.expect("document.documentElement.dataset.beforeResultReload==='1'", "old document marked")
             b.navigate(host.origin+"/mobile/chat/")
-            b.expect(ordinary+" && !"+fields+".children.length", "fresh page")
+            b.expect("!document.documentElement.dataset.beforeResultReload && "+ordinary
+                     +" && !"+fields+".children.length", "fresh page")
             self.assertEqual(count(READ), 2)
             set_drop(READ)
             b.activate("#attachment-open-result")

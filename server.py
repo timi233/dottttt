@@ -557,10 +557,13 @@ class Workbench:
                 saved_mode = saved.get("mode")
                 word_receipt = saved.get("mode") == "literal-fields" and "word_citations" in saved
                 xlsx_receipt = saved.get("mode") == "literal-fields" and "xlsx_citations" in saved
-                if saved.get("mode") in ("local-model", ATTACHMENT_WITHHELD_MODE) or word_receipt or xlsx_receipt:
-                    # Binding the projection to the Inbox's scoped and
-                    # ordered manifest also prevents a corrupt empty result
-                    # manifest from disguising a historical attachment draft.
+                check_sources = (saved_mode in ("local-model", ATTACHMENT_WITHHELD_MODE)
+                                 or word_receipt or xlsx_receipt
+                                 or row["feishu_scope"] is None and saved_mode in ("literal-fields", "offline"))
+                if check_sources:
+                    # Saved literal answers and excerpts also refer to the whole
+                    # ordered batch. A partial restore must not display the old
+                    # answer when the same task's export already refuses it.
                     manifest = [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
                     if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
                         raise ValueError("saved manifest mismatch")

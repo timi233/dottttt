@@ -233,6 +233,42 @@ class TestProposalHttp(unittest.TestCase):
                 released.execute("BEGIN IMMEDIATE")
                 released.rollback()
 
+    def test_interval_cadence_is_not_silently_saved_as_a_one_off_after_restart(self):
+        with TemporaryDirectory() as name:
+            db = Path(name) / "app.sqlite"
+            with local_app(db) as port:
+                key = self.call(port, BASE + "/threads", {"title":"周期核对"})["id"]
+                history = BASE + "/threads/" + key
+                route = history + "/proposals"
+                cases = (("明天上午九点提醒我核对清单，之后每两个工作日一次", "reminder"),
+                         ("提醒我明天上午九点核对清单，之后隔周一次", "reminder"),
+                         ("明天上午九点提醒我核对清单，往后每２天一次", "reminder"),
+                         ("明天上午九点提醒我核对清单，从那以后每个工作日上午九点", "reminder"),
+                         ("十分钟后提醒我核对清单, then repeat every other week.", "reminder"),
+                         ("记个跟进：清单；下一步核对结果；提醒时间：明天上午九点，以后每个工作日一次", "followup"))
+                for text, kind in cases:
+                    with self.subTest(text=text):
+                        result = self.call(port, route, {"text":text,"timezone":"+08:00"})
+                        self.assertEqual((result["status"], result.get("kind"), result.get("reason")),
+                                         ("clarify", kind, "recurring_not_supported"))
+                        self.assertNotIn("proposal", result)
+                self.assertEqual(self.call(port, route)["proposals"], [])
+                self.assertEqual(self.call(port, history)["messages"], [])
+                # This interval describes a report, not the reminder cadence.
+                one_time = "明天上午九点提醒我核对每两个工作日一次的汇总"
+                pending = self.call(port, route, {"text":one_time, "timezone":"+08:00"})["proposal"]
+                self.assertEqual(pending["payload"]["text"], "核对每两个工作日一次的汇总")
+                decision = {"id":pending["id"], "decision":"approve"}
+                approved = self.call(port, route, decision)["proposal"]
+            with local_app(db) as port:
+                self.assertEqual(self.call(port, route, decision)["proposal"], approved)
+                self.assertEqual(self.call(port, route)["proposals"], [approved])
+                self.assertEqual([m["text"] for m in self.call(port, history)["messages"]], [one_time])
+                state = self.call(port, BASE)
+                self.assertEqual([(r["id"], r["state"]) for r in state["reminders"]],
+                                 [(approved["receipt"]["target_id"], "scheduled")])
+                self.assertEqual((state["followups"], state["alerts"]), ([], []))
+
     def test_web_or_tk_can_resume_pending_and_decision_across_process_start(self):
         with TemporaryDirectory() as name:
             db = Path(name) / "app.sqlite"

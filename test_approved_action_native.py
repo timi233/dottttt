@@ -30,6 +30,7 @@ class DelayedPreviewAPI(desktop.AssistantAPI):
         self.deliver_new = Event()
         self.decisions = []
         self.creates = []
+        self.draft_decisions = []
         self.exact_reads = []
         self.create_fault = None
         self.read_fault = None
@@ -43,6 +44,8 @@ class DelayedPreviewAPI(desktop.AssistantAPI):
         return result
 
     def request(self, path, data=None):
+        if path == DRAFTS and data is not None and "approve" in data:
+            self.draft_decisions.append(data.copy())
         if path == ACTIONS and data is not None and "approve" in data:
             self.decisions.append(data.copy())
         creation = path == ACTIONS and data is not None and "title" in data
@@ -228,6 +231,73 @@ class NativeApprovalSelection(TestCase):
         self.assertEqual(done, [button_name])
         self.pump(lambda: not self.app.active)
 
+
+    def test_draft_review_changed_in_confirmation_never_decides_old_row(self):
+        self.panel("drafts")
+        first = self.app.selected_record("drafts")
+        other = self.local.request(DRAFTS, {"text": first["text"]})
+        self.app.refresh()
+        self.pump(lambda: len(self.app.snapshot["drafts"]) == 2 and not self.app.active)
+        box = self.app.panels["drafts"][2]
+        def select(ident):
+            i, = [i for i, row in enumerate(self.app.snapshot["drafts"]) if row["id"] == ident]
+            box.see(i)
+            self.root.update_idletasks()
+            _, y, _, height = box.bbox(i)
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                box.event_generate(event, x=5, y=y + height // 2)
+            self.root.update()
+            self.assertEqual(self.app.selected_record("drafts")["id"], ident)
+        yes = self.button("drafts", "批准所选")
+        no = self.button("drafts", "拒绝所选")
+        def choose_other_then_back(*args, **kwargs):
+            select(other["id"])
+            select(first["id"])  # equal text + same final selection is not uninterrupted review
+            return True
+        with patch("tkinter.messagebox.askyesno", side_effect=choose_other_then_back) as dialog:
+            yes.invoke()
+        dialog.assert_called_once()
+        self.pump(lambda: not self.app.active)
+        self.assertEqual(self.api.draft_decisions, [])
+        self.assertTrue(all(r["state"] == "pending" for r in self.local.request(desktop.BASE)["drafts"]))
+        # A real unchanged refresh is not a change in what was reviewed.
+        def poll_within_modal(*args, **kwargs):
+            self.app.refresh()
+            self.pump(lambda: not self.app.active)
+            return True
+        with patch("tkinter.messagebox.askyesno", side_effect=poll_within_modal):
+            no.invoke()
+        self.pump(lambda: not self.app.active and self.app.selected_record("drafts")["state"] == "rejected")
+        self.assertEqual(self.api.draft_decisions, [{"id": first["id"], "approve": False}])
+        self.assertEqual(self.local.request(DRAFTS + "/" + other["id"])["state"], "pending")
+        self.assertTrue(yes.instate(["disabled"]) and no.instate(["disabled"]))
+        with patch("tkinter.messagebox.askyesno", side_effect=AssertionError("already decided")):
+            yes.invoke()
+            no.invoke()
+        self.assertEqual(len(self.api.draft_decisions), 1)
+
+    def test_unchanged_draft_overview_preserves_reader_scroll_and_highlight(self):
+        self.panel("drafts")
+        text = "\n".join("正文第 %d 行" % i for i in range(120))
+        row = self.local.request(DRAFTS, {"text": text})
+        self.app.refresh()
+        self.pump(lambda: any(x["id"] == row["id"] for x in self.app.snapshot["drafts"]) and not self.app.active)
+        box, detail = self.app.panels["drafts"][2:]
+        index, = [i for i, value in enumerate(self.app.snapshot["drafts"]) if value["id"] == row["id"]]
+        box.selection_clear(0, "end")
+        box.selection_set(index)
+        box.event_generate("<<ListboxSelect>>")
+        self.root.update()
+        self.assertIn(text, detail.get("1.0", "end-1c"))
+        detail.yview("62.0")
+        detail.tag_add("sel", "62.0", "62.end")
+        self.root.update_idletasks()
+        before = detail.index("@0,0")
+        self.assertGreater(int(before.split(".")[0]), 40)
+        self.app.refresh()
+        self.pump(lambda: not self.app.active)
+        self.assertEqual(detail.index("@0,0"), before)
+        self.assertEqual(tuple(map(str, detail.tag_ranges("sel"))), ("62.0", detail.index("62.end")))
 
     def test_late_preview_changes_visible_selection_during_confirmation(self):
         new = self.start_new_preview()

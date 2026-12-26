@@ -100,6 +100,21 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(launcher._database(self.root/"new.sqlite"),self.root/"new.sqlite")
         self.assertEqual(list(self.root.iterdir()),[self.db])
 
+    def test_missing_primary_with_any_existing_companion_is_not_a_new_workspace(self):
+        with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
+            for suffix in ("-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",
+                           ".service-lock-wal", ".service-lock-shm"):
+                with self.subTest(suffix=suffix):
+                    companion = Path(str(self.db) + suffix)
+                    companion.write_bytes(b"retained companion")
+                    companion.chmod(0o600)
+                    code, note = self.run_preflight(self.db)
+                    self.assertEqual(code, 1)
+                    self.assertIn("未新建数据库", note)
+                    self.assertEqual(list(self.root.iterdir()), [companion])
+                    self.assertEqual(companion.read_bytes(), b"retained companion")
+                    companion.unlink()
+
     def test_owned_backend_storage_errors_use_fixed_advice_without_guessing_or_leaking(self):
         class PortUnavailable(Exception):
             pass

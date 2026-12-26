@@ -132,6 +132,38 @@ class InstallerTests(unittest.TestCase):
                 proc.kill()
                 proc.communicate(timeout=5)
 
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and
+                         all(os.getenv(k) for k in ("DOT_TEST_PARENT_NETNS", "DOT_TEST_PARENT_MNTNS")),
+                         "private X11 Linux acceptance namespace required")
+    def test_installed_missing_primary_does_not_show_a_new_empty_workspace(self):
+        for kind in ("net", "mnt"):
+            self.assertNotEqual(os.readlink("/proc/self/ns/" + kind),
+                                os.environ["DOT_TEST_PARENT_" + kind.upper() + "NS"])
+        self.check(self.source("install"))
+        with self.app(self.db) as port:
+            thread = query(port, BASE + "/threads", {"title": "Retained conversation"})
+            route = BASE + "/threads/" + thread["id"]
+            messages = query(port, route, {"text": "Synthetic retained note"})["messages"]
+        # Model an incomplete workspace using only our own closed fixture.
+        # Preserve the main intact and leave the real lock file as it was.
+        original = self.home / "retained-original.sqlite"
+        self.db.rename(original)
+        lock = Path(str(self.db) + ".service-lock")
+        self.assertEqual(set(self.data.iterdir()), {lock})
+        original_hash = sha256(original.read_bytes()).hexdigest()
+        retained = lock.stat(), lock.read_bytes()
+        denied = self.managed("run", "--db", self.db, "--port", "0")
+        self.check(denied, code=1, detail="未新建数据库")
+        self.assertNotIn("Local Assistant:", denied.stdout)
+        self.assertEqual(set(self.data.iterdir()), {lock})
+        self.assertEqual((lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes()),
+                         (retained[0].st_ino, retained[0].st_mtime_ns, retained[1]))
+        self.assertEqual(sha256(original.read_bytes()).hexdigest(), original_hash)
+        original.rename(self.db)
+        with self.app(self.db) as port:
+            self.assertEqual([row["id"] for row in query(port, BASE)["threads"]], [thread["id"]])
+            self.assertEqual(query(port, route)["messages"], messages)
+
     @unittest.skipUnless(sys.platform == "linux", "Linux recovery entry")
     def test_recovery_flags_tampered_install_and_display_failure_stay_closed(self):
         self.check(self.source("install"))

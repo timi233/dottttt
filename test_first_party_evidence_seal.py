@@ -30,8 +30,8 @@ class RestoredWorkbenchEvidence(TestCase):
             self.files.append(file)
         self.model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("no model")))
 
-    def _queued(self, instruction, expected):
-        original = self.root / "original.sqlite"
+    def _queued(self, instruction, expected, *, name="original"):
+        original = self.root / (name + ".sqlite")
         with patch("server.Workbench._claim", return_value=None), live(original) as port:
             api = LocalAPI(port)
             task = api.create(instruction, expected)["batch_id"]
@@ -81,6 +81,7 @@ class RestoredWorkbenchEvidence(TestCase):
             with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
                 conn.request("GET", api.path(task) + "/result.md")
                 res = conn.getresponse()
+                self.assertEqual(api.tasks(), [status])
                 if reads is not None:
                     reads.assert_not_called()
                 return status, res.status, res.read().decode()
@@ -115,4 +116,35 @@ class RestoredWorkbenchEvidence(TestCase):
         self.assertEqual((intact["state"], code), ("complete", 200))
         for i, price in enumerate((700, 550, 350), 1):
             self.assertIn(f"附件 {i}：{price} 元", intact["result"]["text"])
+        self.model.assert_not_called()
+
+    def test_cold_read_of_completed_result_keeps_original_selection_or_withholds(self):
+        # Full task is legitimately complete before copying. Equal names and
+        # equal counts cannot establish order; no new worker may rebuild it.
+        for index, (instruction, expected, mode) in enumerate((
+                ("哪份报价最低？", 3, "literal-fields"),
+                ("请整理这几份文件", None, "offline"))):
+            with self.subTest(mode=mode):
+                original, key = self._queued(instruction, expected, name=f"original-{index}")
+                settled, code, artifact = self._restore(original, key, f"settled-{index}")
+                self.assertEqual((settled["state"], settled["result"]["mode"], code),
+                                 ("complete", mode, 200))
+                completed = self.root / f"settled-{index}.sqlite"
+                for fault in ("lost", "order", "all-lost"):
+                    with self.subTest(fault=fault):
+                        name = f"damaged-{index}-{fault}"
+                        view, code, body = self._restore(completed, key, name, fault)
+                        self.assertEqual((view["state"], view["result"], code), ("failed", None, 409))
+                        self.assertIn("来源无法核对", view["error"])
+                        self.assertNotIn(settled["result"]["text"], body)
+                        # The read-time refusal does not rewrite the saved task or
+                        # queue a replacement attempt/notification.
+                        with closing(sqlite3.connect(self.root / (name + ".sqlite"))) as db:
+                            outcome, saved = db.execute(
+                                "SELECT outcome,result FROM workbench_tasks WHERE id=?", (key,)).fetchone()
+                            self.assertEqual((outcome, json.loads(saved)), ("complete", settled["result"]))
+                            for table in ("workbench_tasks", "outbox", "assistant_task_alerts"):
+                                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (1,))
+                restored, code, body = self._restore(completed, key, f"intact-{index}")
+                self.assertEqual((restored["result"], code, body), (settled["result"], 200, artifact))
         self.model.assert_not_called()

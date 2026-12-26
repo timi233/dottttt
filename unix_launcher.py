@@ -30,6 +30,7 @@ def _database(value):
     db = parent / path.name
     # SQLite may open these existing side files before its first transaction.
     # Do not follow links or open somebody else's file as part of the profile.
+    has_main = has_companion = False
     for suffix in ("", "-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",
                    ".service-lock-wal", ".service-lock-shm"):
         try:
@@ -47,6 +48,15 @@ def _database(value):
         # altering permissions, companion files or the absent/new-file path.
         if entry.st_mode & 0o600 != 0o600:
             raise ValueError("工作区文件未同时允许当前账号读取和写入。未启动服务；请保留原件，在另一私有目录准备可读写的完整副本再打开。")
+        if suffix:
+            has_companion = True
+        else:
+            has_main = True
+    # A clean close can leave just the service-lock database. If its primary
+    # has since disappeared, treating the old path as a fresh workspace makes
+    # the prior conversation appear lost. Preserve every file for recovery.
+    if not has_main and has_companion:
+        raise ValueError("找不到工作区主数据库，但仍有辅助文件。未新建数据库；请保留所有文件，核对原数据库路径或在另一私有目录准备完整备份副本。")
     return db
 
 

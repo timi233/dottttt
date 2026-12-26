@@ -198,6 +198,90 @@ class NativeTurnReceiptTests(unittest.TestCase):
     def test_manual_receipt_read_does_not_apply_across_thread_switch_and_return(self):
         self.manual_check(switch=True)
 
+    def direct_draft(self, *, switch=False, preview=False, edit=True):
+        """A returned success settles the submitted text, not subsequent editor input."""
+        import tkinter as tk
+        tmp = self.enterContext(TemporaryDirectory(prefix="native-direct-draft-"))
+        port = self.enterContext(running_service(Path(tmp) / "assistant.sqlite"))
+        client = AssistantAPI(port)
+        other, original = [client.request(BASE + "/threads", {"title": name})["id"]
+                           for name in ("其他会话", "原会话")]
+        ident = thread_path(original)
+        prompt = "记个跟进：合成记录；下一步：整理笔记" if preview else PROMPT
+        raw = "  " + prompt + "  "
+        revised = raw + "\n    "
+        held, release = Event(), Event()
+        writes = []
+        class HoldDirectReceipt(AssistantAPI):
+            def request(self, path, data=None, **kwargs):
+                reply = super().request(path, data, **kwargs)
+                if data is not None and path == ident + "/proposals":
+                    writes.append((path, reply["status"]))
+                    if preview:
+                        self.wait_after_commit()
+                return reply
+
+            def chat_post(self, path, data):
+                reply = super().chat_post(path, data)
+                writes.append((path, data["text"]))
+                self.wait_after_commit()
+                return reply
+
+            @staticmethod
+            def wait_after_commit():
+                held.set()
+                if not release.wait(8):
+                    raise AssertionError("native fixture did not release the real reply")
+
+        root = tk.Tk()
+        self.addCleanup(self.close_tk, root)
+        self.addCleanup(release.set)
+        app = AssistantWindow(root, HoldDirectReceipt(port))
+        self.wait_tk(root, lambda: app.chat_id == original and not app.active)
+        def select(tid):
+            i = next(i for i, row in enumerate(app.thread_rows) if row["id"] == tid)
+            app.threads.selection_clear(0, "end")
+            app.threads.selection_set(i)
+            app.threads.event_generate("<<ListboxSelect>>")
+            self.wait_tk(root, lambda: app.chat_id == tid)
+        app.proposal_timezone.set("UTC")
+        app.compose.insert("1.0", raw)
+        app.send_button.invoke()
+        self.wait_tk(root, held.is_set)
+        if edit:
+            app.compose.insert("end-1c", "\n    ")
+            self.assertEqual(app.compose.get("1.0", "end-1c"), revised)
+        if switch:
+            select(other)
+            app.compose.insert("1.0", "另一条尚未发送的文字")
+        release.set()
+        self.wait_tk(root, lambda: not app.active)
+        if switch:
+            self.assertEqual(app.compose.get("1.0", "end-1c"), "另一条尚未发送的文字")
+            select(original)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), revised if edit else "")
+        self.wait_tk(root, lambda: not app.active)
+        messages = client.request(ident)["messages"]
+        self.assertEqual([row["text"] for row in messages if row["role"] == "user"], [prompt])
+        if preview:
+            self.assertEqual([row["state"] for row in app.chat_proposals], ["pending"])
+            self.assertEqual(client.request(BASE)["followups"], [])
+        self.assertEqual(writes, ([(ident + "/proposals", "proposal")] if preview else
+                         [(ident + "/proposals", "abstain"), (ident + "/turns", prompt)]))
+        self.assertEqual(client.request(thread_path(other))["messages"], [])
+
+    def test_direct_send_receipt_preserves_newline_and_indent_in_visible_editor(self):
+        self.direct_draft()
+
+    def test_direct_send_receipt_preserves_newline_and_indent_in_parked_editor(self):
+        self.direct_draft(switch=True)
+
+    def test_direct_proposal_receipt_preserves_newline_and_indent(self):
+        self.direct_draft(preview=True)
+
+    def test_direct_send_receipt_still_clears_original_exact_raw_draft(self):
+        self.direct_draft(edit=False)
+
     def test_explicit_retry_is_still_scoped_after_sending_in_another_conversation(self):
         import tkinter as tk
 
