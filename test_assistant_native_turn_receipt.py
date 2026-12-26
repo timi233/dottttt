@@ -119,6 +119,42 @@ class NativeTurnReceiptTests(unittest.TestCase):
             sleep(.015)
         self.fail("native composer receipt did not settle")
 
+    def test_calendar_preview_visible_in_composer_without_saving_or_scheduling(self):
+        import tkinter as tk
+        tmp = self.enterContext(TemporaryDirectory(prefix="native-preview-"))
+        port = self.enterContext(running_service(Path(tmp) / "assistant.sqlite"))
+        api = AssistantAPI(port)
+        key = api.request(BASE + "/threads", {"title": "日历预览"})["id"]
+        root = tk.Tk()
+        self.addCleanup(self.close_tk, root)
+        app = AssistantWindow(root, api)
+        self.wait_tk(root, lambda: app.chat_id == key and
+                     app.snapshot.get("turn_resume_enabled") is True and not app.active)
+        app.proposal_timezone.set("+08:00")
+        query = "预览每周一 09:00 的提醒日期"
+        app.compose.insert("1.0", query)
+        app.send_button.invoke()
+        self.wait_tk(root, lambda: "未安排提醒" in app.status.get() and not app.active)
+        # Inspect the mapped widget, not just the backing result dictionary.
+        def visible_label(widget):
+            if widget.winfo_class() == "TLabel" and widget.winfo_ismapped():
+                if str(widget.cget("textvariable")) == str(app.status):
+                    return str(widget.cget("text"))
+            for child in widget.winfo_children():
+                label = visible_label(child)
+                if label is not None:
+                    return label
+            return None
+        text = visible_label(root)
+        self.assertIsNotNone(text)
+        self.assertEqual(text.count("09:00+08:00"), 3)
+        self.assertIn("未安排提醒", text)
+        self.assertIn("单独确认", text)
+        self.assertEqual(app.compose.get("1.0", "end-1c"), query)
+        self.assertEqual(api.request(thread_path(key))["messages"], [])
+        self.assertEqual(api.request(thread_path(key) + "/proposals")["proposals"], [])
+        self.assertEqual(api.request(BASE)["reminders"], [])
+
     def test_mismatched_read_cannot_consume_unsaved_text(self):
         self.exercise("wrong-status")
 

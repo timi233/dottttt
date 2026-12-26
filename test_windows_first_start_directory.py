@@ -120,6 +120,88 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
         self.assertEqual([(v["id"], v["title"]) for v in observed],
                          [(created[0]["id"], "fixture-original-thread")])
 
+    def test_readonly_primary_refuses_before_adding_a_lease_and_writable_copy_resumes(self):
+        # Exercise the ordinary entry + real HTTP/SQLite, not just the path helper.
+        # Use wholly separate synthetic profiles for the original, cold read-only
+        # backup and explicitly prepared working copy.
+        profile = self.vendor.parent
+        with socket.socket() as probe:
+            args = ["--port", str(exclusive(probe))]
+        created = []
+        def create(port, web, **_settings):
+            created.append(launcher.AssistantAPI(port).request(
+                "/api/assistant/threads", {"title": "synthetic read-only backup"}))
+        self.gui.side_effect = create
+        self.assertEqual(launcher.main(args), 0)
+        db = self.data / "assistant.sqlite"
+        cold_profile = profile / "cold"
+        cold_data = cold_profile / "Dottttt" / "data"
+        cold_data.mkdir(parents=True)
+        cold = cold_data / db.name
+        original = db.read_bytes()
+        cold.write_bytes(original)
+        cold.chmod(stat.S_IREAD)
+        try:
+            meta = cold.stat()
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(cold_profile)}):
+                # Wrap, don't stub, so a regression also exercises lease creation.
+                with patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+                    self.assertEqual(launcher.main(args), 1)
+                    backend.assert_not_called()
+            self.assertEqual(self.gui.call_count, 1)
+            self.assertEqual(self.dialog.call_args.args[0], "Dottttt · 本机数据文件只读")
+            self.assertIn("完整副本", self.dialog.call_args.args[1])
+            self.assertNotIn(str(cold), self.dialog.call_args.args[1])
+            self.assertEqual(set(cold_data.iterdir()), {cold})
+            self.assertEqual(cold.read_bytes(), original)
+            self.assertEqual((cold.stat().st_mode, cold.stat().st_mtime_ns), (meta.st_mode, meta.st_mtime_ns))
+            work_profile = profile / "working-copy"
+            work_data = work_profile / "Dottttt" / "data"
+            work_data.mkdir(parents=True)
+            (work_data / db.name).write_bytes(cold.read_bytes())
+            observed = []
+            def read(port, web, **_settings):
+                observed.extend(launcher.AssistantAPI(port).request("/api/assistant")["threads"])
+            self.gui.side_effect = read
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(work_profile)}):
+                self.assertEqual(launcher.main(args), 0)
+            self.assertEqual([(r["id"], r["title"]) for r in observed],
+                             [(created[0]["id"], "synthetic read-only backup")])
+            self.dialog.assert_called_once()
+            self.assertEqual(set(cold_data.iterdir()), {cold})
+        finally:
+            # Fixture cleanup on Windows; the launcher may not change permissions.
+            cold.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+    def test_explicit_windows_readonly_attribute_refuses_each_known_leaf(self):
+        # Portable stat contract only. No ACL/handle-custody inference.
+        self.data.mkdir(parents=True)
+        primary = self.data / "assistant.sqlite"
+        self._make_unrelated_database(primary)
+        lstat = Path.lstat
+        for suffix in ("", ".service-lock", "-wal", "-shm", "-journal",
+                       ".service-lock-wal", ".service-lock-shm", ".service-lock-journal"):
+            leaf = self.data / (primary.name + suffix)
+            if suffix:
+                leaf.touch()
+            with self.subTest(suffix=suffix):
+                def marked(path, *args, **kw):
+                    value = lstat(path, *args, **kw)
+                    if path != leaf:
+                        return value
+                    return SimpleNamespace(st_mode=value.st_mode | stat.S_IWRITE,
+                                           st_nlink=value.st_nlink, st_size=value.st_size,
+                                           st_file_attributes=stat.FILE_ATTRIBUTE_READONLY)
+                try:
+                    with patch.object(Path, "lstat", marked), patch.object(launcher, "Backend") as backend:
+                        self.assertEqual(launcher.main(["--port", "8765"]), 1)
+                        backend.assert_not_called()
+                    self.assertEqual(self.dialog.call_args.args[0], "Dottttt · 本机数据文件只读")
+                    self.assertIn("相关文件" if suffix else "主数据库", self.dialog.call_args.args[1])
+                finally:
+                    if suffix:
+                        leaf.unlink()  # Only this synthetic fixture.
+
     def test_empty_main_alone_is_not_initialized_or_called_missing(self):
         # An interrupted first launch and a partial restore both look like
         # this; neither observation authorizes replacing an existing file.

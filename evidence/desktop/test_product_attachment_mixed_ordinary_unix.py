@@ -415,6 +415,56 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertNotIn(inner,"\n".join(db.iterdump()))
 
+    def check_counted_field_owner(self, *, typed, use_spare):
+        # Independent same-value decoys: bytes and candidate token really
+        # match in EVERY file, but a spare label is not the requested field.
+        key, value = "Primary stencil", "Larch 82"
+        self.question = ('What is "Primary stencil" across all three attachments?' if typed
+                         else '这三份附件的「Primary stencil」是什么？')
+        self.ordinary_mode = None if typed else "literal-fields"
+        text = f"{key}: {value}\nSpare stencil: {value}\n"
+        if typed:
+            from test_attachment_typed_field import cols
+            grid = cols(1, "Field", "Value") + cols(4, key, value) + cols(8, "Spare stencil", value)
+            self.stage_files((("kit.txt", text.encode(), []), ("kit.docx", document(*text.splitlines()), []),
+                              ("kit.xlsx", packed(parts(sheet(grid))), [])))
+            locs = [line(1), paragraph(1), cell("项目", "B8" if use_spare else "B4")]
+            refs = [{"slot": i, "locator": loc} for i, loc in enumerate(locs, 1)]
+        else:
+            self.stage_files(tuple(("kit.txt", (text + f"Tray: {i}\n").encode(), []) for i in range(3)))
+            refs = [{"slot": i, "line": 2 if use_spare and i == 3 else 1} for i in range(1, 4)]
+        inner = json.dumps({"status": "answer", "claims": [{"value": value, "citations": refs}]})
+        self.response.write_text(json.dumps({"model": MODEL, "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": inner}}]}), encoding="utf-8")
+
+        def visible(app):
+            entry = app._product_attachment_entry
+            text = entry.reader.get("1.0", "end-1c")
+            if "正在本机" in text:
+                return False
+            if use_spare:
+                self.assertIn("无法用本次原件核实其依据", text)
+                self.assertNotIn(value, text)
+            else:
+                self.assertIn(f"原文记录的值为「{value}」", text)
+                self.assertIn(f"3 份原件的字段「{key}」", text)
+            self.assertNotIn(inner, text)
+            self.assertFalse(entry.allow_button.winfo_ismapped())
+            self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            return True
+        self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, visible)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.attempts(), [(self.task, "withheld" if use_spare else "received")])
+
+    def test_natural_counted_text_rejects_right_value_from_wrong_label(self):
+        self.check_counted_field_owner(typed=False, use_spare=True)
+
+    def test_natural_counted_mixed_rejects_right_value_from_wrong_cell(self):
+        self.check_counted_field_owner(typed=True, use_spare=True)
+
+    def test_natural_counted_mixed_accepts_complete_exact_field_evidence(self):
+        self.check_counted_field_owner(typed=True, use_spare=False)
+
     def test_exact_text_field_rejects_wrong_entity_and_incomplete_source_set(self):
         self.check_rejected_grounding(typed=False)
 

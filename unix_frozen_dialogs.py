@@ -60,6 +60,7 @@ def _show(title, message, footnote="", *, location=None):
     first_run = location is not None
     accepted = False
     shown = False
+    focus_idle = None
     try:
         root.withdraw()
         root.title(title + " · 小蛙")
@@ -124,17 +125,67 @@ def _show(title, message, footnote="", *, location=None):
         root.bind("<Return>", on_return)
         root.update_idletasks()
         height = root.winfo_reqheight()
+        available = max(1, screen_h - 48)  # Leave room for the window decorations.
+        if height > available:
+            # Keep the decision reachable. Do not shorten the path or recovery
+            # advice: all of it stays selectable and scrollable in one reader.
+            actions.pack_forget()
+            for child in body.winfo_children():
+                if child is not actions:
+                    child.destroy()
+            for button in actions.winfo_children():
+                button.configure(width=0)
+            actions.pack(side="bottom", fill="x", pady=(8, 0))
+            pane = ttk.Frame(body)
+            pane.pack(fill="both", expand=True)
+            reader = tk.Text(pane, name="launch_details", width=1, height=1, wrap="char",
+                             font="TkDefaultFont", padx=4, borderwidth=1, relief="groove",
+                             takefocus=True)
+            bar = ttk.Scrollbar(pane, orient="vertical", command=reader.yview)
+            reader.configure(yscrollcommand=bar.set)
+            bar.pack(side="right", fill="y")
+            reader.pack(fill="both", expand=True)
+            reader.tag_configure("heading", font=heading)
+            reader.tag_configure("path", font="TkFixedFont")
+            reader.insert("end", "小蛙 · 本地助理\n")
+            reader.insert("end", title, "heading")
+            reader.insert("end", "\n\n" + message)
+            if first_run:
+                reader.insert("end", "\n\n保存位置\n")
+                reader.insert("end", location, "path")
+                reader.insert("end", "\n\n" + footnote)
+            reader.configure(state="disabled")
+            # Class bindings for Text can consume traversal/Return. Let users
+            # read with the keyboard, then leave the reader without confirming.
+            def reader_key(event):
+                if event.keysym in ("Prior", "Next"):
+                    reader.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
+                elif event.keysym in ("Home", "End"):
+                    reader.yview_moveto(0 if event.keysym == "Home" else 1)
+                else:
+                    backwards = event.keysym == "ISO_Left_Tab" or event.state & 1
+                    (reader.tk_focusPrev() if backwards else reader.tk_focusNext()).focus_set()
+                return "break"
+
+            for key in ("<Prior>", "<Next>", "<Home>", "<End>", "<Tab>", "<Shift-Tab>"):
+                reader.bind(key, reader_key)
+            if root.tk.call("tk", "windowingsystem") == "x11":
+                reader.bind("<ISO_Left_Tab>", reader_key)
+            reader.bind("<Return>", on_return)
+            height = available
         left, top = max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 3)
         root.geometry(f"{width}x{height}+{left}+{top}")
         root.resizable(False, False)
         root.deiconify()
-        root.after_idle(cancel.focus_set)
+        focus_idle = root.after_idle(cancel.focus_set)
         shown = True
         root.mainloop()
     except (tk.TclError, OSError, RuntimeError):
         return None
     finally:
         try:
+            if focus_idle is not None:
+                root.after_cancel(focus_idle)
             root.destroy()
         except tk.TclError:
             pass

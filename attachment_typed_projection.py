@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 
-from attachment_model_projection import _exact_owner_field, _excerpt_card, _reserve_span, _whole
+from attachment_model_projection import _owner_field_scope, _excerpt_card, _reserve_span, _whole
 from attachment_typed_field import verify_typed_field_selection
 from attachment_typed_sources import TextLine, WordParagraph, XlsxCell, pack_sources
 
@@ -157,6 +157,8 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
         sources = pack_sources(originals, sealed_manifest=sealed_manifest)
         scope = sha256(json.dumps(["typed-unit-v1", question_sha256, sealed_manifest],
                                   ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+        owner_scope = _owner_field_scope(q)
+        _check(owner_scope is None or owner_scope.source_count in (None, len(sources)))
         if status == "missing":
             _check(not claims)
             return TypedProjection("candidate_insufficient",
@@ -204,13 +206,12 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
         rows = [(key, unit) for key, unit in units.items() if key in cited]
         _check(sum(len(unit.literal.encode()) for _, unit in rows) <= _MAX_QUOTED)
         quotes = [_source_quote(key, unit) for key, unit in rows]
-        field = _exact_owner_field(q)
-        if field is not None:
+        if owner_scope is not None:
             # Ordinary open-ended replies remain excerpts. Only an exact
             # owner-specified field, one answer claim and a complete proof
             # using the offline field reader can cross the agreement gate.
             _check(status == "answer" and len(selections) == 1)
-            agreed = verify_typed_field_selection(field, sources, originals, selections[0][0], cited)
+            agreed = verify_typed_field_selection(owner_scope.field, sources, originals, selections[0][0], cited)
             _check(agreed is not None)
             return TypedProjection("literal_field_agreement", "\n".join([agreed, *quotes]), scope, tuple(groups))
         # A matching value in a cell/paragraph cannot establish which entity,

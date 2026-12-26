@@ -148,6 +148,48 @@ class ProposalTests(unittest.TestCase):
         self.reminder("30分钟后提醒我核对回执", "核对回执", "2026-11-01T06:15:00+00:00",
                       tz=eastern, now=evening)
 
+    def test_readonly_calendar_preview_shows_three_future_local_dates(self):
+        at = datetime(2028, 2, 25, 9, 0, tzinfo=CHINA)  # Friday; exact due is not future
+        cases = {
+            "预览每天 09:00 的提醒日期": ("2028-02-26", "2028-02-27", "2028-02-28"),
+            "预览每周一到周五 上午九点的提醒日期": ("2028-02-28", "2028-02-29", "2028-03-01"),
+            "请预览每周五 09:00 的提醒日期": ("2028-03-03", "2028-03-10", "2028-03-17"),
+        }
+        for text, dates in cases.items():
+            with self.subTest(text=text):
+                result = propose(text, now=at, tz=CHINA)
+                self.assertEqual((result['status'], result.get('reason')), ('clarify', 'recurrence_date_preview'))
+                self.assertEqual(result['message'].count('+08:00'), 3)
+                for date in dates:
+                    self.assertIn(date + ' 09:00+08:00', result['message'])
+                self.assertIn('未安排提醒', result['message'])
+                self.assertNotIn('payload', result)
+        # Don't resolve holidays, date ranges, ambiguous times or other zones.
+        for text in ('预览每个工作日 09:00 的提醒日期', '预览每周一北京时间 09:00 的提醒日期',
+                     '预览每天九点的提醒日期', '预览每天09:00或10:00的提醒日期',
+                     '预览每周五 09:00 除节假日的提醒日期'):
+            with self.subTest(text=text):
+                answer = propose(text, now=at, tz=CHINA)
+                self.assertEqual(answer['status'], 'clarify')
+                self.assertNotEqual(answer['reason'], 'recurrence_date_preview')
+                self.assertNotIn('+08:00', answer['message'])
+        self.clarify("每周五09:00提醒我核对清单", "recurring_not_supported", now=at)
+        self.assertEqual(propose("不要预览每天 09:00 的提醒日期", now=at, tz=CHINA)['status'], 'abstain')
+
+    def test_calendar_preview_never_guesses_or_skips_dst_gap_or_fold(self):
+        try:
+            eastern = ZoneInfo("America/New_York")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA database not installed")
+        for text, now in (("预览每天 02:30 的提醒日期", datetime(2027, 3, 12, 12, tzinfo=eastern)),
+                          ("预览每周日 01:30 的提醒日期", datetime(2027, 11, 5, 12, tzinfo=eastern))):
+            self.clarify(text, "local_clock_gap_or_fold", now=now, tz=eastern)
+        now = datetime(2027, 3, 12, 12, tzinfo=eastern)
+        preview = propose("预览每天 09:30 的提醒日期", now=now, tz=eastern)
+        self.assertIn("2027-03-13 09:30-05:00", preview["message"])
+        self.assertIn("2027-03-14 09:30-04:00", preview["message"])
+        self.assertIn("2027-03-15 09:30-04:00", preview["message"])
+
     def test_requires_explicit_aware_reference_clock(self):
         with self.assertRaises(ValueError):
             propose("明天9:00提醒我核对进度", now=NOW.replace(tzinfo=None), tz=CHINA)

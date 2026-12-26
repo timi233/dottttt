@@ -173,6 +173,26 @@ class MobilePairingDialogTests(unittest.TestCase):
         self.panel.destroy()
         self.assertEqual(variable.get(), "")
 
+    def test_device_rows_keep_identity_only_across_verified_snapshots(self):
+        first = self._phone()
+        original = self.panel._device_buttons[first.device_id]
+        second = self._phone()
+        # Adding a peer must not invalidate the existing native control.
+        self.assertIs(self.panel._device_buttons[first.device_id], original)
+        # A failed owner read is not a verified list: leave no stale actions
+        # or labels. Recovery must create fresh controls rather than reuse one.
+        with patch.object(self.panel._controller, "snapshot", side_effect=OSError):
+            self.assertFalse(self.panel._refresh())
+        self.assertFalse(original.winfo_exists())
+        self.assertEqual(self.panel._device_buttons, {})
+        self.assertEqual([child.cget("text") for child in self.panel._device_frame.pack_slaves()],
+                         ["设备列表暂不可用"])
+        self.assertTrue(self.panel._refresh())
+        self.assertIsNot(self.panel._device_buttons[first.device_id], original)
+        self.assertEqual(set(self.panel._device_buttons), {first.device_id, second.device_id})
+        self.assertEqual(self.panel._device_frame.pack_slaves(),
+                         [self.panel._device_buttons[device].master for device in self._store().devices()])
+
     def test_precise_offline_revoke_and_revoke_all_cancel_outstanding_invite(self):
         first, second = self._phone(), self._phone()
         self.ready = False

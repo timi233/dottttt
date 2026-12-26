@@ -24,6 +24,7 @@ case "${1:-relay-draft}" in
   fresh-followup) module=evidence.mobile.test_fresh_followup_webkit ;;
   first-draft-return) module=evidence.mobile.test_first_draft_return_webkit ;;
   pair-recovery-navigation) module=evidence.mobile.test_pair_recovery_navigation_webkit ;;
+  paired-device-keyboard) module=evidence.mobile.test_paired_device_keyboard_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;

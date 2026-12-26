@@ -896,6 +896,18 @@ def _check_ordinary_database_companions(data):
         if info.st_nlink != 1:
             raise incomplete(label + "无法核对为单一硬链接的常规文件。")
 
+    def require_not_marked_readonly(info, label):
+        # The ordinary service opens a writer even to revisit a chat. A
+        # visibly read-only backup must not acquire a new lease. This is not
+        # a positive writability check (the user's effective ACL is unknown).
+        if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
+                or not info.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)):
+            raise StartupFailure(
+                "Dottttt · 本机数据文件只读",
+                label + "标记为只读。未启动服务，也未创建服务锁或更改文件属性。"
+                "请保留原件，确认服务已退出后，在新的私有位置准备可读写的完整副本，再核对恢复位置。"
+                "不要删除锁文件或数据库日志。")
+
     try:
         try:
             primary = (data / "assistant.sqlite").lstat()
@@ -907,6 +919,7 @@ def _check_ordinary_database_companions(data):
             # initialization turn a partial restore into an empty workbench.
             if primary.st_size == 0:
                 raise incomplete("主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。")
+            require_not_marked_readonly(primary, "主数据库")
         # The service lease itself uses SQLite and may also have companions.
         # Regular files (including a zero-byte lease or live rollback
         # journal) are not damage. Leave their contents and recovery to SQLite.
@@ -919,6 +932,7 @@ def _check_ordinary_database_companions(data):
             if primary is None:
                 raise incomplete("找不到主数据库，但仍有相关文件。这也可能是上次启动未完成，不代表会话已丢失。")
             direct_leaf(leaf, "数据库相关文件")
+            require_not_marked_readonly(leaf, "数据库相关文件")
     except OSError:
         raise StartupFailure("Dottttt · 无法检查本机数据目录",
                              "无法确认原数据库和相关文件的状态。请检查数据目录是否可访问；"

@@ -957,9 +957,14 @@ class AssistantWindow:
         split.add(conv, weight=4)
         self.new_button = ttk.Button(side, text="＋ 新会话", width=0, command=self.new_thread)
         self.new_button.pack(fill="x", pady=(0, 5))
+        self._finder_window = None
+        ttk.Button(side, text="查找会话…", width=0, command=self.find_thread).pack(fill="x")
         self.threads = tk.Listbox(side, width=22, height=9, exportselection=False)
         self.threads.pack(fill="both", expand=True)
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
+        self.threads.bind("<Control-f>", self.find_thread)
+        if root.tk.call("tk", "windowingsystem") == "aqua":
+            self.threads.bind("<Command-f>", self.find_thread)
         self.chat_title = tk.StringVar(value="开始与本地助手对话")
         chat_heading = ttk.Frame(conv)
         chat_heading.pack(fill="x")
@@ -2777,6 +2782,112 @@ class AssistantWindow:
         if self.chat_proposals:
             # A fresh preview can precede the first list containing its thread.
             self.update_controls()
+
+    def find_thread(self, _=None):
+        """Find loaded titles locally. Only a deliberate exact selection opens history."""
+        tk, ttk = self.tk, self.ttk
+        previous = self._finder_window
+        if previous is not None and previous.winfo_exists():
+            previous.lift()
+            return "break"
+        win = self._finder_window = tk.Toplevel(self.root)
+        win.title("查找会话")
+        win.transient(self.root)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="按标题查找已载入的会话，不搜索消息或附件。").pack(anchor="w")
+        query = tk.StringVar(master=win)
+        entry = ttk.Entry(frame, textvariable=query, width=42)
+        entry.pack(fill="x", pady=(6, 5))
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+        info = tk.StringVar(master=win)
+        detail = ttk.Label(frame, textvariable=info, wraplength=420, justify="left")
+        detail.pack(side="bottom", anchor="w", pady=(4, 0))
+        grid = ttk.Frame(frame)
+        grid.pack(fill="both", expand=True)
+        grid.columnconfigure(0, weight=1)
+        grid.rowconfigure(0, weight=1)
+        box = tk.Listbox(grid, height=7, width=56, exportselection=False)
+        vertical = ttk.Scrollbar(grid, orient="vertical", command=box.yview)
+        horizontal = ttk.Scrollbar(grid, orient="horizontal", command=box.xview)
+        box.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        box.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        matches = []
+
+        def close(_event=None):
+            self._finder_window = None
+            win.destroy()
+            self.threads.focus_set()
+            return "break"
+
+        def select(_event=None):
+            ix = box.curselection()
+            if not ix:
+                go.state(["disabled"])
+                return
+            identifier, title, stamp = matches[ix[0]]
+            info.set(f"{title}\n创建时间：{local_stamp(stamp) or '未记录'}  ·  会话编号：{identifier}")
+            go.state(["!disabled"])
+
+        def identity(row):
+            return row_id(row), str(row.get("title") or "新会话"), row.get("created_at")
+
+        def fill(*_args):
+            needle = query.get().strip().casefold()
+            matches[:] = [(key, title, stamp) for key, title, stamp in map(identity, self.thread_rows)
+                          if key and needle in title.casefold()]
+            box.delete(0, "end")
+            if matches:
+                box.insert("end", *(f"{title}  ·  {local_stamp(stamp)}  ·  {key[:8]}" for key, title, stamp in matches))
+            info.set(f"{len(matches)} 个匹配。选择后打开。" if matches else "没有匹配的已载入会话。")
+            go.state(["disabled"])
+
+        def open_selected(_event=None):
+            ix = box.curselection()
+            if ix:
+                selected = matches[ix[0]]
+                if selected in map(identity, self.thread_rows):
+                    key = selected[0]
+                    close()
+                    if key != self.chat_id:
+                        self.activate(key)
+                    self.compose.focus_set()
+                else:
+                    fill()
+                    info.set("会话列表已更新，请重新选择。")
+            return "break"
+
+        def enter_results(_event):
+            if matches:
+                box.focus_set()
+                box.selection_clear(0, "end")
+                box.selection_set(0)
+                box.activate(0)
+                select()
+            return "break"
+
+        go = ttk.Button(buttons, text="打开会话", command=open_selected)
+        go.pack(side="right")
+        ttk.Button(buttons, text="取消", command=close).pack(side="right", padx=(0, 6))
+        box.bind("<<ListboxSelect>>", select)
+        box.bind("<Return>", open_selected)
+        entry.bind("<Down>", enter_results)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+        trace = query.trace_add("write", fill)
+        def cleanup(event):
+            if event.widget is win:
+                query.trace_remove("write", trace)
+                if self._finder_window is win:
+                    self._finder_window = None
+        win.bind("<Destroy>", cleanup)
+        fill()
+        win.grab_set()
+        entry.focus_set()
+        return "break"
 
     def select_thread(self, _=None):
         ix = self.threads.curselection()

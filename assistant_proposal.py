@@ -66,6 +66,9 @@ OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|�
                       r"时区|[东西][一二三四五六七八九十0-9]+区|GMT|UTC|PST|EST|CST|Z(?=\s|$)", re.I)
 UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
 SEP = " \t,，;；：:"
+PREVIEW_CADENCE = re.compile(
+    r"预览\s*(?P<cadence>每周一(?:到|至)周五|每周[一二三四五六日天]|每天|每日)\s*"
+    rf"(?P<clock>(?:(?:{PERIOD.pattern})\s*)?(?:{COLON.pattern}|{O_CLOCK.pattern}))\s*的提醒日期")
 REASONS = {
     "date_time_required": "请给出明确日期和几点，例如「明天下午 3 点」或「2027-01-03 09:30」。",
     "clock_ambiguous": "请说明上午或下午，或改用明确的 24 小时时间。",
@@ -73,7 +76,8 @@ REASONS = {
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
     "future_time_required": "这个时间已经过去，请说一个将来的时间。",
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
-    "recurring_not_supported": "这里只能提议一次本机提醒，请给出一次明确的日期和时间。",
+    "recurring_not_supported": "不能安排循环提醒。可说「预览每周一 09:00 的提醒日期」，或给一个明确日期和时间，单独设一次。",
+    "recurrence_preview_format": "仅支持预览每天、每周一到周五或每周某一天的明确时刻，不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
     "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
     "reminder_text_required": "请告诉我要提醒你做什么。",
@@ -206,6 +210,43 @@ def _clarify(kind, reason):
     return {"status": "clarify", "kind": kind, "reason": reason, "message": REASONS[reason]}
 
 
+def _recurrence_date_preview(text, now, tz):
+    """List upcoming local dates without creating proposals or scheduling anything."""
+    if OTHER_TZ.search(text):
+        return _clarify("reminder", "timezone_not_supported")
+    match = PREVIEW_CADENCE.fullmatch(text)
+    if not match:
+        return _clarify("reminder", "recurrence_preview_format")
+    cadence = match["cadence"]
+    if cadence in ("每天", "每日"):
+        days = range(7)
+    elif cadence in ("每周一到周五", "每周一至周五"):
+        days = range(5)  # Weekdays, NOT a business/holiday calendar.
+    else:
+        days = (WEEKDAY.index(cadence[-1].replace("天", "日")),)
+    local_today = now.astimezone(tz).date()
+    dates = []
+    for offset in range(22):  # Third weekly occurrence can be 21 days away.
+        try:
+            day = local_today + timedelta(days=offset)
+        except OverflowError:
+            return _clarify("reminder", "date_invalid")
+        if day.weekday() not in days:
+            continue
+        due, tail, reason = _time_prefix(f"{day.isoformat()} {match['clock']}", now, tz)
+        if reason == "future_time_required":
+            continue
+        if reason or tail:
+            return _clarify("reminder", reason or "recurrence_preview_format")
+        dates.append(due.astimezone(tz).isoformat(sep=" ", timespec="minutes"))
+        if len(dates) == 3:
+            return {"status": "clarify", "kind": "reminder", "reason": "recurrence_date_preview",
+                    "message": "仅预览，未安排提醒。最近三次：" + "、".join(dates) +
+                               "。只设其中一次可说「" + dates[0][:16] +
+                               " 提醒我核对清单」，替换日期和事项后再单独确认。"}
+    return _clarify("reminder", "date_invalid")
+
+
 def _proposal(kind, payload, due, tz):
     result = {"status": "proposal", "kind": kind, "payload": payload, "requires_confirmation": True}
     if due is not None:
@@ -285,6 +326,8 @@ def propose(text, *, now, tz):
     if clean.startswith(("可以", "能")):
         clean = clean.removesuffix("吗")
     clean = POLITE.sub("", clean, count=1).strip(SEP)
+    if clean.startswith("预览") and clean.endswith("提醒日期"):
+        return _recurrence_date_preview(clean, now, tz)
     head = FOLLOWUP.match(clean)
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):

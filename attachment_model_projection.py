@@ -11,7 +11,7 @@ import json
 import unicodedata
 
 from attachment_answer_verifier import verify_answer
-from literal_fields import desktop_question, requested
+from literal_fields import NaturalFieldIntent, desktop_question, natural_field_intent, requested
 from openqa_physical_evidence import inspect_reply
 
 
@@ -137,18 +137,23 @@ def _excerpt_card(quotes, selections):
     return "\n".join(lines)
 
 
-def _exact_owner_field(question):
-    # Only parse the entire OWNER question using the product's existing explicit
-    # field command / lookup grammar. No inferred field, entity or qualifier,
-    # and never take the field name from the model or from an original.
-    # Admitted TAB/qualified/general questions retain excerpt-only semantics.
+def _owner_field_scope(question):
+    # Reuse the desktop's complete-question grammars, never a label proposed
+    # by a model or inferred from an original. Preserve any stated batch size.
+    # No new mobile grants, filtered questions, or TAB-based promotion.
     if "\t" in question:
         return None
+    try:
+        natural = natural_field_intent(question)
+    except ValueError:
+        natural = None
+    if natural is not None:
+        return natural
     try:
         fields = requested(question) or desktop_question(question)
     except ValueError:
         return None
-    return fields[0] if fields and len(fields) == 1 else None
+    return NaturalFieldIntent(fields[0], None) if fields and len(fields) == 1 else None
 
 
 def _field_agreement(field, docs, originals):
@@ -178,10 +183,13 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
     verified = inspect_reply(question_utf8, originals, raw_reply,
                              sealed_manifest=sealed_manifest, question_sha256=question_sha256,
                              distinguish_missing=True, expected_count=len(sealed_manifest))
+    if verified.kind not in ("source_lines_only", "no_citations_proposed"):
+        return _UNAVAILABLE
+    scope = _owner_field_scope(question_utf8.decode("utf-8"))
+    if scope is not None and scope.source_count not in (None, len(sealed_manifest)):
+        return _UNAVAILABLE
     if verified.kind == "no_citations_proposed":
         return _INSUFFICIENT
-    if verified.kind != "source_lines_only":
-        return _UNAVAILABLE
 
     # inspect_reply already strictly validated this same immutable str, all
     # locators, complete schema, source sizes, order and independently pinned hashes.
@@ -209,14 +217,13 @@ def project_reply(question_utf8, originals, raw_reply, *, sealed_manifest, quest
         groups.append(tuple(group))
         selections.append((selected_literal, tuple(locations)))
     quotes = [f"附件 {r.slot} 第 {r.line} 行：{r.text}" for r in verified.lines]
-    field = _exact_owner_field(question_utf8.decode("utf-8"))
-    if field is not None:
+    if scope is not None:
         # When the trusted owner grammar identifies one exact field, the
         # independent whole-batch verifier can reject wrong entities, partial
         # values or contrary records. Do not then surface those same candidate
         # values as a generic excerpt card. The ordinary offline field report
         # remains available; no model verdict or inferred replacement value.
-        agreed = _field_agreement(field, doc, originals)
+        agreed = _field_agreement(scope.field, doc, originals)
         if agreed is None:
             return _UNAVAILABLE
         return Projection("literal_field_agreement", "\n".join([agreed, *quotes]), tuple(groups))

@@ -39,13 +39,15 @@ def _widgets(root):
 
 @skipUnless(tk is not None and os.environ.get("DISPLAY"), "private X11/Tk display required")
 class NativeLaunchDialog(TestCase):
-    def drive(self, show, click):
+    def drive(self, show, click, *, setup=None):
         real_tk = tk.Tk
         failures = []
         seen = []
 
         def factory(*args, **kwargs):
             root = real_tk(*args, **kwargs)
+            if setup:
+                setup(root)
 
             def timeout():
                 failures.append(AssertionError("native dialog did not close"))
@@ -54,6 +56,14 @@ class NativeLaunchDialog(TestCase):
             fallback = root.after(3000, timeout)
 
             def interact():
+                # A scale/font change can keep Tk busy laying out the original
+                # and compact views. Observe mapped controls within the same
+                # 3s watchdog; a missing/unreachable button is still a failure.
+                if setup:
+                    buttons = [w for w in _widgets(root) if w.winfo_class() == "TButton"]
+                    if not buttons or not all(w.winfo_ismapped() for w in buttons):
+                        root.after(10, interact)
+                        return
                 root.after_cancel(fallback)
                 try:
                     seen.append(root.winfo_ismapped())
@@ -73,6 +83,74 @@ class NativeLaunchDialog(TestCase):
             raise failures[0]
         self.assertEqual(seen, [1])
         return result
+
+    def test_large_type_short_display_keeps_actions_visible_and_full_advice_readable(self):
+        from tkinter import font, ttk
+
+        def setup(root):
+            ttk.Style(root)
+            root.update_idletasks()
+            root.tk.call("tk", "scaling", 2)
+            for name in ("TkDefaultFont", "TkFixedFont", "TkHeadingFont"):
+                font.nametofont(name, root=root).configure(size=24)
+            # Simulate work-area limits, not geometry: actual Tk still lays out
+            # and maps the controls, dispatches keys, and scrolls the text.
+            root.winfo_screenwidth = lambda: 640
+            root.winfo_screenheight = lambda: 480
+
+        with TemporaryDirectory() as folder:
+            db = Path(folder).joinpath(*(["长合成路径0123"] * 18), "assistant.sqlite")
+            for action in ("cancel", "activate", "storage"):
+                with self.subTest(action=action):
+                    def interact(root, widgets):
+                        buttons = {w.winfo_name(): w for w in widgets if w.winfo_class() == "TButton"}
+                        self.assertEqual(set(buttons), {"cancel"} if action == "storage" else {"cancel", "create"})
+                        self.assertLessEqual(root.winfo_rooty() + root.winfo_height(), 480)
+                        for w in buttons.values():
+                            self.assertTrue(w.winfo_ismapped())
+                            self.assertGreater(w.winfo_height(), 10)
+                            self.assertLessEqual(w.winfo_rooty() + w.winfo_height(), 480)
+                            self.assertLessEqual(w.winfo_rootx() + w.winfo_width(), 640)
+                        reader = next(w for w in widgets if w.winfo_name() == "launch_details")
+                        self.assertEqual(reader.cget("state"), "disabled")
+                        message = reader.get("1.0", "end-1c")
+                        if action == "storage":
+                            self.assertIn(dialogs._ERROR_TEXT["storage"][1], message)
+                            self.assertNotIn(str(db), message)
+                        else:
+                            self.assertIn(str(db), message)
+                            self.assertIn("不会创建工作区", message)
+                        self.assertLess(reader.yview()[1], 1)
+                        reader.focus_force()
+                        reader.event_generate("<Next>")
+                        root.update_idletasks()
+                        self.assertGreater(reader.yview()[0], 0)
+                        reader.event_generate("<End>")
+                        root.update_idletasks()
+                        self.assertGreaterEqual(reader.yview()[1], 0.999)
+                        reader.event_generate("<Home>")
+                        root.update_idletasks()
+                        self.assertEqual(reader.yview()[0], 0)
+                        reader.event_generate("<Tab>")
+                        self.assertNotEqual(root.focus_get(), reader)
+                        if action == "activate":
+                            for _ in range(8):
+                                current = root.focus_get()
+                                if current == buttons["create"]:
+                                    break
+                                current.event_generate("<Tab>")
+                            self.assertEqual(root.focus_get(), buttons["create"])
+                        else:
+                            reader.focus_force()  # Enter from the reader is never approval.
+                        root.event_generate("<Return>")
+
+                    def show():
+                        if action == "storage":
+                            return dialogs.show_startup_error("storage", linux_recovery_help=True)
+                        return dialogs.confirm_new_workspace(db)
+
+                    self.assertIs(self.drive(show, interact, setup=setup), action != "cancel")
+                    self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_close_escape_default_and_affirmative(self):
         with TemporaryDirectory() as folder:

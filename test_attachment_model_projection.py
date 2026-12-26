@@ -278,6 +278,19 @@ class AttachmentProjection(unittest.TestCase):
         self.assertIn("原文记录的值为「Flint 38」",exact.owner_text)
         self.assertEqual(len(exact.receipt()["groups"][0]),3)
 
+    def test_natural_field_count_binds_even_when_proposal_is_empty(self):
+        records = ["Oven dial: Spruce 56", "Archived: Yew 11\nOven dial: Spruce 56"]
+        matched = reply(claim("Spruce 56", (2,2), (1,1)))
+        for q in ('Do all three attachments list the same "Oven dial"?', '这三份附件的「Oven dial」是什么？'):
+            for raw in (matched, reply(status="missing")):
+                card = self.explicit(q, records, raw)
+                self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+        for q in ('Do all two attachments list the same "Oven dial"?', '所有附件里都记录了哪个「Oven dial」？'):
+            self.assertEqual(self.explicit(q, records, matched).kind, "literal_field_agreement")
+            self.assertEqual(self.explicit(q, records, reply(status="missing")).kind, "candidate_insufficient")
+        for q in ('Which sample has Oven dial: Spruce 56?', '这三份附件的「Oven dial」是什么？只看最新一份。'):
+            self.assertEqual(self.explicit(q, records, matched).kind, "source_excerpts")
+
     def test_explicit_field_true_conflict_or_missing_sibling_is_not_a_model_result(self):
         q="查原文字段：封签号"
         contradict=["封签号: CEDAR 61","封签号: IRIS 73","封签号: CEDAR 61"]

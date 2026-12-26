@@ -36,6 +36,8 @@ class MobilePairingDialog(tk.Toplevel):
         self._deadline = None
         self._comparison = None
         self._phones = object()
+        self._device_rows = {}
+        self._device_placeholder = None
         self._device_buttons = {}
         self._thread_buttons = {}
         self._share_buttons = {}
@@ -94,6 +96,7 @@ class MobilePairingDialog(tk.Toplevel):
             self._revoke_all_button.pack(side="left")
         close = ttk.Button(footer, text="关闭", command=self.destroy)
         close.pack(side="right")
+        self._close_button = close
         ttk.Label(outer, textvariable=self._notice, wraplength=436,
                   justify="left").pack(fill="x", pady=(8, 0))
 
@@ -129,19 +132,36 @@ class MobilePairingDialog(tk.Toplevel):
         if self._phones == phones:
             return
         self._phones = phones
-        self._device_buttons.clear()
-        self._thread_buttons.clear()
-        self._share_buttons.clear()
-        self._attachment_buttons.clear()
-        for child in self._device_frame.winfo_children():
-            child.destroy()
+        incoming = {p.device_id for p in phones or ()}
+        # An OS/native popup can own focus without a Python widget object.
+        focused = str(self.tk.call("focus", "-displayof", self))
+        for device_id in self._device_rows.keys() - incoming:
+            row = self._device_rows.pop(device_id)
+            if focused.startswith(str(row) + "."):
+                # The original device is gone. Never implicitly select an
+                # adjacent phone or the destructive unpair-all action.
+                self._close_button.focus_set()
+            for actions in (self._device_buttons, self._thread_buttons, self._share_buttons, self._attachment_buttons):
+                actions.pop(device_id, None)
+            row.destroy()
+        if self._device_placeholder is not None:
+            self._device_placeholder.destroy()
+            self._device_placeholder = None
         if not phones:
             text = "设备列表暂不可用" if phones is None else "暂无已配对设备"
-            ttk.Label(self._device_frame, text=text).pack(anchor="w")
+            self._device_placeholder = ttk.Label(self._device_frame, text=text)
+            self._device_placeholder.pack(anchor="w")
             return
-        for phone in phones:
+        # Unchanged phones keep their actual widgets, bindings and focus.
+        # Insert newcomers in the controller's order without repacking peers.
+        for index, phone in enumerate(phones):
+            if phone.device_id in self._device_rows:
+                continue
             row = ttk.Frame(self._device_frame)
-            row.pack(fill="x", pady=1)
+            next_row = next((self._device_rows[p.device_id] for p in phones[index + 1:]
+                             if p.device_id in self._device_rows), None)
+            row.pack(fill="x", pady=1, before=next_row)
+            self._device_rows[phone.device_id] = row
             ttk.Label(row, text=phone.label).pack(side="left")
             button = ttk.Button(row, text="解除配对", command=lambda p=phone: self._revoke(p))
             button.pack(side="right")
@@ -372,6 +392,8 @@ class MobilePairingDialog(tk.Toplevel):
         if attachment_dialog is not None and attachment_dialog.winfo_exists():
             attachment_dialog.destroy()
         super().destroy()
+        self._device_rows.clear()
+        self._device_placeholder = self._close_button = None
         if injected_scope:
             # Release Tk-owned variables on Tk, not on a service worker
             # that may next collect the closed window's Python references.

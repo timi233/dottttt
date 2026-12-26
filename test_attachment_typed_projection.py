@@ -158,6 +158,14 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertEqual([len(g) for g in disjoint.receipt()["groups"]],[2,1,1])
         self.assertIn(text,disjoint.owner_text)
 
+    def test_declared_count_mismatch_withholds_typed_candidates_and_model_missing(self):
+        rows = (row("part.txt", b"Glaze: Finch 27"), row("part.docx", document("Glaze: Finch 27")))
+        q = b'What is "Glaze" across all three attachments?'
+        for raw in (reply(claim("Finch 27", (1, line(1)), (2, word(1)))), reply(status="missing")):
+            card = project_typed_reply(q, rows, raw, sealed_manifest=pins(rows), question_sha256=sha256(q).hexdigest())
+            self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+            self.assertNotIn("Finch", card.owner_text)
+
     def test_exact_field_across_mixed_originals_requires_the_full_value_at_the_right_place(self):
         from test_attachment_typed_field import cols
         key, value, wrong = "Firing label", "Orchid 35", "Ochre 18"
