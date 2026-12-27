@@ -307,7 +307,9 @@ jobs:
               "test_native_followup_inflight.NativeFollowupInflight": 1,
               "test_native_attachment_card_refresh.NativeAttachmentCardRefresh": 3,
               "test_native_memory_inline_limit.NativeMemoryInlineLimit": 3,
+              "test_native_mixed_field_example.NativeMixedFieldExample": 2,
               "evidence.desktop.test_native_due_notification_epoch.NativeDueNotificationEpoch": 4,
+              "evidence.desktop.test_native_followup_epoch.NativeFollowupEpoch": 4,
               "test_native_recurring_draft_receipt.NativeRecurringDraftReceipt": 1,
           }
           suite = unittest.TestSuite()

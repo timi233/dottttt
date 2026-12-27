@@ -2,6 +2,15 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 27 日 R82 四平台实际安装及上一轮失败复验
+
+精确提交 [1db4afb](https://github.com/timi233/dottttt/commit/1db4afbd6237913f96a67c61ac390c45220852f4) 私有 Xorg 全量 2637 项、2436 通过、201 条条件跳过、0 失败。实际托管四种安装均通过，各源码工作仍单独报告：
+
+- [Windows 安装](https://github.com/timi233/dottttt/actions/runs/52126894560/job/161184421725)：R81 原失败的 Word/TXT 组合提示以及原件续传验收在真实 Edge 上通过。普通键盘 32/32、手机网页 34/34；独立离线首发 0.485 秒、准确核对 0.047 秒，原 5 秒门槛不变，两次主动 POST、一次 GET、零重发。EXE 13,401,540 字节 SHA-256 `cc6e9f1adce575c48816b091504bad34d9ab73a7332b5f2bcc6950b125d4d6ff`。源码 2637 项、900 跳过、0 失败，随后旧冻结首写候选严格拒绝已经改变的 `assistant_store.py`。
+- [Mac Apple Silicon 冻结](https://github.com/timi233/dottttt/actions/runs/52126894520/job/161184421079)：真实安装和整个内容摘要运行前后不变（`d3ed2777273be9e2f6ec446362e548351c1454118218a420f3e299b2e7e51217`）。独立源码 APFS/arm64 已持 FD 读及原生审核写入/取消 4/4（13.327 秒，零跳过），明确未证明 Aqua 选择器获取已存在文件的 FD、已安装归档读写或签名发行。普通 macOS 源码任务取消。
+- [Ubuntu .deb](https://github.com/timi233/dottttt/actions/runs/52126894541/job/161184421375)及 [Arch .pkg.tar.zst](https://github.com/timi233/dottttt/actions/runs/52126894541/job/161184421015)安装成功，非管理员独立私网实际原生32/32。Ubuntu 普通源码全量2476、221跳过、0失败，随后原来中断的 coalesced 附件历史两项在真正 Tk8.6.14 均通过（原独立组4/4，5.365秒），再后的任务被取消；Arch 普通源码2476、283跳过、0失败，附加组也成功。
+- 仍缺真实 iPhone 与可信私网同会话续聊、Windows 11 非管理员工作区、真实模型三附件准确率、Aqua 选择器和正式签名公证许可发行。通过的四平台安装是托管开发候选，不应宣称对标完成或公开发版。
+
 ## 12 月 27 日 R81 托管验收
 
 精确提交 [12bd9b6](https://github.com/timi233/dottttt/commit/12bd9b60f26fac7393f2f1fe9c85746cdc02ec6e) 私有 Xorg 全量 2627 项、2427 通过、200 条条件跳过、0 失败。以下实际证据分开报告：

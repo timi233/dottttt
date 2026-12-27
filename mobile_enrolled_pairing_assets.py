@@ -32,7 +32,7 @@ _ASSET_SPECS = (
 )
 
 _HISTORY_ASSET = (Action.ENROLLED_PAIR_HISTORY, "mobile_enrolled_history_reader.mjs", "text/javascript",
-                  "a8091ee94b5988e33d820daa8f80e6e46bb4909c1920f6c0a975f6d4f4c3fb00", "cors", "script")
+                  "309cd6a311c75d6c030c0ef1810caa087981d99daeb305afe017b53434520ce1", "cors", "script")
 
 
 @dataclass(frozen=True, slots=True, repr=False)

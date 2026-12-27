@@ -1270,7 +1270,9 @@ class AssistantWindow:
         self._followup_revision = 0
         self._followup_time_correction = None  # unsent form; this window/service only
         self._unverified_followups = {}
+        self._unverified_followup_scopes = {}
         self._pending_followup_create = None
+        self._pending_followup_scope = None
         self._pending_followup_link = None
         self._pending_followup_terminal = None
         self._confirmed_followup_creates = {}
@@ -1427,6 +1429,9 @@ class AssistantWindow:
         if root.tk.call("tk", "windowingsystem") == "x11":
             self.compose.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
+        self.compose.bind("<KeyRelease>", lambda _: self._sync_mixed_field_example(), add="+")
+        for gesture in ("<<Paste>>", "<<Cut>>", "<<Undo>>", "<<Redo>>"):
+            self.compose.bind(gesture, lambda _: self.root.after_idle(self._sync_mixed_field_example), add="+")
         if sys.platform == "darwin":
             self.compose.bind("<Command-Return>", lambda e: self.send_key())
         self.turn_receipt_button = ttk.Button(conv, text="核对上一条消息是否已保存",
@@ -1847,6 +1852,9 @@ class AssistantWindow:
         self.attachment_list.configure(yscrollcommand=scroll.set)
         self.attachment_remove = ttk.Button(self.attachment_list_row, text="移除所选", command=self.remove_chat_attachment)
         self.attachment_remove.pack(side="right", padx=(6, 0))
+        self.attachment_field_example = ttk.Button(area, text="填入字段核对示例", width=0,
+                                                   command=self._insert_mixed_field_example)
+        self._painted_field_example = None
         self.attachment_notice = tk.StringVar()
         self.attachment_notice_label = ttk.Label(area, textvariable=self.attachment_notice,
                                                    wraplength=490, justify="left")
@@ -1988,6 +1996,50 @@ class AssistantWindow:
             note = "此任务仍在收件；还未确认可续传的清单。"
         self.attachment_notice.set(note)
         self._show_attachment_widget(self.attachment_notice_label, bool(note), fill="x", pady=(3, 0))
+
+    def _mixed_field_example_target(self):
+        identifier = self.chat_id
+        revision = self._attachment_selection_revision
+        items = self.attachment_drafts.get(identifier, ())
+        suffixes = {Path(item.filename).suffix.lower() for item in items}
+        # This is just a draft shortcut into the existing bounded, offline
+        # field grammar. Do not examine source bytes, infer a field or send.
+        if (not identifier or self.tabs.select() != str(self.chat_tab)
+                or not self._thread_visit_current(identifier, revision)
+                or self._attachment_painted_thread != identifier
+                or tuple(item.source_key for item in items) != self._attachment_painted_keys
+                or self.snapshot.get("inline_attachments_enabled") is not True
+                or identifier in self.attachment_pending or self._attachment_resume_dialog
+                or {"create", "send", "attach-read", "retry-turn"} & self.active
+                or not 2 <= len(items) <= ATTACHMENT_LIMIT or len(suffixes) < 2
+                or not suffixes <= {".txt", ".docx", ".xlsx"}
+                or self.compose.get("1.0", "end-1c") != ""):
+            return None
+        return identifier, revision, items
+
+    def _sync_mixed_field_example(self):
+        target = self._mixed_field_example_target()
+        self._painted_field_example = target
+        self._show_attachment_widget(self.attachment_field_example, target is not None,
+                                     anchor="w", after=self.attachment_list_row, pady=(2, 0))
+
+    def _insert_mixed_field_example(self):
+        target = self._mixed_field_example_target()
+        if target is None or target != self._painted_field_example or not self.attachment_field_example.winfo_viewable():
+            self._sync_mixed_field_example()
+            return
+        count = len(target[2])
+        field = "负责人"
+        example = f"这{'两三四五六七八'[count - 2]}份附件的「{field}」是什么？"
+        self.compose.insert("1.0", example)
+        start = example.index(field)
+        end = start + len(field)
+        self.compose.tag_remove("sel", "1.0", "end")
+        self.compose.tag_add("sel", f"1.{start}", f"1.{end}")
+        self.compose.mark_set("insert", f"1.{end}")
+        self.compose.focus_set()
+        self.status.set("已填入离线字段核对示例。修改字段名后再发送；尚未提交附件。")
+        self._sync_mixed_field_example()
 
     def _field_table_picker_ready(self):
         entry = getattr(self, "_product_attachment_entry", None)
@@ -2913,6 +2965,7 @@ class AssistantWindow:
         self.attachment_resume.configure(state="normal" if editable and not self._attachment_resume_dialog
                                          and self.attachment_resume_rows.get(self.chat_id) else "disabled")
         self.compose.configure(state="disabled" if frozen else "normal")
+        self._sync_mixed_field_example()
         turn_busy = bool({"create", "send", "retry-turn"} & self.active)
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
         pending_turn = self.unacknowledged_turns.get(self.chat_id)
@@ -3019,6 +3072,32 @@ class AssistantWindow:
 
         def applied(pair):
             snapshot, memory_matches = pair
+            incoming_alert_epoch = snapshot.get("memory_create_epoch")
+            alert_scope_changed = (_history_identity(incoming_alert_epoch)
+                                   and incoming_alert_epoch != self._alert_epoch)
+            replacement_alert_scope = alert_scope_changed and self._alert_epoch is not None
+            if alert_scope_changed:
+                self._alert_epoch = incoming_alert_epoch
+                self._alert_epoch_generation += 1
+                if replacement_alert_scope:
+                    # The same identifier can exist in a restored workspace.
+                    # Never transfer the previous selected notice to a new
+                    # service; the owner must deliberately choose it again.
+                    self.panels["alerts"][2]._focus_id = ""
+                    self.panels["followups"][2]._focus_id = ""
+                    # Known old receipts may not replace the actual follow-up
+                    # rows or linked alerts returned by a restored workspace.
+                    for receipt in self._confirmed_followup_creates.values():
+                        self._confirmed_reminder_creates.pop(receipt.get("reminder_id"), None)
+                    self._confirmed_followup_creates.clear()
+                    if self.status.get() in ("正在完成跟进…", "跟进已完成。", _FOLLOWUP_UNCONFIRMED):
+                        self.status.set("本机跟进服务已变化，原完成结果不能用于当前记录。请重新核对。")
+                    self._alert_reader = self._notice_plan_jump = None
+                    if self.status.get() in ("正在标记已读…", "通知已标记为已读。",
+                                             "已读操作未确认，请核对未读列表。"):
+                        self.status.set("本机通知服务已变化，请重新选择通知。原已读结果不能确认当前记录。")
+            followup_scope = ((incoming_alert_epoch, self._alert_epoch_generation)
+                              if _history_identity(incoming_alert_epoch) else None)
             # A poll started before the POST settled cannot resolve a lost
             # reply or revert a confirmed receipt. Keep the other panels live.
             stale_drafts = draft_revision != self._draft_create_revision
@@ -3062,7 +3141,7 @@ class AssistantWindow:
                 rows = self._check_writes(observed) if self._unverified_writes else observed
                 snapshot = {**snapshot, "actions": self._reconcile_preview_creates(observed, rows)}
             observed_reminders = snapshot.get("reminders", [])
-            stale_reminders = reminder_revision != self._reminder_revision
+            stale_reminders = reminder_revision != self._reminder_revision and not alert_scope_changed
             was_checking_reminders = bool(self._unverified_reminders)
             if stale_reminders:
                 snapshot = {**snapshot, "reminders": self.snapshot.get("reminders", [])}
@@ -3113,21 +3192,23 @@ class AssistantWindow:
             observed_followups = snapshot.get("followups", [])
             verified_done_links = {(row["reminder_id"], row["due_at"])
                                    for row in self._confirmed_followup_creates.values()
-                                   if row["state"] == "done" and row["reminder_id"] is not None}
+                                   if followup_scope is not None and row["state"] == "done" and row["reminder_id"] is not None}
             was_checking_followups = bool(self._unverified_followups)
-            stale_followups = followup_revision != self._followup_revision
+            stale_followups = followup_revision != self._followup_revision and not alert_scope_changed
             if stale_followups:
                 snapshot = {**snapshot, "followups": self.snapshot.get("followups", [])}
             else:
                 # Only a fresh authoritative list can unblock a lost receipt.
                 for row in snapshot.get("followups", []):
                     target = self._unverified_followups.get(row_id(row))
-                    if target is None or not _same_followup(target, row):
+                    if (target is None or not _same_followup(target, row) or followup_scope is None
+                            or self._unverified_followup_scopes.get(row_id(row)) != followup_scope):
                         continue
                     # A genuine open read can precede the original POST's
                     # transaction. Only the exact terminal row settles it.
                     if _completed_followup_receipt(target, row):
                         del self._unverified_followups[row_id(row)]
+                        self._unverified_followup_scopes.pop(row_id(row), None)
                         if self.status.get() == _FOLLOWUP_UNCONFIRMED:
                             self.status.set("已核对：跟进已完成。")
             if not stale_followups and self._confirmed_followup_creates:
@@ -3145,7 +3226,8 @@ class AssistantWindow:
                             continue
                     rows = [receipt, *(row for row in rows if row_id(row) != ident)]
                 snapshot = {**snapshot, "followups": rows}
-            if self._pending_followup_create is not None:
+            if (self._pending_followup_create is not None and followup_scope is not None
+                    and self._pending_followup_scope == followup_scope):
                 # The overview cannot settle the missing create receipt.
                 # Do not offer this unverified row for a new completion.
                 pending = self._pending_followup_create
@@ -3171,22 +3253,6 @@ class AssistantWindow:
                         row for row in snapshot.get("reminders", [])
                         if not _same_reminder(self._pending_followup_link, row)]}
             stale_memory = memory_revision != self._memory_revision
-            incoming_alert_epoch = snapshot.get("memory_create_epoch")
-            alert_scope_changed = (_history_identity(incoming_alert_epoch)
-                                   and incoming_alert_epoch != self._alert_epoch)
-            replacement_alert_scope = alert_scope_changed and self._alert_epoch is not None
-            if alert_scope_changed:
-                self._alert_epoch = incoming_alert_epoch
-                self._alert_epoch_generation += 1
-                if replacement_alert_scope:
-                    # The same identifier can exist in a restored workspace.
-                    # Never transfer the previous selected notice to a new
-                    # service; the owner must deliberately choose it again.
-                    self.panels["alerts"][2]._focus_id = ""
-                    self._alert_reader = self._notice_plan_jump = None
-                    if self.status.get() in ("正在标记已读…", "通知已标记为已读。",
-                                             "已读操作未确认，请核对未读列表。"):
-                        self.status.set("本机通知服务已变化，请重新选择通知。原已读结果不能确认当前记录。")
             stale_alerts = alert_revision != self._alert_revision and not alert_scope_changed
             if stale_alerts:
                 # A poll captured before the read receipt must not bring it back.
@@ -3306,6 +3372,8 @@ class AssistantWindow:
             return None
         if _completed_followup_receipt(item, item):
             return "关联跟进已完成，提醒是已触发还是已撤回尚待核对。请刷新列表，不要再次撤回。"
+        if self._pending_followup_create is not None and row_id(item) == self._pending_followup_create[0]:
+            return "关联跟进保存回执尚未核对。提醒状态待核对，不会重复撤回。"
         target = self._unverified_followups.get(row_id(item))
         if target is not None and _same_followup(target, item):
             return "关联跟进完成尚未确认，提醒状态待核对。请刷新列表，不要再次撤回。"
@@ -3339,7 +3407,8 @@ class AssistantWindow:
         # local delete of the exact current selection may advance the list.
         hold_memory = (key == "memory" and previous is not None and previous != locally_deleted_memory
                        and (previous == "" or all(row_id(r) != previous for r in self.snapshot.get("memory", ()))))
-        choice = None if searching or hold_memory or (key == "alerts" and previous is not None) else 0
+        choice = None if (searching or hold_memory or (key == "alerts" and previous is not None)
+                          or (key == "followups" and previous == "")) else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -3378,7 +3447,8 @@ class AssistantWindow:
         row = self.selected_record(key)
         waiting_memory = key == "memory" and getattr(box, "_focus_id", None) == ""
         waiting_notice = key == "alerts" and getattr(box, "_focus_id", None) == ""
-        box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice else None)
+        waiting_followup = key == "followups" and getattr(box, "_focus_id", None) == ""
+        box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice or waiting_followup else None)
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             self._sync_memory_edit_controls(row)
@@ -3434,7 +3504,10 @@ class AssistantWindow:
         if row and key == "followups":
             value += "\n\n下一步：" + row["next_step"]
             if row_id(row) in self._unverified_followups:
-                value += "\n完成请求尚未核实。点击「完成所选」只会刷新状态，不会再次提交。"
+                if self._unverified_followup_scopes.get(row_id(row)) != self._followup_receipt_scope():
+                    value += "\n原完成请求属于其他服务或暂未核实；当前记录不能确认原请求，不会再次提交。"
+                else:
+                    value += "\n完成请求尚未核实。点击「完成所选」只会刷新状态，不会再次提交。"
             if row.get("due_at"):
                 value += "\n原提醒时间：" + local_stamp(row["due_at"])
         if key == "actions":
@@ -5343,8 +5416,18 @@ class AssistantWindow:
         return (current is None if plan is None else
                 _same_reminder(plan, current) and (plan["state"] == "scheduled" or current == plan))
 
+    def _followup_receipt_scope(self):
+        epoch = self.snapshot.get("memory_create_epoch")
+        return ((epoch, self._alert_epoch_generation)
+                if _history_identity(epoch) and epoch == self._alert_epoch else None)
+
     def _followup_create_result(self, pending, receipt, *, checked):
         if self._pending_followup_create is not pending:
+            return
+        scope = self._followup_receipt_scope()
+        if scope is None or scope != self._pending_followup_scope:
+            self.status.set("本机跟进服务已变化或暂未核实，当前记录不能确认原保存请求；不会重发。")
+            self.refresh()
             return
         self._followup_revision += 1
         matched = self._matches_followup_create(pending, receipt)
@@ -5352,6 +5435,7 @@ class AssistantWindow:
             row = receipt["followup"]
             self._pending_followup_terminal = None
             self._pending_followup_create = None
+            self._pending_followup_scope = None
             self._pending_followup_link = None
             self._confirmed_followup_creates[pending[0]] = row
             reminder = receipt["reminder"]
@@ -5429,12 +5513,16 @@ class AssistantWindow:
             if self._pending_followup_create is not pending or "create-followup" in self.active:
                 return
             if choice == "check":
+                if self._followup_receipt_scope() != self._pending_followup_scope:
+                    self.status.set("本机跟进服务已变化，不能用当前服务核对原保存请求。")
+                    return
                 self.run("create-followup", lambda: self.api.request(BASE + "/followups/" + pending[0]),
                          lambda receipt: self._followup_create_result(pending, receipt, checked=True),
                          on_error=lambda _: self._followup_create_result(pending, None, checked=True),
                          notice="正在读取原跟进，以核对保存状态…")
             elif choice == "forget":
                 self._pending_followup_create = None
+                self._pending_followup_scope = None
                 self._pending_followup_link = None
                 self._pending_followup_terminal = None
                 self._followup_revision += 1
@@ -5447,6 +5535,10 @@ class AssistantWindow:
         # request/receipt. Cancel, a fresh window or an observed service
         # epoch change discards it; actual submission still needs all dialogs.
         epoch = self.snapshot.get("memory_create_epoch")
+        scope = self._followup_receipt_scope()
+        if scope is None:
+            self.status.set("暂未核实本机服务；请刷新后创建跟进。")
+            return
         correction, self._followup_time_correction = self._followup_time_correction, None
         if correction is not None and correction[0] != epoch:
             correction = None
@@ -5466,7 +5558,7 @@ class AssistantWindow:
                                       parent=self.root, initialvalue=correction[3] if correction else None)
         if when is None or self._pending_followup_create is not None or "create-followup" in self.active:
             return
-        if epoch != self.snapshot.get("memory_create_epoch"):
+        if scope != self._followup_receipt_scope():
             self.status.set("本机服务已变化，未提交。请重新核对跟进。")
             return
         try:
@@ -5484,6 +5576,7 @@ class AssistantWindow:
         if due is not None:
             payload["due_at"] = due
         self._pending_followup_create = pending
+        self._pending_followup_scope = scope
         self._pending_followup_terminal = None
         self._pending_followup_link = None
         self._followup_revision += 1
@@ -5499,11 +5592,16 @@ class AssistantWindow:
         if not r or r.get("state") != "open":
             return
         key = row_id(r)
+        scope = self._followup_receipt_scope()
+        if scope is None:
+            self.status.set("暂未核实本机服务；未提交完成请求。")
+            return
         if self._pending_followup_create is not None and self._pending_followup_create[0] == key:
             self.status.set("请先核对跟进保存状态。")
             return
         if key in self._unverified_followups:
-            self.status.set(_FOLLOWUP_UNCONFIRMED)
+            self.status.set(_FOLLOWUP_UNCONFIRMED if self._unverified_followup_scopes.get(key) == scope
+                            else "原完成请求属于其他服务，不能用当前记录核对；不会再次提交。")
             self.refresh()
             return
         if "change-followups" in self.active or not messagebox.askyesno(
@@ -5513,20 +5611,31 @@ class AssistantWindow:
         # A native modal keeps processing events: the overview or selection
         # can change before Yes. Never act on an already superseded review.
         current = self.selected_record("followups")
-        if (not _same_followup(r, current) or current.get("state") != "open"
-                or current.get("completed_at") is not None or key in self._unverified_followups
+        if (scope != self._followup_receipt_scope() or not _same_followup(r, current)
+                or current.get("state") != "open" or current.get("completed_at") is not None or key in self._unverified_followups
                 or (self._pending_followup_create is not None and self._pending_followup_create[0] == key)
                 or "change-followups" in self.active):
             self.status.set("跟进已变化，未提交完成操作。请核对当前列表。")
             return
 
         def resolved(receipt):
+            matched = _completed_followup_receipt(r, receipt)
+            if scope != self._followup_receipt_scope():
+                if not matched:
+                    self._unverified_followups[key] = r
+                    self._unverified_followup_scopes[key] = scope
+                self.status.set("本机跟进服务已变化或暂未核实，原完成结果不能用于当前记录。")
+                self.fill_panel("followups")
+                self.fill_panel("reminders")
+                self.refresh()
+                return
             self._followup_revision += 1
             self._alert_revision += 1
             # An acknowledgement for a same-name sibling (or an unbound
             # success flag) cannot settle this operation.
-            if not _completed_followup_receipt(r, receipt):
+            if not matched:
                 self._unverified_followups[key] = r
+                self._unverified_followup_scopes[key] = scope
                 self.status.set(_FOLLOWUP_UNCONFIRMED)
             else:
                 if key in self._confirmed_followup_creates:
@@ -5546,7 +5655,8 @@ class AssistantWindow:
             self.fill_panel("reminders")
             self.refresh()
 
-        self.run("change-followups", lambda: self.api.request(BASE + "/followups", {"id": key, "complete": True}),
+        self.run("change-followups", lambda: self.api.request(BASE + "/followups",
+                 {"id": key, "complete": True, "epoch": scope[0]}),
                  resolved, on_error=lambda _: resolved(None), notice="正在完成跟进…")
 
     def watch_settings(self):

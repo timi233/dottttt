@@ -121,10 +121,29 @@ export function mountEnrolledHistory(origin,isPaired) {
       arm(op,grant);
     },RECHECK);
   }
+  // Reveal the requested result only when the reader has stayed at the
+  // invoking action. Do not scroll an unrelated control or a moved viewport.
+  function viewport() {
+    const v=window.visualViewport;
+    return [v?.pageLeft??scrollX,v?.pageTop??scrollY,v?.width??innerWidth,v?.height??innerHeight,v?.offsetTop??0];
+  }
+  function reveal(focus) {
+    const range=document.createRange();
+    range.selectNodeContents(list.querySelector('li p'));
+    const bottom=()=>{const v=viewport();return v[4]+v[3];};
+    const shift=()=>Math.ceil((range.getClientRects()[0]?.bottom??-Infinity)-bottom()+4);
+    const dy=shift();
+    if (dy<=0) return;
+    if (focus===button && button.getBoundingClientRect().top-dy<viewport()[4]) {
+      list.focus({preventScroll:true});
+    }
+    window.scrollBy(0,Math.max(0,shift()));
+  }
   async function open() {
     if (owner || !eligible()) return;
     const op=new AbortController();owner=op;
     button.textContent='取消查看';status.textContent='正在核对电脑的阅读授权…';
+    const focus=document.activeElement, start=viewport();
     try {
       const grant=await inspect(op);
       if (!active(op)) return;
@@ -148,11 +167,14 @@ export function mountEnrolledHistory(origin,isPaired) {
         item.appendChild(document.createElement('p')).textContent=row.text;
         return item;
       });
+      const follow=document.hasFocus() && (focus===button || focus===document.body)
+        && document.activeElement===focus && viewport().every((v,i)=>Math.abs(v-start[i])<=1);
       list.replaceChildren(...nodes);list.hidden=false;list.scrollTop=0;
       button.textContent='收起记录';button.setAttribute('aria-expanded','true');
       status.textContent='电脑授权的最近 '+rows.length+' 条文字。收起、后台切换或授权失效时清除。';
       delete grant.proof; // Neither opaque read proof nor reply body is retained by recheck.
       arm(op,grant);
+      if (follow && active(op) && !list.hidden) reveal(focus);
     } catch {if(active(op))close(UNAVAILABLE);}
   }
   button.addEventListener('click',event=>{

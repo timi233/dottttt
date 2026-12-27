@@ -24,14 +24,13 @@ _ERROR_TEXT = {
 
 
 def confirm_new_workspace(path):
-    """Only True authorizes creation. Linux distinguishes an unavailable prompt from Cancel."""
-    choice = _show(
+    """Only True authorizes creation; None means the prompt could not be opened."""
+    return _show(
         "创建本地工作区",
         "新工作区会保存在这台电脑上。请核对下面的位置。",
         "不会搜索或迁移旧数据。点取消或关闭窗口，不会创建工作区。",
         location=fsdecode(path),
     )
-    return choice if sys.platform == "linux" else choice is True
 
 
 def show_startup_error(kind="startup", *, linux_recovery_help=False):

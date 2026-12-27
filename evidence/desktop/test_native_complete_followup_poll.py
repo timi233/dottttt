@@ -94,7 +94,8 @@ class NativeCompleteFollowupPoll(unittest.TestCase):
                     return False
                 try:
                     self.assertEqual([(p, d, r["state"]) for p, d, r in writes],
-                                     [(BASE + "/followups", {"id": a["id"], "complete": True}, "done")])
+                                     [(BASE + "/followups", {"id": a["id"], "complete": True,
+                                                             "epoch": app.snapshot["memory_create_epoch"]}, "done")])
                     assert_view(app, False)
                     fix.click(select(app), "完成所选")
                 finally:
@@ -144,7 +145,7 @@ class NativeCompleteFollowupPoll(unittest.TestCase):
                 fix = native.OrdinaryMemoryNative()
                 attempted, checking, release = (Event() for _ in range(3))
                 original = AssistantAPI.request
-                writes = []
+                writes, epochs = [], []
 
                 def wire(client, path, data=None, **kwargs):
                     result = original(client, path, data, **kwargs)
@@ -171,6 +172,7 @@ class NativeCompleteFollowupPoll(unittest.TestCase):
                             return False
                         app.tabs.select(frame)
                         self.assertEqual(app.selected_record("followups"), a)
+                        epochs.append(app.snapshot["memory_create_epoch"])
                         fix.click(frame, "完成所选")
                     elif stage == 1:
                         if not checking.is_set():
@@ -198,7 +200,8 @@ class NativeCompleteFollowupPoll(unittest.TestCase):
                         fix.run_app(db, drive)
                 finally:
                     release.set()
-                self.assertEqual(writes, [(BASE + "/followups", {"id": a["id"], "complete": True})])
+                self.assertEqual(writes, [(BASE + "/followups", {"id": a["id"], "complete": True,
+                                                                 "epoch": epochs[0]})])
 
     def test_linked_reminder_not_actionable_while_completion_overview_is_stale(self):
         # Same-name, same-due sibling is not the plan we just completed.
@@ -302,7 +305,8 @@ class NativeCompleteFollowupPoll(unittest.TestCase):
                     elif stage == 2:
                         if "change-followups" in app.active or not writes:
                             return False
-                        self.assertEqual(writes[0][:2], (BASE + "/followups", {"id":a["id"], "complete":True}))
+                        self.assertEqual(writes[0][:2], (BASE + "/followups", {"id":a["id"], "complete":True,
+                                                                              "epoch":app.snapshot["memory_create_epoch"]}))
                         self.assertEqual(writes[0][2]["state"], "done")
                         with closing(AssistantStore(db)) as store:
                             actual = {r["id"]:r["state"] for r in store.reminders()}

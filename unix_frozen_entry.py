@@ -69,9 +69,8 @@ class _LaunchStream(io.TextIOBase):
             self.kind = "port"
         elif "该数据库正被另一服务占用" in text:
             self.kind = "locked"
-        elif ("无法创建 Tk 桌面" in text or
-              (sys.platform == "linux" and text.startswith(
-                  ("启动失败：无法打开 Tk 窗口。", "启动失败：此 Python 没有 Tcl/Tk。")))):
+        elif ("无法创建 Tk 桌面" in text or text.startswith(
+                ("启动失败：无法打开 Tk 窗口。", "启动失败：此 Python 没有 Tcl/Tk。"))):
             self.kind = "display"
         elif "SQLite 无法读取该数据文件" in text:
             self.kind = "recovery"
@@ -249,7 +248,7 @@ def main(argv=None, *, linux_recovery_help=False):
                     db, home = _default_db(sys.platform)
                     if not _workspace_exists(db, home):
                         choice = confirm_new_workspace(db)
-                        if choice is None and sys.platform == "linux":
+                        if choice is None:
                             # Tk could not show the prompt. No decision was made.
                             # Do not try another window on the same broken display.
                             report("display", False)
@@ -266,13 +265,15 @@ def main(argv=None, *, linux_recovery_help=False):
 
             code = unix_launcher.main(["--db", os.fspath(db), "--port", str(port)])
             if code in (1, 2) and gui:
-                report(diagnostic.kind, True)
+                # A known Tk startup failure is not an invitation to create a
+                # second Tk interpreter just to show an error about the first.
+                report(diagnostic.kind, diagnostic.kind != "display")
             return code
         except _WorkspaceError as exc:
             report(exc.kind, gui)
             return 1
         except (TclError, ImportError):
-            report("display", gui)
+            report("display", False)
             return 1
         except (OSError, RuntimeError, ValueError):
             # A release build has no raw traceback of local profile paths or

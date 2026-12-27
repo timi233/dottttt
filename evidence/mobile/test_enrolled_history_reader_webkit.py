@@ -36,6 +36,77 @@ class EnrolledHistory(unittest.TestCase):
         self.assertIsNotNone(self.listener_handle)
         self.addCleanup(self.listener_handle.close)
 
+    def test_long_read_arrives_in_visible_viewport_without_stealing_navigation(self):
+        # Real reviewed mTLS body, during which a person can remain at the
+        # explicit read button or navigate elsewhere. A readable first line
+        # must arrive on screen without a second navigation gesture.
+        before=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock: seen.append(request["raw_target"])
+            return before(**request)
+        for i in range(3):
+            result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+                {"id":str(uuid4()),"text":str(i)+" "+"这是较长的同一会话文字，仅用于实际阅读。 "*22})
+            self.assertEqual(result["turn"]["state"],"complete")
+        self.assistant.append(self.other["id"],"user","不同会话仅作隔离对照。")
+        expected=[self.assistant.history(t["id"]) for t in (self.selected,self.other)]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=fixture.EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                                   self.assets/"desktop.pem",self.assets/"desktop.key")
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            settings=bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
+            bind(wk,"webkit_settings_set_zoom_text_only",None,c_void_p,c_int)(settings,1)
+            bind(wk,"webkit_web_view_set_zoom_level",None,c_void_p,c_double)(b.view,2.0)
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","reader entry")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","real TLS comparison")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-history').hidden","paired reader")
+            self.wall[0]=int(time());scope=self.select(duration=90)
+            def allow():
+                review=self.owner.history_review(scope);self.assertIsNotNone(review)
+                grant=self.owner.grant_history(review,confirmed=True);self.assertIsNotNone(grant)
+                return grant
+            history=allow()
+            b.reachable("#history-action") # the actual centered phone viewport
+            b.activate("#history-action")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".children.length===6","actual approved body")
+            b.expect("""(()=>{
+                const list=document.querySelector('#history-messages'),p=list.querySelector('li p');
+                const range=document.createRange();range.setStart(p.firstChild,0);range.setEnd(p.firstChild,2);
+                const r=range.getBoundingClientRect(),box=list.getBoundingClientRect();
+                return r.top>=Math.max(0,box.top)&&r.bottom<=Math.min(innerHeight,box.bottom)
+                    &&r.left>=0&&r.right<=innerWidth;
+            })()""","first approved message readable immediately after explicit gesture")
+            b.expect("document.activeElement.id==='history-action'||document.activeElement.id==='history-messages'",
+                     "reading keeps related keyboard focus")
+            self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent&&document.activeElement.id==='history-action'",
+                     "revocation clears exact body and returns reading focus")
+            history=allow()
+            b.act("""window.originalFetch=window.fetch;
+                window.fetch=async (...args)=>{const response=await originalFetch(...args);
+                  if(String(args[0]).endsWith('/history/read')&&response.ok){
+                    await new Promise(resolve=>window.releaseRead=resolve);
+                  } return response;};""")
+            b.reachable("#history-action");b.activate("#history-action")
+            b.expect("typeof releaseRead==='function'","real reviewed reply in flight")
+            b.tab();b.expect("document.activeElement.id==='exit'","user moved away during read")
+            b.act("releaseRead();window.fetch=originalFetch;")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".children.length===6","approved body arrived while navigating")
+            b.expect("document.activeElement.id==='exit'","late results leave unrelated focus alone")
+            self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent&&document.activeElement.id==='exit'",
+                     "revocation retains unrelated focus")
+            with lock:
+                self.assertEqual(seen.count(READ),2)
+                self.assertEqual(set(seen),{CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE,BOOT,READ})
+            self.assertEqual([self.assistant.history(t["id"]) for t in (self.selected,self.other)],expected)
+
     def test_small_reader_with_large_browser_text(self):
         # This is real browser text zoom, not manually adjusted DOM CSS. A
         # low-vision user must still see the exact six-digit comparison on a

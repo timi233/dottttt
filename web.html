@@ -456,7 +456,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
  const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey,xlsxAll=Array.isArray(xlsx?.cells);
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
- sourceReturn=goBack;sourceTableSensitive=allowWordTable&&!citation&&!xlsx;
+ sourceReturn=goBack;sourceTableSensitive=(allowWordTable&&!citation&&!xlsx)||Boolean(xlsx?.mixed);
  (xlsx?goBack:button).setAttribute('aria-expanded','true');
  const generation=previewGeneration,controller=new AbortController();previewController=controller;
  const current=()=>generation===previewGeneration&&selected===taskId&&sourceSet===key&&el('hashes').open
@@ -471,7 +471,7 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    // The page's no-referrer default can make a non-CORS POST's Origin
    // opaque; an origin-only policy is safe for this strictly same-origin fetch.
    method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',cache:'no-store',signal:controller.signal,
-   headers:{'Content-Type':'application/json'},body:xlsx&&!xlsxAll?JSON.stringify({cell:xlsx.cell}):'{}',
+   headers:{'Content-Type':'application/json'},body:xlsx&&!xlsxAll?JSON.stringify(xlsx.mixed?{cell:xlsx.cell,sheet:xlsx.sheet}:{cell:xlsx.cell}):'{}',
   });
   if(!response.ok)throw Error();
   if(xlsx){
@@ -493,7 +493,8 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
     if(document.activeElement===goBack)panel.focus();
     return;
    }
-   if(result.kind!=='xlsx-cell'||result.cell!==xlsx.cell||!checkedValue(result.value))throw Error();
+   if(result.kind!=='xlsx-cell'||result.cell!==xlsx.cell||!checkedValue(result.value)||
+      (xlsx.mixed&&(result.value!==xlsx.value||Object.keys(result).sort().join(',')!=='attachment,cell,filename,kind,sha256,sheet,task_id,value')))throw Error();
    if(!current())return;
    const body=el('sourceBody');body.textContent=result.value;body.hidden=false;
    body.setAttribute('aria-label','单元格原值');
@@ -579,6 +580,26 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   if(watchIntent){document.removeEventListener('input',edit,true);document.removeEventListener('focusin',move)}
  }
 }
+function mixedNumericSuccess(text){
+ return typeof text==='string'&&(
+  text.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
+  text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。'));
+}
+function mixedNumericCell(report,file,index){
+ // A visible affordance only: the server independently revalidates the
+ // original numeric proof before accepting this exact worksheet/address.
+ const prefix='附件 '+(index+1)+' · '+JSON.stringify(file.filename)+' · 工作表 ';
+ const found=report.split('\n').filter(line=>line.startsWith(prefix));
+ if(found.length!==1)return null;
+ const m=/^("(?:[^"\\]|\\.)*")，字段 A([1-9][0-9]{0,6}) \/ 值 B\2：「([^」]+)」 = ("(?:[^"\\]|\\.)*")$/.exec(found[0].slice(prefix.length));
+ if(!m||Number(m[2])>1048576)return null;
+ try{
+  const sheet=JSON.parse(m[1]),value=JSON.parse(m[4]);
+  if(typeof sheet!=='string'||!sheet||sheet.length>62||typeof value!=='string'||!value||
+    new TextEncoder().encode(value).length>256||JSON.stringify(sheet)!==m[1]||JSON.stringify(value)!==m[4])return null;
+  return {sheet,cell:'B'+m[2],value,mixed:true};
+ }catch{return null}
+}
 function drawSources(task,withheld){
  const files=task?.state==='complete'&&/^[a-f0-9]{32}$/.test(task.batch_id)&&Array.isArray(task.result?.files)
   ?task.result.files:[];
@@ -587,7 +608,9 @@ function drawSources(task,withheld){
  const formats=new Set(files.map(file=>typeof file?.filename==='string'?file.filename.split('.').at(-1).toLowerCase():''));
  const mixedWord=!withheld&&task?.source!=='feishu'&&task?.result?.mode==='literal-fields'&&files.length>=2&&files.length<=8&&
   formats.size>=2&&formats.has('docx')&&[...formats].every(ext=>['txt','docx','xlsx'].includes(ext));
- const key=files.length?JSON.stringify([task.batch_id,files,withheld,...(mixedWord?[task.instruction,task.result.text]:[])]):'',hashes=el('hashes');
+ const mixedNumeric=!withheld&&task?.source!=='feishu'&&task?.result?.mode==='literal-fields'&&files.length>=2&&files.length<=8&&
+   formats.size>=2&&formats.has('xlsx')&&[...formats].every(ext=>['txt','docx','xlsx'].includes(ext))&&mixedNumericSuccess(task.result.text);
+ const key=files.length?JSON.stringify([task.batch_id,files,withheld,...(mixedWord||mixedNumeric?[task.instruction,task.result.text]:[])]):'',hashes=el('hashes');
  hashes.hidden=!key;
  if(key===sourceSet)return;
  sourceSet=key;sourceOpeners=[];clearSourcePreview();el('sources').replaceChildren();
@@ -616,7 +639,17 @@ function drawSources(task,withheld){
       report.startsWith('未合计：')||report.startsWith('未比较数值：'))?report:null;
   btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,null,null,allowWordTable,numericWordText);
   sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx,allowWordTable,numericWordText));
-  li.append(label,btn);el('sources').append(li);
+  li.append(label,btn);
+  const cite=mixedNumeric&&isWorkbook(file.filename)?mixedNumericCell(task.result.text,file,index):null;
+  if(cite){
+   const open=document.createElement('button');
+   open.type='button';open.className='secondary';open.textContent='核对引用值：'+cite.sheet+'!'+cite.cell;
+   open.setAttribute('aria-label','核对引用值：附件 '+(index+1)+' · '+cite.sheet+'!'+cite.cell);
+   open.setAttribute('aria-controls','sourcePreview');open.setAttribute('aria-expanded','false');
+   open.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,open,cite);
+   li.append(open);
+  }
+  el('sources').append(li);
  });
 }
 function drawWordCitations(task,withheld){

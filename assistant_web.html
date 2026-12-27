@@ -46,7 +46,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 </head>
 <body>
 <a href="#prompt" class="skip">跳到消息输入框</a>
-<header><div class="head"><div class="brand"><span class="mark" aria-hidden="true">蛙</span><div><div class="eyebrow">本地个人工作台</div><h1>小蛙 · 助理</h1></div></div><div class="headlinks"><span class="pill" id="mode">连接中</span><a href="/">多附件工作台 ↗</a></div></div></header>
+<header><div class="head"><div class="brand"><span class="mark" aria-hidden="true">蛙</span><div><div class="eyebrow">本地个人工作台</div><h1>小蛙 · 助理</h1></div></div><div class="headlinks"><span class="pill" id="mode">连接中</span><a href="/" target="_blank" rel="noopener" aria-label="多附件工作台（新标签页）">多附件工作台 ↗</a></div></div></header>
 <nav class="inline-nav" aria-label="页面区块"><a href="#chat">对话</a><a href="#sessions">历史会话</a><a href="#desk">记忆与待办</a></nav>
 <div id="notice" class="notice" role="status" aria-live="polite"></div>
 <div id="listSyncStatus" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -59,7 +59,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <small id="threadFilterHint">只查已载入的标题，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/" target="_blank" rel="noopener" aria-label="新建附件任务（新标签页）">＋ 新建附件任务 ↗</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
 <details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
 <p>先在电脑客户端核对。此网页不检查设备状态、开启连接或授予权限。</p>
 <p>在「查找会话」中定位 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。完整编号：<code id="phoneHandoffId"></code>（尾号 <code id="phoneHandoffTail"></code>）。</p>
@@ -424,8 +424,10 @@ function drawLinkedTasks(){
   const retained=proof&&previous.get(proof);
   if(retained){rows.push(retained);continue}
   const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
-  const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
-  link.href='/#task='+task_id;
+  const link=tag('a',taskState==='complete'?'查看结果（新标签页）':'查看任务（新标签页）');
+  // All Workbench handoffs leave this live composer and its local File objects
+  // in their original tab, even if the original task is not complete yet.
+  link.href='/#task='+task_id;link.target='_blank';link.rel='noopener';
   if(receiptOnly){
    row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small','已关联 · 任务状态待刷新','meta'),link);
   }else if(inline){
@@ -445,7 +447,7 @@ function drawLinkedTasks(){
    }
    if(detailUnavailable){
     row.append(tag('p','结果暂未核对，未显示之前的内容。请打开原任务核对，不用重新上传。','meta wrap'));
-    link.textContent='核对原任务';row.append(link);
+    link.textContent='核对原任务（新标签页）';row.append(link);
    }else if(taskState==='collecting'){
     const own=resume&&chatFileDraft()?.attempt?.manifest.request_id===resume.request_id;
     row.append(tag('p',own?'附件尚未收齐，可用本页的「重试同一附件任务」。':
@@ -460,7 +462,7 @@ function drawLinkedTasks(){
     }
    }else if(taskState==='complete'){
     // Keep this chat's unsent text and staged files in the original tab.
-    link.textContent='原件与导出（新标签页）';link.target='_blank';link.rel='noopener';row.append(link);
+    link.textContent='原件与导出（新标签页）';row.append(link);
     if(word_pair===true&&isTaskId(active)){
      const outputs=tag('div',null,'line');
      for(const [index,label] of ['原文核对报告','待复核清单'].entries()){
@@ -471,7 +473,7 @@ function drawLinkedTasks(){
      row.append(outputs);
     }
    }else if(taskState==='failed'){
-    link.textContent='核对原任务';row.append(link);
+    link.textContent='核对原任务（新标签页）';row.append(link);
    }
   }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
   if(proof)linkedCompleteCardProof.set(row,proof);

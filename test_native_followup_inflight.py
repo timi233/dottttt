@@ -77,7 +77,8 @@ class NativeFollowupInflight(unittest.TestCase):
             elif phase == 2:
                 # The same physical button is read-only during uncertainty. A fresh,
                 # genuinely-open snapshot cannot prove the first handler stopped.
-                self.assertEqual(writes, [{"id": a["id"], "complete": True}])
+                self.assertEqual(writes, [{"id": a["id"], "complete": True,
+                                           "epoch": app.snapshot["memory_create_epoch"]}])
                 self.assertIn("不会再次提交", app.panels["followups"][3].get("1.0", "end-1c"))
                 self.assertEqual(ask.call_count, 1)
                 self.assertGreaterEqual(len(opens), 2)

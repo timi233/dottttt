@@ -61,6 +61,7 @@ case "${1:-relay-draft}" in
   mixed-field-composer) module=evidence.browser.check_mixed_field_composer_webkit ;;
   attachment-history-recovery) module=evidence.browser.check_attachment_history_recovery_webkit ;;
   chat-resume-other-client) module=evidence.browser.check_chat_resume_other_client_webkit ;;
+  workbench-launch-drafts) module=evidence.browser.check_workbench_launch_drafts_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;
@@ -68,6 +69,7 @@ case "${1:-relay-draft}" in
   mixed-count-card) module=evidence.browser.check_mixed_count_card_webkit ;;
   mixed-numeric-card) module=evidence.browser.check_mixed_numeric_card_webkit ;;
   numeric-word-source) module=evidence.browser.check_numeric_word_source_webkit ;;
+  numeric-xlsx-source) module=evidence.browser.check_numeric_xlsx_source_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \

@@ -66,7 +66,7 @@ class NumericWordBrowser(TestCase):
                     self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/#task={task}")
                 else:
                     self.b.act("document.querySelector("+json.dumps(f'#list [data-task-id="{task}"] button')+").click()")
-                self.b.expect(f"selected==='{task}'&&!el('result').hidden&&document.querySelectorAll('#sources button').length===3",
+                self.b.expect(f"selected==='{task}'&&!el('result').hidden&&document.querySelectorAll('#sources li').length===3",
                               "exact result unavailable")
                 self.b.act("el('hashes').open=true;window.wordTrigger=el('sources').querySelectorAll('button')[1];wordTrigger.focus()")
                 self.assertEqual(len(records),2*int(field=="报价"))

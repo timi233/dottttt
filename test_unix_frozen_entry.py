@@ -62,6 +62,52 @@ class FrozenUnixEntryTests(TestCase):
         self.assertEqual(db.read_bytes(), before)
         self.assertEqual(list(db.parent.iterdir()), [db])
 
+    @skipUnless(sys.platform == "linux", "portable real-Tk test of the Darwin launcher layout")
+    def test_darwin_layout_unavailable_display_is_failure_not_user_cancel(self):
+        # Dispatch only the Python launcher's Darwin default/decision branch.
+        # The child still uses the actual installed Linux Tcl/Tk with no X
+        # display; this is not an Aqua or installed macOS result.
+        env = {"HOME": str(self.home), "PATH": os.defpath, "LC_ALL": "C.UTF-8",
+               "PYTHONPATH": str(Path(entry.__file__).resolve().parent)}
+        db = self.expected("darwin")
+        code = """
+import sys, tkinter
+from tkinter import font, ttk
+import unix_frozen_entry as entry
+real_tk = tkinter.Tk
+attempts = []
+def observed(*args, **kwargs):
+    attempts.append(None)
+    return real_tk(*args, **kwargs)
+tkinter.Tk = observed
+sys.platform = "darwin"
+result = entry.main([])
+if len(attempts) != 1:
+    print("unexpected number of native Tk construction attempts", file=sys.stderr)
+    raise SystemExit(98)
+raise SystemExit(result)
+"""
+
+        def start():
+            proc = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.home,
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(entry._NOTES["display"], proc.stderr)
+            self.assertNotIn(entry._NOTES["startup"], proc.stderr)
+            self.assertNotIn(str(self.home), proc.stderr + proc.stdout)
+            self.assertEqual(proc.stdout, "")
+
+        with self.subTest(workspace="new"):
+            start()
+            self.assertEqual(list(self.home.iterdir()), [])
+        db.parent.mkdir(parents=True, mode=0o700)
+        self.make_db(db)
+        before = db.read_bytes()
+        with self.subTest(workspace="existing"):
+            start()
+            self.assertEqual(db.read_bytes(), before)
+            self.assertEqual(list(db.parent.iterdir()), [db])
+
     def test_default_declines_without_directory_creation_or_old_workspace_search_in_both_layouts(self):
         old = self.home / "known-other.sqlite"
         self.make_db(old)

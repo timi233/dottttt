@@ -24,7 +24,7 @@ def lifetime(folder, mode):
         a, b = [store.new_followup("同名跟进", step, "2099-05-01T08:00:00+08:00")
                 for step in ("确认第一个预约", "保留第二个预约")]
     original = AssistantAPI.request
-    writes, dialog, selected, failures = [], [], [], []
+    writes, dialog, selected, failures, epochs = [], [], [], [], []
     independent = []
     def wire(client, path, data=None, **kwargs):
         if data is not None:
@@ -48,6 +48,7 @@ def lifetime(folder, mode):
             expected_dashboard(app)
             return True
         selected.append(a["id"])
+        epochs.append(app.snapshot["memory_create_epoch"])
         frame, _, box, _ = app.panels["followups"]
         app.tabs.select(frame)
         ids = [r["id"] for r in app.snapshot["followups"]]
@@ -98,7 +99,8 @@ def lifetime(folder, mode):
     with patch.object(AssistantAPI, "request", wire):
         fix.run_app(db, drive)
         fix.run_app(db, reopened)
-    fix.assertEqual(writes, [(ROUTE, {"id": a["id"], "complete": True})] if mode == "valid" else [])
+    fix.assertEqual(writes, [(ROUTE, {"id": a["id"], "complete": True, "epoch": epochs[0]})]
+                    if mode == "valid" else [])
     fix.assertEqual(len(dialog), 1)
     fix.assertIn(a["text"], dialog[0][0])
     fix.assertIn(a["next_step"], dialog[0][0])

@@ -737,7 +737,9 @@ class AssistantAPI:
                 return s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
                                       field(p, "due_at", 64) if "due_at" in p else None,
                                       request_id=local_request_id(p["request_id"]))
-            if set(p) == {"id", "complete"} and p["complete"] is True:
+            if set(p) in ({"id", "complete"}, {"id", "complete", "epoch"}) and p["complete"] is True:
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未完成跟进。请刷新后重新选择。")
                 return result(s.complete_followup(field(p, "id", 128)))
         if path == ROOT + "/actions" and self.actions is not None:
             if set(p) == {"title", "text"}:
