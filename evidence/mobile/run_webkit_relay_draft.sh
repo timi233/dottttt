@@ -30,6 +30,7 @@ case "${1:-relay-draft}" in
   preflight-deadline) module=evidence.browser.check_preflight_deadline_webkit ;;
   rejected-preview-race) module=evidence.browser.check_rejected_preflight_race_webkit ;;
   word-queue-receipt) module=evidence.browser.check_word_queue_receipt_webkit ;;
+  word-table-source) module=evidence.browser.check_word_table_source_webkit ;;
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;
   upload-pending) module=evidence.browser.check_upload_pending_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
@@ -41,6 +42,7 @@ case "${1:-relay-draft}" in
   paired-device-keyboard) module=evidence.mobile.test_paired_device_keyboard_webkit ;;
   pair-approved-withdraw) module=evidence.mobile.test_pair_approved_withdraw_webkit ;;
   attachment-read-retry) module=evidence.mobile.test_attachment_read_retry_webkit ;;
+  attachment-result-freshness) module=evidence.mobile.test_attachment_result_freshness_webkit ;;
   attachment-result-keyboard) module=evidence.mobile.test_attachment_result_keyboard_webkit ;;
   private-pick) module=evidence.desktop.check_recovery_picker_witness ;;
   native-long-proposal) module=evidence.desktop.check_native_long_proposal_layout ;;

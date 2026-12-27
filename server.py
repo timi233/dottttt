@@ -582,17 +582,17 @@ class Workbench:
                 if own:
                     self.db.rollback()
 
-    def _checked_saved_mixed_field(self, row, question, expected, manifest, saved):
+    def _checked_saved_mixed_field(self, row, question, expected, manifest, saved, *, include_material=False):
         # A mixed natural-field result could not previously have been
         # published legitimately. Never accept a stripped or transplanted
         # receipt as an ordinary literal answer after partial backup/restore.
         marker = "typed_inline_field"
         if marker not in saved and (saved.get("mode") != "literal-fields"
                                    or not _mixed_field_format(manifest)):
-            return saved
+            return (saved, None) if include_material else saved
         lookup = desktop_lookup(question, expected=expected)
         if marker not in saved and type(lookup) is not GroundedFieldAnswer:
-            return saved
+            return (saved, None) if include_material else saved
         if (type(lookup) is not GroundedFieldAnswer or not _mixed_field_format(manifest)
                 or set(saved) != {"mode","files","text",marker}
                 or saved["mode"] != "literal-fields" or saved["files"] != manifest):
@@ -607,7 +607,7 @@ class Workbench:
             raise ValueError("inline field receipt mismatch")
         # Never expose internal identifiers, binding or any extra source bytes
         # in the ordinary response. The standard publication gate still runs.
-        return public
+        return (public, material) if include_material else public
 
     def _task_status(self, row, v):
         """Apply the ordinary result policy to a local task read."""
@@ -869,7 +869,8 @@ class Workbench:
             except (ValueError, AttributeError, RecursionError, KeyError, TypeError, sqlite3.Error, Problem):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
-    def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None):
+    def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None,
+                        desktop_preview=False):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -936,6 +937,24 @@ class Workbench:
                 if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
                     raise Problem(409, inconsistent)
                 source = picked["filename"], picked["digest"], raw
+                if desktop_preview:
+                    # Only this explicit desktop preview mode may open a
+                    # checked Word table. No proof path for text-only mobile,
+                    # raw download, or Excel citation operations.
+                    if not desktop_binary or xlsx_proof:
+                        raise Problem(403, inconsistent)
+                    word = None
+                    if is_docx(picked["filename"]):
+                        try:
+                            paragraphs = docx_file(picked["filename"], raw)
+                        except Problem:
+                            word = self._verified_word_table_preview(row, saved, manifest, index, source)
+                        else:
+                            word = {"kind": "docx",
+                                    "text": "\n\n".join(f"正文第 {i} 段：{text}" for i, text in enumerate(paragraphs, 1)),
+                                    "word_locator": {"task_id": key, "attachment": index + 1,
+                                                     "sha256": picked["digest"], "paragraph_count": len(paragraphs)}}
+                    return (*source, word)
                 return (*source, query, proof) if xlsx_proof else source
             finally:
                 self.db.rollback()
@@ -953,16 +972,55 @@ class Workbench:
         name, _, raw = self._checked_source(key, index)
         return self._source_text(name, raw)
 
+    def _verified_word_table_preview(self, row, saved, manifest, index, source):
+        # Caller holds the source's exact SQLite read snapshot. An unkeyed
+        # local result binding is not the authority for a table locator.
+        # Re-read every bounded original and regenerate the strict entire
+        # result before revealing just this selected physical row.
+        from attachment_typed_field import verified_word_table_field
+        key = row["id"]
+        inconsistent = "保存的 Word 正文无法核对，未显示原文。"
+        try:
+            if "typed_inline_field" not in saved:
+                raise ValueError()
+            batch = self.db.execute("""SELECT instruction, expected FROM batches
+                WHERE id=? AND scope=? AND state='queued'""",
+                (key, _scope_key(self._task_scope(row)))).fetchone()
+            if batch is None:
+                raise ValueError()
+            question, expected = tuple(batch)
+            public, material = self._checked_saved_mixed_field(
+                row, question, expected, manifest, saved, include_material=True)
+            if material is None:
+                raise ValueError()
+            _, _, slots, originals = material
+            lookup = desktop_lookup(question, expected=expected)
+            name, digest, raw = source
+            if type(lookup) is not GroundedFieldAnswer or originals[index] != (name, raw, digest):
+                raise ValueError()
+            proof = verified_word_table_field(lookup.field, originals, sealed_manifest=slots,
+                                              attachment=index + 1)
+            if proof is None:
+                raise ValueError()
+            card, table, physical_row, value = proof
+            if card.kind not in ("agreement", "different") or public["text"] != card.owner_text:
+                raise ValueError()
+            field = lookup.field
+            # Canonical plain text only. The two exact values would not be
+            # produced for missing/ambiguous/layout/refusal dispositions.
+            return {"kind": "word_table", "field": field, "value": value,
+                    "text": f"正文第 {table} 张表，第 {physical_row} 行（字段第 1 列 / 值第 2 列）\n字段：{field}\n值：{value}",
+                    "word_table_locator": {"task_id": key, "attachment": index + 1,
+                        "filename": name, "sha256": digest, "table": table, "row": physical_row,
+                        "field_column": 1, "value_column": 2}}
+        except (ValueError, AttributeError, RecursionError, KeyError, TypeError, IndexError, sqlite3.Error, Problem):
+            raise Problem(409, inconsistent) from None
+
     def preview_desktop_source(self, key, index):
-        name, digest, raw = self._checked_source(key, index, desktop_binary=True)
-        if is_docx(name):
-            try:
-                paragraphs = docx_file(name, raw)
-            except Problem:
-                raise Problem(409, "保存的 Word 正文无法核对，未显示原文。") from None
-            return {"kind": "docx", "text": "\n\n".join(f"正文第 {i} 段：{text}" for i, text in enumerate(paragraphs, 1)),
-                    "word_locator": {"task_id": key, "attachment": index + 1, "sha256": digest,
-                                     "paragraph_count": len(paragraphs)}}
+        name, digest, raw, word = self._checked_source(
+            key, index, desktop_binary=True, desktop_preview=True)
+        if word is not None:
+            return word
         if not is_xlsx(name):
             return self._source_text(name, raw)
         self._validate_original_xlsx(name, raw)

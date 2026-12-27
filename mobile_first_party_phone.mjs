@@ -367,6 +367,18 @@ function mountAttachmentPanel() {
     });
   }
 
+  function resultGrant(boot, bound) {
+    const entry = boot.payload;
+    const left = entry?.expires_at * 1000 - Date.parse(boot.serverDate || '') - 1000;
+    if (boot.kind !== 'ok' || !exactFields(entry, ['expires_at', 'result_proof', 'result_scope', 'view_scope'])
+        || !Number.isSafeInteger(entry.expires_at) || !Number.isFinite(left) || left <= 0
+        || typeof entry.result_proof !== 'string' || !TOKEN.test(entry.result_proof)
+        || typeof entry.result_scope !== 'string' || !VIEW_SCOPE.test(entry.result_scope)
+        || entry.view_scope !== bound) return null;
+    return {deadline: performance.now() + Math.min(44000, left),
+      generation: entry.result_scope, viewScope: bound, expected: access.expected};
+  }
+
   async function syncResult(open = false) {
     if (paused || phase !== 'done' || !liveAccess() || document.hidden) return;
     if (resultRequest) {
@@ -395,26 +407,40 @@ function mountAttachmentPanel() {
       const boot = await request(RESULT_BOOT, {}, {[RESULT_MARKER]: 'v1'}, current.signal, 4500, 1024);
       if (!active()) return;
       if (boot.kind === 'offline') { interrupted(); return; }
-      const entry = boot.payload;
-      const left = entry?.expires_at * 1000 - Date.parse(boot.serverDate || '') - 1000;
-      if (boot.kind !== 'ok' || !exactFields(entry, ['expires_at', 'result_proof', 'result_scope', 'view_scope'])
-          || !Number.isSafeInteger(entry.expires_at) || !Number.isFinite(left) || left <= 0
-          || typeof entry.result_proof !== 'string' || !TOKEN.test(entry.result_proof)
-          || typeof entry.result_scope !== 'string' || !VIEW_SCOPE.test(entry.result_scope)
-          || entry.view_scope !== bound) { clearResult(); return; }
-      const grant = {deadline: performance.now() + Math.min(44000, left),
-        generation: entry.result_scope, viewScope: bound, expected: access.expected};
+      const grant = resultGrant(boot, bound);
+      if (!grant) { clearResult(); return; }
       if (resultAccess?.generation !== grant.generation) disclosed = null;
       if (resultRetry?.generation !== grant.generation) resultRetry = null;
       resultAccess = grant;
       armResult();
       if (!open || currentGeneration !== grant.generation) return; // New generation requires a new click.
-      const answer = await request(RESULT_READ, {}, {[RESULT_PROOF]: entry.result_proof}, current.signal, 4500, 8192);
+      const answer = await request(RESULT_READ, {}, {[RESULT_PROOF]: boot.payload.result_proof}, current.signal, 4500, 8192);
       if (!active()) return;
       if (answer.kind === 'offline') { interrupted(); return; }
       if (!resultAllowed() || answer.kind !== 'ok' || !validResult(answer.payload, grant)) { clearResult(); return; }
+      // Even a genuinely authorized 200 can spend time in transit. Before
+      // first paint, ask for the current metadata again; no second READ and
+      // no upload/send. Never extend the old response's disclosure deadline.
+      const remaining = Math.floor(grant.deadline - performance.now());
+      if (remaining <= 0) { clearResult(); return; }
+      const latest = await request(RESULT_BOOT, {}, {[RESULT_MARKER]: 'v1'}, current.signal,
+        Math.min(4500, remaining), 1024);
+      if (!active()) return;
+      if (latest.kind === 'offline') { interrupted(); return; }
+      const fresh = resultGrant(latest, bound);
+      if (!fresh || !resultAllowed()) { clearResult(); return; }
+      if (fresh.generation !== grant.generation || fresh.expected !== grant.expected) {
+        // Same batch is not same decision. Leave just the new read action;
+        // this click did not authorize opening it.
+        disclosed = resultRetry = null;
+        resultAccess = fresh;
+        return;
+      }
+      const deadline = Math.min(grant.deadline, fresh.deadline);
+      if (performance.now() >= deadline) { clearResult(); return; }
       resultRetry = null;
-      disclosed = {generation: grant.generation, deadline: grant.deadline, fields: answer.payload.fields};
+      resultAccess = fresh;
+      disclosed = {generation: grant.generation, deadline, fields: answer.payload.fields};
       const returnFocus = document.hasFocus() && document.activeElement === resultUI['open-result'];
       paintResult();
       // The control is now hidden because its fields are visible. Advance

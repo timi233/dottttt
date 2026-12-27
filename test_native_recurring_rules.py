@@ -2,6 +2,7 @@
 The fixture changes only synthetic text, response delivery, and the default-no dialog answer.
 """
 from contextlib import closing
+import gc
 from pathlib import Path
 import os
 import sqlite3
@@ -9,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI, BASE
 from desktop import ClientError
@@ -53,6 +55,7 @@ class NativeRules(unittest.TestCase):
 
     def run_ui(self, steps):
         pos = 0
+        widgets = []
         def drive(app):
             nonlocal pos
             if not app.snapshot:
@@ -64,13 +67,35 @@ class NativeRules(unittest.TestCase):
                 pos += 1
                 return False
             view = app._recurring_rules_view
+            if not widgets:
+                # Weakrefs only: prove the owned Tcl interpreters and all
+                # widgets of this actual launcher retire on their owner.
+                widgets.extend((("application", ref(app)), ("recurring view", ref(view))))
+                pending = [app.root]
+                while pending:
+                    widget = pending.pop()
+                    widgets.append((widget.winfo_class(), ref(widget)))
+                    pending.extend(widget.winfo_children())
+                for name, item in vars(app).items():
+                    if isinstance(item, app.tk.Variable):
+                        widgets.append((name, ref(item)))
             if view.busy:
                 return False
             steps[pos-1](app, view)
             pos += 1
             return pos > len(steps)
-        self.fix.run_app(self.db, drive)
+        try:
+            self.fix.run_app(self.db, drive)
+        finally:
+            # The synthetic askyesno mocks record parent=Toplevel in _Call
+            # cycles after the launcher destroys Tk and closes its service.
+            # Drain those now on the creating thread, before another HTTP
+            # worker's cyclic GC can finalize this retired interpreter.
+            gc.collect()
         self.assertEqual(pos, len(steps)+1)
+        self.assertTrue(widgets)
+        self.assertEqual([name for name, witness in widgets if witness() is not None], [],
+                         "destroyed native objects escaped their owner fixture")
 
     def create(self, app, v):
         self.assertTrue(v.window.winfo_viewable())

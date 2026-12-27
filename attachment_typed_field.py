@@ -322,6 +322,11 @@ def check_typed_field(field, originals, *, sealed_manifest):
 
     workbooks_only = all(src.format == "xlsx" for src in sources)
     issues, confirmed = _scan_field(field, sources, allow_typed=workbooks_only)
+    return _field_card(field, sources, issues, confirmed)
+
+
+def _field_card(field, sources, issues, confirmed):
+    """Single renderer for the ordinary result and fresh evidence reopening."""
     if issues:
         # Private values from other originals cannot appear beside an incomplete
         # batch. Keep all missing/ambiguous slots actionable without ranking them.
@@ -349,3 +354,33 @@ def check_typed_field(field, originals, *, sealed_manifest):
         head = f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"
     rows = [f"{loc}：{_quote(val)}" for val, loc,_,_ in confirmed]
     return FieldCheck(status, "\n".join([head, *rows, "仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。"]))
+
+
+
+def verified_word_table_field(field, originals, *, sealed_manifest, attachment):
+    """Fresh exact result + one physical Word-table value (not an authorization).
+
+    No partial result, no header/unrelated row, no selection by matching value.
+    Use the entire original mixed batch and the exact one-based attachment
+    slot, not caller-provided table/row coordinates or stored answer prose.
+    A source may reopen only if this complete decision agrees with its
+    separately verified saved deterministic result.
+    """
+    if (type(field) is not str or not _KEY.fullmatch(field) or field != field.strip()
+            or type(attachment) is not int or not 1 <= attachment <= 8):
+        return None
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError:
+        return None
+    if (attachment > len(sources) or not field_table_batch(tuple(src.name for src in sources))
+            or sources[attachment - 1].format != "docx"):
+        return None
+    issues, confirmed = _scan_field(field, sources)
+    if issues or len(confirmed) != len(sources):
+        return None
+    value, _, (slot, locator), kind = confirmed[attachment - 1]
+    if (slot != attachment or type(locator) is not _WordTableCell
+            or kind != "text" or locator.column != 2 or locator.row < 2):
+        return None
+    return _field_card(field, sources, issues, confirmed), locator.table, locator.row, value

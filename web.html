@@ -168,7 +168,7 @@ const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
 let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
 const wordCheckPending=new Map();  // This page only; never use persistent browser storage.
-let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null;
+let sourceSet='',previewGeneration=0,previewController=null,sourceReturn=null,sourceTableSensitive=false;
 let sourceOpeners=[],wordCitationKey='',xlsxCitationKey='',resultKey='';
 // Keep the active pick's File wrappers strongly held: WebKit may recover a
 // wrapper reachable only through FileList after a response. Never let GC
@@ -371,7 +371,7 @@ function showSourceNavigator(text,current,paragraphs=null,resetFind=null){
 }
 function clearSourcePreview(){
  ++previewGeneration;previewController?.abort();previewController=null;
- sourceReturn=null;
+ sourceReturn=null;sourceTableSensitive=false;
  const lineForm=el('sourceLineForm');
  lineForm.onsubmit=null;lineForm.hidden=true;el('sourceLineNumber').value='';el('sourceLineStatus').textContent='';
  el('sourceLineLabel').textContent='原文行号';
@@ -384,6 +384,16 @@ function clearSourcePreview(){
  el('xlsxVerifiedCells').hidden=true;el('xlsxVerifiedRows').replaceChildren();
  el('sourcePreview').hidden=true;el('sourceName').textContent='';el('sourceStatus').textContent='';
  el('sourceBody').textContent='';el('sourceBody').hidden=true;el('sourceBody').setAttribute('aria-label','附件原文');
+}
+// A table excerpt is derived from a checked whole mixed result. On a
+// failed task refresh retire the pending/visible excerpt, without changing
+// an unrelated editor or reading any other original.
+function retireUnverifiedWordTable(){
+ if(!sourceTableSensitive)return;
+ const trigger=el('sources').querySelector('[aria-expanded="true"]'),
+  owned=el('sourcePreview').contains(document.activeElement);
+ clearSourcePreview();trigger?.setAttribute('aria-expanded','false');
+ if(owned&&trigger?.isConnected)trigger.focus({preventScroll:true});
 }
 function closeSourcePreview(){
  const trigger=el('sources').querySelector('[aria-expanded="true"]');
@@ -427,17 +437,35 @@ function focusWordParagraph(body,text,citation,takeFocus){
  if(takeFocus){mark.focus({preventScroll:true});mark.scrollIntoView({block:'center'});}
  return true;
 }
-async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null){
+function exactWordTable(result,taskId,index,file){
+ const loc=result?.word_table_locator,encoder=new TextEncoder();
+ if(!result||Object.keys(result).sort().join(',')!=='field,kind,text,value,word_table_locator'||
+    result.kind!=='word_table'||!loc||Object.keys(loc).sort().join(',')!=='attachment,field_column,filename,row,sha256,table,task_id,value_column'||
+    loc.task_id!==taskId||loc.attachment!==index+1||loc.filename!==file.filename||
+    !/^[a-f0-9]{64}$/.test(file.sha256)||loc.sha256!==file.sha256||
+    !Number.isInteger(loc.table)||loc.table<1||loc.table>128||
+    !Number.isInteger(loc.row)||loc.row<2||loc.row>128||loc.field_column!==1||loc.value_column!==2||
+    typeof result.field!=='string'||result.field!==result.field.trim()||
+    !/^[\p{L}\p{N}_][\p{L}\p{N}_ \-./]{0,63}$/u.test(result.field)||
+    typeof result.value!=='string'||!result.value||result.value!==result.value.trim()||
+    encoder.encode(result.value).length>256||/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/u.test(result.value))return null;
+ const text='正文第 '+loc.table+' 张表，第 '+loc.row+' 行（字段第 1 列 / 值第 2 列）\n字段：'+result.field+'\n值：'+result.value;
+ return result.text===text?text:null;
+}
+async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null,allowWordTable=false){
  const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey,xlsxAll=Array.isArray(xlsx?.cells);
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
- sourceReturn=goBack;
+ sourceReturn=goBack;sourceTableSensitive=allowWordTable&&!citation&&!xlsx;
  (xlsx?goBack:button).setAttribute('aria-expanded','true');
  const generation=previewGeneration,controller=new AbortController();previewController=controller;
  const current=()=>generation===previewGeneration&&selected===taskId&&sourceSet===key&&el('hashes').open
   &&(!xlsx||receiptKey===xlsxCitationKey);
  el('sourcePreview').hidden=false;el('sourceName').textContent=title;el('sourceStatus').textContent=xlsx?'正在核对原单元格…':workbook?'正在核对原始表格…':'正在核对本机原文…';
- const focusAtRequest=document.activeElement;
+ const focusAtRequest=document.activeElement,watchIntent=sourceTableSensitive;
+ let moved=false;
+ const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focusAtRequest)moved=true};
+ if(watchIntent){document.addEventListener('input',edit,true);document.addEventListener('focusin',move)}
  try{
   const response=await fetch('/api/tasks/'+taskId+'/sources/'+index+(xlsxAll?'/cells':xlsx?'/cell':workbook?'/download':''),{
    // The page's no-referrer default can make a non-CORS POST's Origin
@@ -484,8 +512,20 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
    el('sourceStatus').textContent='已核对 SHA-256，并交给浏览器下载；未打开表格。';return;
   }
   const result=await response.json();
-  if(typeof result.text!=='string')throw Error();
+  if(result?.kind==='word_table'){
+   const text=allowWordTable&&!citation&&!xlsx?exactWordTable(result,taskId,index,file):null;
+   if(text===null)throw Error();
+   if(!current())return;
+   const body=el('sourceBody');body.textContent=text;body.hidden=false;
+   body.setAttribute('aria-label','Word 表格字段原值');
+   el('sourceStatus').textContent='已核对原始文件 SHA-256；仅显示本次核对字段所在的 Word 表格一行，不是排版预览。';
+   if(!moved&&focusAtRequest===button&&document.activeElement===button)body.focus();
+   return;
+  }
+  if(typeof result.text!=='string'||Object.hasOwn(result,'word_table_locator')||
+     allowWordTable&&(result.kind!=='docx'||!Object.hasOwn(result,'word_locator')))throw Error();
   if(!current())return;
+  sourceTableSensitive=false;
   let wordParagraphs=null;
   if(citation||(result.kind==='docx'&&Object.hasOwn(result,'word_locator'))){
    const locator=result.word_locator;
@@ -525,12 +565,19 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   }else el('sourceStatus').textContent=xlsxAll?'无法核对本次引用，未显示原值。'
    :xlsx?'无法核对该原单元格，未显示原值。'
    :workbook?'无法核对或下载这份表格。':'无法核对或读取这份附件，未显示原文。';
+ }finally{
+  if(watchIntent){document.removeEventListener('input',edit,true);document.removeEventListener('focusin',move)}
  }
 }
 function drawSources(task,withheld){
  const files=task?.state==='complete'&&/^[a-f0-9]{32}$/.test(task.batch_id)&&Array.isArray(task.result?.files)
   ?task.result.files:[];
- const key=files.length?JSON.stringify([task.batch_id,files,withheld]):'',hashes=el('hashes');
+ // A hint to accept only the server's typed row response, never a proof
+ // parsed from the displayed result. Standalone Word remains paragraph-only.
+ const formats=new Set(files.map(file=>typeof file?.filename==='string'?file.filename.split('.').at(-1).toLowerCase():''));
+ const mixedWord=!withheld&&task?.source!=='feishu'&&task?.result?.mode==='literal-fields'&&files.length>=2&&files.length<=8&&
+  formats.size>=2&&formats.has('docx')&&[...formats].every(ext=>['txt','docx','xlsx'].includes(ext));
+ const key=files.length?JSON.stringify([task.batch_id,files,withheld,...(mixedWord?[task.instruction,task.result.text]:[])]):'',hashes=el('hashes');
  hashes.hidden=!key;
  if(key===sourceSet)return;
  sourceSet=key;sourceOpeners=[];clearSourcePreview();el('sources').replaceChildren();
@@ -551,8 +598,9 @@ function drawSources(task,withheld){
   const action=isWorkbook(file.filename)?'下载原始表格':'查看原文';
   btn.textContent=numbered?action+'：'+position:action;
   btn.setAttribute('aria-label',action+'：'+title);btn.setAttribute('aria-expanded','false');
-  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount);
-  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx));
+  const allowWordTable=mixedWord&&/\.docx$/i.test(file.filename);
+  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,null,null,allowWordTable);
+  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx,allowWordTable));
   li.append(label,btn);el('sources').append(li);
  });
 }
@@ -761,13 +809,17 @@ function draw(){
  el('hint').textContent=task.inline_collecting===true?'请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。':hints[task.state]||'';
 }
 async function refresh(readSignal){
- const request=++epoch;const data=await api('',undefined,undefined,readSignal);if(epoch!==request)return;
- if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
-  // A result link still works when the original task falls outside the latest 100.
-  try{const target=await api('/'+linkedTask,undefined,undefined,readSignal);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
-  catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selected=null;notice('这个任务已找不到。')}}
- }
- items=data.tasks;draw();
+ const request=++epoch;
+ try{
+  const data=await api('',undefined,undefined,readSignal);if(epoch!==request)return;
+  if(!Array.isArray(data?.tasks))throw Error('无法核对任务列表。');
+  if(linkedTask&&selected===linkedTask&&!data.tasks.some(t=>t.batch_id===linkedTask)){
+   // A result link still works when the original task falls outside the latest 100.
+   try{const target=await api('/'+linkedTask,undefined,undefined,readSignal);if(epoch!==request)return;if(selected===linkedTask)data.tasks.unshift(target)}
+   catch(error){if(epoch!==request)return;if(error.status!==404)throw error;if(selected===linkedTask){selected=null;notice('这个任务已找不到。')}}
+  }
+  items=data.tasks;draw();
+ }catch(error){if(epoch===request)retireUnverifiedWordTable();throw error}
 }
 // Initial and scheduled reads share one lane. Owner actions still advance
 // the epoch and issue their own fresh read without waiting for this poll.

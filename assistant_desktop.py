@@ -271,9 +271,75 @@ def attachment_history_rows(payload):
 
 
 @dataclass(frozen=True, repr=False)
+class _WordTableCitation:
+    slot: int
+    filename: str
+    digest: str
+    table: int
+    row: int
+    field: str
+    value: str
+
+    @property
+    def location(self):
+        return f"正文第 {self.table} 张表，第 {self.row} 行（字段第 1 列 / 值第 2 列）"
+
+    @property
+    def source_text(self):
+        return f"{self.location}\n字段：{self.field}\n值：{self.value}"
+
+
+@dataclass(frozen=True, repr=False)
 class _AttachmentDetail:
     text: str
     word_pair: bool
+    tables: tuple = ()
+    manifest: tuple = ()
+
+
+def _word_table_citations(answer, manifest, instruction):
+    """Discover only exact positive mixed-field lines; not an authorization."""
+    from literal_fields import natural_field_intent
+    suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
+    if not (2 <= len(manifest) <= 8 and ".docx" in suffixes and len(suffixes) > 1
+            and suffixes <= {".txt", ".docx", ".xlsx"} and type(instruction) is str
+            and answer.endswith("仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。")):
+        return ()
+    try:
+        intent = natural_field_intent(instruction)
+    except ValueError:
+        return ()
+    if intent is None or intent.source_count not in (None, len(manifest)):
+        return ()
+    head, *lines = answer.split("\n")
+    field = intent.field
+    if not (head.startswith(f"已逐份核对字段「{field}」：{len(manifest)} 份原件均记录为 ")
+            or head == f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"):
+        return ()
+    out = []
+    for slot, item in enumerate(manifest, 1):
+        name = item["filename"]
+        if Path(name).suffix.lower() != ".docx":
+            continue
+        prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · 正文第 "
+        matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+        if len(matches) != 1:
+            continue
+        match = re.fullmatch(r"([1-9][0-9]{0,2}) 张表，第 ([1-9][0-9]{0,2}) 行（字段第 1 列 / 值第 2 列）：(.*)", matches[0])
+        if match is None:
+            continue
+        table, row = int(match[1]), int(match[2])
+        try:
+            value = json.loads(match[3])
+        except (ValueError, RecursionError):
+            continue
+        if (not 1 <= table <= 128 or not 2 <= row <= 128 or type(value) is not str
+                or not value or not value.isprintable() or value != value.strip()
+                or len(value.encode("utf-8")) > 256
+                or json.dumps(value, ensure_ascii=False) != match[3]):
+            continue
+        out.append(_WordTableCitation(slot, name, item["sha256"], table, row, field, value))
+    return tuple(out)
 
 
 def _read_attachment_detail(api, thread, task):
@@ -323,7 +389,32 @@ def _read_attachment_detail(api, thread, task):
     text = f"{label} · {expected} 份附件\n{answer}\n\n原件清单（{expected} 份）\n" + "\n".join(
         f"附件 {i} · {row['filename']} · {row['sha256'][:12]}" for i, row in enumerate(manifest, 1))
     word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
-    return _AttachmentDetail(text, word_pair)
+    tables = (_word_table_citations(answer, manifest, doc.get("instruction"))
+              if result["mode"] == "literal-fields" else ())
+    return _AttachmentDetail(text, word_pair, tables,
+                             tuple((item["filename"], item["sha256"]) for item in manifest))
+
+
+def _read_word_table_source(api, thread, task, detail, citation):
+    """Current same-thread card + exact bounded source proof, before and after."""
+    issue = "未能核对当前 Word 表格引用，未显示原文。"
+    if citation not in detail.tables or _read_attachment_detail(api, thread, task) != detail:
+        raise ClientError(issue)
+    record = api.request(api.path(task) + f"/sources/{citation.slot - 1}", {}, source_preview=True)
+    locator = {"task_id": task, "attachment": citation.slot, "filename": citation.filename,
+               "sha256": citation.digest, "table": citation.table, "row": citation.row,
+               "field_column": 1, "value_column": 2}
+    proof = record.get("word_table_locator") if type(record) is dict else None
+    if (type(proof) is not dict or any(type(proof.get(key)) is not int for key in
+                                     ("attachment", "table", "row", "field_column", "value_column"))
+            or record != {"kind": "word_table", "text": citation.source_text,
+                          "field": citation.field, "value": citation.value, "word_table_locator": locator}):
+        raise ClientError(issue)
+    if _read_attachment_detail(api, thread, task) != detail:
+        raise ClientError(issue)
+    return (f"附件 {citation.slot} · {citation.filename}\n"
+            "已核对原始文件 SHA-256；仅显示本次核对字段所在的 Word 表格一行，不是排版预览。\n"
+            f"{citation.source_text}\n\nSHA-256：{citation.digest}")
 
 
 def read_attachment_card(api, thread, task):
@@ -1592,6 +1683,10 @@ class AssistantWindow:
         self.attachment_card_revision = 0
         self.attachment_word_context = None
         self.attachment_word_dialog = False
+        self.attachment_table_context = None
+        self._attachment_table_revision = 0
+        self._attachment_table_selected = -1
+        self._attachment_table_visible = False
         self._attachment_selection_revision = 0
         self.attachment_notices = {}
         self.attachment_resume_rows = {}
@@ -1681,6 +1776,26 @@ class AssistantWindow:
         # the bar itself. Check both the available and requested widths.
         for widget in (self.attachment_word_actions, first, second):
             widget.bind("<Configure>", fit_word_buttons)
+        self.attachment_table_actions = ttk.Frame(self.attachment_tray)
+        self.attachment_table_choice = ttk.Combobox(self.attachment_table_actions, state="readonly", width=17)
+        self.attachment_table_choice.bind("<<ComboboxSelected>>", self.select_attachment_table)
+        self.attachment_table_read = ttk.Button(self.attachment_table_actions, text="核对 Word 表格原文",
+                                                width=0, style=result_button_style,
+                                                command=self.open_attachment_table)
+        self.attachment_table_actions.columnconfigure(0, weight=1)
+        self.attachment_table_read.grid(row=0, column=1, padx=(4, 0))
+
+        def fit_table_buttons(_event):
+            choice, button = self.attachment_table_choice, self.attachment_table_read
+            if not choice.winfo_manager():
+                return
+            stacked = self.attachment_table_actions.winfo_width() < choice.winfo_reqwidth() + button.winfo_reqwidth() + 4
+            if int(button.grid_info()["row"]) != int(stacked):
+                button.grid_configure(row=int(stacked), column=0 if stacked else 1,
+                                      sticky="w", padx=(0, 0) if stacked else (4, 0))
+
+        for widget in (self.attachment_table_actions, self.attachment_table_choice, self.attachment_table_read):
+            widget.bind("<Configure>", fit_table_buttons)
         self.attachment_edit = ttk.Button(bar, text="解锁草稿…", command=self.edit_attachment_draft)
         self.attachment_resume = ttk.Button(bar, text="继续未收齐的附件…", command=self.choose_chat_attachment_resume)
         self.attachment_list_row = ttk.Frame(area)
@@ -2360,6 +2475,118 @@ class AssistantWindow:
         self.run(key, lambda: self.api.get_chat_word(thread, task, slot), got, on_error=failed,
                  notice=f"正在核对{title}…")
 
+    def _current_table_card(self, context):
+        if context is None or self.attachment_table_context is not context:
+            return False
+        thread, task, revision, _ = context
+        return (self.chat_id == thread and self.attachment_history_open
+                and self.attachment_card_revision == revision
+                and 0 <= self.attachment_choice.current() < len(self.attachment_history_rows)
+                and self.attachment_history_rows[self.attachment_choice.current()] == (task, "complete"))
+
+    def _refresh_table_controls(self):
+        context = self.attachment_table_context
+        if not self._current_table_card(context):
+            self._show_attachment_widget(self.attachment_table_actions, False)
+            return
+        self._show_attachment_widget(self.attachment_table_actions, True, fill="x")
+        key = ("attachment-table", *context[:2])
+        self.attachment_table_read.configure(state="disabled" if key in self.active else "normal")
+
+    def _clear_attachment_table(self):
+        self.attachment_table_context = None
+        self._attachment_table_revision += 1
+        self._attachment_table_selected = -1
+        self._attachment_table_visible = False
+        self.attachment_table_choice.configure(values=())
+        self.attachment_table_choice.set("")
+        self._refresh_table_controls()
+
+    def _set_attachment_tables(self, context):
+        self.attachment_table_context = context
+        tables = context[3].tables
+        self.attachment_table_choice.configure(values=tuple(
+            f"附件 {c.slot} · 第 {c.table} 表 / 第 {c.row} 行" for c in tables))
+        self.attachment_table_choice.current(0)
+        self._attachment_table_selected = 0
+        if len(tables) > 1:
+            self.attachment_table_choice.grid(row=0, column=0, sticky="ew")
+            self.attachment_table_read.grid_configure(row=0, column=1, sticky="w", padx=(4, 0))
+        else:
+            self.attachment_table_choice.grid_remove()
+            self.attachment_table_read.grid_configure(row=0, column=0, sticky="w", padx=(0, 0))
+        self._refresh_table_controls()
+
+    def select_attachment_table(self, _event=None):
+        context = self.attachment_table_context
+        if not self._current_table_card(context):
+            return
+        self._attachment_table_selected = self.attachment_table_choice.current()
+        self._attachment_table_revision += 1
+        self._attachment_table_visible = False
+        self._card_text(context[3].text)
+
+    def _invalid_attachment_table(self, context):
+        if self._current_table_card(context):
+            self.reset_attachment_card()
+            self._card_text("未能核对当前 Word 表格引用，未显示原文。请重新查看结果。")
+
+    def open_attachment_table(self):
+        context = self.attachment_table_context
+        if (not self._current_table_card(context) or self.tabs.select() != str(self.chat_tab)
+                or not self.attachment_table_read.winfo_viewable()):
+            return
+        thread, task, _, detail = context
+        index = self.attachment_table_choice.current()
+        if index != self._attachment_table_selected:
+            self.select_attachment_table()
+            return
+        key = ("attachment-table", thread, task)
+        if not 0 <= index < len(detail.tables) or key in self.active:
+            return
+        citation = detail.tables[index]
+        self._attachment_table_revision += 1
+        selection = self._attachment_table_revision
+        self._attachment_table_visible = False
+        self._card_text("正在核对本次 Word 表格引用…")
+
+        def current():
+            return (self._current_table_card(context) and selection == self._attachment_table_revision
+                    and self.attachment_table_choice.current() == index)
+
+        def show(text):
+            if current():
+                if self.tabs.select() != str(self.chat_tab) or not self.root.winfo_viewable():
+                    self._card_text(detail.text)
+                    return
+                self._attachment_table_visible = True
+                self._card_text(text)
+
+        def fail(_message):
+            if current():
+                self._invalid_attachment_table(context)
+
+        self.run(key, lambda: _read_word_table_source(self.api, thread, task, detail, citation), show,
+                 on_error=fail)
+
+    def _check_visible_attachment_table(self):
+        # A current task-link may still say complete after a damaged original
+        # or registration. Check the already-open card read-only on refresh;
+        # never fetch or re-open a source implicitly.
+        context = self.attachment_table_context
+        if not self._attachment_table_visible or not self._current_table_card(context):
+            return
+        thread, task, _, detail = context
+        selection = self._attachment_table_revision
+
+        def checked(fresh):
+            if (self._current_table_card(context) and selection == self._attachment_table_revision
+                    and self._attachment_table_visible and fresh != detail):
+                self._invalid_attachment_table(context)
+
+        self.run(("attachment-table-check", thread, task),
+                 lambda: _read_attachment_detail(self.api, thread, task), checked, on_error=checked)
+
     def _retire_private_attachment_dialog(self):
         dialog = getattr(self, "_private_attachment_dialog", None)
         self._private_attachment_dialog = None
@@ -2370,6 +2597,7 @@ class AssistantWindow:
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
         self.attachment_word_context = None
+        self._clear_attachment_table()
         if before_change := getattr(self, "_attachment_card_invalidation", None):
             before_change()  # optional local view observer; never authorizes a read
         self._refresh_word_save_controls()
@@ -2458,6 +2686,7 @@ class AssistantWindow:
             return
         self.attachment_card_revision += 1
         self.attachment_word_context = None
+        self._clear_attachment_table()
         self._refresh_word_save_controls()
         revision = self.attachment_card_revision
         def show(detail):
@@ -2470,6 +2699,8 @@ class AssistantWindow:
                     self._card_text(prefix + detail.text)
                     if detail.word_pair:
                         self.attachment_word_context = (thread, task, revision)
+                    if detail.tables:
+                        self._set_attachment_tables((thread, task, revision, detail))
                 else:
                     self._card_text(detail)
                 self._refresh_word_save_controls()
@@ -2523,6 +2754,7 @@ class AssistantWindow:
             else:
                 self.attachment_links.pop(identifier, None)
             self._update_attachment_summary()
+            self._check_visible_attachment_table()
 
         self.run(("attachment-links", identifier),
                  lambda: attachment_history_rows(self.api.request(thread_path(identifier) + "/task-links")),
@@ -2571,6 +2803,7 @@ class AssistantWindow:
         self._sync_draft_decision_controls(self.selected_record("drafts"))
         self._sync_preview_create_controls()
         self._refresh_word_save_controls()
+        self._refresh_table_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
         # A pending explicit create has no confirmed destination yet. Keep
@@ -2881,6 +3114,8 @@ class AssistantWindow:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
+            if self._attachment_table_visible:
+                self._invalid_attachment_table(self.attachment_table_context)
             self._refresh_empty_intro()
             self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")

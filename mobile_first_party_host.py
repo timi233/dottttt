@@ -316,10 +316,28 @@ class HistoryViewControls:
                 db, now = section
                 current = self._view(db, now, phone, initialize=False)
                 required = "ready" if share else "shared"
-                if (current is None or current.state != required or current != shown
-                        or not self._alive() or now != self._workspace._sessions._read_clock()):
+                if (current is None or current.state != required or current != shown or not self._alive()):
                     return False
+                sessions = self._workspace._sessions
+                if share:
+                    # Opening a new grant keeps the original strict clock fence.
+                    if now != sessions._read_clock():
+                        return False
+                else:
+                    # A withdraw must not fail just because a live reviewed
+                    # grant crosses a wall-clock second during its decision.
+                    # Advance the durable clock floor under the same owner
+                    # lock and transaction; never accept rollback or an expired
+                    # proof, and never extend or replace that grant here.
+                    now = sessions._checked_time(db)
+                    if now is None or not self._alive():
+                        return False
                 row = self._device(db, now, phone=phone)
+                if not share:
+                    grant = self._grant(row, now) if row is not None else None
+                    if (grant is None or row["session_digest"] != current._fence[2]
+                            or row["revision"] != current._fence[3] or grant.expires_at != current.expires_at):
+                        return False
                 revision = secrets.token_bytes(32)
                 if row is None or not db.execute("UPDATE mobile_history_view_revision SET revision=? "
                         "WHERE device_id=? AND thread_id=? AND revision=?",
@@ -585,6 +603,7 @@ class _Server(TCPServer):
         self.history = history
         self._history_routes = frozenset()
         self._history_request = local()
+        self._attachment_result_request = local()
         if history is not None:
             if self._private_binding is not None or history.endpoint is not self.endpoint:
                 raise ValueError("history viewing requires the exact literal loopback listener")
@@ -641,6 +660,8 @@ class _Server(TCPServer):
                     self._history_request.headers = headers
                 elif target in _ATTACHMENT_LIMITS:
                     adapter = self.attachments
+                    if target == ATTACHMENT_RESULT_READ_ROUTE:
+                        self._attachment_result_request.headers = headers
                 elif target in (CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE):
                     adapter = self.pairing
                 else:
@@ -664,6 +685,15 @@ class _Server(TCPServer):
             headers = getattr(self._history_request, "headers", None)
             current = self.history.reply(received_on=self.endpoint, method="POST",
                                          raw_target=target, headers=headers, body=body)
+            reply = current if self.ready.is_set() and current.body == reply.body else _DENIED
+        elif target == ATTACHMENT_RESULT_READ_ROUTE and reply.status == 200:
+            # Repeat only the existing pure, bounded result projection under
+            # its exact read proof. The same current owner/device/manifest and
+            # consent must still authorize identical bytes at egress. No
+            # extra HTTP request, upload acceptance or new permission.
+            headers = getattr(self._attachment_result_request, "headers", None)
+            current = self.attachments.reply(received_on=self.endpoint, method="POST",
+                                             raw_target=target, headers=headers, body=body)
             reply = current if self.ready.is_set() and current.body == reply.body else _DENIED
         _send(conn, reply)
 
