@@ -1279,6 +1279,8 @@ class AssistantWindow:
         self.panels = {}
         self.last_alerts = None
         self._alert_revision = 0
+        self._alert_epoch = None
+        self._alert_epoch_generation = 0
         self._alert_reader = None  # (intent token, exact binding, original text or None)
         self._notice_plan_jump = None  # (intent token, current notice/plan binding)
         self._draft_create_revision = 0
@@ -1677,8 +1679,9 @@ class AssistantWindow:
             self._followup_new_button = buttons[0]
             self._followup_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
         if key == "alerts":
-            self._open_alert_button = buttons[0]
+            self._open_alert_button, self._dismiss_alert_button = buttons[:2]
             self._open_alert_button.configure(state="disabled")
+            self._dismiss_alert_button.configure(state="disabled")
         if key == "actions":
             self._write_buttons = buttons
             for button in buttons:
@@ -2855,6 +2858,7 @@ class AssistantWindow:
 
 
     def update_controls(self):
+        self._sync_alert_dismiss_control()
         self._sync_memory_create_controls()
         self._sync_draft_create_controls()
         self._sync_draft_decision_controls(self.selected_record("drafts"))
@@ -3167,7 +3171,23 @@ class AssistantWindow:
                         row for row in snapshot.get("reminders", [])
                         if not _same_reminder(self._pending_followup_link, row)]}
             stale_memory = memory_revision != self._memory_revision
-            stale_alerts = alert_revision != self._alert_revision
+            incoming_alert_epoch = snapshot.get("memory_create_epoch")
+            alert_scope_changed = (_history_identity(incoming_alert_epoch)
+                                   and incoming_alert_epoch != self._alert_epoch)
+            replacement_alert_scope = alert_scope_changed and self._alert_epoch is not None
+            if alert_scope_changed:
+                self._alert_epoch = incoming_alert_epoch
+                self._alert_epoch_generation += 1
+                if replacement_alert_scope:
+                    # The same identifier can exist in a restored workspace.
+                    # Never transfer the previous selected notice to a new
+                    # service; the owner must deliberately choose it again.
+                    self.panels["alerts"][2]._focus_id = ""
+                    self._alert_reader = self._notice_plan_jump = None
+                    if self.status.get() in ("正在标记已读…", "通知已标记为已读。",
+                                             "已读操作未确认，请核对未读列表。"):
+                        self.status.set("本机通知服务已变化，请重新选择通知。原已读结果不能确认当前记录。")
+            stale_alerts = alert_revision != self._alert_revision and not alert_scope_changed
             if stale_alerts:
                 # A poll captured before the read receipt must not bring it back.
                 snapshot = {**snapshot, "alerts": self.snapshot.get("alerts", [])}
@@ -3245,6 +3265,7 @@ class AssistantWindow:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
+            self._sync_alert_dismiss_control()
             self._invalid_visible_attachment_card(self._attachment_card_context)
             self._refresh_empty_intro()
             self._close_alert_reader()
@@ -3356,7 +3377,8 @@ class AssistantWindow:
         _, _, box, detail = self.panels[key]
         row = self.selected_record(key)
         waiting_memory = key == "memory" and getattr(box, "_focus_id", None) == ""
-        box._focus_id = row_id(row) if row else ("" if waiting_memory else None)
+        waiting_notice = key == "alerts" and getattr(box, "_focus_id", None) == ""
+        box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice else None)
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             self._sync_memory_edit_controls(row)
@@ -3399,6 +3421,7 @@ class AssistantWindow:
             if jump:
                 label = "正在核对来源…"
             self._open_alert_button.configure(text=label, state="normal" if source and not jump else "disabled")
+            self._sync_alert_dismiss_control()
             self._sync_notice_attachment()
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
@@ -4767,6 +4790,44 @@ class AssistantWindow:
         value = simpledialog.askstring(title, question, parent=self.root, initialvalue=initialvalue)
         return value.strip() if value else ""
 
+    def prompt_memory_text(self, title, question, initialvalue=""):
+        """Validate known local limits while the owner can still edit the input."""
+        from tkinter import simpledialog, ttk
+
+        class MemoryTextDialog(simpledialog.Dialog):
+            def body(dialog, frame):
+                ttk.Label(frame, text=question, wraplength=420, justify="left").pack(anchor="w", pady=(0, 7))
+                dialog.entry = ttk.Entry(frame, width=44)
+                dialog.entry.pack(fill="x", expand=True)
+                dialog.entry.insert(0, initialvalue)
+                dialog.entry.selection_range(0, "end")
+                dialog.feedback = ttk.Label(frame, text="记忆正文：1 至 2048 字。", wraplength=420, justify="left")
+                dialog.feedback.pack(anchor="w", fill="x", pady=(7, 0))
+                return dialog.entry
+
+            def buttonbox(dialog):
+                bar = ttk.Frame(dialog, padding=(8, 4))
+                ttk.Button(bar, text="保存", command=dialog.ok, default="active").pack(side="left", padx=4)
+                ttk.Button(bar, text="取消", command=dialog.cancel).pack(side="right", padx=4)
+                bar.pack()
+                dialog.bind("<Return>", dialog.ok)
+                dialog.bind("<Escape>", dialog.cancel)
+
+            def validate(dialog):
+                value = dialog.entry.get().strip()
+                if not value or len(value) > 2048 or "\0" in value:
+                    dialog.feedback.configure(text=f"当前 {len(value)} 字。请输入 1 至 2048 字，且不能包含空字符。原输入未丢弃，也未提交。")
+                    return False
+                dialog.result = value
+                return True
+
+            def destroy(dialog):
+                super().destroy()
+                # Drop child/parent cycles before starting the HTTP worker.
+                dialog.entry = dialog.feedback = None
+
+        return MemoryTextDialog(self.root, title).result or ""
+
     def require_selection(self, key):
         r = self.selected_record(key)
         if not r:
@@ -4979,7 +5040,7 @@ class AssistantWindow:
         except ValueError:
             self.status.set("请刷新并连接支持精确记忆回执的本机服务。未新增记忆。")
             return
-        value = self.prompt_text("新增记忆", "希望助手长期记住什么？")
+        value = self.prompt_memory_text("新增记忆", "希望助手长期记住什么？")
         if not value or self._pending_memory_create is not None or "change-memory" in self.active:
             return
         if epoch != self.snapshot.get("memory_create_epoch"):
@@ -5013,7 +5074,7 @@ class AssistantWindow:
         r = self.require_selection("memory")
         if self._memory_action_allowed(r):
             key, old = row_id(r), row_text(r)
-            value = self.prompt_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
+            value = self.prompt_memory_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
             if value and value != old and self._memory_action_allowed(r):
                 self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)}, original=r)
 
@@ -5687,14 +5748,33 @@ class AssistantWindow:
             opened = False
         self.status.set("已在本地浏览器打开任务。" if opened else "无法自动打开。请在浏览器打开 " + url)
 
+    def _alert_dismiss_target(self):
+        row = self.selected_record("alerts")
+        epoch = self.snapshot.get("memory_create_epoch")
+        if (not self._intro_snapshot_ok or not _history_identity(epoch) or epoch != self._alert_epoch
+                or row is None or row.get("state") != "unread" or not row_id(row)
+                or sum(row_id(item) == row_id(row) for item in self.snapshot.get("alerts", [])) != 1):
+            return None
+        return row_id(row), epoch
+
+    def _sync_alert_dismiss_control(self):
+        self._dismiss_alert_button.configure(
+            state="normal" if "change-alerts" not in self.active and self._alert_dismiss_target() else "disabled")
+
     def dismiss_alert(self):
-        row = self.require_selection("alerts")
-        if not row:
+        selection = self._alert_dismiss_target()
+        if selection is None or "change-alerts" in self.active:
             return
-        target = row_id(row)
+        target, epoch = selection
+        generation = self._alert_epoch_generation
         self._close_alert_reader()
 
         def resolved(receipt):
+            if (generation != self._alert_epoch_generation or epoch != self._alert_epoch
+                    or self.snapshot.get("memory_create_epoch") != epoch):
+                self.status.set("本机通知服务已变化或暂未核实；原已读结果不能确认当前记录。")
+                self.refresh()
+                return
             self._alert_revision += 1
             if isinstance(receipt, dict) and receipt.get("ok") is True:
                 self.snapshot["alerts"] = [r for r in self.snapshot.get("alerts", []) if row_id(r) != target]
@@ -5704,7 +5784,8 @@ class AssistantWindow:
                 self.status.set("已读操作未确认，请核对未读列表。")
             self.refresh()
 
-        self.run("change-alerts", lambda: self.api.request(BASE + "/alerts", {"id": target, "dismiss": True}),
+        self.run("change-alerts", lambda: self.api.request(BASE + "/alerts",
+                 {"id": target, "dismiss": True, "epoch": epoch}),
                  resolved, on_error=lambda _: resolved(None), notice="正在标记已读…")
 
     def _sync_draft_create_controls(self):

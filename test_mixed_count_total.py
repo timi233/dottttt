@@ -77,9 +77,10 @@ class MixedCount(TestCase):
         with running_service(self.db) as port:
             self.assertEqual(local(port,task)[1]["result"],result)
             self.assertEqual(local(port,task+"/result.md"),(200,md))
-            # The pre-existing desktop paragraph viewer is independent of this
-            # sum. Only stock tables require a separate, exact-field proof.
-            self.assertEqual(local(port,task+"/sources/1",{})[0],409 if stock else 200)
+            status, preview = local(port,task+"/sources/1",{})
+            self.assertEqual(status,200)
+            if stock:
+                self.assertEqual((preview["kind"],preview["field"],preview["value"]),("word_table","设备数量","8"))
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("UPDATE files SET content=? WHERE batch_id=? AND filename=?",
                        (b"changed workbook",task.rsplit("/",1)[-1],"三号库.xlsx"))

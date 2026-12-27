@@ -186,7 +186,8 @@ def lifetime(phase, folder):
         fixture.assertEqual(app.snapshot["alerts"], [])
         fixture.assertEqual(scoped(app, owner), [])
         if phase == "dismiss":
-            fixture.assertEqual(posts, [(BASE + "/alerts", {"id": evidence["alert_id"], "dismiss": True})])
+            fixture.assertEqual(posts, [(BASE + "/alerts", {"id": evidence["alert_id"], "dismiss": True,
+                                                              "epoch": app.snapshot["memory_create_epoch"]})])
             proof.write_text(json.dumps(evidence), encoding="utf-8")
             print("dismiss: background fired exactly one item, native notification shown and marked read; same-message decoy excluded")
         else:

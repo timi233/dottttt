@@ -80,7 +80,8 @@ class NativeAlertReceipt(TestCase):
                 self.assertIsNone(app.selected_record("alerts"))
                 button.invoke()  # A rapid repeat must not mark another unread row.
                 pump(lambda: not app.active)
-                self.assertEqual(client.writes, [{"id": target, "dismiss": True}])
+                self.assertEqual(client.writes, [{"id": target, "dismiss": True,
+                                                "epoch": app.snapshot["memory_create_epoch"]}])
                 self.assertEqual(api.alerts(port), live)
                 client.hold = False
                 app.refresh()

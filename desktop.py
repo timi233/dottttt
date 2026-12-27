@@ -58,19 +58,37 @@ def _word_table_citations(answer, manifest, instruction):
     from literal_fields import natural_field_intent
     suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
     if not (2 <= len(manifest) <= 8 and ".docx" in suffixes and len(suffixes) > 1
-            and suffixes <= {".txt", ".docx", ".xlsx"} and type(instruction) is str
-            and answer.endswith("仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。")):
+            and suffixes <= {".txt", ".docx", ".xlsx"} and type(instruction) is str):
         return ()
+    from attachment_numeric_comparison import CountTotal, NumericComparison
+    head, *lines = answer.split("\n")
+    numeric = False
     try:
-        intent = natural_field_intent(instruction)
+        if answer.endswith("仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。"):
+            intent = natural_field_intent(instruction)
+            if intent is None:
+                return ()
+            field = intent.field
+            if not (head.startswith(f"已逐份核对字段「{field}」：{len(manifest)} 份原件均记录为 ")
+                    or head == f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"):
+                return ()
+        else:
+            intent = NumericComparison.parse(instruction)
+            if type(intent) is CountTotal:
+                if not (answer.endswith("只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。")
+                        and head.startswith(f"「{intent.field}」合计：")):
+                    return ()
+            elif type(intent) is NumericComparison:
+                edge = "最高" if intent.highest else "最低"
+                if not (answer.endswith("仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。")
+                        and head.startswith(f"「{intent.field}」{edge}原文数值")):
+                    return ()
+            else:
+                return ()
+            numeric, field = True, intent.field
     except ValueError:
         return ()
-    if intent is None or intent.source_count not in (None, len(manifest)):
-        return ()
-    head, *lines = answer.split("\n")
-    field = intent.field
-    if not (head.startswith(f"已逐份核对字段「{field}」：{len(manifest)} 份原件均记录为 ")
-            or head == f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"):
+    if intent.source_count not in (None, len(manifest)):
         return ()
     out = []
     for slot, item in enumerate(manifest, 1):
@@ -86,13 +104,19 @@ def _word_table_citations(answer, manifest, instruction):
             continue
         table, row = int(match[1]), int(match[2])
         try:
-            value = json.loads(match[3])
+            literal = match[3]
+            if numeric:
+                prefix = f"「{field}」 = "
+                if not literal.startswith(prefix):
+                    continue
+                literal = literal[len(prefix):]
+            value = json.loads(literal)
         except (ValueError, RecursionError):
             continue
         if (not 1 <= table <= 128 or not 2 <= row <= 128 or type(value) is not str
                 or not value or not value.isprintable() or value != value.strip()
                 or len(value.encode("utf-8")) > 256
-                or json.dumps(value, ensure_ascii=False) != match[3]):
+                or json.dumps(value, ensure_ascii=False) != literal):
             continue
         out.append(_WordTableCitation(slot, name, item["sha256"], table, row, field, value))
     return tuple(out)

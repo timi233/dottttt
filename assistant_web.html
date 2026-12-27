@@ -561,6 +561,10 @@ async function loadLinkedTasks(thread,recentTerminal=null){
   }
   const reconciled=reconcileChatResume(thread,rows);
   if(reconciled||JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
+  if(reconciled?.focus){
+   const row=$('linkedTaskList').querySelector('[data-inline-batch="'+reconciled.task+'"]');
+   (row?.querySelector('.inline-task-result')||row?.querySelector('a')||$('prompt')).focus({preventScroll:true});
+  }
   // Detail may reach a terminal state after task-links was read. Fetch that
   // projection again: only it can authorize the original conversation's
   // download links. A terminal detail is not proof the projection is current.
@@ -829,12 +833,13 @@ function sameChatResume(a,b){
  return a?.task_id===b.task_id&&a.request_id===b.request_id&&a.instruction===b.instruction&&
   a.files.length===b.files.length&&a.files.every((file,i)=>file.filename===b.files[i].filename&&file.sha256===b.files[i].sha256);
 }
-// A lost final upload receipt can leave the chooser open after the exact
-// batch is sealed. Reconcile only from the normal, scoped task reads.
+// The complete original receipt may come from this tab after a lost reply
+// or from another local client while this tab is still preparing the files.
+// The scoped read must account for every original before retiring this pane.
 function reconcileChatResume(thread,rows){
  const draft=resumeDraft;
- if(!draft||draft.thread!==thread||active!==thread||sending||threadBusy||draft.stale||
-    !state.inline_attachments_enabled||!draft.started||draft.sentThrough!==draft.item.files.length)return false;
+ if(!draft||draft.thread!==thread||active!==thread||sending||threadBusy||
+    !state.inline_attachments_enabled||!isTaskId(draft.epoch)||draft.epoch!==state.memory_create_epoch)return false;
  const {item}=draft;
  const detail=rows.find(row=>row.inline===true&&row.task_id===item.task_id&&row.state!=='collecting')?.detail;
  if(!detail||detail.batch_id!==item.task_id||detail.source==='feishu'||detail.instruction!==item.instruction||
@@ -845,9 +850,10 @@ function reconcileChatResume(thread,rows){
       return saved?.event_id===item.request_id+':'+i&&saved.filename===file.filename&&
         saved.sha256===file.sha256&&saved.status==='ready';
     }))return false;
- resumeDraft=null;
+ const focus=$('chatResumeFiles').contains(document.activeElement);
+ resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  say('已核对：原附件任务已收齐，无需重传。');
- return true;
+ return {task:item.task_id,focus};
 }
 function renderChatResume(){
  paintNewDraft();
@@ -888,7 +894,7 @@ function openChatResume(task){
  if(resumeDraft&&(resumeDraft.parts.length||resumeDraft.reading)){
   resumeDraft.note='先关闭或完成当前续传，再选择另一条任务。';renderChatResume();return;
  }
- resumeDraft={thread:active,item,parts:[],confirmed:item.received,sentThrough:item.received,
+ resumeDraft={thread:active,epoch:state.memory_create_epoch,item,parts:[],confirmed:item.received,sentThrough:item.received,
               started:false,reading:false,stale:false,note:''};
  resumePicker=null;renderChatResume();$('chatResumeTitle').focus();
 }

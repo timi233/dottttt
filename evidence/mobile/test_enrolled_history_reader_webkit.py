@@ -2,7 +2,7 @@
 isolated mTLS, and synthetic SQLite. No relay, model, browser proxy or phone.
 """
 from contextlib import ExitStack
-from ctypes import CDLL,c_char_p,c_int,c_ulong,c_void_p
+from ctypes import CDLL,c_char_p,c_double,c_int,c_ulong,c_void_p
 import json
 from threading import Lock
 from time import time
@@ -35,6 +35,79 @@ class EnrolledHistory(unittest.TestCase):
         self.listener_handle=self.open_listener(presenter_confirmed=True,history_confirmed=True)
         self.assertIsNotNone(self.listener_handle)
         self.addCleanup(self.listener_handle.close)
+
+    def test_small_reader_with_large_browser_text(self):
+        # This is real browser text zoom, not manually adjusted DOM CSS. A
+        # low-vision user must still see the exact six-digit comparison on a
+        # 320-pixel phone before the separately reviewed conversation opens.
+        before=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock: seen.append(request["raw_target"])
+            return before(**request)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=fixture.EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                                   self.assets/"desktop.pem",self.assets/"desktop.key")
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            settings=bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
+            bind(wk,"webkit_settings_set_zoom_text_only",None,c_void_p,c_int)(settings,1)
+            zoom = bind(wk,"webkit_web_view_set_zoom_level",None,c_void_p,c_double)
+            zoom(b.view,2.0)
+            b.size(320,568)
+            b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","large-text entry")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start")
+            b.expect("!document.querySelector('#compare').hidden","actual mTLS comparison")
+            shown=self.pairer.pending_comparison()
+            b.expect("document.querySelector('#code').textContent==="+json.dumps(shown.code)+
+                     "&&document.querySelector('#code').getAttribute('aria-label')==="+
+                     json.dumps("配对码："+' '.join(shown.code)), "exact six digits")
+            b.act("document.querySelector('#code').scrollIntoView({block:'center'})")
+            b.expect("""(()=>{
+              const code=document.querySelector('#code'),rect=code.getBoundingClientRect(),
+                    range=document.createRange();range.selectNodeContents(code);
+              const lines=[...range.getClientRects()];
+              return lines.length>0 && lines.every(line=>line.left>=rect.left-1&&line.right<=rect.right+1&&
+                    line.left>=0&&line.right<=innerWidth&&line.top>=0&&line.bottom<=innerHeight) &&
+                document.documentElement.scrollWidth<=innerWidth;
+            })()""","all six digits visible in narrow viewport at 200 percent text")
+            zoom(b.view,1.0)
+            b.expect("""(()=>{
+              const range=document.createRange();range.selectNodeContents(document.querySelector('#code'));
+              return range.getClientRects().length===1&&document.documentElement.scrollWidth<=innerWidth;
+            })()""","normal text still displays the code on one line")
+            zoom(b.view,2.0)
+            self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.reachable("#redeem")
+            b.activate("#redeem")
+            b.expect("!document.querySelector('#enrolled-history').hidden","paired enrolled history")
+            b.reachable("#history-action")
+            with lock: self.assertEqual(seen,[CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE])
+            # Visible large text must not imply authorization has changed.
+            b.activate("#history-action")
+            b.expect(STATUS+".textContent.includes('未能确认')&&"+ITEM+".hidden","no history before review")
+            self.wall[0]=int(time())
+            result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+                {"id":str(uuid4()),"text":TEXT})
+            self.assertEqual(result["turn"]["state"],"complete")
+            scope=self.select(duration=40)
+            review=self.owner.history_review(scope);self.assertIsNotNone(review)
+            history=self.owner.grant_history(review,confirmed=True);self.assertIsNotNone(history)
+            expected=[self.assistant.history(t["id"]) for t in (self.selected,self.other)]
+            b.activate("#history-action")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".querySelector('li p').textContent==="+json.dumps(TEXT),
+                     "actual reviewed text at enlarged browser text")
+            b.expect(ITEM+".scrollWidth<="+ITEM+".clientWidth&&document.documentElement.scrollWidth<=innerWidth",
+                     "reading is vertically reachable without horizontal clipping")
+            self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent","revocation still scrubs")
+            with lock:
+                self.assertEqual(seen.count(READ),1)
+                self.assertEqual(set(seen),{CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE,BOOT,READ})
+            self.assertEqual([self.assistant.history(t["id"]) for t in (self.selected,self.other)],expected)
 
     def test_read_entry_load_failure_preserves_single_use_invite(self):
         # Cause one real reviewed history-script GET to fail at the private

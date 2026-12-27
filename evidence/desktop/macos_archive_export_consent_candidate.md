@@ -82,3 +82,32 @@ Inspect the two step outcomes separately. A successful installed replay does
 not prove that the writer worked, and a successful source witness does not
 mean the installed app can select, read, or export archives. No archive
 component is added to the bundle and no release artifact is published.
+
+## Genuine Aqua directory selection source-only witness (pending native execution)
+
+The separate frozen-workflow step **Verify actual Aqua directory picker to
+unconfirmed scope (source only)** compiles an independent AppKit fixture and the
+already reviewed C scope witness in new private hosted APFS scratch. Neither
+is built into the ordinary app. The AppKit process does not receive the Pin's
+FD, the C helper, archive bytes or credentials; it opens a real NSOpenPanel in a
+disposable fixture parent containing one visible directory. Initial
+`directoryURL` is only that parent, not the selected child. A single AppKit
+app-local Down→Return or Escape sequence is posted only while the panel is
+actually the visible key modal of this process. No AX/TCC request, global input,
+external PID, programmatic OK, fabricated selected path or fallback to the
+initial location is allowed. Unsupported remote/hosted panel input, timeouts,
+an unexpected result, or any unmet directory predicate are NO-GO.
+
+The candidate captures only the actual modal return. Separate OS child,
+already-live NativeWorkspacePin, fixed direct `archives` directory and original
+scope predicates still establish directory authority, never from a UI path.
+No UI wait holds the Pin's lease. Three distinct cases must succeed: actual
+Escape/cancel with no scope; actual choice of a different synthetic directory
+refused before review; actual choice of the sole `archives` directory followed
+by the C child's held-directory REVIEW receipt and explicit refusal before
+confirmation. No archive body read/publication, and all original fixture file/directory
+identity, metadata and contents are checked unchanged. A successful hosted
+source step would only establish this narrow picker-to-unconfirmed-directory
+receipt, never safe acquisition of an existing regular file FD, archive-byte
+authority, human affirmative confirmation, product/installer integration or
+release signing. Local Linux cannot execute or validate the Aqua witness.

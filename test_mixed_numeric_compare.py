@@ -80,7 +80,9 @@ class MixedNumeric(TestCase):
             self.assertEqual(local(port,task)[1]["result"],result)
             self.assertEqual(local(port,task+"/result.md"),(200,md))
             if stock:
-                self.assertEqual(local(port,task+"/sources/1",{})[0],409)
+                status, preview = local(port,task+"/sources/1",{})
+                self.assertEqual(status,200)
+                self.assertEqual((preview["kind"],preview["field"],preview["value"]),("word_table","报价","12040.00 CNY"))
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("UPDATE files SET content=? WHERE batch_id=? AND filename=?",
                        (b"changed workbook",task.rsplit("/",1)[-1],"西仓报价.xlsx"))

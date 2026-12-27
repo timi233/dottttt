@@ -26,6 +26,8 @@ from literal_fields import _KEY, _literal_value, _record_parts
 class FieldCheck:
     kind: str
     owner_text: str = private(repr=False)
+    # Ephemeral proof only, never part of the stored/public result.
+    word_rows: tuple = private(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,6 +418,15 @@ def check_typed_field(field, originals, *, sealed_manifest, diagnostic_locations
     return _field_card(field, sources, issues, confirmed, diagnostics=diagnostics)
 
 
+def _verified_numeric_word_rows(confirmed):
+    # Used only after all-source numeric validation has succeeded. The
+    # selected slot's exact row/columns come from the immutable parsed
+    # original, not from the displayed answer or filename.
+    return tuple((slot, loc.table, loc.row, value)
+                 for value, _, (slot, loc), kind in confirmed
+                 if type(loc) is _WordTableCell and kind == "text" and loc.column == 2 and loc.row >= 2)
+
+
 def check_mixed_count(request, originals, *, sealed_manifest):
     """Sum only explicitly requested counts; never coerce an Office cell or partial batch."""
     from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS
@@ -456,7 +467,7 @@ def check_mixed_count(request, originals, *, sealed_manifest):
         f"「{request.field}」合计：{amount}。已核对 {len(sources)} 份原件，每份计一次。",
         *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value in counts),
         "只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。",
-    ]))
+    ]), _verified_numeric_word_rows(confirmed))
 
 
 def check_mixed_numeric(request, originals, *, sealed_manifest):
@@ -511,7 +522,7 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
         f"已核对 {len(sources)} 份原件，按{order}列出原文。{scope}",
         *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value, _ in records),
         "仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。",
-    ]))
+    ]), _verified_numeric_word_rows(confirmed))
 
 
 def check_typed_fields(fields, originals, *, sealed_manifest):

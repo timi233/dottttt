@@ -1034,20 +1034,30 @@ class Workbench:
                 raise ValueError()
             question, expected = tuple(batch)
             lookup = desktop_lookup(question, expected=expected)
-            if type(lookup) is not GroundedFieldAnswer:
+            if type(lookup) not in (GroundedFieldAnswer, CountTotal, NumericComparison):
                 raise ValueError()
             public, slots, originals = self._bound_mixed_field_inputs(
                 row, question, manifest, saved, lookup)
             name, digest, raw = source
             if originals[index] != (name, raw, digest):
                 raise ValueError()
-            proof = verified_word_table_field(lookup.field, originals, sealed_manifest=slots,
-                                              attachment=index + 1)
-            if proof is None:
-                raise ValueError()
-            card, table, physical_row, value = proof
-            if card.kind not in ("agreement", "different") or public["text"] != card.owner_text:
-                raise ValueError()
+            if type(lookup) is GroundedFieldAnswer:
+                proof = verified_word_table_field(lookup.field, originals, sealed_manifest=slots,
+                                                  attachment=index + 1)
+                if proof is None:
+                    raise ValueError()
+                card, table, physical_row, value = proof
+                if card.kind not in ("agreement", "different") or public["text"] != card.owner_text:
+                    raise ValueError()
+            else:
+                # A successful numeric operation itself witnesses this exact
+                # table row. Refusals never carry a witness, even with one
+                # good Word original or a locally forged receipt.
+                card = _mixed_field_check(lookup, originals, slots)
+                picked = tuple(w for w in card.word_rows if w[0] == index + 1)
+                if len(picked) != 1 or _mixed_field_public(card, manifest) != public:
+                    raise ValueError()
+                _, table, physical_row, value = picked[0]
             field = lookup.field
             # Canonical plain text only. The two exact values would not be
             # produced for missing/ambiguous/layout/refusal dispositions.

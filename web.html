@@ -452,7 +452,7 @@ function exactWordTable(result,taskId,index,file){
  const text='正文第 '+loc.table+' 张表，第 '+loc.row+' 行（字段第 1 列 / 值第 2 列）\n字段：'+result.field+'\n值：'+result.value;
  return result.text===text?text:null;
 }
-async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null,allowWordTable=false){
+async function openSource(taskId,index,title,key,button,file,neutralOriginalCount,citation=null,goBack=null,xlsx=null,allowWordTable=false,numericWordText=null){
  const workbook=isWorkbook(file.filename),receiptKey=xlsxCitationKey,xlsxAll=Array.isArray(xlsx?.cells);
  if(selected!==taskId||sourceSet!==key||!el('hashes').open)return;
  clearSourcePreview();el('sources').querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded','false');
@@ -515,6 +515,16 @@ async function openSource(taskId,index,title,key,button,file,neutralOriginalCoun
   if(result?.kind==='word_table'){
    const text=allowWordTable&&!citation&&!xlsx?exactWordTable(result,taskId,index,file):null;
    if(text===null)throw Error();
+   if(numericWordText!==null){
+    const loc=result.word_table_locator;
+    const prefix='附件 '+(index+1)+' · '+JSON.stringify(file.filename)+' · 正文第 ';
+    const line=prefix+loc.table+' 张表，第 '+loc.row+' 行（字段第 1 列 / 值第 2 列）：'+
+        '「'+result.field+'」 = '+JSON.stringify(result.value);
+    // This is display correlation, not evidence or an authorization.
+    // The server separately regenerated the entire original numeric proof.
+    const matches=numericWordText.split('\n').filter(row=>row.startsWith(prefix));
+    if(matches.length!==1||matches[0]!==line)throw Error();
+   }
    if(!current())return;
    const body=el('sourceBody');body.textContent=text;body.hidden=false;
    body.setAttribute('aria-label','Word 表格字段原值');
@@ -599,8 +609,13 @@ function drawSources(task,withheld){
   btn.textContent=numbered?action+'：'+position:action;
   btn.setAttribute('aria-label',action+'：'+title);btn.setAttribute('aria-expanded','false');
   const allowWordTable=mixedWord&&/\.docx$/i.test(file.filename);
-  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,null,null,allowWordTable);
-  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx,allowWordTable));
+  const report=allowWordTable?task.result.text:'';
+  const numericWordText=allowWordTable&&typeof report==='string'&&(
+      report.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
+      report.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。')||
+      report.startsWith('未合计：')||report.startsWith('未比较数值：'))?report:null;
+  btn.setAttribute('aria-controls','sourcePreview');btn.onclick=()=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,null,null,null,allowWordTable,numericWordText);
+  sourceOpeners.push((citation,goBack,xlsx)=>openSource(task.batch_id,index,title,key,btn,file,neutralOriginalCount,citation,goBack,xlsx,allowWordTable,numericWordText));
   li.append(label,btn);el('sources').append(li);
  });
 }

@@ -159,3 +159,17 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           python -IB evidence/desktop/macos_archive_source_acceptance.py
           test -z "$(git status --porcelain --untracked-files=all)"
+
+      # A distinct native panel/source scope witness: not ordinary archive I/O.
+      - name: Verify actual Aqua directory picker to unconfirmed scope (source only)
+        if: ${{ !cancelled() && steps.source_checkout.outcome == 'success' && steps.arm64_python.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          DOT_RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python -IB evidence/desktop/macos_archive_aqua_directory_acceptance.py
+          test -z "$(git status --porcelain --untracked-files=all)"
