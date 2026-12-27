@@ -9,10 +9,11 @@ import tempfile
 import queue
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from literal_fields import FIELD_LABEL
+from literal_fields import FIELD_LABEL, _unsafe
 from openqa_publication import (ATTACHMENT_WITHHELD_LABEL, ATTACHMENT_WITHHELD_MODE,
                                 ATTACHMENT_WITHHELD_TEXT)
 from result_export import OFFLINE_ATTACHMENT_LABEL, SOURCE_RECORD_NOTE, SOURCE_RECORD_TITLE
@@ -31,6 +32,134 @@ STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理�
 
 class ClientError(Exception):
     pass
+
+
+@dataclass(frozen=True, repr=False)
+class _WordTableCitation:
+    slot: int
+    filename: str
+    digest: str
+    table: int
+    row: int
+    field: str
+    value: str
+
+    @property
+    def location(self):
+        return f"正文第 {self.table} 张表，第 {self.row} 行（字段第 1 列 / 值第 2 列）"
+
+    @property
+    def source_text(self):
+        return f"{self.location}\n字段：{self.field}\n值：{self.value}"
+
+
+def _word_table_citations(answer, manifest, instruction):
+    """Discover only exact positive mixed-field lines; not an authorization."""
+    from literal_fields import natural_field_intent
+    suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
+    if not (2 <= len(manifest) <= 8 and ".docx" in suffixes and len(suffixes) > 1
+            and suffixes <= {".txt", ".docx", ".xlsx"} and type(instruction) is str
+            and answer.endswith("仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。")):
+        return ()
+    try:
+        intent = natural_field_intent(instruction)
+    except ValueError:
+        return ()
+    if intent is None or intent.source_count not in (None, len(manifest)):
+        return ()
+    head, *lines = answer.split("\n")
+    field = intent.field
+    if not (head.startswith(f"已逐份核对字段「{field}」：{len(manifest)} 份原件均记录为 ")
+            or head == f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"):
+        return ()
+    out = []
+    for slot, item in enumerate(manifest, 1):
+        name = item["filename"]
+        if Path(name).suffix.lower() != ".docx":
+            continue
+        prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · 正文第 "
+        matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+        if len(matches) != 1:
+            continue
+        match = re.fullmatch(r"([1-9][0-9]{0,2}) 张表，第 ([1-9][0-9]{0,2}) 行（字段第 1 列 / 值第 2 列）：(.*)", matches[0])
+        if match is None:
+            continue
+        table, row = int(match[1]), int(match[2])
+        try:
+            value = json.loads(match[3])
+        except (ValueError, RecursionError):
+            continue
+        if (not 1 <= table <= 128 or not 2 <= row <= 128 or type(value) is not str
+                or not value or not value.isprintable() or value != value.strip()
+                or len(value.encode("utf-8")) > 256
+                or json.dumps(value, ensure_ascii=False) != match[3]):
+            continue
+        out.append(_WordTableCitation(slot, name, item["sha256"], table, row, field, value))
+    return tuple(out)
+
+
+def _word_table_source_text(task, citation, record):
+    """Accept one exact response, including typed physical coordinates, never arbitrary Word text."""
+    issue = "未能核对当前 Word 表格引用，未显示原文。"
+    locator = {"task_id": task, "attachment": citation.slot, "filename": citation.filename,
+               "sha256": citation.digest, "table": citation.table, "row": citation.row,
+               "field_column": 1, "value_column": 2}
+    proof = record.get("word_table_locator") if type(record) is dict else None
+    if (type(proof) is not dict or any(type(proof.get(key)) is not int for key in
+                                     ("attachment", "table", "row", "field_column", "value_column"))
+            or record != {"kind": "word_table", "text": citation.source_text,
+                          "field": citation.field, "value": citation.value, "word_table_locator": locator}):
+        raise ClientError(issue)
+    return (f"附件 {citation.slot} · {citation.filename}\n"
+            "已核对原始文件 SHA-256；仅显示本次核对字段所在的 Word 表格一行，不是排版预览。\n"
+            f"{citation.source_text}\n\nSHA-256：{citation.digest}")
+
+
+@dataclass(frozen=True, repr=False)
+class _WorkbenchTableScope:
+    instruction: str
+    answer: str
+    manifest: tuple
+    tables: tuple
+
+
+def _workbench_table_scope(task, key):
+    """A completed current task with matching original and result slot order."""
+    if (type(task) is not dict or task.get("batch_id") != key or type(key) is not str
+            or not re.fullmatch("[a-f0-9]{32}", key) or task.get("state") != "complete"
+            or "source" in task or "inline_collecting" in task):
+        return None
+    instruction, result = task.get("instruction"), task.get("result")
+    files, expected = task.get("files"), task.get("expected")
+    if (type(result) is not dict or result.get("mode") != "literal-fields"
+            or type(expected) is not int or not 2 <= expected <= 8 or type(files) is not list
+            or len(files) != expected or type(task.get("ready")) is not int or task["ready"] != expected
+            or type(instruction) is not str or type(result.get("text")) is not str):
+        return None
+    answer = result["text"]
+    if len(answer) > 64000 or _unsafe(answer.replace("\n", "")):
+        return None
+    from inbox import _filename
+    manifest = []
+    for item in files:
+        if type(item) is not dict or item.get("status") != "ready":
+            return None
+        name, digest = item.get("filename"), item.get("sha256")
+        if (type(name) is not str or _unsafe(name) or "\t" in name
+                or type(digest) is not str or not re.fullmatch("[a-f0-9]{64}", digest)):
+            return None
+        try:
+            _filename(name)
+        except ValueError:
+            return None
+        manifest.append({"filename": name, "sha256": digest})
+    if manifest != result.get("files"):
+        return None
+    citations = _word_table_citations(answer, manifest, instruction)
+    if citations:
+        return _WorkbenchTableScope(instruction, answer,
+                                    tuple((m["filename"], m["sha256"]) for m in manifest), citations)
+    return None
 
 
 class LocalAPI:
@@ -115,6 +244,16 @@ class LocalAPI:
                 or "\n" in block or "\r" in block for n, block in enumerate(blocks, 1))):
             raise ClientError("无法核对当前 Word 原件的段号信息，未显示原文。")
         return text, count
+
+    def word_table_preview(self, task, scope, citation):
+        issue = "未能核对当前 Word 表格引用，未显示原文。"
+        if citation not in scope.tables or _workbench_table_scope(self.task(task), task) != scope:
+            raise ClientError(issue)
+        record = self._source_record(task, citation.slot - 1)
+        text = _word_table_source_text(task, citation, record)
+        if _workbench_table_scope(self.task(task), task) != scope:
+            raise ClientError(issue)
+        return text
 
     def file_types(self):
         types = self.request("/api/config").get("file_types")
@@ -318,6 +457,7 @@ def _workbench_text_traversal(widget):
 
 class Desktop:
     word_available = False
+    _table_view = None
 
     def __init__(self, root, api):
         import tkinter as tk
@@ -431,10 +571,11 @@ class Desktop:
         collecting = bool(t and t.get("state") == "collecting" and t.get("expected") != 0
                           and t.get("inline_collecting") is not True)
         sources = inspectable_sources(t) if t else []
-        member = (self.selected, sources) if sources else None
+        member = (self.selected, sources, _workbench_table_scope(t, self.selected)) if sources else None
         if member != self._source_set:
             self._source_epoch += 1
             self._source_set = member
+            self._table_view = None
             if sources:
                 self.source_selection.configure(values=[
                     f"{i}. {f['filename']}" for i, f in enumerate(sources, 1)])
@@ -473,6 +614,8 @@ class Desktop:
             "版本变化：每份原文都写版本号和指定字段，只比较该字段。\n"
             "合并查找：输入「查原文字段：负责人、截止日期」。\n"
             "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。")
+        if self._table_view is not None:
+            body = self._table_view
         if task and task.get("inline_collecting") is True:
             body += "\n请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。"
         # Refreshing, including around an original-file read, must not
@@ -489,14 +632,22 @@ class Desktop:
 
     def choose_source(self, _event):
         self._source_epoch += 1
+        self._table_view = None
         self.paint_source_action()
+        self.paint_output(self.items.get(self.selected))
+
+    def _table_citation(self, index):
+        scope = self._source_set[2] if self._source_set else None
+        return next((c for c in scope.tables if c.slot == index + 1), None) if scope else None
 
     def paint_source_action(self):
         index = self.source_selection.current()
         records = self._source_set[1] if self._source_set else []
         selected = records[index] if 0 <= index < len(records) else None
         workbook = selected and is_workbook(selected["filename"])
-        self.source_btn.configure(text="保存原始表格" if workbook else "查看原文",
+        action = ("返回任务结果" if self._table_view is not None else "核对引用行"
+                  if self._table_citation(index) else "保存原始表格" if workbook else "查看原文")
+        self.source_btn.configure(text=action,
                                   state="normal" if selected and not self.busy else "disabled")
 
     def open_source(self):
@@ -507,7 +658,7 @@ class Desktop:
         index = self.source_selection.current()
         if self.busy or bound is None or not 0 <= index < len(bound[1]):
             return
-        task_id, files = bound
+        task_id, files, scope = bound
         name = files[index]["filename"]
         if is_workbook(name):
             self.save_workbook(task_id, index, files[index], bound)
@@ -517,6 +668,36 @@ class Desktop:
         def still_selected():
             return (self._source_epoch == epoch and self._source_set == bound
                     and self.source_selection.current() == index)
+
+        citation = self._table_citation(index)
+        if citation:
+            if self._table_view is not None:
+                self._table_view = None
+                self.status.set("已返回任务结果。")
+                self.paint()
+                return
+
+            def read_table():
+                try:
+                    return self.api.word_table_preview(task_id, scope, citation)
+                except ClientError:
+                    return None
+
+            def show_table(text):
+                if not still_selected() or self._visible_task() != task_id:
+                    self.status.set("已切换附件或任务，未显示上一条引用。")
+                elif text is None:
+                    # A sibling file may have changed during this read. Update
+                    # the task record, never refetch the original or replay it.
+                    self.refresh(source_problem=True)
+                    return
+                else:
+                    self._table_view = text
+                    self.status.set("已核对这一行原文。")
+                self.paint()
+
+            self.async_call("正在核对 Word 引用行…", read_table, show_table)
+            return
 
         def show(text, paragraph_count=None):
             # The picker remains usable while reading an original. If the
@@ -715,7 +896,11 @@ class Desktop:
             self.refresh()
         self.win.after(5000, self.tick)
 
-    def refresh(self):
+    def refresh(self, *, source_problem=False):
+        # An old projection must not survive a failed refresh or be fetched
+        # automatically. The unchanged result still needs a new explicit read.
+        if not self.busy:
+            self._table_view = None
         def fetch():
             return self.api.file_types(), self.api.tasks()
 
@@ -728,7 +913,8 @@ class Desktop:
             if not self.xlsx_available:
                 self.sheet_btn.pack_forget()
             self.display(items)
-            self.status.set(f"已连接 · 共 {len(items)} 个任务")
+            self.status.set("未能核对当前 Word 表格引用，未显示原文。" if source_problem
+                            else f"已连接 · 共 {len(items)} 个任务")
         self.async_call("正在刷新…", fetch, done)
 
     def _visible_task(self):

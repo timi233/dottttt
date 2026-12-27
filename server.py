@@ -239,6 +239,17 @@ def _mixed_field_format(files):
     return len(formats) >= 2 and formats <= {".txt", ".docx", ".xlsx"}
 
 
+def _mixed_field_public(checked, manifest):
+    """The canonical public report, identical at first processing and on later reads."""
+    if checked.kind in ("agreement", "different"):
+        text = checked.owner_text
+    elif checked.kind in ("missing", "ambiguous", "incomplete"):
+        text = checked.owner_text + "\n原文核对未调用模型。"
+    else:
+        return None
+    return {"mode": "literal-fields", "text": text, "files": manifest}
+
+
 def _mixed_field_binding(task, scope, thread, request, question, field, result):
     # Local correlation/integrity receipt; never a grant or a model claim.
     exact = ["typed-inline-field/1", task, scope, thread, request, question, field, result]
@@ -582,17 +593,9 @@ class Workbench:
                 if own:
                     self.db.rollback()
 
-    def _checked_saved_mixed_field(self, row, question, expected, manifest, saved, *, include_material=False):
-        # A mixed natural-field result could not previously have been
-        # published legitimately. Never accept a stripped or transplanted
-        # receipt as an ordinary literal answer after partial backup/restore.
+    def _bound_mixed_field_inputs(self, row, question, manifest, saved, lookup):
+        """Check registration and receipt only. Caller must derive evidence from these bytes."""
         marker = "typed_inline_field"
-        if marker not in saved and (saved.get("mode") != "literal-fields"
-                                   or not _mixed_field_format(manifest)):
-            return (saved, None) if include_material else saved
-        lookup = desktop_lookup(question, expected=expected)
-        if marker not in saved and type(lookup) is not GroundedFieldAnswer:
-            return (saved, None) if include_material else saved
         if (type(lookup) is not GroundedFieldAnswer or not _mixed_field_format(manifest)
                 or set(saved) != {"mode","files","text",marker}
                 or saved["mode"] != "literal-fields" or saved["files"] != manifest):
@@ -601,13 +604,29 @@ class Workbench:
             row["id"], self._task_scope(row), question, manifest, processing=False, saved=row["result"])
         if material is None:
             raise ValueError("missing inline field registration")
-        thread, rid, _, _ = material
+        thread, rid, slots, originals = material
         public = {k: saved[k] for k in ("mode","files","text")}
         if saved[marker] != _mixed_field_binding(row["id"], self._task_scope(row), thread, rid, question, lookup.field, public):
             raise ValueError("inline field receipt mismatch")
-        # Never expose internal identifiers, binding or any extra source bytes
-        # in the ordinary response. The standard publication gate still runs.
-        return (public, material) if include_material else public
+        return public, slots, originals
+
+    def _checked_saved_mixed_field(self, row, question, expected, manifest, saved):
+        # Ordinary non-mixed results do not read originals. A mixed natural
+        # field result requires registration, its receipt AND fresh evidence.
+        marker = "typed_inline_field"
+        if marker not in saved and (saved.get("mode") != "literal-fields"
+                                   or not _mixed_field_format(manifest)):
+            return saved
+        lookup = desktop_lookup(question, expected=expected)
+        if marker not in saved and type(lookup) is not GroundedFieldAnswer:
+            return saved
+        public, slots, originals = self._bound_mixed_field_inputs(
+            row, question, manifest, saved, lookup)
+        from attachment_typed_field import check_typed_field
+        current = _mixed_field_public(check_typed_field(lookup.field, originals, sealed_manifest=slots), manifest)
+        if current is None or current != public:
+            raise ValueError("saved inline report differs from current originals")
+        return current
 
     def _task_status(self, row, v):
         """Apply the ordinary result policy to a local task read."""
@@ -989,14 +1008,11 @@ class Workbench:
             if batch is None:
                 raise ValueError()
             question, expected = tuple(batch)
-            public, material = self._checked_saved_mixed_field(
-                row, question, expected, manifest, saved, include_material=True)
-            if material is None:
-                raise ValueError()
-            _, _, slots, originals = material
             lookup = desktop_lookup(question, expected=expected)
+            public, slots, originals = self._bound_mixed_field_inputs(
+                row, question, manifest, saved, lookup)
             name, digest, raw = source
-            if type(lookup) is not GroundedFieldAnswer or originals[index] != (name, raw, digest):
+            if originals[index] != (name, raw, digest):
                 raise ValueError()
             proof = verified_word_table_field(lookup.field, originals, sealed_manifest=slots,
                                               attachment=index + 1)
@@ -1777,14 +1793,8 @@ class Workbench:
             if material is not None:
                 thread, rid, slots, bodies = material
                 checked = check_typed_field(lookup.field, bodies, sealed_manifest=slots)
-                if checked.kind in ("agreement","different","missing","ambiguous","incomplete"):
-                    # Missing/conflict states are literal observations, not a
-                    # guessed answer. Mark every disposition offline even
-                    # when the separate native card's error prose omits it.
-                    text = checked.owner_text
-                    if checked.kind not in ("agreement", "different"):
-                        text += "\n原文核对未调用模型。"
-                    answer = {"mode":"literal-fields","text":text,"files":manifest}
+                answer = _mixed_field_public(checked, manifest)
+                if answer is not None:
                     answer["typed_inline_field"] = _mixed_field_binding(
                         key, scope, thread, rid, task["instruction"], lookup.field, answer)
                     return answer, None

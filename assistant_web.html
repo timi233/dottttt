@@ -433,7 +433,8 @@ function drawLinkedTasks(){
      const actions=tag('div',null,'line');actions.append(open);row.append(actions);
     }
    }else if(taskState==='complete'){
-    link.textContent='原件与导出';row.append(link);
+    // Keep this chat's unsent text and staged files in the original tab.
+    link.textContent='原件与导出（新标签页）';link.target='_blank';link.rel='noopener';row.append(link);
     if(word_pair===true&&isTaskId(active)){
      const outputs=tag('div',null,'line');
      for(const [index,label] of ['原文核对报告','待复核清单'].entries()){

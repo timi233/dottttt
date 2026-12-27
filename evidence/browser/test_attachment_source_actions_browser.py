@@ -3,6 +3,7 @@
 All documents/downloads are synthetic and stay on the loopback-only fixture.
 Only the preexisting local file handlers are exercised; no Office app opens.
 """
+from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from assistant_desktop import AssistantAPI, BASE, ChatAttachmentBatch, read_chat_attachments, submit_chat_attachments, thread_path
 from evidence.browser.test_chat_attachment_batches_browser import service
+from evidence.browser.test_proactive_crash_browser import open_notice_task
 from evidence.browser.test_xlsx_filter_browser import QUERY as EXCEL_QUERY, ordinary_sheet
 from test_docx_evidence import QUERY as WORD_QUERY, document
 
@@ -68,6 +70,7 @@ class SavedConversationSourceActions(TestCase):
         self.assertEqual(artefact.suggested_filename, name)
         return Path(artefact.path()).read_bytes()
 
+    @contextmanager
     def from_conversation(self, page, origin, key, query):
         page.goto(origin + "/assistant")
         page.locator("#threads").get_by_role("button", name=DECOY, exact=True).click()
@@ -76,11 +79,12 @@ class SavedConversationSourceActions(TestCase):
         expect(page.locator("#chatTitle")).to_have_text(TITLE)
         card = page.locator(f'#linkedTaskList [data-inline-batch="{key}"]')
         expect(card).to_contain_text(query)
-        handle = card.get_by_role("link", name="原件与导出", exact=True)
+        handle = card.get_by_role("link", name="原件与导出（新标签页）", exact=True)
         expect(handle).to_have_attribute("href", "/#task=" + key)
-        handle.click()
-        expect(page.locator("#state")).to_have_text("已完成")
-        expect(page.locator("#instruction")).to_have_text(query)
+        with open_notice_task(page, handle, origin + "/#task=" + key) as workbench:
+            expect(workbench.locator("#state")).to_have_text("已完成")
+            expect(workbench.locator("#instruction")).to_have_text(query)
+            yield workbench
 
     def check_word(self, page, filename):
         jump = page.get_by_role("button", name="查看附件 1 · 正文第 45 段", exact=True)
@@ -193,7 +197,7 @@ class SavedConversationSourceActions(TestCase):
                     if fresh:
                         records, owner, other = self.stored_tasks(port, home)
                     self.assertIs(api.request(BASE)["model_enabled"], False)
-                    page = browser.new_page(accept_downloads=True, viewport={"width": 390 if not fresh else 1280, "height": 780})
+                    context = browser.new_context(accept_downloads=True, viewport={"width": 390 if not fresh else 1280, "height": 780})
                     unexpected, errors = [], []
 
                     def restrict(route):
@@ -204,16 +208,16 @@ class SavedConversationSourceActions(TestCase):
                             return route.abort()
                         return route.continue_()
 
-                    page.route("**/*", restrict)
-                    page.on("pageerror", lambda error: errors.append(str(error)))
+                    context.route("**/*", restrict)
+                    context.on("page", lambda tab: tab.on("pageerror", lambda error: errors.append(str(error))))
+                    chat = context.new_page()
                     self.assertEqual({row["task_id"] for row in api.request(thread_path(owner) + "/task-links")["tasks"]},
                                      {pair[0] for pair in records.values()})
                     self.assertEqual(api.request(thread_path(other) + "/task-links"), {"tasks": []})
                     try:
                         for kind, filename, query, raw in CASES:
-                            with self.subTest(kind=kind, restarted=not fresh):
-                                key, result = records[kind]
-                                self.from_conversation(page, origin, key, query)
+                            key, result = records[kind]
+                            with self.subTest(kind=kind, restarted=not fresh), self.from_conversation(chat, origin, key, query) as page:
                                 expect(page.locator("#hint")).to_have_text("原文字段核对 · 未调用模型")
                                 self.assertEqual(api.task(key)["result"], result)
                                 self.assertEqual(page.locator("#result").text_content(), result["text"])
@@ -238,7 +242,7 @@ class SavedConversationSourceActions(TestCase):
                         self.assertEqual(len(api.tasks()), 3)
                         self.assertEqual(api.request(thread_path(owner))["messages"], [])
                     finally:
-                        page.close()
+                        context.close()
             self.assertNotEqual(*pids)
             print("Three saved receipts, two processes: Word verified paragraph; Excel cells plus original-file download;"
                   " TXT full preview and separate Markdown export. No new work, model or external request.")

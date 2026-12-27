@@ -21,7 +21,7 @@ from uuid import uuid4
 from assistant_store import MEMORY_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text)
-from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI
+from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text
 from docx_evidence import read_docx
 from inbox import _filename
 from literal_fields import _unsafe
@@ -271,75 +271,11 @@ def attachment_history_rows(payload):
 
 
 @dataclass(frozen=True, repr=False)
-class _WordTableCitation:
-    slot: int
-    filename: str
-    digest: str
-    table: int
-    row: int
-    field: str
-    value: str
-
-    @property
-    def location(self):
-        return f"正文第 {self.table} 张表，第 {self.row} 行（字段第 1 列 / 值第 2 列）"
-
-    @property
-    def source_text(self):
-        return f"{self.location}\n字段：{self.field}\n值：{self.value}"
-
-
-@dataclass(frozen=True, repr=False)
 class _AttachmentDetail:
     text: str
     word_pair: bool
     tables: tuple = ()
     manifest: tuple = ()
-
-
-def _word_table_citations(answer, manifest, instruction):
-    """Discover only exact positive mixed-field lines; not an authorization."""
-    from literal_fields import natural_field_intent
-    suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
-    if not (2 <= len(manifest) <= 8 and ".docx" in suffixes and len(suffixes) > 1
-            and suffixes <= {".txt", ".docx", ".xlsx"} and type(instruction) is str
-            and answer.endswith("仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。")):
-        return ()
-    try:
-        intent = natural_field_intent(instruction)
-    except ValueError:
-        return ()
-    if intent is None or intent.source_count not in (None, len(manifest)):
-        return ()
-    head, *lines = answer.split("\n")
-    field = intent.field
-    if not (head.startswith(f"已逐份核对字段「{field}」：{len(manifest)} 份原件均记录为 ")
-            or head == f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"):
-        return ()
-    out = []
-    for slot, item in enumerate(manifest, 1):
-        name = item["filename"]
-        if Path(name).suffix.lower() != ".docx":
-            continue
-        prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · 正文第 "
-        matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
-        if len(matches) != 1:
-            continue
-        match = re.fullmatch(r"([1-9][0-9]{0,2}) 张表，第 ([1-9][0-9]{0,2}) 行（字段第 1 列 / 值第 2 列）：(.*)", matches[0])
-        if match is None:
-            continue
-        table, row = int(match[1]), int(match[2])
-        try:
-            value = json.loads(match[3])
-        except (ValueError, RecursionError):
-            continue
-        if (not 1 <= table <= 128 or not 2 <= row <= 128 or type(value) is not str
-                or not value or not value.isprintable() or value != value.strip()
-                or len(value.encode("utf-8")) > 256
-                or json.dumps(value, ensure_ascii=False) != match[3]):
-            continue
-        out.append(_WordTableCitation(slot, name, item["sha256"], table, row, field, value))
-    return tuple(out)
 
 
 def _read_attachment_detail(api, thread, task):
@@ -401,20 +337,10 @@ def _read_word_table_source(api, thread, task, detail, citation):
     if citation not in detail.tables or _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
     record = api.request(api.path(task) + f"/sources/{citation.slot - 1}", {}, source_preview=True)
-    locator = {"task_id": task, "attachment": citation.slot, "filename": citation.filename,
-               "sha256": citation.digest, "table": citation.table, "row": citation.row,
-               "field_column": 1, "value_column": 2}
-    proof = record.get("word_table_locator") if type(record) is dict else None
-    if (type(proof) is not dict or any(type(proof.get(key)) is not int for key in
-                                     ("attachment", "table", "row", "field_column", "value_column"))
-            or record != {"kind": "word_table", "text": citation.source_text,
-                          "field": citation.field, "value": citation.value, "word_table_locator": locator}):
-        raise ClientError(issue)
+    text = _word_table_source_text(task, citation, record)
     if _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
-    return (f"附件 {citation.slot} · {citation.filename}\n"
-            "已核对原始文件 SHA-256；仅显示本次核对字段所在的 Word 表格一行，不是排版预览。\n"
-            f"{citation.source_text}\n\nSHA-256：{citation.digest}")
+    return text
 
 
 def read_attachment_card(api, thread, task):
@@ -1255,6 +1181,7 @@ class AssistantWindow:
         self._confirmed_reminder_creates = {}
         self._unverified_reminders = {}
         self._followup_revision = 0
+        self._followup_time_correction = None  # unsent form; this window/service only
         self._unverified_followups = {}
         self._pending_followup_create = None
         self._pending_followup_link = None
@@ -1385,6 +1312,10 @@ class AssistantWindow:
         self.history.tag_configure("intro-body", font="TkDefaultFont", spacing3=margin,
                                    lmargin1=margin, lmargin2=margin, rmargin=margin)
         self._intro_snapshot_ok = False
+        # A lost/unverified automatically created destination is not a safe
+        # reason to create another chat. Only an explicit destination choice
+        # can retire this page-memory gate.
+        self._auto_create_unconfirmed = False
         self._intro_key = self._intro_owner = self._intro_button = None
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
         self._init_chat_attachments(conv, history_before=chat_title_label)
@@ -3099,7 +3030,8 @@ class AssistantWindow:
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if (self.chat_id is None and self.thread_rows and not active_chat
-                    and "create" not in self.active and not self.compose.get("1.0", "end-1c")):
+                    and "create" not in self.active and not self._auto_create_unconfirmed
+                    and not self.compose.get("1.0", "end-1c")):
                 # Do not let a broad list preempt an unbound first draft, or
                 # outrun the exact receipt of an explicit new conversation.
                 self.activate(row_id(self.thread_rows[0]))
@@ -3481,6 +3413,7 @@ class AssistantWindow:
     def activate(self, identifier):
         if not identifier:
             return
+        self._auto_create_unconfirmed = False
         changed_chat = identifier != self.chat_id
         if changed_chat:
             entry = getattr(self, "_ordinary_native_text", None)
@@ -3964,7 +3897,7 @@ class AssistantWindow:
         draft = self.compose.get("1.0", "end-1c")
         observed_threads = self.snapshot.get("threads")
         first = bool(draft) and unbound_text()
-        guarded = first or attach_after
+        guarded = first or attach_after or (self.chat_id is None and self._auto_create_unconfirmed)
         if guarded and (not self._intro_snapshot_ok or not isinstance(observed_threads, list)):
             self.status.set("尚未核对会话列表。首条草稿仍保留，请刷新后再新建会话。")
             return
@@ -4220,6 +4153,17 @@ class AssistantWindow:
         if not text or len(text) > 8000:
             self.status.set("请输入 1 至 8000 字再发送。")
             return
+        known_ids = set()
+        if initial is None:
+            if self._auto_create_unconfirmed:
+                self.status.set("尚未核对上一次新建会话，消息没有发送。请先复制当前输入，再手动选择会话或明确新建。")
+                return
+            observed_threads = self.snapshot.get("threads")
+            if not self._intro_snapshot_ok or not isinstance(observed_threads, list):
+                self.status.set("尚未核对会话列表。首条草稿仍保留，请刷新后再发送。")
+                return
+            known_ids = {row_id(row) for row in self.thread_rows}
+            known_ids.update(row_id(row) for row in observed_threads)
         created, tracked = [], []
         resume_enabled = self.snapshot.get("turn_resume_enabled")
         unacknowledged = self.unacknowledged_turns.get(initial)
@@ -4228,8 +4172,22 @@ class AssistantWindow:
         def work():
             identifier = initial
             if not identifier:
-                doc = self.api.request(BASE + "/threads", {"title": brief(text, 32)})
-                identifier = row_id(doc.get("thread", doc))
+                title = brief(text, 32)
+                doc = self.api.request(BASE + "/threads", {"title": title})
+                row = doc.get("thread", doc) if isinstance(doc, dict) else None
+                # A malformed receipt can follow a real create. As with
+                # named first-draft creation, a known same-title row is not
+                # the new destination, and no list lookup can authorize use.
+                try:
+                    identifier, stamp = row["id"], row["created_at"]
+                    confirmed = (isinstance(identifier, str) and _TASK_ID.fullmatch(identifier) is not None
+                                 and identifier not in known_ids and row["title"] == title
+                                 and isinstance(stamp, str) and stamp.endswith("+00:00")
+                                 and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    confirmed = False
+                if not confirmed:
+                    raise ClientError("未能核对新会话的回执。")
                 created.append(identifier)
             if proposal_enabled:
                 preview = self.api.request(thread_path(identifier) + "/proposals",
@@ -4288,6 +4246,16 @@ class AssistantWindow:
             self.refresh()
         def failed(msg):
             self._ordinary_send_owner = None
+            if initial is None and not created:
+                # The create may have committed, but neither proposal nor
+                # turn was dispatched. Preserve the editor and require a
+                # deliberate destination instead of automatically duplicating
+                # the create or routing by a title from a later list.
+                self._auto_create_unconfirmed = True
+                if self.chat_id is None:
+                    self.status.set("新建会话未核对，消息没有发送。当前输入保留；请先复制当前输入，再手动选择会话或明确新建。")
+                self.refresh()
+                return
             if created and self.chat_id is None:
                 self.chat_id = created[0]
                 self.write_history([], empty="消息状态尚未确认。请先核对本机会话。")
@@ -4902,24 +4870,42 @@ class AssistantWindow:
                 self.refresh()
             self._sync_followup_create_controls()
             return
-        text = self.prompt_text("新建跟进", "跟进什么？")
+        # A rejected local time is a form error, not a reason to lose two
+        # already-entered fields. Never persist this draft or treat it as a
+        # request/receipt. Cancel, a fresh window or an observed service
+        # epoch change discards it; actual submission still needs all dialogs.
+        epoch = self.snapshot.get("memory_create_epoch")
+        correction, self._followup_time_correction = self._followup_time_correction, None
+        if correction is not None and correction[0] != epoch:
+            correction = None
+        text = (self.prompt_text("新建跟进", "上次提醒时间无效。请核对事项；取消将丢弃这份草稿：",
+                                 initialvalue=correction[1])
+                if correction else self.prompt_text("新建跟进", "跟进什么？"))
         if not text:
             return
-        step = self.prompt_text("下一步", "具体要做什么？")
+        step = (self.prompt_text("下一步", "具体要做什么？", initialvalue=correction[2])
+                if correction else self.prompt_text("下一步", "具体要做什么？"))
         if not step:
             return
         if len(text) > 160 or len(step) > 2048 or "\0" in text or "\0" in step:
             self.status.set("跟进最多 160 个字符，下一步最多 2048 个字符，且不能包含空字符。")
             return
         when = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分），不提醒就留空：",
-                                      parent=self.root)
+                                      parent=self.root, initialvalue=correction[3] if correction else None)
         if when is None or self._pending_followup_create is not None or "create-followup" in self.active:
+            return
+        if epoch != self.snapshot.get("memory_create_epoch"):
+            self.status.set("本机服务已变化，未提交。请重新核对跟进。")
             return
         try:
             due = (datetime.fromisoformat(local_to_utc(when.strip())).isoformat(timespec="microseconds")
                    if when.strip() else None)
         except ValueError as exc:
-            self.status.set(str(exc))
+            if isinstance(epoch, str) and re.fullmatch(r"[0-9a-f]{32}", epoch):
+                self._followup_time_correction = (epoch, text, step, when if len(when) <= 128 else "请重新输入时间")
+                self.status.set(f"{exc} 未保存。点「新建跟进」可修改原输入，取消则丢弃。")
+            else:
+                self.status.set(str(exc))
             return
         pending = (uuid4().hex, text, step, due)
         payload = {"request_id": pending[0], "text": text, "next_step": step}

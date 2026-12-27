@@ -34,6 +34,15 @@ body; cancellation after it cannot retract bytes already allowed to travel.
 The latter, a detected source/owner/identity change after possible disclosure
 or an unconfirmed native result is uncertain, not an invitation to retry.
 The native helper still owns exclusive no-replace publication and readback.
+An additional success-side owner check never opens the new file. It checks
+the same leaf is a same-device, same-owner, private 0600, single-link regular
+file of the expected size. A bounded digest of names and inode numbers from
+direct siblings in the held destination (max 512, no file content, recursion
+or retained list) must be unchanged. The workspace directory version also
+stays fixed. Only on native success may the selected directory's count stay
+unchanged or increase by exactly one, as adding a file can change its
+`st_nlink` on APFS. An absent leaf after a zero receipt, count discrepancy or
+changed sibling is unknown after the body has gone out, never a replay.
 
 Real Linux controls exercise the existing native owner/SQLite reconciliation
 and actual private socketpair/SCM_RIGHTS, including same title or same visible

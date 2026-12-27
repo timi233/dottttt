@@ -205,7 +205,22 @@ def _reviewed_fixture(bridge, native, helper, cdhash, anchor, selected, leaf, ab
             gate_results.append(result)
             return result
         kwargs['_before_body']=observe_gate
-        return actual(*args,**kwargs)
+        fds=(anchor, selected)
+        before=tuple(os.fstat(fd).st_nlink for fd in fds)
+        returned=False
+        try:
+            result=actual(*args,**kwargs)
+            returned=True
+            return result
+        finally:
+            # Hosted-only fixed categories. Distinguish accepted body, native
+            # bridge return and a change in directory entry count without
+            # emitting names, inode numbers, raw counts or archive bytes.
+            delta=tuple(os.fstat(fd).st_nlink-old for fd,old in zip(fds,before))
+            bucket=lambda n: n if n in (0,1) else 2
+            print('PA_CONSENT_FIXTURE body=%d bridge=%d anchor=%d selected=%d' % (
+                gate_results==[True], returned, bucket(delta[0]), bucket(delta[1])),
+                file=sys.stderr,flush=True)
     if revoke:
         # The real signed child must reach BOTH live identity checks. Cancel
         # the consent at the exact successful second native attestation,
@@ -467,6 +482,10 @@ class HostedArchiveExportHandoff(unittest.TestCase):
                         rb'^PA_FIXTURE_DIAGNOSTIC stage=[0-9]{1,2} status=-?[0-9]{1,10}$',
                         err, re.MULTILINE):
                     print(record.decode('ascii'), file=sys.stderr, flush=True)
+                for record in re.findall(
+                        rb'^PA_CONSENT_FIXTURE body=[01] bridge=[01] anchor=[0-2] selected=[0-2]$',
+                        err, re.MULTILINE):
+                    print(record.decode('ascii'), file=sys.stderr, flush=True)
                 self.assertEqual(child.returncode, 0, 'hosted child failed: see numeric diagnostic receipt')
                 self.assertEqual(first + out, expected_events + expected + b'\n')
             finally:
@@ -490,6 +509,9 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         self.broker(b'owner-consent\n', b'PUBLISHED')
         out=self.dst/LEAF
         self.assertEqual(tuple(self.dst.iterdir()),(out,))
+        info=out.lstat()
+        self.assertEqual((stat.S_IFMT(info.st_mode),stat.S_IMODE(info.st_mode),info.st_nlink,info.st_uid),
+                         (stat.S_IFREG,0o600,1,os.getuid()))
         self.assertEqual(out.read_bytes(),RAW)
         self.assertTrue(self.pin.current())
 

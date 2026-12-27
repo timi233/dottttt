@@ -1,4 +1,5 @@
 """Use a saved receipt to recheck one Excel cell in the real Workbench UI."""
+from contextlib import ExitStack
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from assistant_desktop import AssistantAPI, BASE, ChatAttachmentBatch, read_chat_attachments, submit_chat_attachments
 from evidence.browser.test_chat_attachment_batches_browser import service
+from evidence.browser.test_proactive_crash_browser import open_notice_task
 from evidence.browser.test_xlsx_filter_browser import QUERY, ordinary_sheet
 
 
@@ -100,8 +102,8 @@ class XlsxCitedCellBrowser(TestCase):
                         self.assertEqual(row["state"], "complete")
                     self.assertEqual([row["batch_id"] for row in api.tasks()], [key])
                     endpoint = f"/api/tasks/{key}/sources/0/cell"
-                    page = browser.new_page(accept_downloads=True,
-                                            viewport={"width": 320 if not fresh else 1280, "height": 780})
+                    context = browser.new_context(accept_downloads=True,
+                                                  viewport={"width": 320 if not fresh else 1280, "height": 780})
                     unexpected, errors, calls, downloads = [], [], [], []
                     strip_proof = wrong_coordinate = hold_cell = False
                     held = []
@@ -130,14 +132,19 @@ class XlsxCitedCellBrowser(TestCase):
                                 return route.fulfill(response=response, json=data)
                         return route.continue_()
 
-                    page.route("**/*", checked)
-                    page.on("pageerror", lambda error: errors.append(str(error)))
-                    page.on("download", lambda item: downloads.append(item))
-                    try:
-                        page.goto(origin + "/assistant")
-                        page.locator("#threads").get_by_role("button", name=title, exact=True).click()
-                        card = page.locator(f'#linkedTaskList [data-inline-batch="{key}"]')
-                        card.get_by_role("link", name="原件与导出", exact=True).click()
+                    def watch(tab):
+                        tab.on("pageerror", lambda error: errors.append(str(error)))
+                        tab.on("download", lambda item: downloads.append(item))
+                    context.route("**/*", checked)
+                    context.on("page", watch)
+                    with ExitStack() as tabs:
+                        tabs.callback(context.close)
+                        chat = context.new_page()
+                        chat.goto(origin + "/assistant")
+                        chat.locator("#threads").get_by_role("button", name=title, exact=True).click()
+                        card = chat.locator(f'#linkedTaskList [data-inline-batch="{key}"]')
+                        link = card.get_by_role("link", name="原件与导出（新标签页）", exact=True)
+                        page = tabs.enter_context(open_notice_task(chat, link, origin + "/#task=" + key))
                         expect(page.locator("#state")).to_have_text("已完成")
                         expect(page.locator("#result")).to_contain_text("项目!A3")
                         picker = page.get_by_role("combobox", name="结果中的单元格")
@@ -272,6 +279,4 @@ class XlsxCitedCellBrowser(TestCase):
                         expect(page.locator("#sourceBody")).to_be_hidden()
                         self.assertEqual(calls[-1], (endpoint.replace("/cell", "/download"), {}))
                         self.assertEqual((unexpected, errors, len(downloads)), ([], [], 1))
-                    finally:
-                        page.close()
             self.assertNotEqual(*pids)

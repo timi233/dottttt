@@ -143,6 +143,12 @@ class ReviewedExport(unittest.TestCase):
             with self.assertRaises(ArchiveLocationRefused):self.handoff(current)
         self.assertEqual(list(self.dest.iterdir()),[])
 
+    def fixture_new_file(self, leaf, data):
+        # Synthetic regular-file fixture, no native publisher/readback claimed.
+        fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.selected)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+
     def wire(self,permit,*,at_ack=None,on_exit=None,rc=0):
         """A real private socketpair receives rights/anchor/packet, not a Mac writer."""
         calls,frames,errors,threads=[],[],[],[]
@@ -199,17 +205,73 @@ class ReviewedExport(unittest.TestCase):
         self.assertEqual(errors,[])
         return error,calls,frames
 
-    def test_one_exact_handoff_to_real_private_socket_and_never_second_attempt(self):
+    def test_socket_success_without_the_reviewed_new_file_is_unknown_and_never_retried(self):
         p=self.permit()
         data=encode_history(self.view[2],self.view[3])
         err,calls,frames=self.wire(p)
-        self.assertIsNone(err)
+        self.assertIsInstance(err,ArchivePublicationUnconfirmed)
         self.assertEqual(calls,['start','attest','attest','finish'])
         name=b'selected.json'
         self.assertEqual(frames,[b'PAARCHW1'+struct.pack('>HHI',8,len(name),len(data))+b'archives'+name+data])
         self.assertEqual(list(self.dest.iterdir()),[])  # transport control, not publication
         with patch.object(bridge,'_native_api',side_effect=AssertionError('no replay')):
             with self.assertRaises(ArchiveLocationRefused):self.handoff(p)
+
+    def test_published_regular_file_can_increment_selected_directory_entry_count_only(self):
+        # The FD, SQLite owner, one-shot socket transcript, exclusive file creation
+        # and file contents are real Linux fixtures. Only the directory count is
+        # adapted: APFS directory st_nlink can count ordinary files as entries.
+        stamp = candidate._dir_stamp
+        data = encode_history(self.view[2], self.view[3])
+        for label, selected_delta, anchor_delta, change_mode, ok in (
+                ('stable', 0, 0, False, True), ('one', 1, 0, False, True),
+                ('two', 2, 0, False, False), ('anchor', 1, 1, False, False),
+                ('unsafe-mode', 1, 0, True, False)):
+            with self.subTest(label=label):
+                leaf = label + '.json'
+                path = self.dest / leaf
+                p = self.permit(leaf)
+                created = False
+                def create_once():
+                    nonlocal created
+                    self.fixture_new_file(leaf, data)
+                    if change_mode:
+                        path.chmod(0o644)
+                    created = True
+                def count(info):
+                    result = stamp(info)
+                    if not created:
+                        return result
+                    delta = selected_delta if info.st_ino == os.fstat(self.selected).st_ino else anchor_delta
+                    return replace(result, count=result.count + delta)
+                with patch.object(candidate, '_dir_stamp', count):
+                    err, calls, frames = self.wire(p, on_exit=create_once)
+                if ok:
+                    self.assertIsNone(err)
+                else:
+                    self.assertIsInstance(err, ArchivePublicationUnconfirmed)
+                self.assertEqual(calls, ['start', 'attest', 'attest', 'finish'])
+                self.assertEqual(len(frames), 1)
+                self.assertEqual(path.read_bytes(), data)
+                with self.assertRaises(ArchiveLocationRefused):
+                    self.handoff(p)
+
+    def test_postpublication_same_count_sibling_change_and_workspace_change_are_unknown(self):
+        data = encode_history(self.view[2], self.view[3])
+        for unrelated in (self.dest, self.root):
+            with self.subTest(in_selected=unrelated == self.dest):
+                old = unrelated / 'previous'
+                old.touch(mode=0o600)
+                leaf = 'checked-' + str(unrelated == self.dest) + '.json'
+                p = self.permit(leaf)
+                def finish():
+                    # Existing sibling name changes, without changing the final
+                    # entry count. No file outside the synthetic root is used.
+                    old.rename(unrelated / 'different')
+                    self.fixture_new_file(leaf, data)
+                err, calls, _ = self.wire(p, on_exit=finish)
+                self.assertIsInstance(err, ArchivePublicationUnconfirmed)
+                self.assertEqual(calls, ['start', 'attest', 'attest', 'finish'])
 
     def test_source_changed_or_cancelled_after_native_ack_discloses_no_body(self):
         for change in (self.consent.cancel,self.changed):
@@ -222,9 +284,15 @@ class ReviewedExport(unittest.TestCase):
         self.assertEqual(self.store.history(self.a)[-1]['text'],'晚到合成回复')
 
     def test_post_body_source_or_cancel_makes_synthetic_success_nonreplayable_unknown(self):
-        for change in (self.consent.cancel,self.changed):
-            p=self.permit()
-            err,calls,frames=self.wire(p,on_exit=change)
+        for leaf, change in (('cancel.json', self.consent.cancel), ('source.json', self.changed)):
+            data = encode_history(self.view[2], self.view[3])
+            p = self.permit(leaf)
+            def finish():
+                # Supply the same valid metadata as a normal synthetic success:
+                # missing output must not accidentally satisfy this control.
+                self.fixture_new_file(leaf, data)
+                change()
+            err,calls,frames=self.wire(p,on_exit=finish)
             self.assertIsInstance(err,ArchivePublicationUnconfirmed)
             self.assertEqual(calls,['start','attest','attest','finish'])
             self.assertTrue(frames[0].startswith(b'PAARCHW1'))

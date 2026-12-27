@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import os
 import re
+import stat
 from threading import Lock, get_ident
 from time import monotonic
 
@@ -59,6 +60,7 @@ class _State:
     snapshot: ExportSnapshot
     data: bytes
     directories: tuple
+    siblings: bytes
     leaf: str
 
 
@@ -76,10 +78,18 @@ def _encode(snapshot):
     return encode_history(snapshot.title, snapshot.messages)
 
 
-def _dir_stamp(info, *, version):
-    stable = (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_nlink,
-              getattr(info, "st_gen", 0), getattr(info, "st_flags", 0))
-    return stable + (info.st_ctime_ns, info.st_mtime_ns) if version else stable
+@dataclass(frozen=True, slots=True)
+class _DirectoryStamp:
+    identity: tuple
+    count: int
+    version: tuple
+
+
+def _dir_stamp(info):
+    return _DirectoryStamp(
+        (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+         getattr(info, "st_gen", 0), getattr(info, "st_flags", 0)),
+        info.st_nlink, (info.st_ctime_ns, info.st_mtime_ns))
 
 
 class ExportConsentSession:
@@ -108,25 +118,47 @@ class ExportConsentSession:
     def _local(self):
         return os.getpid() == self._pid and get_ident() == self._thread
 
-    def _directories(self, leaf, *, before_publication):
+    def _directories(self, leaf, *, before_publication, published_size):
         anchor, selected, expected = self._directory
         bridge._directories(anchor, selected, expected)
-        stamps = tuple(_dir_stamp(os.fstat(fd), version=before_publication) for fd in (anchor, selected))
-        if before_publication:
-            # Every existing type is occupied. No symlink follow, open, cleanup
-            # or retry; the real writer also requires kernel no-replace.
+        def stamps():
+            return tuple(_dir_stamp(os.fstat(fd)) for fd in (anchor, selected))
+        original = stamps()
+        # Only directly held directory entries; never open or inspect sibling
+        # content. Keep a bounded digest of names + inode numbers, not a list of
+        # other archive names in the review or diagnostics.
+        entries = []
+        with os.scandir(selected) as listing:
+            for entry in listing:
+                if entry.name == leaf:
+                    continue
+                if len(entries) >= 512 or not entry.inode():
+                    raise ArchiveLocationRefused(_REFUSED)
+                entries.append((os.fsencode(entry.name), entry.inode()))
+        membership = sha256()
+        for name, inode in sorted(entries):
+            membership.update(len(name).to_bytes(2, 'big') + name + inode.to_bytes(8, 'big'))
+        if before_publication or published_size is not None:
+            # No file open, cleanup or retry; a zero native receipt additionally
+            # requires observable metadata for the *same* reviewed leaf. Only
+            # the native helper, not this owner-side metadata, verifies bytes.
             try:
-                os.stat(leaf, dir_fd=selected, follow_symlinks=False)
+                info = os.stat(leaf, dir_fd=selected, follow_symlinks=False)
             except FileNotFoundError:
-                pass
+                if not before_publication:
+                    raise ArchiveLocationRefused(_REFUSED) from None
             else:
-                raise ArchiveLocationRefused(_REFUSED)
+                if (before_publication or not stat.S_ISREG(info.st_mode)
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.geteuid()
+                        or info.st_dev != original[1].identity[0] or not info.st_ino
+                        or info.st_nlink != 1 or info.st_size != published_size):
+                    raise ArchiveLocationRefused(_REFUSED)
         bridge._directories(anchor, selected, expected)
-        if stamps != tuple(_dir_stamp(os.fstat(fd), version=before_publication) for fd in (anchor, selected)):
+        if original != stamps():
             raise ArchiveLocationRefused(_REFUSED)
-        return stamps
+        return original, membership.digest()
 
-    def _capture(self, leaf, *, before_publication=True):
+    def _capture(self, leaf, *, before_publication=True, published=False):
         if not self._local():
             raise ArchiveLocationRefused(_REFUSED)
         owner = self._owner()
@@ -137,25 +169,31 @@ class ExportConsentSession:
         data = _encode(snapshot)
         # Reuse the exact writer's canonical leaf/codec validation.
         bridge._packet("archives", leaf, data)
-        stamps = self._directories(leaf, before_publication=before_publication)
+        stamps, siblings = self._directories(leaf, before_publication=before_publication,
+            published_size=len(data) if published else None)
         current = self._read()
         if (self._owner() is not owner or type(current) is not ExportSnapshot
                 or _encode(current) != data or current != snapshot):
             raise ArchiveLocationRefused(_REFUSED)
-        return _State(owner, snapshot, data, stamps, leaf)
+        return _State(owner, snapshot, data, stamps, siblings, leaf)
 
-    def _same(self, state, *, before_publication):
+    def _same(self, state, *, before_publication, published=False):
         try:
-            fresh = self._capture(state.leaf, before_publication=before_publication)
+            fresh = self._capture(state.leaf, before_publication=before_publication, published=published)
             if before_publication:
-                target = state.directories
+                directories_match = fresh.directories == state.directories
             else:
-                # Creating the reviewed leaf changes directory times. Retain
-                # the original directory identities/permissions, while final
-                # native readback (not this metadata check) proves publication.
-                target = tuple(stamp[:-2] for stamp in state.directories)
+                anchor, selected = state.directories
+                current_anchor, current_selected = fresh.directories
+                # APFS directory st_nlink may count ordinary child entries.
+                # Only a *confirmed native publication* can explain exactly +1
+                # in the selected directory. Parent version, all identities,
+                # sibling membership and the exact leaf metadata remain bound.
+                directories_match = (current_anchor == anchor
+                    and selected.identity == current_selected.identity
+                    and current_selected.count - selected.count in ((0, 1) if published else (0,)))
             return (fresh.owner is state.owner and fresh.snapshot == state.snapshot
-                    and fresh.data == state.data and fresh.directories == target)
+                    and fresh.data == state.data and fresh.siblings == state.siblings and directories_match)
         except Exception:
             return False
 
@@ -241,10 +279,10 @@ class ExportConsentSession:
             self._permit = None
         disclosed = False
 
-        def check(before_publication):
+        def check(before_publication, *, published=False):
             with self._lock:
                 live = generation is self._generation and monotonic() < deadline
-            if not live or not self._same(state, before_publication=before_publication):
+            if not live or not self._same(state, before_publication=before_publication, published=published):
                 return False
             with self._lock:
                 # No content/provider I/O under this small state lock.
@@ -273,7 +311,7 @@ class ExportConsentSession:
                 if disclosed and not check(False):
                     raise ArchivePublicationUnconfirmed(_UNKNOWN) from None
                 raise
-            if not disclosed or not check(False):
+            if not disclosed or not check(False, published=True):
                 raise ArchivePublicationUnconfirmed(_UNKNOWN)
         finally:
             with self._lock:
