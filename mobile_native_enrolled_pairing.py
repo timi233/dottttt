@@ -79,9 +79,9 @@ def _read_view(owner, listener):
 
 
 class _EnrolledPairingDialog(tk.Toplevel):
-    def __init__(self, parent, owner, listener, *, view_current=None):
+    def __init__(self, parent, owner, listener, *, view_current=None, on_invitation=None):
         super().__init__(parent)
-        self._view_current = view_current
+        self._view_current, self._on_invitation = view_current, on_invitation
         self.withdraw()
         self.title("手机与设备")
         self.transient(parent)
@@ -107,6 +107,9 @@ class _EnrolledPairingDialog(tk.Toplevel):
         ttk.Label(outer, text="配对只确认这台设备。不共享旧消息或附件，也不允许手机发消息。"
                             "需要时，在会话里另行授权。",
                   wraplength=wrap, justify="left").pack(fill="x", pady=(0, 10))
+        if on_invitation is not None:
+            ttk.Label(outer, text="退出本窗口试点时只取消本窗口生成、尚无人认领的邀请码。关闭这张配对窗口不会取消它，也不会取消已经开始的配对。",
+                      wraplength=wrap, justify="left").pack(fill="x", pady=(0, 6))
         self._make_invite = ttk.Button(outer, text="生成一次性邀请码", command=self._new_invite)
         self._make_invite.pack(anchor="w")
 
@@ -274,6 +277,8 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._clear_invite()
         starts = monotonic()
         invite = self._owner._pairing.new_invitation(confirmed=True)
+        if type(invite) is OwnerInvitation and self._on_invitation is not None:
+            self._on_invitation(invite)
         if type(invite) is not OwnerInvitation or not self._visible():
             self._notice.set("未生成邀请码，请核对本机的私有连接。")
         else:
@@ -331,11 +336,12 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._phone_code.set("")
         self._show_comparison(None)
         self._show_abandonment(None)
-        self._parent = self._owner = self._listener = self._view_current = None
+        self._parent = self._owner = self._listener = self._view_current = self._on_invitation = None
         super().destroy()
 
 
-def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=None, listener=None, view_current=None):
+def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=None, listener=None,
+                                       view_current=None, on_invitation=None):
     """Use only the exact already-provisioned listener and native owner."""
     if enabled is not True:
         return None
@@ -348,9 +354,10 @@ def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=Non
         raise ValueError("私有直连候选尚未通过真机验收；未开启此配对面板。")
     checked_pairing_listener(owner, listener)
     if (not parent.winfo_viewable()
-            or view_current is not None and (not callable(view_current) or not view_current())):
+            or view_current is not None and (not callable(view_current) or not view_current())
+            or on_invitation is not None and (view_current is None or not callable(on_invitation))):
         return None
-    return _EnrolledPairingDialog(parent, owner, listener, view_current=view_current)
+    return _EnrolledPairingDialog(parent, owner, listener, view_current=view_current, on_invitation=on_invitation)
 
 
 class _PrivateEndpointOwnerReview:

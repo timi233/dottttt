@@ -6,8 +6,10 @@ case "${1:-relay-draft}" in
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
+  enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
+  recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
   recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;

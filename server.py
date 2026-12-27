@@ -60,7 +60,7 @@ ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 WORD_CHECK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/word-check\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
-SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells))?\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells|row))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx\Z")
@@ -927,7 +927,8 @@ class Workbench:
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
     def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None,
-                        desktop_preview=False, mixed_xlsx_sheet=None, mixed_xlsx_field=None, mixed_xlsx_cell_type=None):
+                        desktop_preview=False, mixed_xlsx_sheet=None, mixed_xlsx_field=None, mixed_xlsx_cell_type=None,
+                        mixed_word_row=None):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -994,6 +995,11 @@ class Workbench:
                 if raw is None or hashlib.sha256(raw).hexdigest() != picked["digest"]:
                     raise Problem(409, inconsistent)
                 source = picked["filename"], picked["digest"], raw
+                if mixed_word_row is not None:
+                    if not desktop_binary or desktop_preview or xlsx_proof or not is_docx(picked["filename"]):
+                        raise Problem(404, "找不到这个结果引用的 Word 表格行。")
+                    return self._verified_word_table_preview(row, saved, manifest, index, source,
+                                                             selection=mixed_word_row)
                 if mixed_xlsx_sheet is not None:
                     # Preserve the standalone XLSX endpoint contract.
                     if not _mixed_field_format(manifest) or "typed_inline_field" not in saved:
@@ -1038,7 +1044,7 @@ class Workbench:
         name, _, raw = self._checked_source(key, index)
         return self._source_text(name, raw)
 
-    def _verified_word_table_preview(self, row, saved, manifest, index, source):
+    def _verified_word_table_preview(self, row, saved, manifest, index, source, *, selection=None):
         # Caller holds the source's exact SQLite read snapshot. An unkeyed
         # local result binding is not the authority for a table locator.
         # Re-read every bounded original and regenerate the strict entire
@@ -1056,14 +1062,27 @@ class Workbench:
                 raise ValueError()
             question, expected = tuple(batch)
             lookup = desktop_lookup(question, expected=expected)
-            if type(lookup) not in (GroundedFieldAnswer, CountTotal, NumericComparison):
+            if selection is None:
+                if type(lookup) not in (GroundedFieldAnswer, CountTotal, NumericComparison):
+                    raise ValueError()
+            elif type(lookup) is not MixedFieldValues or selection[0] not in lookup.keys:
                 raise ValueError()
             public, slots, originals = self._bound_mixed_field_inputs(
                 row, question, manifest, saved, lookup)
             name, digest, raw = source
             if originals[index] != (name, raw, digest):
                 raise ValueError()
-            if type(lookup) is GroundedFieldAnswer:
+            if selection is not None:
+                field, table, physical_row = selection
+                card = _mixed_field_check(lookup, originals, slots)
+                if _mixed_field_public(card, manifest) != public:
+                    raise ValueError()
+                picked = tuple(w for w in card.field_word_rows
+                               if w[:4] == (field, index + 1, table, physical_row))
+                if len(picked) != 1:
+                    raise ValueError()
+                value = picked[0][4]
+            elif type(lookup) is GroundedFieldAnswer:
                 proof = verified_word_table_field(lookup.field, originals, sealed_manifest=slots,
                                                   attachment=index + 1)
                 if proof is None:
@@ -1080,7 +1099,8 @@ class Workbench:
                 if len(picked) != 1 or _mixed_field_public(card, manifest) != public:
                     raise ValueError()
                 _, table, physical_row, value = picked[0]
-            field = lookup.field
+            if selection is None:
+                field = lookup.field
             # Canonical plain text only. The two exact values would not be
             # produced for missing/ambiguous/layout/refusal dispositions.
             return {"kind": "word_table", "field": field, "value": value,
@@ -1090,6 +1110,14 @@ class Workbench:
                         "field_column": 1, "value_column": 2}}
         except (ValueError, AttributeError, RecursionError, KeyError, TypeError, IndexError, sqlite3.Error, Problem):
             raise Problem(409, inconsistent) from None
+
+    def verify_mixed_field_word_row(self, key, index, field, table, row):
+        from literal_fields import _KEY
+        if (type(field) is not str or not _KEY.fullmatch(field) or field != field.strip()
+                or type(table) is not int or not 1 <= table <= 128
+                or type(row) is not int or not 2 <= row <= 128):
+            raise Problem(400, "需要精确的已核对字段、Word 表格及行号。")
+        return self._checked_source(key, index, desktop_binary=True, mixed_word_row=(field, table, row))
 
     def preview_desktop_source(self, key, index):
         name, digest, raw, word = self._checked_source(
@@ -2511,6 +2539,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, wb.word_check(word_check[1], p))
                 if source:
                     key, index = source[1], int(source[2])
+                    if source[3] == "row":
+                        if p.keys() != {"field", "table", "row"}:
+                            raise Problem(400, "需要精确的已核对字段、Word 表格及行号。")
+                        return self.reply(200, wb.verify_mixed_field_word_row(
+                            key, index, p["field"], p["table"], p["row"]))
                     if source[3] == "cell":
                         if p.keys() == {"cell", "sheet", "field", "cell_type"}:
                             return self.reply(200, wb.verify_mixed_field_xlsx_cell(

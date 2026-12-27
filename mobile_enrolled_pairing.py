@@ -278,6 +278,40 @@ class _EnrolledPairing:
             except _REFUSED:
                 return None
 
+    def _unused_view_invitation(self, owner, ticket):
+        """Under the pairing lock; exact memory-state only, never SQL."""
+        channel = self._text_channel
+        return (not self._closed and owner is self._scope_owner and owner._local()
+                and self._transport is not None and ticket is not None and ticket is self._invite
+                and self._claim is None and self._shown is None and not self._approved
+                and self._candidate is None and self._paired is None and self._activation is None
+                and self._joined is None and owner._grant is None and owner._shown is None
+                and owner._history_grant is None and owner._history_shown is None
+                and channel is not None and channel._owner is owner and channel._permission is None)
+
+    def _track_view_invitation(self, owner, issued):
+        """Remember only the exact newly displayed invitation, not its secret."""
+        if (type(issued) is not OwnerInvitation or os.getpid() != self._pid
+                or owner is not self._scope_owner or owner is None or not owner._local()):
+            return None
+        with self._lock:
+            ticket = self._invite
+            if (self._unused_view_invitation(owner, ticket)
+                    and compare_digest(ticket[0], _digest("invite", issued.secret))):
+                return ticket
+            return None
+
+    def _cancel_unused_view_invitation(self, owner, ticket, *, confirmed=False):
+        """Native explicit exit only: never cancel a claim/approval or replacement."""
+        if (confirmed is not True or os.getpid() != self._pid
+                or owner is not self._scope_owner or owner is None or not owner._local()):
+            return False
+        with self._lock:
+            if not self._unused_view_invitation(owner, ticket):
+                return False
+            self._reset()  # No durable candidate/phone exists; no SQLite open/write.
+            return True
+
     def pending_comparison(self):
         if os.getpid() != self._pid:
             return None

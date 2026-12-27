@@ -21,7 +21,7 @@ from uuid import uuid4
 from assistant_store import OFFLINE, MEMORY_CHANGED, MEMORY_SERVICE_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text)
-from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text,
+from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _WordTableCitation, _word_table_citations, _word_table_source_text,
                      incomplete_field_listing_label)
 from docx_evidence import read_docx
 from inbox import _filename
@@ -338,7 +338,12 @@ def _mixed_numeric_xlsx_citations(answer, manifest, instruction):
     return tuple(out)
 
 
-def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
+@dataclass(frozen=True, repr=False)
+class _MixedWordFieldCitation(_WordTableCitation):
+    """An explicit field/table/row choice, distinct from legacy one-row preview."""
+
+
+def _mixed_complete_field_citations(answer, manifest, instruction, *, word):
     """Discover exact complete-field citations; never an entitlement to inspect."""
     sections = answer.split("\n\n")
     head = sections.pop(0).split("\n")
@@ -356,7 +361,7 @@ def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
             or int(summary[1]) != len(manifest) or int(summary[4]) != len(sections)
             or len(intent.keys) != len(sections) or int(summary[3]) > len(sections)
             or (summary[2] == "全部字段已核对") != (int(summary[3]) == len(sections))
-            or not (2 <= len(manifest) <= 8 and ".xlsx" in suffixes and len(suffixes) > 1
+            or not (2 <= len(manifest) <= 8 and (".docx" if word else ".xlsx") in suffixes and len(suffixes) > 1
                     and suffixes <= {".txt", ".docx", ".xlsx"})):
         return ()
     citations, completed = [], 0
@@ -377,6 +382,26 @@ def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
             prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · "
             if not line.startswith(prefix):
                 return ()
+            if word:
+                if Path(name).suffix.lower() != ".docx":
+                    continue
+                location = line[len(prefix):]
+                if re.fullmatch(r"正文第 [1-9][0-9]* 段：" + token + r"〔原文类型：文本〕", location):
+                    continue  # Plain paragraphs use a different source operation.
+                match = re.fullmatch(r"正文第 ([1-9][0-9]{0,2}) 张表，第 ([1-9][0-9]{0,2}) 行（字段第 1 列 / 值第 2 列）：("
+                                     + token + r")〔原文类型：文本〕", location)
+                if match is None or not 1 <= int(match[1]) <= 128 or not 2 <= int(match[2]) <= 128:
+                    return ()
+                try:
+                    value = json.loads(match[3])
+                except (ValueError, RecursionError):
+                    return ()
+                if (type(value) is not str or not value or not value.isprintable() or _unsafe(value)
+                        or value != value.strip() or len(value.encode("utf-8")) > 256
+                        or json.dumps(value, ensure_ascii=False) != match[3]):
+                    return ()
+                citations.append(_MixedWordFieldCitation(slot, name, digest, int(match[1]), int(match[2]), field, value))
+                continue
             if Path(name).suffix.lower() != ".xlsx":
                 continue
             match = re.fullmatch(pattern, line[len(prefix):])
@@ -400,6 +425,14 @@ def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
             citations.append(_MixedXlsxCitation(slot, name, digest, sheet, "B" + row, value,
                                                 field, kinds[0], type_label))
     return tuple(citations) if completed == int(summary[3]) else ()
+
+
+def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
+    return _mixed_complete_field_citations(answer, manifest, instruction, word=False)
+
+
+def _mixed_complete_field_word_citations(answer, manifest, instruction):
+    return _mixed_complete_field_citations(answer, manifest, instruction, word=True)
 
 
 @dataclass(frozen=True, repr=False)
@@ -462,7 +495,8 @@ def _read_attachment_detail(api, thread, task):
     text = f"{label} · {expected} 份附件\n{answer}\n\n原件清单（{expected} 份）\n" + "\n".join(
         f"附件 {i} · {row['filename']} · {row['sha256'][:12]}" for i, row in enumerate(manifest, 1))
     word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
-    tables = (_word_table_citations(answer, manifest, doc.get("instruction"))
+    tables = ((_word_table_citations(answer, manifest, doc.get("instruction")) +
+               _mixed_complete_field_word_citations(answer, manifest, doc.get("instruction")))
               if result["mode"] == "literal-fields" else ())
     cells = ((_mixed_numeric_xlsx_citations(answer, manifest, doc.get("instruction")) +
               _mixed_complete_field_xlsx_citations(answer, manifest, doc.get("instruction")))
@@ -476,7 +510,12 @@ def _read_word_table_source(api, thread, task, detail, citation):
     issue = "未能核对当前 Word 表格引用，未显示原文。"
     if citation not in detail.tables or _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
-    record = api.request(api.path(task) + f"/sources/{citation.slot - 1}", {}, source_preview=True)
+    path = api.path(task) + f"/sources/{citation.slot - 1}"
+    payload = {}
+    if isinstance(citation, _MixedWordFieldCitation):
+        path += "/row"
+        payload = {"field": citation.field, "table": citation.table, "row": citation.row}
+    record = api.request(path, payload, source_preview=True)
     text = _word_table_source_text(task, citation, record)
     if _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
@@ -2775,10 +2814,11 @@ class AssistantWindow:
         self.attachment_table_choice.configure(values=tuple(
             (f"附件 {c.slot} · " + (f"「{c.field}」 · " if c.field is not None else "") + f"{c.sheet}!{c.address}")
             if isinstance(c, _MixedXlsxCitation)
-            else f"附件 {c.slot} · 第 {c.table} 表 / 第 {c.row} 行" for c in citations))
+            else (f"附件 {c.slot} · " + (f"「{c.field}」 · " if isinstance(c, _MixedWordFieldCitation) else "")
+                  + f"第 {c.table} 表 / 第 {c.row} 行") for c in citations))
         self.attachment_table_choice.current(0)
         self._attachment_table_selected = 0
-        if len(citations) > 1 or context[3].cells:
+        if len(citations) > 1 or context[3].cells or any(isinstance(c, _MixedWordFieldCitation) for c in citations):
             self.attachment_table_choice.grid(row=0, column=0, sticky="ew")
             self.attachment_table_read.grid_configure(row=0, column=1, sticky="w", padx=(4, 0))
         else:

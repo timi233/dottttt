@@ -86,6 +86,8 @@ class _EnrolledDesktopControls:
         self._attached_trial, self._detach_button = attached_trial, None
         self._view_proof = app._owned_window_identity if attached_trial else None
         self._view_invalid = False
+        self._invite_ticket = None
+        self._invite_cancelled = False
         self._original_mobile = {key: str(app.mobile_button.cget(key)) for key in ("text", "state", "command")}
         self._installed_mobile_command = None
         self._send = None
@@ -106,7 +108,7 @@ class _EnrolledDesktopControls:
         if attached_trial:
             app.mobile_button.configure(text="手机与设备（试点）")
             self._detach_button = app.ttk.Button(app.mobile_button.master, text="退出本窗口手机试点",
-                                                  command=self.close)
+                                                  command=self._exit_trial)
             self._detach_button.pack(side="right", padx=(4, 0))
         # The existing UnixWindow already routes genuine activate() calls
         # through this mutually exclusive native-mobile lifecycle slot.
@@ -148,9 +150,23 @@ class _EnrolledDesktopControls:
         try:
             self._pairing_view = open_native_enrolled_pairing_dialog(
                 enabled=True, parent=self._root, owner=self._owner, listener=self._pairing_listener,
-                view_current=self._view_current if self._attached_trial else None)
+                view_current=self._view_current if self._attached_trial else None,
+                on_invitation=self._remember_invitation if self._attached_trial else None)
         except (ValueError, tk.TclError):
             self._write_status("本机手机连接未启用或已停止。")
+
+    def _remember_invitation(self, issued):
+        if self._attached_trial and not self._closed:
+            self._invite_ticket = self._owner._pairing._track_view_invitation(self._owner, issued)
+
+    def _exit_trial(self):
+        # This is the deliberate whole-trial exit button, distinct from
+        # closing/hiding the pairing dialog or an implicit window teardown.
+        ticket, self._invite_ticket = self._invite_ticket, None
+        if self._attached_trial and not self._closed and ticket is not None:
+            self._invite_cancelled = self._owner._pairing._cancel_unused_view_invitation(
+                self._owner, ticket, confirmed=True)
+        self.close()
 
     def _close_pairing(self):
         view, self._pairing_view = self._pairing_view, None
@@ -326,12 +342,14 @@ class _EnrolledDesktopControls:
                 button.configure(**self._original_mobile)
                 if self._installed_mobile_command != str(self._original_mobile["command"]):
                     button.deletecommand(self._installed_mobile_command)
-            self._app.status.set("本窗口手机试点已退出；本窗口共享和发送许可已结束，配对保留。"
+            self._app.status.set(("本窗口已退出试点，未被认领的邀请码已取消；共享和发送许可已结束。"
+                                  if self._invite_cancelled else
+                                  "本窗口已退出试点，共享和发送许可已结束；其他邀请码或已开始的配对不变。")
                                  if self._attached_trial else "手机连接试点已关闭。")
         if self._app._outbound_ui is self:
             self._app._outbound_ui = None
         self._app = self._service = self._owner = self._root = self._revoke_button = None
-        self._pairing_listener = self._share_button = self._detach_button = self._view_proof = None
+        self._pairing_listener = self._share_button = self._detach_button = self._view_proof = self._invite_ticket = None
 
 
 def attach_enrolled_desktop_pilot(*, enabled=False, app=None, service=None, owner=None):

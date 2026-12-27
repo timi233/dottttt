@@ -30,6 +30,7 @@ class FieldCheck:
     word_rows: tuple = private(default=(), repr=False, compare=False)
     xlsx_cells: tuple = private(default=(), repr=False, compare=False)
     field_cells: tuple = private(default=(), repr=False, compare=False)
+    field_word_rows: tuple = private(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,7 +658,7 @@ def check_mixed_field_values(request, originals, *, sealed_manifest):
         return FieldCheck("unsupported", "")
     if len({src.sha256 for src in sources}) != len(sources):
         return FieldCheck("field-values", f"未完成字段请求 · 完整字段 0/{len(request.keys)}。有原件内容完全相同，请核对是否重复提交；未显示任何原值。未调用模型。")
-    sections, complete, field_cells = [], 0, []
+    sections, complete, field_cells, field_word_rows = [], 0, [], []
     for index, field in enumerate(request.keys, 1):
         issues, confirmed = _scan_field(field, sources, allow_typed=True,
                                         locate_ambiguity=True, location_limit=4)
@@ -678,6 +679,10 @@ def check_mixed_field_values(request, originals, *, sealed_manifest):
             field_cells.extend((field, slot, loc.sheet, loc.address, kind, value)
                                for value, _, (slot, loc), kind in confirmed
                                if type(loc) is XlsxCell)
+            field_word_rows.extend((field, slot, loc.table, loc.row, value)
+                                   for value, _, (slot, loc), kind in confirmed
+                                   if type(loc) is _WordTableCell and kind == "text"
+                                   and loc.column == 2 and loc.row >= 2)
             body = [f"已核对 {len(confirmed)} / {len(sources)} 份原件的原文值。",
                     *(f"{where}：{_quote(value)}〔原文类型：{_typed_label(kind, value)}〕"
                       for value, where, _, kind in confirmed)]
@@ -686,7 +691,8 @@ def check_mixed_field_values(request, originals, *, sealed_manifest):
               if complete else "未完成任何字段")
     head = (f"{len(sources)} 份附件 · {status} · 完整字段 {complete}/{len(request.keys)}。\n"
             "仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。")
-    return FieldCheck("field-values", "\n\n".join([head, *sections]), field_cells=tuple(field_cells))
+    return FieldCheck("field-values", "\n\n".join([head, *sections]), field_cells=tuple(field_cells),
+                      field_word_rows=tuple(field_word_rows))
 
 
 def check_typed_fields(fields, originals, *, sealed_manifest):
