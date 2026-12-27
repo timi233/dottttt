@@ -537,7 +537,8 @@ def open_split_enrolled_conversation_owner(*, enabled=False, confirmed=False, li
     import sys
     if (enabled is not True or confirmed is not True or not sys.platform.startswith("linux")
             or type(listener) is not _EnrolledPairingListener or not listener._current()
-            or listener._history_enabled or not _thread_id(confirmed_thread_id)):
+            or listener._history_enabled or listener._private_binding is not None
+            or not _thread_id(confirmed_thread_id)):
         return None
     pair = listener._pairing
     try:

@@ -111,6 +111,63 @@ class PhoneHistoryHandoffWebKit(DashboardPollWebKit):
                           "missing status-sharing prerequisite, test-vs-pilot distinction, or same-name caution")
             self.assertEqual(hits, [], "guide must not discover native mode, devices or mutate permissions")
 
+    def test_direct_enrolled_handoff_does_not_turn_setup_or_metadata_into_history_readiness(self):
+        first, _ = self.seed()
+        self.select(first, "合成旧原文甲")
+        self.b.act("document.querySelector('#prompt').value='本机暂存的草稿';"
+                   "document.querySelector('#prompt').dispatchEvent(new Event('input'));")
+        with self.browser_traffic() as hits:
+            self.open(first)
+            self.b.expect("document.querySelector('#phoneSetupScope')?.textContent.includes('检查本机工作区')&&"
+                          "document.querySelector('#phoneSetupScope')?.textContent.includes('不需要证书或模型')&&"
+                          "document.querySelector('#phoneSetupScope')?.textContent.includes('尚不能连接手机')&&"
+                          "document.querySelector('#phoneNetworkScope')?.textContent.includes('源码候选')&&"
+                          "document.querySelector('#phoneNetworkScope')?.textContent.includes('实际私网可达')&&"
+                          "document.querySelector('#phoneNetworkScope')?.textContent.includes('手机信任证书')&&"
+                          "document.querySelector('#phoneNetworkScope')?.textContent.includes('真机仍未验收')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('只有此项状态权限')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('仅本机预览')&&"
+                          "document.querySelector('#phoneEnrolledDirectScope')?.textContent.includes('源码试点')&&"
+                          "document.querySelector('#phoneEnrolledDirectScope')?.textContent.includes('不是实体手机入口')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:first-child')?.textContent.includes('仅共享连接状态')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:nth-child(2)')?.textContent.includes('手机文字记录阅览（直接连接试点）')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:nth-child(2)')?.textContent.includes('核对并允许阅读固定文字')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:nth-child(2)')?.textContent.includes('允许读取这段文字')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:nth-child(3)')?.textContent.includes('查看最近对话')&&"
+                          "document.querySelector('#phoneEnrolledDirectSteps li:nth-child(3)')?.textContent.includes('撤回只读共享')&&"
+                          "!document.querySelector('#phoneHandoff').querySelector('form,button,a,input,iframe')&&"
+                          "document.querySelector('#prompt').value==='本机暂存的草稿'&&"
+                          "document.documentElement.scrollWidth<=innerWidth",
+                          "ordinary setup, private-source verification, metadata and direct enrolled pilot conflated")
+            self.assertEqual(hits, [], "opening handoff attempted a connection or looked up device/readiness")
+            keypress(self.b, 0xff0d)
+            self.b.expect("!document.querySelector('#phoneHandoff').open&&"
+                          "document.querySelector('#phoneHandoffId').textContent===''&&"
+                          "document.activeElement.matches('#phoneHandoff summary')",
+                          "handoff collapse retained metadata or stole focus")
+            self.assertEqual(hits, [])
+        self.assertEqual(self.turns, [])
+
+    def test_direct_enrolled_history_routes_and_reader_not_mounted_on_ordinary_web(self):
+        a, _ = self.seed()
+        self.select(a, "合成旧原文甲")
+        same_origin = [
+            ["POST", "/api/mobile/enrolled/history/bootstrap"],
+            ["POST", "/api/mobile/enrolled/history/read"],
+            ["GET", "/mobile/enrolled/pair/mobile_enrolled_history_reader.mjs"],
+        ]
+        with self.browser_traffic() as hits:
+            self.b.act("window.enrolledAbsent=null;(async()=>{const out=[];for(const [method,path] of "
+                       + repr(same_origin) + "){const r=await fetch(path,method==='GET'?{cache:'no-store'}:"
+                       "{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:'{}'});"
+                       "out.push([r.status,await r.json()])};window.enrolledAbsent=out})()")
+            self.b.expect("Array.isArray(window.enrolledAbsent)&&window.enrolledAbsent.length===3&&"
+                          "window.enrolledAbsent.every(([status,body])=>status===404&&"
+                          "Object.keys(body).length===1&&body.error==='未找到此接口。')",
+                          "ordinary Web origin mounted direct enrolled routes or reader asset")
+            self.assertEqual(hits, [tuple(item) for item in same_origin])
+        self.assertEqual(self.turns, [])
+
     def test_open_handoff_warns_for_actual_ascii_nocase_title_collision_not_unrelated_title(self):
         title = "A临时项目"
         first = self.api.request(BASE+"/threads", {"title":title})["id"]

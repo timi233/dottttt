@@ -33,6 +33,9 @@ def _service_port(service, owner):
     if (sys.platform != "linux" or type(service) is not _OwnedService
             or type(owner) is not _EnrolledConversationOwner or not owner._local() or owner._closed
             or owner._pairing._scope_owner is not owner
+            # The R72 private endpoint is a source-only candidate; this
+            # ordinary loopback pilot must not implicitly mount it as ready.
+            or getattr(owner._host, "_private_binding", None) is not None
             or service._chat_selection is not None or service._desktop_outbound is not None
             or not service.available.is_set() or service.finished.is_set() or not service.worker.is_alive()):
         return None

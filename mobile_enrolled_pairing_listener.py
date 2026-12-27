@@ -1,7 +1,10 @@
-"""Explicit Linux loopback endpoint for a provisional enrolled-phone pairing.
+"""Explicit Linux loopback or exact private-interface enrolled source pilot.
 
-Own an already listening, independently reviewed kernel loopback socket and
-dedicated TLS contexts. No DNS lookup, bind, credentials, default wiring, or
+Own an already listening, independently reviewed kernel socket and dedicated
+TLS contexts. Literal loopback is default; the optional private source-only
+candidate requires exact owner-selected device and peer, native readback
+and a separate explicit confirmation. No DNS lookup, bind, interface change,
+credentials, installed/default wiring, or
 trust fallback. Fixed pairing assets need separate confirmed opt-in and
 the same enrolled handset; absent by default. HTTP responses
 are local handoffs, not remote receipts. REDEEM prepares only; a separate
@@ -29,7 +32,9 @@ from mobile_enrolled_pairing import (
 )
 from mobile_enrolled_pairing_assets import MAX_ASSET_WIRE, _allows_asset, _load_pairing_assets
 from mobile_enrolled_phone_identity import _exact_phone_sni
-from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
+from mobile_enrolled_phone_loopback import (
+    _PrivateEnrolledBinding, _socket_snapshot, review_enrolled_private_endpoint, verify_enrolled_loopback_endpoint,
+)
 from mobile_enrolled_phone_joined import _REFUSED
 from mobile_enrolled_phone_request import (
     ENROLLED_TEXT_REQUEST_LIMIT, PhoneRequestAction as Action, PhoneRequestEpoch, PhoneRequestPhase as Phase,
@@ -83,7 +88,7 @@ class _PairingRelease:
             conn = self.connection
             if (not self.owner._current() or self.owner._peer is not conn or type(conn) is not ssl.SSLSocket
                     or conn.context is not self.owner._tls or conn.gettimeout() != 0.0
-                    or conn.getsockname() != (_LOOPBACK, self.owner._port) or monotonic() >= self.deadline
+                    or not self.owner._connection_current(conn, verify_tls=True) or monotonic() >= self.deadline
                     or type(witness) is not PhoneRequestEpoch or not witness.live_for(self.owner._pairing._phone)
                     or witness._proof.action.value != self.target):
                 return False
@@ -118,24 +123,75 @@ class _PairingRelease:
 
 
 class _EnrolledPairingListener:
-    def __init__(self, listener, pairing, port, identity, assets=_NO_ASSETS, *, history_confirmed=False):
+    def __init__(self, listener, pairing, port, identity, assets=_NO_ASSETS, *, history_confirmed=False,
+                 private_binding=None):
         self._listener, self._pairing, self._port, self._identity = listener, pairing, port, identity
         self._endpoint, self._tls = pairing.endpoint, pairing._phone._tls
         self._assets = assets
+        self._private_binding = private_binding
+        self._peer_identity = None
         self._history_enabled = history_confirmed is True
         self._limits = _HISTORY_LIMITS if self._history_enabled else _LIMITS
         self._sni = self._tls.sni_callback
         self._pid, self._lock, self._stop = os.getpid(), Lock(), Event()
         self._peer = self._latest = None
-        self._runner = Thread(target=self._run, name="dot-enrolled-pairing-loopback", daemon=True)
+        self._runner = Thread(target=self._run, name="dot-enrolled-pairing-private" if private_binding is not None
+                              else "dot-enrolled-pairing-loopback", daemon=True)
+
+    def _private_cutoff(self):
+        # Latch observed drift. Do not try to rebind or fall back; closing the
+        # transferred listener also prevents accepting new TCP connections.
+        # The existing owner close path retires pairing/consent. Never run
+        # its potentially locking cleanup from inside an active joined take.
+        if self._private_binding is not None and os.getpid() == self._pid:
+            self._stop.set()
+            try:
+                self._listener.close()
+            except OSError:
+                pass
 
     def _current(self):
-        try:
-            return (os.getpid() == self._pid and not self._stop.is_set() and self._tls.sni_callback is self._sni
-                    and _exact_phone_sni(self._pairing._listener)
-                    and _socket_snapshot(self._listener, self._port) == self._identity)
-        except (OSError, TypeError, ValueError):
+        if os.getpid() != self._pid or self._stop.is_set():
             return False
+        try:
+            trusted = (self._tls.sni_callback is self._sni and _exact_phone_sni(self._pairing._listener))
+            if self._private_binding is None:
+                return trusted and _socket_snapshot(self._listener, self._port) == self._identity
+            if trusted and self._private_binding.current(self._listener):
+                return not self._stop.is_set()
+        except (OSError, TypeError, ValueError):
+            pass
+        self._private_cutoff()
+        return False
+
+    def _permits_peer(self, peer):
+        if self._private_binding is None:
+            return peer[0] == _LOOPBACK
+        return self._private_binding.permits_peer(peer)
+
+    def _connection_current(self, conn, *, verify_tls=False):
+        if self._private_binding is None:
+            return conn.getsockname() == (_LOOPBACK, self._port)
+        if not self._current() or self._peer_identity is None:
+            return False
+        if not self._private_binding.current(self._listener, verify_tls=verify_tls):
+            self._private_cutoff()
+            return False
+        # The accepted socket itself must retain its kernel identity, exact
+        # device pin, namespace and endpoints; never trust the accept tuple
+        # alone, a forwarded header, or the listener's local address alone.
+        return (self._private_binding.connected(conn) == self._peer_identity
+                and not self._stop.is_set())
+
+    def private_endpoint_review(self):
+        """Current native-only exact candidate evidence, not handset trust."""
+        b = self._private_binding
+        if b is None or not self._current():
+            return None
+        if not b.current(self._listener, verify_tls=True):
+            self._private_cutoff()
+            return None
+        return b.review if not self._stop.is_set() else None
 
     def pairing_page(self):
         """Canonical path from this live preflight, never a user URL or invite."""
@@ -163,7 +219,7 @@ class _EnrolledPairingListener:
                     continue
                 raw, peer = self._listener.accept()
                 try:
-                    if peer[0] == _LOOPBACK:
+                    if self._permits_peer(peer):
                         self._serve(raw)
                 finally:
                     raw.close()
@@ -175,12 +231,24 @@ class _EnrolledPairingListener:
         try:
             deadline = monotonic() + _READ_SECONDS
             with self._lock:
-                if not self._current() or raw.getsockname() != (_LOOPBACK, self._port):
+                if not self._current():
                     return
+                if self._private_binding is None:
+                    if raw.getsockname() != (_LOOPBACK, self._port):
+                        return
+                else:
+                    if not self._private_binding.current(self._listener, verify_tls=True):
+                        self._private_cutoff()
+                        return
+                    self._peer_identity = self._private_binding.connected(raw)
+                    if self._peer_identity is None:
+                        return
                 conn = self._tls.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
                 self._peer = conn
             conn.settimeout(max(.001, deadline - monotonic()))
             conn.do_handshake()
+            if self._private_binding is not None and not self._connection_current(conn):
+                return
             parsed = _read_request(conn, self._endpoint, deadline, self._limits, get_targets=self._assets)
             if parsed is None:
                 return
@@ -215,6 +283,7 @@ class _EnrolledPairingListener:
             with self._lock:
                 if self._peer is conn:
                     self._peer = None
+                self._peer_identity = None
 
     def _serve_asset(self, conn, target, headers, deadline):
         pairing = self._pairing
@@ -269,7 +338,8 @@ class _EnrolledPairingListener:
 def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
                                   trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
                                   expected_server_issuer_sha256=None, presenter_confirmed=False,
-                                  readiness_confirmed=False, history_confirmed=False):
+                                  readiness_confirmed=False, history_confirmed=False,
+                                  private_endpoint=None, private_confirmed=False):
     """Transfer exclusive control of preflighted listener and unused pairing.
 
     Before positive preflight, refusal leaves the supplied listener untouched.
@@ -280,24 +350,37 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
     SEND or automatic scope sharing. history_confirmed=True enables only the
     direct history protocol; native owner separately reviews exact text.
     Presenter assets are optional, and independent of the metadata check.
+    A separately confirmed exact private source candidate must bring its
+    pre-existing pinned socket and all native proofs. No LAN provisioning,
+    fallback, relay/split use or physical handset acceptance is implied.
     """
     if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool
             or type(readiness_confirmed) is not bool or type(history_confirmed) is not bool
+            or type(private_confirmed) is not bool or private_confirmed != (private_endpoint is not None)
             or (readiness_confirmed and not presenter_confirmed)
             or sys.platform != "linux"
             or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
             or not _exact_phone_sni(pairing._listener)):
         return None
-    if not verify_enrolled_loopback_endpoint(
-            enabled=True, confirmed=True, listener=listener, endpoint=pairing.endpoint, phone=pairing._listener,
-            fixed_port=fixed_port, trusted_name_binding=trusted_name_binding, desktop_tls=pairing._desktop._tls,
-            probe_tls=probe_tls, expected_server_leaf_sha256=expected_server_leaf_sha256,
-            expected_server_issuer_sha256=expected_server_issuer_sha256):
-        return None
     try:
-        identity = _socket_snapshot(listener, fixed_port)
-        if identity is None:
-            return None
+        common = dict(enabled=True, confirmed=True, listener=listener, endpoint=pairing.endpoint,
+                      phone=pairing._listener, fixed_port=fixed_port, trusted_name_binding=trusted_name_binding,
+                      desktop_tls=pairing._desktop._tls, probe_tls=probe_tls,
+                      expected_server_leaf_sha256=expected_server_leaf_sha256,
+                      expected_server_issuer_sha256=expected_server_issuer_sha256)
+        binding = None
+        if private_confirmed:
+            review = review_enrolled_private_endpoint(**common, private_endpoint=private_endpoint)
+            if review is None:
+                return None
+            binding = _PrivateEnrolledBinding(private_endpoint, review, trusted_name_binding)
+            identity = review._identity
+        else:
+            if not verify_enrolled_loopback_endpoint(**common):
+                return None
+            identity = _socket_snapshot(listener, fixed_port)
+            if identity is None:
+                return None
         if presenter_confirmed and history_confirmed:
             assets = _load_pairing_assets(pairing.endpoint, readiness_confirmed=readiness_confirmed,
                                           history_confirmed=True)
@@ -306,8 +389,10 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
                       else _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS)
         if assets is None:
             return None
+        if binding is not None and not binding.current(listener, verify_tls=True):
+            return None
         host = _EnrolledPairingListener(listener, pairing, fixed_port, identity, assets,
-                                        history_confirmed=history_confirmed)
+                                        history_confirmed=history_confirmed, private_binding=binding)
         if not pairing._attach_transport(host):
             return None
         try:
