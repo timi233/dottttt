@@ -31,6 +31,7 @@ case "${1:-relay-draft}" in
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
+  reminder-cancel-epoch) module=evidence.browser.check_reminder_cancel_epoch_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
@@ -73,6 +74,7 @@ case "${1:-relay-draft}" in
   draft-decision-epoch) module=evidence.browser.check_draft_decision_epoch_webkit ;;
   action-decision-epoch) module=evidence.browser.check_action_decision_epoch_webkit ;;
   review-pointer-other-scope) module=evidence.browser.check_review_pointer_other_scope_webkit ;;
+  memory-mutation-epoch) module=evidence.browser.check_memory_mutation_epoch_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;

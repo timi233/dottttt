@@ -189,7 +189,9 @@ def committed_delete_when_list_response_lost(browser, work, width):
         local = DesktopClient(port)
         retained = local.request(NOTES, {"text": KEEP})
         deleted = local.request(NOTES, {"text": OLD})
+        epoch = local.request(BASE)["memory_create_epoch"]
         with ordinary_web(browser, port, width) as (page, origin, writes):
+            assert page.evaluate("state.memory_create_epoch") == epoch
             memory_rows(page, [OLD, KEEP])
             discarded = []
 
@@ -210,8 +212,8 @@ def committed_delete_when_list_response_lost(browser, work, width):
             expect(page.locator("#notice")).to_have_text("记忆已删除。 其他变化暂未核对，请稍后刷新。")
             assert discarded == [200, 200], "both real committed reconciliation GETs must be lost"
             assert writes == [
-                {"id": deleted["id"], "text": EDIT, "if_match": memory_match(deleted["id"], OLD)},
-                {"id": deleted["id"], "delete": True, "if_match": memory_match(deleted["id"], EDIT)},
+                {"id": deleted["id"], "text": EDIT, "if_match": memory_match(deleted["id"], OLD), "epoch": epoch},
+                {"id": deleted["id"], "delete": True, "if_match": memory_match(deleted["id"], EDIT), "epoch": epoch},
             ]
             assert local.request(BASE)["memory"] == [retained], "DELETE actually committed"
             memory_rows(page, [KEEP])
@@ -227,7 +229,9 @@ def unknown_delete_response_never_claims_success_or_repeats(browser, work):
     with ordinary_app(work, 1) as port:
         local = DesktopClient(port)
         unsure = local.request(NOTES, {"text": UNSURE})
+        epoch = local.request(BASE)["memory_create_epoch"]
         with ordinary_web(browser, port, 390) as (page, origin, writes):
+            assert page.evaluate("state.memory_create_epoch") == epoch
             memory_rows(page, [UNSURE])
             discarded = []
 
@@ -244,7 +248,7 @@ def unknown_delete_response_never_claims_success_or_repeats(browser, work):
             expect(page.locator("#notice")).not_to_contain_text("失败")
             expect(page.get_by_role("button", name="查记忆")).to_be_enabled()
             assert discarded == [(200, {"ok": True})] and local.request(BASE)["memory"] == []
-            assert writes == [{"id": unsure["id"], "delete": True, "if_match": memory_match(unsure["id"], UNSURE)}]
+            assert writes == [{"id": unsure["id"], "delete": True, "if_match": memory_match(unsure["id"], UNSURE), "epoch": epoch}]
             memory_rows(page, [UNSURE])  # No receipt: do not speculate locally.
             assert page.reload().status == 200
             expect(page.locator("#mode")).to_have_text("离线模式")
@@ -257,7 +261,9 @@ def concurrent_owner_update(browser, work):
         local = DesktopClient(port)
         item = local.request(NOTES, {"text": OLD})
         key = item["id"]
+        epoch = local.request(BASE)["memory_create_epoch"]
         with ordinary_web(browser, port, 390) as (page, origin, writes):
+            assert page.evaluate("state.memory_create_epoch") == epoch
             memory_rows(page, [OLD])
             for previous, current, edit in ((OLD, EDIT, UNSURE), (EDIT, KEEP, None)):
                 # Change the actual note on another client after this browser
@@ -273,20 +279,23 @@ def concurrent_owner_update(browser, work):
                 memory_rows(page, [current])
                 assert local.request(BASE)["memory"] == [{**item, "text": current}]
             assert writes == [
-                {"id": key, "text": UNSURE, "if_match": memory_match(key, OLD)},
-                {"id": key, "delete": True, "if_match": memory_match(key, EDIT)},
+                {"id": key, "text": UNSURE, "if_match": memory_match(key, OLD), "epoch": epoch},
+                {"id": key, "delete": True, "if_match": memory_match(key, EDIT), "epoch": epoch},
             ]
             # No automatic overwrite/retry. A fresh explicit edit can proceed.
             change_memory(page, KEEP, edit=UNSURE)
             expect(page.locator("#notice")).to_have_text("记忆已更新。")
             memory_rows(page, [UNSURE])
-            assert len(writes) == 3 and writes[-1]["if_match"] == memory_match(key, KEEP)
+            assert len(writes) == 3 and writes[-1] == {"id": key, "text": UNSURE,
+                                                      "if_match": memory_match(key, KEEP), "epoch": epoch}
     with ordinary_app(work, 2) as port, ordinary_web(browser, port, 390) as (page, _, writes):
+        epoch = DesktopClient(port).request(BASE)["memory_create_epoch"]
+        assert page.evaluate("state.memory_create_epoch") == epoch
         memory_rows(page, [UNSURE])
         assert not writes and DesktopClient(port).request(BASE)["memory"] == [{**item, "text": UNSURE}]
         change_memory(page, UNSURE)
         memory_rows(page, [])
-        assert writes == [{"id": key, "delete": True, "if_match": memory_match(key, UNSURE)}]
+        assert writes == [{"id": key, "delete": True, "if_match": memory_match(key, UNSURE), "epoch": epoch}]
 
 
 def late_save_preserves_next_draft(browser, work):

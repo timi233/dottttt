@@ -62,6 +62,7 @@ def field(text, limit):
 
 
 MEMORY_CHANGED = "这条记忆已变更或删除，未执行本次操作。请刷新核对后再操作。"
+MEMORY_SERVICE_CHANGED = "本机记忆服务已变化，未提交修改。请刷新后重新核对。"
 _UNCONDITIONAL = object()  # Only for local callers predating guarded writes.
 
 

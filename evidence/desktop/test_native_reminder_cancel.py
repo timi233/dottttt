@@ -78,7 +78,8 @@ class ReminderCancellation(unittest.TestCase):
                 self.assertEqual(titles, ["撤回提醒"])
                 mode[0] = "receipt"
             elif mode[0] == "receipt" and calls and "change-reminders" not in app.active:
-                self.assertEqual(calls, [{"id": plans[0]["id"], "cancel": True}])
+                self.assertEqual(calls, [{"id": plans[0]["id"], "cancel": True,
+                                          "epoch": app.snapshot["memory_create_epoch"]}])
                 self.assertEqual([r["state"] for r in api(app.api, BASE)["reminders"]],
                                  ["scheduled" if outcome == "not-delivered" else "cancelled", "scheduled"])
                 if outcome == "ok":

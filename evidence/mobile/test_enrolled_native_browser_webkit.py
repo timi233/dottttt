@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from threading import Lock
+from threading import Lock, current_thread, main_thread
 from time import monotonic, time
 import unittest
 from unittest.mock import patch
@@ -21,7 +21,7 @@ from evidence.mobile.run_webkit_relay_draft import bind
 from mobile_enrolled_pairing import ENROLLED_BOOTSTRAP_ROUTE, CONFIRM_ROUTE
 from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE, EnrolledTextPermission, open_enrolled_text_channel
 from mobile_loopback_text_provider import LoopbackMobileTextProvider, _SYSTEM
-from mobile_native_enrolled_desktop import open_enrolled_desktop_pilot
+from mobile_native_enrolled_desktop import attach_enrolled_desktop_trial, open_enrolled_desktop_pilot
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
 import test_mobile_native_enrolled_desktop as native
 import test_mobile_enrolled_text as text_fixture
@@ -107,6 +107,16 @@ def exercise(mode):
     # source desktop service setup, roots and cleanup from its fixture.
     class Harness(native.EnrolledDesktopPilotNative):
         tasks=text_fixture.EnrolledTextKernel.tasks
+        def setUp(self):
+            if mode == "existing":
+                # Real ordinary host, including its independent text control.
+                # Change only the fixture's initial construction argument.
+                actual = native._OwnedService
+                with patch.object(native, "_OwnedService",
+                                  new=lambda *a, **k: actual(*a, ordinary_text=True, **k)):
+                    super().setUp()
+            else:
+                super().setUp()
         def start(self):
             self.listener_handle=self.open_listener(presenter_confirmed=True,readiness_confirmed=True,
                                                     text_presenter_confirmed=True)
@@ -116,7 +126,7 @@ def exercise(mode):
             pass
 
     case=Harness()
-    root=app=None
+    root=app=product=None
     try:
         Harness.setUpClass()
         case.setUp();map_host(case.host)
@@ -131,8 +141,21 @@ def exercise(mode):
         channel=open_enrolled_text_channel(enabled=True,confirmed=True,owner=case.owner,local_model=provider)
         case.assertIsNotNone(channel);case.addCleanup(channel.close)
         root=case.make_root()
-        app=open_enrolled_desktop_pilot(enabled=True,root=root,service=case.service,owner=case.owner,
-            pairing_listener=case.listener_handle,send_channel=channel)
+        if mode == "existing":
+            from unix_launcher import _window
+            from attachment_model_workbench import NativeProductControls
+            from mobile_desktop_phone_setup import DesktopPhoneContext
+            app=_window(root,case.service.server.server_port,_owned_service=case.service,_text_service=case.service)
+            product=NativeProductControls(app,case.service,case.app_path)
+            app._product_attachment_controls=product
+            case.service._mount_archive(app)
+            initial=case.app_path.lstat()
+            app._phone_readiness=lambda tid:DesktopPhoneContext(case.assistant,case.app_path,tid,None,
+                "http://127.0.0.1:11434/v1/chat/completions",unix_file_identity=(initial.st_dev,initial.st_ino))
+            app.mobile_button.configure(text="手机续聊设置检查")
+        else:
+            app=open_enrolled_desktop_pilot(enabled=True,root=root,service=case.service,owner=case.owner,
+                pairing_listener=case.listener_handle,send_channel=channel)
         root.geometry("900x800+0+0");root.update()
         controls=app._outbound_ui
         case.pump(root,lambda:len(app.thread_rows)==2 and not app.active)
@@ -149,6 +172,92 @@ def exercise(mode):
                             case.assets/"desktop.pem",case.assets/"desktop.key")
             b.size(320,568)
             driver=Input(stack,b)
+            if mode == "existing":
+                # Start with an actual already-open ordinary chat and native
+                # local-only model/attachment controls, not a second window.
+                idx=next(i for i,row in enumerate(app.thread_rows) if row["id"]==case.selected["id"])
+                app.threads.see(idx);root.update()
+                x,y,w,h=app.threads.bbox(idx)
+                driver.native(root,app.threads,offset=(x+w//2,y+h//2))
+                case.pump(root,lambda:app.chat_id==case.selected["id"] and not app.active)
+                driver.native(root,app.compose);app.compose.focus_force();root.update()
+                driver.digits("123456");root.update()
+                case.assertEqual(app.compose.get("1.0","end-1c"),"123456")
+                app.compose.tag_add("sel","1.1","1.4");app.compose.mark_set("insert","1.4")
+                ordinary=(app.api,app.threads,app.compose,app.mobile_button,app.chat_id,
+                          app._native_text_entry,app._product_attachment_controls,case.service.server,
+                          case.assistant,case.workbench)
+                case.assertIsNotNone(ordinary[5])
+                mobile_before={k:str(app.mobile_button.cget(k)) for k in ("text","state","command")}
+                kwargs=dict(enabled=True,confirmed=True,app=app,service=case.service,owner=case.owner,
+                            pairing_listener=case.listener_handle,send_channel=channel)
+                def unchanged():
+                    case.assertEqual(ordinary,(app.api,app.threads,app.compose,app.mobile_button,app.chat_id,
+                        app._native_text_entry,app._product_attachment_controls,case.service.server,
+                        case.assistant,case.workbench))
+                    case.assertEqual(app.compose.get("1.0","end-1c"),"123456")
+                    case.assertEqual(app.threads.curselection(),(idx,))
+                # Refusal/mount may not connect or execute SQL on the main
+                # thread. Background ordinary service operations are not part
+                # of this synchronous entry. No inference or request here.
+                statements=[]
+                def trace(sql):
+                    if current_thread() is main_thread():statements.append(sql)
+                case.assistant._db.set_trace_callback(trace);case.workbench.db.set_trace_callback(trace)
+                def attempt(**override):
+                    with patch.object(sqlite3,"connect",side_effect=AssertionError("attach opened SQLite")),                         patch.object(native._OwnedService,"__init__",side_effect=AssertionError("attach started service")):
+                        return attach_enrolled_desktop_trial(**(kwargs|override))
+                def refuses(**override):
+                    with case.assertRaises(ValueError):attempt(**override)
+                    case.assertIsNone(app._outbound_ui)
+                    case.assertEqual({k:str(app.mobile_button.cget(k)) for k in mobile_before},mobile_before)
+                    unchanged()
+                try:
+                    case.assertIsNone(attempt(confirmed=False))
+                    refuses(pairing_listener=object());refuses(send_channel=object())
+                    proof=app._owned_window_identity
+                    app._owned_window_identity=None
+                    try:refuses()
+                    finally:app._owned_window_identity=proof
+                    # A live real setup dialog must not be displaced.
+                    driver.native(root,app.mobile_button)
+                    readiness=app._readiness_dialog
+                    case.assertIsNotNone(readiness)
+                    case.assertFalse(readiness.preview.closed)
+                    refuses()
+                    readiness.close();root.update()
+                    case.assertTrue(case.pairer._lock.acquire(False))
+                    try:refuses()
+                    finally:case.pairer._lock.release()
+                    app.compose.focus_force()
+                    before_mount=(tuple(str(x) for x in app.compose.tag_ranges("sel")),
+                                  str(app.compose.index("insert")),app.root.focus_get())
+                    controls=attempt()
+                    case.assertEqual(before_mount,(tuple(str(x) for x in app.compose.tag_ranges("sel")),
+                                  str(app.compose.index("insert")),app.root.focus_get()))
+                    case.assertEqual(statements,[])
+                finally:
+                    case.assistant._db.set_trace_callback(None);case.workbench.db.set_trace_callback(None)
+                root.update()
+                unchanged()
+                case.assertEqual(str(app.compose.index("insert")),"1.4")
+                case.assertIs(app._outbound_ui,controls)
+                case.assertEqual(app.mobile_button.cget("text"),"手机与设备（试点）")
+                case.assertIsNone(case.owner._grant);case.assertIsNone(channel._permission)
+                case.assertEqual(stub.requests,[]);case.assertEqual(calls(),[])
+                # A real native pairing popup cannot issue an invitation from
+                # a view whose originally captured provenance was replaced.
+                driver.native(root,app.mobile_button)
+                stale_dialog=controls._pairing_view
+                case.pump(root,stale_dialog.winfo_viewable)
+                proof=app._owned_window_identity;app._owned_window_identity=None
+                try:driver.native(root,stale_dialog._make_invite)
+                finally:app._owned_window_identity=proof
+                case.assertIsNone(case.pairer._invite)
+                case.assertFalse(controls._view_current())
+                driver.native(root,controls._detach_button)
+                case.assertIsNone(app._outbound_ui);unchanged()
+                controls=attempt();root.update();unchanged()
             # Desktop "手机与设备" is visible and opens the actual pairing dialog.
             driver.native(root,app.mobile_button)
             dialog=controls._pairing_view;case.assertIsNotNone(dialog)
@@ -192,7 +301,8 @@ def exercise(mode):
             idx=next(i for i,row in enumerate(app.thread_rows) if row["id"]==case.selected["id"])
             app.threads.see(idx);root.update()
             x,y,w,h=app.threads.bbox(idx)
-            driver.native(root,app.threads,offset=(x+w//2,y+h//2))
+            if mode != "existing":
+                driver.native(root,app.threads,offset=(x+w//2,y+h//2))
             case.pump(root,lambda:app.chat_id==case.selected["id"] and not app.active)
             case.assertEqual({r["title"] for r in app.thread_rows},{case.selected["title"]})
             case.wall[0]=int(time())
@@ -301,23 +411,60 @@ def exercise(mode):
             case.assertEqual(calls()[-1],(SEND_ROUTE,sent))
             case.assertEqual(case.tasks(),exact_turn)
             case.assertEqual(len(stub.requests),1)
-            driver.native(root,panel._revoke)
+            if mode == "existing":
+                # This actual explicit button retires only the view's scope
+                # and SEND permit; the existing app backend/draft stay alive.
+                driver.native(root,controls._detach_button)
+                case.assertIsNone(app._outbound_ui)
+                case.assertIsNone(case.owner._grant)
+                case.assertIsNotNone(case.owner.phone())
+                case.assertTrue(case.service.worker.is_alive());case.assertTrue(root.winfo_viewable())
+                unchanged()
+                case.assertEqual({k:str(app.mobile_button.cget(k)) for k in mobile_before},mobile_before)
+            else:
+                driver.native(root,panel._revoke)
             case.assertIsNone(channel._permission)
             # No instant revoke push promised: the next explicitly requested
             # status/read is fail-closed and cannot replay this or a new SEND.
             driver.phone("#check-scope")
             b.expect("!document.querySelector('#text-reply').textContent&&"
                      "document.querySelector('#text-send').disabled","manual recheck retired prior body")
-            driver.phone("#text-read")
-            b.expect("document.querySelector('#text-answer').hidden&&"
-                     "document.querySelector('#text-status').textContent.includes('暂时无法查看')",
-                     "native revoke cannot recover old reply")
+            if mode == "existing":
+                b.act("""window.detachedDenied=false;
+                    fetch('/api/mobile/enrolled/chat/reply',{method:'POST',mode:'same-origin',credentials:'same-origin',
+                      cache:'no-store',redirect:'error',referrerPolicy:'strict-origin',
+                      headers:{'Content-Type':'application/json','x-dot-mobile-enrolled-text':'v1'},body:"""+
+                      json.dumps(json.dumps({"operation_id":sent["operation_id"]},separators=(",",":")))+
+                      """}).then(r=>{detachedDenied=r.status!==200},()=>{detachedDenied=true});""")
+                b.expect("detachedDenied&&document.querySelector('#text-answer').hidden",
+                         "detached view cannot recover old reply")
+            else:
+                driver.phone("#text-read")
+                b.expect("document.querySelector('#text-answer').hidden&&"
+                         "document.querySelector('#text-status').textContent.includes('暂时无法查看')",
+                         "native revoke cannot recover old reply")
             case.assertEqual(calls()[-1],(REPLY_ROUTE,{"operation_id":sent["operation_id"]}))
             case.assertEqual(len([r for r,_ in calls() if r==SEND_ROUTE]),2)
             case.assertEqual(case.tasks(),exact_turn)
             case.assertEqual(len(stub.requests),1)
             case.assertEqual(case.assistant.history(scope.thread),selected)
+            if mode=="existing":
+                # A genuine pre-existing owner share must not be adopted by
+                # another view (setup only, no phone access or SEND here).
+                previous=case.owner.review(case.owner.phone(),scope.thread)
+                old_grant=case.owner.grant(previous,confirmed=True)
+                case.assertIsNotNone(old_grant)
+                try:refuses()
+                finally:case.owner.revoke(old_grant,confirmed=True)
+                driver.native(root,app.mobile_button)
+                case.assertIsNotNone(app._readiness_dialog)
+                case.assertFalse(app._readiness_dialog.preview.closed)
+                app._readiness_dialog.close();root.update()
+                unchanged()
     finally:
+        if mode=="existing":
+            if product is not None:product.close()
+            if app is not None:case.service.close_text()
         if root is not None:case.clean(root,app)
         root=app=None
         case.assertTrue(case.doCleanups(),"owned fixture cleanup failed")
@@ -336,6 +483,9 @@ class NativeBrowser(unittest.TestCase):
 
     def test_native_expiry_refuses_browser_send(self):
         self.scenario("expiry")
+
+    def test_existing_ordinary_window_attaches_pairing_send_and_detaches_without_losing_draft(self):
+        self.scenario("existing")
 
 
 if __name__=="__main__":

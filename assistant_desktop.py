@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
-from assistant_store import OFFLINE, MEMORY_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
+from assistant_store import OFFLINE, MEMORY_CHANGED, MEMORY_SERVICE_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text)
 from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text,
@@ -279,6 +279,9 @@ class _MixedXlsxCitation:
     sheet: str
     address: str
     value: str
+    field: str | None = None
+    cell_type: str | None = None
+    type_label: str | None = None
 
 
 def _mixed_numeric_xlsx_citations(answer, manifest, instruction):
@@ -333,6 +336,70 @@ def _mixed_numeric_xlsx_citations(answer, manifest, instruction):
             continue
         out.append(_MixedXlsxCitation(slot, name, item["sha256"], sheet, "B" + row, value))
     return tuple(out)
+
+
+def _mixed_complete_field_xlsx_citations(answer, manifest, instruction):
+    """Discover exact complete-field citations; never an entitlement to inspect."""
+    sections = answer.split("\n\n")
+    head = sections.pop(0).split("\n")
+    summary = re.fullmatch(r"([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])/([2-8])。", head[0])
+    if (summary is None or len(head) != 2 or head[1] !=
+            "仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。"):
+        return ()
+    from attachment_typed_field import MixedFieldValues, _typed_label
+    try:
+        intent = MixedFieldValues.parse(instruction)
+    except (ValueError, AttributeError):
+        return ()
+    suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
+    if (type(intent) is not MixedFieldValues or intent.source_count != len(manifest)
+            or int(summary[1]) != len(manifest) or int(summary[4]) != len(sections)
+            or len(intent.keys) != len(sections) or int(summary[3]) > len(sections)
+            or (summary[2] == "全部字段已核对") != (int(summary[3]) == len(sections))
+            or not (2 <= len(manifest) <= 8 and ".xlsx" in suffixes and len(suffixes) > 1
+                    and suffixes <= {".txt", ".docx", ".xlsx"})):
+        return ()
+    citations, completed = [], 0
+    token = r'"(?:[^"\\]|\\.)*"'
+    pattern = r"工作表 (" + token + r")，字段 A([1-9][0-9]{0,6}) / 值 B\2：(" + token + r")〔原文类型：([^〕]+)〕"
+    for number, (field, section) in enumerate(zip(intent.keys, sections), 1):
+        rows = section.split("\n")
+        if len(rows) < 2 or rows[0] != f"字段 {number} · 「{field}」":
+            return ()
+        if rows[1] == "未完成：该字段证据不全，不显示任何部分值。":
+            continue  # A partial field never creates a selectable source.
+        if (rows[1] != f"已核对 {len(manifest)} / {len(manifest)} 份原件的原文值。"
+                or len(rows) != 2 + len(manifest)):
+            return ()
+        completed += 1
+        for slot, (original, line) in enumerate(zip(manifest, rows[2:]), 1):
+            name, digest = original["filename"], original["sha256"]
+            prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · "
+            if not line.startswith(prefix):
+                return ()
+            if Path(name).suffix.lower() != ".xlsx":
+                continue
+            match = re.fullmatch(pattern, line[len(prefix):])
+            if match is None or int(match[2]) > 1048576:
+                return ()
+            sheet_literal, row, value_literal, type_label = match.groups()
+            try:
+                sheet, value = json.loads(sheet_literal), json.loads(value_literal)
+            except (ValueError, RecursionError):
+                return ()
+            if (type(sheet) is not str or not 1 <= len(sheet) <= 62 or not sheet.isprintable()
+                    or _unsafe(sheet) or type(value) is not str or not value or not value.isprintable()
+                    or _unsafe(value) or value != value.strip() or len(value.encode("utf-8")) > 256
+                    or json.dumps(sheet, ensure_ascii=False) != sheet_literal
+                    or json.dumps(value, ensure_ascii=False) != value_literal):
+                return ()
+            kinds = [kind for kind in ("text", "number", "date", "boolean")
+                     if (kind != "boolean" or value in ("0", "1")) and _typed_label(kind, value) == type_label]
+            if len(kinds) != 1:
+                return ()
+            citations.append(_MixedXlsxCitation(slot, name, digest, sheet, "B" + row, value,
+                                                field, kinds[0], type_label))
+    return tuple(citations) if completed == int(summary[3]) else ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -397,7 +464,8 @@ def _read_attachment_detail(api, thread, task):
     word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
     tables = (_word_table_citations(answer, manifest, doc.get("instruction"))
               if result["mode"] == "literal-fields" else ())
-    cells = (_mixed_numeric_xlsx_citations(answer, manifest, doc.get("instruction"))
+    cells = ((_mixed_numeric_xlsx_citations(answer, manifest, doc.get("instruction")) +
+              _mixed_complete_field_xlsx_citations(answer, manifest, doc.get("instruction")))
              if result["mode"] == "literal-fields" else ())
     return _AttachmentDetail(text, word_pair, tables,
                              tuple((item["filename"], item["sha256"]) for item in manifest), cells)
@@ -420,14 +488,24 @@ def _read_mixed_xlsx_source(api, thread, task, detail, citation):
     if citation not in detail.cells or _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
     path = api.path(task) + f"/sources/{citation.slot - 1}/cell"
-    record = api.request(path, {"sheet": citation.sheet, "cell": citation.address}, source_preview=True)
+    payload = {"sheet": citation.sheet, "cell": citation.address}
+    if citation.field is not None:
+        payload.update(field=citation.field, cell_type=citation.cell_type)
+    record = api.request(path, payload, source_preview=True)
     expected = {"kind": "xlsx-cell", "task_id": task, "attachment": citation.slot,
                 "filename": citation.filename, "sha256": citation.digest, "sheet": citation.sheet,
                 "cell": citation.address, "value": citation.value}
+    if citation.field is not None:
+        expected.update(kind="xlsx-field-cell", field=citation.field, cell_type=citation.cell_type)
     if (type(record) is not dict or type(record.get("attachment")) is not int or record != expected
             or _read_attachment_detail(api, thread, task) != detail):
         raise ClientError(issue)
     location = f"{citation.sheet}!{citation.address}"
+    if citation.field is not None:
+        return (f"附件 {citation.slot} · {citation.filename}\n"
+                f"已核对原始文件 SHA-256；仅显示已核对字段「{citation.field}」 {location} 的原值"
+                f"〔{citation.type_label}〕，不是 Excel 排版，不计算公式。\n"
+                f"{location}：{citation.value}\n\nSHA-256：{citation.digest}")
     return (f"附件 {citation.slot} · {citation.filename}\n"
             f"已核对原始文件 SHA-256；仅显示 {location} 的常量原值，不是 Excel 排版，不计算公式。\n"
             f"{location}：{citation.value}\n\nSHA-256：{citation.digest}")
@@ -1351,13 +1429,13 @@ class AssistantWindow:
         self._memory_view_serial = 0  # advances only on an applied, non-stale overview
         self._pending_memory_create = None  # exact row ID, original text; current window only
         self._memory_create_observed = False
-        self._unverified_memory_changes = {}  # exact original row + submitted edit + service epoch
-        self._retained_memory_edits = {}  # unsaved text, current window only
+        self._unverified_memory_changes = {}  # (review scope, ID) -> original row + submitted edit
+        self._retained_memory_edits = {}  # (review scope, ID) -> retained input, window only
         self._reminder_revision = 0
         self._pending_reminder_create = None
         self._pending_reminder_scope = None
         self._confirmed_reminder_creates = {}
-        self._unverified_reminders = {}
+        self._unverified_reminders = {}  # (service scope, reminder ID) -> original plan
         self._followup_revision = 0
         self._followup_time_correction = None  # unsent form; this window/service only
         self._unverified_followups = {}
@@ -2695,7 +2773,8 @@ class AssistantWindow:
         self.attachment_table_context = context
         citations = context[3].citations
         self.attachment_table_choice.configure(values=tuple(
-            f"附件 {c.slot} · {c.sheet}!{c.address}" if isinstance(c, _MixedXlsxCitation)
+            (f"附件 {c.slot} · " + (f"「{c.field}」 · " if c.field is not None else "") + f"{c.sheet}!{c.address}")
+            if isinstance(c, _MixedXlsxCitation)
             else f"附件 {c.slot} · 第 {c.table} 表 / 第 {c.row} 行" for c in citations))
         self.attachment_table_choice.current(0)
         self._attachment_table_selected = 0
@@ -3148,7 +3227,9 @@ class AssistantWindow:
         watch = (self.chat_id, self.history_number, self._attachment_selection_revision,
                  self._live_history) if sync_history else None
         memory_revision = self._memory_revision
-        memory_checks = tuple(self._unverified_memory_changes.items()) if explicit else ()
+        memory_scope = self._followup_receipt_scope()
+        memory_checks = (tuple((key, change) for key, change in self._unverified_memory_changes.items()
+                               if key[0] == memory_scope) if explicit and memory_scope is not None else ())
         reminder_revision = self._reminder_revision
         followup_revision = self._followup_revision
         alert_revision = self._alert_revision
@@ -3162,21 +3243,22 @@ class AssistantWindow:
                 rows = snapshot.get("memory")
                 if (type(rows) is list and all(self._valid_memory_row(row) for row in rows)
                         and len({row["id"] for row in rows}) == len(rows)):
-                    for ident, (original, submitted, epoch) in memory_checks:
-                        if snapshot.get("memory_create_epoch") != epoch:
+                    for key, (original, submitted) in memory_checks:
+                        scope, ident = key
+                        if snapshot.get("memory_create_epoch") != scope[0]:
                             continue
                         current = next((row for row in rows if row["id"] == ident), None)
                         if current is None:
                             # Complete local list proves current absence, not
                             # that this earlier mutation actually committed.
-                            matches[ident] = None
+                            matches[key] = None
                         elif current["created_at"] == original["created_at"]:
                             try:
-                                exact = self.api.request(BASE + "/memory/" + ident)
+                                exact = self.api.request(BASE + "/memory/" + ident + "/epoch/" + scope[0])
                             except ClientError:
                                 continue
                             if exact == current and self._valid_memory_row(exact):
-                                matches[ident] = exact
+                                matches[key] = exact
             return snapshot, matches
 
         def applied(pair):
@@ -3194,7 +3276,9 @@ class AssistantWindow:
                     # service; the owner must deliberately choose it again.
                     self.panels["alerts"][2]._focus_id = ""
                     self.panels["followups"][2]._focus_id = ""
+                    self.panels["reminders"][2]._focus_id = ""
                     self.panels["drafts"][2]._focus_id = ""
+                    self.panels["memory"][2]._focus_id = ""
                     # Known old receipts may not replace the actual rows or
                     # linked alerts returned by a restored workspace.
                     self._confirmed_reminder_creates.clear()
@@ -3208,12 +3292,19 @@ class AssistantWindow:
                     if self.status.get().startswith(("草稿已保存", "已核对：原草稿已经保存", "已核对原预览:",
                                                      "已核对原预览：", "仅生成了预览")):
                         self.status.set("本机审批服务已变化，原创建结果不能用于当前记录。请重新核对。")
+                    if self.status.get().startswith(("记忆已更新。", "记忆已删除。", "记忆操作未确认。",
+                                                     "已收到编辑回执", "已核对原编号的记忆")):
+                        self.status.set("本机记忆服务已变化，原修改回执不能确认当前记录。请重新选择。")
                     if self.status.get().startswith(("正在提交草稿决定", "正在核对草稿原决定",
                                                      "草稿决定尚未确认", "已收到决定回执：这条草稿",
                                                      "已核对：这条草稿")):
                         self.status.set("本机草稿服务已变化，原决定不能确认当前记录。请重新选择。")
                     if self.status.get().startswith(("提醒已保存（", "已核对原提醒（")):
                         self.status.set("本机提醒服务已变化，原保存结果不能用于当前记录。请重新核对。")
+                    if self.status.get() in ("正在撤回提醒…", "提醒已撤回。", _REMINDER_UNCONFIRMED,
+                                             "已核对：这条提醒已取消。", "已核对：这条提醒仍待触发。",
+                                             "已核对：这条提醒已经触发。"):
+                        self.status.set("本机提醒服务已变化，原撤回结果不能确认当前计划。请重新选择。")
                     if self.status.get() in ("正在完成跟进…", "跟进已完成。", _FOLLOWUP_UNCONFIRMED):
                         self.status.set("本机跟进服务已变化，原完成结果不能用于当前记录。请重新核对。")
                     self._alert_reader = self._notice_plan_jump = None
@@ -3273,9 +3364,10 @@ class AssistantWindow:
             was_checking_reminders = bool(self._unverified_reminders)
             if stale_reminders:
                 snapshot = {**snapshot, "reminders": self.snapshot.get("reminders", [])}
-            elif was_checking_reminders:
+            elif was_checking_reminders and followup_scope is not None:
                 for row in snapshot.get("reminders", []):
-                    target = self._unverified_reminders.get(row_id(row))
+                    pending_key = (followup_scope, row_id(row))
+                    target = self._unverified_reminders.get(pending_key)
                     if target is None or not _same_reminder(target, row):
                         continue
                     state, stamp = row.get("state"), row.get("cancelled_at")
@@ -3292,7 +3384,7 @@ class AssistantWindow:
                                   else "已核对：这条提醒已经触发。")
                     else:
                         continue
-                    del self._unverified_reminders[row_id(row)]
+                    del self._unverified_reminders[pending_key]
                     if self.status.get() in (_REMINDER_UNCONFIRMED, "正在刷新…"):
                         self.status.set(notice)
             if not stale_reminders and followup_scope is not None and self._confirmed_reminder_creates:
@@ -3381,7 +3473,7 @@ class AssistantWindow:
                     snapshot = {**snapshot, "reminders": [
                         row for row in snapshot.get("reminders", [])
                         if not _same_reminder(self._pending_followup_link, row)]}
-            stale_memory = memory_revision != self._memory_revision
+            stale_memory = memory_revision != self._memory_revision and not alert_scope_changed
             stale_alerts = alert_revision != self._alert_revision and not alert_scope_changed
             if stale_alerts:
                 # A poll captured before the read receipt must not bring it back.
@@ -3403,7 +3495,7 @@ class AssistantWindow:
                 if self._pending_memory_create is not None:
                     self._memory_create_observed = True
                 if memory_matches:
-                    self._settle_memory_changes(memory_checks, memory_matches)
+                    self._settle_memory_changes(memory_checks, memory_matches, scope=followup_scope)
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
             pending_first = self._first_offline_pending
@@ -3537,7 +3629,7 @@ class AssistantWindow:
         hold_memory = (key == "memory" and previous is not None and previous != locally_deleted_memory
                        and (previous == "" or all(row_id(r) != previous for r in self.snapshot.get("memory", ()))))
         choice = None if (searching or hold_memory or (key == "alerts" and previous is not None)
-                          or (key in ("followups", "drafts", "actions") and previous == "")) else 0
+                          or (key in ("followups", "drafts", "actions", "reminders") and previous == "")) else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -3579,8 +3671,9 @@ class AssistantWindow:
         waiting_followup = key == "followups" and getattr(box, "_focus_id", None) == ""
         waiting_draft = key == "drafts" and getattr(box, "_focus_id", None) == ""
         waiting_action = key == "actions" and getattr(box, "_focus_id", None) == ""
+        waiting_reminder = key == "reminders" and getattr(box, "_focus_id", None) == ""
         box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice or waiting_followup
-                                                   or waiting_draft or waiting_action else None)
+                                                   or waiting_draft or waiting_action or waiting_reminder else None)
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             self._sync_memory_edit_controls(row)
@@ -3593,16 +3686,21 @@ class AssistantWindow:
                 value = "请选择一条记忆，再编辑或删除。"
         if key == "reminders":
             linked_pending = self._linked_reminder_status(row)
-            checking = bool(row and row_id(row) in self._unverified_reminders)
+            scope = self._followup_receipt_scope()
+            checking = bool(row and (scope, row_id(row)) in self._unverified_reminders)
             self._cancel_plan_button.configure(text="核对撤回状态" if checking else "撤回所选",
-                state="normal" if not linked_pending and (checking or row and row.get("state") == "scheduled")
-                else "disabled")
+                state="normal" if scope is not None and not linked_pending
+                and (checking or row and row.get("state") == "scheduled") else "disabled")
             if row:
                 value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
                 if linked_pending:
                     value += "\n\n" + linked_pending
                 elif checking:
                     value += "\n\n撤回结果待核对。核对只读取提醒记录，不会再次撤回。"
+                if any(other != scope and ident == row_id(row) for other, ident in self._unverified_reminders):
+                    value += "\n\n原撤回请求属于其他服务；当前记录不能确认原请求。"
+            elif waiting_reminder and self.snapshot.get("reminders"):
+                value = "本机提醒服务已变化，请重新选择计划。"
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
             jump = self._notice_plan_jump
@@ -4927,19 +5025,18 @@ class AssistantWindow:
         self._ordinary_send_owner = (initial,)
         self.run("send", work, received, on_error=failed, notice=TEXT_SEND_PENDING)
 
-    def mutate(self, area, data, *, original=None):
+    def mutate(self, area, data, *, original=None, scope=None):
         memory_view = self._memory_view_serial if area == "memory" else None
-        epoch = self.snapshot.get("memory_create_epoch")
+        key = (scope, original["id"]) if area == "memory" else None
         def unconfirmed(message=None):
             if area == "memory":
-                ident = original["id"]
                 if "text" in data:
-                    self._retained_memory_edits[ident] = data["text"]
-                if message != MEMORY_CHANGED:
-                    self._unverified_memory_changes[ident] = (original, data, epoch)
+                    self._retained_memory_edits[key] = data["text"]
+                if message not in (MEMORY_CHANGED, MEMORY_SERVICE_CHANGED):
+                    self._unverified_memory_changes[key] = (original, data)
                     self._memory_revision += 1
                 self._sync_memory_create_controls()
-            if message == MEMORY_CHANGED:
+            if message in (MEMORY_CHANGED, MEMORY_SERVICE_CHANGED):
                 # A GET already in flight can predate the other window's
                 # write. Discard its memory panel and request a fresh one.
                 self._memory_revision += 1
@@ -4953,10 +5050,15 @@ class AssistantWindow:
 
         def done(receipt):
             if area == "memory":
+                if scope != self._followup_receipt_scope():
+                    # Never apply a late old edit/delete to the current workspace.
+                    unconfirmed("原服务的修改回执不能确认当前记录；原输入已保留。")
+                    self.refresh()
+                    return
                 if not self._apply_memory_receipt(data, receipt, memory_view, original):
                     unconfirmed()
                     return
-                self._retained_memory_edits.pop(original["id"], None)
+                self._retained_memory_edits.pop(key, None)
                 self._sync_memory_create_controls()
             else:
                 self.status.set("已保存。")
@@ -5051,8 +5153,10 @@ class AssistantWindow:
         return row is not None and pending is not None and row_id(row) == pending[0]
 
     def _sync_memory_edit_controls(self, row):
-        enabled = (bool(row) and "change-memory" not in self.active and not self._memory_create_unconfirmed(row)
-                   and row_id(row) not in self._unverified_memory_changes)
+        scope = self._followup_receipt_scope()
+        enabled = (scope is not None and bool(row) and "change-memory" not in self.active
+                   and not self._memory_create_unconfirmed(row)
+                   and (scope, row_id(row)) not in self._unverified_memory_changes)
         for button in self._memory_buttons:
             button.configure(state="normal" if enabled else "disabled")
 
@@ -5086,18 +5190,19 @@ class AssistantWindow:
                 and type(row.get("text")) is str and 0 < len(row["text"]) <= 8192
                 and cls._matches_memory_create((row["id"], row["text"]), row))
 
-    def _settle_memory_changes(self, checked, matches):
+    def _settle_memory_changes(self, checked, matches, *, scope):
         # Only an explicit fresh overview + exact current receipt can release
         # a still-existing target. No historical success is inferred.
         settled = 0
-        for ident, original in checked:
-            if ident not in matches or self._unverified_memory_changes.get(ident) is not original:
+        for key, original in checked:
+            if (key[0] != scope or key not in matches
+                    or self._unverified_memory_changes.get(key) is not original):
                 continue
-            row = matches[ident]
-            _, data, _ = original
+            row = matches[key]
+            _, data = original
             if row is not None and row["text"] == data.get("text"):
-                self._retained_memory_edits.pop(ident, None)
-            del self._unverified_memory_changes[ident]
+                self._retained_memory_edits.pop(key, None)
+            del self._unverified_memory_changes[key]
             settled += 1
         if settled and self.tabs.select() == str(self.panels["memory"][0]):
             self.status.set(f"已核对 {settled} 条原编号的当前状态。未重新提交修改；尚需的原输入已保留。")
@@ -5107,6 +5212,7 @@ class AssistantWindow:
         from tkinter.scrolledtext import ScrolledText
         waiting = dict(self._unverified_memory_changes)
         retained = dict(self._retained_memory_edits)
+        scope = self._followup_receipt_scope()
 
         class ChangeReview(simpledialog.Dialog):
             def body(dialog, frame):
@@ -5114,10 +5220,12 @@ class AssistantWindow:
                                wraplength=440, justify="left").pack(anchor="w")
                 view = ScrolledText(frame, wrap="word", width=54, height=8)
                 view.pack(fill="both", expand=True)
-                for ident in dict.fromkeys((*waiting, *retained)):
-                    label = ("决定待核对" if ident in waiting else "已保留输入，未自动重试")
-                    view.insert("end", f"{label} · 原编号 {ident}\n")
-                    view.insert("end", retained.get(ident, "删除请求：没有新增文字。") + "\n\n")
+                for key in dict.fromkeys((*waiting, *retained)):
+                    label = ("决定待核对" if key in waiting else "已保留输入，未自动重试")
+                    if key[0] != scope:
+                        label += " · 原服务，当前不能核对"
+                    view.insert("end", f"{label} · 原编号 {key[1]}\n")
+                    view.insert("end", retained.get(key, "删除请求：没有新增文字。") + "\n\n")
                 view.configure(state="disabled")
                 return view
 
@@ -5277,7 +5385,11 @@ class AssistantWindow:
         if self._memory_create_unconfirmed(row):
             self.status.set("请先核对此次记忆保存，不要编辑未确认的记录。")
             return False
-        if row_id(row) in self._unverified_memory_changes:
+        scope = self._followup_receipt_scope()
+        if scope is None:
+            self.status.set("暂未核实本机记忆服务，请刷新后重新选择。")
+            return False
+        if (scope, row_id(row)) in self._unverified_memory_changes:
             self.status.set("这条记忆的修改待核对。请先刷新原记录，不要重复提交。")
             return False
         return self._valid_memory_row(row)
@@ -5286,18 +5398,32 @@ class AssistantWindow:
         r = self.require_selection("memory")
         if self._memory_action_allowed(r):
             key, old = row_id(r), row_text(r)
+            scope = self._followup_receipt_scope()
             value = self.prompt_memory_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
-            if value and value != old and self._memory_action_allowed(r):
-                self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)}, original=r)
+            if value and value != old:
+                if scope != self._followup_receipt_scope() or not self._memory_action_allowed(r):
+                    # The dialog's original edit is still available to copy;
+                    # it cannot silently transfer to a newly observed service.
+                    self._retained_memory_edits[(scope, key)] = value
+                    self._sync_memory_create_controls()
+                    self.status.set("记忆服务或操作已变化，原输入已保留但未提交。")
+                    return
+                self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old),
+                                       "epoch": scope[0]}, original=r, scope=scope)
 
     def del_memory(self):
         from tkinter import messagebox
         r = self.require_selection("memory")
         if self._memory_action_allowed(r):
             key, old = row_id(r), row_text(r)
-            if (messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{brief(old, 100)}",
-                                    parent=self.root, default="no") and self._memory_action_allowed(r)):
-                self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)}, original=r)
+            scope = self._followup_receipt_scope()
+            if messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{brief(old, 100)}",
+                                   parent=self.root, default="no"):
+                if scope != self._followup_receipt_scope() or not self._memory_action_allowed(r):
+                    self.status.set("记忆服务或操作已变化，未删除。请重新选择。")
+                    return
+                self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old),
+                                       "epoch": scope[0]}, original=r, scope=scope)
 
     def _sync_reminder_create_controls(self):
         pending = self._pending_reminder_create is not None
@@ -5460,13 +5586,18 @@ class AssistantWindow:
     def cancel_reminder(self):
         from tkinter import messagebox
         target = self.require_selection("reminders")
+        scope = self._followup_receipt_scope()
         if not target or "change-reminders" in self.active:
             return
+        if scope is None:
+            self.status.set("暂未核实本机服务；请刷新后重新选择提醒。")
+            return
         key = row_id(target)
+        pending_key = (scope, key)
         if linked_pending := self._linked_reminder_status(target):
             self.status.set(linked_pending)
             return
-        if key in self._unverified_reminders:
+        if pending_key in self._unverified_reminders:
             self.status.set(_REMINDER_UNCONFIRMED)
             self.refresh()
             return
@@ -5477,15 +5608,26 @@ class AssistantWindow:
                                    parent=self.root, default="no"):
             return
         current = [row for row in self.snapshot.get("reminders", []) if _same_reminder(target, row)]
-        if (len(current) != 1 or current[0].get("state") != "scheduled"
-                or self._linked_reminder_status(current[0]) or key in self._unverified_reminders
+        if (scope != self._followup_receipt_scope()
+                or len(current) != 1 or current[0].get("state") != "scheduled"
+                or self._linked_reminder_status(current[0]) or pending_key in self._unverified_reminders
                 or "change-reminders" in self.active):
-            self.status.set("提醒状态已变化，未再次撤回。请核对当前列表。")
+            self.status.set("提醒状态或本机服务已变化，未再次撤回。请重新选择。")
             return
 
         def resolved(receipt):
+            matched = _same_reminder(target, receipt) and receipt.get("state") == "cancelled"
+            if scope != self._followup_receipt_scope():
+                # A real old receipt cannot cover the restored workspace; an
+                # unknown old outcome also cannot be settled by the new list.
+                if not matched:
+                    self._unverified_reminders[pending_key] = target
+                self.status.set("本机提醒服务已变化，原撤回结果不能确认当前计划。请重新核对。")
+                self.fill_panel("reminders")
+                self.refresh()
+                return
             self._reminder_revision += 1
-            if _same_reminder(target, receipt) and receipt.get("state") == "cancelled":
+            if matched:
                 # A new explicit decision supersedes the older create receipt.
                 self._confirmed_reminder_creates.pop(key, None)
                 # The POST confirms only this plan, not any same-name sibling.
@@ -5494,12 +5636,13 @@ class AssistantWindow:
                     for row in self.snapshot.get("reminders", [])]
                 self.status.set("提醒已撤回。")
             else:
-                self._unverified_reminders[key] = target
+                self._unverified_reminders[pending_key] = target
                 self.status.set(_REMINDER_UNCONFIRMED)
             self.fill_panel("reminders")
             self.refresh()
 
-        self.run("change-reminders", lambda: self.api.request(BASE + "/reminders", {"id": key, "cancel": True}),
+        self.run("change-reminders", lambda: self.api.request(BASE + "/reminders",
+                 {"id": key, "cancel": True, "epoch": scope[0]}),
                  resolved, on_error=lambda _: resolved(None), notice="正在撤回提醒…")
 
     def _sync_followup_create_controls(self):

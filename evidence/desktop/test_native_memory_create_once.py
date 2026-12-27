@@ -177,7 +177,8 @@ class NativeMemoryCreateOnce(TestCase):
                     stage=6
                 elif stage==6:
                     self.assertEqual(ordinary_edits,[{'id':key,'text':TEXT+' manually edited',
-                                                      'if_match':memory_match(key,TEXT+' changed')}])
+                                                      'if_match':memory_match(key,TEXT+' changed'),
+                                                      'epoch':app.snapshot['memory_create_epoch']}])
                     self.assertEqual(len(posts),1)
                     return True
                 return False

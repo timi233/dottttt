@@ -129,7 +129,8 @@ class MemoryCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#notice').textContent.includes('记忆已删除')","delete not acknowledged")
             self.assertEqual(len(bodies),1);self.assertEqual(reads,[ROUTE+"/"+row["id"]])
             self.assertEqual(ordinary,[{"id":row["id"],"text":EDIT,"if_match":memory_match(row["id"],row["text"])},
-                                       {"id":row["id"],"delete":True,"if_match":memory_match(row["id"],EDIT)}])
+                                       {"id":row["id"],"delete":True,"if_match":memory_match(row["id"],EDIT),
+                                        "epoch":self.srv.assistant._memory_create_epoch}])
             # A deliberate fresh create may save identical text, but it
             # gets a different derived ID and cannot resurrect the deleted ID.
             self.fill();self.submit()

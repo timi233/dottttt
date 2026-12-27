@@ -236,7 +236,8 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
         creation, change = writes
         assert set(creation) == {"text","request_id","creation_epoch"} and creation["text"] == OLD
         assert memory_create_id(creation["creation_epoch"],creation["request_id"]) == old["id"]
-        assert change == {"id": old["id"], "text": EDITED,"if_match": memory_match(old["id"], OLD)}
+        assert change == {"id": old["id"], "text": EDITED,"if_match": memory_match(old["id"], OLD),
+                          "epoch": creation["creation_epoch"]}
 
         select_and_send(page, TITLE_B, B1)
         first, second = capture()
@@ -246,6 +247,8 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
 
     with application(workspace, model_url, 2) as port, memory_page(browser, port) as (page, writes):
         native = DesktopClient(port)
+        epoch = native.request(BASE)["memory_create_epoch"]
+        assert page.evaluate("state.memory_create_epoch") == epoch
         memory_rows(page, [EDITED, KEEP])
         assert native.request(BASE)["memory"] == [edited, keep] and len(capture()) == 2
         change_memory(page, EDITED, cancel=True)
@@ -255,7 +258,7 @@ def verify(browser, workspace, model_url, first_arrived, release, capture):
         change_memory(page, EDITED)
         memory_rows(page, [KEEP])
         expect(page.locator("#notice")).to_have_text("记忆已删除。")
-        assert writes == [{"id": old["id"], "delete": True, "if_match": memory_match(old["id"], EDITED)}]
+        assert writes == [{"id": old["id"], "delete": True, "if_match": memory_match(old["id"], EDITED), "epoch": epoch}]
         assert native.request(BASE)["memory"] == [keep]
         select_and_send(page, TITLE_B, B2)
         assert len(capture()) == 3

@@ -76,13 +76,18 @@ def _current_grant(owner, grant):
 
 class _EnrolledDesktopControls:
     def __init__(self, app, service, owner, send_channel=None, pairing_listener=None,
-                 preview_history=False, share_history=False):
+                 preview_history=False, share_history=False, *, attached_trial=False):
         self._app, self._service, self._owner = app, service, owner
         self._root = app.root
         self._revision = 0
         self._review = self._ticket = self._grant = self._timer = None
         self._closed = False
         self._pairing_listener, self._pairing_view = pairing_listener, None
+        self._attached_trial, self._detach_button = attached_trial, None
+        self._view_proof = app._owned_window_identity if attached_trial else None
+        self._view_invalid = False
+        self._original_mobile = {key: str(app.mobile_button.cget(key)) for key in ("text", "state", "command")}
+        self._installed_mobile_command = None
         self._send = None
         if send_channel is not None:
             from mobile_native_enrolled_send import _NativeEnrolledSend
@@ -97,6 +102,12 @@ class _EnrolledDesktopControls:
             self._share_button = app.ttk.Button(app.mobile_button.master)
             self._share_button.pack(side="right", padx=(4, 0))
         self._share_button.configure(text=_IDLE, command=self.open)
+        self._installed_mobile_command = str(app.mobile_button.cget("command"))
+        if attached_trial:
+            app.mobile_button.configure(text="手机与设备（试点）")
+            self._detach_button = app.ttk.Button(app.mobile_button.master, text="退出本窗口手机试点",
+                                                  command=self.close)
+            self._detach_button.pack(side="right", padx=(4, 0))
         # The existing UnixWindow already routes genuine activate() calls
         # through this mutually exclusive native-mobile lifecycle slot.
         app._outbound_ui = self
@@ -104,10 +115,27 @@ class _EnrolledDesktopControls:
         self._destroy_id = self._root.bind("<Destroy>", self._on_destroy, add="+")
         self._write_status(_NOT_SHARED)
 
+    def _view_current(self):
+        """Bind later native actions to this exact original ordinary view."""
+        if self._closed or self._view_invalid:
+            return False
+        try:
+            port = _service_port(self._service, self._owner)
+            good = (self._app._outbound_ui is self and port is not None and port == self._app.api.port
+                    and (not self._attached_trial or (
+                        self._app._owned_window_identity is self._view_proof
+                        and self._view_proof.matches(self._app, self._service, port)
+                        and self._view_proof.matches_source(self._owner._source))))
+        except (OSError, RuntimeError, AttributeError, ValueError):
+            good = False
+        if not good and self._attached_trial:
+            self._view_invalid = True  # Never revive a witnessed mismatched view.
+        return good
+
     def open_pairing(self):
         if self._closed or self._pairing_listener is None or not self._root.winfo_viewable():
             return
-        if _service_port(self._service, self._owner) != self._app.api.port:
+        if not self._view_current():
             self._close_pairing()
             self._write_status("本机手机连接未启用或已停止。")
             return
@@ -119,7 +147,8 @@ class _EnrolledDesktopControls:
         from mobile_native_enrolled_pairing import open_native_enrolled_pairing_dialog
         try:
             self._pairing_view = open_native_enrolled_pairing_dialog(
-                enabled=True, parent=self._root, owner=self._owner, listener=self._pairing_listener)
+                enabled=True, parent=self._root, owner=self._owner, listener=self._pairing_listener,
+                view_current=self._view_current if self._attached_trial else None)
         except (ValueError, tk.TclError):
             self._write_status("本机手机连接未启用或已停止。")
 
@@ -160,7 +189,7 @@ class _EnrolledDesktopControls:
                     and len(selection) == 1 and 0 <= selection[0] < len(app.thread_rows)
                     and row_id(app.thread_rows[selection[0]]) == thread_id
                     and sum(row_id(row) == thread_id for row in app.thread_rows) == 1
-                    and _service_port(self._service, owner) == app.api.port)
+                    and self._view_current())
         except (tk.TclError, AttributeError):
             return False
 
@@ -172,7 +201,7 @@ class _EnrolledDesktopControls:
         if not self._selected(revision, thread_id):
             self._write_status("请先选中一个已有会话；没有共享。")
             return
-        if _service_port(self._service, owner) != app.api.port:
+        if not self._view_current():
             self._write_status("本机手机连接试点未开启或已停止；没有共享。")
             return
         phone = owner.phone()
@@ -219,7 +248,7 @@ class _EnrolledDesktopControls:
             return
         if (not self._selected(revision, thread_id) or grant is not self._owner._grant
                 or monotonic() >= grant._deadline
-                or _service_port(self._service, self._owner) != self._app.api.port):
+                or not self._view_current()):
             self._retire()
             return
         live = _current_grant(self._owner, grant)
@@ -289,13 +318,20 @@ class _EnrolledDesktopControls:
             self._revoke_button.destroy()
             if self._share_button is not self._app.mobile_button:
                 self._share_button.destroy()
-            self._app.mobile_button.configure(text="手机与设备", state="normal",
-                                               command=self._app.open_mobile_devices)
-            self._app.status.set("手机连接试点已关闭。")
+            if self._detach_button is not None:
+                self._detach_button.destroy()
+            button = self._app.mobile_button
+            if str(button.cget("command")) == self._installed_mobile_command:
+                # Restore the actual ordinary readiness/control callback.
+                button.configure(**self._original_mobile)
+                if self._installed_mobile_command != str(self._original_mobile["command"]):
+                    button.deletecommand(self._installed_mobile_command)
+            self._app.status.set("本窗口手机试点已退出；本窗口共享和发送许可已结束，配对保留。"
+                                 if self._attached_trial else "手机连接试点已关闭。")
         if self._app._outbound_ui is self:
             self._app._outbound_ui = None
         self._app = self._service = self._owner = self._root = self._revoke_button = None
-        self._pairing_listener = self._share_button = None
+        self._pairing_listener = self._share_button = self._detach_button = self._view_proof = None
 
 
 def attach_enrolled_desktop_pilot(*, enabled=False, app=None, service=None, owner=None):
@@ -331,6 +367,76 @@ def attach_enrolled_desktop_pilot(*, enabled=False, app=None, service=None, owne
     if type(owner.phone(wait=False)) is not PairedPhone:
         raise ValueError(refusal)
     return _EnrolledDesktopControls(app, service, owner)
+
+
+def attach_enrolled_desktop_trial(*, enabled=False, confirmed=False, app=None, service=None,
+                                  owner=None, pairing_listener=None, send_channel=None):
+    """Borrow an explicitly preconfigured text trial into its existing owner view.
+
+    No service startup, SQLite connection, permission, enrollment, invitation
+    or provider call at mount. The trusted source host retains ownership of the
+    preexisting listener/owner/channel and ordinary backend. This neither
+    attests to its original SQLite first open nor makes same-UID replacement
+    safe. Only later individual owner clicks can use the existing proof flows.
+    """
+    if enabled is not True or confirmed is not True:
+        return None
+    from unix_launcher import _OwnedWindowIdentity
+    from mobile_enrolled_phone_request import PhoneRequestAction as Action
+    from mobile_native_enrolled_pairing import checked_pairing_listener
+    from mobile_native_enrolled_send import checked_channel
+
+    refusal = "无法核对现有本机窗口与待用手机试点；没有共享或发送。"
+    if current_thread() is not main_thread():
+        raise ValueError(refusal)
+    try:
+        port = _service_port(service, owner)
+        proof = getattr(app, "_owned_window_identity", None)
+        if (port is None or type(proof) is not _OwnedWindowIdentity
+                or not proof.matches(app, service, port) or not proof.matches_source(owner._source)
+                or type(app.root) is not tk.Tk or not app.root.winfo_viewable()
+                or app._outbound_ui is not None or app._mobile_pairing is not None
+                or app._mobile_thread_access is not None or app.root.grab_current() is not None
+                or app._mobile_dialog is not None and app._mobile_dialog.winfo_exists()
+                or app._readiness_dialog is not None and not app._readiness_dialog.preview.closed):
+            raise ValueError(refusal)
+        selection = app.threads.curselection()
+        if (len(selection) != 1 or not 0 <= selection[0] < len(app.thread_rows)
+                or row_id(app.thread_rows[selection[0]]) != app.chat_id
+                or sum(row_id(row) == app.chat_id for row in app.thread_rows) != 1
+                or not app.mobile_button.winfo_viewable() or app.mobile_button.instate(["disabled"])):
+            raise ValueError(refusal)
+        checked_pairing_listener(owner, pairing_listener)
+        checked_channel(owner, send_channel)
+        pair = owner._pairing
+        if not pair._lock.acquire(False):
+            raise ValueError(refusal)
+        try:
+            page = pairing_listener._assets.get(Action.ENROLLED_PAIR_PAGE.value)
+            # Never take over another pending invitation. A previously
+            # confirmed pairing remains subject to later real proof checks.
+            if (_service_port(service, owner) != port or pair._closed
+                    or pairing_listener._private_binding is not None or pairing_listener._history_enabled
+                    or owner._split_thread is not None or send_channel._relay is not None
+                    or send_channel._store is not owner._app
+                    or owner._grant is not None or owner._shown is not None
+                    or owner._history_grant is not None or owner._history_shown is not None
+                    or send_channel._permission is not None or send_channel._queued
+                    or send_channel._worker is not None and send_channel._worker.is_alive()
+                    or pair._invite is not None or pair._claim is not None or pair._shown is not None
+                    or (pair._candidate is None) != (pair._activation is None)
+                    or page is None or b'data-enrolled-text="on"' not in page.reply.body
+                    or b'data-enrolled-readiness="on"' not in page.reply.body
+                    or b'data-enrolled-history="off"' not in page.reply.body
+                    or not all(action.value in pairing_listener._assets for action in (
+                        Action.ENROLLED_PAIR_TEXT, Action.ENROLLED_PAIR_TEXT_CONTROLLER))):
+                raise ValueError(refusal)
+        finally:
+            pair._lock.release()
+    except (OSError, RuntimeError, AttributeError, ValueError, tk.TclError):
+        raise ValueError(refusal) from None
+    return _EnrolledDesktopControls(app, service, owner, send_channel, pairing_listener,
+                                     attached_trial=True)
 
 
 def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner=None,

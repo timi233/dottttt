@@ -308,13 +308,40 @@ class _OwnedWindowIdentity:
     def __init__(self, app, service, port):
         from weakref import ref
 
-        self._refs = tuple(ref(item) for item in (app, app.root, app.api, service))
+        server = service.server
+        # Capture active objects at view construction, not a mutable wrapper
+        # and port which could later refer to another local service.
+        parts = (app, app.root, app.api, service, server, server.assistant,
+                 server.assistant.store, server.workbench)
+        self._refs = tuple(ref(item) for item in parts)
         self._port = port
+        self._dbs = (id(server.assistant.store._db), id(server.workbench.db))
+        self._path = server.workbench.db_path
+        try:
+            info, directory = self._path.lstat(), self._path.parent.lstat()
+            self._file_id = (info.st_dev, info.st_ino)
+            self._directory_id = (directory.st_dev, directory.st_ino)
+        except OSError:
+            self._file_id = self._directory_id = None
 
     def matches(self, app, service, port):
-        parts = (app, app.root, app.api, service)
-        return (port == self._port == app.api.port
-                and all(handle() is part for handle, part in zip(self._refs, parts)))
+        try:
+            server = service.server
+            parts = (app, app.root, app.api, service, server, server.assistant,
+                     server.assistant.store, server.workbench)
+            return (port == self._port == app.api.port
+                    and all(handle() is part for handle, part in zip(self._refs, parts))
+                    and self._dbs == (id(server.assistant.store._db), id(server.workbench.db))
+                    and self._path == server.workbench.db_path)
+        except AttributeError:
+            return False
+
+    def matches_source(self, source):
+        # A pathname observation at an already-running view, NOT proof of
+        # SQLite's first-open FD or protection against same-UID replacement.
+        return (self._file_id is not None and source.path == self._path
+                and source.file_id == self._file_id and source.directory_id == self._directory_id
+                and source.current())
 
 
 def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned_service=None, _text_service=None):
@@ -325,7 +352,8 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
         raise ValueError("无法核对本机桌面窗口所有者。")
 
     if _text_service is not None and (type(_text_service) is not _OwnedService
-            or native_chat is not None or desktop_outbound_owner is not None or _owned_service is not None):
+            or native_chat is not None or desktop_outbound_owner is not None
+            or (_owned_service is not None and _owned_service is not _text_service)):
         raise ValueError("无法核对本机文字入口。")
 
     from assistant_desktop import AssistantAPI, AssistantWindow, BASE

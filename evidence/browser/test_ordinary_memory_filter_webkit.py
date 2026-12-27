@@ -66,7 +66,8 @@ class OrdinaryMemoryFilter(unittest.TestCase):
             self.b.expect("document.getElementById('notice').textContent.includes('记忆已更新')", "missing edit receipt")
             writes=[entry for entry in http if entry[0]=='POST']
             self.assertEqual(writes,[("POST",ROUTE,{"id":target["id"],"text":"合成改为西馆",
-                "if_match":memory_match(target["id"],target["text"])})])
+                "if_match":memory_match(target["id"],target["text"]),
+                "epoch":self.srv.assistant._memory_create_epoch})])
         self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant")
         self.b.expect("window.testPoll&&document.querySelector('#send:not(:disabled)')", "reopen failed")
         self.open(); self.b.expect("document.getElementById('memFilter').value===''", "filter persisted")

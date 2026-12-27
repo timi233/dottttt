@@ -295,7 +295,8 @@ class OrdinaryMemoryNative(unittest.TestCase):
                 progress[0] = "unknown"
             elif progress[0] == "unknown" and "change-memory" not in app.active:
                 self.assertEqual(seen, [({"id": saved[0]["id"], "delete": True,
-                                          "if_match": memory_match(saved[0]["id"], EDITED)}, {"ok": True})])
+                                          "if_match": memory_match(saved[0]["id"], EDITED),
+                                          "epoch": app.snapshot["memory_create_epoch"]}, {"ok": True})])
                 self.assertEqual(real_request(app.api, BASE)["memory"], [])
                 self.pane(app, [EDITED], detail=EDITED)
                 self.assertIn("未确认", app.status.get())
@@ -431,7 +432,8 @@ class OrdinaryMemoryNative(unittest.TestCase):
                     elif stage[0] == "settled" and not app.active:
                         self.assertEqual(app.snapshot["memory"], expected)
                         self.assertEqual(posts, [({"id": target["id"], "text": EDITED,
-                            "if_match": memory_match(target["id"], OLD)}, {**target, "text": EDITED})])
+                            "if_match": memory_match(target["id"], OLD),
+                            "epoch": app.snapshot["memory_create_epoch"]}, {**target, "text": EDITED})])
                         return True
                     return False
                 with patch.object(AssistantAPI, "request", held):

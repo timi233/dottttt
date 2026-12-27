@@ -146,7 +146,8 @@ class AlertReceipts(TestCase):
         saved = client.request(BASE)
         self.assertEqual({row["id"]: row["state"] for row in saved["reminders"]},
                          {first["id"]: "cancelled", second["id"]: "scheduled"})
-        self.assertEqual(writes, [{"id": first["id"], "cancel": True}])
+        self.assertEqual(writes, [{"id": first["id"], "cancel": True,
+                                   "epoch": client.request(BASE)["memory_create_epoch"]}])
         self.assertEqual({row["task_id"] for row in saved["alerts"]}, {self.first, self.second})
 
     def test_cancel_receipt_for_other_reminder_cannot_claim_success(self):
@@ -167,7 +168,8 @@ class AlertReceipts(TestCase):
         expect(cards.nth(0).get_by_role("button", name="撤回提醒", exact=True)).to_have_count(0)
         expect(cards.nth(1).get_by_role("button", name="撤回提醒", exact=True)).to_have_count(1)
         self.assertEqual([row["state"] for row in client.request(BASE)["reminders"]], ["scheduled", "scheduled"])
-        self.assertEqual(posts, [{"id": first["id"], "cancel": True}])
+        self.assertEqual(posts, [{"id": first["id"], "cancel": True,
+                                   "epoch": client.request(BASE)["memory_create_epoch"]}])
 
     def check_create_with_new_draft(self, follow):
         page = self.page

@@ -10,7 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
-from assistant_store import (FirstOfflineNotEligible, MODEL_NOTE_LIMIT, OFFLINE,
+from assistant_store import (FirstOfflineNotEligible, MEMORY_SERVICE_CHANGED, MODEL_NOTE_LIMIT, OFFLINE,
                              first_offline_thread_id, memory_create_id)
 
 ROOT = "/api/assistant"
@@ -20,6 +20,7 @@ LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
 SCOPED_FOLLOWUP_RECEIPT = re.compile(r"/api/assistant/followups/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 SCOPED_REMINDER_RECEIPT = re.compile(r"/api/assistant/reminders/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
+SCOPED_MEMORY_RECEIPT = re.compile(r"/api/assistant/memory/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 SCOPED_REVIEW_RECEIPT = re.compile(r"/api/assistant/(drafts|actions)/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 MEMORY_CREATE_CAP = 4096
 FIRST_OFFLINE_CAP = 16384
@@ -630,6 +631,12 @@ class AssistantAPI:
                 if epoch != self._memory_create_epoch:
                     raise ValueError("本机服务已变化，不能核对原提醒编号。")
                 return s.reminder_receipt(key)
+            scoped_memory = SCOPED_MEMORY_RECEIPT.fullmatch(path)
+            if scoped_memory:
+                key, epoch = scoped_memory.groups()
+                if epoch != self._memory_create_epoch:
+                    raise ValueError("本机记忆服务已变化，不能核对原修改编号。")
+                return s.memory_receipt(key)
             scoped_review = SCOPED_REVIEW_RECEIPT.fullmatch(path)
             if scoped_review:
                 kind, key, epoch = scoped_review.groups()
@@ -729,6 +736,13 @@ class AssistantAPI:
                 return lookup_managed_memory(s, p["lookup"])
             if set(p) == {"text"}:
                 return result(s.save_memory(field(p, "text", 2048)))
+            # A scoped edit/delete must also retain the exact existing
+            # content precondition. Reject the other service before any store
+            # mutation, even when a restored workspace has the same ID/text.
+            if set(p) in ({"id", "text", "if_match", "epoch"}, {"id", "delete", "if_match", "epoch"}):
+                if p["epoch"] != self._memory_create_epoch:
+                    raise ValueError(MEMORY_SERVICE_CHANGED)
+                p = {key: value for key, value in p.items() if key != "epoch"}
             # Legacy local integrations can omit the precondition. Never
             # downgrade a supplied (even null) precondition to a blind write.
             guard = {"if_match": p["if_match"]} if "if_match" in p else {}
@@ -744,7 +758,9 @@ class AssistantAPI:
                     raise ValueError("本机服务已变化，未创建提醒。请刷新后重新选择。")
                 return s.schedule(field(p, "text", 2048), field(p, "due_at", 64),
                                   request_id=local_request_id(p["request_id"]))
-            if set(p) == {"id", "cancel"} and p["cancel"] is True:
+            if set(p) in ({"id", "cancel"}, {"id", "cancel", "epoch"}) and p["cancel"] is True:
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未撤回提醒。请刷新后重新选择。")
                 return result(s.cancel_reminder(field(p, "id", 128)))
         if (path == ROOT + "/alerts" and set(p) in ({"id", "dismiss"}, {"id", "dismiss", "epoch"})
                 and p["dismiss"] is True):

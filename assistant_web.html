@@ -2352,9 +2352,9 @@ function keepVerifiedReminderCancels(rows,epoch){
  }
  return rows.sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
 }
-function finishReminderCancellation(check,receipt,reading,epoch){
+function finishReminderCancellation(check,receipt,reading,epoch,generation){
  const item=check.item,target=check.row||receipt,id=item.id;
- if(reminderCancelChecks.get(id)!==check||!isTaskId(epoch)||state.memory_create_epoch!==epoch)return false;
+ if(reminderCancelChecks.get(id)!==check||!isTaskId(epoch)||state.memory_create_epoch!==epoch||generation!==reminderGeneration)return false;
  const matches=state.reminders.filter(row=>row?.id===id),seen=matches[0];
  if(matches.length>1||seen&&!sameReminderCreate(seen,target)||
     seen&&seen.state!=='scheduled'&&(seen.state!==receipt.state||
@@ -2380,11 +2380,11 @@ function finishReminderCancellation(check,receipt,reading,epoch){
  else if(!cleared)note+=' 浏览器无法可靠清除核对编号，仍只允许读取。';
  reviewRefresh(note);return true;
 }
-async function cancelReminder(target){
- const id=target?.id,lock='reminders:'+id,epoch=state.memory_create_epoch;
+async function cancelReminder(target,epoch,generation){
+ const id=target?.id,lock='reminders:'+id;
  const stillSelected=()=>{
   const matches=state.reminders.filter(row=>row?.id===id);
-  return state.memory_create_epoch===epoch&&reminderPointer?.id!==id&&!pendingFollowupPlan(id)&&
+  return state.memory_create_epoch===epoch&&generation===reminderGeneration&&reminderPointer?.id!==id&&!pendingFollowupPlan(id)&&
     matches.length===1&&exactReminderCancellationRead(matches[0],target)&&matches[0].state==='scheduled'&&
     !linkedPlanCompletionStatus(matches[0]);
  };
@@ -2404,22 +2404,24 @@ async function cancelReminder(target){
   if(!writeReminderCancels()){noSend('浏览器无法保留核对编号，本次未撤回。');return}
   check.phase='sending';drawReminders(state.reminders);
   let receipt;
-  try{receipt=await actionRequest('/reminders',{id,cancel:true})}catch{/* only read on uncertainty */}
-  if(sameReminderCreate(receipt,target)&&receipt.state==='cancelled'&&finishReminderCancellation(check,receipt,false,epoch))return;
+  try{receipt=await actionRequest('/reminders',{id,cancel:true,epoch})}catch{/* only read on uncertainty */}
+  if(sameReminderCreate(receipt,target)&&receipt.state==='cancelled'&&finishReminderCancellation(check,receipt,false,epoch,generation))return;
   check.phase='unknown';drawReminders(state.reminders);say(unknownReminderCancel);
   void refresh().catch(()=>{});
  }finally{pending.delete(lock)}
 }
 async function checkReminderCancellation(check){
- const item=check.item,id=item?.id,lock='reminders:'+id,epoch=state.memory_create_epoch;
+ const item=check.item,id=item?.id,lock='reminders:'+id,epoch=state.memory_create_epoch,generation=reminderGeneration;
  if(!isTaskId(id)||reminderCancelChecks.get(id)!==check||check.phase!=='unknown'||pending.has(lock))return;
  if(!isTaskId(epoch)){say('尚未核实当前本机服务；未发出撤回请求，请刷新后只读核对。');return}
  check.phase='reading';pending.add(lock);drawReminders(state.reminders);
  try{
   let row;
-  try{row=await actionRequest('/reminders/'+encodeURIComponent(id))}catch{/* read failure is still unknown */}
-  const matching=await exactReminderCancelPointer(check,row)&&state.memory_create_epoch===epoch&&reminderCancelChecks.get(id)===check;
-  if(matching&&row.state!=='scheduled'&&finishReminderCancellation(check,row,true,epoch))return;
+  // A known current service may verify its own row but a replacement
+  // between the selection and GET must not impersonate that service.
+  try{row=await actionRequest('/reminders/'+encodeURIComponent(id)+'/epoch/'+encodeURIComponent(epoch))}catch{/* read failure is still unknown */}
+  const matching=await exactReminderCancelPointer(check,row)&&state.memory_create_epoch===epoch&&generation===reminderGeneration&&reminderCancelChecks.get(id)===check;
+  if(matching&&row.state!=='scheduled'&&finishReminderCancellation(check,row,true,epoch,generation))return;
   check.phase='unknown';drawReminders(state.reminders);
   say(matching&&row.state==='scheduled'?
    '本机当前仍显示已计划，但上一次撤回可能尚在处理。请稍后只读核对，不要重复提交。':
@@ -2431,7 +2433,8 @@ const reminderCardIdentity=new WeakMap();
 function drawReminders(rows){
  const list=$('reminders'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const prior=focused?reminderCardIdentity.get(focused.closest('li')):null,cards=new Map(),seenChecks=new Set();
- const blocked=reminderCancelStartProblem(),storageStatus=$('reminderCancelStorageStatus');
+ const blocked=reminderCancelStartProblem(),storageStatus=$('reminderCancelStorageStatus'),
+  epoch=state.memory_create_epoch,generation=reminderGeneration;
  storageStatus.hidden=!blocked;storageStatus.textContent=blocked;
  const placeholder=check=>({id:check.item.id,text:'原提醒编号：'+check.item.id});
  const add=(r,check=null,missing=false,unmatched=false)=>{
@@ -2439,7 +2442,7 @@ function drawReminders(rows){
   const completionStatus=linkedPlanCompletionStatus(r);
   const changed=!!check?.item&&state.ready&&check.item.epoch!==state.memory_create_epoch,
    currentTerminal=changed&&check.currentTerminalEpoch===state.memory_create_epoch;
-  const key=JSON.stringify([r,phase,creation,pendingFollowupPlan(r.id),completionStatus,missing,unmatched,changed,currentTerminal,blocked]);
+  const key=JSON.stringify([epoch,generation,r,phase,creation,pendingFollowupPlan(r.id),completionStatus,missing,unmatched,changed,currentTerminal,blocked]);
   let li=reminderCards.get(key);
   if(!li){
    li=tag('li',null,'record');if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
@@ -2451,7 +2454,7 @@ function drawReminders(rows){
       completionStatus||stateNames[decision(r)]||decision(r);
     line.append(tag('small',[dt(r.due_at),status].filter(Boolean).join(' · ')));
     if(phase==='unknown')line.append(btn('仅核对撤回状态',()=>void checkReminderCancellation(check)));
-    else if(!phase&&scheduled&&!completionStatus){const cancel=btn('撤回提醒',()=>void cancelReminder(r),'danger');cancel.disabled=!!blocked;line.append(cancel)}
+    else if(!phase&&scheduled&&!completionStatus){const cancel=btn('撤回提醒',()=>void cancelReminder(r,epoch,generation),'danger');cancel.disabled=!!blocked;line.append(cancel)}
     li.append(line);
     if(check?.item)li.append(tag('p','仅保留原编号和摘要：'+check.item.id+'；本页同一浏览器标签内只读核对。'+
      (changed?' 本机服务已经变化，不能推断原工作区的撤回结果。':''),'meta wrap'));
@@ -3117,14 +3120,17 @@ function makeMemoryCard(r,epoch,pendingCreate){
  if(pendingCreate){
   actions.append(tag('small','保存回执待核对 · 以上为当前记录；先核对或明确停止核对再编辑、删除。'));return li;
  }
+ if(!isTaskId(epoch)){
+  actions.append(tag('small','尚未核实本机服务，暂不能编辑或删除。'));return li;
+ }
  const current=()=>li.isConnected&&$('memory').contains(li)&&state.memory_create_epoch===epoch&&memoryPointer?.id!==id;
  actions.append(btn('编辑记忆',()=>{
   if(!current())return;
   const text=prompt('修改这条本机记忆',old)?.trim();
-  if(text&&text!==old&&current())void changeMemory(id,old,{text},'记忆已更新。',current);
+  if(text&&text!==old&&current())void changeMemory(id,old,{text},'记忆已更新。',current,epoch);
  }),btn('删除记忆',()=>{
   if(current()&&confirm('删除这条本机记忆？\n\n'+old)&&current())
-   void changeMemory(id,old,{delete:true},'记忆已删除。',current);
+   void changeMemory(id,old,{delete:true},'记忆已删除。',current,epoch);
  },'danger'));
  return li;
 }
@@ -3217,6 +3223,8 @@ async function refresh(signal){
    say('本机服务已变化，原审批创建回执不能确认当前记录。');
   if(state.ready&&/^(?:已按原编号核对：)?提醒(?:已设定。|已保存并已触发|已保存，当前已撤回。)/.test($('notice').textContent))
    say('本机服务已变化，原提醒回执不能确认当前记录。');
+  if(state.ready&&/^(?:提醒已撤回。|已核对：提醒(?:已撤回。|已经触发，未撤回。))/.test($('notice').textContent))
+   say('本机服务已变化，原提醒撤回结果不能确认当前计划。');
   pendingFollowupObserved=null;pendingFollowupLatest=null;
   if(state.ready&&(/^(?:已按原编号核对：)?跟进(?:已完成。|已记录。|已保存，当前已完成。)/.test($('notice').textContent)))
    say('本机服务已变化，原跟进回执不能确认当前记录。');
@@ -3436,7 +3444,7 @@ $('memoryReviewForget').onclick=()=>{
  clearMemoryPointer();++version;renderKey='';draw();paintMemoryPointer();
  say('已停止核对；没有删除或重新保存记忆。');void refresh().catch(()=>{});
 };
-async function changeMemory(id,old,change,success,stillCurrent){
+async function changeMemory(id,old,change,success,stillCurrent,epoch){
  if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
  // Bind to the text the person reviewed, not a later background refresh.
  // Send a content digest rather than echoing the previous note on deletion.
@@ -3449,8 +3457,8 @@ async function changeMemory(id,old,change,success,stillCurrent){
   say('浏览器无法核对原记忆，本次操作未发送。请使用新版浏览器或桌面端。');return;
  }
  if(memoryPointer?.id===id){say('请先核对或停止本次记忆保存，再编辑或删除原记录。');return}
- if(!stillCurrent()){say('列表或筛选已变化；未提交。请重新选择记忆。');return}
- return act('memory',{id,...change,if_match:digest},success);
+ if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||!stillCurrent()){say('列表或筛选已变化；未提交。请重新选择记忆。');return}
+ return act('memory',{id,...change,if_match:digest,epoch},success);
 }
 function applyMemoryReceipt(payload,receipt,at){
  const removing=payload.delete===true,id=payload.id;
@@ -3473,8 +3481,12 @@ async function act(path,payload,success,after){
  if(path==='memory'&&(!payload.id||memoryPointer?.id===payload.id)){
   say('请使用一次性保存，或先核对原记忆再修改。未提交。');return
  }
- const lock=path+':'+(payload.id??'new');if(pending.has(lock))return;pending.add(lock);
- const memoryAt=path==='memory'?{reads:memoryListReads,epoch:state.memory_create_epoch,
+ if(path==='memory'&&(!isTaskId(payload.epoch)||payload.epoch!==state.memory_create_epoch)){
+  say('本机服务已变化，未提交记忆修改；请重新核对。');return;
+ }
+ const lock=path+':'+(path==='memory'?payload.epoch+':':'')+(payload.id??'new');
+ if(pending.has(lock))return;pending.add(lock);
+ const memoryAt=path==='memory'?{reads:memoryListReads,receipt:memoryReceipt,epoch:payload.epoch,
   stamp:state.memory.find(r=>r.id===payload.id)?.created_at}:null;
  if(memoryAt){++memoryWrites;invalidateMemoryLookup()}
  try{
@@ -3482,6 +3494,10 @@ async function act(path,payload,success,after){
   if(path==='memory'){
    // The mutation receipt, not the next best-effort GET, confirms the change.
    const current=applyMemoryReceipt(payload,receipt,memoryAt);
+   if(state.memory_create_epoch!==memoryAt.epoch){
+    if(memoryReceipt===memoryAt.receipt)say('已收到原工作区的记忆操作回执；当前工作区已变化，未更新当前记录。');
+    return;
+   }
    success=current?(after?.()??success):'已收到本次操作的回执。列表保留最近读取的记录，没有用旧回执覆盖。';
    say(success);
    const rev=++memoryReceipt;
@@ -3490,6 +3506,10 @@ async function act(path,payload,success,after){
    });
   }else{if(after)after();await refresh();say(success)}
  }catch(e){
+  if(memoryAt&&state.memory_create_epoch!==memoryAt.epoch){
+   if(memoryReceipt===memoryAt.receipt)say('原工作区的记忆操作未确认；当前工作区已变化，不会重新提交。');
+   return;
+  }
   say(path==='memory'&&(!e.status||e.status>=500)?'记忆操作未确认。请先刷新核对，不要直接重试。':e.message);
   if(path==='memory'&&payload.if_match&&e.status===400)void refresh().catch(()=>{});
  }finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}

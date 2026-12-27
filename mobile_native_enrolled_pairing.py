@@ -79,8 +79,9 @@ def _read_view(owner, listener):
 
 
 class _EnrolledPairingDialog(tk.Toplevel):
-    def __init__(self, parent, owner, listener):
+    def __init__(self, parent, owner, listener, *, view_current=None):
         super().__init__(parent)
+        self._view_current = view_current
         self.withdraw()
         self.title("手机与设备")
         self.transient(parent)
@@ -216,7 +217,10 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._timer = None
         if self._closed:
             return
-        if self.winfo_viewable() and self._parent.winfo_viewable():
+        if self._view_current is not None and not self._view_current():
+            self.destroy()
+            return
+        if self._visible():
             self._refresh()
         self._timer = self.after(_DELAY_MS, self._poll)
 
@@ -261,7 +265,8 @@ class _EnrolledPairingDialog(tk.Toplevel):
         return view
 
     def _visible(self):
-        return (not self._closed and self.winfo_viewable() and self._parent.winfo_viewable())
+        return (not self._closed and self.winfo_viewable() and self._parent.winfo_viewable()
+                and (self._view_current is None or self._view_current()))
 
     def _new_invite(self):
         if not self._visible() or self._refresh().state != "idle":
@@ -326,11 +331,11 @@ class _EnrolledPairingDialog(tk.Toplevel):
         self._phone_code.set("")
         self._show_comparison(None)
         self._show_abandonment(None)
-        self._parent = self._owner = self._listener = None
+        self._parent = self._owner = self._listener = self._view_current = None
         super().destroy()
 
 
-def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=None, listener=None):
+def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=None, listener=None, view_current=None):
     """Use only the exact already-provisioned listener and native owner."""
     if enabled is not True:
         return None
@@ -342,9 +347,10 @@ def open_native_enrolled_pairing_dialog(*, enabled=False, parent=None, owner=Non
         # endpoint merely because a private listener candidate was prepared.
         raise ValueError("私有直连候选尚未通过真机验收；未开启此配对面板。")
     checked_pairing_listener(owner, listener)
-    if not parent.winfo_viewable():
+    if (not parent.winfo_viewable()
+            or view_current is not None and (not callable(view_current) or not view_current())):
         return None
-    return _EnrolledPairingDialog(parent, owner, listener)
+    return _EnrolledPairingDialog(parent, owner, listener, view_current=view_current)
 
 
 class _PrivateEndpointOwnerReview:
