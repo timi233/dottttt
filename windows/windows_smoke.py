@@ -1559,6 +1559,7 @@ def test_install(setup, tmp):
     inline = None
 
     first_thread_id = None
+    first_offline_receipts = None
 
     def check_native_entry(p, selected):
         before = _ordinary_profile_files(profile, db)
@@ -1569,7 +1570,7 @@ def test_install(setup, tmp):
         verify_ordinary_phone_routes_absent(port)
 
     def cycle(phase, evidence=None):
-        nonlocal chronology, worksheet, inline, first_thread_id
+        nonlocal chronology, worksheet, inline, first_thread_id, first_offline_receipts
         first = phase == "collect"
         if first:
             assert not any(profile.iterdir()), "first ordinary launch requires a genuinely empty LOCALAPPDATA"
@@ -1577,6 +1578,8 @@ def test_install(setup, tmp):
             snapshot = api(port)
             assert snapshot["model_enabled"] is False
             assert not first or snapshot["threads"] == []
+            if first:
+                assert snapshot["first_offline_turn_enabled"] is False, "fresh-data custody acquired the ordinary first-send route"
             if not first:
                 assert [r["id"] for r in snapshot["threads"] if r["title"] == marker] == [first_thread_id], (
                     "restart lost or replaced the original synthetic thread")
@@ -1612,6 +1615,18 @@ def test_install(setup, tmp):
                 installed_chronology.verify_restart(port, chronology)
                 installed_xlsx.verify_restart(port, worksheet)
                 installed_chat_batch.verify_restart(port, inline)
+                # Normal, already-existing workspace reopened by the actual
+                # installed EXE. Do not grant this route to the fresh-data
+                # custody or protected candidate above.
+                verify_only_ordinary_listener(p.pid, port)
+                from evidence.browser.installed_first_offline_flow import exercise
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as pw:
+                    edge = pw.chromium.launch(channel="msedge", headless=True)
+                    try:
+                        first_offline_receipts = exercise(edge, port, first_thread_id, label="Installed ordinary Windows Edge")
+                    finally:
+                        edge.close()
             thread = next(t for t in api(port)["threads"] if t["title"] == marker)
             if first:
                 first_thread_id = thread["id"]
@@ -1767,6 +1782,8 @@ def test_install(setup, tmp):
     # and that uninstall left a readable, unchanged SQLite database.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as read:
         assert read.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        from evidence.browser.installed_first_offline_flow import verify_sqlite
+        verify_sqlite(read, first_offline_receipts)
         assert read.execute("SELECT id FROM assistant_threads WHERE title=?",
                             (marker,)).fetchall() == [(first_thread_id,)]
         assert read.execute("SELECT id,outcome,state FROM assistant_task_alerts WHERE task_id=?",

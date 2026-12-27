@@ -383,10 +383,13 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
                 return
             self._readiness_dialog = DesktopPhoneSetupDialog(self.root, current, target)
 
-        def activate(self, identifier):
-            if identifier and identifier != self.chat_id and self._outbound_ui is not None:
+        def activate(self, identifier, *, unbound=False):
+            if (identifier or unbound) and identifier != self.chat_id and self._outbound_ui is not None:
                 self._outbound_ui.selection_changed()
-            super().activate(identifier)
+            if unbound:
+                super().activate(identifier, unbound=True)
+            else:
+                super().activate(identifier)
             if self._readiness_dialog is not None and not self._readiness_dialog.preview.closed:
                 self._readiness_dialog.refresh_scope()
 

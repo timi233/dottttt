@@ -55,6 +55,7 @@ case "${1:-relay-draft}" in
   supplied-text-reader) module=test_macos_archive_supplied_text_view_candidate ;;
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
+  first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;

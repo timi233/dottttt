@@ -59,7 +59,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <small id="threadFilterHint">只查已载入的标题，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><div class="line"><button id="newDraft" type="button" class="quiet" hidden>＋ 新对话草稿</button></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><p id="newDraftInfo" class="meta wrap" role="status" hidden></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
 <details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
 <p>先在电脑客户端核对。此网页不检查设备状态、开启连接或授予权限。</p>
 <p>在「查找会话」中定位 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。完整编号：<code id="phoneHandoffId"></code>（尾号 <code id="phoneHandoffTail"></code>）。</p>
@@ -225,6 +225,9 @@ let linkedTaskRevision=0, linkedTaskRows=[], linkedTaskTimer=null;
 let resumeDraft=null,resumePicker=null,resumeListKey='';
 const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const chatFileDrafts=new Map(), parkedComposer=new Map();
+// Exactly one explicit unbound draft lives only in this page. It is not
+// history, persisted browser storage or a write target.
+let unboundDraft=null;
 const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
 const chatFileDraft=()=>chatFileDrafts.get(active);
@@ -271,8 +274,8 @@ const initialReadUnavailable='暂时无法读取本机记录；连接恢复后�
 // The first overview may arrive after someone starts composing under “开始新的对话”.
 // Even an IME preedit with no committed textarea value owns that destination.
 let promptComposing=false;
-$('prompt').addEventListener('compositionstart',()=>{promptComposing=true});
-$('prompt').addEventListener('compositionend',()=>{promptComposing=false});
+$('prompt').addEventListener('compositionstart',()=>{promptComposing=true;paintNewDraft()});
+$('prompt').addEventListener('compositionend',()=>{promptComposing=false;paintNewDraft()});
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
@@ -381,7 +384,7 @@ function paintEmptyHistory(){
  const text=pending?.unverified?'上一条消息是否已保存，还未确认。':
    sending&&!active&&state.firstCreatePending?'正在等待本机确认新会话，消息尚未发送。':
    sending&&pending?'正在等待本机确认消息已保存…':sending?'正在处理当前请求，请稍候。':
-   !active&&state.autoCreateUnconfirmed?(state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对会话历史。':'消息没有发送。请先核对会话列表。'):
+   !active&&state.autoCreateUnconfirmed?(unboundDraft?.confirmedEarlier?'原离线消息已保存，当前草稿尚未发送。':state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对会话历史。':'消息没有发送。请先核对会话列表。'):
    active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
  if(hint.textContent!==text)hint.textContent=text;
 }
@@ -569,8 +572,16 @@ async function loadLinkedTasks(thread,recentTerminal=null){
  }catch{if(current())retireLinkedEvidence()}
  finally{clearTimeout(deadline);if(linkedTaskRead===controller)linkedTaskRead=null}
 }
-function moveChatComposer(thread){
+function moveChatComposer(thread,bindNew=false){
  if(thread===active)return;
+ const parkingNew=active===null&&unboundDraft&&!bindNew;
+ const consumingNew=active===null&&unboundDraft&&bindNew;
+ if(parkingNew){
+  unboundDraft.raw=$('prompt').value;
+  unboundDraft.choiceRequired=state.autoCreateUnconfirmed===true;
+  unboundDraft.atomicAbandoned=state.firstOfflineAbandoned===true;
+ }
+ if(consumingNew)unboundDraft=null;
  if(firstOfflinePending){$('firstOfflineDetails').open=false;$('firstOfflineLeaveDetails').open=false}
  if(thread&&active===null){delete state.autoCreateUnconfirmed;delete state.firstOfflineAbandoned}
  if(state.firstCreateUnsubmitted){$('firstCreateRecoveryDetails').open=false;paintFirstCreateRecovery()}
@@ -588,8 +599,12 @@ function moveChatComposer(thread){
  // conversation has been chosen, only drafts from that exact thread follow it.
  // An uncertain atomic first send belongs only to its derived conversation.
  const withheld=firstOfflinePending&&firstOfflinePending.raw===text;
- const unassigned=active===null&&!withheld?text:'';
- $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
+ const unassigned=active===null&&!withheld&&!parkingNew?text:'';
+ if(thread===null&&unboundDraft){
+  $('prompt').value=unboundDraft.raw;
+  if(unboundDraft.choiceRequired)state.autoCreateUnconfirmed=true;
+  if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
+ }else $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
  parkedComposer.delete(thread);
 }
 function chatFileHelp(files){
@@ -799,6 +814,7 @@ function reconcileChatResume(thread,rows){
  return true;
 }
 function renderChatResume(){
+ paintNewDraft();
  const draft=resumeDraft,show=Boolean(draft&&draft.thread===active&&state.inline_attachments_enabled);
  $('chatResumeFiles').hidden=!show;
  for(const button of $('linkedTaskList').querySelectorAll('[data-continue-batch]')){
@@ -963,6 +979,7 @@ function openTaskLinkRecovery(id,button){
  if(focused)$('taskAttachTitle').focus({preventScroll:true});
 }
 function paintTaskAttach(){
+ paintNewDraft();
  $('taskAttachTray').hidden=!attachCandidate;
  const thread=state.threads.find(t=>idOf(t)===active),attempt=attachAttempt,blocked=taskLinkStartProblem();
  if(attempt?.recoveryOpened&&state.ready&&attempt.epoch!==state.memory_create_epoch){
@@ -1117,13 +1134,35 @@ async function recoverHistory(){
   if(current()&&!transientRead(e))failedHistory=null;
  }finally{clearTimeout(deadline);retry.reading=false}
 }
+function canOpenNewDraft(){
+ return state.ready&&isTaskId(active)&&!sending&&!threadBusy&&!promptComposing&&
+  !fileWork&&!resumeDraft&&!separateEditor&&!checkingTurnReceipt&&!attachBusy&&
+  (!firstOfflinePending||!!unboundDraft&&firstOfflinePending.newDraft===unboundDraft)&&
+  (!state.firstCreateUnsubmitted||!!unboundDraft);
+}
+function paintNewDraft(){
+ const open=$('newDraft'),info=$('newDraftInfo');
+ open.hidden=!active;open.disabled=!canOpenNewDraft();
+ const verify=unboundDraft&&(unboundDraft.choiceRequired||firstOfflinePending?.newDraft===unboundDraft||state.firstCreateUnsubmitted);
+ open.textContent=verify?'核对新对话草稿':unboundDraft?.raw?'继续新对话草稿':'＋ 新对话草稿';
+ info.hidden=active!==null||!unboundDraft;
+ info.textContent=info.hidden?'':state.autoCreateUnconfirmed&&unboundDraft.confirmedEarlier?
+  '原离线消息已保存。当前改稿尚未发送；须核对历史，并明确手动新建后才能另发。':state.autoCreateUnconfirmed?
+  '这是尚未绑定的本页草稿。请先核对历史；选择旧会话可独立继续，但本草稿要手动新建并确认后才能另发。':
+  '草稿仅留本页，刷新即丢失；切换历史不会把它带往旧会话。明确发送或手动新建前，不新增任何会话。';
+}
+$('newDraft').onclick=()=>{
+ if(!canOpenNewDraft())return;
+ if(!unboundDraft)unboundDraft={raw:'',choiceRequired:false,atomicAbandoned:false};
+ say('');void select(null,true);
+};
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
  const rev=++historyVersion,readEpoch=state.memory_create_epoch;failedHistory=null;
  $('historySyncStatus').textContent='';
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
- if(!id){msgList([]);return}
+ if(!id){msgList([]);if(focus&&!source)$('prompt').focus();return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
  // Explicit conversation selection focuses its editor now, never when a
  // delayed history response arrives after the user moved elsewhere.
@@ -2769,12 +2808,12 @@ function draw(){
  drawActions(state.actions);
  drawDrafts();
  const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true,needsOriginalChoice=!active&&!!state.firstCreateUnsubmitted;
- $('createReceiptHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned===true;
+ $('createReceiptHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned===true||unboundDraft?.confirmedEarlier===true;
  $('firstOfflineAbandonHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned!==true;
  $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;
  $('recurringPrefill').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();paintFirstOffline();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
+ $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(unboundDraft?.confirmedEarlier?'原稿已保存；改稿须明确选择目的地。':state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ renderChatFiles();renderChatResume();paintFirstOffline();paintNewDraft();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
@@ -3109,7 +3148,23 @@ function acceptFirstReceipt(doc,w,start){
  // Only bind the new composer, never overwrite a different conversation or
  // its homonymous title/draft. A read can arrive after explicit navigation.
  const bind=start.active===active&&start.rev===historyVersion&&(active===null||active===w.thread);
- if(bind&&active===null)moveChatComposer(w.thread);
+ // A prior pending operation may settle while another conversation (or a
+ // later visit to the same unbound draft) is selected. Never rebind there;
+ // retire only the original draft if its exact raw text is still present.
+ let keptEditedDraft=false,clearedActiveDraft=false;
+ if(w.newDraft&&w.newDraft===unboundDraft&&(!bind||active!==null)){
+  const currentRaw=active===null?$('prompt').value:unboundDraft.raw;
+  if(currentRaw===w.raw){
+   if(active===null){$('prompt').value='';clearedActiveDraft=true}
+   else unboundDraft.raw='';
+  }else if(currentRaw.trim()){
+   // These edits might be an intended continuation of the now-saved
+   // conversation. Keep them, but require a new explicit send destination.
+   unboundDraft.choiceRequired=true;unboundDraft.confirmedEarlier=true;keptEditedDraft=true;
+   if(active===null)state.autoCreateUnconfirmed=true;
+  }
+ }
+ if(bind&&active===null)moveChatComposer(w.thread,true);
  firstOfflinePending=null;observedThreadIds.add(w.thread);++version;
  state.threads=[doc.thread,...state.threads.filter(r=>idOf(r)!==w.thread)];
  if(bind){
@@ -3119,7 +3174,9 @@ function acceptFirstReceipt(doc,w,start){
   if(wasNew&&$('prompt').value===w.raw)$('prompt').value='';
   if(!wasNew)reopenHistory(active,doc.turn.user_message);
  }
- say(bind?'已核对：第一条文字已保存在新会话中，没有调用模型。':'原会话的第一条文字已保存。当前会话和草稿未改动。');
+ say(keptEditedDraft?'原离线消息已保存，另有未发送改稿。已保留，须先明确选择目的地。':
+     clearedActiveDraft?'已核对原离线消息保存成功，已移除相同的待发原稿。未切换会话。':
+     bind?'已核对：第一条文字已保存在新会话中，没有调用模型。':'原会话的第一条文字已保存。当前会话和草稿未改动。');
  return true;
 }
 $('firstOfflineSend').onclick=async()=>{
@@ -3130,7 +3187,7 @@ $('firstOfflineSend').onclick=async()=>{
  const compact=id.replaceAll('-',''),thread=compact.slice(0,12)+'8'+compact.slice(13);
  const wasKnown=observedThreadIds.has(thread)||state.threads.some(r=>idOf(r)===thread)||savedActive()===thread;
  if(wasKnown){say('不能确认新会话编号，没有发送。');return}
- const start={active,rev:historyVersion},w={id,thread,title,text,raw,wasKnown,epoch:state.memory_create_epoch,busy:'post'};
+ const start={active,rev:historyVersion},w={id,thread,title,text,raw,wasKnown,epoch:state.memory_create_epoch,busy:'post',newDraft:unboundDraft};
  firstOfflinePending=w;sending=true;firstOfflineDraw();
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),turnReceiptTimeout);
  try{
@@ -3161,6 +3218,7 @@ $('firstOfflineLeave').onclick=()=>{
  if(!$('firstOfflineLeaveDetails').open)return;
  // Abandoning a receipt is not evidence of absence. Keep the editor intact
  // and require a deliberate destination choice before another first send.
+ if(w.newDraft&&w.newDraft===unboundDraft){unboundDraft.choiceRequired=true;unboundDraft.atomicAbandoned=true;}
  if(!active){state.autoCreateUnconfirmed=true;state.firstOfflineAbandoned=true;}
  firstOfflinePending=null;firstOfflineDraw();
  say('已放下核对，未重发。原消息是否保存仍未确认；当前草稿已保留。'+
@@ -3183,7 +3241,7 @@ async function makeThread(title){
  // This acknowledged thread, not a later list GET, governs the next write.
  // Invalidate snapshots started before the receipt and show the exact new row.
  observedThreadIds.add(id);++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
- moveChatComposer(id);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
+ moveChatComposer(id,true);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
  const button=$('newForm').querySelector('button'),label=button.textContent;
@@ -3226,6 +3284,7 @@ function canSendSeparate(thread,pending,draft,attempt){
     draft===chatFileDraft()&&Boolean(attempt)&&draft?.attempt===attempt));
 }
 function paintSeparateText(){
+ paintNewDraft();
  const thread=active,pending=unacknowledgedTurns.get(thread),draft=chatFileDraft(),editor=separateEditor;
  const open=$('chatSeparateOpen'),pane=$('chatSeparatePane'),field=$('chatSeparateText');
  open.hidden=(!pending?.separate&&!draft?.attempt)||state.turn_resume_enabled!==true;
@@ -3297,7 +3356,7 @@ $('chatSeparateSend').onclick=async()=>{
  }
 };
 function paintTurnReceipt(){
- paintEmptyHistory();
+ paintNewDraft();paintEmptyHistory();
  const check=$('checkTurnReceipt'),status=$('turnReceiptStatus');
  const item=unacknowledgedTurns.get(active);
  const waiting=item?.slow===true&&!!item.delivery&&!item.unverified;
@@ -3368,7 +3427,7 @@ $('checkTurnReceipt').onclick=async()=>{
 async function sendMessage(proposeFirst){
  if(firstOfflineBlocked()){say('上一条离线消息是否保存还未核实，请先只读核对。');return}
  if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
- if(!active&&state.autoCreateUnconfirmed){say(state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对历史，再选择或新建会话。':'消息没有发送。请先核对会话列表，选择会话后再发送。');return}
+ if(!active&&state.autoCreateUnconfirmed){say(unboundDraft?.confirmedEarlier?'原离线消息已保存，当前改稿尚未发送。请先核对历史，并明确手动新建。':state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对历史，再选择或新建会话。':'消息没有发送。请先核对会话列表，选择会话后再发送。');return}
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}

@@ -198,7 +198,7 @@ def _field_work(field, sources, sealed, output):
     # No Tk references, sockets or callbacks are passed to this worker.
     try:
         from attachment_typed_field import check_typed_field
-        result = check_typed_field(field, sources, sealed_manifest=sealed)
+        result = check_typed_field(field, sources, sealed_manifest=sealed, diagnostic_locations=True)
         safe = result.kind in ("agreement","different","missing","ambiguous","incomplete","unsupported","unavailable")
         if safe and _plain(result.owner_text, 16384, lines=True):
             output.put(result.owner_text)

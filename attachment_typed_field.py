@@ -272,7 +272,7 @@ def _typed_label(kind, value):
     return {"text": "文本", "number": "数值（未格式化）", "date": "日期（未格式化）"}[kind]
 
 
-def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False):
+def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, location_limit=None):
     issues, confirmed = [], []
     for src in sources:
         word_table = type(src.units[0].locator) is _WordTableCell
@@ -307,7 +307,12 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False):
         elif len(hits) != 1:
             message = _label(src) + f"：字段出现 {len(hits)} 次，未选择其中一条。"
             if locate_ambiguity:
-                message += "位置：" + "；".join(where for _,where,_,_ in hits) + "。"
+                # The ephemeral owner card is bounded even for many duplicates
+                # in long sheet names. The full scan/count is never truncated.
+                shown = hits if location_limit is None else hits[:location_limit]
+                message += "位置：" + "；".join(where for _,where,_,_ in shown) + "。"
+                if len(shown) < len(hits):
+                    message += f"另有 {len(hits)-len(shown)} 处未列出。"
             issues.append(("ambiguous", message))
         elif hits[0][0] is None:
             issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
@@ -376,8 +381,12 @@ def verify_typed_field_selection(field, sources, value, positions):
             + "\n".join(where for _, where, _, _ in confirmed))
 
 
-def check_typed_field(field, originals, *, sealed_manifest):
-    """Return a bounded plain-text owner card. Caller must not share it onwards."""
+def check_typed_field(field, originals, *, sealed_manifest, diagnostic_locations=False):
+    """Return a bounded plain-text owner card. Caller must not share it onwards.
+
+    Only a fresh, explicitly requested local inspection opts into richer
+    locations. Leave the persistent task result/receipt byte-compatible.
+    """
     if type(field) is not str or not _KEY.fullmatch(field) or field != field.strip():
         return FieldCheck("unavailable", "请指定一个完整的原文字段名，不使用模糊匹配。")
     try:
@@ -390,7 +399,21 @@ def check_typed_field(field, originals, *, sealed_manifest):
 
     workbooks_only = all(src.format == "xlsx" for src in sources)
     issues, confirmed = _scan_field(field, sources, allow_typed=workbooks_only)
-    return _field_card(field, sources, issues, confirmed)
+    diagnostics = None
+    if diagnostic_locations and issues and all(kind != "unsupported" for kind, _ in issues):
+        # Every source was parsed completely. Locate the exact field in all
+        # slots, but never reveal even one value when the overall proof fails.
+        # This second scan is over the same immutable, bounded parsed units.
+        diagnostics = []
+        for source in sources:
+            problems, entries = _scan_field(field, (source,), allow_typed=workbooks_only,
+                                           locate_ambiguity=True, location_limit=4)
+            if problems:
+                diagnostics.extend(message for _, message in problems)
+            else:
+                entry, = entries
+                diagnostics.append(entry[1] + "：已定位唯一记录，整批证据不全，不显示值。")
+    return _field_card(field, sources, issues, confirmed, diagnostics=diagnostics)
 
 
 def check_typed_fields(fields, originals, *, sealed_manifest):
@@ -439,14 +462,15 @@ def check_typed_fields(fields, originals, *, sealed_manifest):
     return FieldCheck("multi-fields", "\n\n".join(sections))
 
 
-def _field_card(field, sources, issues, confirmed):
+def _field_card(field, sources, issues, confirmed, *, diagnostics=None):
     """Single renderer for the ordinary result and fresh evidence reopening."""
     if issues:
         # Private values from other originals cannot appear beside an incomplete
         # batch. Keep all missing/ambiguous slots actionable without ranking them.
         kinds = {k for k,_ in issues}
+        lines = diagnostics if diagnostics is not None else [s for _,s in issues]
         return FieldCheck(next(iter(kinds)) if len(kinds) == 1 else "incomplete",
-                          "未完成整批字段核对，不显示部分值。\n" + "\n".join(s for _,s in issues))
+                          "未完成整批字段核对，不显示部分值。\n" + "\n".join(lines))
     # Compare raw typed tokens only within the workbook-only owner action.
     # 1, 1.0 and a boolean encoded as 1 are not the same raw typed record.
     if any(kind != "text" for _, _, _, kind in confirmed):

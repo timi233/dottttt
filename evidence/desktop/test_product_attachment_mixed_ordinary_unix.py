@@ -1068,7 +1068,16 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         if mode == "typed-sibling":
             from test_attachment_typed_field import typed_row
             table += typed_row(5, "点验数量", "n", "932.4") + typed_row(8, "启用", "b", "1")
-        if mode == "word-table":
+        if mode == "diagnostic":
+            # The complete stored task has an incomplete exact field, not a
+            # fabricated agreement. On-demand inspection should show how to
+            # correct it without persisting new prose or showing any value.
+            self.question = '这三份附件的「交接编号」是什么？'
+            self.ordinary_mode = "literal-fields"
+            table = table.replace("交接编号", "备用编号")
+            word_raw = document("原交接编号：Hazel-63", "交接编号：Cypress-83",
+                                "地区：水桥", "交接编号：Spruce-96")
+        elif mode == "word-table":
             from test_word_table_offline_field import stock_table
             word_raw = stock_table((("字段","值"),("地区","水桥"),("交接编号","Hazel-63")))
         else:
@@ -1137,7 +1146,27 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             else:
                 if "本机原文字段核对 · 未调用模型" not in text:
                     return False
-                if mode=="missing":
+                if mode == "diagnostic":
+                    self.assertIn("不显示部分值",text)
+                    positions = ('附件 1 · "交接.txt" · 第 2 行',
+                                 '附件 2 · "交接.docx"：字段出现 2 次',
+                                 '正文第 2 段', '正文第 4 段',
+                                 '附件 3 · "工作表.xlsx"：在受支持的字段记录中未找到')
+                    for piece in positions:
+                        self.assertIn(piece,text)
+                    offsets = [text.index(piece) for piece in positions]
+                    self.assertEqual(offsets, sorted(offsets))
+                    for piece in ("Hazel-63", "Cypress-83", "Spruce-96", "水桥",
+                                  "正文第 1 段", "正文第 3 段", "字段 A2 / 值 B2"):
+                        self.assertNotIn(piece,text)
+                    # The canonical stored report and its integrity receipt
+                    # cannot be silently upgraded by on-demand inspection.
+                    self.assertEqual(self.ordinary_result["text"],
+                        '未完成整批字段核对，不显示部分值。\n'
+                        '附件 2 · "交接.docx"：字段出现 2 次，未选择其中一条。\n'
+                        '附件 3 · "工作表.xlsx"：在受支持的字段记录中未找到这个完整字段名。\n'
+                        '原文核对未调用模型。')
+                elif mode=="missing":
                     self.assertIn("不显示部分值",text)
                     self.assertNotIn("Hazel-63",text)
                     self.assertIn("附件 2",text)
@@ -1202,6 +1231,22 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                    lambda app:field(app,"check"),result,reopen_empty)
         self.assertEqual(self.reads,[(False,self.task)])
         self.assertEqual((self.posts(),self.attempts()),([],[]))
+        if mode == "diagnostic":
+            # Verify the ordinary result still has the same sealed bytes
+            # after a cold start. The richer inspection is not replayed.
+            def activate(app):
+                if app.chat_id != self.thread:
+                    app.activate(self.thread)
+                    return False
+                return True
+            def no_replay(app):
+                if not app._product_attachment_entry.field_button.winfo_viewable():
+                    return False
+                self.assertNotIn("本机原文字段核对", app.attachment_card.get("1.0","end-1c"))
+                self.assertEqual(self.reads,[(False,self.task)])
+                return True
+            self.drive(activate,self.history,no_replay,lambda app:field(app,"check"),result)
+            self.assertEqual(self.reads,[(False,self.task)]*2)
         with closing(sqlite3.connect(self.db)) as db:
             if mode == "windows-text":
                 self.assertEqual(db.execute("SELECT content, digest FROM files WHERE filename='交接.txt'").fetchone(),
@@ -1227,6 +1272,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_local_field_action_missing_word_never_exposes_sibling_values(self):
         self.check_offline_field_action("missing")
+
+    def test_offline_field_action_incomplete_mixed_batch_has_actionable_locations(self):
+        self.check_offline_field_action("diagnostic")
 
     def test_local_field_action_changed_bytes_rejected(self):
         self.check_offline_field_action("corrupt")
@@ -1299,6 +1347,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 self.assertIn(f'附件 {n} · "交接表.xlsx"',text)
                 self.assertIn("未找到" if mode=="missing" else "出现 2 次",text)
                 self.assertNotIn(value,text)
+                if mode == "duplicate":
+                    for piece in ('附件 1 · "交接表.xlsx" · 工作表 "项目"，字段 A3 / 值 B3',
+                                  '附件 2 · "交接表.xlsx" · 工作表 "项目"，字段 A4 / 值 B4',
+                                  '工作表 "项目"，字段 A5 / 值 B5',
+                                  '工作表 "记录"，字段 A22 / 值 B22'):
+                        self.assertIn(piece,text)
             elif mode == "typed-different":
                 self.assertIn("原始类型或字面值不同", text)
                 self.assertIn("不判断数值等价", text)

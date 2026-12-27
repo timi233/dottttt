@@ -82,12 +82,17 @@ export function mountEnrolledHistory(origin,isPaired) {
   const eligible=()=>isPaired() === true && !document.hidden;
   const active=op=>owner === op && !op.signal.aborted && eligible();
 
-  function close(message=IDLE) {
+  function close(message=IDLE,restoreFocus=true) {
+    // A revoke/expiry scrubs this region even during keyboard reading.
+    // Return only its own focus to the remaining explicit check action.
+    const follow=restoreFocus && !list.hidden && list.contains(document.activeElement)
+      && eligible() && document.hasFocus() && !button.disabled;
     const old=owner;owner=null;old?.abort();
     clearTimeout(timer);clearTimeout(expiry);
     list.replaceChildren();list.hidden=true;
     button.textContent='查看最近对话';button.setAttribute('aria-expanded','false');
     status.textContent=message;
+    if (follow) button.focus();
   }
   function paint() {
     const shown=eligible();
@@ -143,7 +148,7 @@ export function mountEnrolledHistory(origin,isPaired) {
         item.appendChild(document.createElement('p')).textContent=row.text;
         return item;
       });
-      list.replaceChildren(...nodes);list.hidden=false;
+      list.replaceChildren(...nodes);list.hidden=false;list.scrollTop=0;
       button.textContent='收起记录';button.setAttribute('aria-expanded','true');
       status.textContent='电脑授权的最近 '+rows.length+' 条文字。收起、后台切换或授权失效时清除。';
       delete grant.proof; // Neither opaque read proof nor reply body is retained by recheck.
@@ -155,7 +160,7 @@ export function mountEnrolledHistory(origin,isPaired) {
     if (owner) close(); else void open();
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)close();paint();});
-  window.addEventListener('pagehide',()=>close());
+  window.addEventListener('pagehide',()=>close(IDLE,false));
   window.addEventListener('offline',()=>close(UNAVAILABLE));
   paint();
   return {paint};

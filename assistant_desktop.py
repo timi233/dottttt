@@ -811,6 +811,34 @@ def _alert_source(row, followups, reminders=()):
     return None
 
 
+def _notice_plan_binding(snapshot, ident):
+    """Current read-only binding for an unread notice and its exact plan."""
+    if not isinstance(snapshot, dict) or not isinstance(ident, str) or not _TASK_ID.fullmatch(ident):
+        return None
+    epoch = snapshot.get("memory_create_epoch")
+    if not isinstance(epoch, str) or not _TASK_ID.fullmatch(epoch):
+        return None
+    alerts, followups, reminders = (snapshot.get(k) for k in ("alerts", "followups", "reminders"))
+    if any(not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows)
+           for rows in (alerts, followups, reminders)):
+        return None
+    hits = [row for row in alerts if row.get("id") == ident]
+    if len(hits) != 1:
+        return None
+    source = _alert_source(hits[0], followups, reminders)
+    if source is None or source[0] not in ("followup", "reminder"):
+        return None
+    kind, index = source
+    rows = followups if kind == "followup" else reminders
+    item = rows[index]
+    item_id = item.get("id")
+    if (not isinstance(item_id, str) or not _TASK_ID.fullmatch(item_id)
+            or sum(r.get("id") == item_id for r in rows) != 1
+            or (kind == "followup" and ("completed_at" not in item or item["completed_at"] is not None))):
+        return None
+    return epoch, kind, hits[0].copy(), item.copy()
+
+
 def _style_native_workspace(app, outer, top, side, conv, connection, status):
     """Style the ordinary light X11 shell only. Never replace a system theme.
 
@@ -1252,6 +1280,7 @@ class AssistantWindow:
         self.last_alerts = None
         self._alert_revision = 0
         self._alert_reader = None  # (intent token, exact binding, original text or None)
+        self._notice_plan_jump = None  # (intent token, current notice/plan binding)
         self._draft_create_revision = 0
         self._pending_draft_create = None  # (request ID, canonical original text), process memory only
         self._confirmed_draft_creates = {}  # exact receipts awaiting a matching overview
@@ -1298,6 +1327,9 @@ class AssistantWindow:
         self.threads.pack(fill="both", expand=True)
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
         self.threads.bind("<Control-f>", self.find_thread)
+        # Create after the existing list to preserve its earlier keyboard
+        # order; the separate entry itself is also reachable by Tab.
+        self.new_draft_button = ttk.Button(side, text="＋ 新草稿", width=0, command=self.start_new_draft)
         if root.tk.call("tk", "windowingsystem") == "aqua":
             self.threads.bind("<Command-f>", self.find_thread)
         self.chat_title = tk.StringVar(value="开始与本地助手对话")
@@ -1375,6 +1407,7 @@ class AssistantWindow:
         # A lost/unverified automatically created destination is not a safe
         # reason to create another chat. Only an explicit destination choice
         # can retire this page-memory gate.
+        self._explicit_unbound_draft = False
         self._first_offline_pending = None  # in-memory exact owner action, never auto-replayed
         self._first_offline_epoch_retired = False
         self._first_offline_abandoned = False
@@ -2827,6 +2860,14 @@ class AssistantWindow:
         self.send_button.configure(text="重试同一任务" if frozen else ("发送附件任务" if items else "发送"),
                                    state="disabled" if busy or first_pending else "normal")
         self.new_button.configure(state="disabled" if busy or (first_pending and self.chat_id is None) else "normal")
+        draft_available = self._unbound_entry_available()
+        self._show_attachment_widget(self.new_draft_button, draft_available,
+                                     fill="x", before=self.threads, pady=(3, 4))
+        self.new_draft_button.configure(
+            text=("核对草稿…" if self._first_offline_pending or self._auto_create_unconfirmed else
+                  "继续草稿" if self.typed.get(None) else "＋ 新草稿"),
+            state="disabled" if self.chat_id is None or busy or "retry-turn" in self.active
+                   or self._attachment_resume_dialog else "normal")
         identifier = self.chat_id
         separate = self._has_separate_attachment_context(identifier)
         pending = self.unacknowledged_turns.get(identifier)
@@ -3164,6 +3205,7 @@ class AssistantWindow:
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if (self.chat_id is None and self.thread_rows and not active_chat
+                    and not self._explicit_unbound_draft
                     and "create" not in self.active and not self._auto_create_unconfirmed and self._first_offline_pending is None
                     and not self.compose.get("1.0", "end-1c")):
                 # Do not let a broad list preempt an unbound first draft, or
@@ -3317,6 +3359,9 @@ class AssistantWindow:
                     value += "\n\n撤回结果待核对。核对只读取提醒记录，不会再次撤回。"
         if key == "alerts":
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
+            jump = self._notice_plan_jump
+            if jump and (not row or _notice_plan_binding(self.snapshot, row_id(row)) != jump[1]):
+                self._notice_plan_jump = jump = None
             reader = self._alert_reader
             if reader and source not in (("chat", reader[1]), ("file-watch", reader[1])):
                 self._alert_reader = reader = None
@@ -3329,7 +3374,9 @@ class AssistantWindow:
                     value += "\n\n" + ("正在核对变更回执…" if reader[2] is None else reader[2])
                 else:
                     value += "\n\n" + ("正在核对原消息…" if reader[2] is None else "原对话 · 你当时说\n" + reader[2])
-            self._open_alert_button.configure(text=label, state="normal" if source else "disabled")
+            if jump:
+                label = "正在核对来源…"
+            self._open_alert_button.configure(text=label, state="normal" if source and not jump else "disabled")
             self._sync_notice_attachment()
             if row is None and self.snapshot.get("alerts"):
                 box._focus_id = ""  # Remain unselected across subsequent polls.
@@ -3549,11 +3596,35 @@ class AssistantWindow:
             if identifier and identifier != self.chat_id:
                 self.activate(identifier)
 
-    def activate(self, identifier):
-        if not identifier:
+    def _unbound_entry_available(self):
+        # This is a client-only view, not another listener or grant. Show it
+        # in the ordinary offline workspace. If a prior draft or uncertain
+        # first send exists, retain its navigation even during disconnection.
+        return (self._explicit_unbound_draft or bool(self.typed.get(None)) or
+                self._first_offline_pending is not None or self._auto_create_unconfirmed or
+                (self._intro_snapshot_ok and self.snapshot.get("first_offline_turn_enabled") is True
+                 and self.snapshot.get("model_enabled") is False))
+
+    def start_new_draft(self):
+        if (self.chat_id is None or not self._unbound_entry_available()
+                or self.tabs.select() != str(self.chat_tab)
+                or {"create", "send", "retry-turn", "attach-read"} & self.active
+                or self._attachment_resume_dialog):
             return
-        self._auto_create_unconfirmed = False
-        self._first_offline_abandoned = False
+        self.activate(None, unbound=True)
+
+    def activate(self, identifier, *, unbound=False):
+        if unbound:
+            if identifier is not None or self.chat_id is None:
+                return
+            self._explicit_unbound_draft = True
+        elif not identifier:
+            return
+        else:
+            self._explicit_unbound_draft = False
+        # A selected existing conversation does not retire the uncertain
+        # unbound draft. Only its own verified recovery/explicit destination
+        # can retire that slot's guard; otherwise a return could resend it.
         changed_chat = identifier != self.chat_id
         if changed_chat:
             entry = getattr(self, "_ordinary_native_text", None)
@@ -3573,13 +3644,27 @@ class AssistantWindow:
         self.render_chat_proposal()
         if changed_chat:
             self.compose.delete("1.0", "end")
-            self.compose.insert("1.0", self.typed.get(identifier, ""))
+            self.compose.insert("1.0", (self.typed.pop(None, "") if unbound else
+                                         self.typed.get(identifier, "")))
             # The widget is reused for every conversation. Its undo/redo
             # stack includes programmatic deletes/inserts; retaining it lets
             # Ctrl+Z reveal another conversation's unsent draft here.
             self.compose.edit_reset()
         self._paint_chat_attachments()
         self.mark_thread()
+        if unbound:
+            self.history_number += 1
+            self.chat_title.set("新会话草稿 · 未绑定")
+            self.write_history([])
+            self.update_controls()
+            if self._first_offline_pending:
+                self.status.set("首发尚未核对；草稿保留。请核对原消息，不要重发。")
+            elif self._auto_create_unconfirmed:
+                self.status.set("此前的首发或新建仍未核对。请先查看历史，再明确选择会话。")
+            else:
+                self.status.set("新草稿仅在当前窗口保存；发送前没有新建会话。")
+            self.compose.focus_set()
+            return
         self.write_history([], empty="正在读取会话…")
         self.load_history(identifier)
         self.load_chat_proposals(identifier)
@@ -3908,6 +3993,10 @@ class AssistantWindow:
             title = "会话里的文字会显示在这里"
             body = ("用下方的「＋ 附件」把多份文件放进同一条任务。"
                     if self.snapshot.get("inline_attachments_enabled") is True else "可以在下方写第一条消息。")
+        elif self._explicit_unbound_draft:
+            title = "先写好这条消息"
+            body = ("这是一份未绑定的草稿。切换会话后仍可回来继续写；发送前不会新建本机会话。"
+                    + (" 当前离线模式，不生成模型回答。" if model is False else ""))
         elif model is False:
             offer_memory = isinstance(self.snapshot.get("memory"), list)
             title = "有什么偏好，希望助手记住？" if offer_memory else "先在本机记下想法"
@@ -4086,6 +4175,7 @@ class AssistantWindow:
                     rows = [confirmed_row, *(item for item in self.thread_rows if row_id(item) != identifier)]
                     self.snapshot = {**self.snapshot, "threads": rows}
                     self.refresh_thread_list(rows)
+                self._auto_create_unconfirmed = self._first_offline_abandoned = False
                 self.activate(identifier)
                 self.typed.pop(None, None)
                 if attach_after:
@@ -4311,11 +4401,10 @@ class AssistantWindow:
         if self._first_offline_pending is not req or not self._first_offline_epoch_retired:
             return
         self._first_offline_pending = None
-        if self.chat_id is None:
-            # Reuse the explicit destination gate. Unlike a failed old-style
-            # thread creation, we cannot say that this message was not sent.
-            self._auto_create_unconfirmed = True
-            self._first_offline_abandoned = True
+        # The guard belongs to the unbound draft even if another chat is
+        # currently selected. A later return must not resurrect a first POST.
+        self._auto_create_unconfirmed = True
+        self._first_offline_abandoned = True
         self.update_controls()
         self.status.set("已放下旧首发核对；消息仍未确认。请查看历史后再决定，未重发。原稿保留。")
 
@@ -4329,13 +4418,25 @@ class AssistantWindow:
         if (self.chat_id is None and self._attachment_selection_revision == req.visit
                 and not self.threads.curselection()):
             self.chat_id = req.thread
+            self._explicit_unbound_draft = False
             if self.compose.get("1.0", "end-1c") == req.raw:
                 self.compose.delete("1.0", "end")
             self.history_number += 1
             self.write_history(doc["messages"])
             self.load_tracked_turn(req.thread)
+        elif self.chat_id is None:
+            # The user has returned to the local slot in a newer visit.
+            # Confirming the old receipt must not steal that new selection.
+            if self.compose.get("1.0", "end-1c") == req.raw:
+                self.compose.delete("1.0", "end")
+                self.compose.edit_reset()
+            elif self.compose.get("1.0", "end-1c"):
+                self._auto_create_unconfirmed = self._first_offline_abandoned = True
+            self.status.set("已核对旧首发已保存；没有切换会话或重发。当前编辑保留。")
         elif self.typed.get(None) == req.raw:
             self.typed.pop(None, None)
+        elif self.typed.get(None):
+            self._auto_create_unconfirmed = self._first_offline_abandoned = True
         if self.chat_id == req.thread:
             saved = "已核对：这条离线消息已保存，没有调用模型。"
             self.status.set(saved)
@@ -4429,7 +4530,7 @@ class AssistantWindow:
         known_ids = set()
         if initial is None:
             if self._auto_create_unconfirmed:
-                self.status.set("旧首发仍可能已保存。请先查看历史；如需另发，请手动选择会话或明确新建。"
+                self.status.set("旧首发可能已保存。请先查看历史；如需另发，请明确新建会话。"
                                 if self._first_offline_abandoned else
                                 "尚未核对上一次新建会话，消息没有发送。请先复制当前输入，再手动选择会话或明确新建。")
                 return
@@ -5388,8 +5489,8 @@ class AssistantWindow:
             self.mutate("file-watch", {"action": "stop", "rule_id": active["rule_id"]})
 
     def _close_alert_reader(self):
-        if self._alert_reader is not None:
-            self._alert_reader = None
+        if self._alert_reader is not None or self._notice_plan_jump is not None:
+            self._alert_reader = self._notice_plan_jump = None
             self.panel_detail("alerts")
 
     def _open_receipt_reader(self, target, *, watch):
@@ -5479,16 +5580,64 @@ class AssistantWindow:
         if kind == "task":
             self._open_workbench_task(target)
             return
-        panel = "followups" if kind == "followup" else "reminders"
-        frame, _, box, _ = self.panels[panel]
-        self.tabs.select(frame)
-        box.selection_clear(0, "end")
-        box.selection_set(target)
-        box.activate(target)
-        box.selection_anchor(target)
-        box.see(target)
-        self.panel_detail(panel)
-        box.focus_set()
+        self._open_notice_plan()
+
+    def _open_notice_plan(self):
+        # The currently visible list may be stale after another local client
+        # completes a follow-up or dismisses its notice. Verify by reading;
+        # never apply a dashboard response over newer locally rendered rows.
+        notice = self.selected_record("alerts")
+        frame = self.panels["alerts"][0]
+        if not notice or self.tabs.select() != str(frame) or "change-alerts" in self.active:
+            return
+        binding = _notice_plan_binding(self.snapshot, row_id(notice))
+        if binding is None:
+            self.status.set("无法确认原通知或关联记录，未打开。请刷新通知后再试。")
+            return
+        if "alert-source-reader" in self.active:
+            self.status.set("上一条通知仍在核对，请稍后再点查看。")
+            return
+        token = object()
+        self._notice_plan_jump = (token, binding)
+        self.panel_detail("alerts")
+        focus = self.root.focus_get()
+        track_focus = focus is not None and str(focus).startswith(str(frame) + ".")
+
+        def resolved(snapshot):
+            if self._notice_plan_jump is None or self._notice_plan_jump[0] is not token:
+                if self.status.get() == "正在核对原通知和关联记录…":
+                    self.status.set("已停止本次来源核对，未切换。")
+                return
+            self._notice_plan_jump = None
+            if (self.tabs.select() != str(frame) or "change-alerts" in self.active
+                    or (track_focus and self.root.focus_get() != focus)):
+                self.panel_detail("alerts")
+                if self.status.get() == "正在核对原通知和关联记录…":
+                    self.status.set("已停止本次来源核对，未切换。")
+                return
+            current = self.selected_record("alerts")
+            self.panel_detail("alerts")
+            if (not current or _notice_plan_binding(self.snapshot, row_id(current)) != binding
+                    or _notice_plan_binding(snapshot, row_id(current)) != binding):
+                self.status.set("无法确认原通知或关联记录，未打开。请刷新通知后再试。")
+                return
+            # The row may have moved as a new notice arrived. Resolve the
+            # validated binding in the current displayed list, not an old index.
+            kind, index = _alert_source(current, self.snapshot["followups"], self.snapshot["reminders"])
+            panel = "followups" if kind == "followup" else "reminders"
+            destination, _, box, _ = self.panels[panel]
+            self.tabs.select(destination)
+            box.selection_clear(0, "end")
+            box.selection_set(index)
+            box.activate(index)
+            box.selection_anchor(index)
+            box.see(index)
+            self.panel_detail(panel)
+            box.focus_set()
+            self.status.set("已定位原记录。通知仍未读。")
+
+        self.run("alert-source-reader", lambda: self.api.request(BASE),
+                 resolved, on_error=lambda _: resolved(None), notice="正在核对原通知和关联记录…")
 
     def _open_workbench_task(self, task_id):
         url = f"http://127.0.0.1:{self.api.port}/#task={task_id}"

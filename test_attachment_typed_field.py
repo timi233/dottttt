@@ -124,6 +124,51 @@ class MixedField(TestCase):
         self.assertIn("附件 3",res.owner_text)
         self.assertNotIn(VALUE,res.owner_text)
 
+    def test_fresh_inspection_only_locations_bounded_no_partial_and_no_receipt_change(self):
+        key = "Index leaf"
+        word_data = word("Former Index leaf: Delta-730", *(
+            key+": Wax-"+str(i) for i in range(10,20)))
+        rows = (txt(key+": Delta-730"), word_data, book(cols(9,key,"TBD")))
+        def inspect(items, pins=None):
+            return check_typed_field(key, items, sealed_manifest=(tuple((n,h) for n,_,h in items)
+                                     if pins is None else pins), diagnostic_locations=True)
+        canonical = check(rows, key)
+        self.assertEqual(canonical.owner_text,
+                        '未完成整批字段核对，不显示部分值。\n'
+                        '附件 2 · "交接.docx"：字段出现 10 次，未选择其中一条。\n'
+                        '附件 3 · "清单.xlsx" · 工作表 "项目"，字段 A9 / 值 B9：值为空、占位或不符合文字限制。')
+        local = inspect(rows)
+        self.assertEqual(local.kind,canonical.kind)
+        self.assertIn('附件 1 · "盘点.txt" · 第 1 行',local.owner_text)
+        self.assertIn("字段出现 10 次",local.owner_text)
+        self.assertIn("另有 6 处未列出",local.owner_text)
+        for pos in range(2,6):
+            self.assertIn(f"正文第 {pos} 段",local.owner_text)
+        for pos in (1,*range(6,12)):
+            self.assertNotIn(f"正文第 {pos} 段",local.owner_text)
+        self.assertIn("字段 A9 / 值 B9",local.owner_text)
+        for value in ("Delta-730","Wax-","TBD","Former Index leaf"):
+            self.assertNotIn(value,local.owner_text)
+        self.assertEqual(check(rows,key),canonical)
+        # Unknown originals/layout or unsupported mixed cell type must never
+        # be upgraded to a partial location/value result.
+        for replacement in (book(typed_row(9,key,"b","1")),
+                            word(key+": Delta-730","unstructured trailing paragraph")):
+            bad = (rows[0],rows[1],replacement)
+            self.assertEqual(inspect(bad),check(bad,key))
+            # Both ambiguity and an unsupported source exist, so the
+            # unchanged canonical overall kind is incomplete.
+            self.assertEqual(inspect(bad).kind,"incomplete")
+            self.assertNotIn("第 1 行",inspect(bad).owner_text)
+            self.assertNotIn("Delta-730",inspect(bad).owner_text)
+        pins = tuple((n,h) for n,_,h in rows)
+        tampered = rows[:2] + (book(cols(9,key,"Delta-730")),)
+        self.assertEqual(inspect(tampered,pins=pins).kind,"unavailable")
+        self.assertNotIn("Delta-730",inspect(tampered,pins=pins).owner_text)
+        for end in ("Delta-730","Delta-731"):
+            full = (rows[0],word(key+": Delta-730"),book(cols(9,key,end)))
+            self.assertEqual(inspect(full),check(full,key))
+
     def test_empty_placeholder_padding_not_zero_or_omission(self):
         for source in (word(KEY+"："), book(cols(2,KEY,None)), book(cols(2,KEY,"TBD")),
                        book(cols(2,KEY," 031 ")), word(KEY+": "+("V"*257))):

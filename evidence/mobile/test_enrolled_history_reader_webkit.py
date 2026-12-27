@@ -2,7 +2,7 @@
 isolated mTLS, and synthetic SQLite. No relay, model, browser proxy or phone.
 """
 from contextlib import ExitStack
-from ctypes import CDLL,c_void_p
+from ctypes import CDLL,c_char_p,c_int,c_ulong,c_void_p
 import json
 from threading import Lock
 from time import time
@@ -34,6 +34,101 @@ class EnrolledHistory(unittest.TestCase):
         self.listener_handle=self.open_listener(presenter_confirmed=True,history_confirmed=True)
         self.assertIsNotNone(self.listener_handle)
         self.addCleanup(self.listener_handle.close)
+
+    def test_long_reader_revoke_recovers_action_without_moving_other_focus(self):
+        # A long reviewed snapshot on a small phone is scrolled with real
+        # keyboard navigation. Revoking while the owner reads removes that
+        # named region; its keyboard focus must land on the remaining action.
+        before=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock:seen.append(request["raw_target"])
+            return before(**request)
+        def count(route):
+            with lock:return seen.count(route)
+        for i in range(3):
+            result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+                {"id":str(uuid4()),"text":str(i)+" "+("这是较长的合成对话，仅用于阅读。 " * 25)})
+            self.assertEqual(result["turn"]["state"],"complete")
+        self.assistant.append(self.other["id"],"user","另一个会话，永远不会显示")
+        original=[self.assistant.history(t["id"]) for t in (self.selected,self.other)]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=fixture.EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                                   self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","enrolled page")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start")
+            b.expect("!document.querySelector('#compare').hidden","actual comparison")
+            shown=self.pairer.pending_comparison()
+            self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem")
+            b.expect("!document.querySelector('#enrolled-history').hidden","paired history entry")
+            self.wall[0]=int(time())
+            scope=self.select(duration=90)
+            def grant():
+                shown=self.owner.history_review(scope)
+                self.assertIsNotNone(shown)
+                result=self.owner.grant_history(shown,confirmed=True)
+                self.assertIsNotNone(result)
+                return result
+
+            x11,xt=CDLL('libX11.so.6'),CDLL('libXtst.so.6')
+            d=bind(x11,'XOpenDisplay',c_void_p,c_char_p)(None)
+            self.assertTrue(d)
+            stack.callback(bind(x11,'XCloseDisplay',c_int,c_void_p),d)
+            key=bind(x11,'XKeysymToKeycode',c_int,c_void_p,c_ulong)(d,0xff56)
+            press=bind(xt,'XTestFakeKeyEvent',c_int,c_void_p,c_int,c_int,c_ulong)
+            sync=bind(x11,'XSync',c_int,c_void_p,c_int)
+            def page_down():
+                self.assertTrue(press(d,key,1,0) and press(d,key,0,0))
+                sync(d,0)
+            for reading in (True,False):
+                history=grant()
+                b.activate("#history-action")
+                b.expect("!"+ITEM+".hidden&&"+ITEM+".scrollHeight>"+ITEM+".clientHeight&&"+
+                         ITEM+".children.length===6","six long, reviewed rows visible")
+                b.tab()
+                b.expect("document.activeElement==="+ITEM,"real Tab visits the scrolling history")
+                # Real XTest PageDown, not a synthetic scroll or focus event.
+                page_down()
+                b.expect(ITEM+".scrollTop>0","actual PageDown traverses long history")
+                b.spin(.35);b.act("window.readingOffset="+ITEM+".scrollTop;window.readingNode="+ITEM+".firstChild")
+                probes=count(BOOT)
+                b.spin(2.05)
+                b.expect(ITEM+".scrollTop===readingOffset&&"+ITEM+".firstChild===readingNode",
+                         "same-grant metadata poll changed reading position or DOM")
+                self.assertGreater(count(BOOT),probes)
+
+                if not reading:
+                    b.tab();b.expect("document.activeElement.id==='exit'","person moved to Exit")
+                seen_reads=count(READ)
+                self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+                b.expect(ITEM+".hidden&&!"+ITEM+".textContent","actual revoke scrubs text")
+                b.expect("document.activeElement.id==="+json.dumps("history-action" if reading else "exit"),
+                         "revocation lost reader focus or stole unrelated focus")
+                self.assertEqual(count(READ),seen_reads,"focus restoration must not request a body")
+                # A renewed grant by itself still does not open reading again.
+                if reading:
+                    result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+                        {"id":str(uuid4()),"text":"新一次已审阅的合成记录"+"访问历史时会看到这一条。" * 18})
+                    self.assertEqual(result["turn"]["state"],"complete")
+                    original[0]=self.assistant.history(self.selected["id"])
+                    next_grant=grant()
+                    b.spin(.25);self.assertEqual(count(READ),seen_reads)
+                    b.enter()
+                    b.expect("!"+ITEM+".hidden","explicit Enter opens renewed grant")
+                    b.expect(ITEM+".scrollTop===0&&"+ITEM+".textContent.includes('新一次已审阅的合成记录')&&!"
+                             +ITEM+".querySelector('p').textContent.startsWith('0 ')",
+                             "newly reviewed body still opened at old scroll offset or old first item")
+                    self.assertTrue(self.owner.revoke_history(next_grant,confirmed=True))
+                    b.expect(ITEM+".hidden","second read scrubbed")
+                    self.assertEqual(count(READ),seen_reads+1)
+            self.assertEqual(count(READ),3)
+            with lock:self.assertEqual(set(seen),{CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE,BOOT,READ})
+            self.assertEqual([self.assistant.history(t["id"]) for t in (self.selected,self.other)],original)
 
     def test_direct_paired_reader_freeze_and_revoke(self):
         before=self.pairer._reply

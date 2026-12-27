@@ -471,12 +471,15 @@ class InstalledWindow(AssistantWindow):
         if dialog is not None:
             dialog.close()
 
-    def activate(self, identifier):
-        if identifier and identifier != self.chat_id:
+    def activate(self, identifier, *, unbound=False):
+        if (identifier or unbound) and identifier != self.chat_id:
             self._phone_setup_generation += 1
             if self._outbound_ui is not None:
                 self._outbound_ui.selection_changed()
-        super().activate(identifier)
+        if unbound:
+            super().activate(identifier, unbound=True)
+        else:
+            super().activate(identifier)
         if self._phone_setup_dialog is not None:
             self._phone_setup_dialog.refresh_scope()
         pairing = getattr(self, "_mobile_dialog", None)
