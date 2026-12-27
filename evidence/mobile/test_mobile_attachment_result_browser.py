@@ -146,19 +146,38 @@ class SamePairedConversationResult(TestCase):
         from evidence.browser.test_chat_attachment_batches_browser import service
         with service(self.db, "") as (port, _), closing(context.browser.new_context()) as desktop:
             tab = desktop.new_page()
-            tab.goto(f"http://127.0.0.1:{port}/assistant")
-            tab.get_by_role("link", name="多附件工作台", exact=False).click()
-            tab.locator("#list").get_by_role("button", name=panel.mounted.COMMAND, exact=False).click()
-            tab.locator("#hashes summary").click()
-            for file in panel.PICKED:
-                tab.get_by_role("button", name="查看原文：" + file["name"], exact=True).click()
-                expect(tab.locator("#sourceBody")).to_have_text(file["buffer"].decode(), use_inner_text=False)
-            with tab.expect_download() as saved:
-                tab.get_by_role("link", name="下载结果与来源（Markdown）", exact=True).click()
-            self.assertEqual(saved.value.suggested_filename, "workbench-result.md")
-            exported = saved.value.path().read_text(encoding="utf-8")
-            self.assertTrue(all(file["name"] in exported for file in panel.PICKED))
-            self.assertIn("本地-003", exported)
+            origin = f"http://127.0.0.1:{port}"
+            tab.goto(origin + "/assistant")
+            # The workbench opens in a separate, opener-free tab so that a
+            # user's chat and drafts stay on their original page.
+            # The fresh context owns just this chat; capture its new page
+            # even when rel=noopener disconnects the browser's popup opener.
+            deadline = monotonic() + 30
+            with desktop.expect_page(timeout=30_000) as opened:
+                tab.get_by_role("link", name="多附件工作台", exact=False).click()
+            workbench = opened.value
+            try:
+                remaining = (deadline - monotonic()) * 1000
+                self.assertGreater(remaining, 0, "workbench page missed its original navigation budget")
+                workbench.wait_for_url(origin + "/", wait_until="domcontentloaded", timeout=remaining)
+                self.assertEqual(workbench.url, origin + "/")
+                self.assertTrue(workbench.evaluate("window.opener === null"))
+                self.assertEqual(tab.url, origin + "/assistant")
+                expect(tab.locator("#chat")).to_be_visible()
+                workbench.locator("#list").get_by_role("button", name=panel.mounted.COMMAND, exact=False).click()
+                workbench.locator("#hashes summary").click()
+                for file in panel.PICKED:
+                    workbench.get_by_role("button", name="查看原文：" + file["name"], exact=True).click()
+                    expect(workbench.locator("#sourceBody")).to_have_text(file["buffer"].decode(), use_inner_text=False)
+                with workbench.expect_download() as saved:
+                    workbench.get_by_role("link", name="下载结果与来源（Markdown）", exact=True).click()
+                self.assertEqual(saved.value.suggested_filename, "workbench-result.md")
+                exported = saved.value.path().read_text(encoding="utf-8")
+                self.assertTrue(all(file["name"] in exported for file in panel.PICKED))
+                self.assertIn("本地-003", exported)
+                self.assertEqual(tab.url, origin + "/assistant")
+            finally:
+                workbench.close()
 
     def test_390_revoke_between_native_read_and_reply_then_fresh_regrant_and_revoke(self):
         task = self.task()

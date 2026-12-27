@@ -45,8 +45,9 @@ class FollowupCreate(DashboardPollWebKit):
         raw=f"sessionStorage.getItem({json.dumps(KEY)})"
         digest=sha256(json.dumps(["followups",row["text"],row["next_step"],row["due_at"]],
                                  ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
-        self.b.expect(f"!!{raw}&&Object.keys(JSON.parse({raw})).sort().join(',')==='digest,id,kind'&&"
+        self.b.expect(f"!!{raw}&&Object.keys(JSON.parse({raw})).sort().join(',')==='digest,epoch,id,kind'&&"
                       f"JSON.parse({raw}).id==={json.dumps(row['id'])}&&JSON.parse({raw}).kind==='followups'&&"
+                      f"JSON.parse({raw}).epoch===state.memory_create_epoch&&"
                       f"JSON.parse({raw}).digest==={json.dumps(digest)}&&!{raw}.includes({json.dumps(row['text'])})&&"
                       f"!{raw}.includes({json.dumps(row['next_step'])})&&"
                       "!document.querySelector('#followupReviewPending').hidden","not a minimal exact tab pointer")
@@ -164,7 +165,7 @@ class FollowupCreate(DashboardPollWebKit):
             stale=None;self.poll()
             self.b.expect("!document.querySelector('#listSyncStatus').textContent","matching pair failed to settle")
             self.terminal_cards(f,plan,sibling,original_alert,sibling_alert)
-        self.assertEqual(reads,[ROUTE+"/"+f["id"]]*4)
+        self.assertEqual(reads,[(ROUTE+"/"+f["id"]+"/epoch/"+self.srv.assistant._memory_create_epoch)]*4)
         self.assertEqual(len(writes),1)
         self.assertEqual(self.srv.assistant.store.followup_receipt(f["id"]),terminal)
         self.assertEqual(self.srv.assistant.store.alerts(),[sibling_alert])
@@ -197,7 +198,7 @@ class FollowupCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#notice').textContent.includes('跟进已记录')&&"
                           "!document.querySelector('#followupForm button').disabled","new identical untimed form not saved")
         first,second=writes
-        self.assertEqual(reads,[ROUTE+"/"+f["id"]])
+        self.assertEqual(reads,[ROUTE+"/"+f["id"]+"/epoch/"+self.srv.assistant._memory_create_epoch])
         self.assertNotEqual(first["followup"]["id"],second["followup"]["id"])
         self.assertIsNone(second["reminder"])
         self.assertEqual(self.srv.assistant.store.reminders(),[])
@@ -235,7 +236,7 @@ class FollowupCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#notice').textContent.includes('跟进已记录')","new explicit create failed")
         first,second=writes;self.assertNotEqual(first["request_id"],second["request_id"])
         self.assertEqual({k:v for k,v in first.items() if k!="request_id"},{k:v for k,v in second.items() if k!="request_id"})
-        self.assertEqual(reads,[ROUTE+"/"+first["request_id"]])
+        self.assertEqual(reads,[ROUTE+"/"+first["request_id"]+"/epoch/"+self.srv.assistant._memory_create_epoch])
         self.assertEqual(len(self.srv.assistant.store.followups()),1)
         self.assertEqual(len(self.srv.assistant.store.reminders()),1)
 

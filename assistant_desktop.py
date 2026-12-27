@@ -271,11 +271,80 @@ def attachment_history_rows(payload):
 
 
 @dataclass(frozen=True, repr=False)
+class _MixedXlsxCitation:
+    slot: int
+    filename: str
+    digest: str
+    sheet: str
+    address: str
+    value: str
+
+
+def _mixed_numeric_xlsx_citations(answer, manifest, instruction):
+    """Discover a positive report's exact cell, not an authority to read it."""
+    from attachment_numeric_comparison import CountTotal, NumericComparison
+    suffixes = {Path(row["filename"]).suffix.lower() for row in manifest}
+    if (not 2 <= len(manifest) <= 8 or ".xlsx" not in suffixes or len(suffixes) < 2
+            or not suffixes <= {".txt", ".docx", ".xlsx"} or type(instruction) is not str):
+        return ()
+    head, *lines = answer.split("\n")
+    try:
+        intent = NumericComparison.parse(instruction)
+    except ValueError:
+        return ()
+    if type(intent) is CountTotal:
+        if (not head.startswith(f"「{intent.field}」合计：")
+                or not answer.endswith("只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。")):
+            return ()
+    elif type(intent) is NumericComparison:
+        edge = "最高" if intent.highest else "最低"
+        if (not head.startswith(f"「{intent.field}」{edge}原文数值")
+                or not answer.endswith("仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。")):
+            return ()
+    else:
+        return ()
+    if intent.source_count not in (None, len(manifest)):
+        return ()
+    out = []
+    for slot, item in enumerate(manifest, 1):
+        name = item["filename"]
+        if Path(name).suffix.lower() != ".xlsx":
+            continue
+        prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · 工作表 "
+        matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+        if len(matches) != 1:
+            continue
+        token = r'"(?:[^"\\]|\\.)*"'
+        pattern = "(" + token + r")，字段 A([1-9][0-9]{0,6}) / 值 B\2：「" + re.escape(intent.field) + r"」 = (" + token + ")"
+        match = re.fullmatch(pattern, matches[0])
+        if match is None or int(match[2]) > 1048576:
+            continue
+        sheet_literal, row, value_literal = match.groups()
+        try:
+            sheet, value = json.loads(sheet_literal), json.loads(value_literal)
+        except (ValueError, RecursionError):
+            continue
+        if (type(sheet) is not str or not 1 <= len(sheet) <= 62 or not sheet.isprintable()
+                or _unsafe(sheet) or type(value) is not str or not value or not value.isprintable()
+                or _unsafe(value) or value != value.strip() or len(value.encode("utf-8")) > 256
+                or json.dumps(sheet, ensure_ascii=False) != sheet_literal
+                or json.dumps(value, ensure_ascii=False) != value_literal):
+            continue
+        out.append(_MixedXlsxCitation(slot, name, item["sha256"], sheet, "B" + row, value))
+    return tuple(out)
+
+
+@dataclass(frozen=True, repr=False)
 class _AttachmentDetail:
     text: str
     word_pair: bool
     tables: tuple = ()
     manifest: tuple = ()
+    cells: tuple = ()
+
+    @property
+    def citations(self):
+        return tuple(sorted(self.tables + self.cells, key=lambda c: c.slot))
 
 
 def _read_attachment_detail(api, thread, task):
@@ -327,8 +396,10 @@ def _read_attachment_detail(api, thread, task):
     word_pair = any(row["task_id"] == task and row.get("word_pair") is True for row in links["tasks"])
     tables = (_word_table_citations(answer, manifest, doc.get("instruction"))
               if result["mode"] == "literal-fields" else ())
+    cells = (_mixed_numeric_xlsx_citations(answer, manifest, doc.get("instruction"))
+             if result["mode"] == "literal-fields" else ())
     return _AttachmentDetail(text, word_pair, tables,
-                             tuple((item["filename"], item["sha256"]) for item in manifest))
+                             tuple((item["filename"], item["sha256"]) for item in manifest), cells)
 
 
 def _read_word_table_source(api, thread, task, detail, citation):
@@ -341,6 +412,24 @@ def _read_word_table_source(api, thread, task, detail, citation):
     if _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
     return text
+
+
+def _read_mixed_xlsx_source(api, thread, task, detail, citation):
+    issue = "未能核对当前 Excel 引用值，未显示原文。"
+    if citation not in detail.cells or _read_attachment_detail(api, thread, task) != detail:
+        raise ClientError(issue)
+    path = api.path(task) + f"/sources/{citation.slot - 1}/cell"
+    record = api.request(path, {"sheet": citation.sheet, "cell": citation.address}, source_preview=True)
+    expected = {"kind": "xlsx-cell", "task_id": task, "attachment": citation.slot,
+                "filename": citation.filename, "sha256": citation.digest, "sheet": citation.sheet,
+                "cell": citation.address, "value": citation.value}
+    if (type(record) is not dict or type(record.get("attachment")) is not int or record != expected
+            or _read_attachment_detail(api, thread, task) != detail):
+        raise ClientError(issue)
+    location = f"{citation.sheet}!{citation.address}"
+    return (f"附件 {citation.slot} · {citation.filename}\n"
+            f"已核对原始文件 SHA-256；仅显示 {location} 的常量原值，不是 Excel 排版，不计算公式。\n"
+            f"{location}：{citation.value}\n\nSHA-256：{citation.digest}")
 
 
 def read_attachment_card(api, thread, task):
@@ -2569,11 +2658,8 @@ class AssistantWindow:
     def _current_table_card(self, context):
         if context is None or self.attachment_table_context is not context:
             return False
-        thread, task, revision, _ = context
-        return (self.chat_id == thread and self.attachment_history_open
-                and self.attachment_card_revision == revision
-                and 0 <= self.attachment_choice.current() < len(self.attachment_history_rows)
-                and self.attachment_history_rows[self.attachment_choice.current()] == (task, "complete"))
+        return (self._current_attachment_card(context)
+                and self._thread_visit_current(context[0], self._attachment_selection_revision))
 
     def _refresh_table_controls(self):
         context = self.attachment_table_context
@@ -2582,7 +2668,11 @@ class AssistantWindow:
             return
         self._show_attachment_widget(self.attachment_table_actions, True, fill="x")
         key = ("attachment-table", *context[:2])
-        self.attachment_table_read.configure(state="disabled" if key in self.active else "normal")
+        index = self._attachment_table_selected
+        citations = context[3].citations
+        xlsx = 0 <= index < len(citations) and isinstance(citations[index], _MixedXlsxCitation)
+        self.attachment_table_read.configure(text="核对 Excel 引用值" if xlsx else "核对 Word 表格原文",
+                                             state="disabled" if key in self.active else "normal")
 
     def _clear_attachment_table(self):
         self.attachment_table_context = None
@@ -2595,12 +2685,13 @@ class AssistantWindow:
 
     def _set_attachment_tables(self, context):
         self.attachment_table_context = context
-        tables = context[3].tables
+        citations = context[3].citations
         self.attachment_table_choice.configure(values=tuple(
-            f"附件 {c.slot} · 第 {c.table} 表 / 第 {c.row} 行" for c in tables))
+            f"附件 {c.slot} · {c.sheet}!{c.address}" if isinstance(c, _MixedXlsxCitation)
+            else f"附件 {c.slot} · 第 {c.table} 表 / 第 {c.row} 行" for c in citations))
         self.attachment_table_choice.current(0)
         self._attachment_table_selected = 0
-        if len(tables) > 1:
+        if len(citations) > 1 or context[3].cells:
             self.attachment_table_choice.grid(row=0, column=0, sticky="ew")
             self.attachment_table_read.grid_configure(row=0, column=1, sticky="w", padx=(4, 0))
         else:
@@ -2616,11 +2707,16 @@ class AssistantWindow:
         self._attachment_table_revision += 1
         self._attachment_table_visible = False
         self._card_text(context[3].text)
+        self._refresh_table_controls()
 
     def _invalid_attachment_table(self, context):
         if self._current_table_card(context):
+            citations = context[3].citations
+            index = self._attachment_table_selected
+            xlsx = 0 <= index < len(citations) and isinstance(citations[index], _MixedXlsxCitation)
+            label = "Excel 引用值" if xlsx else "Word 表格引用"
             self.reset_attachment_card()
-            self._card_text("未能核对当前 Word 表格引用，未显示原文。请重新查看结果。")
+            self._card_text(f"未能核对当前 {label}，未显示原文。请重新查看结果。")
 
     def open_attachment_table(self):
         context = self.attachment_table_context
@@ -2633,13 +2729,16 @@ class AssistantWindow:
             self.select_attachment_table()
             return
         key = ("attachment-table", thread, task)
-        if not 0 <= index < len(detail.tables) or key in self.active:
+        citations = detail.citations
+        if not 0 <= index < len(citations) or key in self.active:
             return
-        citation = detail.tables[index]
+        citation = citations[index]
+        xlsx = isinstance(citation, _MixedXlsxCitation)
+        read = _read_mixed_xlsx_source if xlsx else _read_word_table_source
         self._attachment_table_revision += 1
         selection = self._attachment_table_revision
         self._attachment_table_visible = False
-        self._card_text("正在核对本次 Word 表格引用…")
+        self._card_text("正在核对本次 Excel 引用值…" if xlsx else "正在核对本次 Word 表格引用…")
 
         def current():
             return (self._current_table_card(context) and selection == self._attachment_table_revision
@@ -2657,7 +2756,7 @@ class AssistantWindow:
             if current():
                 self._invalid_attachment_table(context)
 
-        self.run(key, lambda: _read_word_table_source(self.api, thread, task, detail, citation), show,
+        self.run(key, lambda: read(self.api, thread, task, detail, citation), show,
                  on_error=fail)
 
     def _current_attachment_card(self, context):
@@ -2811,8 +2910,8 @@ class AssistantWindow:
                     self._card_text(prefix + detail.text)
                     if detail.word_pair:
                         self.attachment_word_context = (thread, task, revision)
-                    if detail.tables:
-                        self._set_attachment_tables((thread, task, revision, detail))
+                    if detail.citations:
+                        self._set_attachment_tables(self._attachment_card_context)
                 else:
                     self._card_text(detail)
                 self._refresh_word_save_controls()

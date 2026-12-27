@@ -151,15 +151,59 @@ def _show(title, message, footnote="", *, location=None):
         root.update_idletasks()
         height = root.winfo_reqheight()
         available = max(1, screen_h - 48)  # Leave room for the window decorations.
-        if height > available:
+        if height > available or actions.winfo_reqwidth() > content_width:
             # Keep the decision reachable. Do not shorten the path or recovery
             # advice: all of it stays selectable and scrollable in one reader.
             actions.pack_forget()
             for child in body.winfo_children():
                 if child is not actions:
                     child.destroy()
-            for button in actions.winfo_children():
+            buttons = tuple(actions.winfo_children())
+            for button in buttons:
+                button.pack_forget()
                 button.configure(width=0)
+            root.update_idletasks()
+
+            # Measure the actual native theme/font requirements. A mapped
+            # button can still have half its label clipped on a narrow screen.
+            def natural_width():
+                return sum(w.winfo_reqwidth() for w in buttons) + (6 if first_run else 0)
+
+            def action_height(stacked):
+                heights = [w.winfo_reqheight() for w in buttons]
+                return sum(heights) + 6 if stacked else max(heights)
+
+            if natural_width() > content_width:
+                # Reclaim horizontal space before shortening any label.
+                width = max(width, min(560, screen_w - 16))
+                padding = min(padding, 8)
+                body.configure(padding=padding)
+                content_width = width - 2 * padding
+
+            minimum_reader = font.nametofont("TkDefaultFont").metrics("linespace") + 12
+            room = available - 2 * padding - 8 - minimum_reader
+            if first_run and (primary.winfo_reqwidth() > content_width or
+                    (natural_width() > content_width and action_height(True) > room)):
+                # Only when the full label/stack cannot coexist with a
+                # readable path. Preserve user font and explicit creation.
+                primary.configure(text="创建")
+                footnote += "创建后会打开小蛙。"
+                root.update_idletasks()
+            elif not first_run and cancel.winfo_reqwidth() > content_width:
+                cancel.configure(text="关闭")
+                root.update_idletasks()
+
+            stacked = first_run and natural_width() > content_width
+            if any(w.winfo_reqwidth() > content_width for w in buttons) or action_height(stacked) > room:
+                # No usable decision layout: don't display a clipped approval.
+                return None
+            if stacked:
+                cancel.pack(side="top", fill="x")
+                primary.pack(side="top", fill="x", pady=(6, 0))
+            else:
+                cancel.pack(side="left" if first_run else "right")
+                if first_run:
+                    primary.pack(side="right")
             actions.pack(side="bottom", fill="x", pady=(8, 0))
             pane = ttk.Frame(body)
             pane.pack(fill="both", expand=True)

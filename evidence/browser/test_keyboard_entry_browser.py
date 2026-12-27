@@ -1482,9 +1482,42 @@ class OrdinaryKeyboardBrowser(TestCase):
                 error.add_note(f"Explicit attach at failed gate: {at_deadline!r}; "
                                f"button dispatch={dispatch!r}; page errors={len(self.errors)}")
                 raise
+        # R84 deliberately keeps the owner chat and its unsent editor in the
+        # original tab. Exercise the same trusted keyboard action, then use
+        # the actual popup rather than loading its URL from the test.
+        raw = "  Synthetic unsent chat draft\nPreserve this  "
+        page.evaluate("""text => {
+            const editor = document.getElementById('prompt');
+            editor.value = text;
+            editor.dispatchEvent(new Event('input', {bubbles: true}));
+            editor.setSelectionRange(2, 6);
+            window.originalLinkedComposer = editor;
+        }""", raw)
         tab_to(page, linked)
-        page.keyboard.press("Enter")
-        expect(page.locator("#instruction")).to_have_text("Exact synthetic attachment")
+        owner_url = page.url
+        deadline = monotonic() + 5
+        # A noopener link can omit the opener on browser target metadata.
+        # Observe the actual new page in this isolated context regardless.
+        with page.context.expect_page(timeout=5000) as opened:
+            page.keyboard.press("Enter")
+        task_page = opened.value
+        self.assertIsNot(task_page, page)
+        task_page.on("pageerror", lambda error: self.errors.append(str(error)))
+        try:
+            remaining = (deadline - monotonic()) * 1000
+            self.assertGreater(remaining, 0, "exact task popup exhausted original instruction deadline")
+            expect(task_page.locator("#instruction")).to_have_text("Exact synthetic attachment", timeout=remaining)
+            self.assertEqual(task_page.url, self.url + "/#task=" + task)
+            self.assertTrue(task_page.evaluate("window.opener === null"))
+            self.assertEqual(page.url, owner_url)
+            expect(page.locator("#prompt")).to_have_value(raw)
+            self.assertEqual(page.evaluate("""() => {
+                const editor = document.getElementById('prompt');
+                return [editor === window.originalLinkedComposer, active, editor.selectionStart, editor.selectionEnd];
+            }"""), [True, thread, 2, 6])
+        finally:
+            task_page.close()
+        expect(linked).to_be_focused()
         self.assertEqual([r["task_id"] for r in self.api.request(BASE + "/threads/" + thread + "/task-links")["tasks"]], [task])
         self.assertFalse(self.errors)
 

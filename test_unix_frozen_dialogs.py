@@ -230,6 +230,87 @@ class NativeLaunchDialog(TestCase):
                     self.assertIs(self.drive(show, interact, setup=setup), action != "cancel")
                     self.assertEqual(list(Path(folder).iterdir()), [])
 
+    def test_narrow_large_type_keeps_full_decision_labels_and_reader_visible(self):
+        from tkinter import font, ttk
+        with TemporaryDirectory() as folder:
+            db = Path(folder).joinpath(*(["长合成路径0123"] * 18), "assistant.sqlite")
+            for width, height, size, approve in ((320, 310, 24, False),
+                                                  (360, 360, 28, True),
+                                                  (320, 310, 30, False)):
+                with self.subTest(width=width, height=height, size=size):
+                    def setup(root):
+                        ttk.Style(root)
+                        root.update_idletasks()
+                        root.tk.call("tk", "scaling", 2)
+                        for name in ("TkDefaultFont", "TkFixedFont", "TkHeadingFont"):
+                            font.nametofont(name, root=root).configure(size=size)
+                        root.winfo_screenwidth = lambda: width
+                        root.winfo_screenheight = lambda: height
+
+                    def interact(root, widgets):
+                        by_name = {w.winfo_name(): w for w in widgets}
+                        reader, cancel, create = (by_name[k] for k in ("launch_details", "cancel", "create"))
+                        self.assertLessEqual(root.winfo_rootx() + root.winfo_width(), width)
+                        self.assertLessEqual(root.winfo_rooty() + root.winfo_height(), height)
+                        for button in (cancel, create):
+                            self.assertTrue(button.winfo_viewable())
+                            # Being mapped alone is not evidence that Chinese
+                            # text/padding fit: compare actual Tk theme metrics.
+                            self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                            self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
+                            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(), width)
+                            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), height)
+                        self.assertEqual(cancel.cget("text"), "取消")
+                        self.assertIn(create.cget("text"), ("创建并打开", "创建"))
+                        self.assertEqual(str(cancel.cget("default")), "active")
+                        self.assertTrue(reader.winfo_viewable())
+                        self.assertGreaterEqual(reader.winfo_height(),
+                                                font.nametofont("TkDefaultFont", root=root).metrics("linespace") + 8)
+                        self.assertIn(str(db), reader.get("1.0", "end-1c"))
+                        self.assertLess(reader.yview()[1], 1)
+                        reader.focus_force()
+                        reader.event_generate("<End>")
+                        root.update_idletasks()
+                        self.assertEqual(reader.yview()[1], 1)
+                        reader.event_generate("<Home>")
+                        root.update_idletasks()
+                        self.assertEqual(reader.yview()[0], 0)
+                        if approve:
+                            for _ in range(8):
+                                if root.focus_get() == create:
+                                    break
+                                root.focus_get().event_generate("<Tab>")
+                            self.assertEqual(root.focus_get(), create)
+                            create.event_generate("<Return>")
+                        else:
+                            reader.event_generate("<Return>")  # Reader never approves.
+
+                    self.assertIs(self.drive(lambda: dialogs.confirm_new_workspace(db), interact,
+                                             setup=setup), approve)
+                    self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_impossible_native_decision_layout_refuses_instead_of_clip(self):
+        from tkinter import font, ttk
+        real_tk = tk.Tk
+
+        def tiny(*args, **kwargs):
+            root = real_tk(*args, **kwargs)
+            ttk.Style(root)
+            root.update_idletasks()
+            root.tk.call("tk", "scaling", 2)
+            for name in ("TkDefaultFont", "TkFixedFont", "TkHeadingFont"):
+                font.nametofont(name, root=root).configure(size=56)
+            root.winfo_screenwidth = lambda: 320
+            root.winfo_screenheight = lambda: 200
+            return root
+
+        # Only real native metrics determine refusal, before a decision UI
+        # could be mapped or a mainloop could accept anything.
+        with TemporaryDirectory() as folder, patch.object(tk, "Tk", side_effect=tiny), \
+                patch.object(real_tk, "deiconify", side_effect=AssertionError("clipped layout shown")):
+            self.assertIsNone(dialogs.confirm_new_workspace(Path(folder) / "assistant.sqlite"))
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_normal_long_workspace_path_is_readable_by_keyboard_before_decision(self):
         # Actual Tk path reader at ordinary desktop dimensions, not the
         # small-screen details fallback. No file creation even on approval.

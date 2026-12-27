@@ -29,6 +29,25 @@ def exercise(folder, mode):
     known = None
     phase = 0
     broken_overview = False
+    requested_focus = set()
+    key_events = []
+
+    def keyboard(app, step):
+        # X11 focus_force is not proof that a subsequent generated key has
+        # reached a mapped widget (notably while the window is first mapped).
+        # Wait in the existing polling deadline, then dispatch exactly once.
+        if step not in requested_focus:
+            if not app.compose.winfo_viewable():
+                return False
+            app.compose.focus_force()
+            requested_focus.add(step)
+            return False
+        if not app.compose.winfo_viewable() or app.root.focus_get() is not app.compose:
+            return False
+        n = len(key_events)
+        app.compose.event_generate("<Control-Return>")
+        case.assertEqual(key_events[n:], [True], "one key must reach the visible focused editor")
+        return True
 
     def request(api, path, data=None, **kwargs):
         if path == BASE and data is None and broken_overview:
@@ -64,6 +83,12 @@ def exercise(folder, mode):
         if phase == 0:
             case.assertIsNone(app.chat_id)
             case.assertEqual(app.thread_rows, [])
+            # A preceding binding observes the real Tk event before the
+            # production keyboard handler returns "break". Never resend it.
+            tag = "FirstAutoCreateFixtureKey"
+            app.root.bind_class(tag, "<Control-Return>",
+                                 lambda event: key_events.append(event.widget.focus_get() is event.widget))
+            app.compose.bindtags((tag, *app.compose.bindtags()))
             app.compose.insert("1.0", RAW)
             if mode == "unknown-list":
                 broken_overview = True
@@ -80,13 +105,13 @@ def exercise(folder, mode):
             case.assertEqual(app.compose.get("1.0", "end-1c"), RAW)
             if mode == "unknown-list":
                 case.assertFalse(app._intro_snapshot_ok)
-                app.compose.focus_force()
-                app.compose.event_generate("<Control-Return>")
+                if not keyboard(app, "initial"):
+                    return False
                 phase = 2
                 return False
             case.assertEqual([r["id"] for r in app.thread_rows], [known["id"]])
-            app.compose.focus_force()
-            app.compose.event_generate("<Control-Return>")
+            if not keyboard(app, "initial"):
+                return False
             phase = 2
             return False
         if phase == 2 and mode == "unknown-list":
@@ -154,7 +179,8 @@ def exercise(folder, mode):
             # The next keyboard command isn't a safe way to guess or recreate
             # the destination. The owner retains the original visible text.
             if phase == 2:
-                app.compose.event_generate("<Control-Return>")
+                if not keyboard(app, "guard"):
+                    return False
                 phase = 3
                 return False
             if mode == "lost-recover":

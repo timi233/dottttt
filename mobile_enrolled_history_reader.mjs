@@ -8,8 +8,8 @@ const THREAD = /^[a-f0-9]{32}$/, HEX = /^[a-f0-9]{64}$/;
 const MAX_BOOT = 512, MAX_READ = 14 * 1024;
 const MAX_TTL = 120000, LEASE = 5000, RECHECK = 1700;
 const IDLE = '只读电脑单独批准时的最近文字，最多 6 条。不会发送消息或带入模型。';
-const UNAVAILABLE = '未能确认阅读授权。请在电脑检查是否已单独允许查看，再手动点开。';
-const CHANGED = '阅读授权已变更或到期，原记录已清除。需要重新点开。';
+const UNAVAILABLE = '未能确认阅读授权，记录已清除。请重新查看；仍失败再核对连接和电脑授权。';
+const CHANGED = '阅读范围已变更或本次核验到期，记录已清除。请重新查看。';
 
 const shape = (value, names) => value !== null && typeof value === 'object' &&
   Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value,name));
@@ -90,7 +90,7 @@ export function mountEnrolledHistory(origin,isPaired) {
     const old=owner;owner=null;old?.abort();
     clearTimeout(timer);clearTimeout(expiry);
     list.replaceChildren();list.hidden=true;
-    button.textContent='查看最近对话';button.setAttribute('aria-expanded','false');
+    button.textContent=message===IDLE?'查看最近对话':'重新查看';button.setAttribute('aria-expanded','false');
     status.textContent=message;
     if (follow) button.focus();
   }
@@ -110,7 +110,8 @@ export function mountEnrolledHistory(origin,isPaired) {
     clearTimeout(expiry);
     const ms=Math.min(left(grant),LEASE);
     if (ms <= 0) {close(CHANGED);return;}
-    expiry=setTimeout(()=>{if(owner === op)close(CHANGED);},Math.ceil(ms));
+    // Lease loss is not revocation.
+    expiry=setTimeout(()=>{if(owner === op)close(left(grant)<=0?CHANGED:UNAVAILABLE);},Math.ceil(ms));
     timer=setTimeout(async ()=>{
       if (!active(op) || left(grant)<=0) return;
       const fresh=await inspect(op);
@@ -121,8 +122,7 @@ export function mountEnrolledHistory(origin,isPaired) {
       arm(op,grant);
     },RECHECK);
   }
-  // Reveal the requested result only when the reader has stayed at the
-  // invoking action. Do not scroll an unrelated control or a moved viewport.
+  // Reveal only for the unchanged invoking action and viewport.
   function viewport() {
     const v=window.visualViewport;
     return [v?.pageLeft??scrollX,v?.pageTop??scrollY,v?.width??innerWidth,v?.height??innerHeight,v?.offsetTop??0];

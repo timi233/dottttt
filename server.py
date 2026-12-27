@@ -47,7 +47,7 @@ from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_res
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import (AssistantAPI, FIRST_OFFLINE, FIRST_OFFLINE_RECEIPT,
-                           LOCAL_CREATE_RECEIPT, THREAD_HISTORY_HEAD)
+                           LOCAL_CREATE_RECEIPT, SCOPED_FOLLOWUP_RECEIPT, THREAD_HISTORY_HEAD)
 from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
@@ -2354,8 +2354,9 @@ class Handler(BaseHTTPRequestHandler):
                 site = self.headers.get_all("Sec-Fetch-Site", [])
                 if site and site != ["same-origin"]:
                     raise Problem(403, "请从本机助理原会话检查新消息。")
-            if self.path == "/api/assistant/recurring" or LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
-                    self.command == "POST" and review_collection):
+            if (self.path == "/api/assistant/recurring" or LOCAL_CREATE_RECEIPT.fullmatch(self.path)
+                    or SCOPED_FOLLOWUP_RECEIPT.fullmatch(self.path)
+                    or (self.command == "POST" and review_collection)):
                 # Approval receipts contain private text. Explicit browser
                 # Fetch Metadata must be exactly this origin; native clients
                 # without the header keep the existing local Host guard.

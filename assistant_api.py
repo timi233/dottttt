@@ -18,6 +18,7 @@ FIRST_OFFLINE = ROOT + "/first-offline-turn"
 FIRST_OFFLINE_RECEIPT = re.compile(re.escape(FIRST_OFFLINE) + r"/([0-9a-f]{32})/([0-9a-f-]{36})\Z")
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
+SCOPED_FOLLOWUP_RECEIPT = re.compile(r"/api/assistant/followups/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 MEMORY_CREATE_CAP = 4096
 FIRST_OFFLINE_CAP = 16384
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
@@ -615,6 +616,12 @@ class AssistantAPI:
             first = FIRST_OFFLINE_RECEIPT.fullmatch(path)
             if first:
                 return self._first_offline(*first.groups())
+            scoped_followup = SCOPED_FOLLOWUP_RECEIPT.fullmatch(path)
+            if scoped_followup:
+                key, epoch = scoped_followup.groups()
+                if epoch != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，不能核对原跟进编号。")
+                return s.followup_receipt(key)
             receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
             if receipt:
                 kind, key = receipt.groups()

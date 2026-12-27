@@ -36,6 +36,77 @@ class EnrolledHistory(unittest.TestCase):
         self.assertIsNotNone(self.listener_handle)
         self.addCleanup(self.listener_handle.close)
 
+    def test_stalled_liveness_is_unknown_and_recovers_only_on_explicit_read(self):
+        # A real authorized metadata recheck arrives at the phone, but its
+        # JS delivery stalls beyond the local display lease. The desktop
+        # grant is still live; inability to recheck must not be called a
+        # desktop revocation/expiry, nor allow stale data to remain visible.
+        before=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock: seen.append(request["raw_target"])
+            return before(**request)
+        def count(route):
+            with lock: return seen.count(route)
+        result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+            {"id":str(uuid4()),"text":TEXT})
+        self.assertEqual(result["turn"]["state"],"complete")
+        self.assistant.append(self.other["id"],"user","另一个会话保持隔离。")
+        expected=[self.assistant.history(t["id"]) for t in (self.selected,self.other)]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=fixture.EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                                   self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","actual reader page")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","actual TLS claim")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-history').hidden","committed pairing")
+            self.wall[0]=int(time());scope=self.select(duration=90)
+            review=self.owner.history_review(scope);self.assertIsNotNone(review)
+            history=self.owner.grant_history(review,confirmed=True);self.assertIsNotNone(history)
+            b.activate("#history-action")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".querySelector('li p').textContent==="+json.dumps(TEXT),
+                     "real reviewed history")
+            self.assertEqual(count(READ),1)
+            b.act("""window.originalFetch=window.fetch;
+                window.fetch=async(...args)=>{const response=await originalFetch(...args);
+                  if(String(args[0]).endsWith('/history/bootstrap')&&response.ok){
+                    await new Promise(resolve=>window.releaseProbe=resolve);
+                  } return response;};""")
+            b.expect("typeof releaseProbe==='function'","actual successful liveness response held")
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent","display lease fails closed")
+            self.assertTrue(self.owner.history_current(history),"desktop grant itself has not changed or expired")
+            b.expect(STATUS+".textContent.includes('未能确认')&&!"+STATUS+".textContent.includes('已变更')",
+                     "unknown receipt was falsely labelled a changed or expired desktop authorization")
+            b.expect("document.querySelector('#history-action').textContent==='重新查看'","explicit retry entry")
+            probes=count(BOOT)
+            b.act("""window.lateDisclosure=false;
+                window.watchProbe=new MutationObserver(()=>{if(document.querySelector('#history-messages').textContent)
+                  lateDisclosure=true;});
+                watchProbe.observe(document.querySelector('#history-messages'),{subtree:true,childList:true,characterData:true});
+                releaseProbe();window.fetch=originalFetch""")
+            b.spin(.4)
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent&&!lateDisclosure",
+                     "late real response never restores even transient disclosure")
+            b.act("watchProbe.disconnect()")
+            self.assertEqual((count(BOOT),count(READ)),(probes,1))
+            self.assertTrue(self.owner.history_current(history))
+            b.activate("#history-action")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".querySelector('li p').textContent==="+json.dumps(TEXT),
+                     "manual retry under same still-valid reviewed grant")
+            self.assertEqual(count(READ),2)
+            self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent","revocation still clears")
+            b.activate("#history-action")
+            b.expect(STATUS+".textContent.includes('未能确认')&&"+ITEM+".hidden",
+                     "manual retry cannot read after actual owner revoke")
+            self.assertEqual(count(READ),2)
+            with lock: self.assertEqual(set(seen),{CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE,BOOT,READ})
+            self.assertEqual([self.assistant.history(t["id"]) for t in (self.selected,self.other)],expected)
+
     def test_long_read_arrives_in_visible_viewport_without_stealing_navigation(self):
         # Real reviewed mTLS body, during which a person can remain at the
         # explicit read button or navigate elsewhere. A readable first line

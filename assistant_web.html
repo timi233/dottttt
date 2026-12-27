@@ -16,7 +16,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 .chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
-.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}
+.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 /* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
 @media(max-width:650px){
@@ -405,10 +405,110 @@ function msgList(messages,scroll=false,epoch=state.memory_create_epoch){
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
 }
 const linkedCompleteCardProof=new WeakMap();
+const inlineXlsxRetire=new WeakMap();
+function inlineNumericXlsxCitations(item){
+ const detail=item?.detail,result=detail?.result,files=result?.files,text=result?.text;
+ if(item.inline!==true||item.state!=='complete'||detail?.state!=='complete'||detail.source==='feishu'||
+    detail.batch_id!==item.task_id||result?.mode!=='literal-fields'||typeof text!=='string'||
+    !(text.endsWith('只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。')||
+      text.endsWith('仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。'))||
+    !Array.isArray(files)||files.length<2||files.length>8||!Array.isArray(detail.files)||detail.files.length!==files.length||
+    !files.every((f,i)=>f&&validChatFileName(f.filename)&&validDigest(f.sha256)&&
+        detail.files[i]?.filename===f.filename&&detail.files[i]?.sha256===f.sha256))return [];
+ const formats=new Set(files.map(f=>f.filename.split('.').at(-1).toLowerCase()));
+ if(formats.size<2||!formats.has('xlsx')||![...formats].every(ext=>['txt','docx','xlsx'].includes(ext)))return [];
+ const citations=[];
+ for(const [index,file] of files.entries()){
+  if(!/\.xlsx$/i.test(file.filename))continue;
+  const prefix='附件 '+(index+1)+' · '+JSON.stringify(file.filename)+' · 工作表 ';
+  const lines=text.split('\n').filter(line=>line.startsWith(prefix));
+  if(lines.length!==1)continue;
+  const match=/^("(?:[^"\\]|\\.)*")，字段 A([1-9][0-9]{0,6}) \/ 值 B\2：「([^」]+)」 = ("(?:[^"\\]|\\.)*")$/.exec(lines[0].slice(prefix.length));
+  if(!match||Number(match[2])>1048576)continue;
+  try{
+   const sheet=JSON.parse(match[1]),value=JSON.parse(match[4]);
+   if(typeof sheet!=='string'||!sheet||sheet.length>62||typeof value!=='string'||!value||
+      new TextEncoder().encode(value).length>256||JSON.stringify(sheet)!==match[1]||JSON.stringify(value)!==match[4])continue;
+   citations.push({index,filename:file.filename,digest:file.sha256,sheet,cell:'B'+match[2],value});
+  }catch{}
+ }
+ return citations;
+}
+function addInlineNumericXlsx(row,item,proof){
+ const citations=inlineNumericXlsxCitations(item);
+ if(!proof||!citations.length)return;
+ const thread=active,epoch=state.memory_create_epoch,task=item.task_id;
+ const actions=tag('div',null,'line');
+ const panel=tag('section',null,'inline-xlsx-preview');panel.hidden=true;
+ panel.setAttribute('aria-label','已核对的 Excel 引用值');
+ panel.id='inline-xlsx-'+task;
+ const status=tag('p','','meta inline-xlsx-status');status.setAttribute('role','status');
+ const value=tag('pre','','inline-xlsx-value');value.hidden=true;value.tabIndex=0;
+ value.setAttribute('aria-label','单元格原值');
+ const close=btn('收起原值',()=>retire(true));close.classList.add('inline-xlsx-close');
+ panel.append(status,value,close);
+ let pending=null,trigger=null;
+ const current=()=>row.parentElement===$('linkedTaskList')&&active===thread&&state.memory_create_epoch===epoch&&
+    linkedCompleteCardProof.get(row)===proof&&linkedTaskRows.some(r=>r.task_id===task&&JSON.stringify([thread,epoch,r])===proof);
+ function retire(restore=false){
+  const previous=trigger;
+  pending?.abort();pending=null;trigger=null;
+  previous?.setAttribute('aria-expanded','false');
+  panel.hidden=true;value.hidden=true;value.textContent='';status.textContent='';
+  if(restore&&current())previous?.focus({preventScroll:true});
+ }
+ inlineXlsxRetire.set(row,()=>retire());
+ panel.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!event.defaultPrevented&&!event.isComposing&&!panel.hidden){
+   event.preventDefault();event.stopPropagation();retire(true);
+  }
+ });
+ async function inspect(citation,button){
+  if(!current()||(pending&&trigger===button))return;
+  retire();
+  trigger=button;button.setAttribute('aria-expanded','true');panel.hidden=false;
+  status.textContent='正在核对本机原件…';
+  const controller=new AbortController();pending=controller;
+  const deadline=setTimeout(()=>controller.abort(),8000);
+  const live=()=>current()&&pending===controller;
+  let moved=false;
+  const track=()=>{if(document.activeElement!==button)moved=true};
+  document.addEventListener('focusin',track);
+  try{
+   const response=await fetch('/api/tasks/'+task+'/sources/'+citation.index+'/cell',{
+    method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',cache:'no-store',signal:controller.signal,
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({sheet:citation.sheet,cell:citation.cell})});
+   if(response.status!==200)throw Error();
+   const result=await response.json();
+   if(!result||Object.keys(result).sort().join(',')!=='attachment,cell,filename,kind,sha256,sheet,task_id,value'||
+      result.kind!=='xlsx-cell'||result.task_id!==task||result.attachment!==citation.index+1||
+      result.filename!==citation.filename||result.sha256!==citation.digest||result.sheet!==citation.sheet||
+      result.cell!==citation.cell||result.value!==citation.value)throw Error();
+   if(!live())return;
+   if(controller.signal.aborted)throw Error();
+   value.textContent=result.value;value.hidden=false;
+   status.textContent='已核对 '+citation.sheet+'!'+citation.cell+' 的常量原值；未下载表格。';
+   if(!moved&&document.activeElement===button)value.focus({preventScroll:true});
+  }catch{
+   if(live()){value.hidden=true;value.textContent='';status.textContent='无法核对这次引用，未显示原值。可再次点击核对。'}
+  }finally{
+   clearTimeout(deadline);document.removeEventListener('focusin',track);
+   if(pending===controller)pending=null;
+  }
+ }
+ for(const cite of citations){
+  const open=btn('核对引用值：'+cite.sheet+'!'+cite.cell,()=>void inspect(cite,open));
+  open.dataset.inlineXlsxOpen='';open.setAttribute('aria-controls',panel.id);open.setAttribute('aria-expanded','false');
+  open.setAttribute('aria-label','核对引用值：附件 '+(cite.index+1)+' · '+cite.sheet+'!'+cite.cell);
+  open.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&trigger===open){event.preventDefault();retire(true)}});
+  actions.append(open);
+ }
+ row.append(actions,panel);
+}
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
- const focusedEvidence=focused?.matches('.inline-task-result')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
+ const focusedEvidence=focused?.matches('.inline-task-result,[data-inline-xlsx-open],.inline-xlsx-value,.inline-xlsx-close')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  // Preserve a reader's actual DOM node only for a fully revalidated,
  // exactly unchanged completed inline result in the same conversation/epoch.
  // A new or changing sibling must not reset its scroll position or selection.
@@ -443,6 +543,7 @@ function drawLinkedTasks(){
        ['literal-fields','offline','attachment-withheld'].includes(result.mode)){
      const output=tag('pre',result.text,'inline-task-result');
      output.tabIndex=0;output.setAttribute('aria-label','本会话的附件结果');row.append(output);
+     addInlineNumericXlsx(row,item,proof);
     }else if(taskState==='failed'&&typeof detail.error==='string')row.append(tag('p',detail.error,'meta wrap'));
    }
    if(detailUnavailable){
@@ -480,7 +581,7 @@ function drawLinkedTasks(){
   rows.push(row);
  }
  const keep=new Set(rows);
- for(const child of Array.from(list.children))if(!keep.has(child))child.remove();
+ for(const child of Array.from(list.children))if(!keep.has(child)){inlineXlsxRetire.get(child)?.();child.remove()}
  let cursor=list.firstElementChild;
  for(const row of rows){
   if(cursor===row)cursor=row.nextElementSibling;
@@ -748,7 +849,7 @@ async function freezeChatFiles(draft,raw){
 async function submitChatFiles(retry=false){
  const draft=chatFileDraft(),thread=active,raw=$('prompt').value;
  if(!state.ready||!state.inline_attachments_enabled||!draft?.files.length||!isTaskId(thread)||
-    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||separateEditor||Boolean(draft.attempt)!==retry)return;
+    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||promptComposing||separateEditor||Boolean(draft.attempt)!==retry)return;
  if(!retry&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw))){
   draft.note='请用一行说明希望一起处理这些附件的什么内容。';renderChatFiles();$('prompt').focus();return;
  }
@@ -1757,7 +1858,21 @@ $('reminderReviewForget').onclick=()=>{
 // Exact create receipt covers the followup and its optional linked reminder
 // as one durable operation. A broad overview or same caption is not proof.
 const followupArea='followups',followupLock='followups:new',createdFollowups=new Map();
-let followupPointer=loadReviewPointer(followupArea),followupNote='',pendingFollowupObserved=null,pendingFollowupLatest=null;
+let followupGeneration=0;
+function followupScopeCurrent(epoch,generation){
+ return isTaskId(epoch)&&state.memory_create_epoch===epoch&&followupGeneration===generation;
+}
+function loadFollowupPointer(){
+ // New pointers retain only the already-public service identity in addition
+ // to their previous ID/digest. Legacy read-only pointers remain readable.
+ try{
+  const item=JSON.parse(sessionStorage.getItem(reviewKey(followupArea))||'null');
+  if(item&&Object.keys(item).sort().join(',')==='digest,epoch,id,kind'&&item.kind===followupArea&&
+     isTaskId(item.id)&&isTaskId(item.epoch)&&validDigest(item.digest))return item;
+ }catch{}
+ return loadReviewPointer(followupArea);
+}
+let followupPointer=loadFollowupPointer(),followupNote='',pendingFollowupObserved=null,pendingFollowupLatest=null;
 function followupPayload(){
  const text=$('followText').value.trim(),next_step=$('followStep').value.trim(),time=$('followTime').value;
  if(!text||!next_step||text.length>160||next_step.length>2048||text.includes('\0')||next_step.includes('\0'))return null;
@@ -1829,8 +1944,12 @@ function keepCreatedFollowups(snapshot){
  if(!createdFollowups.size)return snapshot;
  const next={...snapshot,followups:Array.isArray(snapshot.followups)?snapshot.followups:[],
   reminders:Array.isArray(snapshot.reminders)?snapshot.reminders:[],alerts:Array.isArray(snapshot.alerts)?snapshot.alerts:[]};
- for(const [id,receipt] of createdFollowups){
-  const observed=snapshotFollowupPair(snapshot,id);
+ for(const [id,entry] of createdFollowups){
+  // Never reconcile an old verified pair against another workspace. Its
+  // durable follow-up and reminder IDs may survive a backup restore.
+  if(!isTaskId(snapshot.memory_create_epoch))continue;
+  if(entry.epoch!==snapshot.memory_create_epoch){createdFollowups.delete(id);continue}
+  const receipt=entry.receipt,observed=snapshotFollowupPair(snapshot,id);
   if(observed&&pairForward(receipt,observed)&&pairCurrent(snapshot,observed)){createdFollowups.delete(id);continue}
   putFollowupPair(next,receipt);
  }
@@ -1852,7 +1971,8 @@ function paintFollowupPointer(){
  $('followupReviewPending').hidden=!item;
  $('followupReviewId').textContent=item?.id??'';
  $('followupReviewStatus').textContent=item?(followupNote||
-  '跟进与关联提醒可能已经保存。只读核对原编号，不会重新提交。刷新后仅保留编号和内容摘要，不保留正文、下一步或时间。'):'';
+  '跟进与关联提醒可能已经保存。只读核对原编号，不会重新提交。刷新后仅保留编号、服务身份和内容摘要，不保留正文、下一步或时间。')+
+  (item.epoch&&state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能确认原保存请求。':''):'';
  $('followupReviewCheck').disabled=busy;$('followupReviewForget').disabled=busy;
 }
 function noteFollowup(text){followupNote=text;paintFollowupPointer();say(text)}
@@ -1869,8 +1989,8 @@ function terminalConflict(a,b){
  return !!a.reminder&&!!b.reminder&&a.reminder.state!=='scheduled'&&b.reminder.state!=='scheduled'&&
   (a.reminder.state!==b.reminder.state||a.reminder.cancelled_at!==b.reminder.cancelled_at);
 }
-function acceptFollowupReceipt(item,receipt){
- if(followupPointer!==item)return null;
+function acceptFollowupReceipt(item,receipt,epoch,generation){
+ if(followupPointer!==item||!followupScopeCurrent(epoch,generation)||item.epoch&&item.epoch!==epoch)return null;
  // Another already displayed followup may not claim the linked plan the
  // exact receipt describes; the durable relation is unique.
  if(receipt.reminder!==null&&state.followups.some(row=>row?.id!==item.id&&row?.reminder_id===receipt.reminder.id))return null;
@@ -1885,7 +2005,7 @@ function acceptFollowupReceipt(item,receipt){
   if(!pairIdentity(receipt,observed)||terminalConflict(receipt,observed)||
      pairCurrent(state,observed)&&!pairForward(observed,receipt))return null;
  }
- ++version;createdFollowups.set(item.id,receipt);putFollowupPair(state,receipt);
+ ++version;createdFollowups.set(item.id,{receipt,epoch});putFollowupPair(state,receipt);
  clearFollowupPointer();renderKey='';draw();
  return receipt.followup.state==='done'?'跟进已保存，当前已完成。':'跟进已记录。';
 }
@@ -1893,6 +2013,12 @@ async function followupOperation(form,payload,checking){
  if(pending.has(followupLock))return;
  if(!checking&&followupPointer){say('先只读核对原创建编号，不要重复提交。未创建新跟进。');return}
  if(checking&&!followupPointer)return;
+ const epoch=state.memory_create_epoch,generation=followupGeneration;
+ const current=()=>followupScopeCurrent(epoch,generation);
+ if(!current()||checking&&followupPointer.epoch&&followupPointer.epoch!==epoch){
+  if(checking)noteFollowup('本机服务已变化或暂未核实，当前记录不能确认原跟进保存；不会重新提交。');
+  else say('本机服务已变化或暂未核实，当前记录不能确认原跟进保存；不会重新提交。');return;
+ }
  const fields=Array.from(form.querySelectorAll('input,textarea')),values=fields.map(f=>f.value);
  const submit=form.querySelector('button'),label=submit.textContent;
  let edited=false,item=followupPointer;const changed=()=>{edited=true};
@@ -1902,28 +2028,29 @@ async function followupOperation(form,payload,checking){
   if(!checking){
    let id,digest;
    try{digest=await reviewDigest(JSON.stringify(followupProjection(payload)));id=crypto.randomUUID().replace(/-/g,'')}catch{}
-   if(!validDigest(digest)||!isTaskId(id)||state.followups.some(row=>row.id===id)){
+   if(!current()||!validDigest(digest)||!isTaskId(id)||state.followups.some(row=>row.id===id)){
     say('无法生成核对编号和摘要；本次没有提交。');return
    }
-   item={kind:followupArea,id,digest};
+   item={kind:followupArea,id,digest,epoch};
    if(!saveFollowupPointer(item)){say('浏览器无法保留核对编号；本次没有提交。');return}
    renderKey='';draw();
   }
   noteFollowup(checking?'正在只读核对原编号，不会重新提交。':'正在等待跟进与关联提醒回执，不会重新提交。');
   let receipt;
   const wire=payload?{text:payload.text,next_step:payload.next_step,...(payload.due_at===null?{}:{due_at:payload.due_at})}:null;
-  try{receipt=checking?await actionRequest('/followups/'+encodeURIComponent(item.id)):
+  try{receipt=checking?await actionRequest('/followups/'+encodeURIComponent(item.id)+
+    (item.epoch?'/epoch/'+encodeURIComponent(item.epoch):'')):
     await actionRequest('/followups',{...wire,request_id:item.id})}
   catch{
    noteFollowup(checking?'仍未核实此编号。可能已经保存；只允许再次只读核对，不会重发。':
     '跟进保存未确认。原输入仍保留，关联提醒可能已生效；请只读核对原编号，不要重复提交。');return
   }
-  if(followupPointer!==item||!await exactFollowupReceipt(item,receipt)){
+  if(!current()||followupPointer!==item||!await exactFollowupReceipt(item,receipt)){
    noteFollowup('本次'+(checking?'读取':'创建回执')+'与原编号、内容时间摘要或关联提醒不匹配；未确认保存，不会重发。');return
   }
   let matchesEditor=!checking;
   if(checking&&payload)try{matchesEditor=await reviewDigest(JSON.stringify(followupProjection(payload)))===item.digest}catch{}
-  let success=acceptFollowupReceipt(item,receipt);
+  let success=acceptFollowupReceipt(item,receipt,epoch,generation);
   if(!success){noteFollowup('跟进回执与已观察的关联提醒身份或终态冲突，未确认保存；请只读核对原编号。');return}
   if(matchesEditor&&!edited&&fields.every((field,i)=>field.value===values[i]))for(const field of fields)field.value='';
   else if(fields.some(field=>field.value.trim()))success+=' 输入框中的新内容尚未提交。';
@@ -1974,19 +2101,19 @@ function exactFollowupRow(target,source=state.followups){
  const rows=source.filter(row=>row?.id===target.id);
  return rows.length===1&&sameFollowup(rows[0],target)?rows[0]:null;
 }
-async function completeFollowup(target){
+async function completeFollowup(target,epoch,generation){
  const id=target?.id,lock='followups:'+id;
- const epoch=state.memory_create_epoch;
- if(!isTaskId(id)||!isTaskId(epoch)||followupPointer?.id===id||pending.has(lock)||unverifiedFollowups.has(id)||
-    exactFollowupRow(target)?.state!=='open')return;
- if(!confirm('标为完成？该事项未响的提醒会撤回。'))return;
+ const current=()=>followupScopeCurrent(epoch,generation)&&!pending.has(lock)&&!unverifiedFollowups.has(id)&&
+  followupPointer?.id!==id&&exactFollowupRow(target)?.state==='open';
+ if(!isTaskId(id)||!current())return;
+ if(!confirm('标为完成？该事项未响的提醒会撤回。')||!current())return;
  const check={row:target,epoch,retired:false};
  pending.add(lock);pendingFollowupCompletions.set(id,check);drawReminders(state.reminders);
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
  try{
   let receipt;
-  try{receipt=await api('/followups',{id,complete:true},controller.signal)}catch{/* Only verify by reading. */}
-  if(check.retired||state.memory_create_epoch!==epoch||!isCompletedFollowup(receipt,target)){
+  try{receipt=await api('/followups',{id,complete:true,epoch},controller.signal)}catch{/* Only verify by reading. */}
+  if(check.retired||!followupScopeCurrent(epoch,generation)||!isCompletedFollowup(receipt,target)){
    unverifiedFollowups.set(id,check);draw();say(check.retired?changedFollowupService:unknownFollowup);return;
   }
   createdFollowups.delete(id); // a later explicit completion supersedes the create receipt
@@ -2111,7 +2238,7 @@ function finishReminderCancellation(check,receipt,reading,epoch){
  if(cleared)reminderCancelChecks.delete(id);
  else{check.phase='unknown';check.row=terminal;check.currentTerminalEpoch=epoch}
  createdReminders.delete(id);
- if(terminal.state==='cancelled')for(const [key,pair] of createdFollowups)if(pair.reminder?.id===id)createdFollowups.delete(key);
+ if(terminal.state==='cancelled')for(const [key,entry] of createdFollowups)if(entry.receipt.reminder?.id===id)createdFollowups.delete(key);
  verifiedReminderCancels.set(id,{row:terminal,epoch});
  ++version;state.reminders=[...state.reminders.filter(row=>row?.id!==id),terminal]
   .sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
@@ -2879,7 +3006,10 @@ function draw(){
   if(check.retired||check.epoch!==state.memory_create_epoch)row.append(tag('small',changedFollowupService));
   else if(exactFollowupRow(check.row))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(check.row)));
   else row.append(tag('small','原跟进信息不一致，不能确认完成状态。'));
- }else if(decision(r)==='open')row.append(btn('标为完成',()=>void completeFollowup(r)));
+ }else if(decision(r)==='open'){
+  const epoch=state.memory_create_epoch,generation=followupGeneration;
+  row.append(btn('标为完成',()=>void completeFollowup(r,epoch,generation)));
+ }
  li.append(row)});
  drawReminders(state.reminders);
  drawMemoryList();
@@ -2905,14 +3035,18 @@ async function refresh(signal){
   memoryObservation={present:!!row,stamp:row?.created_at,matching:!!row&&await exactMemoryReceipt(memoryAt,row)};
   if(rev!==version||memoryPointer!==memoryAt)return;
  }
- const pendingAt=followupPointer;
- if(pendingAt){
-  const observed=await observePendingFollowup(d,pendingAt);
-  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
-  if(observed&&!pendingFollowupObserved){pendingFollowupObserved=observed;renderKey=''}
-  if(observed&&pairIdentity(pendingFollowupObserved,observed)&&pairCurrent(d,observed)&&
-     (!pendingFollowupLatest||pairForward(pendingFollowupLatest,observed)))pendingFollowupLatest=observed;
+ const pendingAt=followupPointer,nextEpoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
+ const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
+ if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
+ if(state.memory_create_epoch!==nextEpoch){
+  ++followupGeneration;
+  pendingFollowupObserved=null;pendingFollowupLatest=null;
+  if(state.ready&&(/^(?:已按原编号核对：)?跟进(?:已完成。|已记录。|已保存，当前已完成。)/.test($('notice').textContent)))
+   say('本机服务已变化，原跟进回执不能确认当前记录。');
  }
+ if(observed&&!pendingFollowupObserved){pendingFollowupObserved=observed;renderKey=''}
+ if(observed&&pairIdentity(pendingFollowupObserved,observed)&&pairCurrent(d,observed)&&
+    (!pendingFollowupLatest||pairForward(pendingFollowupLatest,observed)))pendingFollowupLatest=observed;
  const originalOverview=d;
  d=keepCreatedFollowups(d);
  // A page can load while the first snapshot request is disconnected.
@@ -2944,7 +3078,6 @@ async function refresh(signal){
   if(k==='threads')for(const row of next){const id=row&&idOf(row);if(isTaskId(id))observedThreadIds.add(id)}
   state[k]=next;
  }
- const nextEpoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
  if(confirmedAttachReceipt&&confirmedAttachReceipt.epoch!==nextEpoch){
   const old=confirmedAttachReceipt;confirmedAttachReceipt=null;
   if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
@@ -3481,7 +3614,7 @@ async function readTurnReceipt(thread,pending,current,control=new AbortControlle
   unacknowledgedTurns.delete(thread);
   if(pending.separate){
    clearSeparateText();renderChatFiles();
-  }else if(!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
+  }else if(!promptComposing&&!chatFileDraft()?.files.length&&$('prompt').value===pending.raw)$('prompt').value='';
   const saved=found.turn.user_message;
   showSavedTurn(thread,saved);
   say(pending.separate?'已核对：独立文字已经保存，无需重发。本次没有补传附件。':'已核对：这条消息已经保存，无需重发。');reopenHistory(thread,saved);
@@ -3510,7 +3643,7 @@ $('checkTurnReceipt').onclick=async()=>{
 };
 async function sendMessage(proposeFirst){
  if(firstOfflineBlocked()){say('上一条离线消息是否保存还未核实，请先只读核对。');return}
- if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
+ if(!state.ready||sending||threadBusy||promptComposing||chatFileDraft()?.files.length||separateEditor)return;
  if(!active&&state.autoCreateUnconfirmed){say(unboundDraft?.confirmedEarlier?'原离线消息已保存，当前改稿尚未发送。请先核对历史，并明确手动新建。':state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对历史，再选择或新建会话。':'消息没有发送。请先核对会话列表，选择会话后再发送。');return}
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
@@ -3558,7 +3691,8 @@ async function sendMessage(proposeFirst){
    }
    if(result.status==='proposal'){
     if(result.proposal?.state!=='pending')throw Error('未收到待确认的提议。');
-    const unchanged=$('prompt').value===raw,focus=document.activeElement;
+    // During IME preedit the committed value may still be the original raw text.
+    const unchanged=!promptComposing&&$('prompt').value===raw,focus=document.activeElement;
     putProposal(id,result.proposal);
     if(unchanged){
      $('prompt').value='';
@@ -3566,7 +3700,7 @@ async function sendMessage(proposeFirst){
      // receipt must not interrupt typing a different draft or another field.
      if(focus===$('prompt')||focus===$('send')||
         (focus===document.body&&(sendFocus===$('send')||sendFocus===document.body)))$('proposalTitle').focus();
-    }
+    }else if(promptComposing)say('上一条提议已保存，当前输入法编辑已保留。');
     reopenHistory(id);void loadProposals(id);return;
    }
    if(result.status!=='abstain')throw Error('本机未返回可识别的提议状态。');
@@ -3594,8 +3728,9 @@ async function sendMessage(proposeFirst){
   if(active!==id)return;
   if(!Array.isArray(reply.messages))throw Error('未收到完整记录；请刷新会话核对。');
   if(workId)unacknowledgedTurns.delete(workThread);
-  msgList(reply.messages,true);if($('prompt').value===raw)$('prompt').value='';
+  msgList(reply.messages,true);if(!promptComposing&&$('prompt').value===raw)$('prompt').value='';
   if(reply.turn&&reply.turn.state!=='complete')say(trackedLabels[reply.turn.state]||'请核对回复状态。');
+  else if(promptComposing)say('上一条消息已保存，当前输入法编辑已保留。');
   // The turn receipt is already visible. A failed or pending list read
   // must not hold the composer or turn this into an unconfirmed send.
   void refresh().catch(()=>{});
@@ -3620,6 +3755,7 @@ async function sendMessage(proposeFirst){
 }
 $('sendForm').onsubmit=e=>{
  e.preventDefault();
+ if(promptComposing)return;
  if(chatFileDraft()?.files.length){if(e.submitter===$('send')&&!$('send').disabled)void submitChatFiles();return}
  void sendMessage(true);
 };
@@ -3650,7 +3786,8 @@ $('resetOffset').onclick=()=>{
 };
 setZoneLabel();
 $('prompt').onkeydown=e=>{
- if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){
+ // Some engines dispatch the IME confirmation key with isComposing=false.
+ if(!promptComposing&&!e.isComposing&&e.keyCode!==229&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){
   e.preventDefault();
   if(chatFileDraft()?.files.length){if(!chatFileDraft().attempt){chatFileDraft().note='有附件时，请点击「发送附件任务」确认。';renderChatFiles()};return}
   $('sendForm').requestSubmit();

@@ -360,7 +360,8 @@ class AlertReceipts(TestCase):
                          {target["id"]: "done", other["id"]: "open"})
         self.assertEqual([r["reminder_id"] for r in snapshot["alerts"] if "reminder_id" in r],
                          [other["reminder_id"]])
-        self.assertEqual(posts, [{"id": target["id"], "complete": True}])
+        self.assertEqual(posts, [{"id": target["id"], "complete": True,
+                                  "epoch": local.request(BASE)["memory_create_epoch"]}])
 
     def test_followup_uncertain_receipt_only_offers_readback(self):
         local, (other, target), cards = self.seed_two_followups()
@@ -380,7 +381,8 @@ class AlertReceipts(TestCase):
         expect(page.locator("#alertCount")).to_have_text("(4)")
         check.click()
         expect(page.locator("#notice")).to_contain_text("这条跟进仍待完成")
-        self.assertEqual(posts, [{"id": target["id"], "complete": True}])
+        self.assertEqual(posts, [{"id": target["id"], "complete": True,
+                                  "epoch": local.request(BASE)["memory_create_epoch"]}])
         self.assertTrue(all(row["state"] == "open" for row in local.request(BASE)["followups"]))
 
     def test_followup_lost_commit_receipt_reopens_without_reviving_notice(self):
@@ -414,7 +416,9 @@ class AlertReceipts(TestCase):
             expect(page.locator("#notice")).to_contain_text("已核对：跟进已完成。")
             expect(page.locator("#alertCount")).to_have_text("(0)")
             expect(page.get_by_role("button", name="标为完成", exact=True)).to_have_count(0)
-            [done] = local.request(BASE)["followups"]
+            snapshot = local.request(BASE)
+            [done] = snapshot["followups"]
+            original_epoch=snapshot["memory_create_epoch"]
         with fixtures.running_service(database) as port, browser_tab(self.browser, port) as (page, origin):
             page.on("request", lambda req: writes.append(req.post_data_json) if req.method == "POST" else None)
             page.goto(origin + "/assistant")
@@ -424,7 +428,8 @@ class AlertReceipts(TestCase):
             recovered = AssistantAPI(port).request(BASE)
             self.assertEqual(recovered["followups"], [done])
             self.assertEqual(recovered["alerts"], [])
-            self.assertEqual(writes, [{"id": target["id"], "complete": True}])
+            self.assertEqual(writes, [{"id": target["id"], "complete": True,
+                                       "epoch": original_epoch}])
 
 
 
