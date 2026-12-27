@@ -789,7 +789,12 @@ class AssistantAPI:
                     raise ValueError("本机服务已变化，未创建写入预览。请刷新后重新选择。")
                 return self.actions.propose(p["title"], p["text"],
                                             request_id=local_request_id(p["request_id"]))
-            if set(p) == {"id", "binding", "approve"}:
+            if set(p) in ({"id", "binding", "approve"}, {"id", "binding", "approve", "epoch"}):
+                # A same-path restored SQLite may preserve both the preview
+                # ID and its exact destination binding. Bind ordinary Web
+                # decisions to the service that displayed that preview.
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未提交文件写入决定。请刷新后重新核对。")
                 return self.actions.decide(p["id"], p["binding"], p["approve"])
         if path == ROOT + "/drafts":
             if set(p) == {"text"}:

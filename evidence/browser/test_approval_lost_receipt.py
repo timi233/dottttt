@@ -118,8 +118,8 @@ def action_page(browser, port, *, open_panel=True):
         context.close()
 
 
-def creation_payload(row):
-    return {"title": row["title"], "text": BODY, "request_id": row["id"]}
+def creation_payload(row, epoch):
+    return {"title": row["title"], "text": BODY, "request_id": row["id"], "epoch": epoch}
 
 
 def assert_creation_receipt(native, writes, before, title, receipt):
@@ -127,11 +127,12 @@ def assert_creation_receipt(native, writes, before, title, receipt):
     # server list. The one request ID must address that same immutable preview.
     assert len(writes) == before + 1, "preview creation unexpectedly posted more than once"
     payload = writes[before]
-    assert type(payload) is dict and set(payload) == {"title", "text", "request_id"}
+    epoch = native.request(BASE)["memory_create_epoch"]
+    assert type(payload) is dict and set(payload) == {"title", "text", "request_id", "epoch"}
     key = payload["request_id"]
     assert type(key) is str and re.fullmatch(r"[0-9a-f]{32}", key)
     assert key not in {p["request_id"] for p in writes[:before] if "request_id" in p}, "preview ID reused"
-    assert payload == {"title": title, "text": BODY, "request_id": key}
+    assert payload == {"title": title, "text": BODY, "request_id": key, "epoch": epoch}
     assert (receipt["id"], receipt["title"], receipt["text"], receipt["state"]) == (key, title, BODY, "pending")
     assert receipt["kind"] == "write_local_markdown_v1"
     assert receipt["content_sha256"] == sha256(EXPECTED).hexdigest()
@@ -213,6 +214,8 @@ def verify(browser, folder):
     sibling = exports / "unrelated-export.md"
     with application(folder, 1) as (port, app), action_page(browser, port) as (page, origin, writes):
         native = DesktopClient(port)
+        epoch = native.request(BASE)["memory_create_epoch"]
+        assert page.evaluate("state.memory_create_epoch") == epoch
         reject = make_preview(page, REJECT, native, writes)
         approve = make_preview(page, ACCEPT, native, writes)
         preview = action_records(native)
@@ -223,10 +226,11 @@ def verify(browser, folder):
         b, a = Path(reject["destination"]), Path(approve["destination"])
         assert a == exports / (approve["id"] + ".md") and b == exports / (reject["id"] + ".md") and a != b
         assert not exports.exists()
-        assert writes == [creation_payload(reject), creation_payload(approve)]
+        assert writes == [creation_payload(reject, epoch), creation_payload(approve, epoch)]
 
         denial = {"id": reject["id"], "binding": reject["binding"], "approve": False}
         approval = {"id": approve["id"], "binding": approve["binding"], "approve": True}
+        scoped_denial, scoped_approval = {**denial, "epoch": epoch}, {**approval, "epoch": epoch}
         click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=False)
         assert action_records(native) == preview and len(writes) == 2 and not exports.exists()
         deny(native, {**approval, "binding": reject["binding"]}, "预览不匹配或工作区已迁移，请重新创建预览")
@@ -237,7 +241,7 @@ def verify(browser, folder):
         refused = action_records(native)[REJECT]
         focused_card(page, refused, "已拒绝")
         assert refused["decided_at"] and refused["written_at"] is None
-        assert refused["state"] == "rejected" and writes[-1] == denial and not exports.exists()
+        assert refused["state"] == "rejected" and writes[-1] == scoped_denial and not exports.exists()
         assert snapshot(outside) == unmodified
 
         # A different, already present export must remain byte/identity intact.
@@ -247,7 +251,7 @@ def verify(browser, folder):
         returned = []
 
         def lose_completion_ack(route):
-            assert route.request.method == "POST" and route.request.post_data_json == approval
+            assert route.request.method == "POST" and route.request.post_data_json == scoped_approval
             real = route.fetch(timeout=6000, max_redirects=0)
             assert real.status == 200
             returned.append(real.json())
@@ -257,8 +261,8 @@ def verify(browser, folder):
         click_decision(page, focused_card(page, approve, "待核对"), approve, approve=True, confirm=True)
         expect(page.locator("#notice")).to_have_text("已核对：这份文件已写入。")
         expect(focused_card(page, approve, "已写入").get_by_role("button")).to_have_count(0)
-        assert len(returned) == 1 and writes == [creation_payload(reject), creation_payload(approve),
-                                                  denial, approval]
+        assert len(returned) == 1 and writes == [creation_payload(reject, epoch), creation_payload(approve, epoch),
+                                                  scoped_denial, scoped_approval]
         [receipt] = returned
         assert receipt["state"] == "written" and receipt["decided_at"] and receipt["written_at"]
         assert receipt == {**approve, "state": "written", "decided_at": receipt["decided_at"],
@@ -307,11 +311,13 @@ def verify_interrupted_decisions(browser, folder):
     with application(folder, 1) as (port, _app), action_page(browser, port) as (page, origin, writes):
         page.set_viewport_size({"width": 320, "height": 640})
         native = DesktopClient(port)
+        epoch = native.request(BASE)["memory_create_epoch"]
+        assert page.evaluate("state.memory_create_epoch") == epoch
         refuse = make_preview(page, REJECT, native, writes)
         approve = make_preview(page, ACCEPT, native, writes)
         previews = action_records(native)
         assert previews == {REJECT: refuse, ACCEPT: approve}
-        assert writes == [creation_payload(refuse), creation_payload(approve)]
+        assert writes == [creation_payload(refuse, epoch), creation_payload(approve, epoch)]
         exports = Path(refuse["destination"]).parent
         assert not exports.exists()
         returned = []
@@ -403,18 +409,20 @@ def verify_interrupted_decisions(browser, folder):
         approved = focused_card(page, blocked, "已批准，等待写入回执")
         expect(approved.get_by_role("button")).to_have_text("重试同一写入")
         assert writes == [
-            creation_payload(refuse), creation_payload(approve),
-            {"id": refuse["id"], "binding": refuse["binding"], "approve": False},
-            {"id": approve["id"], "binding": approve["binding"], "approve": True},
-            {"id": approve["id"], "binding": approve["binding"], "approve": True},
-            creation_payload(blocked),
-            {"id": blocked["id"], "binding": blocked["binding"], "approve": True},
+            creation_payload(refuse, epoch), creation_payload(approve, epoch),
+            {"id": refuse["id"], "binding": refuse["binding"], "approve": False, "epoch": epoch},
+            {"id": approve["id"], "binding": approve["binding"], "approve": True, "epoch": epoch},
+            {"id": approve["id"], "binding": approve["binding"], "approve": True, "epoch": epoch},
+            creation_payload(blocked, epoch),
+            {"id": blocked["id"], "binding": blocked["binding"], "approve": True, "epoch": epoch},
         ] and snapshot(target) == initial
         assert action_records(native)["已有文件"]["written_at"] is None
 
     # A fresh offline service and browser must surface an unfinished delivery
     # even when no *undecided* preview remains. Reopening is read-only.
     with application(folder, 2) as (port, _app), action_page(browser, port, open_panel=False) as (page, _origin, writes):
+        epoch = DesktopClient(port).request(BASE)["memory_create_epoch"]
+        assert page.evaluate("state.memory_create_epoch") == epoch
         summary = page.locator("#actionPanel summary")
         expect(summary).to_contain_text("1 已批准待处理")
         assert not page.locator("#actionPanel").evaluate("panel => panel.open")
@@ -429,7 +437,7 @@ def verify_interrupted_decisions(browser, folder):
         unresolved.get_by_role("button", name="重试同一写入").click()
         expect(focused_card(page, blocked, "已写入").get_by_role("button")).to_have_count(0)
         expect(summary).not_to_contain_text("已批准待处理")
-        assert writes == [{"id": blocked["id"], "binding": blocked["binding"], "approve": True}]
+        assert writes == [{"id": blocked["id"], "binding": blocked["binding"], "approve": True, "epoch": epoch}]
         assert target.read_bytes() == EXPECTED and snapshot(owner_copy) == initial
 
 

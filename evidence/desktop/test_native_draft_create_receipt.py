@@ -81,6 +81,7 @@ class NativeDraftCreate(TestCase):
             omitted_overview = []
             stage = 0
             ident = None
+            epoch = None
 
             def transport(api, path, data=None, **kw):
                 if path == DRAFTS and data is not None:
@@ -116,11 +117,12 @@ class NativeDraftCreate(TestCase):
                 check.invoke()
 
             def drive(app):
-                nonlocal stage, ident, mode
+                nonlocal stage, ident, mode, epoch
                 frame, _, box, detail = app.panels['drafts']
                 if app.active or not app.snapshot:
                     return False
                 if stage == 0:
+                    epoch = app.snapshot["memory_create_epoch"]
                     app.tabs.select(frame)
                     rows = app.snapshot['drafts']
                     idx = next(i for i, row in enumerate(rows) if row['id'] == selected['id'])
@@ -131,6 +133,7 @@ class NativeDraftCreate(TestCase):
                 elif stage == 1:
                     [sent] = posts
                     ident = sent['request_id']
+                    self.assertEqual(sent, {'request_id':ident, 'text':TEXT, 'epoch':epoch})
                     self.assertEqual(app._pending_draft_create, (ident, TEXT))
                     self.assertEqual(exact_reads, [])  # no background receipt lookup or resend
                     self.assertIn('保存尚未确认', app._draft_create_notice.cget('text'))
@@ -147,7 +150,7 @@ class NativeDraftCreate(TestCase):
                     stage = 3
                 elif stage == 3:
                     self.assertEqual(app._pending_draft_create, (ident, TEXT))
-                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident])
+                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident + '/epoch/' + epoch])
                     self.assertEqual(len(posts), 1)
                     self.assertEqual(app.selected_record('drafts'), selected)
                     if not committed:
@@ -157,7 +160,7 @@ class NativeDraftCreate(TestCase):
                     stage = 4
                 elif stage == 4:
                     self.assertEqual(app._pending_draft_create, (ident, TEXT))
-                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident]*2)
+                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident + '/epoch/' + epoch]*2)
                     # Simulate a late/pre-create list entry. Even if the row
                     # is briefly selected, neither approval nor preview may
                     # enter its dialog until exact readback establishes it.
@@ -173,7 +176,7 @@ class NativeDraftCreate(TestCase):
                     stage = 5
                 elif stage == 5:
                     self.assertIsNone(app._pending_draft_create)
-                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident]*3)
+                    self.assertEqual(exact_reads, [DRAFTS + '/' + ident + '/epoch/' + epoch]*3)
                     self.assertEqual(len(posts), 1)
                     self.assertEqual(app.tabs.select(), str(app.panels['memory'][0]))
                     self.assertEqual(app.selected_record('drafts'), selected)

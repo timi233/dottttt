@@ -178,6 +178,10 @@ def _workspace_exists(db, home=None, *, created=None):
         # Refuse before SQLite can create a service lock alongside a backup.
         if any(info.st_mode & 0o600 != 0o600 for info in members.values()):
             raise _WorkspaceError("access")
+        # The existing, expected SQLite file is shorter than its complete
+        # header. Preserve it and every sidecar without starting SQLite.
+        if members[""].st_size < unix_launcher._MIN_SQLITE_HEADER:
+            raise _WorkspaceError("recovery")
         return True
 
 

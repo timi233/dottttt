@@ -422,6 +422,110 @@ class NativeLaunchDialog(TestCase):
             with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
                 self.assertEqual(con.execute("SELECT id FROM assistant_threads").fetchall(), [(thread,)])
 
+    @skipUnless(sys.platform == "linux", "actual private Linux default native launch")
+    def test_truncated_default_refuses_before_lease_and_explicit_restored_copy_reopens(self):
+        import shutil
+        import socket
+        from time import monotonic
+        import server
+        import unix_frozen_entry as entry
+        import unix_launcher
+        from assistant_desktop import thread_path
+        from assistant_store import AssistantStore
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": str(Path(folder).resolve())}):
+            home = Path(folder).resolve()
+            db, _ = entry._default_db("linux")
+            db.parent.mkdir(parents=True, mode=0o700)
+            # A definitely short nonempty original, not a zero-byte new file.
+            damaged = b"synthetic truncated prior data"
+            db.write_bytes(damaged)
+            db.chmod(0o600)
+            backup_parent = home / "complete-backup"
+            backup_parent.mkdir(mode=0o700)
+            backup = backup_parent / db.name
+            with contextlib.closing(AssistantStore(backup)) as store:
+                thread = store.new_thread("retained original conversation")["id"]
+                store.append(thread, "user", "完整合成原话")
+                store.append(thread, "assistant", "完整原答复")
+                history = store.history(thread)
+            backup.chmod(0o600)
+            original_backup = backup.read_bytes()
+            self.assertEqual(list(backup_parent.iterdir()), [backup])
+            with contextlib.closing(socket.socket()) as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            alerts, serve_calls, reopened, callback_errors = [], [], [], []
+            actual_serve, actual_window = server.serve, unix_launcher._window
+
+            def alert(kind, **options):
+                def dismiss(root, widgets):
+                    self.assertEqual(root.title(), dialogs._ERROR_TEXT["recovery"][0] + " · 小蛙")
+                    labels = "\n".join(w.cget("text") for w in widgets if w.winfo_class() == "TLabel")
+                    self.assertIn("保留原工作区", labels)
+                    self.assertNotIn(str(db), labels)
+                    self.assertNotIn(damaged.decode(), labels)
+                    alerts.append(kind)
+                    next(w for w in widgets if w.winfo_name() == "cancel").invoke()
+                return self.drive(lambda: dialogs.show_startup_error(kind, **options), dismiss)
+
+            def serve(*args, **kwargs):
+                serve_calls.append(True)
+                return actual_serve(*args, **kwargs)
+
+            def window(root, *args, **kwargs):
+                app = actual_window(root, *args, **kwargs)
+                deadline = monotonic() + 8
+                def check(again):
+                    try:
+                        visible = root.winfo_viewable() and app.snapshot and app.chat_id == thread
+                        if visible and all(row["text"] in app.history.get("1.0", "end-1c") for row in history):
+                            self.assertEqual(app.api.request(thread_path(thread))["messages"], history)
+                            reopened.append(True)
+                            root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                            return
+                        self.assertLess(monotonic(), deadline, "restored native history did not become visible")
+                        root.after(30, again, again)
+                    except BaseException as exc:
+                        callback_errors.append(exc)
+                        root.quit()
+                root.after(30, check, check)
+                return app
+
+            with patch.object(entry, "_DEFAULT_PORT", port), \
+                    patch.object(entry, "confirm_new_workspace", side_effect=AssertionError("existing workspace is not new")), \
+                    patch.object(entry, "show_startup_error", side_effect=alert), \
+                    patch.object(server, "serve", side_effect=serve), \
+                    patch.object(unix_launcher, "_window", side_effect=window):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(entry.main([]), 1)
+                first = tuple(sorted(p.name for p in db.parent.iterdir()))
+                first_calls = list(serve_calls)
+                self.assertEqual(db.read_bytes(), damaged)
+                with contextlib.closing(socket.socket()) as probe:
+                    probe.bind(("127.0.0.1", port))
+                # Explicit synthetic operator restoration from a complete
+                # independent closed backup. Retain the entire damaged
+                # directory; the product neither repairs nor overwrites it.
+                retained = home / "retained-original"
+                db.parent.rename(retained)
+                db.parent.mkdir(mode=0o700)
+                shutil.copy2(backup, db)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(entry.main([]), 0)
+            if callback_errors:
+                raise callback_errors[0]
+            self.assertEqual(alerts, ["recovery"])
+            self.assertEqual(reopened, [True])
+            self.assertEqual(backup.read_bytes(), original_backup)
+            self.assertEqual((retained / db.name).read_bytes(), damaged)
+            self.assertEqual(first, (db.name,), "failed launch added a sidecar to the untouched original")
+            self.assertEqual(first_calls, [], "definitely truncated original reached SQLite service")
+            self.assertEqual(serve_calls, [True])
+            self.assertEqual(list(retained.iterdir()), [retained / db.name])
+            with contextlib.closing(socket.socket()) as probe:
+                self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
     def test_storage_advice_has_no_reinstall_or_implicit_recovery_and_only_linux_help(self):
         for platform, enabled, command in (("linux",True,True),("linux",False,False),("darwin",True,False)):
             with self.subTest(platform=platform, enabled=enabled), patch.object(dialogs.sys,"platform",platform):

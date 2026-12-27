@@ -64,6 +64,24 @@ _LEFT_DELIMS = frozenset("""(（[{【「『“‘"'，,、；;：:。！？!?=�
 _RIGHT_DELIMS = frozenset(""")）]}】」』”’"'，,、；;：:。！？!?=＝.""")
 
 
+# These marks are *pairs*, not additional token delimiters. Admit a new
+# multilingual quote form only when the complete source unit consists of
+# one closed alphabetic label. Never use these marks as one-sided prose,
+# title fragments, number/unit boundaries, or inferred field separators.
+_STANDALONE_QUOTE_PAIRS = {"«": "»", "‹": "›", "《": "》", "〈": "〉"}
+
+
+def _standalone_quoted_label(text, start, end):
+    if (start != 1 or end != len(text) - 1 or end - start < 2
+            or _STANDALONE_QUOTE_PAIRS.get(text[0]) != text[-1]):
+        return False
+    value = text[start:end]
+    # No digits, units attached to numbers, identifier joins, signs,
+    # punctuation, nested quotes, or normalization. Exact spelling only.
+    return (value[0].isalpha() and value[-1].isalpha()
+            and all(c.isalpha() or c == " " for c in value))
+
+
 def _whole(text, start, end):
     def at(i):
         return text[i] if 0 <= i < len(text) else ""
@@ -83,9 +101,12 @@ def _whole(text, start, end):
         return ((right.isdecimal() and (left in _SIGNS or unicodedata.category(left) == "Sc")) or
                 (left.isdecimal() and right in _QUALIFIERS))
     left, right = at(start - 1), at(end)
-    return (not joined(start) and not joined(end) and not unicodedata.category(at(start)).startswith("M")
-            and (not left or left.isspace() or left in _LEFT_DELIMS)
-            and (not right or right.isspace() or right in _RIGHT_DELIMS))
+    if joined(start) or joined(end) or unicodedata.category(at(start)).startswith("M"):
+        return False
+    if ((not left or left.isspace() or left in _LEFT_DELIMS)
+            and (not right or right.isspace() or right in _RIGHT_DELIMS)):
+        return True
+    return _standalone_quoted_label(text, start, end)
 
 
 # This small grammar is for a *literal excerpt*, never an inferred count.

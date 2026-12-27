@@ -1,5 +1,5 @@
 """Ordinary Unix foreground entry tests, with synthetic private profiles only."""
-from contextlib import contextmanager, redirect_stderr
+from contextlib import closing, contextmanager, redirect_stderr
 from io import StringIO
 import os
 from pathlib import Path
@@ -71,8 +71,10 @@ class PreflightTest(unittest.TestCase):
 
     def test_existing_primary_and_companions_require_owner_readwrite_before_tk(self):
         # A permission-bit prerequisite, not an elevation or chmod workaround.
-        self.db.write_bytes(b"synthetic main")
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("CREATE TABLE fixture(value INTEGER)")
         self.db.chmod(0o600)
+        primary = self.db.read_bytes()
         suffixes = ("", "-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",
                     ".service-lock-wal", ".service-lock-shm")
         with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
@@ -91,7 +93,7 @@ class PreflightTest(unittest.TestCase):
                         self.assertEqual(selected.stat().st_mode & 0o777,mode)
                 finally:
                     selected.chmod(0o600)
-                self.assertEqual(selected.read_bytes(),b"synthetic companion" if suffix else b"synthetic main")
+                self.assertEqual(selected.read_bytes(),b"synthetic companion" if suffix else primary)
                 if suffix:
                     selected.unlink()
         # Ordinary new path and existing writable primary remain admitted;
@@ -112,6 +114,28 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual((after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size),
                          (before.st_dev, before.st_ino, before.st_mtime_ns, 0))
         self.assertEqual(launcher._database(self.root / "unused.sqlite"), self.root / "unused.sqlite")
+
+    def test_nonempty_short_existing_primary_preserved_by_size_only(self):
+        lease = Path(str(self.db) + ".service-lock")
+        lease.write_bytes(b"retained synthetic companion")
+        lease.chmod(0o600)
+        for length in (1, launcher._MIN_SQLITE_HEADER - 1):
+            with self.subTest(length=length):
+                payload = b"x" * length
+                self.db.write_bytes(payload)
+                self.db.chmod(0o600)
+                with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")), \
+                        patch.object(os, "open", side_effect=AssertionError("unexpected file read")):
+                    code, note = self.run_preflight(self.db)
+                self.assertEqual(code, 1)
+                self.assertIn("长度不足完整 SQLite 头", note)
+                self.assertIn("未重置数据", note)
+                self.assertEqual(self.db.read_bytes(), payload)
+                self.assertEqual(lease.read_bytes(), b"retained synthetic companion")
+                self.assertEqual(set(self.root.iterdir()), {self.db, lease})
+        # Exactly the header length is not general corruption validation.
+        self.db.write_bytes(b"x" * launcher._MIN_SQLITE_HEADER)
+        self.assertEqual(launcher._database(self.db), self.db)
 
     def test_missing_primary_with_any_existing_companion_is_not_a_new_workspace(self):
         with patch.object(launcher, "_tk", side_effect=AssertionError("unexpected Tk")):
@@ -141,7 +165,8 @@ class PreflightTest(unittest.TestCase):
         with patch.object(os, "fstatvfs", side_effect=observe):
             self.assertEqual(launcher._database(self.db), self.db)
             self.assertEqual(len(seen), 1)
-            self.db.write_bytes(b"synthetic existing primary")
+            with closing(sqlite3.connect(self.db)) as conn:
+                conn.execute("CREATE TABLE fixture(value INTEGER)")
             self.db.chmod(0o600)
             self.assertEqual(launcher._database(self.db), self.db)
             self.assertEqual(len(seen), 1)

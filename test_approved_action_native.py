@@ -51,8 +51,8 @@ class DelayedPreviewAPI(desktop.AssistantAPI):
         creation = path == ACTIONS and data is not None and "title" in data
         if creation:
             self.creates.append(data.copy())
-            if (set(data) != {"title", "text", "request_id"} or data["title"] != TITLE
-                    or data["text"] != NEW or not isinstance(data["request_id"], str)
+            if (set(data) != {"title", "text", "request_id", "epoch"} or data["title"] != TITLE
+                    or data["text"] != NEW or data["epoch"] != self.epoch or not isinstance(data["request_id"], str)
                     or not re.fullmatch(r"[0-9a-f]{32}", data["request_id"])):
                 raise AssertionError("preview request lost its exact body or durable ID")
         exact_read = path.startswith(ACTIONS + "/") and data is None
@@ -93,6 +93,7 @@ class NativeApprovalSelection(TestCase):
         self.root.geometry("960x660")
         self.app = desktop.AssistantWindow(self.root, self.api)
         self.pump(lambda: not self.app.active and self.app.selected_record("actions") is not None)
+        self.epoch = self.api.epoch = self.app.snapshot["memory_create_epoch"]
 
     def _thread(self, *args, **kwargs):
         worker = Thread(*args, **kwargs)
@@ -149,7 +150,7 @@ class NativeApprovalSelection(TestCase):
         self.assertTrue(self.api.saved_new.wait(4), "did not reach the real API before holding the preview response")
         new = self.records()[NEW]
         self.assertNotEqual(new["destination"], self.old["destination"])
-        self.assertEqual(self.api.creates, [{"title":TITLE, "text":NEW, "request_id":new["id"]}])
+        self.assertEqual(self.api.creates, [{"title":TITLE, "text":NEW, "request_id":new["id"], "epoch":self.epoch}])
         return new
 
     def select_action(self, identifier):
@@ -400,7 +401,7 @@ class NativeApprovalSelection(TestCase):
         for count, fault in enumerate(("id", "binding"), 1):
             self.api.read_fault = fault
             self.pending_dialog(new)
-            self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"]] * count)
+            self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"] + "/epoch/" + self.epoch] * count)
             self.assert_no_unreviewed_create(new)
 
         # A separate genuine explicit rejection may occur before recovery.
@@ -410,7 +411,7 @@ class NativeApprovalSelection(TestCase):
         self.assertEqual(terminal["state"], "rejected")
         self.api.read_fault = None
         self.pending_dialog(new)
-        self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"]] * 3)
+        self.assertEqual(self.api.exact_reads, [ACTIONS + "/" + new["id"] + "/epoch/" + self.epoch] * 3)
         self.assertEqual(self.control_rows()[new["id"]], terminal)
         self.select_action(new["id"])
         self.assertIn("状态：已拒绝", self.displayed())
@@ -429,7 +430,7 @@ class NativeApprovalSelection(TestCase):
         self.assert_no_unreviewed_create(new)
         self.assertEqual(self.api.exact_reads, [])
         self.pending_dialog(new)
-        self.assertEqual(self.api.exact_reads,[ACTIONS + "/" + new["id"]])
+        self.assertEqual(self.api.exact_reads,[ACTIONS + "/" + new["id"] + "/epoch/" + self.epoch])
         self.assertEqual(self.control_rows()[new["id"]],new)
         self.select_action(new["id"])
         self.assertIn(new["destination"],self.displayed())

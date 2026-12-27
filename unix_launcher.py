@@ -10,6 +10,9 @@ import threading
 
 
 _MODEL_URL = "http://127.0.0.1:11434/v1/chat/completions"
+# The ordinary application's expected SQLite main file needs its fixed
+# 100-byte database header. Length alone does not validate a longer file.
+_MIN_SQLITE_HEADER = 100
 _WORKSPACE_LOCKED = "该数据库正被另一服务占用，或无法加锁。"
 _WORKSPACE_STORAGE = ("本机工作区存储无法打开或写入。请保留原数据库及所有辅助文件，检查本机卷和目录的读写状态，"
                       "或在另一私有目录准备可读写的完整备份副本。")
@@ -30,7 +33,7 @@ def _database(value):
     db = parent / path.name
     # SQLite may open these existing side files before its first transaction.
     # Do not follow links or open somebody else's file as part of the profile.
-    has_main = has_companion = False
+    has_main = has_companion = short_main = False
     for suffix in ("", "-journal", "-wal", "-shm", ".service-lock", ".service-lock-journal",
                    ".service-lock-wal", ".service-lock-shm"):
         try:
@@ -56,12 +59,17 @@ def _database(value):
             # workspace, not an instruction to initialize over it.
             if entry.st_size == 0:
                 raise ValueError("工作区主数据库是空文件。未初始化或改写；请保留原文件及辅助文件，核对备份。新建工作区请指定尚不存在的数据库路径。")
+            short_main = entry.st_size < _MIN_SQLITE_HEADER
             has_main = True
     # A clean close can leave just the service-lock database. If its primary
     # has since disappeared, treating the old path as a fresh workspace makes
     # the prior conversation appear lost. Preserve every file for recovery.
     if not has_main and has_companion:
         raise ValueError("找不到工作区主数据库，但仍有辅助文件。未新建数据库；请保留所有文件，核对原数据库路径或在另一私有目录准备完整备份副本。")
+    if short_main:
+        # Definite incomplete header by already checked metadata only. No
+        # file open/read or guessed recovery, no new service-lock companion.
+        raise ValueError("SQLite 无法读取该数据文件；现有主文件长度不足完整 SQLite 头，未重置数据。请保留原文件及全部辅助文件，在另一私有目录核对完整备份。")
     if not has_main:
         # Only a genuinely new path. On an exactly exhausted volume even a
         # fresh service-lock BEGIN can leave a stranded companion, which later

@@ -2819,15 +2819,21 @@ async function actionRequest(path,payload){
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),12000);
  try{return await api(path,payload,controller.signal)}finally{clearTimeout(deadline)}
 }
-async function checkAction(r,approve){
+async function checkAction(r,approve,epoch=state.memory_create_epoch){
  const reading=approve===undefined,previous=actionChecks.get(r.id);
- if(reviewPointers.actions?.id===r.id||!state.actions.some(x=>samePreview(r,x)&&x.state===r.state)||
-    (reading?previous?.phase!=='unknown':previous))return;
- const check={row:r,phase:reading?'reading':'sending'};
+ if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||reviewPointers.actions?.id===r.id||
+    !state.actions.some(x=>samePreview(r,x)&&x.state===r.state)||
+    (reading?previous?.phase!=='unknown'||previous.epoch!==epoch:previous))return;
+ const check={row:r,epoch,phase:reading?'reading':'sending'};
  actionChecks.set(r.id,check);drawActions(state.actions,r.id);
- const current=()=>actionChecks.get(r.id)===check;
+ const current=()=>actionChecks.get(r.id)===check&&state.memory_create_epoch===epoch;
+ const stillCurrent=()=>{
+  if(current())return true;
+  if(actionChecks.get(r.id)===check)check.phase='unknown';
+  return false;
+ };
  const finish=(receipt,message)=>{
-  if(!current())return;
+  if(!stillCurrent())return;
   ++actionRevision;actionChecks.delete(r.id);
   state.actions=state.actions.map(x=>samePreview(r,x)?receipt:x);
   renderKey='';drawActions(state.actions,r.id);say(message);
@@ -2835,17 +2841,24 @@ async function checkAction(r,approve){
  let reason='';
  if(!reading){
   try{
-   const receipt=await actionRequest('/actions',{id:r.id,binding:r.binding,approve});
+   const receipt=await actionRequest('/actions',{id:r.id,binding:r.binding,approve,epoch});
+   if(!stillCurrent())return;
    if(usableAction(r,receipt)&&receipt.state===(approve?'written':'rejected')){
     finish(receipt,approve?'已收到文件写入回执。':'已拒绝，未写入。');return;
    }
   }catch(e){if(e.status>=400&&e.status<500)reason=e.message+'。'}
-  if(!current())return;
+  if(!stillCurrent())return;
   check.phase='reading';drawActions(state.actions,r.id);
  }
  try{
   const snapshot=await actionRequest('');
-  const row=snapshot?.actions?.find(x=>x.id===r.id);
+  if(!stillCurrent())return;
+  if(isTaskId(snapshot?.memory_create_epoch)&&snapshot.memory_create_epoch!==epoch){
+   check.phase='unknown';drawActions(state.actions,r.id);
+   say('本机服务已变化，原文件决定不能确认当前工作区。请刷新后重新核对。');return;
+  }
+  const matches=snapshot?.actions?.filter(x=>x?.id===r.id);
+  const row=snapshot?.memory_create_epoch===epoch&&matches?.length===1?matches[0]:null;
   const live=state.actions.find(x=>samePreview(r,x));
   if(live&&usableAction(live,row)){
    const messages={written:'已核对：这份文件已写入。',rejected:'已核对：已拒绝，未写入。',
@@ -2853,14 +2866,15 @@ async function checkAction(r,approve){
    finish(row,reason+messages[row.state]);return;
   }
  }catch{/* No valid receipt: offer only a read, not a second decision. */}
- if(current()){
+ if(stillCurrent()){
   check.phase='unknown';drawActions(state.actions,r.id);
   say(reason+'还不能确认操作结果，请核对本机记录，不要重复提交。');
  }
 }
-function makeActionCard(r,phase){
+function makeActionCard(r,phase,epoch){
  const li=tag('li',null,'record'),names={pending:'待核对',approved:'已批准，等待写入回执',written:'已写入',rejected:'已拒绝'};
- const progress={sending:'正在提交决定…',reading:'正在核对回执…',unknown:'回执待核对',creating:'创建回执待核对'};
+ const progress={sending:'正在提交决定…',reading:'正在核对回执…',unknown:'回执待核对',creating:'创建回执待核对',service:'尚未核实本机服务'};
+ const current=()=>li.isConnected&&$('actions').contains(li)&&isTaskId(epoch)&&state.memory_create_epoch===epoch;
  li.dataset.actionId=r.id;
  const label=tag('small',progress[phase]||names[r.state]||r.state,'action-state');
  label.tabIndex=-1;
@@ -2869,11 +2883,11 @@ function makeActionCard(r,phase){
  if(r.written_at)li.append(tag('small','写入时间：'+dt(r.written_at)+'。这是当时的回执，不代表文件仍在原处。'));
  if(phase){
   if(phase==='unknown')li.append(tag('p','暂时无法确认结果。核对只读取记录，不会重新提交决定。','meta'),
-    btn('核对本机记录',()=>checkAction(r)));
+    btn('核对本机记录',()=>{if(current())void checkAction(r,undefined,epoch)}));
   return li;
  }
- const send=(approve)=>{if(confirm((approve?'批准按以上完整预览写入？':'拒绝这次写入？')+'\n'+r.title+'\n'+r.destination))
-   void checkAction(r,approve)};
+ const send=(approve)=>{if(current()&&confirm((approve?'批准按以上完整预览写入？':'拒绝这次写入？')+'\n'+r.title+'\n'+r.destination)&&current())
+   void checkAction(r,approve,epoch)};
  if(r.state==='pending')li.append(btn('批准并写入',()=>send(true)),btn('拒绝写入',()=>send(false),'danger'));
  else if(r.state==='approved')li.append(
   tag('p','还没有写入回执，不能据此判断文件是否已在目标位置。重新打开不会自动重试；请先核对目标和正文。','meta'),
@@ -2882,22 +2896,25 @@ function makeActionCard(r,phase){
 }
 let actionCards=new Map();
 function drawActions(rows,localId){
- const list=$('actions'),focused=list.contains(document.activeElement)?document.activeElement:null;
+ const list=$('actions'),focused=list.contains(document.activeElement)?document.activeElement:null,epoch=state.memory_create_epoch;
  for(const [id,check] of actionChecks){
+  if(isTaskId(epoch)&&check.epoch!==epoch){actionChecks.delete(id);continue}
+  if(check.epoch!==epoch)continue;
   // A poll may see the durable grant just before the write finishes.
   const live=rows.find(r=>samePreview(check.row,r));
   if(live?.state==='approved'&&check.phase!=='unknown')check.row=live;
   else if(!live||live.state!==check.row.state)actionChecks.delete(id);
  }
- const count=rows.filter(r=>r.state==='pending'&&!actionChecks.has(r.id)).length;
- const unfinished=rows.filter(r=>r.state==='approved'&&!actionChecks.has(r.id)).length;
+ const scopedChecks=new Map([...actionChecks].filter(([,check])=>check.epoch===epoch));
+ const count=rows.filter(r=>r.state==='pending'&&!scopedChecks.has(r.id)).length;
+ const unfinished=rows.filter(r=>r.state==='approved'&&!scopedChecks.has(r.id)).length;
  $('actionCount').textContent='('+count+' 待核对'+(unfinished?' · '+unfinished+' 已批准待处理':'')+
-  (actionChecks.size?' · '+actionChecks.size+' 待确认结果':'')+')';
+  (scopedChecks.size?' · '+scopedChecks.size+' 待确认结果':'')+')';
  const cards=new Map(rows.map(r=>{
-  // A focused decision stays valid only for the exact immutable preview and state.
-  const phase=reviewPointers.actions?.id===r.id?'creating':actionChecks.get(r.id)?.phase;
-  const key=JSON.stringify([r.id,r.binding,r.state,r.title,r.destination,r.text,r.written_at,r.kind,r.content_sha256,r.created_at,phase]);
-  return [key,actionCards.get(key)||makeActionCard(r,phase)];
+  // A focused decision stays valid only for this service and exact immutable preview and state.
+  const phase=!isTaskId(epoch)?'service':reviewPointers.actions?.id===r.id?'creating':scopedChecks.get(r.id)?.phase;
+  const key=JSON.stringify([epoch,r.id,r.binding,r.state,r.title,r.destination,r.text,r.written_at,r.kind,r.content_sha256,r.created_at,phase]);
+  return [key,actionCards.get(key)||makeActionCard(r,phase,epoch)];
  }));
  if(!rows.length)cards.set('',actionCards.get('')||tag('li','还没有文件操作。','meta'));
  const next=[...cards.values()];actionCards=cards;

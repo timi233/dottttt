@@ -5,6 +5,7 @@ cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
+  enrolled-native-browser) module=evidence.mobile.test_enrolled_native_browser_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
@@ -70,6 +71,7 @@ case "${1:-relay-draft}" in
   chat-ime-receipt) module=evidence.browser.check_chat_ime_receipt_webkit ;;
   first-offline-ime) module=evidence.browser.check_first_offline_ime_webkit ;;
   draft-decision-epoch) module=evidence.browser.check_draft_decision_epoch_webkit ;;
+  action-decision-epoch) module=evidence.browser.check_action_decision_epoch_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;
