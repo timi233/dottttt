@@ -1,10 +1,13 @@
 """Native desktop-only phone pairing panel; never exposed through HTTP."""
+from dataclasses import dataclass
+from datetime import datetime
+from unicodedata import category
 import re
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from mobile_pairing_owner import OwnerMobilePairing
+from mobile_pairing_owner import OwnerMobilePairing, PairedPhone
 from mobile_sessions import MAX_DEVICES
 
 _POLL_MS = 800
@@ -20,10 +23,10 @@ class MobilePairingDialog(tk.Toplevel):
     """
 
     def __init__(self, parent, controller=None, *, clock=time.monotonic, select_thread=None,
-                 share_thread=None, on_revoked=None, select_attachment=None):
+                 share_thread=None, on_revoked=None, select_attachment=None, select_history=None):
         if controller is not None and type(controller) is not OwnerMobilePairing:
             raise TypeError("expected a local OwnerMobilePairing controller")
-        if any(fn is not None and not callable(fn) for fn in (share_thread, on_revoked, select_attachment)):
+        if any(fn is not None and not callable(fn) for fn in (share_thread, on_revoked, select_attachment, select_history)):
             raise TypeError("expected trusted native scope callbacks")
         super().__init__(parent)
         self.withdraw()
@@ -43,6 +46,8 @@ class MobilePairingDialog(tk.Toplevel):
         self._thread_buttons = {}
         self._share_buttons = {}
         self._attachment_buttons = {}
+        self._history_buttons = {}
+        self._select_history, self._history_dialog = select_history, None
         self._select_attachment, self._attachment_dialog = select_attachment, None
         self._select_thread = select_thread
         self._share_thread, self._on_revoked = share_thread, on_revoked
@@ -140,6 +145,11 @@ class MobilePairingDialog(tk.Toplevel):
         if self._phones == phones:
             return
         self._phones = phones
+        if self._history_dialog is not None and not self._history_dialog._closed:
+            target = self._history_dialog._target
+            if target.phone not in (phones or ()):
+                self._history_dialog.close()
+                self._notice.set("这台设备已不在配对列表。未更改文字记录权限。")
         incoming = {p.device_id for p in phones or ()}
         # An OS/native popup can own focus without a Python widget object.
         focused = str(self.tk.call("focus", "-displayof", self))
@@ -149,7 +159,7 @@ class MobilePairingDialog(tk.Toplevel):
                 # The original device is gone. Never implicitly select an
                 # adjacent phone or the destructive unpair-all action.
                 self._close_button.focus_set()
-            for actions in (self._device_buttons, self._thread_buttons, self._share_buttons, self._attachment_buttons):
+            for actions in (self._device_buttons, self._thread_buttons, self._share_buttons, self._attachment_buttons, self._history_buttons):
                 actions.pop(device_id, None)
             row.destroy()
         if self._device_placeholder is not None:
@@ -170,6 +180,16 @@ class MobilePairingDialog(tk.Toplevel):
                              if p.device_id in self._device_rows), None)
             row.pack(fill="x", pady=1, before=next_row)
             self._device_rows[phone.device_id] = row
+            # Keep the extra permission on a separate line rather than making
+            # the device panel wider. Do not read any transcript to render rows.
+            if self._select_history is not None:
+                actions = ttk.Frame(row)
+                actions.pack(fill="x")
+                manage_history = ttk.Button(row, text="查看或撤回文字记录共享…",
+                                            command=lambda p=phone: self._open_history(p))
+                manage_history.pack(anchor="e", pady=(2, 5))
+                self._history_buttons[phone.device_id] = manage_history
+                row = actions
             ttk.Label(row, text=phone.label).pack(side="left")
             button = ttk.Button(row, text="解除配对", command=lambda p=phone: self._revoke(p))
             button.pack(side="right")
@@ -222,6 +242,25 @@ class MobilePairingDialog(tk.Toplevel):
             return
         self._notice.set("")
         self._attachment_dialog = AttachmentOwnerDialog(self, target, lambda: self._attachment_target(phone), view=view)
+
+    def _open_history(self, phone):
+        previous, self._history_dialog = self._history_dialog, None
+        if previous is not None:
+            previous.close()
+        if type(self._phones) is not tuple or phone not in self._phones or self._select_history is None:
+            return
+        target = self._action(lambda: self._select_history(phone))
+        view = self._action(lambda: target.controls.snapshot(phone)) if target is not None else None
+        if not HistoryReadDialog.can_review(target, view):
+            self._notice.set("没有可核对的文字记录权限。请先选中该会话，并向这台手机共享会话状态。")
+            return
+        self._notice.set("")
+        self._history_dialog = HistoryReadDialog(self, target, view, lambda: self._select_history(phone),
+                                                self._notice.set)
+
+    def refresh_history_selection(self):
+        if self._history_dialog is not None:
+            self._history_dialog.check_selection()
 
     def _share(self, phone):
         result = self._action(lambda: self._share_thread(phone, self))
@@ -420,6 +459,11 @@ class MobilePairingDialog(tk.Toplevel):
         if self._timer is not None:
             self.after_cancel(self._timer)
             self._timer = None
+        dialog, self._history_dialog = self._history_dialog, None
+        if dialog is not None:
+            dialog.close()
+        self._select_history = None
+        self._history_buttons.clear()
         self._hide_invite()
         self._phone_code.set("")
         self._desk_code.set("")
@@ -441,3 +485,185 @@ class MobilePairingDialog(tk.Toplevel):
             self._device_buttons.clear()
             self._thread_buttons.clear()
             self._share_buttons.clear()
+
+
+# Native-only owner comparison; never loaded as a browser authority.
+_HISTORY_ID = re.compile("[a-f0-9]{32}")
+_HISTORY_LABELS = {"assistant": "助手", "user": "你"}
+
+
+def _history_renderable(value):
+    return type(value) is str and all(c in "\n\t" or category(c) not in ("Cc", "Cf", "Cs") for c in value)
+
+
+@dataclass(frozen=True, repr=False)
+class HistoryReadTarget:
+    controls: object
+    phone: PairedPhone
+    thread: str
+    title: str
+    selection_revision: int
+
+    def __post_init__(self):
+        from mobile_first_party_host import HistoryViewControls
+        if (type(self.controls) is not HistoryViewControls or type(self.phone) is not PairedPhone
+                or type(self.thread) is not str or not _HISTORY_ID.fullmatch(self.thread)
+                or self.controls._thread_id != self.thread or type(self.title) is not str
+                or type(self.selection_revision) is not int):
+            raise ValueError("expected an exact selected phone history target")
+
+
+class HistoryReadDialog(tk.Toplevel):
+    @staticmethod
+    def can_review(target, view):
+        from mobile_first_party_host import HISTORY_CHARS, HISTORY_ROWS, HistoryLine, HistoryOwnerView
+        return (type(target) is HistoryReadTarget and type(view) is HistoryOwnerView
+                and view.thread_id == target.thread and view.device_id == target.phone.device_id
+                and view.state in ("ready", "shared", "empty") and type(view.messages) is tuple
+                and len(view.messages) <= HISTORY_ROWS
+                and all(type(row) is HistoryLine and row.role in _HISTORY_LABELS and type(row.text) is str
+                        and len(row.text) <= HISTORY_CHARS for row in view.messages))
+
+    def __init__(self, parent, target, view, current_selection, notice):
+        from mobile_first_party_host import HISTORY_SECONDS
+        if not self.can_review(target, view):
+            raise ValueError("expected an exact native snapshot")
+        super().__init__(parent)
+        self.withdraw()
+        self.title("手机只读查看文字记录")
+        self.transient(parent)
+        self._target, self._view = target, view
+        self._current, self._notice = current_selection, notice
+        self._timer, self._closed = None, False
+        self._deadline = time.monotonic() + 60
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda _event: (self.close(), "break")[1])
+        self.bind("<Unmap>", self._unmap, add="+")
+        body = ttk.Frame(self, padding=(14, 12))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="手机只读查看文字记录", font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
+        title = target.title if (_history_renderable(target.title) and target.title.strip()
+                                  and len(target.title) <= 80 and "\n" not in target.title
+                                  and "\t" not in target.title) else "当前选中的会话"
+        summary = ttk.Label(body, text=f"设备：{target.phone.label}\n会话：{title}（尾号 {target.thread[-8:]}）",
+                            justify="left", wraplength=400)
+        summary.pack(anchor="w", pady=(4, 6))
+        limits = ttk.Label(body, text=f"只共享下方已核对的普通文字，最长 {HISTORY_SECONDS // 60} 分钟。"
+                           "新消息不会加入；不含文件、记忆或模型回答，也不允许手机发消息。"
+                           "部分普通消息可能因长度或来源无法列入。", wraplength=400, justify="left")
+        limits.pack(anchor="w", pady=(0, 5))
+        area = ttk.LabelFrame(body, text=f"只读范围 · 共 {len(view.messages)} 条", padding=5)
+        self._preview = preview = tk.Text(area, height=10, width=36, wrap="word", padx=7, pady=4,
+                                         exportselection=False, takefocus=True, undo=False, font="TkDefaultFont")
+        bar = ttk.Scrollbar(area, orient="vertical", command=preview.yview)
+        preview.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        preview.pack(side="left", fill="both", expand=True)
+        preview.tag_configure("caption", font=("TkDefaultFont", 10, "bold"), foreground="#285249",
+                              spacing1=5, spacing3=3)
+        reviewable = bool(view.messages)
+        for index, line in enumerate(view.messages, 1):
+            preview.insert("end-1c", f"{index} · {_HISTORY_LABELS[line.role]}\n", ("caption",))
+            if not _history_renderable(line.text):
+                reviewable = False
+                preview.insert("end-1c", "（这条文字含不可见控制字符）\n")
+                continue
+            start = preview.index("end-1c")
+            preview.insert("end-1c", line.text, ())
+            reviewable = (preview.get(start, "end-1c") == line.text) and reviewable
+            preview.insert("end-1c", "\n", ())
+        preview.configure(state="disabled")
+        if view.state == "shared":
+            try:
+                expiry = datetime.fromtimestamp(view.expires_at).strftime("%H:%M:%S")
+            except (OSError, OverflowError, ValueError):
+                expiry = "未知"
+            status = "正在共享，仅此设备可读。本机到期时间：" + expiry
+        elif view.state == "empty" or not view.messages:
+            status = "当前没有符合范围的普通文字。不会共享未列出的内容。"
+        elif not reviewable:
+            status = "无法完整、准确地显示原文，本次不共享。"
+        else:
+            status = "尚未共享。请核对设备、会话和文字，再决定是否允许查看。"
+        status_label = ttk.Label(body, text=status, wraplength=400, justify="left")
+        def fit(event):
+            for label in (summary, limits, status_label):
+                label.configure(wraplength=max(160, event.width - 14))
+        body.bind("<Configure>", fit)
+        footer = ttk.Frame(body)
+        # Reserve actionable controls before allocating the scrollable text
+        # area; a small window or larger system font must not hide Close.
+        footer.pack(side="bottom", fill="x", pady=(6, 0))
+        status_label.pack(side="bottom", fill="x", pady=(5, 1))
+        area.pack(fill="both", expand=True)
+        self._cancel = ttk.Button(footer, text="关闭", command=self.close)
+        self._cancel.pack(side="left")
+        self._action = ttk.Button(footer, text="撤回只读共享" if view.state == "shared" else "允许查看这段文字",
+                                  command=self._decide)
+        self._action.pack(side="right")
+        if view.state != "shared" and (view.state != "ready" or not reviewable):
+            self._action.state(["disabled"])
+        self._grantable = view.state == "ready" and reviewable
+        self.deiconify()
+        self._cancel.focus_set()
+        self._timer = self.after(500, self._tick)
+
+    def check_selection(self, *, compare_target=True):
+        if self._closed:
+            return False
+        try:
+            current = (time.monotonic() < self._deadline and (not compare_target or self._current() == self._target)
+                       and (self._view.state != "shared" or time.time() < self._view.expires_at))
+        except Exception:
+            current = False
+        if not current:
+            self._notice("设备、会话或有效期已变化。请重新打开核对，未更改权限。")
+            self.close()
+        return current
+
+    def _tick(self):
+        self._timer = None
+        # A passive Tk timer does not take the database/workspace locks or
+        # reload raw history. Device loss and a thread switch are notified by
+        # the devices panel; a click always rechecks the actual target.
+        if self.check_selection(compare_target=False):
+            self._timer = self.after(500, self._tick)
+
+    def _unmap(self, event):
+        if event.widget is self:
+            self.close()
+
+    def _decide(self):
+        if not self.check_selection():
+            return
+        view, target = self._view, self._target
+        if view.state != "shared" and not self._grantable:
+            return
+        notice = self._notice
+        # Read-only native review, then act only on the exact view that was
+        # actually rendered. A changed selection/revision or changed preview
+        # may never be silently refreshed and authorized on this click.
+        try:
+            method = target.controls.revoke if view.state == "shared" else target.controls.grant
+            result = method(target.phone, confirmed=True, _shown=view)
+        except Exception:
+            result = False
+        native_result = ("已撤回此设备的只读共享。" if view.state == "shared"
+                         else "已允许这台手机查看核对过的固定文字，最长 2 分钟。")
+        self.close()
+        notice(native_result if result is True else "原预览或权限已变化。请重新核对，未确认更改。")
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            self.after_cancel(timer)
+        self._view = self._target = self._current = self._notice = None
+        self._preview.configure(state="normal")
+        self._preview.delete("1.0", "end")
+        super().destroy()
+        self._preview = self._action = self._cancel = None
+
+    destroy = close

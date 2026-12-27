@@ -2263,6 +2263,8 @@ class DesktopMobileLoopback:
     # the native dialog does not assemble or enable a transport.
     loopback_attachment_batch: object | None = None
     confirm_loopback_attachments: bool = False
+    # Does not grant anything. Only expose the private owner control and TLS read protocol.
+    enable_history_view: bool = False
 
 
 def _mobile_existing_file(value):
@@ -2290,6 +2292,7 @@ def _desktop_mobile_options(config, db, model, model_port):
             or type(config.thread_id) is not str or TASK_ID.fullmatch(config.thread_id) is None
             or any(not isinstance(x, (str, Path)) for x in (db, config.cert_file, config.key_file))
             or config.verify_private_directory is not None and not callable(config.verify_private_directory)
+            or type(config.enable_history_view) is not bool
             or config.native_history_review is not None and not callable(config.native_history_review)):
         raise ValueError("手机续聊需要本机所有者明确选择会话和提供 TLS 配置。")
     from mobile_first_party_host import LoopbackAttachmentBatch, _attachment_batch_exists, _tls_file
@@ -2334,6 +2337,8 @@ def _desktop_mobile_options(config, db, model, model_port):
     options = dict(enabled=True, thread_id=config.thread_id, local_model=provider, cert_file=cert, key_file=key,
                    verify_private_directory=config.verify_private_directory,
                    native_history_review=config.native_history_review)
+    if config.enable_history_view:
+        options["enable_history_view"] = True
     if batch is not None:
         options.update(loopback_attachment_batch=batch, confirm_loopback_attachments=True)
     return options

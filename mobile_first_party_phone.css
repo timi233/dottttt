@@ -55,3 +55,19 @@ body{margin:0}
 .fp-result-fields strong{display:block;font-size:.85rem;color:#1d4934}
 .fp-result-fields p{margin:1px 0;font-size:.95rem;font-weight:600}
 .fp-result-fields small{color:#3f6050;font-size:.76rem}
+
+/* This reader is separate from the composer and file preview; long excerpts
+   scroll inside a named keyboard region without pushing the draft off-screen. */
+.fp-history[hidden],.fp-history [hidden]{display:none!important}
+.fp-history,.fp-history *{box-sizing:border-box}
+.fp-history{margin:0 0 8px;padding:12px 15px;border:1px solid #cadfd1;border-radius:16px;background:#fffdfa;color:#234534}
+.fp-history-header{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.fp-history-header h2{margin:2px 0 0;font-size:1rem;line-height:1.3}
+.fp-history-header button{min-height:44px;min-width:44px;border:1px solid #bcd6c6;border-radius:10px;padding:6px 12px;color:#244d3b;background:#eff5ee;font:700 .86rem/1.3 system-ui,sans-serif;touch-action:manipulation}
+.fp-history :focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+#history-status{margin:5px 0 0;color:#415d4d;font-size:.83rem;overflow-wrap:anywhere}
+#history-messages{margin:9px 0 0;padding:4px 10px;list-style:none;max-height:40vh;overflow:auto;overscroll-behavior:contain;background:#f2f6f1;border-radius:10px}
+#history-messages li{padding:8px 0}
+#history-messages li+li{border-top:1px solid #d2e2d5}
+#history-messages strong{font-size:.78rem;color:#43614d}
+#history-messages p{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}

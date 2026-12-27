@@ -8,8 +8,12 @@ relay, CLI, automatic startup, OS configuration, or handset trust is implied.
 An independently confirmed native attachment batch can extend only the literal
 loopback listener; this still adds no default route or browser page.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.utils import formatdate
+from hashlib import sha256
+from hmac import compare_digest
+import json
 import os
 from pathlib import Path
 import re
@@ -18,12 +22,14 @@ import socket
 from socketserver import TCPServer
 import ssl
 import stat
-from threading import Event, Lock, Thread, current_thread
+from threading import Event, Lock, Thread, current_thread, local
 from time import monotonic
 from types import MappingProxyType
+from unicodedata import category
 
+from assistant_store import OFFLINE, TURN_ID, existing_thread_stamp
 from literal_fields import requested as requested_fields
-from mobile_backend_local import bind_local_status_backend
+from mobile_backend_local import _main_database, bind_local_status_backend
 from mobile_first_party_attachment_protocol import (
     ATTACHMENT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_BOOTSTRAP_ROUTE, ATTACHMENT_RESULT_READ_ROUTE,
     ATTACHMENT_UPLOAD_ROUTE, MAX_ATTACHMENT_BODY_BYTES, open_first_party_browser_attachments,
@@ -35,9 +41,11 @@ from mobile_loopback_text_provider import LoopbackMobileTextProvider
 from mobile_model_live_consent import MobileModelLiveConsent
 from mobile_model_owner_control import open_mobile_model_owner_control
 from mobile_owner_workspace import open_mobile_owner_workspace
+from mobile_pairing_owner import PairedPhone
+from mobile_sessions import _digest
 from mobile_readonly_protocol import (
     CLAIM_ROUTE, CLEAR_INVALID_ROUTE, REDEEM_ROUTE, MobileWireReply, ReadOnlyMobileProtocol,
-    TrustedMobileEndpoint, _DENIED, _fields,
+    TrustedMobileEndpoint, _COOKIE, _DENIED, _fetch_fields, _fields, _reply, _same_origin_fetch,
 )
 
 
@@ -73,6 +81,319 @@ _THREAD = re.compile(r"[a-f0-9]{32}")
 _HIDDEN = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
 
+# Opt-in read snapshots. Keep their authority separate from the SEND owner
+# and keep all history routes unmounted unless the native host explicitly
+# selects this literal-loopback capability. Nothing persists disclosed text.
+HISTORY_BOOTSTRAP_ROUTE = "/api/mobile/history/bootstrap"
+HISTORY_READ_ROUTE = "/api/mobile/history/read"
+HISTORY_BOOTSTRAP_HEADER = "x-dot-mobile-history-bootstrap"
+HISTORY_READ_HEADER = "x-dot-mobile-history-proof"
+HISTORY_ROUTES = frozenset((HISTORY_BOOTSTRAP_ROUTE, HISTORY_READ_ROUTE))
+HISTORY_SECONDS, HISTORY_ROWS, HISTORY_CHARS = 120, 6, 512
+_ID = re.compile(r"[0-9a-f]{32}")
+_PROOF = re.compile(r"[0-9a-f]{64}")
+_MAX_BYTES = 4 * HISTORY_CHARS
+
+
+@dataclass(frozen=True, repr=False)
+class HistoryLine:
+    role: str
+    text: str
+
+
+@dataclass(frozen=True, repr=False)
+class HistoryOwnerView:
+    thread_id: str
+    device_id: str
+    state: str
+    messages: tuple
+    expires_at: int
+    _fence: tuple = field(repr=False)
+
+
+@dataclass(frozen=True, repr=False)
+class _Grant:
+    session: bytes
+    revision: bytes
+    rows: tuple
+    scope: str
+    proof: str
+    expires_at: int
+    deadline: float
+
+
+# Only bounded, positively attributed text. Do not infer provenance from
+# words in a transcript: arbitrary assistant replies can contain saved memory.
+# Even a verified ordinary user line requires explicit review by the owner.
+_ROW_QUERY = """
+ SELECT m.rowid,m.id,m.role,m.text,o.id,o.user_message_id,o.assistant_message_id
+ FROM assistant_messages m JOIN assistant_turn_operations o
+   ON (o.user_message_id=m.id OR o.assistant_message_id=m.id)
+ WHERE m.thread_id=? AND o.thread_id=m.thread_id AND o.state='complete'
+   AND NOT EXISTS (SELECT 1 FROM assistant_mobile_turn_origins a WHERE a.operation_id=o.id)
+   AND NOT EXISTS (SELECT 1 FROM assistant_native_turn_origins a WHERE a.operation_id=o.id)
+   AND ((m.role='user' AND o.user_message_id=m.id) OR
+        (m.role='assistant' AND o.assistant_message_id=m.id AND m.text=?))
+   AND typeof(m.text)='text' AND length(CAST(m.text AS BLOB)) BETWEEN 1 AND ?
+   AND length(m.text) BETWEEN 1 AND ? AND length(m.id)=32 AND length(o.id)=36
+   AND m.rowid IN ({indices}) ORDER BY m.rowid
+"""
+
+
+class HistoryViewControls:
+    """Store fixed local consent and expose only separate read-purpose wire calls."""
+
+    def __init__(self, workspace, assistant, thread_id, endpoint):
+        self._workspace, self._assistant, self._thread_id = workspace, assistant, thread_id
+        self.endpoint = endpoint
+        if endpoint.authority.split(":")[0] != "127.0.0.1":
+            raise ValueError("history sharing requires the exact literal-loopback listener")
+        self._pid, self._epoch = os.getpid(), object()
+        self._grants, self._closed = {}, False
+        self._path = Path(_main_database(assistant._db)).resolve(strict=True)
+        info = self._path.stat()
+        self._identity = info.st_dev, info.st_ino
+        with self._app() as app:
+            self._stamp = self._thread_stamp(app)
+        if self._stamp is None:
+            raise ValueError("selected history thread unavailable")
+        # A local status-grant delete/replacement clears the revision even if
+        # performed through another DB connection. Same-device A->B->A or
+        # clear->restore cannot resurrect an old snapshot or consent dialog.
+        with workspace._sessions._tx() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS mobile_history_view_revision(
+                device_id TEXT NOT NULL, thread_id TEXT NOT NULL, revision BLOB NOT NULL,
+                PRIMARY KEY(device_id,thread_id)) WITHOUT ROWID""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS mobile_history_view_revision_drop
+                AFTER DELETE ON mobile_object_grant WHEN OLD.kind='thread' BEGIN
+                 DELETE FROM mobile_history_view_revision
+                 WHERE device_id=OLD.device_id AND thread_id=OLD.object_id; END""")
+
+    def _alive(self):
+        return (self._pid == os.getpid() and not self._closed and not self._workspace._closed
+                and self._workspace._readiness() is True)
+
+    @contextmanager
+    def _section(self):
+        owner = self._workspace
+        with owner._lock:
+            if not self._alive() or not owner._ready():
+                yield None
+                return
+            with owner._sessions._tx() as db:
+                now = owner._sessions._checked_time(db) if owner._grants._bound(db) else None
+                yield (db, now) if now is not None and self._alive() else None
+
+    @contextmanager
+    def _app(self):
+        a = self._assistant
+        if not a._lock.acquire(blocking=False):
+            yield None
+            return
+        try:
+            w = self._workspace._workbench()
+            info = self._path.stat()
+            if (w is None or w.stop.is_set() or not self._alive()
+                    or (info.st_dev, info.st_ino) != self._identity or a._db.in_transaction):
+                yield None
+                return
+            with a._tx():
+                yield a._db
+        finally:
+            a._lock.release()
+
+    def _thread_stamp(self, app):
+        if app is None:
+            return None
+        row = app.execute("SELECT rowid,created_at FROM assistant_threads WHERE id=? "
+                          "AND typeof(created_at)='text' AND length(created_at) BETWEEN 1 AND 64",
+                          (self._thread_id,)).fetchone()
+        return existing_thread_stamp(self._thread_id, *row) if row else None
+
+    def _rows(self, app, *, selected=None):
+        if self._thread_stamp(app) != self._stamp:
+            return None
+        if selected is None:
+            positions = tuple(r[0] for r in app.execute(
+                "SELECT rowid FROM assistant_messages WHERE thread_id=? ORDER BY rowid DESC LIMIT ?",
+                (self._thread_id, HISTORY_ROWS)))
+        else:
+            positions = tuple(r[0] for r in selected)
+        rows = []
+        if positions:
+            sql = _ROW_QUERY.format(indices=",".join("?" for _ in positions))
+            for pos, ident, role, text, op, user, assistant in app.execute(
+                    sql, (self._thread_id, OFFLINE, _MAX_BYTES, HISTORY_CHARS, *positions)):
+                if (not _ID.fullmatch(ident) or not TURN_ID.fullmatch(op)
+                        or not _ID.fullmatch(user) or not _ID.fullmatch(assistant)
+                        or not text.strip() or any(c not in "\n\t" and category(c) in
+                                                   ("Cc", "Cf", "Cs") for c in text)):
+                    continue
+                rows.append((pos, ident, op, HistoryLine(role, text)))
+        return tuple(rows) if len(rows) <= HISTORY_ROWS else None
+
+    @staticmethod
+    def _refs(rows):
+        # Retain IDs and content digests, never the owner-readable transcript.
+        return tuple((pos, ident, op, line.role, sha256(line.text.encode("utf-8")).digest())
+                     for pos, ident, op, line in rows)
+
+    def _device(self, db, now, *, phone=None, session=None):
+        where, value = ("d.device_id", phone.device_id) if phone is not None else ("d.session_digest", session)
+        return db.execute("""SELECT d.device_id,d.session_digest,d.absolute_expires_at,d.idle_expires_at,
+                v.revision FROM mobile_device d JOIN mobile_object_grant g
+                ON g.device_id=d.device_id AND g.kind='thread' AND g.object_id=?
+                LEFT JOIN mobile_history_view_revision v ON v.device_id=g.device_id AND v.thread_id=g.object_id
+                WHERE """ + where + "=? AND d.absolute_expires_at>? AND d.idle_expires_at>?",
+                (self._thread_id, value, now, now)).fetchone()
+
+    def _grant(self, row, now):
+        ident = row["device_id"]
+        g = self._grants.get(ident)
+        if g is not None and (g.session != row["session_digest"] or g.revision != row["revision"]
+                or now >= g.expires_at or monotonic() >= g.deadline):
+            self._grants.pop(ident, None)
+            return None
+        return g
+
+    def _view(self, db, now, phone, *, initialize):
+        if type(phone) is not PairedPhone or not _ID.fullmatch(phone.device_id):
+            return None
+        row = self._device(db, now, phone=phone)
+        if row is None:
+            return None
+        revision = row["revision"]
+        if revision is None:
+            if not initialize:
+                return None
+            revision = secrets.token_bytes(32)
+            db.execute("INSERT INTO mobile_history_view_revision VALUES(?,?,?)",
+                       (phone.device_id, self._thread_id, revision))
+        grant = self._grant(row, now)
+        with self._app() as app:
+            if self._thread_stamp(app) != self._stamp:
+                return None
+            rows = self._rows(app, selected=grant.rows if grant else None)
+            if grant and rows is not None and self._refs(rows) != grant.rows:
+                rows = ()  # A changed source stays withheld; owner may still revoke.
+        if rows is None:
+            return None
+        state = "shared" if grant else ("ready" if rows else "empty")
+        return HistoryOwnerView(self._thread_id, phone.device_id, state, tuple(r[-1] for r in rows),
+                    grant.expires_at if grant else 0,
+                    (self._epoch, self._stamp, row["session_digest"], revision, self._refs(rows)))
+
+    def snapshot(self, phone):
+        try:
+            with self._section() as section:
+                if section:
+                    return self._view(*section, phone, initialize=True)
+        except Exception:
+            return None
+
+    def _change(self, phone, confirmed, shown, share):
+        if confirmed is not True or type(shown) is not HistoryOwnerView:
+            return False
+        try:
+            with self._section() as section:
+                if not section:
+                    return False
+                db, now = section
+                current = self._view(db, now, phone, initialize=False)
+                required = "ready" if share else "shared"
+                if (current is None or current.state != required or current != shown
+                        or not self._alive() or now != self._workspace._sessions._read_clock()):
+                    return False
+                row = self._device(db, now, phone=phone)
+                revision = secrets.token_bytes(32)
+                if row is None or not db.execute("UPDATE mobile_history_view_revision SET revision=? "
+                        "WHERE device_id=? AND thread_id=? AND revision=?",
+                        (revision, phone.device_id, self._thread_id, row["revision"])).rowcount:
+                    return False
+                if share:
+                    # Bound retained opaque handles even under rapid pairing churn.
+                    for old in tuple(self._grants):
+                        g = self._grants[old]
+                        if now >= g.expires_at or monotonic() >= g.deadline or self._device(
+                                db, now, phone=PairedPhone(old)) is None:
+                            self._grants.pop(old, None)
+                    until = min(now + HISTORY_SECONDS, row["absolute_expires_at"], row["idle_expires_at"])
+                    self._grants[phone.device_id] = _Grant(row["session_digest"], revision, current._fence[-1],
+                            secrets.token_hex(32), secrets.token_hex(32), until, monotonic() + (until - now))
+                else:
+                    self._grants.pop(phone.device_id, None)
+                return True
+        except Exception:
+            return False
+
+    def grant(self, phone, *, confirmed=False, _shown=None):
+        return self._change(phone, confirmed, _shown, True)
+
+    def revoke(self, phone, *, confirmed=False, _shown=None):
+        return self._change(phone, confirmed, _shown, False)
+
+    def _publish(self, session, proof):
+        with self._section() as section:
+            if not section:
+                return None
+            db, now = section
+            row = self._device(db, now, session=session)
+            grant = self._grant(row, now) if row is not None else None
+            if grant is None or (proof is not None and not compare_digest(grant.proof, proof)):
+                return None
+            with self._app() as app:
+                if self._thread_stamp(app) != self._stamp:
+                    return None
+                # Suppress the metadata bootstrap too when the reviewed
+                # source disappeared; an already-open view can then clear.
+                rows = self._rows(app, selected=grant.rows)
+                if rows is None or self._refs(rows) != grant.rows:
+                    return None
+            if (not self._alive() or monotonic() >= grant.deadline or not now <=
+                    self._workspace._sessions._read_clock() < min(grant.expires_at, row["idle_expires_at"],
+                                                                  row["absolute_expires_at"])):
+                return None
+            out = dict(thread_id=self._thread_id, history_scope=grant.scope, expires_at=grant.expires_at)
+            if proof is None:
+                out["history_proof"] = grant.proof
+            else:
+                out["messages"] = [{"role": line.role, "text": line.text} for *_, line in rows]
+            return out
+
+    def reply(self, *, received_on, method, raw_target, headers, body=b""):
+        if (received_on is not self.endpoint or method != "POST" or raw_target not in HISTORY_ROUTES
+                or type(body) is not bytes or body != b"{}"):
+            return _DENIED
+        f = _fields(headers)
+        if (f is None or f.get("host") != self.endpoint.authority or f.get("origin") != self.endpoint.origin
+                or f.get("content-type") != "application/json" or f.get("content-length") != "2"
+                or not _same_origin_fetch(f, _fetch_fields(f), allowed_modes=("same-origin",))):
+            return _DENIED
+        cookie = _COOKIE.fullmatch(f.get("cookie", ""))
+        key = HISTORY_BOOTSTRAP_HEADER if raw_target == HISTORY_BOOTSTRAP_ROUTE else HISTORY_READ_HEADER
+        if cookie is None or {k for k in f if k.startswith("x-dot-")} != {key}:
+            return _DENIED
+        proof = None
+        if key == HISTORY_BOOTSTRAP_HEADER:
+            if f[key] != "v1":
+                return _DENIED
+        else:
+            proof = f[key]
+            if not _PROOF.fullmatch(proof):
+                return _DENIED
+        try:
+            out = self._publish(_digest("session", cookie[1]), proof)
+            return (_reply(200, json.dumps(out, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+                    if out is not None else _DENIED)
+        except Exception:
+            return _DENIED
+
+    def close(self):
+        with self._workspace._lock:
+            self._closed = True
+            self._grants.clear()
+
+
 def _tls_file(value, *, secret, code_root):
     # Trusted process configuration, never an HTTP field. A key must not be
     # included among shipped assets or resolved to a local link.
@@ -93,7 +414,7 @@ def _tls_file(value, *, secret, code_root):
     return path
 
 
-def _asset_bundle(code_root, *, attachment_panel=False):
+def _asset_bundle(code_root, *, attachment_panel=False, history_panel=False):
     entries = {}
     for target, (name, media) in _ASSETS.items():
         path = code_root / name
@@ -108,6 +429,11 @@ def _asset_bundle(code_root, *, attachment_panel=False):
             if body.count(marker) != 1:
                 raise ValueError("missing exact trusted attachment page marker")
             body = body.replace(marker, b'data-attachment-panel="on"', 1)
+        if history_panel and target == _PHONE_ROOT:
+            marker = b'data-history-panel="off"'
+            if body.count(marker) != 1:
+                raise ValueError("missing exact trusted history page marker")
+            body = body.replace(marker, b'data-history-panel="on"', 1)
         entries[target] = MobileWireReply(200, (
             ("Content-Type", media), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("Content-Security-Policy", _CSP),
@@ -237,11 +563,19 @@ class _Server(TCPServer):
             self._next_device_check = monotonic() + .5
             self._require_private_device()
 
-    def configure(self, assets, pairing, chat, *, attachments=None):
+    def configure(self, assets, pairing, chat, *, attachments=None, history=None):
         if attachments is not None and (self._private_binding is not None or attachments.endpoint is not self.endpoint):
             raise ValueError("attachment routes require the exact literal loopback listener")
         self.assets, self.pairing, self.chat, self.attachments = assets, pairing, chat, attachments
-        self._limits = (_LIMITS if attachments is None else MappingProxyType({**_LIMITS, **_ATTACHMENT_LIMITS}))
+        self.history = history
+        self._history_routes = frozenset()
+        self._history_request = local()
+        if history is not None:
+            if self._private_binding is not None or history.endpoint is not self.endpoint:
+                raise ValueError("history viewing requires the exact literal loopback listener")
+            self._history_routes = HISTORY_ROUTES
+        self._limits = MappingProxyType({**_LIMITS, **(_ATTACHMENT_LIMITS if attachments else {}),
+                                         **dict.fromkeys(self._history_routes, 2)})
 
     def process_request(self, conn, peer):
         binding = self._private_binding
@@ -287,7 +621,10 @@ class _Server(TCPServer):
             if method == "GET":
                 reply = self.assets[target]
             else:
-                if target in _ATTACHMENT_LIMITS:
+                if target in self._history_routes:
+                    adapter = self.history
+                    self._history_request.headers = headers
+                elif target in _ATTACHMENT_LIMITS:
                     adapter = self.attachments
                 elif target in (CLAIM_ROUTE, REDEEM_ROUTE, CLEAR_INVALID_ROUTE):
                     adapter = self.pairing
@@ -305,6 +642,14 @@ class _Server(TCPServer):
                 self.workers.pop(owner, None)
 
     def _emit(self, conn, target, reply, body):
+        # If a successful history reply waited before TLS egress, a revoke,
+        # replacement, expiry, or changed source during that wait wins. Nothing
+        # can recall bytes already delivered. No locks held across TLS I/O.
+        if target in self._history_routes and reply.status == 200:
+            headers = getattr(self._history_request, "headers", None)
+            current = self.history.reply(received_on=self.endpoint, method="POST",
+                                         raw_target=target, headers=headers, body=body)
+            reply = current if self.ready.is_set() and current.body == reply.body else _DENIED
         _send(conn, reply)
 
     def refuse_and_disconnect(self):
@@ -406,6 +751,7 @@ class FirstPartyMobileHost:
     owner_controls: object
     _runner: Thread
     attachment_controls: _LoopbackAttachmentOwner | None = field(default=None, repr=False, kw_only=True)
+    history_controls: object | None = field(default=None, repr=False, kw_only=True)
     _closing: Lock = field(default_factory=Lock, repr=False)
 
     @property
@@ -418,7 +764,6 @@ class FirstPartyMobileHost:
 
     def allow_status_for_thread(self, phone, *, confirmed=False):
         """Allow read-only scope for this exact phone and fixed host thread."""
-        from mobile_pairing_owner import PairedPhone
         if type(phone) is not PairedPhone or confirmed is not True or not self._ready.is_set():
             return False
         return self._workspace.replace_status_scope(phone.device_id,
@@ -447,7 +792,8 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
                                   local_model=None, cert_file=None, key_file=None,
                                   verify_private_directory=None, native_history_review=None,
                                   private_network=None, confirm_private_network=False,
-                                  loopback_attachment_batch=None, confirm_loopback_attachments=False):
+                                  loopback_attachment_batch=None, confirm_loopback_attachments=False,
+                                  enable_history_view=False):
     """Start the loopback host or one separately approved Linux interface.
 
     Private binding, history review and loopback attachment admission are
@@ -466,8 +812,11 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
             raise ValueError("attachments require one explicitly approved literal loopback batch")
     elif confirm_loopback_attachments is not False:
         raise ValueError("attachment transport approval requires an exact batch")
+    if type(enable_history_view) is not bool or (enable_history_view and private_network is not None):
+        raise ValueError("history viewing requires a trusted explicit literal-loopback selection")
     code_root = Path(__file__).resolve().parent
-    assets = _asset_bundle(code_root, attachment_panel=loopback_attachment_batch is not None)
+    assets = _asset_bundle(code_root, attachment_panel=loopback_attachment_batch is not None,
+                           history_panel=enable_history_view)
     binding = None
     if private_network is not None:
         if confirm_private_network is not True:
@@ -500,6 +849,7 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
     server = _Server(tls, ready, binding)
     workspace = None
     admission = None
+    history = None
     try:
         ready.set()
         workspace = open_mobile_owner_workspace(enabled=True, assistant=assistant, workbench=workbench,
@@ -525,7 +875,9 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
             if attachment_protocol is None:
                 raise RuntimeError("could not bind the exact loopback attachment admission")
             attachment_controls = _LoopbackAttachmentOwner(admission, thread_id, loopback_attachment_batch)
-        server.configure(assets, pairing, browser_chat, attachments=attachment_protocol)
+        if enable_history_view:
+            history = HistoryViewControls(workspace, assistant, thread_id, server.endpoint)
+        server.configure(assets, pairing, browser_chat, attachments=attachment_protocol, history=history)
 
         def serve():
             try:
@@ -539,6 +891,8 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
                 ready.clear()
                 server.refuse_and_disconnect()
                 server.server_close()
+                if history is not None:
+                    history.close()
                 if admission is not None:
                     admission.close()
                 workspace.stop()
@@ -546,11 +900,13 @@ def open_first_party_mobile_host(*, enabled=False, assistant=None, workbench=Non
         runner = Thread(name="dot-private-phone", target=serve, daemon=True)
         runner.start()
         return FirstPartyMobileHost(server, ready, workspace, controls, runner,
-                                   attachment_controls=attachment_controls)
+                                   attachment_controls=attachment_controls, history_controls=history)
     except BaseException:
         ready.clear()
         server.refuse_and_disconnect()
         server.server_close()
+        if history is not None:
+            history.close()
         if admission is not None:
             admission.close()
         if workspace is not None:

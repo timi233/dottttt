@@ -30,6 +30,12 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  #prompt,#chatSeparateText,#title,#desk input,#desk textarea{font-size:16px}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
+.phone-handoff{margin:.55rem 0 0;padding:.35rem 0 0;border-top:0;font-size:.85rem;line-height:1.55}
+.phone-handoff summary{color:var(--green);width:fit-content;max-width:100%}
+.phone-handoff .guide{padding:.65rem .8rem;border-left:3px solid var(--green);background:#f5f8f3;border-radius:4px}
+.phone-handoff ol{margin:.35rem 0;padding-inline-start:1.4rem}.phone-handoff li+li{margin-top:.2rem}
+.phone-handoff code{overflow-wrap:anywhere;user-select:all}
+@media(max-width:650px){.phone-handoff summary{min-height:44px;padding-block:.6rem}}
 #historySyncBar{margin-top:.5rem}#checkHistory{font-size:.82rem}
 .thread-filter{margin:.85rem 0 .15rem;gap:.35rem}.thread-filter-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem}.thread-filter-entry input{min-width:0}.thread-filter-entry button{font-size:.8rem;padding:.35rem .55rem}.thread-row-meta{display:block;padding:0 .85rem .25rem;font-size:.74rem;line-height:1.4;overflow-wrap:anywhere}
 #listSyncStatus:empty{min-height:0;margin:0}
@@ -52,7 +58,14 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <small id="threadFilterHint">只查已载入的标题，不发送关键词。↓ 移到结果，Enter 打开。</small>
 <small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
+<details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
+<p>在电脑客户端操作。这个网页不显示设备状态，也不能给手机授权。</p>
+<ol><li>在「查找会话」中选择 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。同名时核对完整编号：<code id="phoneHandoffId"></code>。</li>
+<li>打开「手机与设备」，在对应手机旁选择「查看或撤回文字记录共享」。看清预览后，再选「允许查看这段文字」。如果只有设置检查、没有此入口，当前启动不能共享。</li>
+<li>手机需主动点开查看；需要提前停止时，在电脑同一处选「撤回只读共享」。</li></ol>
+<p class="meta">只查看电脑确认的那一份文字，最多 6 条，最长 2 分钟。后来的消息不会自动加入。允许查看不等于允许发送，也不包含附件、记忆或模型上下文。</p>
+</div></details></div>
 <section id="taskLinkRecoveryTray" class="proposal-tray" aria-labelledby="taskLinkRecoveryTitle" hidden>
 <h3 id="taskLinkRecoveryTitle" tabindex="-1">待核对的任务关联 <span id="taskLinkRecoveryCount" class="meta"></span></h3>
 <p class="meta">本标签仅保留原任务和会话编号及摘要，不会自动核对或重新关联。选择一条可查看原任务并只读核对。</p>
@@ -1114,9 +1127,25 @@ function drawThreads(){
    else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
   }
  }
+ syncPhoneHandoff();
  $('historySyncBar').hidden=!active;
  $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
 }
+// A local wayfinder, not a phone control. It only names the selected row
+// from the loaded catalogue. Do not open a host, discover devices, fetch
+// the transcript, inspect drafts, or transfer an open panel across scopes.
+let phoneHandoffScope=null;
+function syncPhoneHandoff(){
+ const panel=$('phoneHandoff'),epoch=state.memory_create_epoch,
+  rows=state.ready&&isTaskId(active)&&isTaskId(epoch)?state.threads.filter(t=>idOf(t)===active):[],
+  row=rows.length===1?rows[0]:null,key=row?epoch+':'+active:null;
+ if(key!==phoneHandoffScope){panel.open=false;phoneHandoffScope=key}
+ panel.hidden=!row;
+ const title=row&&panel.open?threadTitle(row):'',id=row&&panel.open?active:'';
+ if($('phoneHandoffTitle').textContent!==title)$('phoneHandoffTitle').textContent=title;
+ if($('phoneHandoffId').textContent!==id)$('phoneHandoffId').textContent=id;
+}
+$('phoneHandoff').ontoggle=syncPhoneHandoff;
 // Search controls do not steal global browser finding shortcuts or IME
 // candidate keys. Down/Up move among visible controls; only activating a row
 // opens a conversation. Enter in the search box never guesses a destination.

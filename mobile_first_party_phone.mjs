@@ -63,6 +63,7 @@ const root = document.getElementById('mobile-composer');
 // This marker comes from the pinned, explicitly configured listener's HTML.
 // Query/fragment, storage and server-selected values cannot enable the path.
 const coordinated = root.closest('main')?.dataset.chatMode === 'coordinator';
+const supportsHistory = !coordinated && root.closest('main')?.dataset.historyPanel === 'on';
 const title = document.getElementById('connection-title');
 const detail = document.getElementById('connection-detail');
 const button = document.getElementById('connection-action');
@@ -97,7 +98,8 @@ function render(state) {
     offline: '暂时联系不到转发服务。检查此设备网络后再试，不会自动发送。',
     retry: '无法确定电脑是否收到。可以查看本次操作的状态，不会自动发送。',
   };
-  detail.textContent = coordinated ? coordinatorCopy[state] || message : message;
+  detail.textContent = coordinated ? coordinatorCopy[state] || message : supportsHistory && state === 'unavailable'
+    ? '这台手机暂不能发消息。查看最近对话需要电脑另行授权。' : message;
   button.textContent = link ? '断开此页' : '检查连接';
   // Natively disabling a focused retry moves keyboard focus to the document.
   // Keep that control in place while the probe owns it; never call focus().
@@ -113,6 +115,7 @@ function render(state) {
 }
 
 function reset(state, revoked = false) {
+  if (['changed','turnChanged','draftChanged'].includes(state)) historyPanel?.close();
   const old = link;
   link = null;
   const pending = probe;
@@ -154,7 +157,7 @@ async function request(path, body, headers, outer, timeout, maxBytes = 0) {
     }
     if (maxBytes) {
       const length = response.headers.get('Content-Length');
-      if (!/^[1-9][0-9]{0,3}$/.test(length || '') || Number(length) > maxBytes) return {kind: 'offline'};
+      if (!/^[1-9][0-9]{0,4}$/.test(length || '') || Number(length) > maxBytes) return {kind: 'offline'};
     }
     const payload = await response.json();
     return {kind: 'ok', payload, serverDate: response.headers.get('Date')};
@@ -1086,6 +1089,7 @@ async function connect(expectedThread = null) {
     return;
   }
   if (previous !== null && previous !== scope(result)) {
+    historyPanel?.close();
     // No old draft, operation or token reaches a newly selected thread. A
     // manual check intentionally starts an empty composer for the new scope.
     composer.disconnect({revoked: true});
@@ -1123,11 +1127,121 @@ async function connect(expectedThread = null) {
   } else render('ready');
 }
 
+/* One owner-frozen recent-text snapshot. Metadata checks may keep the SAME
+ * disclosure on screen; only an explicit tap can ever request its body. */
+function mountHistoryReader() {
+  if (!secure || coordinated || root.closest('main')?.dataset.historyPanel !== 'on') return null;
+  const panel = document.getElementById('history-panel');
+  const action = document.getElementById('history-action');
+  const status = document.getElementById('history-status');
+  const list = document.getElementById('history-messages');
+  const BOOT_PATH = '/api/mobile/history/bootstrap', READ_PATH = '/api/mobile/history/read';
+  const HEX = /^[a-f0-9]{64}$/;
+  const idle = '只读电脑单独授权时的文字，最多 6 条。不含模型生成的回复、附件或记忆。';
+  const denied = '未取得有效阅读授权。请在电脑上单独允许这台设备查看最近对话。';
+  const changed = '阅读授权已变更，原记录已清除。再次查看需要重新点开。';
+  const offlineText = '未能核对阅读授权，记录未显示。连接恢复后可重新点开。';
+  let owner = null, timer = 0, expiry = 0;
+  const active = op => op === owner && !op.signal.aborted && !document.hidden;
+  function close(message = idle) {
+    const pending = owner; owner = null;
+    pending?.abort(); clearTimeout(timer); clearTimeout(expiry);
+    list.replaceChildren(); list.hidden = true;
+    action.textContent = '查看最近对话';
+    action.setAttribute('aria-expanded', 'false');
+    status.textContent = message;
+  }
+  const same = (a, b) => a.thread === b.thread && a.scope === b.scope && a.until === b.until;
+  async function inspect(op) {
+    const start = performance.now();
+    const r = await request(BOOT_PATH, {}, {'x-dot-mobile-history-bootstrap':'v1'}, op.signal, 2200, 1024);
+    const d = r.payload;
+    if (r.kind !== 'ok') return {error:r.kind === 'denied' ? denied : offlineText};
+    if (!exactFields(d, ['thread_id','history_scope','history_proof','expires_at'])
+        || typeof d.thread_id !== 'string' || !THREAD.test(d.thread_id)
+        || typeof d.history_scope !== 'string' || !HEX.test(d.history_scope)
+        || typeof d.history_proof !== 'string' || !HEX.test(d.history_proof)
+        || d.history_scope === d.history_proof || !Number.isSafeInteger(d.expires_at)) return {error:offlineText};
+    const ttl = d.expires_at*1000 - Date.parse(r.serverDate || '') - 1000;
+    if (!Number.isFinite(ttl) || ttl <= 0 || ttl > 120000) return {error:changed};
+    return {thread:d.thread_id, scope:d.history_scope, proof:d.history_proof, until:d.expires_at, limit:start+ttl};
+  }
+  function matches(payload, grant) {
+    return exactFields(payload, ['thread_id','history_scope','expires_at','messages'])
+      && payload.thread_id === grant.thread && payload.history_scope === grant.scope
+      && payload.expires_at === grant.until && Array.isArray(payload.messages) && payload.messages.length <= 6
+      && payload.messages.every(row => exactFields(row, ['role','text'])
+        && ['user','assistant'].includes(row.role) && typeof row.text === 'string'
+        && row.text.length > 0 && [...row.text].length <= 512);
+  }
+  function schedule(op, grant) {
+    // Do not extend the owner's original deadline on a delayed 200 or clock
+    // adjustment. If polling stalls, an independent short lease scrubs the DOM.
+    const remaining = Math.min(grant.limit-performance.now(), 4500);
+    if (remaining <= 0) { close(changed); return; }
+    clearTimeout(expiry);
+    expiry = setTimeout(() => {if (owner === op) close(changed);}, remaining);
+    timer = setTimeout(async () => {
+      if (!active(op)) return;
+      const fresh = await inspect(op);
+      if (!active(op)) return;
+      if (fresh.error || !same(fresh,grant) || performance.now() >= fresh.limit) {
+        close(fresh.error || changed); return;
+      }
+      grant.limit = Math.min(grant.limit,fresh.limit);
+      schedule(op,grant);
+    }, 1800);
+  }
+  async function open() {
+    if (document.hidden || owner) return;
+    const op = new AbortController(); owner = op;
+    action.textContent = '取消查看'; status.textContent = '正在核对这台手机的阅读授权…';
+    try {
+      const grant = await inspect(op);
+      if (!active(op)) return;
+      if (grant.error || performance.now() >= grant.limit) { close(grant.error || changed); return; }
+      const read = await request(READ_PATH, {}, {'x-dot-mobile-history-proof':grant.proof}, op.signal, 4200, 49152);
+      if (!active(op)) return;
+      if (read.kind !== 'ok' || !matches(read.payload,grant) || performance.now() >= grant.limit) {
+        close(read.kind === 'denied' ? denied : offlineText); return;
+      }
+      // The owner may have withdrawn or replaced the grant while a valid read
+      // reply was in flight. Check metadata *again* before painting any text.
+      const now = await inspect(op);
+      if (!active(op)) return;
+      if (now.error || !same(grant,now) || performance.now() >= Math.min(grant.limit,now.limit)) {
+        close(now.error || changed); return;
+      }
+      const rows = read.payload.messages;
+      list.replaceChildren(...rows.map(row => {
+        const item = document.createElement('li');
+        const who = item.appendChild(document.createElement('strong'));
+        const body = item.appendChild(document.createElement('p'));
+        who.textContent = row.role === 'user' ? '你' : '助手'; body.textContent = row.text;
+        return item;
+      }));
+      list.hidden = !rows.length;
+      action.textContent = '收起记录'; action.setAttribute('aria-expanded', 'true');
+      status.textContent = rows.length ? '电脑授权的最近 ' + rows.length + ' 条文字。收起、切到后台或授权到期后清除。'
+        : '这次授权中没有可显示的文字。';
+      // Keep no body, request proof or server-response objects in polling callbacks.
+      schedule(op,{thread:grant.thread,scope:grant.scope,until:grant.until,limit:Math.min(grant.limit,now.limit)});
+    } catch { if (active(op)) close(offlineText); }
+  }
+  action.addEventListener('click', () => {if (owner) close(); else void open();});
+  document.addEventListener('visibilitychange', () => {if (document.hidden) close();});
+  window.addEventListener('pagehide', () => close());
+  window.addEventListener('offline', () => close(offlineText));
+  panel.hidden = false; close();
+  return {close};
+}
+
+const historyPanel = mountHistoryReader();
 const attachmentPanel = mountAttachmentPanel();
 button.addEventListener('click', () => {
   if (!secure || probe) return;
   pendingRestore = null;
-  if (link) attachmentPanel?.close();
+  if (link) { attachmentPanel?.close(); historyPanel?.close(); }
   else void attachmentPanel?.check();
   void connect();
 });

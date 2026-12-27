@@ -12,7 +12,7 @@
 <script type="module" src="/mobile/chat/mobile_first_party_phone.mjs"></script>
 </head>
 <body>
-<main class="fp-phone" data-attachment-panel="off">
+<main class="fp-phone" data-attachment-panel="off" data-history-panel="off">
  <section class="fp-connection" aria-label="电脑连接">
   <div id="connection-status" role="status" aria-live="polite" aria-atomic="true">
    <strong id="connection-title">等待连接电脑</strong>
@@ -61,6 +61,14 @@
    <p id="attachment-result-status" class="fp-result-caption" role="status" aria-live="polite"></p>
    <ol id="attachment-result-fields" class="fp-result-fields" aria-label="已授权的字段核对结果" hidden></ol>
   </section>
+ </section>
+ <section id="history-panel" class="fp-history" aria-labelledby="history-title" hidden>
+  <div class="fp-history-header">
+   <div><p class="fp-attachment-eyebrow">仅在本页阅读</p><h2 id="history-title">最近对话</h2></div>
+   <button type="button" id="history-action" aria-controls="history-messages" aria-expanded="false">查看最近对话</button>
+  </div>
+  <p id="history-status" role="status" aria-live="polite"></p>
+  <ol id="history-messages" tabindex="0" aria-label="电脑单独授权的最近对话" hidden></ol>
  </section>
  <div id="mobile-composer"></div>
  <noscript><p class="fp-note">此页面需要 JavaScript 才能使用，没有发送任何消息。</p></noscript>

@@ -188,6 +188,14 @@ class _InstalledMobileOwner:
                 or workbench is None or type(assistant) is not AssistantStore
                 or host.pairing is not workspace.pairing):
             raise ValueError("mobile owner conversation or workspace does not match")
+        history = getattr(host, "history_controls", None)
+        if self._approved.enable_history_view is not False or history is not None:
+            from mobile_first_party_host import HistoryViewControls
+            if (self._approved.enable_history_view is not True or type(history) is not HistoryViewControls
+                    or history._workspace is not workspace or history._assistant is not assistant
+                    or history._thread_id != self._approved.thread_id or host._server._private_binding is not None
+                    or host._server.server_address[0] != "127.0.0.1"):
+                raise ValueError("mobile owner conversation or workspace does not match")
         batch, attachments = self._approved.loopback_attachment_batch, host.attachment_controls
         if (batch is None and attachments is not None
                 or batch is not None and (type(attachments) is not _LoopbackAttachmentOwner
@@ -266,6 +274,29 @@ class _InstalledMobileOwner:
         window = self._window()
         return AttachmentDialogTarget(self._host.attachment_controls, phone, window.chat_title.get(),
                                       window._phone_setup_generation)
+
+    def history_target(self, phone, thread_id):
+        """Resolve exact human-facing labels on an explicit owner click, not a status poll."""
+        from mobile_pairing_owner import PairedPhone
+        if type(phone) is not PairedPhone or not self._selected(thread_id):
+            return None
+        host = self._host
+        history = getattr(host, "history_controls", None)
+        if history is None:
+            return None
+        with host._workspace._lock:
+            devices = host.pairing.snapshot().phones
+            if phone not in devices or sum(p.label == phone.label for p in devices) != 1:
+                return None
+            with self._assistant._tx():
+                db = self._assistant._db
+                row = db.execute("SELECT title FROM assistant_threads WHERE id=?", (thread_id,)).fetchone()
+                if (row is None or db.execute(
+                        "SELECT 1 FROM assistant_threads WHERE id<>? AND substr(id,-8)=? LIMIT 1",
+                        (thread_id, thread_id[-8:])).fetchone()):
+                    return None
+            from mobile_pairing_dialog import HistoryReadTarget
+            return HistoryReadTarget(history, phone, thread_id, row[0], self._window()._phone_setup_generation)
 
     def _share_target(self, phone, thread_id):
         if not self._selected(thread_id):
@@ -451,6 +482,7 @@ class InstalledWindow(AssistantWindow):
         pairing = getattr(self, "_mobile_dialog", None)
         if self._installed_mobile is not None and pairing is not None and pairing.winfo_exists():
             pairing.refresh_attachment_scope()
+            pairing.refresh_history_selection()
 
     def _has_selected_phone_thread(self):
         return bool(self.chat_id and any(row.get("id") == self.chat_id for row in self.thread_rows))
@@ -530,6 +562,8 @@ class InstalledWindow(AssistantWindow):
         self._mobile_dialog = MobilePairingDialog(
             self.root, owner._host.pairing, select_thread=lambda phone: owner.select(phone, self.chat_id),
             share_thread=owner.share, on_revoked=owner.revoke,
+            select_history=(lambda phone: owner.history_target(phone, self.chat_id))
+            if getattr(owner._host, "history_controls", None) is not None else None,
             select_attachment=(lambda phone: owner.attach_target(phone, self.chat_id))
             if owner._host.attachment_controls is not None else None)
 
