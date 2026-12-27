@@ -87,15 +87,16 @@ before emitting its receipt. This local protected inherited-descriptor
 mechanism requires Linux; it does not provide Windows or cross-host native
 authority, a production launcher, or real mobile pairing.
 
-## Retrospective history still has no enrolled wire route
+## Retrospective history still has no relay wire route
 
 The native selected-conversation owner can now preview eligible recent
 ordinary text and, internally, represent a short-lived hash-bound local
 intent separately from SEND. The preview-only UI is not permission to
-publish. The intent contains no transferable read token and there is no
-history boot/read producer on either the enrolled handset listener or the
-desktop coordinator. The current relay and split-process profiles cannot
-prepare a history disclosure. Attaching the existing relay retires the
+publish. For the relay profile, the intent contains no transferable read token and
+there is no history boot/read producer on either its enrolled handset
+listener or the desktop coordinator. The relay and split-process profiles
+cannot prepare a history disclosure; the separate direct profile below is
+explicitly incompatible with those profiles. Attaching the existing relay retires the
 history intent instead of borrowing it for SEND or embedding prior chat
 in the current request.
 
@@ -121,3 +122,41 @@ reviewed history or decoy from other conversations or memory is forwarded.
 Scope revocation stops subsequent original-reply reads. This is proof of
 withholding on the isolated candidate, not remote history delivery,
 end-to-end encryption, a real phone/Safari test, or permission to deploy.
+
+## Direct enrolled history (separate source-only pilot, not the mailbox)
+
+The isolated Linux listener can opt in with `history_confirmed=True`. This
+is a new **direct** path: bytes cross from the owner-held desktop TLS endpoint
+to the independently pinned and enrolled handset, without a terminating
+relay. The default listener does not mount it. The direct opt-in cannot be
+combined with the relay or split-process profile, and does not confer SEND,
+attachment, memory, general-history or model-context permission. Trust must
+be configured locally; the phone's user-supplied origin is not proof of
+identity.
+
+After native verification of the handset and selection of one existing
+conversation, the owner separately reviews the exact eligible ordinary
+text and grants a short-lived read. The phone explicitly bootstraps the
+history proof, then explicitly reads that fixed snapshot. No automatic
+disclosure on pairing, metadata refresh or permission setup. The existing
+limits (last six physical message rows, each eligible text at most 512
+characters; at most 120 seconds) apply. New desktop turns cannot enter an
+old snapshot. The owner can revoke just history without revoking the
+metadata grant; a newly reviewed grant has a new proof/scope. Denials
+produce no usable history response. Previous text that was already read or
+copied cannot be remotely recalled.
+
+The independent acceptance module
+`test_enrolled_direct_history_acceptance` runs in the same sealed Linux
+namespace. It launches a separate synthetic handset process using fixed
+local code, its own copied fixture client leaf/key and CA, an independently
+chosen exact server leaf pin and fresh TLSv1.3 connections. The process
+keeps the pairing cookie and history proofs internally. The desktop
+ordinary HTTP service creates and appends real tracked offline turns in
+SQLite, reviews six rows from the selected conversation, and exercises
+read, fixed-cut continuation, independent revoke, fresh grant, rejected
+old proof, and full scope revoke. An inert configured model socket receives
+no connection. No coordinator is launched. This verifies that exact source
+path, not an installed phone client, tamper-resistant same-UID isolation,
+real mobile TLS identity provisioning, Wi-Fi/private-network reachability,
+iPhone Safari, remote relay encryption, or release readiness.

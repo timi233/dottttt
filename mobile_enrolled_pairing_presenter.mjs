@@ -1,7 +1,6 @@
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
-// Opt-in asset only. The trusted native mount must fill this otherwise blank
-// exact HTTPS origin; never derive it from Host, a URL parameter or storage.
+// Origin supplied by the reviewed native loader, never browser input.
 const PATH = '/mobile/enrolled/pair/';
 const MAX_RESPONSE = 512;
 const MAX_COMPARE_MS = 120_000; // Upper bound only; native invite may expire sooner.
@@ -22,14 +21,18 @@ async function receipt(command, signal) {
       response.headers.get('Content-Type') !== 'application/json' ||
       !/^[1-9][0-9]{0,2}$/.test(length ?? '') || Number(length) > MAX_RESPONSE) return null;
   const raw = await response.text();
-  // Existing pairing wire is bounded ASCII JSON. Browser / verified native
-  // listener own certificate and cookie handling; neither is touched here.
+  // Pairing wire is bounded ASCII JSON.
   if (raw.length !== Number(length) || /[^\x20-\x7e]/.test(raw)) return null;
   return {url:response.url, status:response.status, body:JSON.parse(raw)};
 }
 
 function mount(readiness, readinessEnabled) {
   const pairing = readiness.pairing;
+  let history = null;
+  if (document.documentElement.dataset.enrolledHistory === 'on')
+    import('./mobile_enrolled_history_reader.mjs').then(m => {
+      history=m.mountEnrolledHistory(origin,()=>pairing.view().paired);
+    }).catch(()=>{});
   const $ = (id) => document.getElementById(id);
   const invitation = $('invitation'), status = $('status'), code = $('code');
   let active = null, compareTimer = 0, compareEnd = 0, compareWall = 0, note = '';
@@ -101,6 +104,7 @@ function mount(readiness, readinessEnabled) {
       '没能核对这次邀请。它可能已用过，请在电脑上查看并生成新邀请。' : text[view.state]);
     if (status.textContent !== message) status.textContent = message;
     paintScope();
+    history?.paint();
   }
 
   function clearComparison() {
@@ -108,8 +112,7 @@ function mount(readiness, readinessEnabled) {
     compareTimer = compareEnd = compareWall = 0;
   }
 
-  // Some phones pause the monotonic clock during sleep. Wall time may
-  // shorten, never extend the local limit; the server may refuse sooner.
+  // Sleep must not extend expiry.
   function remaining() {
     const wallElapsed = Date.now() - compareWall;
     const now = performance.now();
@@ -198,7 +201,7 @@ function mount(readiness, readinessEnabled) {
     const view = pairing.view();
     if (active || document.hidden || !event.isTrusted || !(view.canRedeem || view.canConfirmAgain)) return;
     clearComparison();
-    pairing.discard(); // Only local state. Never cancel the desktop attempt or delete its cookie.
+    pairing.discard(); // Local only.
     note = view.canConfirmAgain ? '已停止在本页确认旧配对，不会撤销电脑端的配对。请粘贴电脑新生成的邀请。' : '';
     paint();
     invitation.focus();
@@ -230,7 +233,7 @@ function mount(readiness, readinessEnabled) {
     if (active) {
       const task = active;
       task.abort.abort();
-      task.done(null); // Never start another request from a hidden page.
+      task.done(null);
     }
   });
   paint();

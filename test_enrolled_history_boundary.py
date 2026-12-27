@@ -15,7 +15,6 @@ from unittest import TestCase, skipUnless
 from uuid import uuid4
 
 from mobile_enrolled_pairing import ENROLLED_BOOTSTRAP_HEADER
-from mobile_enrolled_phone_request import PhoneRequestAction
 import test_mobile_enrolled_conversation_scope as enrolled
 
 CANARY = "仅本地原文，绝不进入旧中继传输-9C24"
@@ -94,7 +93,9 @@ class EnrolledHistoryBoundary(TestCase):
                 self.assertEqual(wire, b"")
         path = f"/api/assistant/threads/{self.selected['id']}/history"
         self.assertEqual(self.boot(cookie, path=path), b"")
-        self.assertFalse(any("history" in a.value for a in PhoneRequestAction))
+        # History actions can exist in the separately opt-in direct listener;
+        # this original listener must still have none in its active route map.
+        self.assertTrue(set(HISTORY_ROUTES).isdisjoint(self.listener_handle._limits))
 
     def test_real_registered_cookie_and_status_never_imply_history_wire_authority(self):
         cookie, scope = self.seed()

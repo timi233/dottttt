@@ -7,7 +7,9 @@ the same enrolled handset; absent by default. HTTP responses
 are local handoffs, not remote receipts. REDEEM prepares only; a separate
 CONFIRM can commit an exact session. Optional native scope review permits
 metadata-only enrolled bootstrap. A separate native permission can enable
-one original text turn; no history, attachments, tools or stock authority. Use an isolated profile, exclusively
+one original text turn. Separate native opt-in and reviewed read grant can
+enable direct bounded history; no intermediary, attachments, tools or stock
+authority. Use an isolated profile, exclusively
 controlled context/socket and private rollback-protected native stores.
 """
 from dataclasses import dataclass
@@ -21,7 +23,10 @@ from time import monotonic
 from types import MappingProxyType
 
 from mobile_coordinator_service import _wire
-from mobile_enrolled_pairing import CONFIRM_ROUTE, ENROLLED_BOOTSTRAP_ROUTE, _EnrolledPairing
+from mobile_enrolled_pairing import (
+    CONFIRM_ROUTE, ENROLLED_BOOTSTRAP_ROUTE, ENROLLED_HISTORY_BOOTSTRAP_ROUTE, ENROLLED_HISTORY_READ_ROUTE,
+    _EnrolledPairing,
+)
 from mobile_enrolled_pairing_assets import MAX_ASSET_WIRE, _allows_asset, _load_pairing_assets
 from mobile_enrolled_phone_identity import _exact_phone_sni
 from mobile_enrolled_phone_loopback import _socket_snapshot, verify_enrolled_loopback_endpoint
@@ -36,6 +41,12 @@ from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE, MobileWireReply
 _SEND, _REPLY = Action.ENROLLED_SEND.value, Action.ENROLLED_REPLY.value
 _LIMITS = MappingProxyType({CLAIM_ROUTE: 128, REDEEM_ROUTE: 128, CONFIRM_ROUTE: 128,
                             ENROLLED_BOOTSTRAP_ROUTE: 2, _SEND: ENROLLED_TEXT_REQUEST_LIMIT, _REPLY: 128})
+_HISTORY_ROUTES = frozenset((ENROLLED_HISTORY_BOOTSTRAP_ROUTE, ENROLLED_HISTORY_READ_ROUTE))
+_HISTORY_LIMITS = MappingProxyType({**_LIMITS, **dict.fromkeys(_HISTORY_ROUTES, 2)})
+# Strict UTF-8 JSON: <=6 rows of <=512 code points (<=2048 bytes each)
+# plus metadata and HTTP headers. Single bounded nonblocking egress, not a
+# widened cap for any old route or an automatic chunk/retry mechanism.
+_MAX_HISTORY_WIRE = 16 * 1024
 _NO_ASSETS = MappingProxyType({})
 _READ_SECONDS = 3.0
 _MAX_WIRE = 2048
@@ -56,14 +67,16 @@ class _PairingRelease:
         self.owner, self.connection, self.target, self.deadline = owner, connection, target, deadline
         self.attempted = self.complete = self.candidate_committed = self.pairing_committed = False
 
-    def write_once(self, reply, witness, *, scope=None, text_permission=None):
+    def write_once(self, reply, witness, *, scope=None, text_permission=None, history_permission=None):
         if self.attempted or type(reply) is not MobileWireReply or reply.status != 200:
             return False
         asset = self.owner._assets.get(self.target)
-        if asset is not None and (reply is not asset.reply or scope is not None or text_permission is not None):
+        if asset is not None and (reply is not asset.reply or scope is not None or text_permission is not None
+                                  or history_permission is not None):
             return False
         packet = _wire(reply)
-        limit = MAX_ASSET_WIRE if asset is not None else 9_000 if self.target in (_SEND, _REPLY) else _MAX_WIRE
+        limit = (MAX_ASSET_WIRE if asset is not None else 9_000 if self.target in (_SEND, _REPLY)
+                 else _MAX_HISTORY_WIRE if self.target == ENROLLED_HISTORY_READ_ROUTE else _MAX_WIRE)
         if not 1 <= len(packet) <= limit or not self.owner._lock.acquire(False):
             return False
         try:
@@ -74,7 +87,15 @@ class _PairingRelease:
                     or type(witness) is not PhoneRequestEpoch or not witness.live_for(self.owner._pairing._phone)
                     or witness._proof.action.value != self.target):
                 return False
-            if self.target in (_SEND, _REPLY):
+            if self.target in _HISTORY_ROUTES:
+                native = self.owner._pairing._scope_owner
+                if (not self.owner._history_enabled or native is None or text_permission is not None
+                        or not native._release_history_current(history_permission)
+                        or history_permission._scope is not scope):
+                    return False
+            elif history_permission is not None:
+                return False
+            elif self.target in (_SEND, _REPLY):
                 native = self.owner._pairing._text_channel
                 if (native is None or text_permission is None or text_permission.scope is not scope
                         or not native._release_current(text_permission)):
@@ -97,10 +118,12 @@ class _PairingRelease:
 
 
 class _EnrolledPairingListener:
-    def __init__(self, listener, pairing, port, identity, assets=_NO_ASSETS):
+    def __init__(self, listener, pairing, port, identity, assets=_NO_ASSETS, *, history_confirmed=False):
         self._listener, self._pairing, self._port, self._identity = listener, pairing, port, identity
         self._endpoint, self._tls = pairing.endpoint, pairing._phone._tls
         self._assets = assets
+        self._history_enabled = history_confirmed is True
+        self._limits = _HISTORY_LIMITS if self._history_enabled else _LIMITS
         self._sni = self._tls.sni_callback
         self._pid, self._lock, self._stop = os.getpid(), Lock(), Event()
         self._peer = self._latest = None
@@ -158,14 +181,14 @@ class _EnrolledPairingListener:
                 self._peer = conn
             conn.settimeout(max(.001, deadline - monotonic()))
             conn.do_handshake()
-            parsed = _read_request(conn, self._endpoint, deadline, _LIMITS, get_targets=self._assets)
+            parsed = _read_request(conn, self._endpoint, deadline, self._limits, get_targets=self._assets)
             if parsed is None:
                 return
             method, target, headers, body = parsed
             if method == "GET":
                 self._serve_asset(conn, target, headers, deadline)
                 return
-            if method != "POST" or target not in _LIMITS:
+            if method != "POST" or target not in self._limits:
                 return
             conn.setblocking(False)  # No socket wait is possible in the durable take.
             release = _PairingRelease(self, conn, target=target, deadline=deadline)
@@ -246,7 +269,7 @@ class _EnrolledPairingListener:
 def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
                                   trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
                                   expected_server_issuer_sha256=None, presenter_confirmed=False,
-                                  readiness_confirmed=False):
+                                  readiness_confirmed=False, history_confirmed=False):
     """Transfer exclusive control of preflighted listener and unused pairing.
 
     Before positive preflight, refusal leaves the supplied listener untouched.
@@ -254,10 +277,13 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
     assets. No native TLS assets or socket are created here. The fixed
     reviewed static assets require presenter_confirmed=True; a separate
     readiness_confirmed=True enables just the explicit metadata check, never
-    history, SEND or automatic scope sharing.
+    SEND or automatic scope sharing. history_confirmed=True enables only the
+    direct history protocol; native owner separately reviews exact text.
+    Presenter assets are optional, and independent of the metadata check.
     """
     if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool
-            or type(readiness_confirmed) is not bool or (readiness_confirmed and not presenter_confirmed)
+            or type(readiness_confirmed) is not bool or type(history_confirmed) is not bool
+            or (readiness_confirmed and not presenter_confirmed)
             or sys.platform != "linux"
             or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
             or not _exact_phone_sni(pairing._listener)):
@@ -272,11 +298,16 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
         identity = _socket_snapshot(listener, fixed_port)
         if identity is None:
             return None
-        assets = (_load_pairing_assets(pairing.endpoint, readiness_confirmed=True) if readiness_confirmed
-                  else _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS)
+        if presenter_confirmed and history_confirmed:
+            assets = _load_pairing_assets(pairing.endpoint, readiness_confirmed=readiness_confirmed,
+                                          history_confirmed=True)
+        else:
+            assets = (_load_pairing_assets(pairing.endpoint, readiness_confirmed=True) if readiness_confirmed
+                      else _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS)
         if assets is None:
             return None
-        host = _EnrolledPairingListener(listener, pairing, fixed_port, identity, assets)
+        host = _EnrolledPairingListener(listener, pairing, fixed_port, identity, assets,
+                                        history_confirmed=history_confirmed)
         if not pairing._attach_transport(host):
             return None
         try:

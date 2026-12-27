@@ -14,21 +14,25 @@ MAX_ASSET_WIRE = 12_288  # One bounded TLS write, including the HTTP envelope.
 _MAX_BODY = 10_240
 _MARKER = b'data-enrolled-origin=""'
 _READINESS_MARKER = b'data-enrolled-readiness="off"'
+_HISTORY_MARKER = b'data-enrolled-history="off"'
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
 _META = frozenset(("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
 _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
-     "79457f08943d89176754ade8dc3e8f2225272e199a4011d8835e6335938df3a7", "navigate", "document"),
+     "b64799b40aca97200e9482d9dab6f9ae4488e8f67d943daabfc22e845329d955", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "06268ed2225204f07a5f015967feaaff9f7b3dff08a54ef12b387b637e8aaf39", "cors", "script"),
+     "e8849b9308f3e6d07c99fa06d7802b569ea1e74296f11634904213883cc247c2", "cors", "script"),
     (Action.ENROLLED_PAIR_READINESS, "mobile_enrolled_conversation_readiness.mjs", "text/javascript",
      "22a908c00d3f83eabf985e6ba693a5bf088bb1d76bb104de5d69d94a2c093a2e", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
      "6fb1a67bb9ce4282b1be6ea0d6dab2c37394c06a5f1a773aef4b7a6c32d4f64e", "cors", "script"),
     (Action.ENROLLED_PAIR_STYLE, "mobile_first_party_pair.css", "text/css",
-     "615d6985f53100e9d15baf6e35c8afd2baa780c21299387f285e78219538b7ae", "no-cors", "style"),
+     "bcf8bd519cf6759cca441f71704a7ac60c5e5ce35b5a39aceb11826bde1be77d", "no-cors", "style"),
 )
+
+_HISTORY_ASSET = (Action.ENROLLED_PAIR_HISTORY, "mobile_enrolled_history_reader.mjs", "text/javascript",
+                  "34e5f6ad52baecd7fb33db067bd68505ce8c1ec34b833f124884e36c43c1fa27", "cors", "script")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -52,22 +56,26 @@ def _read_reviewed(path, digest):
     return body
 
 
-def _load_pairing_assets(endpoint, *, readiness_confirmed=False):
+def _load_pairing_assets(endpoint, *, readiness_confirmed=False, history_confirmed=False):
     # Only the native verified endpoint supplies the HTTPS origin. No caller
     # can add paths or bytes; the reviewed resources stay in RAM for this run.
-    if type(endpoint) is not TrustedMobileEndpoint or type(readiness_confirmed) is not bool:
+    if (type(endpoint) is not TrustedMobileEndpoint or type(readiness_confirmed) is not bool
+            or type(history_confirmed) is not bool):
         return None
     try:
         current = {}
         root = Path(__file__).resolve().parent
-        for action, name, mime, digest, mode, dest in _ASSET_SPECS:
+        specs = _ASSET_SPECS + (_HISTORY_ASSET,) if history_confirmed else _ASSET_SPECS
+        for action, name, mime, digest, mode, dest in specs:
             body = _read_reviewed(root / name, digest)
             if action is Action.ENROLLED_PAIR_PAGE:
-                if body.count(_MARKER) != 1 or body.count(_READINESS_MARKER) != 1:
+                if body.count(_MARKER) != 1 or body.count(_READINESS_MARKER) != 1 or body.count(_HISTORY_MARKER) != 1:
                     return None
                 body = body.replace(_MARKER, b'data-enrolled-origin="' + endpoint.origin.encode("ascii") + b'"')
                 if readiness_confirmed:
                     body = body.replace(_READINESS_MARKER, b'data-enrolled-readiness="on"')
+                if history_confirmed:
+                    body = body.replace(_HISTORY_MARKER, b'data-enrolled-history="on"')
             if len(body) > _MAX_BODY:
                 return None
             reply = MobileWireReply(200, (

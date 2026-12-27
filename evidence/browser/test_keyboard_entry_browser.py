@@ -27,7 +27,7 @@ from test_proposal_http import request as loopback_request
 import test_task_alerts as fixtures
 from evidence.browser.explicit_link_probe import ExplicitLinkProbe
 from evidence.browser.first_turn_commit_trace import AdmissionOutcome
-from evidence.browser.pending_sqlite_commit import PendingCommit
+from evidence.browser.pending_sqlite_commit import PendingCommit, service_peer_snapshot
 from evidence.browser.workbench_seed_trace import WorkbenchSeedTrace, _background_sample, _stack
 from evidence.browser.workbench_lifecycle_trace import WorkbenchLifecycleTrace
 from server import Handler, Workbench
@@ -102,7 +102,7 @@ def trace_first_turn(test):
         exact_turn = re.compile(re.escape(BASE) + r"/threads/[a-f0-9]{32}/turns")
         wire = local()
         workers, observed, worker_guard = {"create": set(), "turn": set()}, set(), Lock()
-        create_sample = None
+        create_sample = create_peers = None
         admission = AdmissionOutcome()
         create_commit = PendingCommit("create")
         receive, reply = Handler.do_POST, Handler.reply
@@ -110,10 +110,12 @@ def trace_first_turn(test):
         def sample_create(ident):
             # Take a bounded stack-only snapshot during the 5s browser gate.
             # By the time Playwright reports failure the handler may have exited.
-            nonlocal create_sample
+            nonlocal create_sample, create_peers
             with worker_guard:
                 if ident in workers["create"] and create_sample is None:
                     create_sample = _stack(ident)
+                    create_peers = (create_commit.snapshot() + "; " +
+                                    service_peer_snapshot(self.service, exclude_ident=ident))
 
         def post(handler):
             if handler.server.server_port != self.port:
@@ -210,6 +212,8 @@ def trace_first_turn(test):
                 work = self.workbench_worker
                 queue_sample = _stack(work.ident) if work.is_alive() else "worker stopped"
                 error.add_note("First create durable operation: " + create_commit.after_failure())
+                if create_peers is not None:
+                    error.add_note("Same-service peers at the two-second create sample: " + create_peers)
                 error.add_note("Same service's queue worker stack at failed assertion: " + queue_sample +
                                "; first begin_turn outcome at failure: " + admission.after_failure())
                 error.add_note(f"First turn phases: {phases!r}; page errors={len(self.errors)}; "

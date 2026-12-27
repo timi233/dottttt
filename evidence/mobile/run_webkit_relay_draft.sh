@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;

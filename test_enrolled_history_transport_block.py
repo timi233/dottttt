@@ -139,8 +139,11 @@ class EnrolledHistoryTransportBlock(unittest.TestCase):
         tls.load_cert_chain(self.cert, self.key)
         host = f"{_HOST}:{self.coordinator.port}"
         for route in _HISTORY_ROUTES:
-            marker, value = (("x-dot-mobile-history-bootstrap", "v1") if route.endswith("bootstrap")
-                             else ("x-dot-mobile-history-proof", "a" * 64))
+            # Exercise the now-existing direct protocol with its correct
+            # canonical markers; the default relay must still refuse it.
+            prefix = "x-dot-enrolled-history-" if "/enrolled/" in route else "x-dot-mobile-history-"
+            marker, value = ((prefix + "bootstrap", "v1") if route.endswith("bootstrap")
+                             else (prefix + "proof", "a" * 64))
             self.assertEqual(self.phone(route, {}, marker, value), b"")
             with socket.create_connection(("127.0.0.1", self.coordinator.port), timeout=3) as raw:
                 with tls.wrap_socket(raw, server_hostname=_HOST) as conn:

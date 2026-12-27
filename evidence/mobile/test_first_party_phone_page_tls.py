@@ -626,8 +626,23 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             followup = "这是另外一条新问题。"
             previous = page.locator("[data-el=previous]")
             preview = page.locator("[data-el=previousReply]")
-            self.send(page, original)
-            expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+            # Same failure-only finite observer already used by the second
+            # turn below. Keep the first turn's original assertion and budget.
+            origin = wire.chat.endpoint.origin
+            adapter_baseline = len(selected.turn_results())
+            with _observe_turn(page, origin) as first_observation:
+                self.send(page, original)
+                try:
+                    expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
+                except (AssertionError, BrowserError):
+                    events, script_error = first_observation()
+                    adapter = selected.turn_results()[adapter_baseline:adapter_baseline + 8]
+                    calls = len(captured())
+                    connection = _observed_phase(page, "#connection-title", _CONNECTION_PHASE)
+                    composer = _observed_phase(page, "[data-el=state]", _COMPOSER_PHASE)
+                    raise AssertionError(f"first reply not rendered: calls={calls}; adapter={adapter}; "
+                                         f"browser={events}; script_error={script_error}; "
+                                         f"connection={connection}; composer={composer}") from None
             self.assertEqual(len(captured()), 1)
             before, requested = selected.record(), tuple(attempts)
             with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as verified:

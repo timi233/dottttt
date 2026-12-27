@@ -336,7 +336,7 @@ def open_enrolled_mailbox_text_channel(*, enabled=False, confirmed=False, owner=
             or type(scope) is not EnrolledConversationGrant or not owner._local()):
         return None
     pair = owner._pairing
-    if pair._desktop is not coordinator._proof:
+    if pair._desktop is not coordinator._proof or owner._host._history_enabled:
         return None  # Exactly the same committed desk enrollment, not matching labels alone.
     with coordinator._lock, pair._lock:
         if (not coordinator._enrolled_only or coordinator._native != (owner._pid, owner._owner)

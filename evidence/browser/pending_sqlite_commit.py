@@ -1,10 +1,66 @@
 """Bounded failure-only timing of one existing synthetic HTTP worker's actual COMMIT."""
 import sqlite3
 import sys
+from pathlib import Path
 from threading import Lock
 from time import monotonic_ns
 
-from evidence.browser.workbench_seed_trace import _new_outcome
+from evidence.browser.workbench_seed_trace import _background_sample, _new_outcome
+from server import Handler
+
+
+def service_peer_snapshot(service, *, exclude_ident=None):
+    """Same disposable server only; stack snapshots, never lock attribution.
+
+    At a delayed create's existing two-second sample, retain a small set of
+    peers which are actually inside this server's real serve() dispatch.
+    No additional database read, network request, application lock, or local
+    payload is accessed. Socket/port, paths, IDs and frame locals aren't
+    emitted. A sleeping or blocked peer is not evidence it owns a lock.
+    """
+    observations = []
+    overflow = False
+    dispatch = Handler.serve.__code__
+    for ident, head in sys._current_frames().items():
+        if ident == exclude_ident:
+            continue
+        frame = head
+        for _ in range(40):
+            if frame is None:
+                break
+            if frame.f_code is dispatch:
+                handler = frame.f_locals.get("self")
+                if getattr(handler, "server", None) is service:
+                    method = getattr(handler, "command", None)
+                    path = getattr(handler, "path", None)
+                    if method not in ("GET", "POST") or not isinstance(path, str):
+                        break
+                    if len(observations) >= 3:
+                        overflow = True
+                        break
+                    # Only classify known local route families. Never log the
+                    # actual path, even when no exact route pattern matches.
+                    category = ("overview" if path == "/api/assistant" else
+                                "tasks" if path == "/api/tasks" else
+                                "conversation" if path.startswith("/api/assistant/threads/") else
+                                "task-detail" if path.startswith("/api/tasks/") else "other-local")
+                    trace = []
+                    current = head
+                    for _ in range(6):
+                        if current is None:
+                            break
+                        code = current.f_code
+                        trace.append(f"{Path(code.co_filename).name}:{current.f_lineno} {code.co_name}")
+                        current = current.f_back
+                    observations.append(f"{method}:{category} " + " <- ".join(trace))
+                break
+            frame = frame.f_back
+    peers = " | ".join(sorted(observations)) or "no active same-service peer dispatch"
+    if overflow:
+        peers += " | additional peers omitted"
+    # Do not claim to know lock custody or whether storage is stalled.
+    return (peers + "; " + _background_sample(service) +
+            "; peer activity only, not lock ownership")[:3600]
 
 
 class PendingCommit:
@@ -66,6 +122,11 @@ class PendingCommit:
             return self.state
         elapsed = ((self.ended if self.ended is not None else monotonic_ns()) - self.started) // 1000000
         return f"{self.state}, commit_ms={elapsed}"
+
+    def snapshot(self):
+        """Read-only observation; don't mark an otherwise passing test failed."""
+        with self.guard:
+            return self._snapshot()
 
     def after_failure(self):
         with self.guard:

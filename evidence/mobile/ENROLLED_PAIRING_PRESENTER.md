@@ -69,3 +69,34 @@ sends the code automatically. A POST-only listener shows no browser address.
 The link and code disappear together when the invitation expires, is claimed,
 or can no longer be verified. The URL alone is not an enrollment credential
 and does not establish phone reachability outside the approved environment.
+
+
+### Direct desktop-origin history reader (separate opt-in)
+
+`presenter_confirmed=True, history_confirmed=True` is a new independent
+literal-loopback candidate. It additionally pins one exact reviewed reader
+asset: `/mobile/enrolled/pair/mobile_enrolled_history_reader.mjs`. The history
+asset is not served in default pairing or metadata-only mode. Only the trusted
+loader can set the separate history marker; the presenter dynamically imports
+the reader for that marker. The existing readiness option remains independent.
+The exact pairing receipt is still required to show the reader's button.
+
+A genuine tap makes a scoped `/api/mobile/enrolled/history/bootstrap` metadata
+check, then one `/api/mobile/enrolled/history/read` with the exact read-purpose
+proof. The browser checks the same grant again before rendering any text.
+Only the desktop's independently reviewed, still-current, fixed set of at most
+six bounded, attributable text rows is displayed. The separate desktop history
+grant and enrolled mTLS cookie are required; pairing or metadata status alone
+does not expose text. No attachments, memory, model call, SEND authority,
+storage, automatic text retrieval or reload recovery is added. A short
+metadata-only check runs while text is visible; the view clears on refusal,
+timeout, new grant, offline/close, background or earlier expiry. The same
+reviewed text nodes remain intact on each valid check. TCP/TLS bytes delivered
+before revocation cannot be recalled; fail-closed display checks are not an
+instant remote erasure guarantee.
+
+The enrolled-history browser fixture exercises exact pinned assets, mTLS,
+real owner-side grants and synthetic SQLite, including native revoke,
+same-thread regrant while an old real response arrives, late desktop append,
+actual background/foreground and expiry. It never uses a coordinator's
+HTML/JS, and does not claim a real iPhone, deployed listener or remote access.

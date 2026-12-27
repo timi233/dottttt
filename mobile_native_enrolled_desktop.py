@@ -4,6 +4,7 @@ Requires a trusted, already-started local service and its exact enrolled owner.
 Does not start a service or listener, provision a handset, load CA material,
 mount a text channel or change the installed entry. Use on the Tk main thread in a pilot.
 """
+from datetime import datetime
 import socket
 import sqlite3
 import sys
@@ -71,7 +72,8 @@ def _current_grant(owner, grant):
 
 
 class _EnrolledDesktopControls:
-    def __init__(self, app, service, owner, send_channel=None, pairing_listener=None, preview_history=False):
+    def __init__(self, app, service, owner, send_channel=None, pairing_listener=None,
+                 preview_history=False, share_history=False):
         self._app, self._service, self._owner = app, service, owner
         self._root = app.root
         self._revision = 0
@@ -82,7 +84,8 @@ class _EnrolledDesktopControls:
         if send_channel is not None:
             from mobile_native_enrolled_send import _NativeEnrolledSend
             self._send = _NativeEnrolledSend(self, send_channel)
-        self._history_preview = _LocalEnrolledHistoryPreview(self) if preview_history is True else None
+        self._history_preview = (_LocalEnrolledHistoryPreview(self, share=share_history)
+                                 if preview_history is True or share_history is True else None)
         self._revoke_button = app.ttk.Button(app.mobile_button.master, text="撤回手机共享",
                                              command=self.revoke_current)
         self._share_button = app.mobile_button
@@ -321,7 +324,7 @@ def attach_enrolled_desktop_pilot(*, enabled=False, app=None, service=None, owne
 
 
 def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner=None,
-                                 send_channel=None, pairing_listener=None, preview_history=False):
+                                 send_channel=None, pairing_listener=None, preview_history=False, share_history=False):
     """Return the existing Unix desktop with explicit metadata controls.
 
     The caller owns the already-open root, local service and enrolled owner.
@@ -331,8 +334,10 @@ def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner
     enrolled pairing on the usual 手机与设备 button. It does not provision an
     endpoint, alter the ordinary launcher, or imply any consent.
     Explicit preview_history only allows a local owner to inspect positively
-    attributed ordinary messages for this verified scope. No mobile history
-    channel is mounted; this UI deliberately offers no history grant button.
+    attributed ordinary messages for this verified scope. It never grants.
+    Separately supplying share_history=True requires the exact already enabled
+    direct history listener. That opt-in only mounts controls, not authority;
+    an additional explicit native review is still required for each snapshot.
     Call before the GUI loop and close the view before stopping either owner.
     With no explicit injection, build the usual Unix window instead; this
     module adds no installed/CLI/environment opt-in or default app behavior.
@@ -353,18 +358,22 @@ def open_enrolled_desktop_pilot(*, enabled=False, root=None, service=None, owner
     if (type(preview_history) is not bool or
             preview_history and not _LocalEnrolledHistoryPreview.local_supported(owner)):
         raise ValueError("文字预览仅在已验证本机试点可用，不提供手机记录共享。")
+    if (type(share_history) is not bool or share_history and (preview_history
+            or owner._history_grant is not None or owner._history_shown is not None
+            or not _LocalEnrolledHistoryPreview.direct_supported(owner))):
+        raise ValueError("手机文字记录阅览需要已启用且独立核验的直接连接；未开启共享。")
     from unix_launcher import _window
     app = _window(root, port)
-    _EnrolledDesktopControls(app, service, owner, send_channel, pairing_listener, preview_history)
+    _EnrolledDesktopControls(app, service, owner, send_channel, pairing_listener,
+                             preview_history, share_history)
     return app
 
 
 class _LocalEnrolledHistoryPreview:
-    """Native local prerequisite only; deliberately no grant or egress action.
+    """Separate native owner review, local-only unless direct mTLS was opted in.
 
-    Existing coordinator delivery is not a confidential history transport.
-    Even an explicit pilot opt-in can only show the selected verified scope's
-    candidate snapshot on the owner computer; nothing reaches the handset.
+    Existing coordinator delivery is never a confidential history transport.
+    The exact direct listener retains authority independently of the UI.
     """
 
     @staticmethod
@@ -374,19 +383,51 @@ class _LocalEnrolledHistoryPreview:
         return (owner._local() and not owner._closed and owner._split_thread is None
                 and (channel is None or type(channel) is _EnrolledText and channel._relay is None))
 
-    def __init__(self, desktop):
-        self._desktop = desktop
+    @staticmethod
+    def direct_supported(owner):
+        from mobile_enrolled_pairing_listener import _EnrolledPairingListener
+        listener = owner._host
+        return (_LocalEnrolledHistoryPreview.local_supported(owner)
+                and type(listener) is _EnrolledPairingListener
+                and listener._pairing is owner._pairing and owner._pairing._scope_owner is owner
+                and owner._pairing._transport is listener and listener._current()
+                and getattr(listener, "_history_enabled", False) is True)
+
+    def __init__(self, desktop, *, share=False):
+        self._desktop, self._share = desktop, share
+        self._permit = self._shown = self._review_revision = self._approve_button = None
         self._scope = self._popup = self._preview = None
         self._verified = False
         self._opening = False
         self._opened_at = 0.0
+        self._result_notice = ""
         app = desktop._app
-        self.frame = app.ttk.LabelFrame(app.attachment_area.master, text="在电脑核对文字（试点）", padding=(7, 5))
-        # This plain notice is part of the UI, not a status from the relay.
-        app.ttk.Label(self.frame, text="这一步仅限本机核对，手机不可见。",
-                      wraplength=350, justify="left").pack(anchor="w")
-        self._button = app.ttk.Button(self.frame, text="在电脑核对可阅览文字…", command=self.open)
-        self._button.pack(anchor="w", pady=(3, 0))
+        self.frame = app.ttk.LabelFrame(app.attachment_area.master,
+                    text="手机文字记录阅览（直接连接试点）" if share else "在电脑核对文字（试点）",
+                    padding=(7, 5))
+        self._notice_label = app.ttk.Label(self.frame,
+                      text="尚未允许读取记录。不会自动共享。" if share else "这一步仅限本机核对，手机不可见。",
+                      wraplength=350, justify="left")
+        self._notice_label.pack(anchor="w")
+        actions = app.ttk.Frame(self.frame)
+        actions.pack(fill="x", pady=(3, 0))
+        self._button = app.ttk.Button(actions, text="核对并允许阅读固定文字…" if share else
+                                      "在电脑核对可阅览文字…", command=self.open)
+        self._button.pack(side="left")
+        self._revoke_button = None
+        if share:
+            self._revoke_button = app.ttk.Button(actions, text="撤回只读共享", command=self.revoke)
+            self._revoke_button.pack(side="right")
+            self._revoke_button.state(["disabled"])
+
+    def _supported(self):
+        desktop = self._desktop
+        return (desktop is not None and (self.direct_supported(desktop._owner) if self._share
+                                         else self.local_supported(desktop._owner)))
+
+    def _notice(self, text):
+        if self._notice_label is not None:
+            self._notice_label.configure(text=text)
 
     def _selected(self, scope, revision):
         desktop = self._desktop
@@ -394,7 +435,7 @@ class _LocalEnrolledHistoryPreview:
                 and type(scope) is EnrolledConversationGrant and desktop._grant is scope
                 and desktop._owner._grant is scope
                 and monotonic() < scope._deadline
-                and self.local_supported(desktop._owner)
+                and self._supported()
                 and desktop._selected(revision, scope.thread))
 
     def sync(self, scope, *, verified):
@@ -405,16 +446,69 @@ class _LocalEnrolledHistoryPreview:
             self.retire()
             self._scope = scope
         self._verified = verified is True
-        if scope is None or not self.local_supported(desktop._owner):
+        if scope is None or not self._supported():
             self.retire()
             return
         if not self.frame.winfo_manager():
             self.frame.pack(fill="x", before=desktop._app.attachment_area, pady=(0, 4))
         active = self._selected(scope, desktop._revision)
-        self._button.state(["!disabled" if active and not self._opening else "disabled"])
-        # Existing metadata check drives this, not polling transcript rows.
-        if not active or monotonic() >= self._opened_at + 60:
+        # Only the existing metadata timer updates this panel. The candidate
+        # preview is never recomputed in the background; an already granted
+        # snapshot may need the owner's existing bounded integrity check.
+        if not active or monotonic() >= self._opened_at + 60 or (
+                self._shown is not None and monotonic() >= self._shown._deadline):
             self._close_popup()
+        if self._share:
+            self._update_grant(active)
+        available = (active and not self._opening and self._permit is None
+                     and (not self._share or desktop._owner._history_grant is None))
+        self._button.state(["!disabled" if available else "disabled"])
+
+    def _update_grant(self, active):
+        permit = self._permit
+        owner = self._desktop._owner
+        if permit is not None and owner._history_grant is not permit:
+            self._permit = permit = None
+        verified = (permit is not None and active and owner.history_current(permit))
+        if permit is not None and owner._history_grant is not permit:
+            self._permit = permit = None
+            verified = False
+        if permit is not None:
+            try:
+                expiry = datetime.fromtimestamp(permit.expires).strftime("%H:%M:%S")
+            except (ValueError, OverflowError, OSError):
+                expiry = "无法核对"
+            self._notice(f"已允许此设备读取核对过的固定文字，本机到期时间 {expiry}。"
+                         "不代表手机在线或已经收到。" if verified else
+                         "读取许可暂无法核对，仍可撤回。未确认手机收到文字。")
+        elif owner._history_grant is not None:
+            self._notice("此窗口未建立现有文字许可，不能接管；可撤回连接状态结束试点。")
+        else:
+            self._notice(self._result_notice or "尚未允许读取记录。不会自动共享。")
+        self._revoke_button.state(["!disabled" if permit is not None else "disabled"])
+
+    def _dismiss(self, shown):
+        if self._share and shown is not None and self._desktop is not None:
+            self._desktop._owner.dismiss_history_review(shown)
+
+    def _revoke_permit(self):
+        permit, self._permit = self._permit, None
+        if permit is not None:
+            owner = self._desktop._owner
+            retired = owner.revoke_history(permit, confirmed=True)
+            if owner._history_grant is permit:
+                self._permit = permit  # Keep the exact revoke action available.
+                return False
+            return retired is True and owner._history_grant is None
+        return False
+
+    def revoke(self):
+        if not self._share or self._desktop is None or self._permit is None:
+            return
+        retired = self._revoke_permit()
+        if retired:
+            self._result_notice = "已撤回只读共享。手机发送权限和电脑记录不变。"
+        self.sync(self._scope, verified=self._verified)
 
     @staticmethod
     def _renderable(value):
@@ -423,7 +517,8 @@ class _LocalEnrolledHistoryPreview:
 
     def open(self):
         desktop = self._desktop
-        if desktop is None or self._opening:
+        if desktop is None or self._opening or self._share and (self._permit is not None
+                or desktop._owner._history_grant is not None):
             return
         scope, revision = self._scope, desktop._revision
         if (not self._selected(scope, revision) or
@@ -437,9 +532,10 @@ class _LocalEnrolledHistoryPreview:
         # controller snapshots only this exact paired metadata scope.
         from mobile_enrolled_conversation_scope import EnrolledHistoryReview
         from mobile_first_party_host import HistoryLine, HISTORY_CHARS, HISTORY_ROWS
+        self._result_notice = ""
         self._opening = True
         try:
-            shown = desktop._owner.history_review(scope, preview_only=True)
+            shown = desktop._owner.history_review(scope, preview_only=not self._share)
         except Exception:
             shown = None
         finally:
@@ -452,20 +548,58 @@ class _LocalEnrolledHistoryPreview:
                 or any(type(line) is not HistoryLine or line.role not in ("user", "assistant")
                        or not self._renderable(line.text) or not 1 <= len(line.text) <= HISTORY_CHARS
                        for line in shown.messages)):
+            self._dismiss(shown)
             desktop._write_status("本机未能核对这段文字，未开启手机阅览。")
             return
         if not self._selected(scope, revision):
+            self._dismiss(shown)
             return
-        # The returned native preview is never grantable. Do not retain it in
-        # this window, and never call grant_history even from a keyboard event.
+        if self._share:
+            if monotonic() >= shown._deadline or desktop._owner._history_shown is not shown:
+                self._dismiss(shown)
+                return
+            self._shown, self._review_revision = shown, revision
         self._opened_at = monotonic()
-        self._render(shown.title, shown.messages, scope)
+        try:
+            self._render(shown.title, shown.messages, scope)
+        except tk.TclError:
+            self._close_popup()
+            desktop._write_status("原文未能准确显示，未开启共享。")
+
+    def approve(self, expected):
+        from mobile_enrolled_conversation_scope import EnrolledHistoryGrant
+        desktop, shown, scope = self._desktop, self._shown, self._scope
+        if shown is not expected:
+            return  # A retired popup's old command may never act on a replacement.
+        if (not self._share or desktop is None or shown is None or self._popup is None
+                or not shown.messages or desktop._owner._history_shown is not shown
+                or not self._selected(scope, self._review_revision)
+                or monotonic() >= shown._deadline or
+                _service_port(desktop._service, desktop._owner) != desktop._app.api.port):
+            self._close_popup()
+            return
+        revision = self._review_revision
+        try:
+            grant = desktop._owner.grant_history(shown, confirmed=True)
+        finally:
+            self._close_popup()
+        if type(grant) is EnrolledHistoryGrant:
+            if (grant._scope is scope and grant.phone is scope.phone and grant.thread == scope.thread
+                    and self._selected(scope, revision) and desktop._owner._history_grant is grant):
+                self._permit = grant
+            else:
+                desktop._owner.revoke_history(grant, confirmed=True)
+        self.sync(scope, verified=self._verified)
+        if self._permit is None and desktop._owner._history_grant is None:
+            self._result_notice = "原预览或权限已变化，未确认共享。请重新核对。"
+            self._notice(self._result_notice)
 
     def _render(self, title, lines, scope):
         app = self._desktop._app
         win = self._popup = tk.Toplevel(app.root)
         win.withdraw()
-        win.title("仅本机预览（手机不可见）")
+        heading = "核对本次手机只读范围" if self._share else "仅本机预览（手机不可见）"
+        win.title(heading)
         win.transient(app.root)
         win.protocol("WM_DELETE_WINDOW", self._close_popup)
         win.bind("<Escape>", lambda _event: (self._close_popup(), "break")[1])
@@ -473,15 +607,32 @@ class _LocalEnrolledHistoryPreview:
         win.bind("<Destroy>", self._destroyed, add="+")
         outer = app.ttk.Frame(win, padding=(14, 12))
         outer.pack(fill="both", expand=True)
-        app.ttk.Label(outer, text="仅本机预览（手机不可见）",
+        actions = app.ttk.Frame(outer)
+        actions.pack(side="bottom", fill="x", pady=(5, 0))
+        close = app.ttk.Button(actions, text="不共享" if self._share else "关闭预览",
+                               command=self._close_popup)
+        close.pack(side="left")
+        close.bind("<Return>", lambda _event: (self._close_popup(), "break")[1])
+        if self._share:
+            # Freeze the exact window's native preview object, not a mutable
+            # panel lookup. A queued old command cannot approve a new review.
+            expected = self._shown
+            self._approve_button = app.ttk.Button(actions, text="允许读取这段文字",
+                                                  command=lambda: self.approve(expected))
+            self._approve_button.pack(side="right")
+            self._approve_button.bind("<Return>", lambda _event: (self.approve(expected), "break")[1])
+            if not lines:
+                self._approve_button.state(["disabled"])
+        app.ttk.Label(outer, text=heading,
                       font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
         app.ttk.Label(outer, text=f"{scope.phone.label}\n会话：{title}（尾号 {scope.thread[-8:]}）",
                       wraplength=390, justify="left").pack(anchor="w", pady=(5, 0))
-        app.ttk.Label(outer, text="安全的手机阅览通道尚未开放。下方只核对符合条件的固定文字；"
-                      "不会发给手机，也不会开启读取旧回复、发送、附件或模型权限。",
-                      wraplength=390, justify="left").pack(anchor="w", pady=(4, 5))
-        close = app.ttk.Button(outer, text="关闭预览", command=self._close_popup)
-        close.pack(side="bottom", anchor="e", pady=(5, 0))
+        explanation = ("只允许这台已配对设备读取下方固定普通文字，最长2分钟，连接状态共享到期即结束。"
+                       "新消息不会加入；不会共享附件、记忆、模型回答或其他会话，也不会允许发送。"
+                       "未核对的文字不在范围内。撤回将停止后续读取，不能抹除手机已看过的文字。" if self._share else
+                       "安全的手机阅览通道尚未开放。下方只核对符合条件的固定文字；"
+                       "不会发给手机，也不会开启读取旧回复、发送、附件或模型权限。")
+        app.ttk.Label(outer, text=explanation, wraplength=390, justify="left").pack(anchor="w", pady=(4, 5))
         label = "本次可核对的普通文字" if lines else "没有符合当前范围的普通文字"
         block = app.ttk.LabelFrame(outer, text=label, padding=5)
         block.pack(fill="both", expand=True)
@@ -512,22 +663,29 @@ class _LocalEnrolledHistoryPreview:
 
     def _destroyed(self, event):
         if event.widget is self._popup:
-            self._popup = self._preview = None
+            shown, self._shown = self._shown, None
+            self._popup = self._preview = self._review_revision = self._approve_button = None
+            self._dismiss(shown)
 
     def _close_popup(self):
         win, preview = self._popup, self._preview
-        self._popup = self._preview = None
+        self._popup = self._preview = self._review_revision = self._approve_button = None
+        shown, self._shown = self._shown, None
+        self._dismiss(shown)
         if win is not None:
             try:
-                preview.configure(state="normal")
-                preview.delete("1.0", "end")
+                if preview is not None:
+                    preview.configure(state="normal")
+                    preview.delete("1.0", "end")
                 win.destroy()
             except tk.TclError:
                 pass
 
     def retire(self, *, destroying=False):
         self._close_popup()
+        self._revoke_permit()
         self._scope, self._verified = None, False
+        self._result_notice = ""
         if not destroying and self.frame.winfo_manager():
             self.frame.pack_forget()
 
@@ -535,4 +693,4 @@ class _LocalEnrolledHistoryPreview:
         self.retire(destroying=destroying)
         if not destroying:
             self.frame.destroy()
-        self._desktop = self.frame = self._button = None
+        self._desktop = self.frame = self._button = self._revoke_button = self._notice_label = None

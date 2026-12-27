@@ -95,6 +95,7 @@ class MountedPairingAssets(unittest.TestCase):
                                         b'data-enrolled-origin="' + self.endpoint.origin.encode() + b'"')
             self.assertEqual(body, source)
         self.assertEqual(before, self.stored())
+        self.assertEqual(self.request(Action.ENROLLED_PAIR_HISTORY.value,"cors","script"),b"")
         self.assertIsNone(self.handle.latest())
         head, body = self.unpack(self.wire(REDEEM_ROUTE, self.approved()))
         prepared = json.loads(body)
@@ -259,10 +260,29 @@ class MountedPairingAssets(unittest.TestCase):
         self.assertEqual(self.request("/api/mobile/history/bootstrap"),b"")
         self.assertEqual(self.stored(), before)
 
+    def test_history_opt_in_adds_exact_pinned_asset_without_readiness_or_stock_page(self):
+        from mobile_enrolled_pairing_assets import _HISTORY_ASSET
+        self.start(presenter_confirmed=True,history_confirmed=True)
+        before = self.stored()
+        _, body = self.unpack(self.request(Action.ENROLLED_PAIR_PAGE.value))
+        self.assertEqual(body.count(b'data-enrolled-history="on"'),1)
+        self.assertIn(b'data-enrolled-readiness="off"',body)
+        self.assertIn(b'id="enrolled-history" aria-labelledby="history-title" hidden',body)
+        a, filename, mime, digest, mode, dest = _HISTORY_ASSET
+        headers, raw = self.unpack(self.request(a.value,mode,dest))
+        self.assertEqual(headers[b"Content-Type"],(mime+"; charset=utf-8").encode())
+        self.assertEqual(headers[b"Cache-Control"],b"no-store")
+        self.assertEqual(sha256(raw).hexdigest(),digest)
+        self.assertEqual(raw,Path(__file__).with_name(filename).read_bytes())
+        self.assertEqual(self.request(a.value,mode,dest,client=self.probe),b"")
+        self.assertEqual(self.request("/mobile/chat/"),b"")
+        self.assertEqual(self.stored(),before)
+
     def test_failed_opt_in_does_not_take_the_socket(self):
         addr = self.listener.getsockname()
         self.assertIsNone(self.open_listener(presenter_confirmed=1))
         self.assertIsNone(self.open_listener(readiness_confirmed=True))
+        self.assertIsNone(self.open_listener(presenter_confirmed=True,history_confirmed=1))
         self.assertIsNone(self.open_listener(presenter_confirmed=True,readiness_confirmed=1))
         with patch("mobile_enrolled_pairing_listener._load_pairing_assets", return_value=None):
             self.assertIsNone(self.open_listener(presenter_confirmed=True))

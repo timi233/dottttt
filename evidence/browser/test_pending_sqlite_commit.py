@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, get_ident
 from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from test_proposal_http import request
 from test_task_alerts import running_httpd
 
-from evidence.browser.pending_sqlite_commit import PendingCommit
+from evidence.browser.pending_sqlite_commit import PendingCommit, service_peer_snapshot
 
 
 class PendingCommitTests(TestCase):
@@ -62,6 +63,87 @@ class PendingCommitTests(TestCase):
             self.assertEqual(status, 200)
             self.assertRegex(output.getvalue(), r"^create after failed gate: commit returned, commit_ms=[0-9]+\n$")
             self.assertEqual(reader.execute("SELECT id FROM assistant_threads").fetchall(), [(reply["id"],)])
+
+    def test_same_service_sample_distinguishes_actual_shared_reader_and_foreign_peer(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        with running_httpd(path / "first.sqlite") as service, running_httpd(path / "second.sqlite") as foreign:
+            store, probe = service.assistant.store, PendingCommit("create")
+            own_entered, own_release = Event(), Event()
+            foreign_entered, foreign_release = Event(), Event()
+            create_workers = []
+            old_create = store.new_thread
+
+            def create_observed(*args):
+                create_workers.append(get_ident())
+                return probe.observe(store._db, old_create, *args)
+
+            def tasks_with_real_reader(workbench, entered, release):
+                # Other physical connection in rollback-journal mode. Keep
+                # a genuine read transaction during the real GET dispatch.
+                # Both stores keep their unmodified journal/durability settings.
+                with workbench.lock:
+                    self.assertEqual(workbench.db.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+                    workbench.db.execute("BEGIN")
+                    try:
+                        workbench.db.execute("SELECT id FROM workbench_tasks").fetchall()
+                        entered.set()
+                        if not release.wait(5):
+                            raise AssertionError("test did not release reader")
+                    finally:
+                        workbench.db.rollback()
+                    return {"tasks": []}
+
+            def local_reader():
+                return tasks_with_real_reader(service.workbench, own_entered, own_release)
+
+            def foreign_reader():
+                return tasks_with_real_reader(foreign.workbench, foreign_entered, foreign_release)
+
+            with (ThreadPoolExecutor(max_workers=3) as pool,
+                  patch.object(service.workbench, "tasks", local_reader),
+                  patch.object(foreign.workbench, "tasks", foreign_reader),
+                  patch.object(store, "new_thread", create_observed), redirect_stdout(StringIO()) as output):
+                # This unrelated service's GET remains pending even after
+                # our local request has returned; it must never be counted.
+                other = pool.submit(request, foreign.server_port, "/api/tasks")
+                local = pool.submit(request, service.server_port, "/api/tasks")
+                try:
+                    self.assertTrue(foreign_entered.wait(2))
+                    self.assertTrue(own_entered.wait(2))
+                    create = pool.submit(request, service.server_port, "/api/assistant/threads",
+                                         {"title": "Sensitive synthetic title"})
+                    limit = monotonic() + 2
+                    while not probe.snapshot().startswith("inside commit;") and monotonic() < limit:
+                        sleep(.005)
+                    self.assertRegex(probe.snapshot(), r"^inside commit; cause unknown, commit_ms=[0-9]+$")
+                    self.assertFalse(create.done())
+                    self.assertEqual(len(create_workers), 1)
+                    sample = service_peer_snapshot(service, exclude_ident=create_workers[0])
+                    self.assertIn("GET:tasks", sample)
+                    self.assertIn("local_reader", sample)
+                    self.assertNotIn("foreign_reader", sample)
+                    self.assertNotIn("POST:other-local", sample)
+                    self.assertIn("queue=", sample)
+                    self.assertIn("reminder=", sample)
+                    self.assertIn("not lock ownership", sample)
+                    self.assertLessEqual(len(sample), 3600)
+                    for secret in (str(path), str(service.server_port), str(foreign.server_port),
+                                   "Sensitive synthetic title", "/api/tasks"):
+                        self.assertNotIn(secret, sample)
+                    own_release.set()
+                    self.assertEqual(local.result(3), (200, {"tasks": []}))
+                    status, row = create.result(3)
+                    self.assertEqual(status, 200)
+                    self.assertRegex(probe.snapshot(), r"^commit returned, commit_ms=[0-9]+$")
+                    self.assertFalse(other.done())
+                    self.assertIn("no active same-service peer dispatch", service_peer_snapshot(service))
+                    self.assertEqual(store.threads(), [row])
+                    # A successful snapshot never marks/logs a failed gate.
+                    self.assertEqual(output.getvalue(), "")
+                finally:
+                    own_release.set()
+                    foreign_release.set()
+                self.assertEqual(other.result(3), (200, {"tasks": []}))
 
     def test_ignores_another_connection_and_does_not_replace_existing_profiler(self):
         db = self.enterContext(closing(sqlite3.connect(":memory:")))

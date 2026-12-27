@@ -36,3 +36,12 @@ body{margin:0}
 /* Ambiguous redeem: checking an existing session is the first explicit action. */
 .pair-card .pair-recovery-link{display:flex;align-items:center;justify-content:center;min-height:46px;margin:0 0 14px;padding:8px 12px;border:1px solid #285942;border-radius:11px;background:#285942;color:white;font-size:.91rem;font-weight:700;text-decoration:none;touch-action:manipulation}
 .pair-invite-fallback #claim-action:not(:disabled){background:#f0f5ee;color:#355846}
+
+/* Desktop-origin enrolled history only; all existing pairing targets unchanged. */
+#enrolled-history{margin-top:18px;padding-top:13px;border-top:1px solid #d5e2d7}
+#history-title{margin:0;font-size:1rem}
+#history-messages{list-style:none;padding:4px 10px;margin:10px 0 0;background:#f2f6f1;border-radius:10px;max-height:42vh;overflow:auto;overscroll-behavior:contain}
+#history-messages li{padding:8px 0}
+#history-messages li+li{border-top:1px solid #d2e2d5}
+#history-messages strong{font-size:.78rem;color:#43614d}
+#history-messages p{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}

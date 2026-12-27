@@ -5,13 +5,15 @@ integration. Only an existing exact private AssistantStore and Workbench can
 be bound, on their native owner's thread. Reuse the enrolled listener's
 durable pairing checks; the same SQLite reservation also checks the app row.
 Only the separate pairing database is written. The optional history review
-and unmounted local intent perform no writes or wire egress whatsoever.
+and hash-bound native intent perform no writes; a separately enabled direct
+listener may read only the exact approved rows in a joined read reservation.
 Treat this as source-only loopback; owner must control workspace files and
 prevent rollback/replacement.
 """
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from hashlib import sha256
+from hmac import compare_digest
 import os
 from pathlib import Path
 import re
@@ -64,7 +66,7 @@ class EnrolledHistoryReview:
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class EnrolledHistoryGrant:
-    """Unmounted, opaque local intent. No bearer secret, no text, no wire use."""
+    """Exact ephemeral intent; optional distinct direct-reader proof, no text."""
     phone: PairedPhone
     thread: str
     expires: int
@@ -72,6 +74,8 @@ class EnrolledHistoryGrant:
     _binding: tuple
     _refs: tuple
     _deadline: float
+    _view_scope: str | None = None
+    _read_proof: str | None = None
 
 
 def _thread_id(thread):
@@ -255,9 +259,9 @@ class _EnrolledConversationOwner:
     def history_review(self, scope, *, preview_only=False):
         """Explicit native review of at most six recent, positively sourced text rows.
 
-        The preview-only form is the only UI integration while no independent
-        authenticated history transport exists. It invalidates any earlier
-        grantable review and never generates a new one.
+        Preview-only invalidates an earlier grantable review and never makes
+        a new one. Actual reading requires separate direct listener opt-in,
+        a subsequent native grant, the exact registered handset and cookie.
         """
         if not self._local() or type(preview_only) is not bool:
             return None
@@ -299,10 +303,11 @@ class _EnrolledConversationOwner:
             return True
 
     def grant_history(self, shown, *, confirmed=False, duration=HISTORY_SECONDS):
-        """Prepare a local-only, hash-bound intent after reviewing exact rows.
+        """Prepare a hash-bound intent after reviewing exact rows.
 
-        This cannot be used for SEND, a model prompt, or any browser request.
-        The known transport does not mount any history producer or reader.
+        The default-off listener preserves the local-only preparation.
+        Only a separately trusted direct opt-in gives this intent independent
+        read scope/proof values. Neither permits SEND or model context.
         """
         if (not self._local() or confirmed is not True or type(shown) is not EnrolledHistoryReview
                 or type(duration) is not int or not 1 <= duration <= HISTORY_SECONDS):
@@ -331,14 +336,68 @@ class _EnrolledConversationOwner:
                 deadline = min(scope._deadline, pairing._activation[2], monotonic() + expires - now)
                 if expires <= pairing._sessions._read_clock() or deadline <= monotonic():
                     return None
+                # The exact listener option is fixed at native assembly and
+                # kept outside every browser and coordinator configuration.
+                direct = self._direct_history()
+                if self._host._history_enabled and not direct:
+                    return None
                 grant = EnrolledHistoryGrant(scope.phone, scope.thread, expires, scope,
-                                             binding, shown._refs, deadline)
+                    binding, shown._refs, deadline,
+                    token_bytes(32).hex() if direct else None,
+                    token_bytes(32).hex() if direct else None)
             self._history_grant = grant
             return grant
         except _REFUSED + (UnicodeError,):
             return None
         finally:
             pairing._lock.release()
+
+    def _direct_history(self):
+        # Worker-safe local predicate. No owner-thread API or DB reentry.
+        channel = self._pairing._text_channel
+        return (self._host._history_enabled is True and self._pairing._transport is self._host
+                and self._split_thread is None and self._app is not None
+                and (channel is None or channel._relay is None) and self._current())
+
+    def _release_history_current(self, grant):
+        """Called during final joined take, closest to the single TLS write."""
+        if (type(grant) is not EnrolledHistoryGrant or grant is not self._history_grant
+                or grant._view_scope is None or grant._read_proof is None
+                or not self._direct_history() or monotonic() >= grant._deadline
+                or not self._release_current(grant._scope)):
+            return False
+        # _release_current advanced the pairing's checked wall floor.
+        return self._pairing._last_wall < grant.expires and monotonic() < grant._deadline
+
+    def _wire_history(self, db, now, candidate, *, read_proof):
+        """Only the exact direct listener's joined read take may use this.
+
+        Caller owns pairing lock and the query-only joined app reservation.
+        It must re-run the check during its final take and release synchronously
+        under that take. No context, background work or portable receipt.
+        """
+        grant = self._history_grant
+        if (grant is None or candidate is not self._pairing._candidate
+                or not self._direct_history() or grant._read_proof is None or grant._view_scope is None):
+            return None
+        if read_proof is not None and not compare_digest(read_proof, grant._read_proof):
+            return None
+        binding = self._history_binding(db, now, grant._scope)
+        if (binding is None or binding != grant._binding or now >= grant.expires
+                or monotonic() >= grant._deadline):
+            self._retire_history_locked()
+            return None
+        rows = _reviewed_history_rows(db, grant.thread, selected=grant._refs, joined_app=True)
+        if rows is None or _history_refs(rows) != grant._refs or not self._release_history_current(grant):
+            self._retire_history_locked()
+            return None
+        out = {"thread_id": grant.thread, "history_scope": grant._view_scope,
+               "expires_at": grant.expires}
+        if read_proof is None:
+            out["history_proof"] = grant._read_proof
+        else:
+            out["messages"] = [{"role": line.role, "text": line.text} for *_, line in rows]
+        return grant, out
 
     def history_current(self, grant):
         """Content-free native liveness; never a disclosure authorization."""
@@ -350,6 +409,8 @@ class _EnrolledConversationOwner:
         live = False
         try:
             if grant is not self._history_grant:
+                return False
+            if grant._read_proof is not None and not self._direct_history():
                 return False
             with pairing._tx(app=self, read_fence=True) as (db, now):
                 scope = grant._scope
@@ -476,7 +537,7 @@ def open_split_enrolled_conversation_owner(*, enabled=False, confirmed=False, li
     import sys
     if (enabled is not True or confirmed is not True or not sys.platform.startswith("linux")
             or type(listener) is not _EnrolledPairingListener or not listener._current()
-            or not _thread_id(confirmed_thread_id)):
+            or listener._history_enabled or not _thread_id(confirmed_thread_id)):
         return None
     pair = listener._pairing
     try:

@@ -43,6 +43,12 @@ ENROLLED_COOKIE = "__Host-dot-mobile-enrolled"
 CONFIRM_ROUTE = Action.PAIR_CONFIRM.value
 ENROLLED_BOOTSTRAP_ROUTE = Action.ENROLLED_BOOTSTRAP.value
 ENROLLED_BOOTSTRAP_HEADER = "x-dot-mobile-enrolled-bootstrap"
+ENROLLED_HISTORY_BOOTSTRAP_ROUTE = Action.ENROLLED_HISTORY_BOOTSTRAP.value
+ENROLLED_HISTORY_READ_ROUTE = Action.ENROLLED_HISTORY_READ.value
+ENROLLED_HISTORY_BOOTSTRAP_HEADER = "x-dot-enrolled-history-bootstrap"
+ENROLLED_HISTORY_READ_HEADER = "x-dot-enrolled-history-proof"
+_HISTORY_ACTIONS = (Action.ENROLLED_HISTORY_BOOTSTRAP, Action.ENROLLED_HISTORY_READ)
+_HISTORY_PROOF = re.compile(r"[0-9a-f]{64}")
 _COOKIE = re.compile(ENROLLED_COOKIE + r"=([A-Za-z0-9_-]{43})")
 _ATTEMPT = re.compile(r"[a-f0-9]{32}")
 _RECOVERY_COOKIE_PREFIX = ENROLLED_COOKIE + "-a-"
@@ -356,14 +362,15 @@ class _EnrolledPairing:
         @contextmanager
         def guard(witness):
             text_take = proof.action in (Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
+            history_take = proof.action in _HISTORY_ACTIONS
             relay_send = (proof.action is Action.ENROLLED_SEND and phase is Phase.MUTATION
                           and self._text_channel is not None and self._text_channel._relay is not None)
-            uses_app = (proof.action in (Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_REPLY) or relay_send
+            uses_app = (history_take or proof.action in (Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_REPLY) or relay_send
                         or proof.action is Action.ENROLLED_SEND and phase is Phase.FINALIZATION)
             if uses_app:
                 if self._scope_owner is None:
                     raise _Decline
-                transaction = self._tx(app=self._scope_owner, read_fence=text_take and not relay_send)
+                transaction = self._tx(app=self._scope_owner, read_fence=history_take or text_take and not relay_send)
             else:
                 recovery_egress = (self._recover_abandoned and proof.action is Action.PAIR_REDEEM
                                    and phase is Phase.FINALIZATION)
@@ -601,6 +608,32 @@ class _EnrolledPairing:
                     raise _Decline
         return result
 
+    def _history_reply(self, connection, proof, cookie_digest, read_proof, release, abandoned=()):
+        candidate, owner = self._candidate, self._scope_owner
+        if (candidate is None or owner is None or release is None
+                or not _same_bytes(cookie_digest, candidate.session, 32)):
+            raise _Decline
+        original = None
+        for phase in (Phase.MUTATION, Phase.FINALIZATION):
+            with self._take(connection, proof, phase) as (db, now, witness):
+                self._check_abandoned_cookies(db, now, abandoned)
+                selected = owner._wire_history(db, now, candidate, read_proof=read_proof)
+                if selected is None:
+                    raise _Decline
+                grant, body = selected
+                if phase is Phase.MUTATION:
+                    # Do not retain materialized history across the two takes.
+                    original = grant
+                    del selected, body
+                    continue
+                if grant is not original:
+                    raise _Decline
+                result = _reply(200, json.dumps(body, ensure_ascii=False,
+                                               separators=(",", ":")).encode("utf-8"))
+                if not release.write_once(result, witness, scope=grant._scope, history_permission=grant):
+                    raise _Decline
+        return result
+
     def _text_reply(self, connection, proof, selection, cookie_digest, release, abandoned=()):
         from mobile_enrolled_text import _wire_available, _wire_projection
         candidate, channel = self._candidate, self._text_channel
@@ -663,8 +696,10 @@ class _EnrolledPairing:
                 or type(raw_target) is not str or type(body) is not bytes or not 1 <= len(body) <= ENROLLED_TEXT_REQUEST_LIMIT):
             return _DENIED
         action = next((a for a in (Action.PAIR_CLAIM, Action.PAIR_REDEEM, Action.PAIR_CONFIRM,
-                                   Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
+                                   Action.ENROLLED_BOOTSTRAP, Action.ENROLLED_SEND, Action.ENROLLED_REPLY,
+                                   *_HISTORY_ACTIONS)
                        if a.value == raw_target), None)
+        history_action = action in _HISTORY_ACTIONS
         text_action = action in (Action.ENROLLED_SEND, Action.ENROLLED_REPLY)
         if text_action:
             if self._text_channel is None:
@@ -673,6 +708,11 @@ class _EnrolledPairing:
             if len(body) > (ENROLLED_TEXT_REQUEST_LIMIT if action is Action.ENROLLED_SEND else 128):
                 return _DENIED
             marker = TEXT_HEADER
+        elif history_action:
+            if self._transport is None or not self._transport._history_enabled or release is None or body != b"{}":
+                return _DENIED
+            marker = (ENROLLED_HISTORY_READ_HEADER if action is Action.ENROLLED_HISTORY_READ
+                      else ENROLLED_HISTORY_BOOTSTRAP_HEADER)
         else:
             if len(body) > 128:
                 return _DENIED
@@ -682,10 +722,11 @@ class _EnrolledPairing:
                 or headers.get("origin") != self.endpoint.origin or headers.get("content-type") != "application/json"
                 or headers.get("content-length") != str(len(body))
                 or {k for k in headers if k.startswith("x-dot-")} != ({marker} if marker is not None else set())
-                or marker is not None and headers.get(marker) != "v1"
+                or marker is not None and not (bool(_HISTORY_PROOF.fullmatch(headers.get(marker, "")))
+                    if action is Action.ENROLLED_HISTORY_READ else headers.get(marker) == "v1")
                 or not _same_origin_fetch(headers, _fetch_fields(headers), allowed_modes=("same-origin",))):
             return _DENIED
-        uses_session = text_action or action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP)
+        uses_session = history_action or text_action or action in (Action.PAIR_CONFIRM, Action.ENROLLED_BOOTSTRAP)
         cookie_digest, cookie_pairs = None, ()
         if self._recover_abandoned:
             if release is None:
@@ -739,6 +780,9 @@ class _EnrolledPairing:
                             cookie_pairs = tuple((key, digest) for key, digest in cookie_pairs if key != name)
                         if text_action:
                             return self._text_reply(connection, proof, selection, cookie_digest, release, cookie_pairs)
+                        if history_action:
+                            read_proof = headers[marker] if action is Action.ENROLLED_HISTORY_READ else None
+                            return self._history_reply(connection, proof, cookie_digest, read_proof, release, cookie_pairs)
                         if action is Action.ENROLLED_BOOTSTRAP:
                             return self._boot_reply(connection, proof, cookie_digest, release, cookie_pairs)
                         return self._confirm_reply(connection, proof, secret, cookie_digest, release, cookie_pairs)
