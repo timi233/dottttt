@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;
   inline-source-draft) module=evidence.browser.check_inline_source_draft_webkit ;;
+  inline-result-sibling) module=evidence.browser.check_inline_result_sibling_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
@@ -19,6 +20,7 @@ case "${1:-relay-draft}" in
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
+  followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;

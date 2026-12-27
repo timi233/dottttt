@@ -1192,6 +1192,8 @@ class AssistantWindow:
         self._memory_view_serial = 0  # advances only on an applied, non-stale overview
         self._pending_memory_create = None  # exact row ID, original text; current window only
         self._memory_create_observed = False
+        self._unverified_memory_changes = {}  # exact original row + submitted edit + service epoch
+        self._retained_memory_edits = {}  # unsaved text, current window only
         self._reminder_revision = 0
         self._pending_reminder_create = None
         self._confirmed_reminder_creates = {}
@@ -1580,6 +1582,7 @@ class AssistantWindow:
             self._memory_new_button = buttons[0]
             self._memory_create_notice = self.ttk.Label(frame, wraplength=600, justify="left")
             self._memory_buttons = buttons[1:]
+            self._memory_change_notice = self.ttk.Button(frame, command=self._review_memory_changes)
             for button in self._memory_buttons:
                 button.configure(state="disabled")
         if key == "reminders":
@@ -2851,13 +2854,39 @@ class AssistantWindow:
         watch = (self.chat_id, self.history_number, self._attachment_selection_revision,
                  self._live_history) if sync_history else None
         memory_revision = self._memory_revision
+        memory_checks = tuple(self._unverified_memory_changes.items()) if explicit else ()
         reminder_revision = self._reminder_revision
         followup_revision = self._followup_revision
         alert_revision = self._alert_revision
         write_revision = self._write_revision
         draft_revision = self._draft_create_revision
 
-        def applied(snapshot):
+        def read_overview():
+            snapshot = self.api.request(BASE)
+            matches = {}
+            if memory_checks:
+                rows = snapshot.get("memory")
+                if (type(rows) is list and all(self._valid_memory_row(row) for row in rows)
+                        and len({row["id"] for row in rows}) == len(rows)):
+                    for ident, (original, submitted, epoch) in memory_checks:
+                        if snapshot.get("memory_create_epoch") != epoch:
+                            continue
+                        current = next((row for row in rows if row["id"] == ident), None)
+                        if current is None:
+                            # Complete local list proves current absence, not
+                            # that this earlier mutation actually committed.
+                            matches[ident] = None
+                        elif current["created_at"] == original["created_at"]:
+                            try:
+                                exact = self.api.request(BASE + "/memory/" + ident)
+                            except ClientError:
+                                continue
+                            if exact == current and self._valid_memory_row(exact):
+                                matches[ident] = exact
+            return snapshot, matches
+
+        def applied(pair):
+            snapshot, memory_matches = pair
             # A poll started before the POST settled cannot resolve a lost
             # reply or revert a confirmed receipt. Keep the other panels live.
             stale_drafts = draft_revision != self._draft_create_revision
@@ -3029,6 +3058,8 @@ class AssistantWindow:
                 self._memory_view_serial += 1
                 if self._pending_memory_create is not None:
                     self._memory_create_observed = True
+                if memory_matches:
+                    self._settle_memory_changes(memory_checks, memory_matches)
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
             self._refresh_empty_intro()
@@ -3086,7 +3117,7 @@ class AssistantWindow:
                 self.refresh()
             elif explicit:
                 self.status.set(msg)
-        self.run("snapshot", lambda: self.api.request(BASE), applied,
+        self.run("snapshot", read_overview, applied,
                  on_error=disconnected, notice="正在刷新…" if explicit else None)
 
     def _detach_memory_search(self):
@@ -4309,38 +4340,51 @@ class AssistantWindow:
         self._ordinary_send_owner = (initial,)
         self.run("send", work, received, on_error=failed, notice=TEXT_SEND_PENDING)
 
-    def mutate(self, area, data):
+    def mutate(self, area, data, *, original=None):
         memory_view = self._memory_view_serial if area == "memory" else None
+        epoch = self.snapshot.get("memory_create_epoch")
         def unconfirmed(message=None):
+            if area == "memory":
+                ident = original["id"]
+                if "text" in data:
+                    self._retained_memory_edits[ident] = data["text"]
+                if message != MEMORY_CHANGED:
+                    self._unverified_memory_changes[ident] = (original, data, epoch)
+                    self._memory_revision += 1
+                self._sync_memory_create_controls()
             if message == MEMORY_CHANGED:
                 # A GET already in flight can predate the other window's
                 # write. Discard its memory panel and request a fresh one.
                 self._memory_revision += 1
-                self.status.set(message)
+                if self.tabs.select() == str(self.panels["memory"][0]):
+                    self.status.set(message)
                 self.refresh()
                 return
             note = "记忆操作未确认。请先刷新核对，不要直接重试。"
-            self.status.set(note + (" " + message if message else ""))
+            if self.tabs.select() == str(self.panels["memory"][0]):
+                self.status.set(note + (" " + message if message else ""))
 
         def done(receipt):
             if area == "memory":
-                if not self._apply_memory_receipt(data, receipt, memory_view):
+                if not self._apply_memory_receipt(data, receipt, memory_view, original):
                     unconfirmed()
                     return
+                self._retained_memory_edits.pop(original["id"], None)
+                self._sync_memory_create_controls()
             else:
                 self.status.set("已保存。")
             self.refresh()
         self.run("change-" + area, lambda: self.api.request(BASE + "/" + area, data), done,
                  on_error=unconfirmed if area == "memory" else None, notice="正在保存至本机…")
 
-    def _apply_memory_receipt(self, data, receipt, memory_view):
+    def _apply_memory_receipt(self, data, receipt, memory_view, original):
         deleting = data.get("delete") is True
         requested = data.get("id")
-        identifier = requested if deleting else receipt.get("id")
-        if (not isinstance(identifier, str) or not identifier
-                or (deleting and receipt.get("ok") is not True)
-                or (not deleting and (receipt.get("text") != data["text"]
-                                      or (requested is not None and identifier != requested)))):
+        identifier = requested
+        if (not self._valid_memory_row(original) or identifier != original["id"]
+                or (deleting and (type(receipt) is not dict or set(receipt) != {"ok"} or receipt["ok"] is not True))
+                or (not deleting and (not self._valid_memory_row(receipt)
+                                      or receipt != {**original, "text": data["text"]}))):
             return False
         rows = self.snapshot.get("memory") or []
         if (not deleting and requested is not None and memory_view != self._memory_view_serial
@@ -4350,7 +4394,8 @@ class AssistantWindow:
             # text) or delete it before this callback. The caller refreshes;
             # do not roll back the observed list/selection in the meantime.
             self._memory_revision += 1
-            self.status.set("已收到编辑回执，但与列表不一致。保留当前列表，未重复编辑。")
+            if self.tabs.select() == str(self.panels["memory"][0]):
+                self.status.set("已收到编辑回执，但与列表不一致。保留当前列表，未重复编辑。")
             return True
         if deleting:
             rows = [row for row in rows if row_id(row) != identifier]
@@ -4361,7 +4406,8 @@ class AssistantWindow:
         self._memory_revision += 1
         self.snapshot["memory"] = rows
         self.fill_panel("memory", locally_deleted_memory=identifier if deleting else None)
-        self.status.set("记忆已删除。" if deleting else "记忆已更新。" if requested else "记忆已保存。")
+        if self.tabs.select() == str(self.panels["memory"][0]):
+            self.status.set("记忆已删除。" if deleting else "记忆已更新。")
         return True
 
     def prompt_text(self, title, question, initialvalue=None):
@@ -4380,7 +4426,8 @@ class AssistantWindow:
         return row is not None and pending is not None and row_id(row) == pending[0]
 
     def _sync_memory_edit_controls(self, row):
-        enabled = bool(row) and "change-memory" not in self.active and not self._memory_create_unconfirmed(row)
+        enabled = (bool(row) and "change-memory" not in self.active and not self._memory_create_unconfirmed(row)
+                   and row_id(row) not in self._unverified_memory_changes)
         for button in self._memory_buttons:
             button.configure(state="normal" if enabled else "disabled")
 
@@ -4397,7 +4444,83 @@ class AssistantWindow:
                 notice.pack(before=self.panels["memory"][2], anchor="w", fill="x", pady=(0, 5))
         else:
             notice.pack_forget()
+        change = self._memory_change_notice
+        waiting = self._unverified_memory_changes
+        if waiting or self._retained_memory_edits:
+            change.configure(text=f"查看待核对修改（{len(waiting)}）及保留文字…",
+                             state="disabled" if busy else "normal")
+            if not change.winfo_manager():
+                change.pack(before=self.panels["memory"][2], anchor="w", pady=(0, 5))
+        else:
+            change.pack_forget()
         self._sync_memory_edit_controls(self.selected_record("memory"))
+
+    @classmethod
+    def _valid_memory_row(cls, row):
+        return (type(row) is dict and type(row.get("id")) is str and _TASK_ID.fullmatch(row["id"]) is not None
+                and type(row.get("text")) is str and 0 < len(row["text"]) <= 8192
+                and cls._matches_memory_create((row["id"], row["text"]), row))
+
+    def _settle_memory_changes(self, checked, matches):
+        # Only an explicit fresh overview + exact current receipt can release
+        # a still-existing target. No historical success is inferred.
+        settled = 0
+        for ident, original in checked:
+            if ident not in matches or self._unverified_memory_changes.get(ident) is not original:
+                continue
+            row = matches[ident]
+            _, data, _ = original
+            if row is not None and row["text"] == data.get("text"):
+                self._retained_memory_edits.pop(ident, None)
+            del self._unverified_memory_changes[ident]
+            settled += 1
+        if settled and self.tabs.select() == str(self.panels["memory"][0]):
+            self.status.set(f"已核对 {settled} 条原编号的当前状态。未重新提交修改；尚需的原输入已保留。")
+
+    def _review_memory_changes(self):
+        from tkinter import simpledialog, messagebox
+        from tkinter.scrolledtext import ScrolledText
+        waiting = dict(self._unverified_memory_changes)
+        retained = dict(self._retained_memory_edits)
+
+        class ChangeReview(simpledialog.Dialog):
+            def body(dialog, frame):
+                self.ttk.Label(frame, text="核对只读取当前记忆。旧操作可能已保存；未确认文字只保留在本窗口。",
+                               wraplength=440, justify="left").pack(anchor="w")
+                view = ScrolledText(frame, wrap="word", width=54, height=8)
+                view.pack(fill="both", expand=True)
+                for ident in dict.fromkeys((*waiting, *retained)):
+                    label = ("决定待核对" if ident in waiting else "已保留输入，未自动重试")
+                    view.insert("end", f"{label} · 原编号 {ident}\n")
+                    view.insert("end", retained.get(ident, "删除请求：没有新增文字。") + "\n\n")
+                view.configure(state="disabled")
+                return view
+
+            def buttonbox(dialog):
+                bar = self.ttk.Frame(dialog, padding=8)
+                def refresh():
+                    dialog.result = "check"
+                    dialog.cancel()
+                self.ttk.Button(bar, text="仅刷新核对", command=refresh).pack(side="left")
+                if any(ident not in waiting for ident in retained):
+                    def forget():
+                        if messagebox.askyesno("清除保留文字？", "仅丢弃本窗口已核对的保留输入，不删除或修改任何本机记忆。",
+                                               parent=dialog, default="no"):
+                            dialog.result = "forget"
+                            dialog.cancel()
+                    self.ttk.Button(bar, text="清除已核对文字…", command=forget).pack(side="left", padx=6)
+                self.ttk.Button(bar, text="关闭", command=dialog.cancel).pack(side="right")
+                bar.pack(fill="x")
+                dialog.bind("<Escape>", dialog.cancel)
+
+        choice = ChangeReview(self.root, title="核对记忆修改").result
+        if choice == "check":
+            self.refresh(explicit=True)
+        elif choice == "forget":
+            for ident, text in retained.items():
+                if ident not in self._unverified_memory_changes and self._retained_memory_edits.get(ident) == text:
+                    self._retained_memory_edits.pop(ident, None)
+            self._sync_memory_create_controls()
 
     @staticmethod
     def _matches_memory_create(pending, row):
@@ -4529,7 +4652,10 @@ class AssistantWindow:
         if self._memory_create_unconfirmed(row):
             self.status.set("请先核对此次记忆保存，不要编辑未确认的记录。")
             return False
-        return True
+        if row_id(row) in self._unverified_memory_changes:
+            self.status.set("这条记忆的修改待核对。请先刷新原记录，不要重复提交。")
+            return False
+        return self._valid_memory_row(row)
 
     def edit_memory(self):
         r = self.require_selection("memory")
@@ -4537,7 +4663,7 @@ class AssistantWindow:
             key, old = row_id(r), row_text(r)
             value = self.prompt_text("编辑记忆", "修改这条本机记忆，已有聊天保持原样：", old)
             if value and value != old and self._memory_action_allowed(r):
-                self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)})
+                self.mutate("memory", {"id": key, "text": value, "if_match": memory_match(key, old)}, original=r)
 
     def del_memory(self):
         from tkinter import messagebox
@@ -4546,7 +4672,7 @@ class AssistantWindow:
             key, old = row_id(r), row_text(r)
             if (messagebox.askyesno("删除记忆", f"从本机记忆中删除这条内容？已有聊天不会改变。\n\n{brief(old, 100)}",
                                     parent=self.root, default="no") and self._memory_action_allowed(r)):
-                self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)})
+                self.mutate("memory", {"id": key, "delete": True, "if_match": memory_match(key, old)}, original=r)
 
     def _sync_reminder_create_controls(self):
         pending = self._pending_reminder_create is not None

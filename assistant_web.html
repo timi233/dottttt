@@ -392,13 +392,25 @@ function msgList(messages,scroll=false,epoch=state.memory_create_epoch){
  for(const m of messages)box.append(messageBubble(m));
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
 }
+const linkedCompleteCardProof=new WeakMap();
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
  const focusedEvidence=focused?.matches('.inline-task-result')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
- list.replaceChildren();
+ // Preserve a reader's actual DOM node only for a fully revalidated,
+ // exactly unchanged completed inline result in the same conversation/epoch.
+ // A new or changing sibling must not reset its scroll position or selection.
+ const previous=new Map(Array.from(list.children,row=>[linkedCompleteCardProof.get(row),row]));
+ const rows=[];
  $('linkedTaskTray').hidden=!linkedTaskRows.length;
- for(const {task_id,state:taskState,inline,detail,resume,word_pair,receiptOnly,detailUnavailable} of linkedTaskRows){
+ for(const item of linkedTaskRows){
+  const {task_id,state:taskState,inline,detail,resume,word_pair,receiptOnly,detailUnavailable}=item;
+  const result=detail?.result;
+  const proof=inline===true&&taskState==='complete'&&detail?.state==='complete'&&!detailUnavailable&&
+   typeof result?.text==='string'&&['literal-fields','offline','attachment-withheld'].includes(result.mode)?
+   JSON.stringify([active,state.memory_create_epoch,item]):null;
+  const retained=proof&&previous.get(proof);
+  if(retained){rows.push(retained);continue}
   const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
   const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
   link.href='/#task='+task_id;
@@ -450,9 +462,19 @@ function drawLinkedTasks(){
     link.textContent='核对原任务';row.append(link);
    }
   }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
-  list.append(row);
+  if(proof)linkedCompleteCardProof.set(row,proof);
+  rows.push(row);
  }
- if(focusedHref){
+ const keep=new Set(rows);
+ for(const child of Array.from(list.children))if(!keep.has(child))child.remove();
+ let cursor=list.firstElementChild;
+ for(const row of rows){
+  if(cursor===row)cursor=row.nextElementSibling;
+  else list.insertBefore(row,cursor);
+ }
+ if(focused&&list.contains(focused)){
+  if(document.activeElement!==focused)focused.focus({preventScroll:true});
+ }else if(focusedHref){
   const replacement=Array.from(list.querySelectorAll('a')).find(link=>link.getAttribute('href')===focusedHref);
   replacement?.focus({preventScroll:true});
  }else if(isTaskId(focusedEvidence)){
@@ -1808,7 +1830,22 @@ $('followupReviewForget').onclick=()=>{
  renderKey='';draw();paintFollowupPointer();
  say('已放下核对；未删除、撤回或新建任何事项。');void refresh().catch(()=>{});
 };
-const unverifiedFollowups=new Map();
+const unverifiedFollowups=new Map(),pendingFollowupCompletions=new Map();
+// A submitted completion can atomically cancel the exact linked plan or
+// dismiss its fired alert. A stale scheduled row is not permission to issue
+// another cancellation. Match the full durable link (never the caption).
+function linkedPlanCompletionStatus(plan){
+ if(plan?.state!=='scheduled')return '';
+ if(state.followups.some(f=>f.state==='done'&&f.reminder_id===plan.id&&f.due_at===plan.due_at))
+  return '跟进已完成 · 原提醒状态待核对';
+ const linked=f=>isTaskId(f?.id)&&f.reminder_id===plan.id&&f.due_at===plan.due_at&&
+  f.created_at===plan.created_at&&plan.text==='跟进：'+f.text+' · '+f.next_step;
+ // Retain the originally submitted link even if a subsequent overview is
+ // missing the follow-up. Only the explicit readback can settle uncertainty.
+ if([...unverifiedFollowups.values()].some(linked))return '跟进完成未确认 · 原提醒状态待核对';
+ if([...pendingFollowupCompletions.values()].some(linked))return '跟进完成处理中 · 原提醒状态待核对';
+ return '';
+}
 function sameFollowup(row,target){
  return row?.id===target.id&&row.text===target.text&&row.next_step===target.next_step&&
   row.created_at===target.created_at&&row.due_at===target.due_at&&row.reminder_id===target.reminder_id;
@@ -1825,7 +1862,7 @@ async function completeFollowup(target){
  if(!isTaskId(id)||followupPointer?.id===id||pending.has(lock)||unverifiedFollowups.has(id)||
     !state.followups.some(row=>sameFollowup(row,target)&&row.state==='open'))return;
  if(!confirm('标为完成？该事项未响的提醒会撤回。'))return;
- pending.add(lock);
+ pending.add(lock);pendingFollowupCompletions.set(id,target);drawReminders(state.reminders);
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
  try{
   let receipt;
@@ -1845,7 +1882,7 @@ async function completeFollowup(target){
   void update.catch(()=>{
    if(revision===version&&$('notice').textContent==='跟进已完成。')say('跟进已完成。 其他变化暂未核对。');
   });
- }finally{clearTimeout(deadline);pending.delete(lock)}
+ }finally{clearTimeout(deadline);pending.delete(lock);pendingFollowupCompletions.delete(id);drawReminders(state.reminders)}
 }
 async function checkFollowupCompletion(target){
  const id=target.id,lock='followups:'+id;
@@ -1963,7 +2000,8 @@ async function cancelReminder(target){
  const stillSelected=()=>{
   const matches=state.reminders.filter(row=>row?.id===id);
   return state.memory_create_epoch===epoch&&reminderPointer?.id!==id&&!pendingFollowupPlan(id)&&
-    matches.length===1&&exactReminderCancellationRead(matches[0],target)&&matches[0].state==='scheduled';
+    matches.length===1&&exactReminderCancellationRead(matches[0],target)&&matches[0].state==='scheduled'&&
+    !linkedPlanCompletionStatus(matches[0]);
  };
  if(!isTaskId(id)||!stillSelected()||pending.has(lock)||reminderCancelChecks.has(id))return;
  const blocked=reminderCancelStartProblem();if(blocked){say(blocked);drawReminders(state.reminders);return}
@@ -2013,10 +2051,10 @@ function drawReminders(rows){
  const placeholder=check=>({id:check.item.id,text:'原提醒编号：'+check.item.id});
  const add=(r,check=null,missing=false,unmatched=false)=>{
   const phase=check?.phase,creation=reminderPointer?.id===r.id||pendingFollowupPlan(r.id),scheduled=decision(r)==='scheduled';
-  const done=scheduled&&state.followups.some(f=>f.state==='done'&&f.reminder_id===r.id&&f.due_at===r.due_at);
+  const completionStatus=linkedPlanCompletionStatus(r);
   const changed=!!check?.item&&state.ready&&check.item.epoch!==state.memory_create_epoch,
    currentTerminal=changed&&check.currentTerminalEpoch===state.memory_create_epoch;
-  const key=JSON.stringify([r,phase,creation,pendingFollowupPlan(r.id),done,missing,unmatched,changed,currentTerminal,blocked]);
+  const key=JSON.stringify([r,phase,creation,pendingFollowupPlan(r.id),completionStatus,missing,unmatched,changed,currentTerminal,blocked]);
   let li=reminderCards.get(key);
   if(!li){
    li=tag('li',null,'record');if(isTaskId(r.id)){li.dataset.reminderId=r.id;li.tabIndex=-1}
@@ -2025,10 +2063,10 @@ function drawReminders(rows){
    else{
     li.append(tag('p',(unmatched&&!missing?'当前列表（原摘要待核对）：':'')+textOf(r)));const line=tag('div',null,'line');
     const status=phase?({preparing:'正在保留核对编号…',sending:'正在撤回…',reading:'正在核对撤回状态…',unknown:currentTerminal?'当前服务终态已核对 · 原工作区撤回回执待核对':'撤回回执待核对'})[phase]+(missing?' · 当前列表未核实':''):
-      done?'跟进已完成 · 原提醒状态待核对':stateNames[decision(r)]||decision(r);
+      completionStatus||stateNames[decision(r)]||decision(r);
     line.append(tag('small',[dt(r.due_at),status].filter(Boolean).join(' · ')));
     if(phase==='unknown')line.append(btn('仅核对撤回状态',()=>void checkReminderCancellation(check)));
-    else if(!phase&&scheduled&&!done){const cancel=btn('撤回提醒',()=>void cancelReminder(r),'danger');cancel.disabled=!!blocked;line.append(cancel)}
+    else if(!phase&&scheduled&&!completionStatus){const cancel=btn('撤回提醒',()=>void cancelReminder(r),'danger');cancel.disabled=!!blocked;line.append(cancel)}
     li.append(line);
     if(check?.item)li.append(tag('p','仅保留原编号和摘要：'+check.item.id+'；本页同一浏览器标签内只读核对。'+
      (changed?' 本机服务已经变化，不能推断原工作区的撤回结果。':''),'meta wrap'));

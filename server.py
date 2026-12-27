@@ -241,11 +241,19 @@ def _mixed_field_format(files):
 
 
 def _mixed_field_operation(lookup):
-    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations)
+    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations, CountedComparison)
+
+
+def _mixed_field_selector(lookup):
+    # Keep prior single-field receipts byte-compatible. The exact ordered
+    # multi-field key tuple is part of the new receipt, not parsed answer prose.
+    return lookup.keys if type(lookup) is CountedComparison else lookup.field
 
 
 def _mixed_field_check(lookup, originals, slots):
-    from attachment_typed_field import check_field_locations, check_typed_field
+    from attachment_typed_field import check_field_locations, check_typed_field, check_typed_fields
+    if type(lookup) is CountedComparison:
+        return check_typed_fields(lookup.keys, originals, sealed_manifest=slots)
     if type(lookup) is MixedFieldLocations:
         return check_field_locations(lookup.field, originals, sealed_manifest=slots)
     return check_typed_field(lookup.field, originals, sealed_manifest=slots)
@@ -253,7 +261,7 @@ def _mixed_field_check(lookup, originals, slots):
 
 def _mixed_field_public(checked, manifest):
     """The canonical public report, identical at first processing and on later reads."""
-    if checked.kind in ("agreement", "different", "locations"):
+    if checked.kind in ("agreement", "different", "locations", "multi-fields"):
         text = checked.owner_text
     elif checked.kind in ("missing", "ambiguous", "incomplete"):
         text = checked.owner_text + "\n原文核对未调用模型。"
@@ -618,7 +626,7 @@ class Workbench:
             raise ValueError("missing inline field registration")
         thread, rid, slots, originals = material
         public = {k: saved[k] for k in ("mode","files","text")}
-        if saved[marker] != _mixed_field_binding(row["id"], self._task_scope(row), thread, rid, question, lookup.field, public):
+        if saved[marker] != _mixed_field_binding(row["id"], self._task_scope(row), thread, rid, question, _mixed_field_selector(lookup), public):
             raise ValueError("inline field receipt mismatch")
         return public, slots, originals
 
@@ -1808,7 +1816,7 @@ class Workbench:
                 answer = _mixed_field_public(checked, manifest)
                 if answer is not None:
                     answer["typed_inline_field"] = _mixed_field_binding(
-                        key, scope, thread, rid, task["instruction"], lookup.field, answer)
+                        key, scope, thread, rid, task["instruction"], _mixed_field_selector(lookup), answer)
                     return answer, None
                 if checked.kind == "unavailable":
                     raise Problem(409, "登记的全部原件无法核对，未给出字段结果。")

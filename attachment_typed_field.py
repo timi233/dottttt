@@ -272,7 +272,7 @@ def _typed_label(kind, value):
     return {"text": "文本", "number": "数值（未格式化）", "date": "日期（未格式化）"}[kind]
 
 
-def _scan_field(field, sources, *, allow_typed=False):
+def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False):
     issues, confirmed = [], []
     for src in sources:
         word_table = type(src.units[0].locator) is _WordTableCell
@@ -305,7 +305,10 @@ def _scan_field(field, sources, *, allow_typed=False):
         if not hits:
             issues.append(("missing", _label(src) + "：在受支持的字段记录中未找到这个完整字段名。"))
         elif len(hits) != 1:
-            issues.append(("ambiguous", _label(src) + f"：字段出现 {len(hits)} 次，未选择其中一条。"))
+            message = _label(src) + f"：字段出现 {len(hits)} 次，未选择其中一条。"
+            if locate_ambiguity:
+                message += "位置：" + "；".join(where for _,where,_,_ in hits) + "。"
+            issues.append(("ambiguous", message))
         elif hits[0][0] is None:
             issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
         else:
@@ -388,6 +391,52 @@ def check_typed_field(field, originals, *, sealed_manifest):
     workbooks_only = all(src.format == "xlsx" for src in sources)
     issues, confirmed = _scan_field(field, sources, allow_typed=workbooks_only)
     return _field_card(field, sources, issues, confirmed)
+
+
+def check_typed_fields(fields, originals, *, sealed_manifest):
+    """One ordered report for 2–8 exact fields across the same mixed batch.
+
+    Pack and validate the entire original set once. An incomplete field never
+    exposes any partial values; independent fully verified fields can still
+    be compared. No unsupported file layout or typed value is reinterpreted.
+    """
+    if (type(fields) is not tuple or not 2 <= len(fields) <= 8
+            or any(type(field) is not str or not _KEY.fullmatch(field)
+                   or field != field.strip() for field in fields)
+            or len(set(fields)) != len(fields)):
+        return FieldCheck("unavailable", "")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    if len({src.format for src in sources}) < 2:
+        return FieldCheck("unsupported", "")
+    sections = [f"{len(sources)} 份原件 · {len(fields)} 个原文字段逐份对照 · 未调用模型"]
+    for index, field in enumerate(fields, 1):
+        by_slot = []
+        confirmed = []
+        complete = True
+        for src in sources:
+            issues, entries = _scan_field(field, (src,), locate_ambiguity=True)
+            if issues:
+                if any(kind == "unsupported" for kind,_ in issues):
+                    return FieldCheck("unsupported", "")
+                complete = False
+                by_slot.extend(message for _,message in issues)
+            else:
+                # This source has exactly one supported nonempty literal at
+                # its verified location, independent of other field results.
+                entry, = entries
+                confirmed.append(entry)
+                by_slot.append(entry[1] + "：唯一符合字段格式的记录已定位；本字段证据不全，不显示部分值。")
+        if complete:
+            card = _field_card(field, sources, [], confirmed)
+            body = card.owner_text
+        else:
+            body = "证据不全，无法判定一致或冲突，不显示该字段的部分值。\n" + "\n".join(by_slot)
+        sections.append(f"字段 {index} · 「{field}」\n" + body)
+    return FieldCheck("multi-fields", "\n\n".join(sections))
 
 
 def _field_card(field, sources, issues, confirmed):

@@ -15,17 +15,37 @@ async function json(url){
 (async()=>{
  const html=await (await fetch(origin+'/assistant')).text();
  const whole=html.match(/<script>([\s\S]*?)<\/script>/)[1];
- const start=whole.indexOf('function drawLinkedTasks(){'),end=whole.indexOf('function moveChatComposer(',start);
- assert(start>=0&&end>start);
- // The extracted production renderer now preserves an exact focused href.
- // This projection-only fixture has no focused node, like a fresh document.
- const list={children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)},
-  contains(node){return node!==null&&nodes(this).includes(node)}};
- const tray={};
+ const renderer=whole.indexOf('function drawLinkedTasks(){');
+ const start=whole.lastIndexOf('const linkedCompleteCardProof=new WeakMap();',renderer);
+ const end=whole.indexOf('function moveChatComposer(',renderer);
+ assert(renderer>=0&&end>renderer);
+ // The projection-only fixture has no focused node. Model the actual
+ // parent/child relationships and DOM insertBefore moves used by the served
+ // renderer; removing a card must also remove its output links from the tree.
  function tag(type,text){
-  return {type,text,dataset:{},children:[],append(...items){this.children.push(...items)},setAttribute(){}};
+  return {type,text,dataset:{},children:[],parent:null,
+   get firstElementChild(){return this.children[0]??null},
+   get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]??null},
+   append(...items){for(const item of items)this.insertBefore(item,null)},
+   insertBefore(item,before){
+    assert(before===null||before.parent===this,'reference must be a current child');
+    if(item===before)return item;
+    item.remove();
+    const at=before===null?this.children.length:this.children.indexOf(before);
+    this.children.splice(at,0,item);item.parent=this;return item;
+   },
+   remove(){
+    if(!this.parent)return;
+    const siblings=this.parent.children;
+    siblings.splice(siblings.indexOf(this),1);this.parent=null;
+   },
+   replaceChildren(...items){for(const child of [...this.children])child.remove();this.append(...items)},
+   contains(node){return node!==null&&nodes(this).includes(node)},
+   setAttribute(){}
+  };
  }
  const nodes=x=>[x,...x.children.flatMap(nodes)];
+ const list=tag('ul'),tray={};
  const outputs=()=>nodes(list).filter(x=>x.type==='a'&&typeof x.download==='string').map(x=>x.href);
  const expected=[1,2].map(i=>'/api/assistant/threads/'+thread+'/tasks/'+task+'/word-results/'+i+'.docx');
  let timer=null,first=true,hideTerminalMarker=false;
@@ -50,7 +70,7 @@ async function json(url){
   setTimeout(fn,delay){if(delay===8000)return setTimeout(fn,delay);assert.equal(delay,850);assert.equal(timer,null);timer=fn;return fn},
   clearTimeout(id){if(id===timer)timer=null;else clearTimeout(id)},
  };
- vm.createContext(host);vm.runInContext(whole.slice(start,end),host);
+ vm.createContext(host);vm.runInContext(whole.slice(start<0?renderer:start,end),host);
  await host.loadLinkedTasks(thread);
  // Detail from the later read is genuinely complete; the earlier link read
  // has no authority to offer file downloads until its projection catches up.

@@ -85,7 +85,7 @@ const secure = secureLink && canContinueInBrowser;
 const startupUnavailable = secureLink ? 'unsupported' : 'insecure';
 
 let link = null, previous = null, probe = null, pendingRestore = null;
-let connectionState = null, directBackground = 0;
+let connectionState = null, directInterruption = 0;
 const notPaired = () => ({status: 'denied'});
 const offline = () => ({status: 'offline'});
 
@@ -913,7 +913,7 @@ async function dispatch(route, requestData) {
     // Refresh only for a new explicit send or an exact guarded reply read.
     // An old operation never enters the send route with a new credential.
     if (sending) render('rechecking');
-    const checkedBefore = directBackground;
+    const checkedBefore = directInterruption;
     const renewed = await bootstrap(requestData.signal);
     if (link !== current || requestData.signal.aborted) return notPaired();
     if (renewed.kind === 'offline') {
@@ -939,9 +939,9 @@ async function dispatch(route, requestData) {
       return notPaired();
     }
     // A direct, previously unsent draft was waiting only for this empty
-    // check. An app switch retires that positive receipt, even if it arrives
+    // check. An app switch or network loss retires that positive receipt, even if it arrives
     // after returning. Preserve the draft; no plaintext POST has started.
-    if (!coordinated && sending && (document.hidden || checkedBefore !== directBackground)) {
+    if (!coordinated && sending && (document.hidden || checkedBefore !== directInterruption)) {
       current.send = null;
       render('unsent');
       return SEND_NOT_STARTED;
@@ -1064,7 +1064,7 @@ async function recheckContinuation() {
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
   render('recoveryNextChecking');
-  const checkedBefore = directBackground;
+  const checkedBefore = directInterruption;
   const refreshed = await bootstrap(check.signal);
   if (link !== current || check.signal.aborted) return false;
   current.continuation = null;
@@ -1076,7 +1076,7 @@ async function recheckContinuation() {
     reset(refreshed.kind === 'ok' && scope(refreshed) !== scope(current) ? 'changed' : 'refused', true);
     return false;
   }
-  if (!coordinated && (document.hidden || checkedBefore !== directBackground)) {
+  if (!coordinated && (document.hidden || checkedBefore !== directInterruption)) {
     current.send = null;
     render('recoveryNextInterrupted');
     return false;
@@ -1099,7 +1099,7 @@ async function connect(expectedThread = null) {
   if (!secure || probe) return;
   if (link) return reset('closed');
   const checking = new AbortController();
-  const startedBefore = directBackground;
+  const startedBefore = directInterruption;
   probe = checking;
   render('checking');
   const result = await bootstrap(checking.signal);
@@ -1122,8 +1122,8 @@ async function connect(expectedThread = null) {
   }
   previous = scope(result);
   // Even a valid initial receipt may have been minted before a background
-  // interval. Do not advertise fresh readiness or reuse SEND after returning.
-  const mustRecheck = !coordinated && (document.hidden || startedBefore !== directBackground);
+  // interval or network loss. Do not reuse SEND after that interruption.
+  const mustRecheck = !coordinated && (document.hidden || startedBefore !== directInterruption);
   const current = {thread: result.thread, generation: result.generation, send: mustRecheck ? null : result.send,
                    reply: result.reply, ack: result.ack, recovering: result.recoverable,
                    capability: Object.freeze(Object.create(null)), operation: null, onRevoke: null};
@@ -1298,22 +1298,26 @@ window.addEventListener('pageshow', event => {
   pendingRestore.shown = true;
   restoreVisiblePage();
 });
+function invalidateDirectReadiness() {
+  if (coordinated) return;
+  directInterruption += 1;
+  // The composer knows whether the user is editing a first or later draft.
+  // A network loss also retires a cached SEND proof even if the connection
+  // returns before the next tap. It must not revive an old in-flight empty
+  // check, auto-probe, or change a submitted/waiting/displayed operation.
+  if (link && connectionState === 'ready' && composer.requireScopeCheck()) {
+    link.send = null;
+    render('returnPending');
+  }
+}
+window.addEventListener('offline', invalidateDirectReadiness);
 document.addEventListener('visibilitychange', () => {
   if (coordinated && document.hidden && (link || probe)) {
     pendingRestore = null;
     reset('closed');
     return;
   }
-  if (!coordinated && document.hidden) {
-    directBackground += 1;
-    // The composer knows whether the user is editing (first OR follow-up
-    // draft). The transport can still remember a completed prior operation.
-    // Never change the state of a submitted, waiting or displayed turn.
-    if (link && connectionState === 'ready' && composer.requireScopeCheck()) {
-      link.send = null;
-      render('returnPending');
-    }
-  }
+  if (document.hidden) invalidateDirectReadiness();
   restoreVisiblePage();
 });
 if (secure) void connect();

@@ -21,6 +21,143 @@ from test_mobile_local_provider_composed import _synthetic_provider, _ANSWER
 
 class ReturnControl(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
+    def test_network_return_rechecks_unsent_draft_after_desktop_change(self):
+        # Real WebKit + HTTPS + SQLite. Only the connectivity notification is
+        # synthesized: no physical phone, external link or host networking.
+        # The interrupted bootstrap and delayed receipt are real server replies.
+        with ExitStack() as stack:
+            other = self.app.new_thread("合成同名会话")["id"]
+            self.app.append(other, "user", "另一个会话的私有合成文字")
+            port, model = stack.enter_context(_synthetic_provider(lambda _:200))
+            host = stack.enter_context(open_first_party_mobile_host(enabled=True, assistant=self.app,
+                workbench=self.work, thread_id=self.shared, cert_file=self.cert, key_file=self.key,
+                verify_private_directory=lambda _:True,
+                local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12)))
+            emit, wire, lock = host._server._emit, [], Lock()
+            drop, hold, entered, release = (Event() for _ in range(4))
+            stack.callback(release.set)
+            def observe(conn, route, reply, body):
+                if route in (BOOTSTRAP_ROUTE, SEND_ROUTE, REPLY_ROUTE):
+                    with lock:
+                        wire.append((route, reply.status, json.loads(body)))
+                if route == BOOTSTRAP_ROUTE and reply.status == 200:
+                    if drop.is_set():
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
+                        return
+                    if hold.is_set():
+                        hold.clear()
+                        entered.set()
+                        if not release.wait(8):
+                            raise AssertionError("held bootstrap receipt not released")
+                return emit(conn, route, reply, body)
+            stack.enter_context(patch.object(host._server,"_emit",observe))
+            def records():
+                with lock: return tuple(wire)
+            def routes():
+                return [(route,status) for route,status,_ in records()]
+
+            b = fixture.TouchWindow(stack,self.cert); b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","pair")
+            invitation=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invitation.secret)+
+                  ";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","comparison")
+            comp=host.pairing.snapshot().comparison
+            self.assertTrue(host.pairing.approve(comp,comp.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title').textContent==='未获得续聊权限'","no default grant")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            b.activate("#connection-action")
+            b.expect("!document.querySelector('[data-el=draft]').disabled","paired editor")
+            b.act("window.q=name=>document.querySelector('[data-el='+name+']');"
+                  "Object.defineProperty(navigator,'onLine',{configurable:true,value:true});")
+            original="连接回来后才发送的草稿 🌿"
+            edited="修改后的唯一发送内容"
+            def write(value):
+                b.act("q('draft').value="+json.dumps(value)+";q('draft').dispatchEvent(new Event('input',{bubbles:true}));")
+                b.expect("q('draft').value==="+json.dumps(value)+"&&!q('send').disabled","exact unsent draft")
+            def interrupted():
+                b.act("Object.defineProperty(navigator,'onLine',{configurable:true,value:false});"
+                      "window.dispatchEvent(new Event('offline'));"
+                      "Object.defineProperty(navigator,'onLine',{configurable:true,value:true});"
+                      "window.dispatchEvent(new Event('online'));")
+            write(original)
+            b.act("window.originalEditor=q('draft')")
+            before=routes()
+            interrupted()
+            # Desktop appends while the phone is disconnected. The synthetic
+            # title mutation exercises the stable thread ID, not a new UI.
+            self.app.append(self.shared,"user","电脑端追加的合成记录")
+            with self.app._tx(True):
+                self.app._db.execute("UPDATE assistant_threads SET title=? WHERE id=?",
+                                     ("合成同名会话",self.shared))
+            b.expect("navigator.onLine&&q('draft')===originalEditor&&q('draft').value==="+json.dumps(original),
+                     "network return must retain its exact editor and text")
+            self.assertEqual(routes(),before, "neither offline nor online may auto-dispatch")
+
+            drop.set()
+            try:
+                b.activate("[data-el=send]")
+                deadline=monotonic()+5
+                while len(routes())==len(before) and monotonic()<deadline: b.spin(.025)
+                self.assertEqual(routes()[len(before)],(BOOTSTRAP_ROUTE,200),
+                                 "first post after network return must be empty bootstrap")
+                b.expect("q('draft').value==="+json.dumps(original)+"&&!q('send').disabled&&"
+                         "document.querySelector('#connection-title').textContent==='消息没有发出'",
+                         "a stale proof dispatched plaintext after network return instead of empty revalidation")
+            finally: drop.clear()
+            self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)])
+            self.assertEqual(model(),())
+            self.assertEqual([r["text"] for r in self.app.history(self.shared)],["电脑端追加的合成记录"])
+
+            write(edited)
+            # A positive empty scope receipt already in flight when the
+            # network changes again must not release the edited draft.
+            hold.set()
+            try:
+                b.activate("[data-el=send]")
+                deadline=monotonic()+5
+                while not entered.is_set() and monotonic()<deadline: b.spin(.025)
+                self.assertTrue(entered.is_set())
+                interrupted()
+                release.set()
+                b.expect("q('draft').value==="+json.dumps(edited)+"&&!q('send').disabled&&"
+                         "document.querySelector('#connection-title').textContent==='消息没有发出'",
+                         "receipt from before second network change released plaintext")
+            finally: release.set()
+            self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)]*2)
+            self.assertEqual(model(),())
+            b.activate("[data-el=send]")
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER),"same authorized thread on deliberate retry")
+            self.assertEqual(routes(),before+[(BOOTSTRAP_ROUTE,200)]*3+[(SEND_ROUTE,200),(REPLY_ROUTE,200)])
+            self.assertEqual(len(model()),1)
+            expected=["电脑端追加的合成记录",edited,_ANSWER]
+            self.assertEqual([r["text"] for r in self.app.history(self.shared)],expected)
+
+            b.activate("[data-el=again]")
+            b.expect("!q('draft').disabled","explicit next editor")
+            write("撤权后的草稿绝不送达")
+            after=routes()
+            interrupted()
+            self.assertTrue(host.owner_controls.revoke(phone,self.shared,confirmed=True))
+            b.activate("[data-el=send]")
+            b.expect("q('draft').disabled&&!q('draft').value&&!q('question').textContent&&"
+                     "document.querySelector('#connection-title').textContent==='这条草稿没有发出'",
+                     "old draft after revoked exact scope escaped metadata-only refusal")
+            self.assertEqual(routes(),after+[(BOOTSTRAP_ROUTE,403)])
+            self.assertEqual(len(model()),1)
+            self.assertEqual([r["text"] for r in self.app.history(self.shared)],expected)
+            self.assertEqual([r["text"] for r in self.app.history(other)],["另一个会话的私有合成文字"])
+            with lock:
+                self.assertTrue(all(body=={} for route,_,body in wire if route==BOOTSTRAP_ROUTE))
+                actual=[body for route,_,body in wire if route==SEND_ROUTE]
+            self.assertEqual(len(actual),1)
+            self.assertEqual((actual[0]["thread_id"],actual[0]["prompt"]),(self.shared,edited))
+
+
     def test_initial_draft_return(self):
         with ExitStack() as stack:
             other = self.app.new_thread("Unshared synthetic conversation")["id"]

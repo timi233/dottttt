@@ -443,6 +443,67 @@ class AssistantStore:
                 row = self._commit_turn_attempt(row, OFFLINE, moment, require_live_lease=True)
             return {"created": True, "turn": self._turn_view(row, moment)}
 
+    def _begin_first_offline_turn(self, operation_id, title, text, *, tz, now=None):
+        """Candidate for one explicitly sent, new ordinary offline conversation.
+
+        Not an API route. A future caller must enforce ordinary owner-local
+        Send, model-disabled mode, exact request/readback binding and the
+        current proposal preflight. Neither private mobile nor model admission
+        may call this primitive. No change to the backup schema or durability.
+        """
+        if getattr(self._native_mobile, "thread", None) is not None:
+            raise ValueError("ordinary first send cannot use a native mobile scope")
+        operation_id = _operation_id(operation_id)
+        # The known address is derived injectively from the exact canonical
+        # UUIDv4 operation. Use the custom/version-8 nibble to keep this
+        # namespace disjoint from ordinary new_thread's UUIDv4 allocator.
+        # Never derive it by a list, title, or another POST.
+        compact = operation_id.replace("-", "")
+        thread_id = compact[:12] + "8" + compact[13:]
+        title, text = field(title, 160), field(text, 8000)
+        from assistant_proposal import propose
+        with self._tx(True):
+            moment = utc(now)
+            # No caller-supplied parse result, proposal or schedule admission.
+            # Reclassify the exact text at the write timestamp as plain chat.
+            if propose(text, now=datetime.fromisoformat(moment), tz=tz)["status"] != "abstain":
+                raise ValueError("first offline send requires plain chat")
+            thread = self._db.execute("SELECT * FROM assistant_threads WHERE id=?", (thread_id,)).fetchone()
+            row = self._db.execute("SELECT * FROM assistant_turn_operations WHERE id=?", (operation_id,)).fetchone()
+            if thread is not None or row is not None:
+                if (thread is None or row is None or thread["title"] != title
+                        or row["thread_id"] != thread_id or row["state"] != "complete"
+                        or row["attempts"] != 1 or row["lease_until"] is not None
+                        or thread["created_at"] != row["created_at"]
+                        or self._mobile_turn_binding(operation_id) is not None
+                        or self._is_native_turn(operation_id)):
+                    raise ValueError("first send identity already used")
+                turn = self._turn_view(row, moment)
+                user, reply = turn["user_message"], turn["assistant_message"]
+                # Only the original atomic offline pair can be returned. A
+                # later unrelated conversation must neither inherit it nor be
+                # included in a repeated receipt after further history.
+                first = self._db.execute(
+                    "SELECT id FROM assistant_messages WHERE thread_id=? ORDER BY rowid LIMIT 2",
+                    (thread_id,)).fetchall()
+                if (not reply or user["thread_id"] != thread_id or user["role"] != "user"
+                        or user["text"] != text or reply["thread_id"] != thread_id
+                        or reply["role"] != "assistant" or reply["text"] != OFFLINE
+                        or user["created_at"] != thread["created_at"]
+                        or reply["created_at"] != thread["created_at"]
+                        or [r["id"] for r in first] != [user["id"], reply["id"]]):
+                    raise ValueError("first send identity already used")
+                return {"thread": dict(thread), "turn": turn, "messages": [user, reply]}
+            thread = self._insert("threads", id=thread_id, title=title, created_at=moment)
+            row = self._insert_pending_turn(thread_id, operation_id, text, moment)
+            row = self._reserve_turn(row, moment)
+            row = self._commit_turn_attempt(row, OFFLINE, moment, require_live_lease=True)
+            turn = self._turn_view(row, moment)
+            if turn["state"] != "complete":
+                raise ValueError("first offline send did not complete")
+            return {"thread": thread, "turn": turn,
+                    "messages": [turn["user_message"], turn["assistant_message"]]}
+
     def begin_mobile_model_turn(self, thread_id, operation_id, text, *, origin_binding, now=None):
         """Admit only after a trusted caller revalidates the exact mobile consent.
 
