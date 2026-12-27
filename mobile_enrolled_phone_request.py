@@ -45,6 +45,8 @@ class PhoneRequestAction(Enum):
     ENROLLED_PAIR_SCRIPT = "/mobile/enrolled/pair/mobile_enrolled_pairing_presenter.mjs"
     ENROLLED_PAIR_READINESS = "/mobile/enrolled/pair/mobile_enrolled_conversation_readiness.mjs"
     ENROLLED_PAIR_CONTROLLER = "/mobile/enrolled/pair/mobile_enrolled_pairing_completion.mjs"
+    ENROLLED_PAIR_TEXT = "/mobile/enrolled/pair/mobile_enrolled_text_panel.mjs"
+    ENROLLED_PAIR_TEXT_CONTROLLER = "/mobile/enrolled/pair/mobile_enrolled_text_turn.mjs"
     ENROLLED_PAIR_HISTORY = "/mobile/enrolled/pair/mobile_enrolled_history_reader.mjs"
     ENROLLED_PAIR_STYLE = "/mobile/enrolled/pair/mobile_first_party_pair.css"
     PAIR_CLEAR = CLEAR_INVALID_ROUTE
@@ -62,7 +64,8 @@ class PhoneRequestAction(Enum):
 ENROLLED_PAIRING_ASSET_ACTIONS = frozenset((
     PhoneRequestAction.ENROLLED_PAIR_PAGE, PhoneRequestAction.ENROLLED_PAIR_SCRIPT,
     PhoneRequestAction.ENROLLED_PAIR_CONTROLLER, PhoneRequestAction.ENROLLED_PAIR_STYLE,
-    PhoneRequestAction.ENROLLED_PAIR_HISTORY,
+    PhoneRequestAction.ENROLLED_PAIR_HISTORY, PhoneRequestAction.ENROLLED_PAIR_TEXT,
+    PhoneRequestAction.ENROLLED_PAIR_TEXT_CONTROLLER,
     PhoneRequestAction.ENROLLED_PAIR_READINESS,
 ))
 

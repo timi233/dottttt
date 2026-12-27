@@ -81,6 +81,7 @@ class TestMobileBundle(unittest.TestCase):
 
     def test_enrolled_experiment_python_or_static_file_cannot_be_loose_runtime_data(self):
         for file in (self.contents / "mobile_enrolled_text_turn.mjs",
+                     self.contents / "mobile_enrolled_text_panel.mjs",
                      self.application / "mobile_native_enrolled_send.py"):
             file.touch()
             try:

@@ -2,6 +2,16 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## R86 实际托管验收：Windows 上一轮键盘故障复验通过
+
+精确提交 [74c9863](https://github.com/timi233/dottttt/commit/74c9863c441425f2f0db239b25883b21d3d03be8) 私有 Xorg 全量 2672 项、2467 通过、205 条条件跳过、0 失败；独立非管理员原生 61/61。
+
+- [Windows 已安装版](https://github.com/timi233/dottttt/actions/runs/52145479606/job/161243981660)：实际全部通过，键盘 32/32、手机页面 34/34，上轮首次创建收据未在 5 秒内返回的测试本轮复验通过。独立离线首发显示 0.500 秒、准确只读核对 0.062 秒，2 个显式 POST、两个同名不同会话的成对消息、1 次丢回执、1 次手动 GET、0 重发；开发 EXE 13,428,870 字节 SHA-256 `ca930cf80cf08882ff23acf5dbade6e9b12d2271a16c1d6c51314f1e7a5ef029`。这次通过并未证明 R85 实际 COMMIT 8.172 秒的原因已解决。[Windows 源码](https://github.com/timi233/dottttt/actions/runs/52145479606/job/161243981313) 2672 项、927 条条件跳过、0 失败，此后旧候选因基线 `assistant_store.py` 已变化再次拒绝执行；不是 Win11 非管理员数据托管证明。
+- [Ubuntu/Arch 开发安装](https://github.com/timi233/dottttt/actions/runs/52145479630) 均通过；实际非管理员私有源码 61/61（Ubuntu 90.923 秒、Arch 95.623 秒）。[Ubuntu 普通源码](https://github.com/timi233/dottttt/actions/runs/52145479586/job/161243981502) 全量 2511 项、245 条条件跳过、0 失败，后续附加测试取消。
+- [macOS Apple Silicon 普通源码](https://github.com/timi233/dottttt/actions/runs/52145479586/job/161243981973) 全量 2657 项、557 条条件跳过、0 失败（654.016 秒），后续 40 项、12 条条件跳过、0 失败，再后的步骤取消。独立冻结/Aqua 候选 [任务](https://github.com/timi233/dottttt/actions/runs/52145479621) 截至 12 月 28 日 01:44 仍排队，不能据源码宣称正式安装原生选择器通过。Arch 普通源码同一轮尚在运行。
+
+真实 iPhone 私网续聊、Win11 普通用户托管、真实模型三附件准确率、已安装 Mac 归档与正式签名公证及发行资格仍为独立门槛。
+
 ## R85 实际托管验收：首次建会话超时与 Aqua 选择器
 
 精确提交 [88735d1](https://github.com/timi233/dottttt/commit/88735d104843e840e007825199e100cd95024b11) 私有 Xorg 全量 2656 项、2452 通过、204 条条件跳过、0 失败；独立非管理员私网原生 51/51。这里分开记录实际托管验收，不能用上述本地数据覆盖托管失败。

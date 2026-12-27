@@ -20,6 +20,7 @@ LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
 SCOPED_FOLLOWUP_RECEIPT = re.compile(r"/api/assistant/followups/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 SCOPED_REMINDER_RECEIPT = re.compile(r"/api/assistant/reminders/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
+SCOPED_REVIEW_RECEIPT = re.compile(r"/api/assistant/(drafts|actions)/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 MEMORY_CREATE_CAP = 4096
 FIRST_OFFLINE_CAP = 16384
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
@@ -629,6 +630,21 @@ class AssistantAPI:
                 if epoch != self._memory_create_epoch:
                     raise ValueError("本机服务已变化，不能核对原提醒编号。")
                 return s.reminder_receipt(key)
+            scoped_review = SCOPED_REVIEW_RECEIPT.fullmatch(path)
+            if scoped_review:
+                kind, key, epoch = scoped_review.groups()
+                if epoch != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，不能核对原审批创建编号。")
+                if kind == "drafts":
+                    row = s.draft_receipt(key, missing_ok=True)
+                elif self.actions is not None:
+                    row = self.actions.action_receipt(key, missing_ok=True)
+                else:
+                    raise ValueError("本机未启用文件写入预览")
+                # A generic 400, malformed receipt or relocated preview is
+                # never evidence of absence. This scoped positive absence
+                # response still grants no approval, file write or replay.
+                return row if row is not None else {"kind": kind, "id": key, "epoch": epoch, "status": "missing"}
             receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
             if receipt:
                 kind, key = receipt.groups()
@@ -768,7 +784,9 @@ class AssistantAPI:
         if path == ROOT + "/actions" and self.actions is not None:
             if set(p) == {"title", "text"}:
                 return self.actions.propose(p["title"], p["text"])
-            if set(p) == {"title", "text", "request_id"}:
+            if set(p) in ({"title", "text", "request_id"}, {"title", "text", "request_id", "epoch"}):
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未创建写入预览。请刷新后重新选择。")
                 return self.actions.propose(p["title"], p["text"],
                                             request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "binding", "approve"}:
@@ -776,9 +794,15 @@ class AssistantAPI:
         if path == ROOT + "/drafts":
             if set(p) == {"text"}:
                 return result(s.draft(field(p, "text", 8000)))
-            if set(p) == {"text", "request_id"}:
+            if set(p) in ({"text", "request_id"}, {"text", "request_id", "epoch"}):
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未创建草稿。请刷新后重新选择。")
                 return s.draft(field(p, "text", 8000),
                                request_id=local_request_id(p["request_id"]))
-            if set(p) == {"id", "approve"} and type(p["approve"]) is bool:
+            if set(p) in ({"id", "approve"}, {"id", "approve", "epoch"}) and type(p["approve"]) is bool:
+                # Ordinary Web decisions are scoped to the preview's service.
+                # Legacy trusted callers keep the same explicit decision API.
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未提交草稿决定。请刷新后重新核对。")
                 return result(s.decide(field(p, "id", 128), p["approve"]))
         raise ValueError("接口或参数无效")

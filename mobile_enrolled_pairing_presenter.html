@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-enrolled-origin="" data-enrolled-readiness="off" data-enrolled-history="off">
+<html lang="zh-CN" data-enrolled-origin="" data-enrolled-readiness="off" data-enrolled-history="off" data-enrolled-text="off">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -37,6 +37,19 @@
     <p class="pair-explain">这是一次即时授权检查，不是开启续聊或阅读历史。电脑撤回或过期后，检查结果可能先行失效。</p>
     <button id="check-scope" type="button" disabled>检查电脑分享</button>
     <p id="scope-status" class="pair-status" role="status" aria-live="polite" aria-atomic="true"></p>
+   </section>
+   <section id="enrolled-text" aria-labelledby="text-title" hidden>
+    <h3 id="text-title">单条文字续聊（试点）</h3>
+    <p class="pair-explain">电脑须单独允许一条新消息。本页不共享历史、记忆、附件或工具。</p>
+    <button id="text-permit" type="button" hidden disabled>检查文字发送许可</button>
+    <section id="text-composer" hidden>
+     <label for="text-draft">发给电脑的一条文字</label>
+     <textarea id="text-draft" rows="3" maxlength="2048" autocomplete="off" spellcheck="false" disabled></textarea>
+     <button id="text-send" type="button" disabled>发送这一条</button>
+    </section>
+    <button id="text-read" type="button" hidden disabled>查看这条消息</button>
+    <p id="text-status" class="pair-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <section id="text-answer" hidden><h3>电脑的回复</h3><p id="text-reply"></p></section>
    </section>
    <section id="enrolled-history" aria-labelledby="history-title" hidden>
     <h3 id="history-title">最近对话</h3>

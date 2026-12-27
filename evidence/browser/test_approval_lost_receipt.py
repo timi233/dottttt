@@ -442,6 +442,8 @@ def verify_draft_decision_recovery(browser, folder):
                                 for text in ("合成一号", "合成二号", "合成三号")]
         with action_page(browser, port) as (page, origin, _action_writes):
             page.locator("#draftCount").click()
+            epoch = native.request(BASE)["memory_create_epoch"]
+            assert page.evaluate("state.memory_create_epoch") == epoch
             decisions, reads = [], []
             path = origin + BASE + "/drafts"
             page.on("request", lambda r: decisions.append(r.post_data_json)
@@ -464,7 +466,7 @@ def verify_draft_decision_recovery(browser, folder):
             check = card(first).get_by_role("button", name="核对草稿状态")
             expect(check).to_be_visible()
             expect(card(first).get_by_role("button")).to_have_count(1)
-            assert decisions == [{"id": first["id"], "approve": False}] and reads == [True]
+            assert decisions == [{"id": first["id"], "approve": False, "epoch": epoch}] and reads == [True]
             assert next(r for r in native.request(BASE)["drafts"] if r["id"] == first["id"])["state"] == "rejected"
             page.unroute(origin + BASE, read_unavailable)
             # An altered creation identity does not bind to this decision.
@@ -498,7 +500,7 @@ def verify_draft_decision_recovery(browser, folder):
             page.route(origin + BASE, read_unavailable)
             card(second).get_by_role("button", name="批准", exact=True).click()
             expect(card(second).get_by_role("link", name="下载交付物")).to_be_visible()
-            assert decisions[-1] == {"id": second["id"], "approve": True} and len(decisions) == 2
+            assert decisions[-1] == {"id": second["id"], "approve": True, "epoch": epoch} and len(decisions) == 2
             with page.expect_request_finished(lambda r: r.url == origin + BASE):
                 old_route.fulfill(status=200, content_type="application/json", body=old_body)
             page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -528,6 +530,8 @@ def verify_draft_pending_read_not_proof(browser, folder):
         target = native.request(BASE + "/drafts", {"text": "合成延迟决定"})
         with action_page(browser, port) as (page, origin, _action_writes):
             page.locator("#draftCount").click()
+            epoch = native.request(BASE)["memory_create_epoch"]
+            assert page.evaluate("state.memory_create_epoch") == epoch
             path = origin + BASE + "/drafts"
             card = page.locator("#drafts li").filter(has=page.get_by_text(target["text"], exact=True))
             decisions, status_reads = [], []
@@ -577,7 +581,7 @@ def verify_draft_pending_read_not_proof(browser, folder):
             expect(card.get_by_text("已拒绝", exact=True)).to_be_visible()
             expect(card.get_by_role("button")).to_have_count(0)
             expect(card.get_by_role("link")).to_have_count(0)
-            assert decisions == [{"id": target["id"], "approve": False}]
+            assert decisions == [{"id": target["id"], "approve": False, "epoch": epoch}]
             assert not (folder / "assistant.sqlite.artifacts").exists()
 
 

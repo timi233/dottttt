@@ -21,6 +21,46 @@ the reviewed baseline's actual blob is
 Both the historical hashes and its failure remain untouched. The new
 conditional gate does not run that candidate or satisfy it by substitution.
 
+## R87 independent review of the historical refused overlay
+
+For exact current commit `74c9863c441425f2f0db239b25883b21d3d03be8`, both
+historical PRE blobs were obtained read-only from the project and locally
+verified by Git blob identity. The exact differences are:
+
+| Input | Historical PRE blob | Current blob | Text difference |
+| --- | --- | --- | --- |
+| assistant_store.py | `9993f641d986398707cc0834ae14d5cd1b7cc6d6` | `d57b881fe848f2637633341e903f724ed1f46086` | +700/-80 |
+| server.py | `caadf42e93fcf654a881d06c84c6031d76b050d5` | `fc394bf606932dd19f0312a5a3ecb1bebd2b9580` | +656/-51 |
+
+Read-only `git apply --check --no-index --whitespace=error` of the unchanged
+historical seams against this exact current source refused both files
+(`assistant_store.py:82`, `server.py:309`). Neither the overlay nor PRE/POST
+pins were changed or applied. Concrete startup semantics have changed, not
+merely later unrelated features:
+
+- Current `AssistantStore.__init__` initializes recurring epoch/active/
+  deleted state; the old extracted local guards contain only the lock and
+  native-mobile thread-local. Current schema additionally creates
+  `assistant_native_turn_origins`, used by one-shot admission and model
+  history exclusion. The historical schema/connection extraction cannot
+  establish the current first-open initialization contract.
+- Current Workbench preserves a proven SQLite FULL at service-lock admission,
+  rather than treating it as an unknown lock error, and now builds its
+  schema under a single BEGIN IMMEDIATE transaction via
+  `_initialize_schema_rows`. The historical runtime extraction and first-DDL
+  fixture cannot be copied over without independently checking new transaction
+  boundaries, denied DDL cleanup, registered connection and lock lifetime.
+- Current `serve` includes ordinary request draining and native lifetime/
+  shutdown ownership that did not exist in the pinned server. Even a freshly
+  adjusted source overlay could not attest an independently observed
+  installed child or true standard-account first write by itself.
+
+The dormant current-source gate described below is distinct and opens current
+ordinary storage under its own native holds; it remains unexecuted on the
+required Windows 11 x64 standard-account workstation. This review narrows
+the compatibility blockers; it is not a new pin, authorization, native test,
+installed proof, or an instruction to bypass the failed historical gate.
+
 ## Admitting one disposable native source test
 
 This is for a future **independently approved, already provisioned, fresh

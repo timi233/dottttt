@@ -1,3 +1,4 @@
+import {PAIRING_LABELS as text} from './mobile_enrolled_pairing_completion.mjs';
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
 const PATH = '/mobile/enrolled/pair/';
@@ -6,21 +7,20 @@ const MAX_COMPARE_MS = 120_000; // Invite may expire sooner.
 const dataset = document.documentElement.dataset;
 const origin = dataset.enrolledOrigin;
 if (origin && window.isSecureContext && location.href === origin + PATH) {
-  const readiness = createEnrolledConversationReadiness({
+  const config = {
     enabled: true, confirmed: true, secure: window.isSecureContext,
     trustedOrigin: origin, observedOrigin: location.origin,
-  }, {desktopDisplayClock:true});
-  if (readiness) {
-    const ready = m => mount(readiness,dataset.enrolledReadiness === 'on',m);
-    if (dataset.enrolledHistory !== 'on') ready();
-    else {
-      const status = document.getElementById('status');
-      status.textContent='阅读入口加载中，久候请刷新。';
-      import('./mobile_enrolled_history_reader.mjs').then(ready).catch(()=>{
-        status.textContent='阅读入口失败，请刷新后配对。';
-      });
-    }
-  }
+  };
+  const textOn=dataset.enrolledText==='on', historyOn=dataset.enrolledHistory==='on';
+  const status=document.getElementById('status');
+  if(textOn||historyOn)status.textContent='入口加载中，久候请刷新。';
+  (async()=>{
+    const panel=textOn?(await import('./mobile_enrolled_text_panel.mjs')).createEnrolledTextPanel(config):null;
+    if(textOn&&!panel)throw Error();
+    const reader=historyOn?await import('./mobile_enrolled_history_reader.mjs'):null;
+    const readiness=panel?.scope??createEnrolledConversationReadiness(config,{desktopDisplayClock:true});
+    if(readiness)mount(readiness,dataset.enrolledReadiness==='on',reader,panel);
+  })().catch(()=>{status.textContent='入口加载失败，请刷新后配对。';});
 }
 
 async function receipt(command, signal) {
@@ -35,7 +35,7 @@ async function receipt(command, signal) {
   return {url:response.url, status:response.status, date:response.headers.get('Date'), body:JSON.parse(raw)};
 }
 
-function mount(readiness, scopeOn, reader = null) {
+function mount(readiness, scopeOn, reader = null, textPanel = null) {
   const pairing = readiness.pairing;
   const history = reader?.mountEnrolledHistory(origin,()=>pairing.view().paired);
   if (reader && !history) throw Error();
@@ -54,19 +54,21 @@ function mount(readiness, scopeOn, reader = null) {
     scopeBtn.textContent = checking ? '正在检查…' : '检查电脑分享';
     if (checking) scopeBtn.setAttribute('aria-disabled', 'true');
     else scopeBtn.removeAttribute('aria-disabled');
-    const message = shown ? view.message : '';
+    const message = shown ? (textPanel && view.state==='ready' ? '已确认电脑选定的会话；文字须单独许可。' : view.message) : '';
     if (scopeMsg.textContent !== message) scopeMsg.textContent = message;
     if (shown && view.validForMs > 0) scopeTimer = setTimeout(paintScope, Math.ceil(view.validForMs));
+    textPanel?.paint();
   }
   function invalidateScope() {
     const task = scopeJob; scopeJob = null;
     clearTimeout(scopeTimer);
     if (task) { clearTimeout(task.timer); task.abort.abort(); }
+    textPanel?.cancel();
     readiness.invalidate();
     paintScope();
   }
   scopeBtn.addEventListener('click', (event) => {
-    if (!event.isTrusted || !scopeOn || scopeJob || document.hidden) return;
+    if (!event.isTrusted || !scopeOn || scopeJob || textPanel?.busy() || document.hidden) return;
     const command = readiness.check({requested: true});
     if (!command) return;
     const task = {abort: new AbortController(), timer: 0};
@@ -83,16 +85,7 @@ function mount(readiness, scopeOn, reader = null) {
     Promise.resolve().then(() => scopeJob === task && !document.hidden ?
       receipt(command, task.abort.signal) : null).then(done, () => done(null));
   });
-  const text = Object.freeze({
-    invite: '请先在电脑上生成新的邀请。',
-    claiming: '正在核对这次邀请…',
-    compare: '配对码已生成，还没有完成配对。',
-    redeeming: '手机正在提交这次确认…',
-    confirming: '手机正在确认结果，还没有完成配对。',
-    uncertain: '还不能确认结果。可继续确认这次配对。如果电脑已核对旧配对并给了新邀请，也可以使用新邀请。',
-    paired: '手机已收到这次配对的确认。',
-    closed: '本页已结束，不会恢复或重发先前的请求。',
-  });
+
 
   function paint() {
     const view = pairing.view();

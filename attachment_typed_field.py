@@ -82,6 +82,27 @@ class MixedFieldValues:
             raise ValueError("请明确列出 2–8 份附件、2–8 个不同原文字段，例如：逐份列出这三份附件中「设备型号」和「数量」的原文值。") from None
 
 
+@dataclass(frozen=True, slots=True)
+class MixedFieldInventory:
+    """Explicit label-only discovery in newly selected local originals."""
+    source_count: int
+
+    @classmethod
+    def parse(cls, instruction):
+        from literal_fields import _source_count
+        count = r"([一两二三四五六七八九十0-9]{1,4})"
+        text = instruction.strip()
+        match = re.fullmatch(rf"(?:请)?这{count}份附件(?:中|里)(?:都)?有哪些原文字段名[。？?]?", text)
+        if match is None:
+            match = re.fullmatch(rf"(?:请)?逐份列出这{count}份附件中(?:的)?(?:全部)?原文字段名(?:及出现位置)?[。？?]?", text)
+        if match is None:
+            return None
+        number = _source_count(match[1])
+        if not 2 <= number <= 8:
+            raise ValueError("字段名清单须明确指定 2–8 份本机附件。")
+        return cls(number)
+
+
 class _Layout(ValueError):
     pass
 
@@ -350,6 +371,62 @@ def _scan_field(field, sources, *, allow_typed=False, locate_ambiguity=False, lo
             value, where, locator, kind = hits[0]
             confirmed.append((value, _label(src) + " · " + where, (src.slot, locator), kind))
     return issues, confirmed
+
+
+def check_mixed_field_inventory(request, originals, *, sealed_manifest):
+    """Complete field-label coverage, not a value read, recommendation or grant."""
+    if (type(request) is not MixedFieldInventory or type(request.source_count) is not int
+            or not 2 <= request.source_count <= 8):
+        return FieldCheck("unavailable", "")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    if len(sources) != request.source_count:
+        return FieldCheck("unavailable", "")
+    if len({src.format for src in sources}) < 2:
+        return FieldCheck("unsupported", "")
+    groups, total = {}, 0
+    for src in sources:
+        word_table = type(src.units[0].locator) is _WordTableCell
+        records = (_sheet_records(src) if src.format == "xlsx" else
+                   ((*record, "text") for record in (_word_rows(src) if word_table else _text_records(src))))
+        try:
+            for label, _, location, where, _ in records:
+                if type(location) is _WordTableCell:
+                    # The reader's value locator is column two; the label
+                    # itself is the already-checked first column of that pair.
+                    where = f"正文第 {location.table} 张表，第 {location.row} 行，第 1 列"
+                elif type(location) is XlsxCell:
+                    where = f"工作表 {_quote(location.sheet)}，字段 A{location.address[1:]}"
+                # No value, value type, or value visibility is projected.
+                # Blank values may still have an exact physical field label.
+                groups.setdefault(label, []).append((src.slot, _label(src) + " · " + where))
+                total += 1
+                if total > 96 or len(groups) > 32:
+                    return FieldCheck("unsupported", "")  # never truncate a list presented as complete
+        except _Layout:
+            return FieldCheck("unsupported", "")  # no partial labels from another source
+    common = sum(len({slot for slot, _ in hits}) == len(sources) for hits in groups.values())
+    report = [
+        f"原文字段名清单 · {len(sources)} 份附件 · 共同字段 {common} 个，部分原件字段 {len(groups)-common} 个 · 共 {total} 处。",
+        "仅列字段名及出现位置；不显示字段值，不判断字段有值、内容一致或含义。平铺文本字段名忽略分隔边界空格，按登记槽位核对。未调用模型。",
+    ]
+    if len({src.sha256 for src in sources}) != len(sources):
+        report.append("有附件内容完全相同；出现次数按所登记的附件槽位，不代表不同原件。")
+    for label, hits in sorted(groups.items(), key=lambda pair: (-len({slot for slot, _ in pair[1]}), pair[0])):
+        present = {slot for slot, _ in hits}
+        report.append("\n".join([
+            f"「{label}」 · {len(present)}/{len(sources)} 份附件 · {len(hits)} 处",
+            *(where for _, where in hits),
+            *(["未出现：" + "；".join(_label(src) for src in sources if src.slot not in present)]
+              if len(present) != len(sources) else []),
+        ]))
+    text = "\n\n".join(report)
+    if len(text.encode("utf-8")) > 24000:
+        return FieldCheck("unsupported", "")
+    return FieldCheck("field-inventory", text)
 
 
 def check_field_locations(field, originals, *, sealed_manifest):

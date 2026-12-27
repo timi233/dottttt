@@ -62,6 +62,26 @@ def _database(value):
     # the prior conversation appear lost. Preserve every file for recovery.
     if not has_main and has_companion:
         raise ValueError("找不到工作区主数据库，但仍有辅助文件。未新建数据库；请保留所有文件，核对原数据库路径或在另一私有目录准备完整备份副本。")
+    if not has_main:
+        # Only a genuinely new path. On an exactly exhausted volume even a
+        # fresh service-lock BEGIN can leave a stranded companion, which later
+        # correctly prevents an absent-main retry. Do not remove any lock or
+        # infer that a nonzero estimate guarantees subsequent writes.
+        try:
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                held = os.fstat(fd)
+                if (not os.path.samestat(info, held) or not stat.S_ISDIR(held.st_mode)
+                        or held.st_uid != os.geteuid() or held.st_mode & 0o022):
+                    raise ValueError(_WORKSPACE_STORAGE)
+                volume = os.fstatvfs(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            # No path-based fallback or claim about remaining capacity.
+            raise ValueError(_WORKSPACE_STORAGE) from None
+        if volume.f_frsize > 0 and volume.f_blocks > 0 and volume.f_bavail == 0:
+            raise ValueError(_WORKSPACE_STORAGE)
     return db
 
 

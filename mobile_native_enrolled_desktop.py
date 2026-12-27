@@ -150,10 +150,17 @@ class _EnrolledDesktopControls:
     def _selected(self, revision, thread_id):
         try:
             app, owner = self._app, self._owner
+            selection = app.threads.curselection()
             return (not self._closed and app._outbound_ui is self and not owner._closed
                     and not self._service.finished.is_set() and revision == self._revision
                     and self._root.winfo_viewable() and type(thread_id) is str and app.chat_id == thread_id
-                    and any(row_id(row) == thread_id for row in app.thread_rows))
+                    # A native Listbox can move before its virtual selection
+                    # event, and the view can reconnect before its periodic
+                    # grant check. Neither old view is a current owner review.
+                    and len(selection) == 1 and 0 <= selection[0] < len(app.thread_rows)
+                    and row_id(app.thread_rows[selection[0]]) == thread_id
+                    and sum(row_id(row) == thread_id for row in app.thread_rows) == 1
+                    and _service_port(self._service, owner) == app.api.port)
         except (tk.TclError, AttributeError):
             return False
 

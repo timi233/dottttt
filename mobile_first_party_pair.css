@@ -45,3 +45,8 @@ body{margin:0}
 #history-messages li+li{border-top:1px solid #d2e2d5}
 #history-messages strong{font-size:.78rem;color:#43614d}
 #history-messages p{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+
+/* Source-only direct enrolled single text pilot. */
+#enrolled-text{margin-top:18px;padding-top:13px;border-top:1px solid #d5e2d7}
+#enrolled-text textarea{width:100%;min-height:72px;box-sizing:border-box;padding:8px;border:1px solid #bdcfc1;border-radius:10px;font:inherit;resize:vertical}
+#text-reply{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto}

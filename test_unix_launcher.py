@@ -128,6 +128,59 @@ class PreflightTest(unittest.TestCase):
                     self.assertEqual(companion.read_bytes(), b"retained companion")
                     companion.unlink()
 
+    def test_fresh_capacity_reads_only_the_exact_directory_fd_and_not_recovery_paths(self):
+        real = os.fstatvfs
+        seen = []
+        expected = self.root.stat()
+
+        def observe(fd):
+            self.assertTrue(os.path.samestat(os.fstat(fd), expected))
+            seen.append(fd)
+            return real(fd)
+
+        with patch.object(os, "fstatvfs", side_effect=observe):
+            self.assertEqual(launcher._database(self.db), self.db)
+            self.assertEqual(len(seen), 1)
+            self.db.write_bytes(b"synthetic existing primary")
+            self.db.chmod(0o600)
+            self.assertEqual(launcher._database(self.db), self.db)
+            self.assertEqual(len(seen), 1)
+            self.db.unlink()
+            lease = Path(str(self.db) + ".service-lock")
+            lease.write_bytes(b"synthetic retained lock")
+            lease.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "找不到工作区主数据库"):
+                launcher._database(self.db)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(lease.read_bytes(), b"synthetic retained lock")
+        self.assertEqual(list(self.root.iterdir()), [lease])
+
+    def test_fresh_capacity_refuses_an_actual_parent_replacement_before_volume_query(self):
+        actual_open = os.open
+        for kind in ("symlink", "different-directory"):
+            with self.subTest(kind=kind):
+                base = self.root / kind
+                base.mkdir()
+                original, replacement, retired = (base / name for name in ("original", "replacement", "retired"))
+                original.mkdir()
+                replacement.mkdir()
+
+                def swap(path, flags, *args, **kwargs):
+                    self.assertEqual(path, original)
+                    original.rename(retired)
+                    if kind == "symlink":
+                        original.symlink_to(replacement, target_is_directory=True)
+                    else:
+                        replacement.rename(original)
+                    return actual_open(path, flags, *args, **kwargs)
+
+                with patch.object(os, "open", side_effect=swap), \
+                        patch.object(os, "fstatvfs", side_effect=AssertionError("replacement volume queried")):
+                    with self.assertRaisesRegex(ValueError, launcher._WORKSPACE_STORAGE.split("。")[0]):
+                        launcher._database(original / "new.sqlite")
+                self.assertFalse(list(retired.iterdir()))
+                self.assertFalse(list(original.iterdir()))
+
     def test_owned_backend_storage_errors_use_fixed_advice_without_guessing_or_leaking(self):
         class PortUnavailable(Exception):
             pass

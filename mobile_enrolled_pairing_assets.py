@@ -15,25 +15,32 @@ _MAX_BODY = 10_240
 _MARKER = b'data-enrolled-origin=""'
 _READINESS_MARKER = b'data-enrolled-readiness="off"'
 _HISTORY_MARKER = b'data-enrolled-history="off"'
+_TEXT_MARKER = b'data-enrolled-text="off"'
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
 _META = frozenset(("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
 _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
-     "b64799b40aca97200e9482d9dab6f9ae4488e8f67d943daabfc22e845329d955", "navigate", "document"),
+     "f80ba738d4b0216ea1fefd84665058947d00836f8d9725cc0125d0e6ad5f5b98", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "3eb1461acd3ed285f37b8297d7293856c5e2a1a9c0d04a77a23363dff54cdd42", "cors", "script"),
+     "6366f27b9a8bed77c31897affc20cfe3caa6e0d7a32f2463a99a36a3cbf4bf09", "cors", "script"),
     (Action.ENROLLED_PAIR_READINESS, "mobile_enrolled_conversation_readiness.mjs", "text/javascript",
      "9e8644f847d7e548fcdfc6dd0593416ebaf7ac66e3ad1de214c4aff9770a420c", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
-     "6fb1a67bb9ce4282b1be6ea0d6dab2c37394c06a5f1a773aef4b7a6c32d4f64e", "cors", "script"),
+     "827eddcb72e6a7686220ad1dc1e6f049fb4e68137d5e74ef4bbde39347728adc", "cors", "script"),
     (Action.ENROLLED_PAIR_STYLE, "mobile_first_party_pair.css", "text/css",
-     "70063b5ad9f2c793c8006d77d73081864c8fbe00d35484cd7598e308e9c950b9", "no-cors", "style"),
+     "bcdc1b119a0538d6e11e37bdc3ce8a022e779bf90132361f86a4f8505ab8a9d8", "no-cors", "style"),
 )
 
 _HISTORY_ASSET = (Action.ENROLLED_PAIR_HISTORY, "mobile_enrolled_history_reader.mjs", "text/javascript",
                   "f698b47fa05afca4c372fe68aa735a8450736042c256dd8187c08aa1736109d6", "cors", "script")
 
+_TEXT_ASSETS = (
+    (Action.ENROLLED_PAIR_TEXT, "mobile_enrolled_text_panel.mjs", "text/javascript",
+     "1ab4760daf0b6de417f7c340a98e296b2b3be991386f803b3332f33b95f54090", "cors", "script"),
+    (Action.ENROLLED_PAIR_TEXT_CONTROLLER, "mobile_enrolled_text_turn.mjs", "text/javascript",
+     "f499f4af4855daabef841e4ae7ced8d60ffb79ac0bbbbc6ed52447610ac44eb8", "cors", "script"),
+)
 
 @dataclass(frozen=True, slots=True, repr=False)
 class _PairingAsset:
@@ -56,26 +63,31 @@ def _read_reviewed(path, digest):
     return body
 
 
-def _load_pairing_assets(endpoint, *, readiness_confirmed=False, history_confirmed=False):
+def _load_pairing_assets(endpoint, *, readiness_confirmed=False, history_confirmed=False, text_confirmed=False):
     # Only the native verified endpoint supplies the HTTPS origin. No caller
     # can add paths or bytes; the reviewed resources stay in RAM for this run.
     if (type(endpoint) is not TrustedMobileEndpoint or type(readiness_confirmed) is not bool
-            or type(history_confirmed) is not bool):
+            or type(history_confirmed) is not bool or type(text_confirmed) is not bool
+            or text_confirmed and (not readiness_confirmed or history_confirmed)):
         return None
     try:
         current = {}
         root = Path(__file__).resolve().parent
         specs = _ASSET_SPECS + (_HISTORY_ASSET,) if history_confirmed else _ASSET_SPECS
+        if text_confirmed:
+            specs += _TEXT_ASSETS
         for action, name, mime, digest, mode, dest in specs:
             body = _read_reviewed(root / name, digest)
             if action is Action.ENROLLED_PAIR_PAGE:
-                if body.count(_MARKER) != 1 or body.count(_READINESS_MARKER) != 1 or body.count(_HISTORY_MARKER) != 1:
+                if body.count(_MARKER) != 1 or body.count(_READINESS_MARKER) != 1 or body.count(_HISTORY_MARKER) != 1 or body.count(_TEXT_MARKER) != 1:
                     return None
                 body = body.replace(_MARKER, b'data-enrolled-origin="' + endpoint.origin.encode("ascii") + b'"')
                 if readiness_confirmed:
                     body = body.replace(_READINESS_MARKER, b'data-enrolled-readiness="on"')
                 if history_confirmed:
                     body = body.replace(_HISTORY_MARKER, b'data-enrolled-history="on"')
+                if text_confirmed:
+                    body = body.replace(_TEXT_MARKER, b'data-enrolled-text="on"')
             if len(body) > _MAX_BODY:
                 return None
             reply = MobileWireReply(200, (

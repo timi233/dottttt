@@ -253,5 +253,162 @@ class ReadinessPresenter(unittest.TestCase):
             with lock:
                 self.assertEqual(set(seen),{CLAIM_ROUTE,REDEEM_ROUTE,"/api/mobile/pair/confirm",ENROLLED_BOOTSTRAP_ROUTE})
 
+class TextPresenter(unittest.TestCase):
+    setUpClass=classmethod(pair_fixture.RealEnrolledPairing.setUpClass.__func__)
+    digest,server,approve=ReadinessPresenter.digest,ReadinessPresenter.server,ReadinessPresenter.approve
+    client_for,open_listener=ReadinessPresenter.client_for,ReadinessPresenter.open_listener
+    open_scope,select,durable_scope=ReadinessPresenter.open_scope,ReadinessPresenter.select,ReadinessPresenter.durable_scope
+    def start(self):
+        for refused in (dict(text_presenter_confirmed=True),
+                        dict(presenter_confirmed=True,text_presenter_confirmed=True),
+                        dict(presenter_confirmed=True,readiness_confirmed=True,history_confirmed=True,
+                             text_presenter_confirmed=True)):
+            self.assertIsNone(self.open_listener(**refused))
+        self.listener_handle=self.open_listener(presenter_confirmed=True,readiness_confirmed=True,
+                                                text_presenter_confirmed=True)
+        self.assertIsNotNone(self.listener_handle)
+        self.addCleanup(self.listener_handle.close)
+
+    def setUp(self):
+        ReadinessPresenter.setUp(self)
+        from test_mobile_enrolled_text import _Synthetic
+        from mobile_loopback_text_provider import LoopbackMobileTextProvider
+        from mobile_enrolled_text import open_enrolled_text_channel
+        self.synthetic=_Synthetic()
+        self.addCleanup(self.synthetic.close)
+        provider=LoopbackMobileTextProvider("fixture-only",self.synthetic.server_port,enabled=True,timeout_seconds=4)
+        self.channel=open_enrolled_text_channel(enabled=True,confirmed=True,owner=self.owner,local_model=provider)
+        self.assertIsNotNone(self.channel)
+        self.addCleanup(self.channel.close)
+        self.assistant.append(self.other["id"],"user","不同会话绝不进入本次文字")
+        self.assistant.save_memory("模型不能读取的合成长期记忆")
+
+    def exercise(self, revoked=False, late_revoke=False, expires=False):
+        from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE
+        from test_mobile_enrolled_text import _ANSWER
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock: seen.append((request["raw_target"],json.loads(request["body"])))
+            return original(**request)
+        def calls():
+            with lock: return list(seen)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","actual text opt-in entry")
+            b.expect("document.querySelector('#enrolled-text').hidden","no unpaired editor")
+            self.assertEqual(calls(),[])
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","actual comparison")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-text').hidden","real enrolled pair")
+            self.assertEqual([r for r,_ in calls()],[CLAIM_ROUTE,REDEEM_ROUTE,"/api/mobile/pair/confirm"])
+            b.expect("document.querySelector('#text-composer').hidden&&document.querySelector('#text-permit').hidden",
+                     "pairing alone gives no scoped text action")
+            self.wall[0]=int(__import__('time').time())
+            scope=self.select(duration=8 if expires else 90)
+            before=calls();b.spin(.25);self.assertEqual(calls(),before)
+            b.activate("#check-scope")
+            b.expect("!document.querySelector('#text-permit').hidden&&!document.querySelector('#text-permit').disabled",
+                     "manual scope check opens only manual permit check")
+            b.activate("#text-permit")
+            b.expect("document.querySelector('#text-status').textContent.includes('没能确认')&&"
+                     "document.querySelector('#text-composer').hidden","scope is not text permission")
+            self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[])
+            self.assertIsNone(self.channel.allow_send(scope))
+            permit=self.channel.allow_send(scope,confirmed=True);self.assertIsNotNone(permit)
+            b.spin(.25);b.expect("document.querySelector('#text-composer').hidden","native grant alone no editor")
+            b.activate("#text-permit")
+            b.expect("!document.querySelector('#text-composer').hidden","explicit native permit checked")
+            b.act("window.entry=document.querySelector('#text-draft');entry.value='汉'.repeat(800);entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("document.querySelector('#text-send').disabled&&entry.value.length===800","over-byte input cannot send previous draft")
+            prompt="仅本轮真实登记手机发送：🌿"
+            b.act("entry.value="+json.dumps(prompt)+";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("!document.querySelector('#text-send').disabled","valid exact text")
+            if expires:
+                b.expect("document.querySelector('#text-status').textContent.includes('已到期')&&"
+                         "document.querySelector('#text-send').disabled&&!entry.value",
+                         "conservative local expiry clears draft")
+                before=calls();b.activate("#text-send");b.spin(.25)
+                self.assertEqual([r for r,_ in calls()[len(before):] if r==SEND_ROUTE],[])
+                self.assertEqual(self.synthetic.requests,[])
+                self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+                return
+            if revoked:self.assertTrue(self.channel.revoke_send(permit,confirmed=True))
+            else:self.synthetic.finish.set()
+            before=calls()
+            b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').hidden&&!document.querySelector('#text-read').disabled",
+                     "single send leaves manual read action")
+            self.assertEqual([r for r,_ in calls()[len(before):]],[SEND_ROUTE])
+            self.assertEqual(calls()[-1][1]["text"],prompt)
+            op=calls()[-1][1]["operation_id"]
+            if revoked:
+                self.assertEqual(self.synthetic.requests,[])
+                self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+            else:
+                self.assertTrue(self.synthetic.begin.wait(3))
+                self.channel._worker.join(3)
+                self.assertFalse(self.channel._worker.is_alive())
+                self.assertEqual(len(self.synthetic.requests),1)
+                request=self.synthetic.requests[0][1]
+                from mobile_loopback_text_provider import _SYSTEM
+                self.assertEqual(request["messages"],[{"role":"system","content":_SYSTEM},{"role":"user","content":prompt}])
+                self.assertNotIn("tools",request)
+            b.expect("document.querySelector('#text-answer').hidden&&"
+                     "!document.querySelector('#text-reply').textContent","no implicit read")
+            if late_revoke:
+                b.act("""window.oldFetch=window.fetch;window.painted=false;
+                    window.watch=new MutationObserver(()=>{if(document.querySelector('#text-reply').textContent)painted=true});
+                    watch.observe(document.querySelector('#text-reply'),{subtree:true,childList:true,characterData:true});
+                    window.fetch=async(...args)=>{const r=await oldFetch(...args);
+                      if(String(args[0]).endsWith('/chat/reply')&&r.ok&&args[1].body!=='{}'){
+                        await new Promise(resolve=>window.releaseReply=resolve);
+                      }return r;};""")
+            before=calls();b.activate("#text-read")
+            if late_revoke:
+                b.expect("typeof releaseReply==='function'","real authorized reply held at browser")
+                self.assertTrue(self.channel.revoke_send(permit,confirmed=True))
+                b.act("releaseReply();window.fetch=oldFetch")
+                b.expect("document.querySelector('#text-status').textContent.includes('暂时无法查看')&&"
+                         "document.querySelector('#text-answer').hidden&&!painted&&!document.querySelector('#text-reply').textContent",
+                         "native revoke before final explicit-read check prevents any body paint")
+            elif revoked:
+                b.expect("document.querySelector('#text-status').textContent.includes('暂时无法查看')&&"
+                         "document.querySelector('#text-answer').hidden","revoked send cannot return a reply")
+                self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+            else:
+                b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(_ANSWER),
+                         "explicit exact enrolled reply")
+                history=self.assistant.history(self.selected["id"])
+                self.assertEqual([row["text"] for row in history],[self.original["text"],prompt,_ANSWER])
+            expected_reads=[(REPLY_ROUTE,{"operation_id":op})]
+            if not revoked: expected_reads.append((REPLY_ROUTE,{}))
+            self.assertEqual(calls()[len(before):],expected_reads)
+            self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[SEND_ROUTE])
+            self.assertEqual([row["text"] for row in self.assistant.history(self.other["id"])],["不同会话绝不进入本次文字"])
+            b.expect("!document.body.textContent.includes("+json.dumps(permit.selector)+")&&"
+                     "!document.body.textContent.includes("+json.dumps(op)+")","no identifiers rendered")
+            b.activate("#exit")
+            b.expect("!document.querySelector('#text-reply').textContent&&"
+                     "document.querySelector('#enrolled-text').hidden","exit clears plaintext")
+
+    def test_explicit_one_text_and_exact_reply(self):
+        self.exercise()
+
+    def test_native_revoke_before_send_has_no_durable_message(self):
+        self.exercise(revoked=True)
+
+    def test_native_revoke_between_reply_body_and_final_check_never_paints(self):
+        self.exercise(late_revoke=True)
+
+    def test_expired_permit_clears_draft_without_send(self):
+        self.exercise(expires=True)
+
+
 if __name__ == "__main__":
     unittest.main()

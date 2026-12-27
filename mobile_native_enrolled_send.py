@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 from mobile_enrolled_conversation_scope import EnrolledConversationGrant
-from mobile_enrolled_text import EnrolledTextPermission, _EnrolledText
+from mobile_enrolled_text import EnrolledTextPermission, _EnrolledText, _SCOPE_SECONDS
 
 
 def checked_channel(owner, channel):
@@ -84,19 +84,31 @@ class _NativeEnrolledSend:
         self._allow.state(["!disabled" if state == "off" and self._ticket is None else "disabled"])
         self._revoke.state(["!disabled" if self._owns_permission() else "disabled"])
 
+    def _shown_title(self):
+        if not self._active_scope():
+            return None
+        from literal_fields import _unsafe
+        app = self._desktop._app
+        row = app.thread_rows[app.threads.curselection()[0]]
+        title = row.get("title")
+        return title if type(title) is str and title.strip() and not _unsafe(title) else None
+
     def open(self):
         if self._ticket is not None or self._snapshot() != "off":
             return
         desktop, scope = self._desktop, self._scope
         revision = desktop._revision
+        title = self._shown_title()
+        if title is None:
+            return
         ticket = self._ticket = object()
         try:
             decision = messagebox.askyesno(
                 "允许从手机发一条新消息？",
-                f"{scope.phone.label}\n\n"
+                f"{scope.phone.label}\n会话：{' '.join(title.split())[:128]}\n会话编号：{scope.thread}\n\n"
                 "不会共享旧消息。只允许这台手机在当前会话发一条新文字，"
                 "并读取这条消息对应的回复。不会共享附件、记忆或其他会话，也不会调用工具。"
-                "\n\n仅在本次连接状态共享仍有效时允许，之后可以撤回。",
+                f"\n\n许可最多 {_SCOPE_SECONDS} 秒，并且仅在当前连接状态共享仍有效时允许，之后可以撤回。",
                 parent=desktop._root, default="no")
         except tk.TclError:
             decision = False
@@ -104,7 +116,7 @@ class _NativeEnrolledSend:
             return
         self._ticket = None
         if (decision is not True or self._scope is not scope or desktop._revision != revision
-                or self._snapshot() != "off"):
+                or self._shown_title() != title or self._snapshot() != "off"):
             self.sync(self._scope, verified=self._verified)
             return
         permit = self._channel.allow_send(scope, confirmed=True)

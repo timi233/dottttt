@@ -211,13 +211,15 @@ class ReviewCreation(DashboardPollWebKit):
         prefix = "action" if area == "actions" else "draft"
         storage_key = "dottttt.review-create."+area+".v1"
         raw = f"sessionStorage.getItem({json.dumps(storage_key)})"
-        self.b.expect(f"!!{raw} && Object.keys(JSON.parse({raw})).sort().join(',')==='digest,id,kind' && "
-                      f"JSON.parse({raw}).id==={json.dumps(key)} && "
+        self.b.expect(f"!!{raw} && Object.keys(JSON.parse({raw})).sort().join(',')==='digest,epoch,id,kind' && "
+                      f"JSON.parse({raw}).id==={json.dumps(key)} && JSON.parse({raw}).epoch===state.memory_create_epoch && "
                       f"JSON.parse({raw}).kind==={json.dumps(area)} && "
                       f"/^[0-9a-f]{{64}}$/.test(JSON.parse({raw}).digest) && !{raw}.includes({json.dumps(secret)})",
                       "pending storage contains more than minimal exact ID/kind/digest")
+        self.b.act("window.retiringReviewPage=true")
+        self.b.expect("window.retiringReviewPage===true","old document did not register reload witness")
         self.b.navigate(f"http://127.0.0.1:{self.srv.server_port}/assistant")
-        self.b.expect(f"document.querySelector('#{prefix}ReviewId').textContent==={json.dumps(key)} && "
+        self.b.expect(f"window.retiringReviewPage!==true&&state.ready&&document.querySelector('#{prefix}ReviewId').textContent==={json.dumps(key)} && "
                       f"!document.querySelector('#{prefix}ReviewPending').hidden && "
                       f"document.querySelector('#{prefix}ReviewPending').closest('details').open && "
                       "document.querySelector('#send:not(:disabled)') && window.testPoll",
@@ -271,7 +273,7 @@ class ReviewCreation(DashboardPollWebKit):
                           "document.querySelector('#notice').textContent.includes('已按原编号核对') && "
                           f"!sessionStorage.getItem('dottttt.review-create.{area}.v1')",
                           "same-tab recovered exact original receipt without POST")
-            self.assertEqual(reads,[(BASE+"/"+area+"/"+key,200)]*(2 if mismatch else 1))
+            self.assertEqual(reads,[(BASE+"/"+area+"/"+key+"/epoch/"+self.srv.assistant._memory_create_epoch,200)]*(2 if mismatch else 1))
             self.assertEqual(writes,[receipt])
             if decided:self.b.expect(f"document.querySelector({json.dumps(css)}).textContent.includes('已拒绝') && "
                                      f"!document.querySelector({json.dumps(css)}).querySelector('button,a')",
@@ -302,7 +304,8 @@ class ReviewCreation(DashboardPollWebKit):
                           "initial 400 failed closed")
             key=attempted[0]["request_id"]
             self.reload_pending("drafts",key,fields["draftText"].strip())
-            self.assertEqual(attempted,[{"text":fields["draftText"].strip(),"request_id":key}])
+            self.assertEqual(attempted,[{"text":fields["draftText"].strip(),"request_id":key,
+                                         "epoch":self.srv.assistant._memory_create_epoch}])
             self.assertEqual(reads,[])
             self.fill(fields)
             self.b.act(f"document.querySelector({json.dumps(selector)}).click()")
@@ -328,7 +331,7 @@ class ReviewCreation(DashboardPollWebKit):
                           "accepted explicit exact old ID failed")
         self.assertEqual(len(attempted),2)
         self.assertEqual(attempted[0],attempted[1])
-        self.assertEqual(reads,[BASE+"/drafts/"+key])
+        self.assertEqual(reads,[BASE+"/drafts/"+key+"/epoch/"+self.srv.assistant._memory_create_epoch])
         [row]=self.api.request(BASE)["drafts"]
         self.assertEqual(row["id"],key)
         self.assertEqual(row["state"],"pending")

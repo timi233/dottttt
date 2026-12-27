@@ -338,7 +338,7 @@ class _EnrolledPairingListener:
 def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
                                   trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
                                   expected_server_issuer_sha256=None, presenter_confirmed=False,
-                                  readiness_confirmed=False, history_confirmed=False,
+                                  readiness_confirmed=False, history_confirmed=False, text_presenter_confirmed=False,
                                   private_endpoint=None, private_confirmed=False):
     """Transfer exclusive control of preflighted listener and unused pairing.
 
@@ -349,6 +349,9 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
     readiness_confirmed=True enables just the explicit metadata check, never
     SEND or automatic scope sharing. history_confirmed=True enables only the
     direct history protocol; native owner separately reviews exact text.
+    text_presenter_confirmed=True is a source-only direct loopback one-turn
+    UI, never private LAN/history. A separate text channel and individual
+    native send grant remain necessary; no authorization follows from UI.
     Presenter assets are optional, and independent of the metadata check.
     A separately confirmed exact private source candidate must bring its
     pre-existing pinned socket and all native proofs. No LAN provisioning,
@@ -357,6 +360,9 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
     if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool
             or type(readiness_confirmed) is not bool or type(history_confirmed) is not bool
             or type(private_confirmed) is not bool or private_confirmed != (private_endpoint is not None)
+            or type(text_presenter_confirmed) is not bool
+            or (text_presenter_confirmed and (not presenter_confirmed or not readiness_confirmed
+                                               or history_confirmed or private_confirmed))
             or (readiness_confirmed and not presenter_confirmed)
             or sys.platform != "linux"
             or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
@@ -381,7 +387,9 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
             identity = _socket_snapshot(listener, fixed_port)
             if identity is None:
                 return None
-        if presenter_confirmed and history_confirmed:
+        if text_presenter_confirmed:
+            assets = _load_pairing_assets(pairing.endpoint, readiness_confirmed=True, text_confirmed=True)
+        elif presenter_confirmed and history_confirmed:
             assets = _load_pairing_assets(pairing.endpoint, readiness_confirmed=readiness_confirmed,
                                           history_confirmed=True)
         else:

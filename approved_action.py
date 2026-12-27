@@ -164,12 +164,17 @@ class MarkdownActions:
             raise ValueError("预览记录不匹配或工作区已迁移")
         return self._public(row)
 
-    def action_receipt(self, key):
-        """Return just the exact durable preview/decision receipt, never resume it."""
+    def action_receipt(self, key, *, missing_ok=False):
+        """Return the exact preview or genuine absence; never resume a decision."""
         if type(key) is not str or not ID.fullmatch(key):
             raise ValueError("操作编号无效")
         with self.lock:
-            return self._checked_preview(key, self._row(key))
+            row = self.db.execute("SELECT * FROM local_markdown_actions WHERE id=?", (key,)).fetchone()
+            if row is None:
+                if missing_ok:
+                    return None
+                raise ValueError("找不到这项操作")
+            return self._checked_preview(key, row)
 
     def propose(self, title, text, *, request_id=_NEW_PREVIEW):
         """Build a preview; matching explicit IDs replay any valid stored state.

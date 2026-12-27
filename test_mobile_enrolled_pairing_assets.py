@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from mobile_enrolled_pairing import CONFIRM_ROUTE
-from mobile_enrolled_pairing_assets import MAX_ASSET_WIRE, _ASSET_SPECS, _read_reviewed
+from mobile_enrolled_pairing_assets import MAX_ASSET_WIRE, _ASSET_SPECS, _TEXT_ASSETS, _read_reviewed
 from mobile_enrolled_pairing_listener import _PairingRelease
 from mobile_enrolled_phone_request import PhoneRequestAction as Action, PhoneRequestPhase as Phase
 from mobile_readonly_protocol import REDEEM_ROUTE
@@ -96,6 +96,8 @@ class MountedPairingAssets(unittest.TestCase):
             self.assertEqual(body, source)
         self.assertEqual(before, self.stored())
         self.assertEqual(self.request(Action.ENROLLED_PAIR_HISTORY.value,"cors","script"),b"")
+        for action, _, _, _, mode, dest in _TEXT_ASSETS:
+            self.assertEqual(self.request(action.value,mode,dest),b"")
         self.assertIsNone(self.handle.latest())
         head, body = self.unpack(self.wire(REDEEM_ROUTE, self.approved()))
         prepared = json.loads(body)
@@ -106,6 +108,22 @@ class MountedPairingAssets(unittest.TestCase):
         self.assertEqual(before, self.stored())
         _, paired = self.unpack(self.wire(CONFIRM_ROUTE, prepared["attempt"], Cookie=cookie))
         self.assertEqual(json.loads(paired), {"state":"paired", "attempt":prepared["attempt"]})
+
+    def test_loopback_text_assets_separately_confirmed_exact_certificate_only(self):
+        self.start(presenter_confirmed=True,readiness_confirmed=True,text_presenter_confirmed=True)
+        before=self.stored()
+        _, page=self.unpack(self.request(Action.ENROLLED_PAIR_PAGE.value))
+        self.assertIn(b'data-enrolled-text="on"',page)
+        self.assertIn(b'data-enrolled-history="off"',page)
+        for action, name, mime, digest, mode, dest in _TEXT_ASSETS:
+            headers, body=self.unpack(self.request(action.value,mode,dest))
+            self.assertEqual(body,Path(__file__).with_name(name).read_bytes())
+            self.assertEqual(sha256(body).hexdigest(),digest)
+            self.assertEqual(headers[b"Cache-Control"],b"no-store")
+            self.assertNotIn(b"Set-Cookie",headers)
+            self.assertEqual(self.request(action.value,mode,dest,client=self.probe),b"")
+        self.assertEqual(before,self.stored())
+        self.assertIsNone(self.handle.latest())
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "private native X11 desktop")
     def test_desktop_invitation_names_only_its_live_enrolled_page_then_retires_card(self):

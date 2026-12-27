@@ -149,3 +149,14 @@ export function createEnrolledPairingCompletion({
 
   return Object.freeze({view, begin, redeem, confirmAgain, complete, discard, close});
 }
+
+export const PAIRING_LABELS = Object.freeze({
+    invite: '请先在电脑上生成新的邀请。',
+    claiming: '正在核对这次邀请…',
+    compare: '配对码已生成，还没有完成配对。',
+    redeeming: '手机正在提交这次确认…',
+    confirming: '手机正在确认结果，还没有完成配对。',
+    uncertain: '还不能确认结果。可继续确认这次配对。如果电脑已核对旧配对并给了新邀请，也可以使用新邀请。',
+    paired: '手机已收到这次配对的确认。',
+    closed: '本页已结束，不会恢复或重发先前的请求。',
+  });

@@ -1505,11 +1505,17 @@ async function dismissAlert(target,epoch){
 // not by a dashboard read that may be late or unavailable. This does not
 // approve a draft or write a file. Losing the POST is not a retry signal.
 const createdReviews={actions:new Map(),drafts:new Map()};
-function keepCreatedReviews(area,rows){
+let reviewGeneration=0;
+function reviewScopeCurrent(epoch,generation){
+ return isTaskId(epoch)&&state.memory_create_epoch===epoch&&reviewGeneration===generation;
+}
+function keepCreatedReviews(area,rows,epoch){
  const guard=createdReviews[area],same=area==='actions'?samePreview:sameDraft;
  if(!guard?.size)return rows;
- for(const [id,receipt] of guard){
-  const found=rows.filter(row=>row?.id===id);
+ for(const [id,entry] of guard){
+  if(!isTaskId(epoch))continue;
+  if(entry.epoch!==epoch){guard.delete(id);continue}
+  const receipt=entry.receipt,found=rows.filter(row=>row?.id===id);
   const current=state[area].find(row=>same(receipt,row))||receipt,x=found[0];
   const forward=current.state==='pending'||current.state===x?.state||
     (area==='actions'&&current.state==='approved'&&x?.state==='written');
@@ -1535,7 +1541,15 @@ function loadReviewPointer(area){
  }catch{}
  return null;
 }
-const reviewPointers=Object.fromEntries(reviewAreas.map(area=>[area,loadReviewPointer(area)]));
+function loadScopedReviewPointer(area){
+ try{
+  const item=JSON.parse(sessionStorage.getItem(reviewKey(area))||'null');
+  if(item&&Object.keys(item).sort().join(',')==='digest,epoch,id,kind'&&item.kind===area&&
+     isTaskId(item.id)&&isTaskId(item.epoch)&&validDigest(item.digest))return item;
+ }catch{}
+ return loadReviewPointer(area);
+}
+const reviewPointers=Object.fromEntries(reviewAreas.map(area=>[area,loadScopedReviewPointer(area)]));
 const reviewNotes={actions:'',drafts:''},reviewCanResume={actions:null,drafts:null};
 function reviewProjection(area,payload){
  return [area,area==='actions'?payload.title.trim():null,
@@ -1555,7 +1569,8 @@ function paintReviewPointers(){
   const prefix=reviewPrefix(area),item=reviewPointers[area],busy=pending.has(area+':new');
   $(prefix+'ReviewPending').hidden=!item;
   $(prefix+'ReviewId').textContent=item?.id??'';
-  $(prefix+'ReviewStatus').textContent=item?(reviewNotes[area]||'这次创建尚未核对。只读取原编号；不会重新发送。刷新页面后仅保留编号和内容摘要，不会找回未保存的正文。'):'';
+  $(prefix+'ReviewStatus').textContent=item?(reviewNotes[area]||'这次创建尚未核对。只读取原编号；不会重新发送。刷新后仅保留编号、服务身份和内容摘要，不会找回未保存的正文。')+
+   (!isTaskId(item.epoch)?' '+legacyCreatePointerNote:state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能核对原保存请求。':''):'';
   $(prefix+'ReviewCheck').disabled=busy;
   $(prefix+'ReviewForget').disabled=busy;
  }
@@ -1588,7 +1603,8 @@ async function exactReview(area,item,receipt){
   return await reviewDigest(JSON.stringify(reviewProjection(area,receipt)))===item.digest;
  }catch{return false}
 }
-function acceptReview(area,item,receipt){
+function acceptReview(area,item,receipt,epoch,generation){
+ if(reviewPointers[area]!==item||item.epoch!==epoch||!reviewScopeCurrent(epoch,generation))return null;
  const existing=state[area].find(row=>row.id===receipt.id),same=area==='actions'?samePreview:sameDraft;
  if(existing&&(!same(receipt,existing)||!reviewReceiptState(area,existing)))return null;
  if(existing&&!reviewStateForward(area,existing.state,receipt.state)){
@@ -1597,7 +1613,7 @@ function acceptReview(area,item,receipt){
   receipt=existing;
  }
  if(area==='actions')++actionRevision;else ++draftRevision;
- createdReviews[area].set(receipt.id,receipt);
+ createdReviews[area].set(receipt.id,{receipt,epoch});
  if(!existing)state[area]=[receipt,...state[area]];
  else state[area]=state[area].map(row=>row.id===receipt.id?receipt:row);
  clearReviewPointer(area);renderKey='';draw();
@@ -1617,6 +1633,9 @@ function reviewFormPayload(area){
 async function createReview(form,area,payload){
  const lock=area+':new',action=area==='actions';
  if(pending.has(lock))return;
+ const epoch=state.memory_create_epoch,generation=reviewGeneration;
+ const current=()=>reviewScopeCurrent(epoch,generation);
+ if(!current()){say('尚未核实本机服务；本次没有提交。');return}
  const fields=Array.from(form.querySelectorAll('input,textarea')),draft=fields.map(f=>f.value);
  const submit=form.querySelector('button'),label=submit.textContent;
  let edited=false;
@@ -1627,20 +1646,23 @@ async function createReview(form,area,payload){
   try{digest=await reviewDigest(JSON.stringify(reviewProjection(area,payload)))}catch{
    say('浏览器无法生成内容核对摘要；本次没有提交。');return
   }
+  if(!current()){say('本机服务已变化；本次没有提交。');return}
   let item=reviewPointers[area];
   if(item){
-   if(reviewCanResume[area]!==item.id){
+   const resume=reviewCanResume[area];
+   if(item.epoch!==epoch||resume?.id!==item.id||resume.epoch!==epoch||resume.generation!==generation){
     say('先只读核对原创建编号，再决定是否继续。未提交新请求。');return
    }
    if(digest!==item.digest){
     say('输入内容与原摘要不一致。请填写完整原文，或明确放下此次核对后另建。');return
    }
    if(!confirm('当前服务尚未核实原创建编号。请确认仍是要使用的工作区；按原编号和完全相同的内容继续创建，不会批准或写入文件。继续吗？'))return;
+   if(!current()||reviewPointers[area]!==item||reviewCanResume[area]!==resume){say('原核对范围已变化；未提交。');return}
   }else{
    let id;
    try{id=crypto.randomUUID().replace(/-/g,'')}catch{}
    if(!isTaskId(id)||state[area].some(row=>row.id===id)){say('无法生成新创建编号；本次没有提交。');return}
-   item={id,kind:area,digest};
+   item={id,kind:area,digest,epoch};
    if(!putReviewPointer(area,item)){say('浏览器无法保留核对编号；本次没有提交。');return}
   }
   // Each explicit attempt requires a fresh read-only check if it loses its
@@ -1651,10 +1673,10 @@ async function createReview(form,area,payload){
    reviewNotes[area]=note;paintReviewPointers();say(note);
   };
   let receipt;
-  try{receipt=await actionRequest('/'+area,{...payload,request_id:item.id})}
+  try{receipt=await actionRequest('/'+area,{...payload,request_id:item.id,epoch})}
   catch{unconfirmed();return}
-  if(reviewPointers[area]!==item||!await exactReview(area,item,receipt)){unconfirmed();return}
-  let success=acceptReview(area,item,receipt);
+  if(!current()||reviewPointers[area]!==item||!await exactReview(area,item,receipt)){unconfirmed();return}
+  let success=acceptReview(area,item,receipt,epoch,generation);
   if(!success){unconfirmed();return}
   if(!edited&&fields.every((field,i)=>field.value===draft[i]))
    for(const field of fields)field.value='';
@@ -1665,29 +1687,35 @@ async function createReview(form,area,payload){
 async function checkReview(area){
  const item=reviewPointers[area],lock=area+':new',prefix=reviewPrefix(area);
  if(!item||pending.has(lock))return;
+ const epoch=state.memory_create_epoch,generation=reviewGeneration;
+ const current=()=>reviewScopeCurrent(epoch,generation);
+ const note=text=>{reviewNotes[area]=text;paintReviewPointers();say(text)};
+ reviewCanResume[area]=null;
+ if(!isTaskId(item.epoch)){note(legacyCreatePointerNote);return}
+ if(!current()||item.epoch!==epoch){note('本机服务已变化或暂未核实，不能确认原保存请求。');return}
  const form=$(prefix+'Form'),fields=Array.from(form.querySelectorAll('input,textarea'));
  const values=fields.map(f=>f.value),payload=reviewFormPayload(area),submit=form.querySelector('button');
  let edited=false;
  const changed=()=>{edited=true};
  form.addEventListener('input',changed);pending.add(lock);submit.disabled=true;reviewCanResume[area]=null;
  reviewNotes[area]='正在只读核对原编号，不会重新发送。';paintReviewPointers();
- const note=text=>{reviewNotes[area]=text;paintReviewPointers();say(text)};
  try{
   let receipt;
-  try{receipt=await actionRequest('/'+area+'/'+encodeURIComponent(item.id))}
-  catch(error){
-   if(error.status===400&&error.serverRejection){
-    reviewCanResume[area]=item.id;
-    note('当前服务未核实此编号。这不证明原工作区没有保存。若确认工作区正确，可输入完整原文，再明确选择按原编号继续。');
-   }else note('仍未核实保存结果。请再次只读核对，不要重发。');
+  try{receipt=await actionRequest('/'+area+'/'+encodeURIComponent(item.id)+'/epoch/'+encodeURIComponent(epoch))}
+  catch{note('仍未核实保存结果。请再次只读核对，不要重发。');return}
+  if(!current()||reviewPointers[area]!==item){note('本机服务已变化，不能确认原保存请求。');return}
+  if(receipt&&Object.keys(receipt).sort().join(',')==='epoch,id,kind,status'&&
+     receipt.kind===area&&receipt.id===item.id&&receipt.epoch===epoch&&receipt.status==='missing'){
+   reviewCanResume[area]={id:item.id,epoch,generation};
+   note('当前服务未核实此编号。这不证明原工作区没有保存。若确认工作区正确，可输入完整原文，再明确选择按原编号继续。');
    return;
   }
-  if(reviewPointers[area]!==item||!await exactReview(area,item,receipt)){
+  if(!await exactReview(area,item,receipt)){
    note('本次读取与原编号或内容摘要不匹配；未确认保存，也不会继续原请求。');return
   }
   let matchesEditor=false;
   try{matchesEditor=await reviewDigest(JSON.stringify(reviewProjection(area,payload)))===item.digest}catch{}
-  let success=acceptReview(area,item,receipt);
+  let success=acceptReview(area,item,receipt,epoch,generation);
   if(!success){note('本机记录与已显示状态冲突，未确认保存。');return}
   if(matchesEditor&&!edited&&fields.every((f,i)=>f.value===values[i]))fields.forEach(f=>{f.value=''});
   else if(fields.some(f=>f.value.trim()))success+=' 输入框中的内容尚未提交。';
@@ -2892,24 +2920,29 @@ let draftRevision=0;
 const sameDraft=(r,x)=>x&&['id','text','created_at'].every(k=>r[k]===x[k]);
 let draftCards=new Map();
 const draftCardIdentity=new WeakMap();
-function makeDraftCard(r,phase){
+function makeDraftCard(r,phase,epoch){
  const li=tag('li',null,'record'),status=decision(r),row=tag('div',null,'line');
- const label=tag('small',({sending:'正在提交决定…',checking:'正在核对草稿…',unknown:'决定待核对',creating:'创建回执待核对'})[phase]||stateNames[status]||status);
- li.dataset.draftId=r.id;draftCardIdentity.set(li,r);label.tabIndex=-1;li.append(tag('p',textOf(r)));row.append(label);
- if(phase==='unknown')row.append(btn('核对草稿状态',()=>decideDraft(r)));
- if(!phase&&status==='pending')row.append(btn('批准',()=>decideDraft(r,true)),btn('拒绝',()=>decideDraft(r,false),'danger'));
+ const label=tag('small',({sending:'正在提交决定…',checking:'正在核对草稿…',unknown:'决定待核对',creating:'创建回执待核对',service:'尚未核实本机服务'})[phase]||stateNames[status]||status);
+ li.dataset.draftId=r.id;draftCardIdentity.set(li,{row:r,epoch});label.tabIndex=-1;li.append(tag('p',textOf(r)));row.append(label);
+ const invoke=approve=>{
+  if(li.isConnected&&$('drafts').contains(li)&&isTaskId(epoch)&&state.memory_create_epoch===epoch)
+   void decideDraft(r,approve,epoch);
+ };
+ if(phase==='unknown')row.append(btn('核对草稿状态',()=>invoke()));
+ if(!phase&&status==='pending')row.append(btn('批准',()=>invoke(true)),btn('拒绝',()=>invoke(false),'danger'));
  if(!phase&&status==='approved'){const link=tag('a','下载交付物');link.href='/api/assistant/artifacts/'+encodeURIComponent(r.id);link.download='approved-draft.md';row.append(link)}
  li.append(row);return li;
 }
 function drawDrafts(){
  const list=$('drafts'),focused=list.contains(document.activeElement)?document.activeElement:null;
- const prior=focused?draftCardIdentity.get(focused.closest('li')):null,cards=new Map();
+ const prior=focused?draftCardIdentity.get(focused.closest('li')):null,cards=new Map(),epoch=state.memory_create_epoch;
  for(const r of state.drafts){
-  const phase=reviewPointers.drafts?.id===r.id?'creating':draftChecks.get(r.id)?.phase;
-  // Neither a same-caption record nor a changed decision can inherit an
-  // existing focused control. Preserve the node only for exact identity.
-  const key=JSON.stringify([r.id,r.text,r.created_at,r.state,phase]);
-  cards.set(key,draftCards.get(key)||makeDraftCard(r,phase));
+  const check=draftChecks.get(r.id);
+  const phase=!isTaskId(epoch)?'service':reviewPointers.drafts?.id===r.id?'creating':check?.epoch===epoch?check.phase:undefined;
+  // An old workspace, same-caption record or changed decision cannot inherit
+  // an existing focused control. Preserve only exact scope and identity.
+  const key=JSON.stringify([epoch,r.id,r.text,r.created_at,r.state,phase]);
+  cards.set(key,draftCards.get(key)||makeDraftCard(r,phase,epoch));
  }
  if(!cards.size)cards.set('',draftCards.get('')||tag('li','暂无待审批草稿。','meta'));
  if(cards.size===draftCards.size&&[...cards.values()].every((li,i)=>li===list.children[i]))return;
@@ -2930,34 +2963,51 @@ function drawDrafts(){
   }else{
    // The old control is no longer valid. Land on its own inert status only
    // if the immutable draft still matches, otherwise return to the panel.
-   const updated=prior&&[...cards.values()].find(li=>sameDraft(prior,draftCardIdentity.get(li)));
+   const updated=prior?.epoch===epoch?[...cards.values()].find(li=>sameDraft(prior.row,draftCardIdentity.get(li)?.row)):null;
    (updated?.querySelector('small')||$('draftPanel').querySelector('summary')).focus();
   }
  }
 }
-async function decideDraft(r,approve){
+async function decideDraft(r,approve,epoch=state.memory_create_epoch){
  const reading=approve===undefined,previous=draftChecks.get(r.id);
- if(!isTaskId(r.id)||reviewPointers.drafts?.id===r.id||!state.drafts.some(x=>sameDraft(r,x)&&x.state==='pending')||
-    (reading?previous?.phase!=='unknown':Boolean(previous)))return;
- const check={row:r,phase:reading?'checking':'sending'};
+ if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||!isTaskId(r.id)||reviewPointers.drafts?.id===r.id||
+    !state.drafts.some(x=>sameDraft(r,x)&&x.state==='pending')||
+    (reading?previous?.phase!=='unknown'||previous.epoch!==epoch:Boolean(previous)))return;
+ const check={row:r,epoch,phase:reading?'checking':'sending'};
  draftChecks.set(r.id,check);drawDrafts();
+ const current=()=>draftChecks.get(r.id)===check&&state.memory_create_epoch===epoch;
+ const stillCurrent=()=>{
+  if(current())return true;
+  // A temporarily unavailable scope is not a negative receipt. If it comes
+  // back, offer only a read; a verified different scope retires this check.
+  if(draftChecks.get(r.id)===check)check.phase='unknown';
+  return false;
+ };
  const finish=(x,message)=>{
+  if(!stillCurrent())return;
   ++draftRevision;draftChecks.delete(r.id);state.drafts=state.drafts.map(row=>sameDraft(r,row)?x:row);
   renderKey='';draw();say(message);
  };
  if(!reading){
   try{
-   const x=await actionRequest('/drafts',{id:r.id,approve});
+   const x=await actionRequest('/drafts',{id:r.id,approve,epoch});
+   if(!stillCurrent())return;
    if(sameDraft(r,x)&&x.state===(approve?'approved':'rejected')){
     finish(x,approve?'已批准草稿。':'已拒绝草稿。');return;
    }
   }catch{/* A disconnected POST can still have committed. */}
+  if(!stillCurrent())return;
   check.phase='checking';drawDrafts();
  }
  let pendingAtRead=false;
  try{
   const snapshot=await actionRequest(''),rows=snapshot?.drafts?.filter(x=>x?.id===r.id);
-  const x=rows?.length===1?rows[0]:null;
+  if(!stillCurrent())return;
+  if(isTaskId(snapshot?.memory_create_epoch)&&snapshot.memory_create_epoch!==epoch){
+   check.phase='unknown';drawDrafts();
+   say('本机服务已变化，原草稿决定不能确认当前工作区。请刷新后重新核对。');return;
+  }
+  const x=snapshot?.memory_create_epoch===epoch&&rows?.length===1?rows[0]:null;
   if(sameDraft(r,x)){
    if(x.state==='approved'||x.state==='rejected'){
     finish(x,x.state==='approved'?'已核对：这份草稿已批准。':'已核对：这份草稿已拒绝。');return;
@@ -2966,6 +3016,7 @@ async function decideDraft(r,approve){
    pendingAtRead=x.state==='pending';
   }
  }catch{/* A failed read does not authorize another decision. */}
+ if(!stillCurrent())return;
  check.phase='unknown';drawDrafts();say(pendingAtRead?
   '本机当前仍显示待审批，但上一次决定可能尚在处理。请稍后核对，不要重复提交。':
   '草稿决定未确认。核对状态只读取本机记录，不会重复提交。');
@@ -3075,7 +3126,10 @@ async function refresh(signal){
  const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
  if(state.memory_create_epoch!==nextEpoch){
-  ++followupGeneration;++reminderGeneration;
+  ++followupGeneration;++reminderGeneration;++reviewGeneration;
+  for(const area of reviewAreas)reviewCanResume[area]=null;
+  if(state.ready&&/^(?:已按原编号核对：)?(?:仅生成了预览，未写入文件。|草稿已进入审批队列。|已核对创建回执；)/.test($('notice').textContent))
+   say('本机服务已变化，原审批创建回执不能确认当前记录。');
   if(state.ready&&/^(?:已按原编号核对：)?提醒(?:已设定。|已保存并已触发|已保存，当前已撤回。)/.test($('notice').textContent))
    say('本机服务已变化，原提醒回执不能确认当前记录。');
   pendingFollowupObserved=null;pendingFollowupLatest=null;
@@ -3092,12 +3146,17 @@ async function refresh(signal){
  const first=!state.ready;
  if(first&&$('notice').textContent===initialReadUnavailable)say('已重新连接本机。');
  for(const k of ['threads','memory','reminders','alerts','drafts','followups','actions']){
-  if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
+  if((k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)&&
+     state.memory_create_epoch===nextEpoch)continue;
   let next=Array.isArray(d[k])?d[k]:[];
-  if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next);
+  if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next,d.memory_create_epoch);
   if(k==='reminders')next=keepVerifiedReminderCancels(keepCreatedReminders(next,d.memory_create_epoch),d.memory_create_epoch);
   if(k==='drafts'&&draftChecks.size){
-   next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
+   // Do not overlay a prior scope's pending decision onto a new overview.
+   if(isTaskId(nextEpoch))for(const [id,check] of draftChecks)
+    if(check.epoch!==nextEpoch)draftChecks.delete(id);
+   const scopedChecks=new Map([...draftChecks].filter(([,check])=>check.epoch===nextEpoch));
+   next=[...Array.from(scopedChecks.values(),check=>check.row),...next.filter(r=>!scopedChecks.has(r.id))];
   }
   if(k==='memory'){
    if(!memoryListUsable)continue; // malformed/missing overview is not deletion evidence

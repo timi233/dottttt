@@ -1724,11 +1724,16 @@ class AssistantStore:
                 return self._checked_draft_receipt(ident, row)
             return self._insert("drafts", id=ident, text=text, created_at=utc(), state="pending")
 
-    def draft_receipt(self, request_id):
-        """Read the exact existing draft; absence is not permission to create or approve."""
+    def draft_receipt(self, request_id, *, missing_ok=False):
+        """Read an exact draft; only a genuine absent row can return None."""
         ident = _draft_request_id(request_id)
         with self._tx():
-            return self._checked_draft_receipt(ident, self._one("drafts", ident))
+            row = self._db.execute("SELECT * FROM assistant_drafts WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                if missing_ok:
+                    return None
+                raise ValueError("unknown record")
+            return self._checked_draft_receipt(ident, row)
 
     def drafts(self):
         with self._tx():
