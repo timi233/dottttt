@@ -138,6 +138,56 @@ class ReadinessPresenter(unittest.TestCase):
             b.enter()
             b.expect("document.querySelector('#exit').disabled","Enter still operates the chosen exit")
 
+    def _clocked_scope(self, skew):
+        # Only this disposable web view's JS wall clock is skewed at document
+        # start. TLS, the desktop wire Date, and monotonic timers stay real.
+        original = self.pairer._reply
+        seen = []
+        def observe(**request):
+            seen.append(request["raw_target"])
+            return original(**request)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer, "_reply", new=observe))
+            b = EnrolledPhone(stack, self.assets/"primary.pem", self.host,
+                              self.assets/"desktop.pem", self.assets/"desktop.key")
+            wk = CDLL("libwebkit2gtk-4.1.so.0")
+            mgr = bind(wk,"webkit_web_view_get_user_content_manager",c_void_p,c_void_p)(b.view)
+            new = bind(wk,"webkit_user_script_new",c_void_p,c_char_p,c_int,c_int,c_void_p,c_void_p)
+            script = new(("const originNow=Date.now.bind(Date);Date.now=()=>originNow()+("+str(skew)+")").encode(),
+                         1,0,None,None)
+            self.assertTrue(script)
+            bind(wk,"webkit_user_content_manager_add_script",None,c_void_p,c_void_p)(mgr,script)
+            bind(wk,"webkit_user_script_unref",None,c_void_p)(script)
+            b.size(320,568); b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","enrolled page")
+            self.assertGreater(b.auths,0)
+            b.expect("Math.abs(Date.now()-(new Date()).getTime()-("+str(skew)+"))<100","handset clock offset applied")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start"); b.expect("!document.querySelector('#compare').hidden","real TLS claim")
+            shown=self.pairer.pending_comparison()
+            self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem"); b.expect("!document.querySelector('#paired').hidden","desktop approved pairing")
+            self.wall[0] = int(__import__('time').time())
+            grant = self.select(duration=5)
+            expected = "document.querySelector('#scope-status').textContent.includes("
+            b.activate("#check-scope")
+            b.expect(expected+"'本次检查确认')","desktop verified share despite handset offset")
+            b.expect(expected+"'已过期')","desktop expiry cannot be extended by slow handset")
+            self.assertTrue(self.owner.revoke(grant,confirmed=True))
+            b.activate("#check-scope")
+            b.expect(expected+"'没能确认')","desktop revoked sharing stays denied")
+            self.assertEqual(seen,[CLAIM_ROUTE,REDEEM_ROUTE,"/api/mobile/pair/confirm",
+                                   ENROLLED_BOOTSTRAP_ROUTE,ENROLLED_BOOTSTRAP_ROUTE])
+            self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+            self.assertEqual(self.assistant.history(self.other["id"]),[])
+
+    def test_desktop_share_with_fast_handset(self):
+        self._clocked_scope(180000)
+
+    def test_desktop_share_with_slow_handset(self):
+        self._clocked_scope(-30000)
+
     def test_explicit_paired_scope_check_with_real_TLS(self):
         original = self.pairer._reply
         seen, lock = [], Lock()

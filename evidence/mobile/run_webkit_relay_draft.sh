@@ -22,6 +22,7 @@ case "${1:-relay-draft}" in
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
+  followup-completion-pending) module=evidence.browser.check_followup_completion_pending_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
@@ -56,10 +57,12 @@ case "${1:-relay-draft}" in
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
+  mixed-field-composer) module=evidence.browser.check_mixed_field_composer_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;
   slow-create-receipt) module=evidence.browser.check_slow_create_receipt_webkit ;;
+  mixed-count-card) module=evidence.browser.check_mixed_count_card_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \

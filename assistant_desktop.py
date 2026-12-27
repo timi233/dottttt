@@ -3098,11 +3098,12 @@ class AssistantWindow:
                     target = self._unverified_followups.get(row_id(row))
                     if target is None or not _same_followup(target, row):
                         continue
-                    done = _completed_followup_receipt(target, row)
-                    if done or (row.get("state") == "open" and row.get("completed_at") is None):
+                    # A genuine open read can precede the original POST's
+                    # transaction. Only the exact terminal row settles it.
+                    if _completed_followup_receipt(target, row):
                         del self._unverified_followups[row_id(row)]
                         if self.status.get() == _FOLLOWUP_UNCONFIRMED:
-                            self.status.set("已核对：跟进已完成。" if done else "已核对：这条跟进仍待完成。")
+                            self.status.set("已核对：跟进已完成。")
             if not stale_followups and self._confirmed_followup_creates:
                 rows = snapshot.get("followups", [])
                 for ident, receipt in tuple(self._confirmed_followup_creates.items()):
@@ -3388,6 +3389,8 @@ class AssistantWindow:
                           else "\n\n没有启用文件监视。")
         if row and key == "followups":
             value += "\n\n下一步：" + row["next_step"]
+            if row_id(row) in self._unverified_followups:
+                value += "\n完成请求尚未核实。点击「完成所选」只会刷新状态，不会再次提交。"
             if row.get("due_at"):
                 value += "\n原提醒时间：" + local_stamp(row["due_at"])
         if key == "actions":
@@ -4589,6 +4592,22 @@ class AssistantWindow:
                 self.unacknowledged_turns.pop(identifier, None)
             if proposal_state in ("clarify", "proposal"):
                 if self.chat_id not in (initial, identifier):
+                    row = doc.get("proposal")
+                    if (created and proposal_state == "proposal" and self.typed.get(None) == raw
+                            and _proposal_record(row, identifier) and row["state"] == "pending"):
+                        # Only the detached, unchanged first draft needs this check.
+                        # A clarification has no saved source. A title, payload or
+                        # unrelated message in the new thread is not this receipt.
+                        def checked(history):
+                            self._ordinary_send_owner = None
+                            messages = history.get("messages") if isinstance(history, dict) else None
+                            rows = _history_rows(messages, identifier)
+                            if (rows and self.typed.get(None) == raw and any(
+                                    m[:4] == (row["message_id"], identifier, "user", text) for m in rows)):
+                                self.typed.pop(None, None)
+                        self._ordinary_send_owner = (None,)
+                        self.run("send", lambda: self.api.request(thread_path(identifier)),
+                                 checked, on_error=lambda _: checked(None))
                     return
                 self.chat_id = identifier
                 if proposal_state == "clarify":

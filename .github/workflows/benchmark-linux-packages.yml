@@ -303,6 +303,8 @@ jobs:
               "test_native_first_auto_create_receipt.NativeFirstAutoCreateReceipt": 7,
               "test_native_atomic_first_offline.NativeAtomicFirstOffline": 10,
               "test_native_unbound_draft.NativeUnboundDraft": 4,
+              "test_native_detached_preview.NativeDetachedPreview": 6,
+              "test_native_followup_inflight.NativeFollowupInflight": 1,
               "test_native_recurring_draft_receipt.NativeRecurringDraftReceipt": 1,
           }
           suite = unittest.TestSuite()

@@ -416,6 +416,49 @@ def check_typed_field(field, originals, *, sealed_manifest, diagnostic_locations
     return _field_card(field, sources, issues, confirmed, diagnostics=diagnostics)
 
 
+def check_mixed_count(request, originals, *, sealed_manifest):
+    """Sum only explicitly requested counts; never coerce an Office cell or partial batch."""
+    from attachment_numeric_comparison import CountTotal, _COUNT, _COUNT_FIELDS
+
+    if type(request) is not CountTotal or request.field.casefold() not in _COUNT_FIELDS:
+        return FieldCheck("unavailable", "")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    if len({s.format for s in sources}) < 2 or request.source_count not in (None, len(sources)):
+        return FieldCheck("unavailable", "")
+
+    issues, confirmed = _scan_field(request.field, sources, allow_typed=True, locate_ambiguity=True, location_limit=4)
+    if any(kind == "unsupported" for kind, _ in issues):
+        return FieldCheck("unsupported", "")
+    problems = [message for _, message in issues]
+    if len({s.sha256 for s in sources}) != len(sources):
+        problems.append("有原件内容完全相同，请核对是否重复提交。")
+    counts = []
+    for value, where, _, kind in confirmed:
+        # A stored number is inspected as its exact XML literal, not as its
+        # display formatting, a float, an integer conversion, or a boolean.
+        matched = _COUNT.fullmatch(value) if kind == "text" or (kind == "number" and value.isascii() and value.isdigit()) else None
+        if matched is None:
+            problems.append(where + "：不是支持的非负整数计数。")
+        else:
+            counts.append((int(matched["count"].replace(",", "")), matched["unit"], where, value))
+    if len({unit for _, unit, _, _ in counts}) > 1:
+        problems.append("单位不一致；不换算，也不补全未标注的单位。")
+    if problems:
+        return FieldCheck("count-total", "\n".join(["未合计：整批原件不满足条件，不显示部分值或小计。",
+                                                   *problems, "未调用模型。"]))
+    unit = counts[0][1]
+    amount = f"{sum(n for n, _, _, _ in counts):,}" + (f" {unit}" if unit else "（原文均未标单位）")
+    return FieldCheck("count-total", "\n".join([
+        f"「{request.field}」合计：{amount}。已核对 {len(sources)} 份原件，每份计一次。",
+        *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value in counts),
+        "只合计原文数字，不判断不同原件是否涵盖同一批对象。未调用模型。",
+    ]))
+
+
 def check_typed_fields(fields, originals, *, sealed_manifest):
     """One ordered report for 2–8 exact fields across the same mixed batch.
 

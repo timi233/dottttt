@@ -37,7 +37,7 @@ from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_typed_field import MixedFieldLocations
 from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
-from attachment_numeric_comparison import NumericComparison
+from attachment_numeric_comparison import CountTotal, NumericComparison
 from attachment_mentions import MentionSearch
 from attachment_version_changes import VersionChanges
 from docx_evidence import DocxFields, DocxLimitError, is_docx, read_docx
@@ -242,7 +242,7 @@ def _mixed_field_format(files):
 
 
 def _mixed_field_operation(lookup):
-    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations, CountedComparison)
+    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations, CountedComparison, CountTotal)
 
 
 def _mixed_field_selector(lookup):
@@ -252,7 +252,9 @@ def _mixed_field_selector(lookup):
 
 
 def _mixed_field_check(lookup, originals, slots):
-    from attachment_typed_field import check_field_locations, check_typed_field, check_typed_fields
+    from attachment_typed_field import check_field_locations, check_mixed_count, check_typed_field, check_typed_fields
+    if type(lookup) is CountTotal:
+        return check_mixed_count(lookup, originals, sealed_manifest=slots)
     if type(lookup) is CountedComparison:
         return check_typed_fields(lookup.keys, originals, sealed_manifest=slots)
     if type(lookup) is MixedFieldLocations:
@@ -262,7 +264,7 @@ def _mixed_field_check(lookup, originals, slots):
 
 def _mixed_field_public(checked, manifest):
     """The canonical public report, identical at first processing and on later reads."""
-    if checked.kind in ("agreement", "different", "locations", "multi-fields"):
+    if checked.kind in ("agreement", "different", "locations", "multi-fields", "count-total"):
         text = checked.owner_text
     elif checked.kind in ("missing", "ambiguous", "incomplete"):
         text = checked.owner_text + "\n原文核对未调用模型。"

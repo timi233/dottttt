@@ -38,7 +38,7 @@ function matchesReceipt(body, now) {
 //   own fetch on those events and render no cached success on resume;
 // - re-render when validForMs elapses (a local UI timer, not another request).
 export function createEnrolledConversationReadiness(
-  config = {}, {wall = Date.now, monotonic = () => performance.now()} = {},
+  config = {}, {wall = Date.now, monotonic = () => performance.now(), desktopDisplayClock = false} = {},
 ) {
   if (config === null || typeof config !== 'object' ||
       typeof wall !== 'function' || typeof monotonic !== 'function') return null;
@@ -119,16 +119,38 @@ export function createEnrolledConversationReadiness(
   function complete(ref, observed) {
     const at = sample();
     if (visible(at) !== 'checking' || pending === null || ref !== pending.ref) return;
+    const sent = pending;
     pending = null;
     const body = observed?.url === url && observed.status === 200 ? observed.body : null;
-    if (!matchesReceipt(body, at.w)) {
+    // Only the shipped metadata-only status opts in. Do not change the
+    // separate text pilot's scope or turn authorization semantics.
+    let now = at.w, wallStart = at.w, monoStart = at.m, uncertainty = 0;
+    if (desktopDisplayClock === true) {
+      const date = observed?.date;
+      now = typeof date === 'string' && date.length === 29 ? Date.parse(date) : NaN;
+      if (!Number.isFinite(now) || new Date(now).toUTCString() !== date) {
+        state = 'unavailable';
+        return;
+      }
+      // HTTP Date has whole-second precision. Start BOTH countdowns at the
+      // gesture, not delivery: network time and suspension cannot extend it.
+      wallStart = sent.wall - REQUEST_MS;
+      monoStart = sent.mono - REQUEST_MS;
+      uncertainty = 1000;
+    }
+    if (!matchesReceipt(body, now)) {
       state = 'unavailable';
       return;
     }
     // Validate the exact UUID's shape but retain only a local display deadline.
     // No ID enters view state, encoded links, a request body, or storage.
-    const until = body.expires_at * 1000;
-    receipt = {wall: until, mono: at.m + until - at.w};
+    const remaining = body.expires_at * 1000 - now - uncertainty;
+    const until = {wall:wallStart + remaining, mono:monoStart + remaining};
+    if (until.wall <= at.w || until.mono <= at.m) {
+      state = 'expired';
+      return;
+    }
+    receipt = until;
     state = 'ready';
   }
 

@@ -46,12 +46,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
+      - id: source_checkout
+        uses: actions/checkout@v6
         with:
           clean: true
           fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - id: arm64_python
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           architecture: arm64
@@ -142,3 +144,18 @@ jobs:
           printf 'installed bundle exact content unchanged after runtime=%s\n' "$after_runtime"
           codesign --verify --deep --strict "$installed_app"
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)"
+
+      # Independent source evidence, not an app acceptance or a shipped helper.
+      # Already-run installed checks retain their own step outcome if this fails.
+      - name: Verify held-FD read and reviewed export (source only; not in the installed app)
+        if: ${{ !cancelled() && steps.source_checkout.outcome == 'success' && steps.arm64_python.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          DOT_RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python -IB evidence/desktop/macos_archive_source_acceptance.py
+          test -z "$(git status --porcelain --untracked-files=all)"

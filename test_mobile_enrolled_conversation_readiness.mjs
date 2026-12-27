@@ -10,10 +10,10 @@ const second = 'e'.repeat(32);
 const attempt = 'f'.repeat(32);
 const startMs = 1_797_420_000_000;
 
-function fixture(extra = {}) {
+function fixture(extra = {}, clocks = {}) {
   let w = startMs;
   let m = 500;
-  const client = create({...config, ...extra}, {wall:() => w, monotonic:() => m});
+  const client = create({...config, ...extra}, {wall:() => w, monotonic:() => m, ...clocks});
   return {
     client,
     receipt: (id = first, delta = 30) => ({state:'scope_ready', thread_id:id, expires_at:w / 1000 + delta}),
@@ -195,4 +195,27 @@ test('expired grants, 6s timeouts, local clock rollback and late receipts cannot
     assert.equal(client.view().validForMs, 0);
     assert.equal(client.check(), null);
   }
+});
+
+test('metadata display uses only exact desktop Date, never extends for late delivery or over-limit TTL', () => {
+  const server = startMs - 180000;
+  const date = new Date(server).toUTCString();
+  const {client, move} = fixture({}, {desktopDisplayClock:true});
+  paired(client);
+  const body = {state:'scope_ready', thread_id:first, expires_at:server/1000+5};
+  const probe = (date, fields={}) => apply(client, explicit(client), {...body,...fields}, {date});
+  for (const invalid of [undefined, null, 1, '', new Date(server).toISOString(), date + ' ']) {
+    probe(invalid);
+    assert.equal(client.view().state, 'unavailable');
+  }
+  probe(date, {expires_at:server/1000+121});
+  assert.equal(client.view().state, 'unavailable');
+  const slow = explicit(client); move(4000);
+  apply(client, slow, body, {date});
+  assert.equal(client.view().state, 'expired'); // late genuine receipt, never flashes ready
+  const timely = explicit(client); move(400,800);
+  apply(client, timely, body, {date});
+  assert.equal(client.view().validForMs, 3200); // 5s minus precision and transit
+  move(0,3199); assert.equal(client.view().state,'ready');
+  move(0,1); assert.equal(client.view().state,'expired');
 });

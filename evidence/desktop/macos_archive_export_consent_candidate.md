@@ -65,3 +65,20 @@ evidence, actual Aqua selection to safe held FD, atomic pre-execution and
 peer identity, child-exit custody, APFS named-open same-UID races,
 signed/distributable installer and licensing remain separate requirements.
 A passed fixture is not permission to export user history.
+
+### Reading the dedicated hosted source result
+
+The Apple silicon frozen workflow now records a **separate, source-only**
+step after installed-bundle verification. It reuses that runner and its SDK,
+builds helpers in the fixtures' private temporary directories and requires four
+named real cases: the known-held FD read, the underlying bridge publication,
+the exact owner-reviewed publication and cancellation before body release.
+Every one must execute on local APFS; a skip, expected failure, missing case
+or canceled runner provides no positive receipt. On a writer failure, the
+existing fixture reports its bounded numeric stage/status and owner consent
+categories. No selected file content is needed to diagnose that boundary.
+
+Inspect the two step outcomes separately. A successful installed replay does
+not prove that the writer worked, and a successful source witness does not
+mean the installed app can select, read, or export archives. No archive
+component is added to the bundle and no release artifact is published.

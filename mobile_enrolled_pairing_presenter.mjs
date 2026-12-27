@@ -1,15 +1,15 @@
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
-// Origin supplied by the reviewed native loader, never browser input.
+// Native-loader origin.
 const PATH = '/mobile/enrolled/pair/';
 const MAX_RESPONSE = 512;
-const MAX_COMPARE_MS = 120_000; // Upper bound only; native invite may expire sooner.
+const MAX_COMPARE_MS = 120_000; // Native invite may expire sooner.
 const origin = document.documentElement.dataset.enrolledOrigin;
 if (origin && window.isSecureContext && location.href === origin + PATH) {
   const readiness = createEnrolledConversationReadiness({
     enabled: true, confirmed: true, secure: window.isSecureContext,
     trustedOrigin: origin, observedOrigin: location.origin,
-  });
+  }, {desktopDisplayClock:true});
   if (readiness) mount(readiness, document.documentElement.dataset.enrolledReadiness === 'on');
 }
 
@@ -23,7 +23,7 @@ async function receipt(command, signal) {
   const raw = await response.text();
   // Pairing wire is bounded ASCII JSON.
   if (raw.length !== Number(length) || /[^\x20-\x7e]/.test(raw)) return null;
-  return {url:response.url, status:response.status, body:JSON.parse(raw)};
+  return {url:response.url, status:response.status, date:response.headers.get('Date'), body:JSON.parse(raw)};
 }
 
 function mount(readiness, readinessEnabled) {

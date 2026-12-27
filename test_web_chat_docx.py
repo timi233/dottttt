@@ -37,7 +37,8 @@ vm.runInContext(range('const validDigest=', 'const initialAttach=')+
 (async()=>{
   const hint=vm.runInContext(range('function chatFileHelp(', 'function renderChatFiles(')+';chatFileHelp',ctx);
   for(const [names, text] of [[['a.docx','b.docx'],'普通 Word 正文'], [['a.DOCX','a.MD'],'按版本比较'],
-                              [['a.docx','b.csv'],'暂不支持'], [['a.docx','b.xlsx'],'暂不支持']])
+                              [['a.docx','b.csv'],'暂不支持'], [['a.docx','b.xlsx'],'同一文字字段'],
+                              [['a.DOCX','b.TxT','c.XLSX'],'不调用模型'], [['a.docx','b.xlsx','c.json'],'暂不支持']])
     assert(hint(names.map(name=>({name}))).includes(text));
   const File=require('node:buffer').File;
   const input=JSON.parse(fs.readFileSync(0,'utf8'));

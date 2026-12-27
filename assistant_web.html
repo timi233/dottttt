@@ -120,7 +120,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
 <p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
-<div class="line"><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+<div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
 </section>
 <button id="chatSeparateOpen" type="button" class="quiet" aria-controls="chatSeparatePane" aria-expanded="false" hidden>另发文字…</button>
 <section id="chatSeparatePane" class="resume-box" aria-labelledby="chatSeparateLabel" hidden>
@@ -609,12 +609,32 @@ function moveChatComposer(thread,bindNew=false){
 }
 function chatFileHelp(files){
  if(!files.length)return '支持普通正文 .docx、.xlsx 和 UTF-8 文本。';
+ if(mixedFieldFiles(files))return '可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
  if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
   return '可以分次添加。若要两份可独立下载的 Word，输入：生成两份 Word：核对「负责人」。';
  if(!files.some(f=>/\.docx$/i.test(f.name)))return '可以分次添加。文件只在本页待发，确认后一起处理。';
  if(files.every(f=>/\.docx$/i.test(f.name)))return '可一起核对普通 Word 正文，例如：逐份查 Word 原文字段：负责人。';
  if(files.every(f=>/\.(docx|txt|md|log)$/i.test(f.name)))return 'Word 和文本可一起核对，例如：按版本比较这些附件的「负责人」。';
- return '这组文件可以一起收存。Word 与表格或 JSON 暂不支持联合核对，不会交给模型。';
+ return '这组文件可以一起收存。当前格式组合暂不支持离线字段核对，不会交给模型。';
+}
+// Keep this offer aligned with the service's bounded mixed-originals route.
+function mixedFieldFiles(files){
+ const suffixes=files.map(f=>/\.(txt|docx|xlsx)$/i.exec(f.name)?.[1].toLowerCase());
+ return files.length>=2&&files.length<=8&&suffixes.every(Boolean)&&new Set(suffixes).size>=2;
+}
+function paintMixedFieldExample(){
+ const button=$('chatMixedFieldExample'),input=$('prompt'),draft=chatFileDraft(),files=draft?.files.slice()??[];
+ const eligible=()=>Boolean(draft&&active===draft.thread&&chatFileDraft()===draft&&
+  state.ready&&state.inline_attachments_enabled&&state.threads.some(t=>idOf(t)===active)&&
+  !sending&&!threadBusy&&!draft.attempt&&!fileWork&&!separateEditor&&!promptComposing&&input.value===''&&
+  draft.files.length===files.length&&draft.files.every((f,i)=>f===files[i])&&mixedFieldFiles(files));
+ button.hidden=button.disabled=!eligible();
+ button.onclick=button.hidden?null:()=>{
+  if(!eligible())return;
+  const field='负责人',raw='这'+'两三四五六七八'[files.length-2]+'份附件的「'+field+'」是什么？';
+  input.value=raw;input.focus();input.setSelectionRange(raw.indexOf(field),raw.indexOf(field)+field.length);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+ };
 }
 function renderChatFiles(){
  const draft=chatFileDraft(),files=draft?.files??[];
@@ -623,6 +643,7 @@ function renderChatFiles(){
  const waiting=Boolean(state.inline_attachments_enabled&&draft?.attempt&&!sending&&!threadBusy);
  const allow=state.ready&&state.inline_attachments_enabled&&existing&&!sending&&!threadBusy&&!locked;
  $('chatFileComposer').hidden=!state.inline_attachments_enabled;
+ paintMixedFieldExample();
  $('chatAddFiles').disabled=!allow||files.length>=CHAT_FILES_MAX;
  $('chatFileCount').textContent=files.length?`${files.length} / ${CHAT_FILES_MAX} 份`:'最多 8 份 · 每份 256 KiB';
  $('chatRetryFiles').hidden=!waiting;
@@ -661,6 +682,7 @@ function renderChatFiles(){
  if(wasFocused&&!listing.contains(document.activeElement)&&!$('chatAddFiles').disabled)
   $('chatAddFiles').focus({preventScroll:true});
 }
+$('prompt').oninput=paintMixedFieldExample;
 $('chatAddFiles').onclick=()=>{
  if($('chatAddFiles').disabled)return;
  filePickerThread=active;
@@ -1893,8 +1915,8 @@ function linkedPlanCompletionStatus(plan){
   f.created_at===plan.created_at&&plan.text==='跟进：'+f.text+' · '+f.next_step;
  // Retain the originally submitted link even if a subsequent overview is
  // missing the follow-up. Only the explicit readback can settle uncertainty.
- if([...unverifiedFollowups.values()].some(linked))return '跟进完成未确认 · 原提醒状态待核对';
- if([...pendingFollowupCompletions.values()].some(linked))return '跟进完成处理中 · 原提醒状态待核对';
+ if([...unverifiedFollowups.values()].some(check=>linked(check.row)))return '跟进完成未确认 · 原提醒状态待核对';
+ if([...pendingFollowupCompletions.values()].some(check=>linked(check.row)))return '跟进完成处理中 · 原提醒状态待核对';
  return '';
 }
 function sameFollowup(row,target){
@@ -1908,18 +1930,26 @@ function isCompletedFollowup(row,target){
 }
 const unknownFollowup='跟进完成未确认。可先核对本机记录，不会重复提交。';
 const followupReceiptTimeout=8000;
+const changedFollowupService='本机服务已变化，不能用当前记录确认原完成请求；不会重复提交。';
+function exactFollowupRow(target,source=state.followups){
+ if(!Array.isArray(source))return null;
+ const rows=source.filter(row=>row?.id===target.id);
+ return rows.length===1&&sameFollowup(rows[0],target)?rows[0]:null;
+}
 async function completeFollowup(target){
  const id=target?.id,lock='followups:'+id;
- if(!isTaskId(id)||followupPointer?.id===id||pending.has(lock)||unverifiedFollowups.has(id)||
-    !state.followups.some(row=>sameFollowup(row,target)&&row.state==='open'))return;
+ const epoch=state.memory_create_epoch;
+ if(!isTaskId(id)||!isTaskId(epoch)||followupPointer?.id===id||pending.has(lock)||unverifiedFollowups.has(id)||
+    exactFollowupRow(target)?.state!=='open')return;
  if(!confirm('标为完成？该事项未响的提醒会撤回。'))return;
- pending.add(lock);pendingFollowupCompletions.set(id,target);drawReminders(state.reminders);
+ const check={row:target,epoch,retired:false};
+ pending.add(lock);pendingFollowupCompletions.set(id,check);drawReminders(state.reminders);
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
  try{
   let receipt;
   try{receipt=await api('/followups',{id,complete:true},controller.signal)}catch{/* Only verify by reading. */}
-  if(!isCompletedFollowup(receipt,target)){
-   unverifiedFollowups.set(id,target);draw();say(unknownFollowup);return;
+  if(check.retired||state.memory_create_epoch!==epoch||!isCompletedFollowup(receipt,target)){
+   unverifiedFollowups.set(id,check);draw();say(check.retired?changedFollowupService:unknownFollowup);return;
   }
   createdFollowups.delete(id); // a later explicit completion supersedes the create receipt
   ++version;state.followups=state.followups.map(row=>sameFollowup(row,target)?receipt:row);
@@ -1937,18 +1967,25 @@ async function completeFollowup(target){
 }
 async function checkFollowupCompletion(target){
  const id=target.id,lock='followups:'+id;
- if(pending.has(lock)||unverifiedFollowups.get(id)!==target)return;
+ const check=unverifiedFollowups.get(id);
+ if(pending.has(lock)||!check||check.row!==target)return;
+ if(check.retired||state.memory_create_epoch!==check.epoch){say(changedFollowupService);return}
  pending.add(lock);
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),followupReceiptTimeout);
  try{
   const update=refresh(controller.signal),revision=version;
-  await update;
-  if(revision!==version)return;
-  const row=state.followups.find(row=>sameFollowup(row,target));
+  const observed=await update;
+  if(revision!==version||unverifiedFollowups.get(id)!==check)return;
+  if(check.retired||state.memory_create_epoch!==check.epoch){say(changedFollowupService);return}
+  // Only the applied wire observation can settle this action. Retained
+  // create receipts and early refresh exits are not fresh read evidence.
+  const row=observed?.memory_create_epoch===check.epoch?exactFollowupRow(target,observed.followups??null):null;
   if(isCompletedFollowup(row,target)){
    unverifiedFollowups.delete(id);draw();say('已核对：跟进已完成。');
   }else if(row?.state==='open'&&row.completed_at===null){
-   unverifiedFollowups.delete(id);draw();say('已核对：这条跟进仍待完成。');
+   // This read may overtake the submitted completion before SQLite commits.
+   // OPEN is an observation, never a negative receipt or permission to retry.
+   say('当前记录中，这条跟进仍待完成；原请求可能仍在处理。稍后可再次核对，不会重复提交。');
   }else say(unknownFollowup);
  }catch{say(unknownFollowup)}
  finally{clearTimeout(deadline);pending.delete(lock)}
@@ -2798,11 +2835,14 @@ function draw(){
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{
  if(isTaskId(r.id)){li.dataset.followupId=r.id;li.tabIndex=-1}
  if(followupPointer?.id===r.id){li.append(tag('p','跟进创建回执待核对'),tag('small','只读核对原编号；关联提醒可能已经生效。'));return}
- li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));if(decision(r)==='open'){
-  const uncertain=unverifiedFollowups.get(r.id);
-  if(uncertain&&sameFollowup(r,uncertain))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(uncertain)));
-  else row.append(btn('标为完成',()=>void completeFollowup(r)));
- }li.append(row)});
+ li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));
+ const check=unverifiedFollowups.get(r.id);
+ if(check){
+  if(check.retired||check.epoch!==state.memory_create_epoch)row.append(tag('small',changedFollowupService));
+  else if(exactFollowupRow(check.row))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(check.row)));
+  else row.append(tag('small','原跟进信息不一致，不能确认完成状态。'));
+ }else if(decision(r)==='open')row.append(btn('标为完成',()=>void completeFollowup(r)));
+ li.append(row)});
  drawReminders(state.reminders);
  drawMemoryList();
  drawActions(state.actions);
@@ -2835,6 +2875,7 @@ async function refresh(signal){
   if(observed&&pairIdentity(pendingFollowupObserved,observed)&&pairCurrent(d,observed)&&
      (!pendingFollowupLatest||pairForward(pendingFollowupLatest,observed)))pendingFollowupLatest=observed;
  }
+ const originalOverview=d;
  d=keepCreatedFollowups(d);
  // A page can load while the first snapshot request is disconnected.
  // Restore the remembered conversation after the first successful read.
@@ -2871,6 +2912,10 @@ async function refresh(signal){
   if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
  }
  if(state.memory_create_epoch!==nextEpoch){
+  // A receipt from before an observed service replacement cannot resolve it
+  // against an identical-looking record served by the new instance.
+  for(const check of [...pendingFollowupCompletions.values(),...unverifiedFollowups.values()])
+   if(check.epoch!==nextEpoch)check.retired=true;
   if(firstOfflinePending&&firstOfflinePending.epoch!==nextEpoch)firstOfflinePending.retired=true;
   invalidateRecurringPreview();
   if(state.ready&&active)retireLinkedEvidence();
@@ -2903,6 +2948,7 @@ async function refresh(signal){
    msgList([]);say('草稿仍在新对话里，没有发送。直接发送会新建会话，也可以先从历史会话中选择。');
   }else await select(t?idOf(t):null);
  }
+ return originalOverview;
 }
 // A memory is mutable/deletable: one-shot creation, then current-row
 // verification only. Never use a saved pointer or an old service epoch to POST.
