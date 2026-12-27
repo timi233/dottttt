@@ -86,3 +86,38 @@ including a case closing the child's real OP channel after installing but
 before emitting its receipt. This local protected inherited-descriptor
 mechanism requires Linux; it does not provide Windows or cross-host native
 authority, a production launcher, or real mobile pairing.
+
+## Retrospective history still has no enrolled wire route
+
+The native selected-conversation owner can now preview eligible recent
+ordinary text and, internally, represent a short-lived hash-bound local
+intent separately from SEND. The preview-only UI is not permission to
+publish. The intent contains no transferable read token and there is no
+history boot/read producer on either the enrolled handset listener or the
+desktop coordinator. The current relay and split-process profiles cannot
+prepare a history disclosure. Attaching the existing relay retires the
+history intent instead of borrowing it for SEND or embedding prior chat
+in the current request.
+
+The existing mailbox's two pinned TLS connections still terminate in the
+coordinator. It can see current message plaintext; if it also serves the
+phone's executable page, application-layer encryption alone would not
+establish an independent trusted reader. Before enabling remote history a
+separately trusted phone client, authenticated desktop endpoint, encrypted
+and integrity-protected exact reviewed snapshot, fresh device/session/thread
+binding, expiration, revocation checks at the final read boundary, and
+UI clearing on loss of authority must be independently verified. None of
+these requirements is waived by the present local preview.
+
+With the same sealed Linux namespace and installed fixture tools, run
+`/usr/bin/python3 -BS -m unittest -v test_enrolled_history_transport_block`.
+The test pairs a client using the real pinned TLSv1.3 listener, checks an
+exact native intent against actual ordinary stored turns, refuses all four
+candidate history routes on both independently pinned TLS legs, attaches
+the existing text relay, and exercises one independently confirmed current
+message through the real desktop worker to a synthetic HTTP recorder.
+Only current-operation text is observed in the relay and recorder; no
+reviewed history or decoy from other conversations or memory is forwarded.
+Scope revocation stops subsequent original-reply reads. This is proof of
+withholding on the isolated candidate, not remote history delivery,
+end-to-end encryption, a real phone/Safari test, or permission to deploy.

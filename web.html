@@ -891,7 +891,13 @@ el('create').onclick=()=>action(async()=>{
  let t;
  try{
   t=await api('',{instruction,expected},201);
-  if(typeof t?.batch_id!=='string'||!/^[a-f0-9]{32}$/.test(t.batch_id))throw Error('没有收到匹配的任务回执。');
+  // Workbench captures the creation receipt before releasing the worker
+  // lock. A newly created local task has no files, results or foreign scope.
+  if(typeof t?.batch_id!=='string'||!/^[a-f0-9]{32}$/.test(t.batch_id)||
+     items.some(row=>row.batch_id===t.batch_id)||t.instruction!==instruction||t.expected!==expected||
+     t.state!==(expected===0?'queued':'collecting')||t.ready!==0||!Array.isArray(t.files)||t.files.length!==0||
+     t.result!==null||t.error!==null||Object.hasOwn(t,'source')||Object.hasOwn(t,'word_check_source')||
+     Object.hasOwn(t,'inline_collecting'))throw Error('没有收到匹配的任务回执。');
  }catch(error){
   if(error.status>=400&&error.status<500&&error.status!==408)throw error;
   createReceiptUnknown=true;
@@ -899,7 +905,10 @@ el('create').onclick=()=>action(async()=>{
   if(el('createReceiptStatus').textContent!==message)el('createReceiptStatus').textContent=message;
   return;
  }
- selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
+ // The real 201 already identifies a durable task. Display it without
+ // requiring a second read of the task list; action() invalidated old reads.
+ items=[t,...items];selected=t.batch_id;el('prompt').value='';el('count').value='';clearUploadSelection();
+ return true;
 });
 const wordCheckTaskId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
 const wordCheckFiles=source=>source.result.files.map(({filename,sha256})=>({filename,sha256}));

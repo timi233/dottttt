@@ -4,8 +4,10 @@ This is not a chat grant, browser status API, process launcher or default
 integration. Only an existing exact private AssistantStore and Workbench can
 be bound, on their native owner's thread. Reuse the enrolled listener's
 durable pairing checks; the same SQLite reservation also checks the app row.
-Only the separate pairing database is written. Treat this as source-only
-loopback; owner must control workspace files and prevent rollback/replacement.
+Only the separate pairing database is written. The optional history review
+and unmounted local intent perform no writes or wire egress whatsoever.
+Treat this as source-only loopback; owner must control workspace files and
+prevent rollback/replacement.
 """
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -22,6 +24,7 @@ from mobile_backend_local import _main_database, bind_local_status_backend
 from mobile_enrolled_pairing_listener import _EnrolledPairingListener
 from mobile_enrolled_phone_joined import _pin, _REFUSED
 from mobile_pairing_owner import PairedPhone
+from mobile_first_party_host import HISTORY_SECONDS, _history_refs, _reviewed_history_rows
 
 
 _THREAD = re.compile(r"[a-f0-9]{32}")
@@ -46,6 +49,31 @@ class EnrolledConversationGrant:
     _deadline: float
 
 
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class EnrolledHistoryReview:
+    """Native local-only preview, never a response or portable capability."""
+    phone: PairedPhone
+    thread: str
+    title: str
+    messages: tuple
+    _scope: EnrolledConversationGrant
+    _binding: tuple
+    _refs: tuple
+    _deadline: float
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class EnrolledHistoryGrant:
+    """Unmounted, opaque local intent. No bearer secret, no text, no wire use."""
+    phone: PairedPhone
+    thread: str
+    expires: int
+    _scope: EnrolledConversationGrant
+    _binding: tuple
+    _refs: tuple
+    _deadline: float
+
+
 def _thread_id(thread):
     return type(thread) is str and _THREAD.fullmatch(thread) is not None
 
@@ -60,6 +88,7 @@ class _EnrolledConversationOwner:
         self._workspace = sha256(os.fsencode(str(source.path))
                                  + repr(source.file_id).encode("ascii")).digest()
         self._handles = self._shown = self._grant = None
+        self._history_shown = self._history_grant = None
         self._closed = False
 
     def _local(self):
@@ -169,6 +198,7 @@ class _EnrolledConversationOwner:
                     if deadline <= monotonic() or expires <= pairing._sessions._read_clock():
                         raise ValueError("native scope expired during grant")
                 self._retire_relay_locked(self._grant)
+                self._retire_history_locked()
                 self._grant = grant
                 return grant
             except _REFUSED:
@@ -202,6 +232,153 @@ class _EnrolledConversationOwner:
         pairing._last_wall = wall
         return wall < scope.expires and monotonic() < scope._deadline
 
+    def _retire_history_locked(self):
+        self._history_shown = self._history_grant = None
+
+    def _history_binding(self, db, now, scope):
+        # No existing coordinator path is a trusted transcript transport.
+        # The split profile intentionally has no native app handle, and the
+        # relay's TLS termination sees plaintext and could change its browser
+        # code. Neither may even prepare a retrospective disclosure here.
+        pairing = self._pairing
+        channel = pairing._text_channel
+        if (self._split_thread is not None or self._app is None
+                or self._work is None or channel is not None and channel._relay is not None
+                or type(scope) is not EnrolledConversationGrant or scope is not self._grant):
+            return None
+        candidate = self._phone(db, now)
+        if candidate is None or self._ready(db, now, candidate) is not scope:
+            return None
+        return (self._workspace, pairing._commitment, pairing._phone_epoch, pairing._desktop_epoch,
+                candidate.device, candidate.session, candidate.attempt, scope._stamp, scope._generation)
+
+    def history_review(self, scope, *, preview_only=False):
+        """Explicit native review of at most six recent, positively sourced text rows.
+
+        The preview-only form is the only UI integration while no independent
+        authenticated history transport exists. It invalidates any earlier
+        grantable review and never generates a new one.
+        """
+        if not self._local() or type(preview_only) is not bool:
+            return None
+        pairing = self._pairing
+        if not pairing._lock.acquire(False):
+            return None
+        try:
+            self._history_shown = None
+            if self._history_grant is not None:
+                return None
+            with pairing._tx(app=self, read_fence=True) as (db, now):
+                binding = self._history_binding(db, now, scope)
+                if binding is None:
+                    return None
+                stamp, title = self._identity(db, scope.thread, native_title=True)
+                if stamp != scope._stamp:
+                    return None
+                rows = _reviewed_history_rows(db, scope.thread, joined_app=True)
+                if rows is None or not self._release_current(scope):
+                    return None
+                shown = EnrolledHistoryReview(scope.phone, scope.thread, title,
+                    tuple(row[-1] for row in rows), scope, binding, _history_refs(rows),
+                    min(scope._deadline, monotonic() + 30))
+            if not preview_only:
+                self._history_shown = shown
+            return shown
+        except _REFUSED + (UnicodeError,):
+            return None
+        finally:
+            pairing._lock.release()
+
+    def dismiss_history_review(self, shown):
+        if not self._local() or type(shown) is not EnrolledHistoryReview:
+            return False
+        with self._pairing._lock:
+            if self._history_shown is not shown:
+                return False
+            self._history_shown = None
+            return True
+
+    def grant_history(self, shown, *, confirmed=False, duration=HISTORY_SECONDS):
+        """Prepare a local-only, hash-bound intent after reviewing exact rows.
+
+        This cannot be used for SEND, a model prompt, or any browser request.
+        The known transport does not mount any history producer or reader.
+        """
+        if (not self._local() or confirmed is not True or type(shown) is not EnrolledHistoryReview
+                or type(duration) is not int or not 1 <= duration <= HISTORY_SECONDS):
+            return None
+        pairing = self._pairing
+        if not pairing._lock.acquire(False):
+            return None
+        try:
+            if shown is not self._history_shown or self._history_grant is not None:
+                return None
+            self._history_shown = None
+            scope = shown._scope
+            if not shown.messages or monotonic() >= shown._deadline:
+                return None
+            with pairing._tx(app=self, read_fence=True) as (db, now):
+                binding = self._history_binding(db, now, scope)
+                if binding is None or binding != shown._binding:
+                    return None
+                if self._identity(db, scope.thread, native_title=True) != (scope._stamp, shown.title):
+                    return None
+                rows = _reviewed_history_rows(db, scope.thread, joined_app=True)
+                if (rows is None or _history_refs(rows) != shown._refs
+                        or tuple(row[-1] for row in rows) != shown.messages or not self._release_current(scope)):
+                    return None
+                expires = min(now + duration, scope.expires, *pairing._activation[:2])
+                deadline = min(scope._deadline, pairing._activation[2], monotonic() + expires - now)
+                if expires <= pairing._sessions._read_clock() or deadline <= monotonic():
+                    return None
+                grant = EnrolledHistoryGrant(scope.phone, scope.thread, expires, scope,
+                                             binding, shown._refs, deadline)
+            self._history_grant = grant
+            return grant
+        except _REFUSED + (UnicodeError,):
+            return None
+        finally:
+            pairing._lock.release()
+
+    def history_current(self, grant):
+        """Content-free native liveness; never a disclosure authorization."""
+        if not self._local() or type(grant) is not EnrolledHistoryGrant:
+            return False
+        pairing = self._pairing
+        if not pairing._lock.acquire(False):
+            return False
+        live = False
+        try:
+            if grant is not self._history_grant:
+                return False
+            with pairing._tx(app=self, read_fence=True) as (db, now):
+                scope = grant._scope
+                binding = self._history_binding(db, now, scope)
+                if (binding is None or binding != grant._binding or now >= grant.expires
+                        or monotonic() >= grant._deadline):
+                    return False
+                rows = _reviewed_history_rows(db, scope.thread, selected=grant._refs, joined_app=True)
+                if (rows is None or _history_refs(rows) != grant._refs or not self._release_current(scope)
+                        or pairing._sessions._read_clock() >= grant.expires or monotonic() >= grant._deadline):
+                    return False
+            live = True
+            return True
+        except _REFUSED + (UnicodeError,):
+            return False
+        finally:
+            if not live and self._history_grant is grant:
+                self._retire_history_locked()
+            pairing._lock.release()
+
+    def revoke_history(self, grant, *, confirmed=False):
+        if not self._local() or confirmed is not True or type(grant) is not EnrolledHistoryGrant:
+            return False
+        with self._pairing._lock:
+            if self._history_grant is not grant:
+                return False
+            self._retire_history_locked()
+            return True
+
     def _retire_relay_locked(self, grant):
         channel = self._pairing._text_channel
         if grant is not None and channel is not None and channel._relay is not None:
@@ -218,6 +395,7 @@ class _EnrolledConversationOwner:
             # A native withdrawal also retires a comparison opened
             # before this revoke. A new explicit review can share again.
             self._retire_relay_locked(grant)
+            self._retire_history_locked()
             self._shown = self._grant = None
             try:
                 with pairing._tx(active=False) as (db, _):
@@ -231,6 +409,7 @@ class _EnrolledConversationOwner:
         if not self._closed:
             self._closed = True
             self._retire_relay_locked(self._grant)
+            self._retire_history_locked()
             self._shown = self._grant = None
             if self._handles is not None:
                 self._handles.close()

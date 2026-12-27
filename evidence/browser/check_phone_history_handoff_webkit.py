@@ -88,6 +88,55 @@ class PhoneHistoryHandoffWebKit(DashboardPollWebKit):
             self.assertEqual([row["text"] for row in self.api.request(BASE+"/threads/"+ident)["messages"]
                               if row["role"]=="user"], [value])
 
+    def test_handoff_has_actionable_status_prerequisite_and_distinct_enrolled_limits(self):
+        first, _ = self.seed()
+        self.select(first, "合成旧原文甲")
+        with self.browser_traffic() as hits:
+            self.open(first)
+            self.b.expect("typeof document.querySelector('#phoneDirectSteps')==='object'&&"
+                          "document.querySelector('#phoneDirectSteps li:first-child')?.textContent.includes('共享当前对话状态')&&"
+                          "document.querySelector('#phoneDirectSteps li:first-child')?.textContent.includes('不会共享文字')&&"
+                          "document.querySelector('#phoneDirectSteps li:nth-child(2)')?.textContent.includes('允许查看这段文字')&&"
+                          "document.querySelector('#phoneDirectScope')?.textContent.includes('本机测试')&&"
+                          "document.querySelector('#phoneDirectScope')?.textContent.includes('不是实体手机入口')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('共享手机连接状态')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('连接状态已共享')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('手机仍不能查看历史文字')&&"
+                          "document.querySelector('#phonePilotScope')?.textContent.includes('仅本机预览')&&"
+                          "document.querySelector('#phoneSetupScope')?.textContent.includes('当前启动不能共享')&&"
+                          "document.querySelector('#phoneHandoffTail')?.textContent===" + repr(first[-8:]) + "&&"
+                          "!document.querySelector('#phoneHandoffConflict')?.hidden&&"
+                          "document.querySelector('#phoneHandoffConflict')?.textContent.includes('不要选择其他会话')&&"
+                          "document.documentElement.scrollWidth<=innerWidth",
+                          "missing status-sharing prerequisite, test-vs-pilot distinction, or same-name caution")
+            self.assertEqual(hits, [], "guide must not discover native mode, devices or mutate permissions")
+
+    def test_open_handoff_warns_for_actual_ascii_nocase_title_collision_not_unrelated_title(self):
+        title = "A临时项目"
+        first = self.api.request(BASE+"/threads", {"title":title})["id"]
+        self.api.request(BASE+"/threads/"+first, {"text":"只留在原会话"})
+        self.poll()
+        self.select(first, "只留在原会话")
+        self.open(first)
+        self.b.expect("document.querySelector('#phoneHandoffConflict')?.hidden===true",
+                      "unique observed title must not imply a confirmed direct sharing failure")
+        # A compatibility-width lookalike is NOT SQLite NOCASE.
+        self.api.request(BASE+"/threads", {"title":"Ａ临时项目"})
+        self.poll()
+        self.b.expect("document.querySelector('#phoneHandoffConflict')?.hidden===true",
+                      "local title search normalization was confused with exact native status-share check")
+        self.api.request(BASE+"/threads", {"title":"a临时项目"})
+        self.b.act("document.querySelector('#prompt').value='保持当前草稿';"
+                   "document.querySelector('#prompt').focus();document.querySelector('#prompt').setSelectionRange(2,2);")
+        self.poll()
+        self.b.expect("document.querySelector('#phoneHandoff').open&&"
+                      f"document.querySelector('#phoneHandoffId').textContent==='{first}'&&"
+                      "!document.querySelector('#phoneHandoffConflict').hidden&&"
+                      "document.activeElement.id==='prompt'&&document.querySelector('#prompt').value==='保持当前草稿'&&"
+                      "document.querySelector('#prompt').selectionStart===2",
+                      "new real same-title row did not update caution without disturbing the editor")
+        self.assertEqual(self.turns, [])
+
     def test_phone_history_routes_are_not_mounted_on_ordinary_web_origin(self):
         first, _ = self.seed()
         self.select(first, "合成旧原文甲")

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-enrolled-origin="">
+<html lang="zh-CN" data-enrolled-origin="" data-enrolled-readiness="off">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -31,7 +31,13 @@
   </section>
   <section id="paired" aria-labelledby="paired-title" hidden>
    <h2 id="paired-title" tabindex="-1">这次配对已确认</h2>
-   <p class="pair-explain">配对不会共享会话、历史或文件。本页没有续聊入口。</p>
+   <p class="pair-explain">配对不会共享会话、历史或文件。本页不能读取历史或发送消息。</p>
+   <section id="scope-check" aria-labelledby="scope-check-title" hidden>
+    <h3 id="scope-check-title">电脑分享检查</h3>
+    <p class="pair-explain">这是一次即时授权检查，不是开启续聊或阅读历史。电脑撤回或过期后，检查结果可能先行失效。</p>
+    <button id="check-scope" type="button" disabled>检查电脑分享</button>
+    <p id="scope-status" class="pair-status" role="status" aria-live="polite" aria-atomic="true"></p>
+   </section>
   </section>
   <p id="status" class="pair-status" role="status" aria-live="polite" aria-atomic="true">此配对入口未启用。</p>
   <button id="confirm-again" type="button" hidden disabled>继续确认这次配对</button>

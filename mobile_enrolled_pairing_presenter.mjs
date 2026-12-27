@@ -1,22 +1,21 @@
-import {createEnrolledPairingCompletion} from './mobile_enrolled_pairing_completion.mjs';
+import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
 // Opt-in asset only. The trusted native mount must fill this otherwise blank
-// exact HTTPS origin after its own verification; never derive it from Host,
-// a URL parameter, storage, or browser state. No default listener serves it.
+// exact HTTPS origin; never derive it from Host, a URL parameter or storage.
 const PATH = '/mobile/enrolled/pair/';
 const MAX_RESPONSE = 512;
 const MAX_COMPARE_MS = 120_000; // Upper bound only; native invite may expire sooner.
 const origin = document.documentElement.dataset.enrolledOrigin;
 if (origin && window.isSecureContext && location.href === origin + PATH) {
-  const pairing = createEnrolledPairingCompletion({
+  const readiness = createEnrolledConversationReadiness({
     enabled: true, confirmed: true, secure: window.isSecureContext,
     trustedOrigin: origin, observedOrigin: location.origin,
   });
-  if (pairing) mount(pairing);
+  if (readiness) mount(readiness, document.documentElement.dataset.enrolledReadiness === 'on');
 }
 
 async function receipt(command, signal) {
-  const response = await fetch(command.url, {...command.options, signal, referrerPolicy:'no-referrer'});
+  const response = await fetch(command.url, {...command.options, signal, referrerPolicy:'strict-origin'});
   const length = response.headers.get('Content-Length');
   if (response.status !== 200 || response.type !== 'basic' || response.url !== command.url ||
       response.headers.get('Cache-Control') !== 'no-store' ||
@@ -29,10 +28,52 @@ async function receipt(command, signal) {
   return {url:response.url, status:response.status, body:JSON.parse(raw)};
 }
 
-function mount(pairing) {
+function mount(readiness, readinessEnabled) {
+  const pairing = readiness.pairing;
   const $ = (id) => document.getElementById(id);
   const invitation = $('invitation'), status = $('status'), code = $('code');
   let active = null, compareTimer = 0, compareEnd = 0, compareWall = 0, note = '';
+  let scopeRequest = null, scopeTimer = 0;
+  const scopeButton = $('check-scope'), scopeStatus = $('scope-status');
+  function paintScope() {
+    clearTimeout(scopeTimer);
+    const view = readiness.view();
+    const shown = readinessEnabled && pairing.view().paired && !document.hidden;
+    $('scope-check').hidden = !shown;
+    const checking = shown && view.state === 'checking';
+    scopeButton.disabled = !shown || (!view.canCheck && document.activeElement !== scopeButton);
+    scopeButton.textContent = checking ? '正在检查…' : '检查电脑分享';
+    if (checking) scopeButton.setAttribute('aria-disabled', 'true');
+    else scopeButton.removeAttribute('aria-disabled');
+    const message = shown ? view.message : '';
+    if (scopeStatus.textContent !== message) scopeStatus.textContent = message;
+    if (shown && view.validForMs > 0) scopeTimer = setTimeout(paintScope, Math.ceil(view.validForMs));
+  }
+  function invalidateScope() {
+    const task = scopeRequest; scopeRequest = null;
+    clearTimeout(scopeTimer);
+    if (task) { clearTimeout(task.timer); task.abort.abort(); }
+    readiness.invalidate();
+    paintScope();
+  }
+  scopeButton.addEventListener('click', (event) => {
+    if (!event.isTrusted || !readinessEnabled || scopeRequest || document.hidden) return;
+    const command = readiness.check({requested: true});
+    if (!command) return;
+    const task = {abort: new AbortController(), timer: 0};
+    scopeRequest = task;
+    const done = result => {
+      if (scopeRequest !== task) return;
+      scopeRequest = null;
+      clearTimeout(task.timer);
+      if (document.hidden) invalidateScope();
+      else { readiness.complete(command.ref, result); paintScope(); }
+    };
+    task.timer = setTimeout(() => { task.abort.abort(); done(null); }, command.timeoutMs);
+    paintScope();
+    Promise.resolve().then(() => scopeRequest === task && !document.hidden ?
+      receipt(command, task.abort.signal) : null).then(done, () => done(null));
+  });
   const text = Object.freeze({
     invite: '请先在电脑上生成新的邀请。',
     claiming: '正在核对这次邀请…',
@@ -59,6 +100,7 @@ function mount(pairing) {
     const message = note || (view.notice === 'invite_unconfirmed' ?
       '没能核对这次邀请。它可能已用过，请在电脑上查看并生成新邀请。' : text[view.state]);
     if (status.textContent !== message) status.textContent = message;
+    paintScope();
   }
 
   function clearComparison() {
@@ -169,12 +211,14 @@ function mount(pairing) {
       task.abort.abort();
     }
     clearComparison();
-    pairing.close();
+    invalidateScope();
+    readiness.close();
     invitation.value = note = '';
     paint();
   }
   $('exit').addEventListener('click', end);
   window.addEventListener('pagehide', end);
+  window.addEventListener('offline', invalidateScope);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       if (pairing.view().canRedeem) armComparison();
@@ -182,6 +226,7 @@ function mount(pairing) {
       return;
     }
     invitation.value = '';
+    invalidateScope();
     if (active) {
       const task = active;
       task.abort.abort();

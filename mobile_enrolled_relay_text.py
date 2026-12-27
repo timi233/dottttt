@@ -362,6 +362,9 @@ def open_enrolled_mailbox_text_channel(*, enabled=False, confirmed=False, owner=
                     route_generation TEXT NOT NULL, operation_id TEXT NOT NULL UNIQUE,
                     prompt_digest BLOB NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('prepared','queued')))""")
             relay = _EnrolledMailboxText(owner, coordinator, peer, scope)
+            # The intermediary terminates both TLS legs and sees plaintext.
+            # A prepared native-local history intent never travels here.
+            owner._retire_history_locked()
             pair._text_channel = coordinator._enrolled_relay = relay
             return relay
         except _REFUSED:

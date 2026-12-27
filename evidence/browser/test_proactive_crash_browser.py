@@ -195,9 +195,33 @@ def create_pure_text(page, label):
     expect(page.locator("#textMode")).to_be_visible()
     page.locator("#textOnly").check()
     page.locator("#prompt").fill(label)
-    page.locator("#create").click()
-    expect(page.locator("#instruction")).to_have_text(label)
-    expect(page.locator("#counts")).to_have_text("纯文本任务（无附件）")
+    started, observed = monotonic(), []
+    endpoint = page.url.rstrip("/") + "/api/tasks"
+
+    def record(stage, request):
+        if request.url == endpoint and request.method in ("POST", "GET") and len(observed) < 24:
+            observed.append(f"{round((monotonic()-started)*1000)}ms:{request.method}:{stage}")
+
+    # Only fixed phases and elapsed times. Do not read any body, URL, task ID,
+    # prompt or connection at failure, and don't add a request or retry.
+    listeners = {
+        "request": lambda req: record("requested", req),
+        "response": lambda res: record(f"headers-{res.status}", res.request),
+        "requestfinished": lambda req: record("finished", req),
+        "requestfailed": lambda req: record("failed", req),
+    }
+    for event, callback in listeners.items():
+        page.on(event, callback)
+    try:
+        page.locator("#create").click()
+        expect(page.locator("#instruction")).to_have_text(label)
+        expect(page.locator("#counts")).to_have_text("纯文本任务（无附件）")
+    except Exception as exc:
+        exc.add_note(f"Workbench pure-text create browser phases: {observed}")
+        raise
+    finally:
+        for event, callback in listeners.items():
+            page.remove_listener(event, callback)
 
 
 def alert_rows(client):

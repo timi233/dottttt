@@ -246,9 +246,24 @@ class MountedPairingAssets(unittest.TestCase):
         self.assertEqual(committed, [True])
         self.assertEqual(self.request(Action.ENROLLED_PAIR_PAGE.value), b"")
 
+    def test_readiness_option_is_exact_and_never_mounts_history_or_send_page(self):
+        self.start(presenter_confirmed=True,readiness_confirmed=True)
+        before = self.stored()
+        _, body = self.unpack(self.request(Action.ENROLLED_PAIR_PAGE.value))
+        self.assertEqual(body.count(b'data-enrolled-readiness="on"'), 1)
+        self.assertNotIn(b'data-enrolled-readiness="off"', body)
+        self.assertIn(b'id="scope-check"',body)
+        self.assertIn(b'aria-labelledby="scope-check-title" hidden',body)
+        self.assertEqual(self.request("/mobile/chat/"),b"")
+        self.assertEqual(self.request("/mobile/enrolled/chat/"),b"")
+        self.assertEqual(self.request("/api/mobile/history/bootstrap"),b"")
+        self.assertEqual(self.stored(), before)
+
     def test_failed_opt_in_does_not_take_the_socket(self):
         addr = self.listener.getsockname()
         self.assertIsNone(self.open_listener(presenter_confirmed=1))
+        self.assertIsNone(self.open_listener(readiness_confirmed=True))
+        self.assertIsNone(self.open_listener(presenter_confirmed=True,readiness_confirmed=1))
         with patch("mobile_enrolled_pairing_listener._load_pairing_assets", return_value=None):
             self.assertIsNone(self.open_listener(presenter_confirmed=True))
         self.assertIsNone(self.pairer._transport)

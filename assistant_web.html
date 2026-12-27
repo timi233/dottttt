@@ -34,6 +34,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .phone-handoff summary{color:var(--green);width:fit-content;max-width:100%}
 .phone-handoff .guide{padding:.65rem .8rem;border-left:3px solid var(--green);background:#f5f8f3;border-radius:4px}
 .phone-handoff ol{margin:.35rem 0;padding-inline-start:1.4rem}.phone-handoff li+li{margin-top:.2rem}
+.phone-handoff .guide p+p,.phone-handoff ol+p{margin-top:.55rem}#phoneHandoffConflict{padding:.35rem .5rem;background:var(--sand);border-radius:6px;color:#77401d}
 .phone-handoff code{overflow-wrap:anywhere;user-select:all}
 @media(max-width:650px){.phone-handoff summary{min-height:44px;padding-block:.6rem}}
 #historySyncBar{margin-top:.5rem}#checkHistory{font-size:.82rem}
@@ -60,11 +61,16 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div>
 <details id="phoneHandoff" class="phone-handoff" hidden><summary>怎样在手机上看这段对话？</summary><div class="guide">
-<p>在电脑客户端操作。这个网页不显示设备状态，也不能给手机授权。</p>
-<ol><li>在「查找会话」中选择 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。同名时核对完整编号：<code id="phoneHandoffId"></code>。</li>
-<li>打开「手机与设备」，在对应手机旁选择「查看或撤回文字记录共享」。看清预览后，再选「允许查看这段文字」。如果只有设置检查、没有此入口，当前启动不能共享。</li>
-<li>手机需主动点开查看；需要提前停止时，在电脑同一处选「撤回只读共享」。</li></ol>
+<p>先在电脑客户端核对。此网页不检查设备状态、开启连接或授予权限。</p>
+<p>在「查找会话」中定位 <strong id="phoneHandoffTitle" class="wrap" dir="auto"></strong>。完整编号：<code id="phoneHandoffId"></code>（尾号 <code id="phoneHandoffTail"></code>）。</p>
+<p id="phoneHandoffConflict" role="status" hidden>已载入的列表里有同名会话。即使核对了编号，首次共享状态也可能被拒绝；不要选择其他会话。</p>
+<p id="phoneSetupScope" class="meta">普通安装默认不开通手机历史。若只有「手机续聊设置检查」，当前启动不能共享历史文字。</p>
+<p id="phoneDirectScope"><strong>仅在已单独开启文字共享的本机测试入口：</strong>以下不是实体手机入口。</p>
+<ol id="phoneDirectSteps"><li>打开「手机与设备」，核对已配对的那台设备。如尚未共享本会话状态，先选「共享当前对话状态」。这一步不会共享文字或允许发送。</li>
+<li>再选「查看或撤回文字记录共享」，核对原文后单独确认「允许查看这段文字」。</li>
+<li>在已配对的测试页面主动点开查看；可在电脑选择「撤回只读共享」提前停止。</li></ol>
 <p class="meta">只查看电脑确认的那一份文字，最多 6 条，最长 2 分钟。后来的消息不会自动加入。允许查看不等于允许发送，也不包含附件、记忆或模型上下文。</p>
+<p id="phonePilotScope"><strong>另一个连接状态试点：</strong>「共享手机连接状态」或「连接状态已共享」只代表该项状态权限，手机仍不能查看历史文字。即使看到「仅本机预览」，文字也留在电脑。</p>
 </div></details></div>
 <section id="taskLinkRecoveryTray" class="proposal-tray" aria-labelledby="taskLinkRecoveryTitle" hidden>
 <h3 id="taskLinkRecoveryTitle" tabindex="-1">待核对的任务关联 <span id="taskLinkRecoveryCount" class="meta"></span></h3>
@@ -1144,6 +1150,14 @@ function syncPhoneHandoff(){
  const title=row&&panel.open?threadTitle(row):'',id=row&&panel.open?active:'';
  if($('phoneHandoffTitle').textContent!==title)$('phoneHandoffTitle').textContent=title;
  if($('phoneHandoffId').textContent!==id)$('phoneHandoffId').textContent=id;
+ const tail=id.slice(-8);
+ if($('phoneHandoffTail').textContent!==tail)$('phoneHandoffTail').textContent=tail;
+ // The existing desktop direct status check uses SQLite NOCASE, not the
+ // finder's NFKC search. Only warn about known collisions, not readiness.
+ const asciiFold=value=>String(value).replace(/[A-Z]/g,ch=>ch.toLowerCase());
+ const conflict=!!id&&typeof row.title==='string'&&state.threads.some(t=>idOf(t)!==id&&
+  typeof t.title==='string'&&asciiFold(t.title)===asciiFold(row.title));
+ $('phoneHandoffConflict').hidden=!conflict;
 }
 $('phoneHandoff').ontoggle=syncPhoneHandoff;
 // Search controls do not steal global browser finding shortcuts or IME

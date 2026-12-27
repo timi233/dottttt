@@ -13,14 +13,17 @@ from mobile_readonly_protocol import MobileWireReply, TrustedMobileEndpoint, _fe
 MAX_ASSET_WIRE = 12_288  # One bounded TLS write, including the HTTP envelope.
 _MAX_BODY = 10_240
 _MARKER = b'data-enrolled-origin=""'
+_READINESS_MARKER = b'data-enrolled-readiness="off"'
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
 _META = frozenset(("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
 _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
-     "bc6661459de57987d9547b54fddd80b3b097f5d527a1f38d8beaa961e9ac46f1", "navigate", "document"),
+     "79457f08943d89176754ade8dc3e8f2225272e199a4011d8835e6335938df3a7", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "8e940ad8cae25cea79478c8fd824ae6324c373586a4ce2873187ca041ec8a379", "cors", "script"),
+     "06268ed2225204f07a5f015967feaaff9f7b3dff08a54ef12b387b637e8aaf39", "cors", "script"),
+    (Action.ENROLLED_PAIR_READINESS, "mobile_enrolled_conversation_readiness.mjs", "text/javascript",
+     "22a908c00d3f83eabf985e6ba693a5bf088bb1d76bb104de5d69d94a2c093a2e", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
      "6fb1a67bb9ce4282b1be6ea0d6dab2c37394c06a5f1a773aef4b7a6c32d4f64e", "cors", "script"),
     (Action.ENROLLED_PAIR_STYLE, "mobile_first_party_pair.css", "text/css",
@@ -49,10 +52,10 @@ def _read_reviewed(path, digest):
     return body
 
 
-def _load_pairing_assets(endpoint):
+def _load_pairing_assets(endpoint, *, readiness_confirmed=False):
     # Only the native verified endpoint supplies the HTTPS origin. No caller
     # can add paths or bytes; the reviewed resources stay in RAM for this run.
-    if type(endpoint) is not TrustedMobileEndpoint:
+    if type(endpoint) is not TrustedMobileEndpoint or type(readiness_confirmed) is not bool:
         return None
     try:
         current = {}
@@ -60,9 +63,11 @@ def _load_pairing_assets(endpoint):
         for action, name, mime, digest, mode, dest in _ASSET_SPECS:
             body = _read_reviewed(root / name, digest)
             if action is Action.ENROLLED_PAIR_PAGE:
-                if body.count(_MARKER) != 1:
+                if body.count(_MARKER) != 1 or body.count(_READINESS_MARKER) != 1:
                     return None
                 body = body.replace(_MARKER, b'data-enrolled-origin="' + endpoint.origin.encode("ascii") + b'"')
+                if readiness_confirmed:
+                    body = body.replace(_READINESS_MARKER, b'data-enrolled-readiness="on"')
             if len(body) > _MAX_BODY:
                 return None
             reply = MobileWireReply(200, (

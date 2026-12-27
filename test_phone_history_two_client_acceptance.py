@@ -5,9 +5,12 @@ external provider, network interface or installed release is exercised here.
 """
 from http.client import HTTPSConnection
 from contextlib import closing
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import ssl
+from subprocess import run
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
@@ -36,6 +39,21 @@ OTHER = "同名的另一个会话只在电脑出现。"
 
 @unittest.skipUnless(_OPENSSL, "needs installed OpenSSL for disposable loopback TLS")
 class PhoneHistoryTwoClientAcceptance(unittest.TestCase):
+    def private_directory(self, fixture, path):
+        """Apply the existing native disposable NTFS fixture policy, not a bypass."""
+        self.assertTrue(path.is_relative_to(fixture) and path != fixture)
+        self.assertFalse(path.exists())
+        path.mkdir(mode=0o700)
+        if os.name == "nt":
+            from mobile_windows_private_acl import _Native, verify_private_mobile_directory
+            account = "*" + _Native().user_sid()
+            tool = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+            for args in (("/setowner", account), ("/grant:r", account + ":(OI)(CI)F"),
+                         ("/inheritance:r",)):
+                result = run([str(tool), str(path), *args], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, "disposable history fixture ACL setup failed")
+            self.assertTrue(verify_private_mobile_directory(path))
+
     def desktop(self, service, path, data=None):
         status, receipt = request(service.server_port, path, data)
         self.assertEqual(status, 200)
@@ -76,7 +94,9 @@ class PhoneHistoryTwoClientAcceptance(unittest.TestCase):
         cert, key = _certificate(folder)
         key.chmod(0o600)
         self.trust = ssl.create_default_context(cafile=str(cert))
-        db = folder / "app.sqlite"
+        workspace = folder / "workspace"
+        self.private_directory(folder, workspace)
+        db = workspace / "app.sqlite"
         title = {"title": "路线（合成）"}
         reviewed = ("准备：北门。", "集合：九点。", "已确认日期。")
         with running_httpd(db) as service:
@@ -85,12 +105,27 @@ class PhoneHistoryTwoClientAcceptance(unittest.TestCase):
             for text in (EARLY, *reviewed):
                 self.add_turn(service, chosen, text)
 
+        # The trusted bootstrap is called first for the workspace, then for the
+        # separately derived credential directory. Prepare both actual private
+        # directories in the disposable fixture before passing the verifier.
+        identity = sha256(os.fsencode(os.path.normcase(str(db.resolve(strict=True))))).hexdigest()
+        mobile = workspace / (".dot-mobile-" + identity[:24])
+        self.private_directory(folder, mobile)
+
+        def verify_directory(path):
+            if path not in (workspace, mobile):
+                return False
+            if os.name == "nt":
+                from mobile_windows_private_acl import verify_private_mobile_directory
+                return verify_private_mobile_directory(path)
+            return path.is_dir() and not path.is_symlink()
+
         # A local HTTP recorder, not an inference engine, makes the desktop's
         # *new* reply distinguishable from known-safe fixed offline receipts.
         with _synthetic_provider(lambda _: 200, answer=lambda _: GENERATED) as (port, captured):
             owners = []
             config = DesktopMobileLoopback(chosen, cert, key, owners.append,
-                                          verify_private_directory=lambda p: p == folder,
+                                          verify_private_directory=verify_directory,
                                           enable_history_view=True)
             with running_httpd(db, model="fixture", model_url=f"http://127.0.0.1:{port}/v1/chat/completions",
                                mobile_loopback=config) as service:

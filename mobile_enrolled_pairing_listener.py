@@ -245,15 +245,20 @@ class _EnrolledPairingListener:
 
 def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=None, pairing=None, fixed_port=None,
                                   trusted_name_binding=None, probe_tls=None, expected_server_leaf_sha256=None,
-                                  expected_server_issuer_sha256=None, presenter_confirmed=False):
+                                  expected_server_issuer_sha256=None, presenter_confirmed=False,
+                                  readiness_confirmed=False):
     """Transfer exclusive control of preflighted listener and unused pairing.
 
     Before positive preflight, refusal leaves the supplied listener untouched.
     Once the native pairing attaches, start failure also closes the transferred
     assets. No native TLS assets or socket are created here. The fixed
-    pairing-only static assets require separate presenter_confirmed=True.
+    reviewed static assets require presenter_confirmed=True; a separate
+    readiness_confirmed=True enables just the explicit metadata check, never
+    history, SEND or automatic scope sharing.
     """
-    if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool or sys.platform != "linux"
+    if (enabled is not True or confirmed is not True or type(presenter_confirmed) is not bool
+            or type(readiness_confirmed) is not bool or (readiness_confirmed and not presenter_confirmed)
+            or sys.platform != "linux"
             or type(pairing) is not _EnrolledPairing or pairing._pid != os.getpid()
             or not _exact_phone_sni(pairing._listener)):
         return None
@@ -267,7 +272,8 @@ def open_enrolled_pairing_listener(*, enabled=False, confirmed=False, listener=N
         identity = _socket_snapshot(listener, fixed_port)
         if identity is None:
             return None
-        assets = _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS
+        assets = (_load_pairing_assets(pairing.endpoint, readiness_confirmed=True) if readiness_confirmed
+                  else _load_pairing_assets(pairing.endpoint) if presenter_confirmed else _NO_ASSETS)
         if assets is None:
             return None
         host = _EnrolledPairingListener(listener, pairing, fixed_port, identity, assets)

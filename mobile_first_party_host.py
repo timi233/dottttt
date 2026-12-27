@@ -127,17 +127,53 @@ class _Grant:
 # Even a verified ordinary user line requires explicit review by the owner.
 _ROW_QUERY = """
  SELECT m.rowid,m.id,m.role,m.text,o.id,o.user_message_id,o.assistant_message_id
- FROM assistant_messages m JOIN assistant_turn_operations o
+ FROM {schema}assistant_messages m JOIN {schema}assistant_turn_operations o
    ON (o.user_message_id=m.id OR o.assistant_message_id=m.id)
  WHERE m.thread_id=? AND o.thread_id=m.thread_id AND o.state='complete'
-   AND NOT EXISTS (SELECT 1 FROM assistant_mobile_turn_origins a WHERE a.operation_id=o.id)
-   AND NOT EXISTS (SELECT 1 FROM assistant_native_turn_origins a WHERE a.operation_id=o.id)
+   AND NOT EXISTS (SELECT 1 FROM {schema}assistant_mobile_turn_origins a WHERE a.operation_id=o.id)
+   AND NOT EXISTS (SELECT 1 FROM {schema}assistant_native_turn_origins a WHERE a.operation_id=o.id)
    AND ((m.role='user' AND o.user_message_id=m.id) OR
         (m.role='assistant' AND o.assistant_message_id=m.id AND m.text=?))
    AND typeof(m.text)='text' AND length(CAST(m.text AS BLOB)) BETWEEN 1 AND ?
    AND length(m.text) BETWEEN 1 AND ? AND length(m.id)=32 AND length(o.id)=36
    AND m.rowid IN ({indices}) ORDER BY m.rowid
 """
+
+
+def _reviewed_history_rows(app, thread, *, selected=None, joined_app=False):
+    """Shared bounded exact-source allowlist, only within a caller's live app reservation.
+
+    The schema selector is internal only: joined_app means the existing
+    independently pinned enrollment transaction. No DB path/source/limit is
+    chosen by wire data. This routine grants or releases no content.
+    """
+    schema = "app." if joined_app is True else ""
+    if selected is None:
+        positions = tuple(r[0] for r in app.execute(
+            f"SELECT rowid FROM {schema}assistant_messages WHERE thread_id=? ORDER BY rowid DESC LIMIT ?",
+            (thread, HISTORY_ROWS)))
+    else:
+        positions = tuple(r[0] for r in selected)
+    if len(positions) > HISTORY_ROWS:
+        return None
+    rows = []
+    if positions:
+        sql = _ROW_QUERY.format(indices=",".join("?" for _ in positions), schema=schema)
+        for pos, ident, role, text, op, user, assistant in app.execute(
+                sql, (thread, OFFLINE, _MAX_BYTES, HISTORY_CHARS, *positions)):
+            if (not _ID.fullmatch(ident) or not TURN_ID.fullmatch(op)
+                    or not _ID.fullmatch(user) or not _ID.fullmatch(assistant)
+                    or not text.strip() or any(c not in "\n\t" and category(c) in
+                                               ("Cc", "Cf", "Cs") for c in text)):
+                continue
+            rows.append((pos, ident, op, HistoryLine(role, text)))
+    return tuple(rows) if len(rows) <= HISTORY_ROWS else None
+
+
+def _history_refs(rows):
+    # Retain IDs and content digests, never the owner-readable transcript.
+    return tuple((pos, ident, op, line.role, sha256(line.text.encode("utf-8")).digest())
+                 for pos, ident, op, line in rows)
 
 
 class HistoryViewControls:
@@ -213,30 +249,9 @@ class HistoryViewControls:
     def _rows(self, app, *, selected=None):
         if self._thread_stamp(app) != self._stamp:
             return None
-        if selected is None:
-            positions = tuple(r[0] for r in app.execute(
-                "SELECT rowid FROM assistant_messages WHERE thread_id=? ORDER BY rowid DESC LIMIT ?",
-                (self._thread_id, HISTORY_ROWS)))
-        else:
-            positions = tuple(r[0] for r in selected)
-        rows = []
-        if positions:
-            sql = _ROW_QUERY.format(indices=",".join("?" for _ in positions))
-            for pos, ident, role, text, op, user, assistant in app.execute(
-                    sql, (self._thread_id, OFFLINE, _MAX_BYTES, HISTORY_CHARS, *positions)):
-                if (not _ID.fullmatch(ident) or not TURN_ID.fullmatch(op)
-                        or not _ID.fullmatch(user) or not _ID.fullmatch(assistant)
-                        or not text.strip() or any(c not in "\n\t" and category(c) in
-                                                   ("Cc", "Cf", "Cs") for c in text)):
-                    continue
-                rows.append((pos, ident, op, HistoryLine(role, text)))
-        return tuple(rows) if len(rows) <= HISTORY_ROWS else None
+        return _reviewed_history_rows(app, self._thread_id, selected=selected)
 
-    @staticmethod
-    def _refs(rows):
-        # Retain IDs and content digests, never the owner-readable transcript.
-        return tuple((pos, ident, op, line.role, sha256(line.text.encode("utf-8")).digest())
-                     for pos, ident, op, line in rows)
+    _refs = staticmethod(_history_refs)
 
     def _device(self, db, now, *, phone=None, session=None):
         where, value = ("d.device_id", phone.device_id) if phone is not None else ("d.session_digest", session)
