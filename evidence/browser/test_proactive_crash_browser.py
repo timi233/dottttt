@@ -417,7 +417,8 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             assert_cards(alert_rows(native), new_alerts)
 
             failure, _ = alert_link(page, FIRST, interrupted, False)
-            read = {"id": "task:" + interrupted, "dismiss": True}
+            read = {"id": "task:" + interrupted, "dismiss": True,
+                    "epoch": native.request(BASE)["memory_create_epoch"]}
             committed = []
 
             def lose_response(route):
@@ -478,7 +479,8 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
         assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
 
         card, _ = alert_link(page, THIRD, fresh, True)
-        read = {"id": "task:" + fresh, "dismiss": True}
+        read = {"id": "task:" + fresh, "dismiss": True,
+                "epoch": native.request(BASE)["memory_create_epoch"]}
         with page.expect_response(lambda r: r.request.method == "POST" and r.url == origin + ALERTS) as ack:
             card.get_by_role("button", name="标为已读", exact=True).click()
         assert ack.value.request.post_data_json == read

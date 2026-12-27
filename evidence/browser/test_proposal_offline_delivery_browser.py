@@ -263,7 +263,8 @@ class OfflineProposalDelivery(TestCase):
             self.assertEqual(writes, [])
             card.get_by_role("button", name="标为已读", exact=True).click()
             expect(page.locator("#alertCount")).to_have_text("(1)")
-            self.assertEqual(writes, [{"id": alerts[i]["id"], "dismiss": True}])
+            self.assertEqual(writes, [{"id": alerts[i]["id"], "dismiss": True,
+                                       "epoch": local.request(BASE)["memory_create_epoch"]}])
             self.assertEqual([r["reminder_id"] for r in local.request(BASE)["alerts"]], [right])
             self.assertEqual(local.request(BASE)["actions"], [draft])
 

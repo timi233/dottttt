@@ -714,7 +714,13 @@ class AssistantAPI:
                                   request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "cancel"} and p["cancel"] is True:
                 return result(s.cancel_reminder(field(p, "id", 128)))
-        if path == ROOT + "/alerts" and set(p) == {"id", "dismiss"} and p["dismiss"] is True:
+        if (path == ROOT + "/alerts" and set(p) in ({"id", "dismiss"}, {"id", "dismiss", "epoch"})
+                and p["dismiss"] is True):
+            # Scoped Web selections may outlive a service restart/restore.
+            # Keep the legacy local-client shape, but never execute an
+            # explicitly epoch-bound dismissal in another service lifetime.
+            if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                raise ValueError("本机服务已变化，未标记通知已读。请刷新后重新选择。")
             key = field(p, "id", 128)
             if key.startswith("watch:") and self.file_watch is not None:
                 return result(self.file_watch.dismiss(key))

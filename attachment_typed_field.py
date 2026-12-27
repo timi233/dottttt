@@ -459,6 +459,61 @@ def check_mixed_count(request, originals, *, sealed_manifest):
     ]))
 
 
+def check_mixed_numeric(request, originals, *, sealed_manifest):
+    """Rank raw decimal field values, not guessed currencies or economic suitability."""
+    from attachment_numeric_comparison import NumericComparison, _quantity
+
+    if type(request) is not NumericComparison or type(request.highest) is not bool:
+        return FieldCheck("unavailable", "")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    if len({s.format for s in sources}) < 2 or request.source_count not in (None, len(sources)):
+        return FieldCheck("unavailable", "")
+    issues, confirmed = _scan_field(request.field, sources, allow_typed=True,
+                                    locate_ambiguity=True, location_limit=4)
+    if any(kind == "unsupported" for kind, _ in issues):
+        return FieldCheck("unsupported", "")
+    problems = [message for _, message in issues]
+    if len({s.sha256 for s in sources}) != len(sources):
+        problems.append("有原件内容完全相同，请核对是否重复提交。")
+    records = []
+    for value, where, (slot, _), kind in confirmed:
+        # The numeric cell must itself have a plain signed decimal literal.
+        # Never infer its units from a style, a neighbouring field or a date.
+        parsed = (_quantity(value) if kind == "text" or
+                  kind == "number" and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", value) else None)
+        if parsed is None:
+            problems.append(where + "：数值或单位格式不支持。")
+            continue
+        number, units = parsed
+        # Identical dollar/yen symbols may represent different currencies.
+        if units[0] in ("$", "¥", "￥"):
+            problems.append(where + "：币种标记有歧义，请先明确原文币种。")
+            continue
+        records.append((number, units, where, value, slot))
+    if len({units for _, units, _, _, _ in records}) > 1:
+        problems.append("单位不一致；不换算，也不补全未标注的单位或币种。")
+    if problems:
+        return FieldCheck("numeric-compare", "\n".join(["未比较数值：整批原件不满足条件，不显示部分值或排名。",
+                                                        *problems, "未调用模型。"]))
+    records.sort(key=lambda record: record[0], reverse=request.highest)
+    winners = [r for r in records if r[0] == records[0][0]]
+    edge = "最高" if request.highest else "最低"
+    tie = f"（并列 {len(winners)} 份）" if len(winners) > 1 else ""
+    best = "；".join(_label(sources[slot-1]) for _, _, _, _, slot in winners)
+    order = "从高到低" if request.highest else "从低到高"
+    scope = "全部原文均未标注单位。" if records[0][1] == (None, None) else ""
+    return FieldCheck("numeric-compare", "\n".join([
+        f"「{request.field}」{edge}原文数值{tie}：{best}。",
+        f"已核对 {len(sources)} 份原件，按{order}列出原文。{scope}",
+        *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value, _ in records),
+        "仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。",
+    ]))
+
+
 def check_typed_fields(fields, originals, *, sealed_manifest):
     """One ordered report for 2–8 exact fields across the same mixed batch.
 

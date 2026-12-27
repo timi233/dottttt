@@ -40,7 +40,7 @@ const releaseGate=()=>{
   segment('let firstOfflinePending=null;', 'const firstRoute='),
   segment('function firstOfflineBlocked(){', 'function paintFirstOffline('),
   segment('function moveChatComposer(', 'function validResume('),
-  segment('function canOpenNewDraft(', 'function drawThreads('),
+  segment('let failedHistory=null;', 'function drawThreads('),
   segment('function showSavedTurn(', 'const decision='),
   segment('function clearSeparateText(', "$('applyOffset').onclick"),
  ].join('\n');

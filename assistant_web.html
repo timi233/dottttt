@@ -609,7 +609,11 @@ function moveChatComposer(thread,bindNew=false){
 }
 function chatFileHelp(files){
  if(!files.length)return '支持普通正文 .docx、.xlsx 和 UTF-8 文本。';
- if(mixedFieldFiles(files))return '可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
+ if(mixedFieldFiles(files)){
+  const hint='可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
+  // Word + TXT also has the established labelled-version comparison path.
+  return hint+(files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
+ }
  if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
   return '可以分次添加。若要两份可独立下载的 Word，输入：生成两份 Word：核对「负责人」。';
  if(!files.some(f=>/\.docx$/i.test(f.name)))return '可以分次添加。文件只在本页待发，确认后一起处理。';
@@ -742,6 +746,10 @@ async function submitChatFiles(retry=false){
  if(!retry&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw))){
   draft.note='请用一行说明希望一起处理这些附件的什么内容。';renderChatFiles();$('prompt').focus();return;
  }
+ // Uploading originals doesn't create conversation messages. If a selected
+ // transcript hasn't arrived yet, this send will obsolete its old read
+ // revision; remember to resume that read in the same workspace afterward.
+ const missingHistory=!messageKey,historyEpoch=state.memory_create_epoch;
  sending=true;fileWork=draft;++historyVersion;
  draft.note=retry?'正在核对并继续同一附件任务…':'正在读取并核对本次文件…';
  proposalHint();say('');draw();paintTracked();
@@ -777,7 +785,13 @@ async function submitChatFiles(retry=false){
    '还未提交。未能读取或核对本次文件，请移除有问题的文件再试。';
  }finally{
   sending=false;fileWork=null;draw();paintTracked();
-  if(active===thread)void loadLinkedTasks(thread);
+  if(active===thread){
+   void loadLinkedTasks(thread);
+   if(missingHistory&&!messageKey&&historyEpoch===state.memory_create_epoch&&isTaskId(historyEpoch)){
+    failedHistory={id:thread,rev:historyVersion,epoch:historyEpoch};
+    void recoverHistory();
+   }
+  }
  }
 }
 $('chatRetryFiles').onclick=()=>{if(!$('chatRetryFiles').disabled)void submitChatFiles(true)};
@@ -1141,8 +1155,9 @@ const transientRead=e=>!e.status||e.status>=500;
 async function recoverHistory(){
  const retry=failedHistory;
  if(!retry||retry.reading||sending||threadBusy)return;
- const {id,rev}=retry;
+ const {id,rev,epoch}=retry;
  const current=()=>retry===failedHistory&&rev===historyVersion&&active===id&&!messageKey&&
+  epoch===state.memory_create_epoch&&
   state.threads.some(t=>idOf(t)===id);
  if(!current())return;
  retry.reading=true;
@@ -1150,10 +1165,15 @@ async function recoverHistory(){
  try{
   const d=await api('/threads/'+id,undefined,controller.signal);
   if(!current())return;
-  if(!Array.isArray(d?.messages)||!d.messages.every(m=>m?.thread_id===id))return;
-  failedHistory=null;msgList(d.messages,true);
+  if(!Array.isArray(d?.messages)||!d.messages.every(m=>m?.thread_id===id)){
+   $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));return;
+  }
+  failedHistory=null;msgList(d.messages,true,epoch);
  }catch(e){
-  if(current()&&!transientRead(e))failedHistory=null;
+  if(current()){
+   $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
+   if(!transientRead(e))failedHistory=null;
+  }
  }finally{clearTimeout(deadline);retry.reading=false}
 }
 function canOpenNewDraft(){
@@ -1201,7 +1221,7 @@ async function select(id,focus=false,source=null){
  }catch(e){
   if(rev!==historyVersion||active!==id)return;
   $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
-  if(!source&&isTaskId(id)&&transientRead(e))failedHistory={id,rev};
+  if(!source&&isTaskId(id)&&transientRead(e))failedHistory={id,rev,epoch:readEpoch};
   else say(e.message);
  }
 }
@@ -1327,13 +1347,19 @@ function records(id,rows,empty,build){
  if(!rows.length){list.append(tag('li',empty,'meta'));return}
  for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
 }
-async function dismissAlert(id){
- const lock='alerts:'+id;
- if(!id||pending.has(lock)||!state.alerts.some(row=>row.id===id))return;
+const staleAlertRead='本机服务已变化，原已读请求不能确认当前通知；请核对当前未读列表。';
+async function dismissAlert(target,epoch){
+ const id=target?.id,lock='alerts:'+id;
+ const current=()=>isTaskId(epoch)&&state.memory_create_epoch===epoch;
+ const matches=state.alerts.filter(row=>row.id===id);
+ if(!id||!current()||pending.has(lock)||target.state!=='unread'||matches.length!==1||
+    Object.keys(matches[0]).length!==Object.keys(target).length||
+    !Object.keys(target).every(key=>matches[0][key]===target[key]))return;
  pending.add(lock);
  try{
   let confirmed=false;
-  try{confirmed=(await api('/alerts',{id,dismiss:true}))?.ok===true}catch{/* Reconcile by reading, never resend. */}
+  try{confirmed=(await actionRequest('/alerts',{id,dismiss:true,epoch}))?.ok===true}catch{/* Reconcile by reading, never resend. */}
+  if(!current()){say(staleAlertRead);return}
   if(confirmed){
    // The write succeeded even if the following list refresh is unavailable.
    state.alerts=state.alerts.filter(row=>row.id!==id);
@@ -1344,9 +1370,13 @@ async function dismissAlert(id){
   // refresh() invalidates older snapshots immediately, before its first await.
   const update=refresh(),revision=version;
   try{
-   await update;
-   if(!confirmed&&revision===version&&$('notice').textContent===message)
-    say(message+(state.alerts.some(r=>r.id===id)?'这条通知仍在未读列表中。':'这条通知已不在未读列表中。'));
+   const observed=await update;
+   if(revision===version&&$('notice').textContent===message){
+    if(!current())say(staleAlertRead);
+    else if(!confirmed&&observed?.memory_create_epoch===epoch&&Array.isArray(observed.alerts)&&
+            observed.alerts.every(r=>r&&typeof r.id==='string'&&r.state==='unread'))
+     say(message+(observed.alerts.some(r=>r.id===id)?'这条通知仍在未读列表中。':'这条通知已不在未读列表中。'));
+   }
   }catch{
    if(revision===version&&$('notice').textContent===message)say(message+' 其他变化暂未核对。');
   }
@@ -2291,12 +2321,12 @@ async function openAlertRecord(notice,target,kind){
 }
 function drawAlerts(rows,rule){
  const list=$('alerts'),focused=list.contains(document.activeElement)?document.activeElement:null;
- const cards=new Map();
+ const epoch=state.memory_create_epoch,cards=new Map();
  for(const r of rows){
   const watching=r.kind==='file-watch'&&rule&&rule.rule_id===r.rule_id;
   const followup=alertFollowup(r,state.followups);
   const plan=alertReminderPlan(r,state.reminders,state.followups);
-  const key=JSON.stringify([r,watching?rule:null,followup?.id??null,plan?.id??null]);
+  const key=JSON.stringify([epoch,r,watching?rule:null,followup?.id??null,plan?.id??null]);
   let li=alertCards.get(key);
   if(!li){
    li=tag('li',null,'record');
@@ -2311,7 +2341,7 @@ function drawAlerts(rows,rule){
    if(followup)row.append(btn('查看跟进',()=>openAlertRecord(r,followup,'followup')));
    if(plan)row.append(btn('查看提醒计划',()=>openAlertRecord(r,plan,'reminder')));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
-   row.append(btn('标为已读',()=>dismissAlert(r.id)));li.append(row);
+   row.append(btn('标为已读',()=>dismissAlert(r,epoch)));li.append(row);
   }
   cards.set(key,li);
  }

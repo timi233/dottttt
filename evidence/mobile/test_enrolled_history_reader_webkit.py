@@ -15,6 +15,7 @@ from evidence.mobile import test_enrolled_readiness_presenter_webkit as fixture
 from evidence.mobile.run_webkit_relay_draft import bind
 from mobile_readonly_protocol import CLAIM_ROUTE, REDEEM_ROUTE
 from mobile_enrolled_pairing import CONFIRM_ROUTE
+from mobile_enrolled_phone_request import PhoneRequestAction
 
 BOOT="/api/mobile/enrolled/history/bootstrap"
 READ="/api/mobile/enrolled/history/read"
@@ -34,6 +35,84 @@ class EnrolledHistory(unittest.TestCase):
         self.listener_handle=self.open_listener(presenter_confirmed=True,history_confirmed=True)
         self.assertIsNotNone(self.listener_handle)
         self.addCleanup(self.listener_handle.close)
+
+    def test_read_entry_load_failure_preserves_single_use_invite(self):
+        # Cause one real reviewed history-script GET to fail at the private
+        # TLS host (no fake JS response). Preserve the unused invite and
+        # reopen the actual page on the same enrolled browser.
+        serve, before = self.listener_handle._serve_asset, self.pairer._reply
+        dropped, posts, lock = [], [], Lock()
+        fault = [True]
+        def asset(conn,target,headers,deadline):
+            if target == PhoneRequestAction.ENROLLED_PAIR_HISTORY.value and fault[0]:
+                with lock: dropped.append(target)
+                return
+            return serve(conn,target,headers,deadline)
+        def observe(**request):
+            with lock: posts.append(request["raw_target"])
+            return before(**request)
+        def recorded():
+            with lock: return list(posts)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.listener_handle, "_serve_asset", new=asset))
+            stack.enter_context(patch.object(self.pairer, "_reply", new=observe))
+            b=fixture.EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                                   self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568)
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.navigate(self.listener_handle.pairing_page())
+            for _ in range(50):
+                b.spin(.1)
+                if dropped: break
+            self.assertTrue(dropped)
+            b.expect("document.readyState==='complete'","actual page settled after asset loss")
+            self.assertGreater(b.auths,0)
+            b.spin(.5)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start")
+            b.spin(.45)
+            self.assertEqual(recorded(),[],"read entry unavailable but one-use invitation sent")
+            b.expect("document.querySelector('#start').disabled&&"
+                     "document.querySelector('#invitation').disabled&&"
+                     "document.querySelector('#status').textContent.includes('刷新')",
+                     "must explain failed load before enabling claim")
+            self.assertIsNone(self.owner.phone())
+
+            fault[0]=False
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            bind(wk,"webkit_web_view_reload",None,c_void_p)(b.view)
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length",
+                     "same mTLS page becomes usable after refresh")
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start")
+            b.expect("!document.querySelector('#compare').hidden","original unused invitation works")
+            shown=self.pairer.pending_comparison()
+            self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem")
+            b.expect("!document.querySelector('#enrolled-history').hidden","history entry initialized")
+            self.assertEqual(recorded(),[CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE])
+            # No extra permission or automatic read on successful recovery.
+            b.activate("#history-action")
+            b.expect(STATUS+".textContent.includes('未能确认')&&"+ITEM+".hidden","pair alone does not read")
+            self.wall[0]=int(time())
+            result=AssistantAPI(self.assistant).handle("POST",ROOT+"/threads/"+self.selected["id"]+"/turns",
+                {"id":str(uuid4()),"text":TEXT})
+            self.assertEqual(result["turn"]["state"],"complete")
+            scope=self.select(duration=40)
+            review=self.owner.history_review(scope)
+            self.assertIsNotNone(review)
+            history=self.owner.grant_history(review,confirmed=True)
+            self.assertIsNotNone(history)
+            expected=[self.assistant.history(t["id"]) for t in (self.selected,self.other)]
+            b.spin(.25);self.assertEqual(recorded().count(READ),0)
+            b.activate("#history-action")
+            b.expect("!"+ITEM+".hidden&&"+ITEM+".querySelector('li p')?.textContent==="+json.dumps(TEXT),
+                     "actual separately approved same-conversation read")
+            self.assertTrue(self.owner.revoke_history(history,confirmed=True))
+            b.expect(ITEM+".hidden&&!"+ITEM+".textContent","actual revoke scrubs history")
+            self.assertEqual(recorded().count(READ),1)
+            self.assertEqual(set(recorded()),{CLAIM_ROUTE,REDEEM_ROUTE,CONFIRM_ROUTE,BOOT,READ})
+            self.assertEqual([self.assistant.history(t["id"]) for t in (self.selected,self.other)],expected)
 
     def test_long_reader_revoke_recovers_action_without_moving_other_focus(self):
         # A long reviewed snapshot on a small phone is scrolled with real

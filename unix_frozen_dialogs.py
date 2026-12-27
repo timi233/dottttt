@@ -44,6 +44,30 @@ def show_startup_error(kind="startup", *, linux_recovery_help=False):
     return _show(title, advice) is True
 
 
+def _bind_read_only_keys(reader, cancel):
+    # Both path/detail readers are disabled Text widgets. Their class would
+    # otherwise skip them during focus traversal or consume reading keys.
+    # Explicit navigation never changes the displayed path/advice or approves.
+    reader.configure(takefocus=True)
+
+    def reader_key(event):
+        if event.keysym in ("Prior", "Next"):
+            reader.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
+        elif event.keysym in ("Home", "End"):
+            reader.yview_moveto(0 if event.keysym == "Home" else 1)
+        else:
+            backwards = event.keysym == "ISO_Left_Tab" or event.state & 1
+            (reader.tk_focusPrev() if backwards else reader.tk_focusNext()).focus_set()
+        return "break"
+
+    for key in ("<Prior>", "<Next>", "<Home>", "<End>", "<Tab>", "<Shift-Tab>"):
+        reader.bind(key, reader_key)
+    if reader.tk.call("tk", "windowingsystem") == "x11":
+        reader.bind("<ISO_Left_Tab>", reader_key)
+    reader.bind("<Return>", cancel)
+    reader.bind("<Escape>", cancel)
+
+
 def _show(title, message, footnote="", *, location=None):
     # This module is imported by the frozen entry; loading it never starts Tk.
     try:
@@ -123,6 +147,8 @@ def _show(title, message, footnote="", *, location=None):
         root.protocol("WM_DELETE_WINDOW", finish)
         root.bind("<Escape>", on_escape)
         root.bind("<Return>", on_return)
+        if first_run:
+            _bind_read_only_keys(path_view, on_escape)
         root.update_idletasks()
         height = root.winfo_reqheight()
         available = max(1, screen_h - 48)  # Leave room for the window decorations.
@@ -155,23 +181,7 @@ def _show(title, message, footnote="", *, location=None):
                 reader.insert("end", location, "path")
                 reader.insert("end", "\n\n" + footnote)
             reader.configure(state="disabled")
-            # Class bindings for Text can consume traversal/Return. Let users
-            # read with the keyboard, then leave the reader without confirming.
-            def reader_key(event):
-                if event.keysym in ("Prior", "Next"):
-                    reader.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
-                elif event.keysym in ("Home", "End"):
-                    reader.yview_moveto(0 if event.keysym == "Home" else 1)
-                else:
-                    backwards = event.keysym == "ISO_Left_Tab" or event.state & 1
-                    (reader.tk_focusPrev() if backwards else reader.tk_focusNext()).focus_set()
-                return "break"
-
-            for key in ("<Prior>", "<Next>", "<Home>", "<End>", "<Tab>", "<Shift-Tab>"):
-                reader.bind(key, reader_key)
-            if root.tk.call("tk", "windowingsystem") == "x11":
-                reader.bind("<ISO_Left_Tab>", reader_key)
-            reader.bind("<Return>", on_return)
+            _bind_read_only_keys(reader, on_escape)
             height = available
         left, top = max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 3)
         root.geometry(f"{width}x{height}+{left}+{top}")

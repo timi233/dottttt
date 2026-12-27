@@ -1716,6 +1716,7 @@ class AssistantWindow:
         self.attachment_history_open = False
         self._attachment_results_only = False
         self.attachment_card_revision = 0
+        self._attachment_card_context = None
         self.attachment_word_context = None
         self.attachment_word_dialog = False
         self.attachment_table_context = None
@@ -2604,22 +2605,40 @@ class AssistantWindow:
         self.run(key, lambda: _read_word_table_source(self.api, thread, task, detail, citation), show,
                  on_error=fail)
 
-    def _check_visible_attachment_table(self):
-        # A current task-link may still say complete after a damaged original
-        # or registration. Check the already-open card read-only on refresh;
-        # never fetch or re-open a source implicitly.
-        context = self.attachment_table_context
-        if not self._attachment_table_visible or not self._current_table_card(context):
+    def _current_attachment_card(self, context):
+        if context is None or self._attachment_card_context is not context:
+            return False
+        thread, task, revision, _ = context
+        index = self.attachment_choice.current()
+        return (self.chat_id == thread and self.attachment_history_open
+                and self.attachment_card_revision == revision and self.attachment_history_phase == "ready"
+                and 0 <= index < len(self.attachment_history_rows)
+                and self.attachment_history_rows[index] == (task, "complete"))
+
+    def _invalid_visible_attachment_card(self, context):
+        if not self._current_attachment_card(context):
+            return
+        if self._attachment_table_visible:
+            self._invalid_attachment_table(self.attachment_table_context)
+            return
+        self.reset_attachment_card()
+        self._card_text("未能核对当前附件清单和已完成结果，未显示旧结果。请重新查看结果。")
+
+    def _check_visible_attachment_card(self):
+        # Even ordinary literal results can be rejected after a partial
+        # restore while their task-link still says complete. Recheck the
+        # already opened card's metadata only; never reopen an original.
+        context = self._attachment_card_context
+        if (not self._current_attachment_card(context) or self.tabs.select() != str(self.chat_tab)
+                or not self.root.winfo_viewable()):
             return
         thread, task, _, detail = context
-        selection = self._attachment_table_revision
 
         def checked(fresh):
-            if (self._current_table_card(context) and selection == self._attachment_table_revision
-                    and self._attachment_table_visible and fresh != detail):
-                self._invalid_attachment_table(context)
+            if self._current_attachment_card(context) and fresh != detail:
+                self._invalid_visible_attachment_card(context)
 
-        self.run(("attachment-table-check", thread, task),
+        self.run(("attachment-card-check", thread, task),
                  lambda: _read_attachment_detail(self.api, thread, task), checked, on_error=checked)
 
     def _retire_private_attachment_dialog(self):
@@ -2631,6 +2650,7 @@ class AssistantWindow:
     def reset_attachment_card(self):
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
+        self._attachment_card_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
         if before_change := getattr(self, "_attachment_card_invalidation", None):
@@ -2720,6 +2740,7 @@ class AssistantWindow:
             self._card_text("正在等待上次读取结束；请稍后再查看。")
             return
         self.attachment_card_revision += 1
+        self._attachment_card_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
         self._refresh_word_save_controls()
@@ -2730,6 +2751,7 @@ class AssistantWindow:
                     and 0 <= current < len(self.attachment_history_rows)
                     and self.attachment_history_rows[current] == (task, "complete")):
                 if isinstance(detail, _AttachmentDetail):
+                    self._attachment_card_context = (thread, task, revision, detail)
                     prefix = "两份 Word 已就绪。\n" if detail.word_pair else ""
                     self._card_text(prefix + detail.text)
                     if detail.word_pair:
@@ -2789,7 +2811,7 @@ class AssistantWindow:
             else:
                 self.attachment_links.pop(identifier, None)
             self._update_attachment_summary()
-            self._check_visible_attachment_table()
+            self._check_visible_attachment_card()
 
         self.run(("attachment-links", identifier),
                  lambda: attachment_history_rows(self.api.request(thread_path(identifier) + "/task-links")),
@@ -3223,8 +3245,7 @@ class AssistantWindow:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
-            if self._attachment_table_visible:
-                self._invalid_attachment_table(self.attachment_table_context)
+            self._invalid_visible_attachment_card(self._attachment_card_context)
             self._refresh_empty_intro()
             self._close_alert_reader()
             self.connection.set(f"未连上 127.0.0.1:{self.api.port}  ·  请先运行 server.py")

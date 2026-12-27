@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from weakref import ref
 
 from assistant_desktop import AssistantAPI, AssistantWindow, thread_path
 from evidence.desktop import test_ordinary_memory_native as native
@@ -78,6 +79,23 @@ class CoalescedAttachmentHistory(TestCase):
             owner = task = other = None
             receipts, reads = [], []
             fixture = native.OrdinaryMemoryNative()
+            witnesses = []
+
+            def witness(app):
+                if witnesses:
+                    return
+                import tkinter as tk
+                witnesses.append(("root", ref(app.root)))
+                witnesses.extend((name, ref(value)) for name, value in vars(app).items()
+                                 if isinstance(value, tk.Variable))
+
+            def retired():
+                # Tcl objects must be reclaimed here on the Tk-owning test
+                # thread, before the cold launch can start its service worker.
+                gc.collect()
+                self.assertEqual([name for name, owner in witnesses if owner() is not None], [],
+                                 "coalesced-history fixture retained its destroyed Tk window")
+                witnesses.clear()
 
             def drive(app):
                 nonlocal step, owner, task, other
@@ -86,16 +104,17 @@ class CoalescedAttachmentHistory(TestCase):
                 self.assertFalse(app.snapshot["model_enabled"])
                 old_key = ("attachment-links", owner)
                 if step == 0:
+                    witness(app)
                     if app.active:
                         return False
-                    with patch("tkinter.simpledialog.askstring", return_value="合成交接"):
+                    with patch("tkinter.simpledialog.askstring", new=lambda *_, **__: "合成交接"):
                         app.new_button.invoke()
                 elif step == 1:
                     if not app.chat_id or app.active:
                         return False
                     owner = app.chat_id
                     with patch("tkinter.filedialog.askopenfilenames",
-                               return_value=tuple(str(p) for p, _ in originals)):
+                               new=lambda *_, **__: tuple(str(p) for p, _ in originals)):
                         app.attach_button.invoke()
                 elif step == 2:
                     if app.active:
@@ -149,7 +168,7 @@ class CoalescedAttachmentHistory(TestCase):
                     # list stale, not evidence that this conversation has none.
                     self.assertEqual(app.attachment_history_phase, "loading")
                     if leave:
-                        with patch("tkinter.simpledialog.askstring", return_value="无关合成会话"):
+                        with patch("tkinter.simpledialog.askstring", new=lambda *_, **__: "无关合成会话"):
                             app.new_button.invoke()
                     else:
                         app.attachment_history_button.invoke()
@@ -248,6 +267,7 @@ class CoalescedAttachmentHistory(TestCase):
                     raise
 
             fixture.run_app(db, guarded)
+            retired()
             model.assert_not_called()
             chat.assert_not_called()
             with closing(sqlite3.connect(db)) as stored:
@@ -265,6 +285,7 @@ class CoalescedAttachmentHistory(TestCase):
 
             def cold(app):
                 nonlocal reopened
+                witness(app)
                 if not app.snapshot or app.active:
                     return False
                 if app.chat_id != owner:
@@ -281,3 +302,4 @@ class CoalescedAttachmentHistory(TestCase):
                 self.assertEqual(len(app.api.tasks()), 1)
                 return True
             fixture.run_app(db, cold)
+            retired()

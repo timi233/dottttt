@@ -438,7 +438,8 @@ def continued_attachment_flow(page, port, evidence, *, dismiss):
                                   and r.request.method == "POST") as marked:
             card.get_by_role("button", name="标为已读", exact=True).click()
         response = marked.value
-        assert response.request.post_data_json == {"id": evidence.alert["id"], "dismiss": True}
+        assert response.request.post_data_json == {"id": evidence.alert["id"], "dismiss": True,
+                                                   "epoch": api(port, "/api/assistant")["memory_create_epoch"]}
         assert response.ok and response.json().get("ok") is True
     expect(card).to_have_count(0)
     assert not task_alerts(port, task_id), "a read notice was resurrected"

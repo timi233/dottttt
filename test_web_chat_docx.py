@@ -40,6 +40,13 @@ vm.runInContext(range('const validDigest=', 'const initialAttach=')+
                               [['a.docx','b.csv'],'暂不支持'], [['a.docx','b.xlsx'],'同一文字字段'],
                               [['a.DOCX','b.TxT','c.XLSX'],'不调用模型'], [['a.docx','b.xlsx','c.json'],'暂不支持']])
     assert(hint(names.map(name=>({name}))).includes(text));
+  // Both stock routes support mixed Word + TXT originals. Do not hide
+  // the already-supported version comparison when advertising field checks.
+  const dual=hint(['甲.docx','变更.TXT','乙.DOCX'].map(name=>({name})));
+  assert(dual.includes('同一文字字段'));
+  assert(dual.includes('按版本比较'));
+  assert(!hint(['a.docx','b.xlsx'].map(name=>({name}))).includes('按版本比较'));
+
   const File=require('node:buffer').File;
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
   const files=input.sources.map(([n,b])=>new File([Buffer.from(b,'base64')],n));

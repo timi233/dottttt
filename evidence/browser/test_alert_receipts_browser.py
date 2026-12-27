@@ -72,7 +72,8 @@ class AlertReceipts(TestCase):
         expect(page.locator("#notice")).to_contain_text("通知已标记为已读。")
         expect(self.card(self.first)).to_have_count(0)
         expect(self.card(self.second)).to_be_visible()
-        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True}])
+        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True,
+                                       "epoch": AssistantAPI(self.port).request(BASE)["memory_create_epoch"]}])
 
     def test_keyboard_target_survives_new_alert_without_selecting_a_different_one(self):
         page = self.page
@@ -88,7 +89,8 @@ class AlertReceipts(TestCase):
         expect(page.locator("#alertPanel summary")).to_be_focused()
         page.keyboard.press("Enter")
         self.assertEqual({r["task_id"] for r in self.api.alerts(self.port)}, {self.second, third})
-        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True}])
+        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True,
+                                       "epoch": AssistantAPI(self.port).request(BASE)["memory_create_epoch"]}])
 
     def test_malformed_receipt_does_not_mark_or_repeat(self):
         page = self.page
@@ -99,7 +101,8 @@ class AlertReceipts(TestCase):
         expect(page.locator("#alertCount")).to_have_text("(2)")
         expect(self.card(self.first)).to_be_visible()
         self.assertEqual(len(self.api.alerts(self.port)), 2)
-        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True}])
+        self.assertEqual(self.writes, [{"id": "task:" + self.first, "dismiss": True,
+                                       "epoch": AssistantAPI(self.port).request(BASE)["memory_create_epoch"]}])
 
 
     def schedule_pair(self):

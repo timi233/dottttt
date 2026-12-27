@@ -2,6 +2,16 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## 12 月 27 日 R81 托管验收
+
+精确提交 [12bd9b6](https://github.com/timi233/dottttt/commit/12bd9b60f26fac7393f2f1fe9c85746cdc02ec6e) 私有 Xorg 全量 2627 项、2427 通过、200 条条件跳过、0 失败。以下实际证据分开报告：
+
+- [Ubuntu 安装包](https://github.com/timi233/dottttt/actions/runs/52122404906/job/161170084594)和 [Arch 安装包](https://github.com/timi233/dottttt/actions/runs/52122404906/job/161170084288)成功，独立私网非管理员原生任务均 29/29；Arch 普通源码也成功。Ubuntu 普通源码全量 2466 项零失败，其后附加原生附件历史测试进入第二个 Tk 进程周期时 `Tcl_AsyncDelete: async handler deleted by the wrong thread` 异常终止，不能计为源码整组通过。
+- [Windows 安装版](https://github.com/timi233/dottttt/actions/runs/52122404956/job/161170084661)实际新离线首发 0.563 秒，准确只读核对 0.047 秒，两次显式 POST、两份独立同名会话、零重发；手机页面 34/34、键盘 32/32。但后续 Word/TXT 附件组合提示缺失了原有「按版本比较」，导致已安装 Edge 验收失败；不能计整组通过。Windows 普通源码 2627 项零失败，旧冻结首写候选继续按原规则拒绝改变的基线。
+- [macOS Apple Silicon 实际源码](https://github.com/timi233/dottttt/actions/runs/52122404892/job/161170084726) 全量 2612 项、2087 通过、525 条条件跳过、0 失败（662.630 秒）。Darwin 已持 FD 读取 6/6，包括真实 ACL 与受保护 inode 拒绝；此前未通过的原生归档发布候选 `test_exact_owner_review_intent_then_real_native_candidate_publication` 此次实际通过（stage 27 status 0，body 1、bridge 1、anchor 0、selected 1），原始桥接写入与双核验后取消不发布也实际通过。任务随后在附加安装源码验收中被取消，冻结任务尚未运行即被取消。真实 Darwin 源码通过不代替 Aqua 选择器到安全 FD、正式包中的归档读写、Developer ID 签名、公证或发行资格。
+
+R82 修复必须保留原有用户可见能力及原断言，继续核对源码异常原因，不以放宽时限或重试掩盖问题。真实 iPhone、Win11 标准用户、真实模型三附件准确率、Mac 归档及正式发行门槛仍未完成。
+
 ## 12 月 27 日 R80 托管验收
 
 精确提交 [1d72321](https://github.com/timi233/dottttt/commit/1d72321795473ee70ef673946446a6a46fc5c4fa) 的私有 Xorg 全量 2611 项、2412 通过、199 条条件跳过、0 失败。新增 Web/原生双端无绑定草稿，切换同名会话保留精确原稿，手动发送前不写；旧首发未知回执和批准流程仍拒绝自动重发。独立浏览器新草稿 9/9，原生专项 23/23，手机阅读 2/2，附件及通知 6/6。以下为实际同一提交托管工作结果：

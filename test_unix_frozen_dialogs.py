@@ -230,6 +230,57 @@ class NativeLaunchDialog(TestCase):
                     self.assertIs(self.drive(show, interact, setup=setup), action != "cancel")
                     self.assertEqual(list(Path(folder).iterdir()), [])
 
+    def test_normal_long_workspace_path_is_readable_by_keyboard_before_decision(self):
+        # Actual Tk path reader at ordinary desktop dimensions, not the
+        # small-screen details fallback. No file creation even on approval.
+        def setup(root):
+            root.winfo_screenwidth = lambda: 1280
+            root.winfo_screenheight = lambda: 1000
+
+        with TemporaryDirectory() as folder:
+            db = Path(folder).joinpath(*(["long-synthetic-path0123"] * 24), "assistant.sqlite")
+            for decision in ("cancel", "create"):
+                with self.subTest(decision=decision):
+                    def interact(root, widgets):
+                        by_name = {w.winfo_name(): w for w in widgets}
+                        path, cancel, create = (by_name[k] for k in ("workspace_path", "cancel", "create"))
+                        self.assertTrue(path.winfo_viewable())
+                        self.assertEqual(path.get("1.0", "end-1c"), str(db))
+                        self.assertEqual(path.cget("state"), "disabled")
+                        self.assertLess(path.yview()[1], 1)
+
+                        def key(sequence, *, expected_focus=None):
+                            focus = root.focus_get()
+                            self.assertIsNotNone(focus)
+                            focus.event_generate(sequence)
+                            root.update_idletasks()
+                            root.update()
+                            if expected_focus is not None:
+                                self.assertIs(root.focus_get(), expected_focus)
+
+                        cancel.focus_force()
+                        root.update()
+                        key("<Shift-Tab>", expected_focus=path)
+                        key("<Next>", expected_focus=path)
+                        self.assertGreater(path.yview()[0], 0)
+                        key("<End>", expected_focus=path)
+                        self.assertEqual(path.yview()[1], 1)
+                        key("<Prior>", expected_focus=path)
+                        self.assertLess(path.yview()[1], 1)
+                        key("<Home>", expected_focus=path)
+                        self.assertEqual(path.yview()[0], 0)
+                        key("<Tab>", expected_focus=cancel)
+                        key("<Tab>", expected_focus=create)
+                        if decision == "create":
+                            create.event_generate("<Return>")
+                        else:
+                            key("<Tab>", expected_focus=path)
+                            path.event_generate("<Return>")  # never approve from the reader
+
+                    self.assertIs(self.drive(lambda: dialogs.confirm_new_workspace(db), interact,
+                                             setup=setup), decision == "create")
+                    self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_close_escape_default_and_affirmative(self):
         with TemporaryDirectory() as folder:
             db = Path(folder).joinpath(*(["很长的合成目录 123"] * 16), "assistant.sqlite")

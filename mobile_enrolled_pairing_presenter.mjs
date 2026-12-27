@@ -1,16 +1,26 @@
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
-// Native-loader origin.
 const PATH = '/mobile/enrolled/pair/';
 const MAX_RESPONSE = 512;
-const MAX_COMPARE_MS = 120_000; // Native invite may expire sooner.
-const origin = document.documentElement.dataset.enrolledOrigin;
+const MAX_COMPARE_MS = 120_000; // Invite may expire sooner.
+const dataset = document.documentElement.dataset;
+const origin = dataset.enrolledOrigin;
 if (origin && window.isSecureContext && location.href === origin + PATH) {
   const readiness = createEnrolledConversationReadiness({
     enabled: true, confirmed: true, secure: window.isSecureContext,
     trustedOrigin: origin, observedOrigin: location.origin,
   }, {desktopDisplayClock:true});
-  if (readiness) mount(readiness, document.documentElement.dataset.enrolledReadiness === 'on');
+  if (readiness) {
+    const ready = m => mount(readiness,dataset.enrolledReadiness === 'on',m);
+    if (dataset.enrolledHistory !== 'on') ready();
+    else {
+      const status = document.getElementById('status');
+      status.textContent='阅读入口加载中，久候请刷新。';
+      import('./mobile_enrolled_history_reader.mjs').then(ready).catch(()=>{
+        status.textContent='阅读入口失败，请刷新后配对。';
+      });
+    }
+  }
 }
 
 async function receipt(command, signal) {
@@ -21,60 +31,56 @@ async function receipt(command, signal) {
       response.headers.get('Content-Type') !== 'application/json' ||
       !/^[1-9][0-9]{0,2}$/.test(length ?? '') || Number(length) > MAX_RESPONSE) return null;
   const raw = await response.text();
-  // Pairing wire is bounded ASCII JSON.
   if (raw.length !== Number(length) || /[^\x20-\x7e]/.test(raw)) return null;
   return {url:response.url, status:response.status, date:response.headers.get('Date'), body:JSON.parse(raw)};
 }
 
-function mount(readiness, readinessEnabled) {
+function mount(readiness, scopeOn, reader = null) {
   const pairing = readiness.pairing;
-  let history = null;
-  if (document.documentElement.dataset.enrolledHistory === 'on')
-    import('./mobile_enrolled_history_reader.mjs').then(m => {
-      history=m.mountEnrolledHistory(origin,()=>pairing.view().paired);
-    }).catch(()=>{});
+  const history = reader?.mountEnrolledHistory(origin,()=>pairing.view().paired);
+  if (reader && !history) throw Error();
   const $ = (id) => document.getElementById(id);
   const invitation = $('invitation'), status = $('status'), code = $('code');
-  let active = null, compareTimer = 0, compareEnd = 0, compareWall = 0, note = '';
-  let scopeRequest = null, scopeTimer = 0;
-  const scopeButton = $('check-scope'), scopeStatus = $('scope-status');
+  let active = null, codeTimer = 0, codeEnd = 0, codeWall = 0, note = '';
+  let scopeJob = null, scopeTimer = 0;
+  const scopeBtn = $('check-scope'), scopeMsg = $('scope-status');
   function paintScope() {
     clearTimeout(scopeTimer);
     const view = readiness.view();
-    const shown = readinessEnabled && pairing.view().paired && !document.hidden;
+    const shown = scopeOn && pairing.view().paired && !document.hidden;
     $('scope-check').hidden = !shown;
     const checking = shown && view.state === 'checking';
-    scopeButton.disabled = !shown || (!view.canCheck && document.activeElement !== scopeButton);
-    scopeButton.textContent = checking ? '正在检查…' : '检查电脑分享';
-    if (checking) scopeButton.setAttribute('aria-disabled', 'true');
-    else scopeButton.removeAttribute('aria-disabled');
+    scopeBtn.disabled = !shown || (!view.canCheck && document.activeElement !== scopeBtn);
+    scopeBtn.textContent = checking ? '正在检查…' : '检查电脑分享';
+    if (checking) scopeBtn.setAttribute('aria-disabled', 'true');
+    else scopeBtn.removeAttribute('aria-disabled');
     const message = shown ? view.message : '';
-    if (scopeStatus.textContent !== message) scopeStatus.textContent = message;
+    if (scopeMsg.textContent !== message) scopeMsg.textContent = message;
     if (shown && view.validForMs > 0) scopeTimer = setTimeout(paintScope, Math.ceil(view.validForMs));
   }
   function invalidateScope() {
-    const task = scopeRequest; scopeRequest = null;
+    const task = scopeJob; scopeJob = null;
     clearTimeout(scopeTimer);
     if (task) { clearTimeout(task.timer); task.abort.abort(); }
     readiness.invalidate();
     paintScope();
   }
-  scopeButton.addEventListener('click', (event) => {
-    if (!event.isTrusted || !readinessEnabled || scopeRequest || document.hidden) return;
+  scopeBtn.addEventListener('click', (event) => {
+    if (!event.isTrusted || !scopeOn || scopeJob || document.hidden) return;
     const command = readiness.check({requested: true});
     if (!command) return;
     const task = {abort: new AbortController(), timer: 0};
-    scopeRequest = task;
+    scopeJob = task;
     const done = result => {
-      if (scopeRequest !== task) return;
-      scopeRequest = null;
+      if (scopeJob !== task) return;
+      scopeJob = null;
       clearTimeout(task.timer);
       if (document.hidden) invalidateScope();
       else { readiness.complete(command.ref, result); paintScope(); }
     };
     task.timer = setTimeout(() => { task.abort.abort(); done(null); }, command.timeoutMs);
     paintScope();
-    Promise.resolve().then(() => scopeRequest === task && !document.hidden ?
+    Promise.resolve().then(() => scopeJob === task && !document.hidden ?
       receipt(command, task.abort.signal) : null).then(done, () => done(null));
   });
   const text = Object.freeze({
@@ -108,24 +114,24 @@ function mount(readiness, readinessEnabled) {
   }
 
   function clearComparison() {
-    clearTimeout(compareTimer);
-    compareTimer = compareEnd = compareWall = 0;
+    clearTimeout(codeTimer);
+    codeTimer = codeEnd = codeWall = 0;
   }
 
   // Sleep must not extend expiry.
   function remaining() {
-    const wallElapsed = Date.now() - compareWall;
+    const wallElapsed = Date.now() - codeWall;
     const now = performance.now();
     if (wallElapsed < 0 || !Number.isFinite(wallElapsed)) return 0;
-    compareEnd = Math.min(compareEnd, now + MAX_COMPARE_MS - wallElapsed);
-    return compareEnd - now;
+    codeEnd = Math.min(codeEnd, now + MAX_COMPARE_MS - wallElapsed);
+    return codeEnd - now;
   }
 
   function armComparison() {
-    clearTimeout(compareTimer);
+    clearTimeout(codeTimer);
     const left = remaining();
     if (left <= 0) return expireComparison();
-    compareTimer = setTimeout(expireComparison, Math.ceil(left));
+    codeTimer = setTimeout(expireComparison, Math.ceil(left));
   }
 
   function expireComparison() {
@@ -133,7 +139,7 @@ function mount(readiness, readinessEnabled) {
     clearComparison();
     pairing.discard();
     note = '已超过核对时限，请在电脑上生成新邀请。';
-    paint(); // A timeout should not pop up the keyboard on wake.
+    paint();
   }
 
   function run(command, finishFocus = null) {
@@ -180,8 +186,8 @@ function mount(readiness, readinessEnabled) {
       return;
     }
     note = '';
-    compareWall = Date.now();
-    compareEnd = performance.now() + MAX_COMPARE_MS;
+    codeWall = Date.now();
+    codeEnd = performance.now() + MAX_COMPARE_MS;
     run(command, invitation);
   }
   $('start').addEventListener('click', begin);
@@ -203,7 +209,7 @@ function mount(readiness, readinessEnabled) {
     const view = pairing.view();
     if (active || document.hidden || !event.isTrusted || !(view.canRedeem || view.canConfirmAgain)) return;
     clearComparison();
-    pairing.discard(); // Local only.
+    pairing.discard();
     note = view.canConfirmAgain ? '已停止在本页确认旧配对，不会撤销电脑端的配对。请粘贴电脑新生成的邀请。' : '';
     paint();
     invitation.focus();
