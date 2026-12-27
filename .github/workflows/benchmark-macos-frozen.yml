@@ -75,10 +75,12 @@ jobs:
           "$scratch/venv/bin/python" -IB -c 'import PyInstaller; assert PyInstaller.__version__ == "6.16.0"; print("PyInstaller", PyInstaller.__version__)'
 
       - name: Check platform packaging assertions before building
-        run: python -B -m unittest -v unix.test_build_frozen
+        run: python -B -m unittest -v unix.test_build_frozen test_macos_bundle_copy_gate
 
       - name: Build, verify and copy the frozen app to a disposable Applications directory
         id: image
+        env:
+          DOT_RUNNER_KIND: ${{ runner.environment }}
         run: |
           set -euo pipefail
           built="$DOT_FROZEN_ROOT/build"
@@ -90,6 +92,9 @@ jobs:
           test -f "$source_exe" && test -x "$source_exe"
           test "$(lipo -archs "$source_exe")" = arm64
           codesign --verify --deep --strict "$source_app"
+          content_gate="$GITHUB_WORKSPACE/evidence/desktop/macos_bundle_copy_gate.py"
+          source_seal="$("$DOT_FROZEN_ROOT/venv/bin/python" -IB "$content_gate" built)"
+          [[ "$source_seal" =~ ^[0-9a-f]{64}$ ]]
 
           mkdir "$DOT_FROZEN_ROOT/Applications"
           ditto "$source_app" "$installed_app"
@@ -101,6 +106,10 @@ jobs:
           after="$(shasum -a 256 "$installed_exe" | awk '{print $1}')"
           [[ "$before" =~ ^[0-9a-f]{64}$ ]]
           test "$before" = "$after"
+          installed_seal="$("$DOT_FROZEN_ROOT/venv/bin/python" -IB "$content_gate" installed)"
+          test "$installed_seal" = "$source_seal"
+          printf 'exact built/copied bundle content seal=%s\n' "$source_seal"
+          printf 'bundle_content_sha256=%s\n' "$source_seal" >> "$GITHUB_OUTPUT"
           printf 'installed arm64 executable sha256=%s\n' "$after"
           printf 'executable_sha256=%s\n' "$after" >> "$GITHUB_OUTPUT"
 
@@ -108,6 +117,7 @@ jobs:
         env:
           DOT_RUNNER_KIND: ${{ runner.environment }}
           DOT_INSTALLED_EXECUTABLE_SHA256: ${{ steps.image.outputs.executable_sha256 }}
+          DOT_INSTALLED_BUNDLE_CONTENT_SHA256: ${{ steps.image.outputs.bundle_content_sha256 }}
         run: |
           set -euo pipefail
           installed_app="$DOT_FROZEN_ROOT/Applications/Dottttt.app"
@@ -126,5 +136,9 @@ jobs:
           "$DOT_FROZEN_ROOT/venv/bin/python" -IB \
             "$GITHUB_WORKSPACE/evidence/desktop/frozen_unix_acceptance.py" "$installed_exe" --macos-launch-services "$client"
           test "$(shasum -a 256 "$installed_exe" | awk '{print $1}')" = "$DOT_INSTALLED_EXECUTABLE_SHA256"
+          content_gate="$GITHUB_WORKSPACE/evidence/desktop/macos_bundle_copy_gate.py"
+          after_runtime="$("$DOT_FROZEN_ROOT/venv/bin/python" -IB "$content_gate" installed)"
+          test "$after_runtime" = "$DOT_INSTALLED_BUNDLE_CONTENT_SHA256"
+          printf 'installed bundle exact content unchanged after runtime=%s\n' "$after_runtime"
           codesign --verify --deep --strict "$installed_app"
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)"

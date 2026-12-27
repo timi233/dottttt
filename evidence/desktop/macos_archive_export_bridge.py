@@ -108,7 +108,7 @@ def _native_api(native):
 
 
 def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
-                        helper_path, cdhash_hex, native, *, anchor_absolute):
+                        helper_path, cdhash_hex, native, *, anchor_absolute, _before_body=None):
     """Source-only synthetic QA seam; never pass confidential/user data to it.
 
     Static and dynamic native checks are required, not a proven execution or
@@ -150,6 +150,11 @@ def _export_from_layout(anchor_fd, selected_fd, relative_directory, leaf, data,
             if parent.recv(1) != b'A' or attest(handle) != 0:
                 raise ArchiveLocationRefused(_REFUSAL)
             _directories(anchor_fd, selected_fd, expected)
+            # Optional *source-only* reviewed-owner lease recheck; never a
+            # browser-supplied callback or substitute for native attestation.
+            # Legacy synthetic fixtures remain raw seam controls only.
+            if _before_body is not None and _before_body() is not True:
+                raise ArchiveLocationRefused(_REFUSAL)
             disclosed = True
             parent.settimeout(max(0, deadline - time.monotonic()))
             parent.sendall(packet)

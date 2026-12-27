@@ -76,7 +76,8 @@ def _broker(scratch, directory, pin, anchor_absolute):
         if decision == b'cancel\n':
             print('CANCELLED')
             return
-        if decision not in (b'confirm\n', b'wrong-leaf\n', b'other-build\n', b'moved-anchor\n', b'moved-at-handoff\n'):
+        if decision not in (b'confirm\n', b'wrong-leaf\n', b'other-build\n', b'moved-anchor\n', b'moved-at-handoff\n',
+                            b'owner-consent\n', b'owner-cancel-after-attest\n'):
             raise AssertionError('invalid test event')
         reviewed_leaf = 'different.json' if decision == b'wrong-leaf\n' else LEAF
         if shim.confirm(encoded, reviewed_leaf.encode()) or shim.current():
@@ -88,6 +89,8 @@ def _broker(scratch, directory, pin, anchor_absolute):
         other_build = decision == b'other-build\n'
         moved_anchor = decision == b'moved-anchor\n'
         moved_at_handoff = decision == b'moved-at-handoff\n'
+        revoke_after_attest = decision == b'owner-cancel-after-attest\n'
+        reviewed_intent = revoke_after_attest or decision == b'owner-consent\n'
         if moved_anchor:
             # The already-confirmed directory now stays pinned; no re-open at
             # the historical, independently supplied workspace pathname.
@@ -96,14 +99,15 @@ def _broker(scratch, directory, pin, anchor_absolute):
                 raise AssertionError('missing move event')
         try:
             _export_fixture(scratch, shim.anchor(), shim.selected(), rel, leaf,
-                            other_build, anchor_absolute, moved_at_handoff)
+                            other_build, anchor_absolute, moved_at_handoff,
+                            reviewed_intent=reviewed_intent, revoke_after_attest=revoke_after_attest)
         except codec.ArchiveLocationRefused:
-            if not (other_build or moved_anchor or moved_at_handoff):
+            if not (other_build or moved_anchor or moved_at_handoff or revoke_after_attest):
                 raise
             print('NOT_PUBLISHED')
             return
-        if other_build or moved_anchor or moved_at_handoff:
-            raise AssertionError('changed code identity or workspace path must be refused')
+        if other_build or moved_anchor or moved_at_handoff or revoke_after_attest:
+            raise AssertionError('changed code, owner intent or workspace path must be refused')
         if shim.current():
             raise RuntimeError('scope changed; not a success receipt')
         print('PUBLISHED')
@@ -129,7 +133,7 @@ def _fixture_diagnostic(native):
 
 
 def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anchor_absolute,
-                    moved_at_handoff):
+                    moved_at_handoff, *, reviewed_intent=False, revoke_after_attest=False):
     bridge_file = prior.SOURCE / 'macos_archive_export_bridge.py'
     spec = importlib.util.spec_from_file_location('_qa_archive_export', bridge_file)
     bridge = importlib.util.module_from_spec(spec)
@@ -158,8 +162,12 @@ def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anch
                     raise AssertionError('missing move event')
         bridge._directories = after_validation
     try:
-        bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native,
-                                   anchor_absolute=anchor_absolute)
+        if reviewed_intent:
+            _reviewed_fixture(bridge, native, helper, cdhash, anchor, selected, leaf,
+                              anchor_absolute, revoke_after_attest)
+        else:
+            bridge._export_from_layout(anchor, selected, relative, leaf, RAW, str(helper), cdhash, native,
+                                       anchor_absolute=anchor_absolute)
     finally:
         _fixture_diagnostic(native)
         if moved_at_handoff and calls != 2:
@@ -167,6 +175,63 @@ def _export_fixture(scratch, anchor, selected, relative, leaf, other_build, anch
             # would reach its third validation; a Python-only refusal there
             # must not be mistaken for native rejection of the original path.
             raise AssertionError('no native refusal at the path acknowledgement boundary')
+
+
+def _reviewed_fixture(bridge, native, helper, cdhash, anchor, selected, leaf, absolute, revoke):
+    """Use the real disposable native helper; the source/owner is synthetic.
+    This is not a new Mac snapshot or picker implementation. The broker and
+    lease remain the same isolated hosted acceptance fixture.
+    """
+    from evidence.desktop import macos_archive_export_consent_candidate as consent
+    from unittest.mock import patch
+    owner=object()
+    snapshot=consent.ExportSnapshot('a'*32,1,b'v'*32,(1,2),'验收样例',ROWS)
+    session=consent.ExportConsentSession(snapshot_reader=lambda:snapshot,current_owner=lambda:owner,
+        anchor_fd=anchor,selected_fd=selected,anchor_absolute=absolute)
+    review=session.prepare(leaf,explicit=True)
+    if review is None or review.byte_count!=len(RAW) or review.messages!=ROWS:
+        raise AssertionError("owner review must be exact before the fixture launch")
+    permit=session.confirm(review,confirmed=True)
+    if permit is None:
+        raise AssertionError("owner review was not confirmed")
+    api=native
+    gate_results=[]
+    actual=consent.bridge._export_from_layout
+    def observe_bridge(*args,**kwargs):
+        gate=kwargs.get('_before_body')
+        if gate is None:raise AssertionError("missing exact consent body gate")
+        def observe_gate():
+            result=gate()
+            gate_results.append(result)
+            return result
+        kwargs['_before_body']=observe_gate
+        return actual(*args,**kwargs)
+    if revoke:
+        # The real signed child must reach BOTH live identity checks. Cancel
+        # the consent at the exact successful second native attestation,
+        # before _before_body; no mocked attestation result or subprocess.
+        start, attest, finish=bridge._native_api(native)
+        count=0
+        cancelled=False
+        class NativeView: pass
+        api=NativeView()
+        def observe(handle):
+            nonlocal count,cancelled
+            rc=attest(handle)
+            count+=1
+            if count==2 and rc==0:
+                session.cancel()
+                cancelled=True
+            return rc
+        api.pa_archive_launch_v1=start
+        api.pa_archive_attest_v1=observe
+        api.pa_archive_finish_v1=finish
+    try:
+        with patch.object(consent.bridge,'_export_from_layout',observe_bridge):
+            session._handoff_reviewed_fixture(permit,helper_path=str(helper),cdhash_hex=cdhash,native=api)
+    finally:
+        if gate_results!=[not revoke] or revoke and (count!=2 or not cancelled):
+            raise AssertionError("fixture did not exercise the intended exact owner gate after the native attestations")
 
 
 def _sign_and_pin(executable):
@@ -416,6 +481,18 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         s = out.lstat()
         self.assertEqual((stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),s.st_uid,s.st_nlink),
                          (stat.S_IFREG,0o600,os.getuid(),1))
+        self.assertTrue(self.pin.current())
+
+    def test_exact_owner_review_intent_then_real_native_candidate_publication(self):
+        self.broker(b'owner-consent\n', b'PUBLISHED')
+        out=self.dst/LEAF
+        self.assertEqual(tuple(self.dst.iterdir()),(out,))
+        self.assertEqual(out.read_bytes(),RAW)
+        self.assertTrue(self.pin.current())
+
+    def test_cancel_after_both_real_attestations_never_publishes(self):
+        self.broker(b'owner-cancel-after-attest\n', b'NOT_PUBLISHED')
+        self.assertEqual(list(self.dst.iterdir()),[])
         self.assertTrue(self.pin.current())
 
     def test_confirmed_selection_still_needs_the_reviewed_helper_build(self):

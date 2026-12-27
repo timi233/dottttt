@@ -1,0 +1,58 @@
+# Exact owner intent before the unshipped macOS export bridge
+
+The ordinary Mac archive entry remains **hard disabled**. An existing private
+candidate bridge accepted canonical bytes, two held directory FDs and a leaf,
+but those alone do not bind the exact approved conversation and recent visible
+snapshot. The new local source-only consent protocol adds that prerequisite.
+
+An independently reconciled trusted owner supplies its live opaque identity
+and exact immutable `ExportSnapshot`: thread ID, selection epoch, existing
+thread stamp, ordered visible row identities, title and original rows. The
+independently held private directories must be the fixed original workspace
+and its direct `archives` child. The candidate validates both descriptor and
+named identities, existing target absence (no follow or file open), bounded
+canonical archive and exact proposed leaf. It does not infer authorization
+from a picker path, open any source or destination file, duplicate/close a
+database descriptor, create a workspace, start a compiler, send model traffic,
+or remember an operation across restart.
+
+One 30-second review exposes only the exact title/rows, destination label and
+new leaf, byte count and SHA-256. Approval requires the very same review
+object, live owner, source identities, bytes, directory identity and still
+absent target, not merely the same title or content. New review supersedes
+old; stale dismissal cannot consume another review. The resulting opaque
+intent is not a saved-file receipt, launcher permission, model grant or
+portable bearer, and never contains a body or directory FD. It has one use
+within the original deadline. No retry, overwrite, truncation or fallback.
+
+The private synthetic handoff consumes the exact permit before starting the
+existing separately staged native bridge. It checks the original scope again
+immediately before releasing the bounded packet, **after** both M/A live
+attestations and the bridge's directory checks. A local state reservation
+linearizes that final release choice: cancellation before it refuses the
+body; cancellation after it cannot retract bytes already allowed to travel.
+The latter, a detected source/owner/identity change after possible disclosure
+or an unconfirmed native result is uncertain, not an invitation to retry.
+The native helper still owns exclusive no-replace publication and readback.
+
+Real Linux controls exercise the existing native owner/SQLite reconciliation
+and actual private socketpair/SCM_RIGHTS, including same title or same visible
+text under replaced database row identity, expired or stale review,
+directory swap-and-restore, target occupation, cancel after helper
+acknowledgment without any body, and changed source/cancel after body.
+The host's real conditional Darwin/APFS fixture can additionally exercise this
+exact consent protocol with its existing signed synthetic helper and cancel
+after the second successful live identity check before releasing bytes.
+Those Darwin cases remain pending until a real disposable hosted run passes;
+Linux analog does not establish APFS, signing or native execution custody.
+
+The source-reader and owner token in the hosted fixture are synthetic inputs,
+not a Mac production snapshot source. Real in-process owners must enforce
+exclusive admission and keep independently verified directory authority and
+child-exit custody. Do **not** hold a synchronous `NativeWorkspacePin` lease
+across human UI waits or call a callback that reacquires its pinned lock.
+The consent session neither owns that lease nor proves it. Native source
+evidence, actual Aqua selection to safe held FD, atomic pre-execution and
+peer identity, child-exit custody, APFS named-open same-UID races,
+signed/distributable installer and licensing remain separate requirements.
+A passed fixture is not permission to export user history.

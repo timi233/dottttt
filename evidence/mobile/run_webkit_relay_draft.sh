@@ -8,6 +8,8 @@ case "${1:-relay-draft}" in
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;
+  inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
+  reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;

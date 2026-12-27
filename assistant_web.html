@@ -211,7 +211,6 @@ function matchesTurnReceipt(turn,thread,id,text){
 }
 const linkedTaskState=Object.freeze({collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'未完成'});
 let linkedTaskRevision=0, linkedTaskRows=[], linkedTaskTimer=null;
-let linkedTaskDetails=new Map();
 let resumeDraft=null,resumePicker=null,resumeListKey='';
 const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const chatFileDrafts=new Map(), parkedComposer=new Map();
@@ -394,9 +393,10 @@ function msgList(messages,scroll=false,epoch=state.memory_create_epoch){
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
+ const focusedEvidence=focused?.matches('.inline-task-result')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  list.replaceChildren();
  $('linkedTaskTray').hidden=!linkedTaskRows.length;
- for(const {task_id,state:taskState,inline,detail,resume,word_pair,receiptOnly} of linkedTaskRows){
+ for(const {task_id,state:taskState,inline,detail,resume,word_pair,receiptOnly,detailUnavailable} of linkedTaskRows){
   const row=tag('li',null,'proposal-card '+(inline?'inline-task':'line'));
   const link=tag('a',taskState==='complete'?'查看结果':'查看任务');
   link.href='/#task='+task_id;
@@ -405,7 +405,7 @@ function drawLinkedTasks(){
   }else if(inline){
    row.dataset.inlineBatch=task_id;
    const title=tag('div',null,'line between');
-   title.append(tag('h4','附件任务'),tag('small',linkedTaskState[taskState],'meta'));row.append(title);
+   title.append(tag('h4','附件任务'),tag('small',detailUnavailable?'状态待核对':linkedTaskState[taskState],'meta'));row.append(title);
    if(detail){
     row.append(tag('p',detail.instruction,'wrap'));
     const files=Array.isArray(detail.files)?detail.files.map(f=>f?.filename).filter(validChatFileName).slice(0,CHAT_FILES_MAX):[];
@@ -417,7 +417,10 @@ function drawLinkedTasks(){
      output.tabIndex=0;output.setAttribute('aria-label','本会话的附件结果');row.append(output);
     }else if(taskState==='failed'&&typeof detail.error==='string')row.append(tag('p',detail.error,'meta wrap'));
    }
-   if(taskState==='collecting'){
+   if(detailUnavailable){
+    row.append(tag('p','结果暂未核对，未显示之前的内容。请打开原任务核对，不用重新上传。','meta wrap'));
+    link.textContent='核对原任务';row.append(link);
+   }else if(taskState==='collecting'){
     const own=resume&&chatFileDraft()?.attempt?.manifest.request_id===resume.request_id;
     row.append(tag('p',own?'附件尚未收齐，可用本页的「重试同一附件任务」。':
       resume?`本机已保存 ${resume.received} / ${resume.files.length} 份。可重新选择剩余原件，继续这一批。`:
@@ -440,6 +443,8 @@ function drawLinkedTasks(){
      }
      row.append(outputs);
     }
+   }else if(taskState==='failed'){
+    link.textContent='核对原任务';row.append(link);
    }
   }else row.append(tag('span','附件任务 · '+task_id.slice(0,8)),tag('small',linkedTaskState[taskState],'meta'),link);
   list.append(row);
@@ -447,35 +452,62 @@ function drawLinkedTasks(){
  if(focusedHref){
   const replacement=Array.from(list.querySelectorAll('a')).find(link=>link.getAttribute('href')===focusedHref);
   replacement?.focus({preventScroll:true});
+ }else if(isTaskId(focusedEvidence)){
+  const row=list.querySelector('[data-inline-batch="'+focusedEvidence+'"]');
+  (row?.querySelector('.inline-task-result')||row?.querySelector('a'))?.focus({preventScroll:true});
  }
  renderChatResume();
 }
+let linkedTaskRead=null;
 function resetLinkedTasks(){
- ++linkedTaskRevision;clearTimeout(linkedTaskTimer);linkedTaskRows=[];linkedTaskDetails=new Map();drawLinkedTasks();
+ ++linkedTaskRevision;clearTimeout(linkedTaskTimer);linkedTaskRead?.abort();linkedTaskRead=null;linkedTaskRows=[];drawLinkedTasks();
 }
-async function loadLinkedTasks(thread){
+const terminalDetail=state=>['complete','failed'].includes(state);
+function unverifiedInlineDetail(link){
+ const {detail,word_pair,...safe}=link;
+ return {...safe,detailUnavailable:true};
+}
+function retireLinkedEvidence(){
+ // A failed scoped read is not deletion evidence. Keep exact task pointers,
+ // but no cached terminal answer, manifest, or document-delivery affordance.
+ const rows=linkedTaskRows.map(row=>row.inline===true&&terminalDetail(row.state)?unverifiedInlineDetail(row):row);
+ if(JSON.stringify(rows)!==JSON.stringify(linkedTaskRows)){linkedTaskRows=rows;drawLinkedTasks()}
+}
+async function loadLinkedTasks(thread,recentTerminal=null){
  if(!isTaskId(thread)||active!==thread)return;
- const revision=++linkedTaskRevision;clearTimeout(linkedTaskTimer);
- const current=()=>active===thread&&revision===linkedTaskRevision;
+ const revision=++linkedTaskRevision,readEpoch=state.memory_create_epoch;clearTimeout(linkedTaskTimer);
+ linkedTaskRead?.abort();
+ const controller=new AbortController();linkedTaskRead=controller;
+ const deadline=setTimeout(()=>controller.abort(),8000);
+ const current=()=>active===thread&&revision===linkedTaskRevision&&state.memory_create_epoch===readEpoch;
  try{
-  const result=await api(linkedTasksPath(thread));
-  if(!current()||!Array.isArray(result.tasks))return;
-  const links=result.tasks.slice(0,20).filter(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state));
+  const result=await api(linkedTasksPath(thread),undefined,controller.signal);
+  if(!current())return;
+  if(!Array.isArray(result?.tasks)||result.tasks.length>20||
+     !result.tasks.every(r=>isTaskId(r?.task_id)&&Object.hasOwn(linkedTaskState,r.state))||
+     new Set(result.tasks.map(r=>r.task_id)).size!==result.tasks.length){retireLinkedEvidence();return}
+  const links=result.tasks;
   const pending=state.inline_attachments_enabled&&links.some(row=>row.inline===true&&row.state==='collecting')?
    getChatResumes(thread).catch(()=>[]):Promise.resolve([]);
+  const fresh=new Map();
   const rows=await Promise.all(links.map(async link=>{
    if(link.inline!==true)return link;
-   const cached=linkedTaskDetails.get(link.task_id);
-   if(cached?.state===link.state&&['complete','failed'].includes(link.state))return {...link,detail:cached};
+   // Only reuse a genuinely read terminal detail during its one immediate
+   // metadata catch-up. A regular scoped refresh revalidates every displayed
+   // terminal result; a stored "complete" state alone doesn't prove its seal.
+   const recent=recentTerminal?.get(link.task_id);
+   if(recent?.state===link.state&&terminalDetail(link.state)&&!controller.signal.aborted)return {...link,detail:recent};
+   const unavailable=()=>terminalDetail(link.state)?unverifiedInlineDetail(link):link;
    try{
-    const response=await fetch('/api/tasks/'+link.task_id,{cache:'no-store',mode:'same-origin',redirect:'error'});
-    if(!response.ok)return link;
+    const response=await fetch('/api/tasks/'+link.task_id,{cache:'no-store',mode:'same-origin',redirect:'error',signal:controller.signal});
+    if(!response.ok)return unavailable();
     const detail=await response.json();
-    if(!current()||detail?.batch_id!==link.task_id||typeof detail.instruction!=='string'||
-       !Object.hasOwn(linkedTaskState,detail.state))return link;
-    linkedTaskDetails.set(link.task_id,detail);
+    if(!current()||controller.signal.aborted||detail?.batch_id!==link.task_id||typeof detail.instruction!=='string'||
+       !Object.hasOwn(linkedTaskState,detail.state)||(detail.state==='complete'&&
+       (typeof detail.result?.text!=='string'||!Array.isArray(detail.result.files))))return unavailable();
+    if(!terminalDetail(link.state)&&terminalDetail(detail.state))fresh.set(link.task_id,detail);
     return {...link,state:detail.state,detail};
-   }catch{return link}
+   }catch{return unavailable()}
   }));
   const resumeRows=await pending;
   if(!current())return;
@@ -497,10 +529,11 @@ async function loadLinkedTasks(thread){
   // download links. A terminal detail is not proof the projection is current.
   const linksStillChanging=links.some((link,i)=>link.inline===true&&(
    ['queued','running'].includes(link.state)||
-   (link.state==='collecting'&&['complete','failed'].includes(rows[i].state))));
+   (link.state==='collecting'&&terminalDetail(rows[i].state))));
   if(linksStillChanging||rows.some(r=>r.inline&&['queued','running'].includes(r.state)))
-   linkedTaskTimer=setTimeout(()=>void loadLinkedTasks(thread),850);
- }catch{/* The current conversation remains usable without task availability. */}
+   linkedTaskTimer=setTimeout(()=>{if(current())void loadLinkedTasks(thread,fresh)},850);
+ }catch{if(current())retireLinkedEvidence()}
+ finally{clearTimeout(deadline);if(linkedTaskRead===controller)linkedTaskRead=null}
 }
 function moveChatComposer(thread){
  if(thread===active)return;
@@ -2733,7 +2766,10 @@ async function refresh(signal){
   const old=confirmedAttachReceipt;confirmedAttachReceipt=null;
   if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
  }
- if(state.memory_create_epoch!==nextEpoch)invalidateRecurringPreview();
+ if(state.memory_create_epoch!==nextEpoch){
+  invalidateRecurringPreview();
+  if(state.ready&&active)retireLinkedEvidence();
+ }
  state.memory_create_epoch=nextEpoch;
  const proposalsWereEnabled=state.chat_proposals_enabled;
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;

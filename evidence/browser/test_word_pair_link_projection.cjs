@@ -31,7 +31,7 @@ async function json(url){
  let timer=null,first=true,hideTerminalMarker=false;
  const reads=[],details=[];
  const states=Object.fromEntries(['collecting','queued','running','complete','failed'].map(x=>[x,x]));
- const host={active:thread,linkedTaskRevision:0,linkedTaskTimer:null,linkedTaskRows:[],linkedTaskDetails:new Map(),
+ const host={active:thread,linkedTaskRevision:0,linkedTaskTimer:null,linkedTaskRows:[],AbortController,
   // No manual attach POST/receipt occurred in this real inline-task test.
   confirmedAttachReceipt:null,document:{activeElement:null},
   linkedTaskState:states,state:{inline_attachments_enabled:true},CHAT_FILES_MAX:8,
@@ -47,8 +47,8 @@ async function json(url){
    if(first){first=false;return {tasks:stale}};
    return hideTerminalMarker?{tasks:[{task_id:task,state:'complete',inline:true}]}:actual;
   },
-  setTimeout(fn,delay){assert.equal(delay,850);assert.equal(timer,null);timer=fn;return fn},
-  clearTimeout(){timer=null},
+  setTimeout(fn,delay){if(delay===8000)return setTimeout(fn,delay);assert.equal(delay,850);assert.equal(timer,null);timer=fn;return fn},
+  clearTimeout(id){if(id===timer)timer=null;else clearTimeout(id)},
  };
  vm.createContext(host);vm.runInContext(whole.slice(start,end),host);
  await host.loadLinkedTasks(thread);
