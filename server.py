@@ -927,7 +927,7 @@ class Workbench:
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
     def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None,
-                        desktop_preview=False, mixed_xlsx_sheet=None):
+                        desktop_preview=False, mixed_xlsx_sheet=None, mixed_xlsx_field=None, mixed_xlsx_cell_type=None):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -1001,7 +1001,8 @@ class Workbench:
                     if not desktop_binary or desktop_preview or xlsx_proof or not is_xlsx(picked["filename"]):
                         raise Problem(404, "找不到这个结果引用的单元格。")
                     return self._verified_mixed_xlsx_cell(row, saved, manifest, index, source,
-                                                          mixed_xlsx_sheet, xlsx_address)
+                                                          mixed_xlsx_sheet, xlsx_address,
+                                                          field=mixed_xlsx_field, cell_type=mixed_xlsx_cell_type)
                 if desktop_preview:
                     # Only this explicit desktop preview mode may open a
                     # checked Word table. No proof path for text-only mobile,
@@ -1113,9 +1114,9 @@ class Workbench:
                    "sha256": digest, "sheet": query.sheet}
         return binding, cells
 
-    def _verified_mixed_xlsx_cell(self, row, saved, manifest, index, source, sheet, address):
+    def _verified_mixed_xlsx_cell(self, row, saved, manifest, index, source, sheet, address, *, field=None, cell_type=None):
         # Same local SQLite snapshot as the explicit source read. The original
-        # entire numeric report is regenerated; equal values elsewhere, old
+        # entire original report is regenerated; equal values elsewhere, old
         # receipts, refusals, or standalone/manual tasks confer no row proof.
         inconsistent = "无法核对本次引用的 Excel 原值。"
         try:
@@ -1129,7 +1130,10 @@ class Workbench:
                 raise ValueError()
             question, expected = tuple(batch)
             lookup = desktop_lookup(question, expected=expected)
-            if type(lookup) not in (CountTotal, NumericComparison):
+            if field is None:
+                if type(lookup) not in (CountTotal, NumericComparison):
+                    raise ValueError()
+            elif type(lookup) is not MixedFieldValues or field not in lookup.keys:
                 raise ValueError()
             public, slots, originals = self._bound_mixed_field_inputs(
                 row, question, manifest, saved, lookup)
@@ -1137,11 +1141,21 @@ class Workbench:
             if originals[index] != (name, raw, digest):
                 raise ValueError()
             card = _mixed_field_check(lookup, originals, slots)
-            picked = tuple(w for w in card.xlsx_cells if w[:3] == (index + 1, sheet, address))
-            if len(picked) != 1 or _mixed_field_public(card, manifest) != public:
+            if _mixed_field_public(card, manifest) != public:
                 raise ValueError()
-            return {"kind": "xlsx-cell", "task_id": key, "attachment": index + 1,
-                    "filename": name, "sha256": digest, "sheet": sheet, "cell": address, "value": picked[0][3]}
+            binding = {"task_id": key, "attachment": index + 1, "filename": name,
+                       "sha256": digest, "sheet": sheet, "cell": address}
+            if field is None:
+                picked = tuple(w for w in card.xlsx_cells if w[:3] == (index + 1, sheet, address))
+                if len(picked) != 1:
+                    raise ValueError()
+                return {"kind": "xlsx-cell", **binding, "value": picked[0][3]}
+            picked = tuple(w for w in card.field_cells
+                           if w[:5] == (field, index + 1, sheet, address, cell_type))
+            if len(picked) != 1:
+                raise ValueError()
+            return {"kind": "xlsx-field-cell", **binding, "field": field,
+                    "cell_type": cell_type, "value": picked[0][5]}
         except (ValueError, AttributeError, RecursionError, KeyError, TypeError, IndexError, sqlite3.Error, Problem):
             raise Problem(409, inconsistent) from None
 
@@ -1151,6 +1165,16 @@ class Workbench:
             raise Problem(400, "需要有效的工作表和单元格地址。")
         return self._checked_source(key, index, desktop_binary=True, xlsx_address=address,
                                     mixed_xlsx_sheet=sheet)
+
+    def verify_mixed_field_xlsx_cell(self, key, index, sheet, address, field, cell_type):
+        from literal_fields import _KEY
+        if (type(sheet) is not str or not 1 <= len(sheet) <= 62 or not sheet.isprintable()
+                or not valid_address(address) or type(field) is not str or not _KEY.fullmatch(field)
+                or field != field.strip() or type(cell_type) is not str
+                or cell_type not in ("text", "number", "date", "boolean")):
+            raise Problem(400, "需要精确的已核对字段、工作表、单元格及原始类型。")
+        return self._checked_source(key, index, desktop_binary=True, xlsx_address=address,
+                                    mixed_xlsx_sheet=sheet, mixed_xlsx_field=field, mixed_xlsx_cell_type=cell_type)
 
     def verify_desktop_xlsx_cell(self, key, index, address):
         if not valid_address(address):
@@ -2488,6 +2512,9 @@ class Handler(BaseHTTPRequestHandler):
                 if source:
                     key, index = source[1], int(source[2])
                     if source[3] == "cell":
+                        if p.keys() == {"cell", "sheet", "field", "cell_type"}:
+                            return self.reply(200, wb.verify_mixed_field_xlsx_cell(
+                                key, index, p["sheet"], p["cell"], p["field"], p["cell_type"]))
                         if p.keys() == {"cell", "sheet"}:
                             return self.reply(200, wb.verify_mixed_desktop_xlsx_cell(key, index, p["sheet"], p["cell"]))
                         if p.keys() != {"cell"}:

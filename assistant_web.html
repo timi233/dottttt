@@ -434,8 +434,56 @@ function inlineNumericXlsxCitations(item){
  }
  return citations;
 }
+function inlineCompleteFieldXlsxCitations(item){
+ const detail=item?.detail,result=detail?.result,files=result?.files,text=result?.text;
+ if(item.inline!==true||item.state!=='complete'||detail?.state!=='complete'||detail.source==='feishu'||
+    detail.batch_id!==item.task_id||result?.mode!=='literal-fields'||typeof text!=='string')return [];
+ // Check the operation's exact heading before touching its source
+ // manifest. Ordinary Word pairs and other terminal tasks have no
+ // complete-field cell affordance and stay on their existing paint path.
+ const sections=text.split('\n\n'),head=sections.shift().split('\n');
+ const summary=/^([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])\/([2-8])。$/.exec(head[0]);
+ if(!summary||Number(summary[4])!==sections.length||
+    Number(summary[3])>sections.length||(summary[2]==='全部字段已核对')!==(Number(summary[3])===sections.length)||
+    head.length!==2||head[1]!=='仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。')return [];
+ if(!Array.isArray(files)||files.length<2||files.length>8||Number(summary[1])!==files.length||
+    !Array.isArray(detail.files)||detail.files.length!==files.length||
+    !files.every((f,i)=>f&&validChatFileName(f.filename)&&validDigest(f.sha256)&&
+        detail.files[i]?.filename===f.filename&&detail.files[i]?.sha256===f.sha256))return [];
+ const formats=new Set(files.map(f=>f.filename.split('.').at(-1).toLowerCase()));
+ if(formats.size<2||!formats.has('xlsx')||![...formats].every(ext=>['txt','docx','xlsx'].includes(ext)))return [];
+ const citations=[],fields=new Set();
+ let complete=0;
+ for(const [sectionIndex,section] of sections.entries()){
+  const [heading,state,...rows]=section.split('\n');
+  const fieldMatch=/^字段 ([1-8]) · 「([\p{L}\p{N}_][\p{L}\p{N}_ \-./]{0,63})」$/u.exec(heading);
+  if(!fieldMatch||Number(fieldMatch[1])!==sectionIndex+1||fields.has(fieldMatch[2]))return [];
+  const field=fieldMatch[2];fields.add(field);
+  // An incomplete section never supplies an affordance. The underlying
+  // service separately regenerates the entire sealed report after choice.
+  if(state==='未完成：该字段证据不全，不显示任何部分值。')continue;
+  if(state!==('已核对 '+files.length+' / '+files.length+' 份原件的原文值。')||rows.length!==files.length)return [];
+  complete++;
+  for(const [index,file] of files.entries()){
+   const prefix='附件 '+(index+1)+' · '+JSON.stringify(file.filename)+' · ';
+   if(!rows[index].startsWith(prefix))return [];
+   if(!/\.xlsx$/i.test(file.filename))continue;
+   const match=/^工作表 ("(?:[^"\\]|\\.)*")，字段 A([1-9][0-9]{0,6}) \/ 值 B\2：("(?:[^"\\]|\\.)*")〔原文类型：([^〕]+)〕$/.exec(rows[index].slice(prefix.length));
+   if(!match||Number(match[2])>1048576)return [];
+   try{
+    const sheet=JSON.parse(match[1]),value=JSON.parse(match[3]),typeLabel=match[4];
+    const cellType=typeLabel==='文本'?'text':typeLabel==='数值（未格式化）'?'number':typeLabel==='日期（未格式化）'?'date':
+      ((value==='1'&&typeLabel==='布尔值（1 = TRUE）')||(value==='0'&&typeLabel==='布尔值（0 = FALSE）'))?'boolean':null;
+    if(!cellType||typeof sheet!=='string'||!sheet||sheet.length>62||typeof value!=='string'||!value||
+       new TextEncoder().encode(value).length>256||JSON.stringify(sheet)!==match[1]||JSON.stringify(value)!==match[3])return [];
+    citations.push({index,filename:file.filename,digest:file.sha256,sheet,cell:'B'+match[2],value,field,cellType,typeLabel});
+   }catch{return []}
+  }
+ }
+ return complete===Number(summary[3])?citations:[];
+}
 function addInlineNumericXlsx(row,item,proof){
- const citations=inlineNumericXlsxCitations(item);
+ const citations=[...inlineNumericXlsxCitations(item),...inlineCompleteFieldXlsxCitations(item)];
  if(!proof||!citations.length)return;
  const thread=active,epoch=state.memory_create_epoch,task=item.task_id;
  const actions=tag('div',null,'line');
@@ -471,23 +519,30 @@ function addInlineNumericXlsx(row,item,proof){
   const controller=new AbortController();pending=controller;
   const deadline=setTimeout(()=>controller.abort(),8000);
   const live=()=>current()&&pending===controller;
+  const fieldChoice=typeof citation.field==='string';
   let moved=false;
   const track=()=>{if(document.activeElement!==button)moved=true};
   document.addEventListener('focusin',track);
   try{
    const response=await fetch('/api/tasks/'+task+'/sources/'+citation.index+'/cell',{
     method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',cache:'no-store',signal:controller.signal,
-    headers:{'Content-Type':'application/json'},body:JSON.stringify({sheet:citation.sheet,cell:citation.cell})});
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(fieldChoice?
+        {sheet:citation.sheet,cell:citation.cell,field:citation.field,cell_type:citation.cellType}:
+        {sheet:citation.sheet,cell:citation.cell})});
    if(response.status!==200)throw Error();
    const result=await response.json();
-   if(!result||Object.keys(result).sort().join(',')!=='attachment,cell,filename,kind,sha256,sheet,task_id,value'||
-      result.kind!=='xlsx-cell'||result.task_id!==task||result.attachment!==citation.index+1||
+   const keys=fieldChoice?'attachment,cell,cell_type,field,filename,kind,sha256,sheet,task_id,value':'attachment,cell,filename,kind,sha256,sheet,task_id,value';
+   if(!result||Object.keys(result).sort().join(',')!==keys||
+      result.kind!==(fieldChoice?'xlsx-field-cell':'xlsx-cell')||
+      fieldChoice&&(result.field!==citation.field||result.cell_type!==citation.cellType)||
+      result.task_id!==task||result.attachment!==citation.index+1||
       result.filename!==citation.filename||result.sha256!==citation.digest||result.sheet!==citation.sheet||
       result.cell!==citation.cell||result.value!==citation.value)throw Error();
    if(!live())return;
    if(controller.signal.aborted)throw Error();
    value.textContent=result.value;value.hidden=false;
-   status.textContent='已核对 '+citation.sheet+'!'+citation.cell+' 的常量原值；未下载表格。';
+   status.textContent=fieldChoice?'已核对「'+citation.field+'」 '+citation.sheet+'!'+citation.cell+' 的原值〔'+citation.typeLabel+'〕；未下载表格。':
+      '已核对 '+citation.sheet+'!'+citation.cell+' 的常量原值；未下载表格。';
    if(!moved&&document.activeElement===button)value.focus({preventScroll:true});
   }catch{
    if(live()){value.hidden=true;value.textContent='';status.textContent='无法核对这次引用，未显示原值。可再次点击核对。'}
@@ -497,9 +552,10 @@ function addInlineNumericXlsx(row,item,proof){
   }
  }
  for(const cite of citations){
-  const open=btn('核对引用值：'+cite.sheet+'!'+cite.cell,()=>void inspect(cite,open));
+  const fieldLabel=cite.field?'「'+cite.field+'」':'';
+  const open=btn('核对'+fieldLabel+'引用值：'+cite.sheet+'!'+cite.cell,()=>void inspect(cite,open));
   open.dataset.inlineXlsxOpen='';open.setAttribute('aria-controls',panel.id);open.setAttribute('aria-expanded','false');
-  open.setAttribute('aria-label','核对引用值：附件 '+(cite.index+1)+' · '+cite.sheet+'!'+cite.cell);
+  open.setAttribute('aria-label','核对'+fieldLabel+'引用值：附件 '+(cite.index+1)+' · '+cite.sheet+'!'+cite.cell);
   open.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&trigger===open){event.preventDefault();retire(true)}});
   actions.append(open);
  }
@@ -1550,6 +1606,12 @@ function loadScopedReviewPointer(area){
  return loadReviewPointer(area);
 }
 const reviewPointers=Object.fromEntries(reviewAreas.map(area=>[area,loadScopedReviewPointer(area)]));
+function reviewPointerBlocks(area,id,epoch=state.memory_create_epoch){
+ const item=reviewPointers[area];
+ // Legacy/missing scope remains conservative. A known different service's
+ // pointer is observation-only and cannot represent a current same-ID record.
+ return !!item&&item.id===id&&(!isTaskId(epoch)||!isTaskId(item.epoch)||item.epoch===epoch);
+}
 const reviewNotes={actions:'',drafts:''},reviewCanResume={actions:null,drafts:null};
 function reviewProjection(area,payload){
  return [area,area==='actions'?payload.title.trim():null,
@@ -1570,7 +1632,8 @@ function paintReviewPointers(){
   $(prefix+'ReviewPending').hidden=!item;
   $(prefix+'ReviewId').textContent=item?.id??'';
   $(prefix+'ReviewStatus').textContent=item?(reviewNotes[area]||'这次创建尚未核对。只读取原编号；不会重新发送。刷新后仅保留编号、服务身份和内容摘要，不会找回未保存的正文。')+
-   (!isTaskId(item.epoch)?' '+legacyCreatePointerNote:state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能核对原保存请求。':''):'';
+   (!isTaskId(item.epoch)?' '+legacyCreatePointerNote:state.ready&&item.epoch!==state.memory_create_epoch?
+    ' 本机服务已经变化；不能核对原保存请求。'+(isTaskId(state.memory_create_epoch)?' 当前工作区记录需按其自身原文和目标单独审核。':''):''):'';
   $(prefix+'ReviewCheck').disabled=busy;
   $(prefix+'ReviewForget').disabled=busy;
  }
@@ -1727,11 +1790,16 @@ for(const area of reviewAreas){
  $(prefix+'ReviewCheck').onclick=()=>void checkReview(area);
  $(prefix+'ReviewForget').onclick=()=>{
   const item=reviewPointers[area];
-  if(!item||pending.has(area+':new')||!confirm('仅放下这次核对编号，不删除本机记录。以后另建可能重复，确定吗？'))return;
+  if(!item||pending.has(area+':new')||!confirm('仅放下这次核对编号，不删除本机记录。以后另建可能重复，确定吗？')||
+     reviewPointers[area]!==item)return;
+  const blocksCurrent=reviewPointerBlocks(area,item.id);
   clearReviewPointer(area);
-  // Don't offer an approval based on a stale row from the abandoned pointer.
-  state[area]=state[area].filter(row=>row.id!==item.id);
-  if(area==='actions')++actionRevision;else ++draftRevision;
+  // Same/unknown-scope abandon still requires a fresh read before approval.
+  // A known-other-scope pointer never owned the independently observed row.
+  if(blocksCurrent){
+   state[area]=state[area].filter(row=>row.id!==item.id);
+   if(area==='actions')++actionRevision;else ++draftRevision;
+  }
   renderKey='';draw();paintReviewPointers();say('已放下核对。没有删除或提交任何本机记录。');
   void refresh().catch(()=>{});
  };
@@ -2821,7 +2889,7 @@ async function actionRequest(path,payload){
 }
 async function checkAction(r,approve,epoch=state.memory_create_epoch){
  const reading=approve===undefined,previous=actionChecks.get(r.id);
- if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||reviewPointers.actions?.id===r.id||
+ if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||reviewPointerBlocks('actions',r.id,epoch)||
     !state.actions.some(x=>samePreview(r,x)&&x.state===r.state)||
     (reading?previous?.phase!=='unknown'||previous.epoch!==epoch:previous))return;
  const check={row:r,epoch,phase:reading?'reading':'sending'};
@@ -2912,7 +2980,7 @@ function drawActions(rows,localId){
   (scopedChecks.size?' · '+scopedChecks.size+' 待确认结果':'')+')';
  const cards=new Map(rows.map(r=>{
   // A focused decision stays valid only for this service and exact immutable preview and state.
-  const phase=!isTaskId(epoch)?'service':reviewPointers.actions?.id===r.id?'creating':scopedChecks.get(r.id)?.phase;
+  const phase=!isTaskId(epoch)?'service':reviewPointerBlocks('actions',r.id,epoch)?'creating':scopedChecks.get(r.id)?.phase;
   const key=JSON.stringify([epoch,r.id,r.binding,r.state,r.title,r.destination,r.text,r.written_at,r.kind,r.content_sha256,r.created_at,phase]);
   return [key,actionCards.get(key)||makeActionCard(r,phase,epoch)];
  }));
@@ -2955,7 +3023,7 @@ function drawDrafts(){
  const prior=focused?draftCardIdentity.get(focused.closest('li')):null,cards=new Map(),epoch=state.memory_create_epoch;
  for(const r of state.drafts){
   const check=draftChecks.get(r.id);
-  const phase=!isTaskId(epoch)?'service':reviewPointers.drafts?.id===r.id?'creating':check?.epoch===epoch?check.phase:undefined;
+  const phase=!isTaskId(epoch)?'service':reviewPointerBlocks('drafts',r.id,epoch)?'creating':check?.epoch===epoch?check.phase:undefined;
   // An old workspace, same-caption record or changed decision cannot inherit
   // an existing focused control. Preserve only exact scope and identity.
   const key=JSON.stringify([epoch,r.id,r.text,r.created_at,r.state,phase]);
@@ -2987,7 +3055,7 @@ function drawDrafts(){
 }
 async function decideDraft(r,approve,epoch=state.memory_create_epoch){
  const reading=approve===undefined,previous=draftChecks.get(r.id);
- if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||!isTaskId(r.id)||reviewPointers.drafts?.id===r.id||
+ if(!isTaskId(epoch)||state.memory_create_epoch!==epoch||!isTaskId(r.id)||reviewPointerBlocks('drafts',r.id,epoch)||
     !state.drafts.some(x=>sameDraft(r,x)&&x.state==='pending')||
     (reading?previous?.phase!=='unknown'||previous.epoch!==epoch:Boolean(previous)))return;
  const check={row:r,epoch,phase:reading?'checking':'sending'};

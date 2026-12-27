@@ -17,6 +17,7 @@ class PreviewIdentity(ReviewCreation):
         calls = []
         handle = AssistantAPI.handle
         area = ROOT + '/actions'
+        epoch = self.api.request(ROOT)['memory_create_epoch']
         body = '# 合成文件\n\n保留两个空格。  \n\t保留制表符。\n'
         titles = ['合成拒绝', '合成批准']
         self.b.act("document.querySelector('#actionPanel').open=true")
@@ -36,7 +37,7 @@ class PreviewIdentity(ReviewCreation):
                               'exact creation receipt before second submission')
             rows = {r['title']:r for r in self.api.request(ROOT)['actions']}
             self.assertEqual(set(rows), set(titles))
-            self.assertEqual(calls,[{'title':t,'text':body,'request_id':rows[t]['id']} for t in titles])
+            self.assertEqual(calls,[{'title':t,'text':body,'request_id':rows[t]['id'],'epoch':epoch} for t in titles])
             self.assertNotEqual(rows[titles[0]]['id'], rows[titles[1]]['id'])
             for title in titles:
                 row = rows[title]
@@ -61,7 +62,7 @@ class PreviewIdentity(ReviewCreation):
             self.assertFalse(self.srv.assistant.actions.root.exists())
             click(reject,'拒绝写入',True)
             self.b.expect("document.querySelector('#notice').textContent==='已拒绝，未写入。'",'exact rejection')
-            self.assertEqual(calls[-1], {'id':reject['id'],'binding':reject['binding'],'approve':False})
+            self.assertEqual(calls[-1], {'id':reject['id'],'binding':reject['binding'],'approve':False,'epoch':epoch})
             self.assertFalse(self.srv.assistant.actions.root.exists())
 
             exports = self.srv.assistant.actions.root
@@ -72,7 +73,7 @@ class PreviewIdentity(ReviewCreation):
             click(accept,'批准并写入',True)
             self.b.expect("document.querySelector('#notice').textContent==='已收到文件写入回执。'",
                           'single explicit approved preview written')
-            self.assertEqual(calls[-1], {'id':accept['id'],'binding':accept['binding'],'approve':True})
+            self.assertEqual(calls[-1], {'id':accept['id'],'binding':accept['binding'],'approve':True,'epoch':epoch})
             self.assertEqual(len(calls),4)
             written = {r['title']:r for r in self.api.request(ROOT)['actions']}
             self.assertEqual((written[titles[0]]['state'],written[titles[1]]['state']),('rejected','written'))

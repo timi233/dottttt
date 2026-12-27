@@ -72,6 +72,7 @@ case "${1:-relay-draft}" in
   first-offline-ime) module=evidence.browser.check_first_offline_ime_webkit ;;
   draft-decision-epoch) module=evidence.browser.check_draft_decision_epoch_webkit ;;
   action-decision-epoch) module=evidence.browser.check_action_decision_epoch_webkit ;;
+  review-pointer-other-scope) module=evidence.browser.check_review_pointer_other_scope_webkit ;;
   first-offline-web) module=evidence.browser.check_first_offline_webkit ;;
   offline-first-turn) module=evidence.browser.measure_offline_first_turn_webkit ;;
   manual-create-fault) module=evidence.browser.check_manual_create_fault_webkit ;;
@@ -83,6 +84,7 @@ case "${1:-relay-draft}" in
   inline-numeric-xlsx) module=evidence.browser.check_inline_numeric_xlsx_webkit ;;
   mixed-field-values) module=evidence.browser.check_mixed_field_values_webkit ;;
   mixed-field-inventory) module=evidence.browser.check_mixed_field_inventory_webkit ;;
+  partial-field-xlsx-source) module=evidence.browser.check_partial_field_value_source_webkit ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
 exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \

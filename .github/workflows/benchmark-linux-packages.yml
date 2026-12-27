@@ -316,6 +316,8 @@ jobs:
               "test_native_partial_field_label.NativePartialFieldLabel": 2,
               "test_native_enrolled_owner_send_exact.NativeEnrolledOwnerSendExact": 4,
               "test_native_review_create_epoch.NativeReviewCreateEpoch": 13,
+              "test_native_draft_decision_receipt.NativeDraftDecisionReceipt": 9,
+              "evidence.desktop.test_native_action_decision_epoch.NativeActionDecisionEpoch": 4,
               "test_native_recurring_draft_receipt.NativeRecurringDraftReceipt": 1,
           }
           suite = unittest.TestSuite()

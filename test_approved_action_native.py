@@ -269,7 +269,8 @@ class NativeApprovalSelection(TestCase):
         with patch("tkinter.messagebox.askyesno", side_effect=poll_within_modal):
             no.invoke()
         self.pump(lambda: not self.app.active and self.app.selected_record("drafts")["state"] == "rejected")
-        self.assertEqual(self.api.draft_decisions, [{"id": first["id"], "approve": False}])
+        self.assertEqual(self.api.draft_decisions, [{"id": first["id"], "approve": False,
+                                                    "epoch": self.app.snapshot["memory_create_epoch"]}])
         self.assertEqual(self.local.request(DRAFTS + "/" + other["id"])["state"], "pending")
         self.assertTrue(yes.instate(["disabled"]) and no.instate(["disabled"]))
         with patch("tkinter.messagebox.askyesno", side_effect=AssertionError("already decided")):
@@ -350,7 +351,8 @@ class NativeApprovalSelection(TestCase):
         with patch("tkinter.messagebox.askyesno", side_effect=reorder_without_selection_change):
             self.button("actions", "批准并写入 / 重试").invoke()
         self.pump(lambda: self.records()[NEW]["state"] == "written" and not self.app.active)
-        self.assertEqual(self.api.decisions, [{"id": new["id"], "binding": new["binding"], "approve": True}])
+        self.assertEqual(self.api.decisions, [{"id": new["id"], "binding": new["binding"], "approve": True,
+                                               "epoch": self.epoch}])
         self.assertEqual({name: item["state"] for name, item in self.records().items()},
                          {OLD: "pending", NEW: "written", OTHER: "pending"})
         artifact = Path(new["destination"])
@@ -382,7 +384,8 @@ class NativeApprovalSelection(TestCase):
         with patch("tkinter.messagebox.askyesno", side_effect=confirm):
             self.button("actions", "批准并写入 / 重试").invoke()
         self.pump(lambda: not self.app.active)
-        self.assertEqual(self.api.decisions, [{"id":self.old["id"], "binding":self.old["binding"], "approve":True}])
+        self.assertEqual(self.api.decisions, [{"id":self.old["id"], "binding":self.old["binding"], "approve":True,
+                                               "epoch":self.epoch}])
         self.assertEqual(Path(self.old["destination"]).read_bytes(), OLD.encode("utf-8"))
         self.assertFalse(Path(new["destination"]).exists())
 

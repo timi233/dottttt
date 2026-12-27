@@ -1381,14 +1381,16 @@ class AssistantWindow:
         self._pending_draft_scope = None
         self._pending_draft_absent = False
         self._confirmed_draft_creates = {}  # exact receipts awaiting a matching overview
-        self._unverified_draft_decisions = {}  # original reviewed rows; only an exact read can unblock
+        self._unverified_draft_decisions = {}  # (review scope, ID) -> original row; exact read only
         self._write_revision = 0
         self._pending_preview_create = None  # (request ID, canonical title, canonical body), memory only
         self._pending_preview_scope = None
         self._pending_preview_absent = False
         self._confirmed_preview_creates = {}  # exact creation receipts awaiting a matching overview
         self._sending_write = None
+        self._sending_write_scope = None
         self._unverified_writes = {}
+        self._unverified_write_scopes = {}
         self.labels = {"written": "已写入", "pending": "待确认", "approved": "已批准", "rejected": "已拒绝",
                        "scheduled": "待提醒", "fired": "已提醒", "cancelled": "已取消",
                        "open": "待跟进", "done": "已完成"}
@@ -3192,15 +3194,24 @@ class AssistantWindow:
                     # service; the owner must deliberately choose it again.
                     self.panels["alerts"][2]._focus_id = ""
                     self.panels["followups"][2]._focus_id = ""
+                    self.panels["drafts"][2]._focus_id = ""
                     # Known old receipts may not replace the actual rows or
                     # linked alerts returned by a restored workspace.
                     self._confirmed_reminder_creates.clear()
                     self._confirmed_followup_creates.clear()
                     self._confirmed_draft_creates.clear()
                     self._confirmed_preview_creates.clear()
+                    self.panels["actions"][2]._focus_id = ""
+                    if self.status.get().startswith(("正在提交文件操作决定", "已收到文件写入回执",
+                                                     "已拒绝，未写入", "还不能确认结果，请核对本机记录")):
+                        self.status.set("本机文件操作服务已变化，原决定结果不能确认当前记录。请重新核对。")
                     if self.status.get().startswith(("草稿已保存", "已核对：原草稿已经保存", "已核对原预览:",
                                                      "已核对原预览：", "仅生成了预览")):
                         self.status.set("本机审批服务已变化，原创建结果不能用于当前记录。请重新核对。")
+                    if self.status.get().startswith(("正在提交草稿决定", "正在核对草稿原决定",
+                                                     "草稿决定尚未确认", "已收到决定回执：这条草稿",
+                                                     "已核对：这条草稿")):
+                        self.status.set("本机草稿服务已变化，原决定不能确认当前记录。请重新选择。")
                     if self.status.get().startswith(("提醒已保存（", "已核对原提醒（")):
                         self.status.set("本机提醒服务已变化，原保存结果不能用于当前记录。请重新核对。")
                     if self.status.get() in ("正在完成跟进…", "跟进已完成。", _FOLLOWUP_UNCONFIRMED):
@@ -3235,7 +3246,9 @@ class AssistantWindow:
                     # offer its unverified row for approval. Only its exact read can.
                     ident, _ = self._pending_draft_create
                     rows = [row for row in rows if row_id(row) != ident]
-                for ident, original in self._unverified_draft_decisions.items():
+                for (scope, ident), original in self._unverified_draft_decisions.items():
+                    if followup_scope is None or scope != followup_scope:
+                        continue
                     matching = [row for row in rows if row_id(row) == ident]
                     before = [row for row in self.snapshot.get("drafts", []) if row_id(row) == ident]
                     terminal = (len(before) == 1 and self._same_draft(original, before[0])
@@ -3248,11 +3261,12 @@ class AssistantWindow:
                         rows = [pinned, *(row for row in rows if row_id(row) != ident)]
                 snapshot = {**snapshot, "drafts": rows}
             stale_writes = write_revision != self._write_revision and not alert_scope_changed
-            if stale_writes or self._sending_write:
+            if stale_writes or (self._sending_write and
+                                (followup_scope is None or self._sending_write_scope == followup_scope)):
                 snapshot = {**snapshot, "actions": self.snapshot.get("actions", [])}
             else:
                 observed = snapshot.get("actions") or []
-                rows = self._check_writes(observed) if self._unverified_writes else observed
+                rows = self._check_writes(observed, scope=followup_scope) if self._unverified_writes else observed
                 snapshot = {**snapshot, "actions": self._reconcile_preview_creates(observed, rows, scope=followup_scope)}
             observed_reminders = snapshot.get("reminders", [])
             stale_reminders = reminder_revision != self._reminder_revision and not alert_scope_changed
@@ -3523,14 +3537,14 @@ class AssistantWindow:
         hold_memory = (key == "memory" and previous is not None and previous != locally_deleted_memory
                        and (previous == "" or all(row_id(r) != previous for r in self.snapshot.get("memory", ()))))
         choice = None if (searching or hold_memory or (key == "alerts" and previous is not None)
-                          or (key == "followups" and previous == "")) else 0
+                          or (key in ("followups", "drafts", "actions") and previous == "")) else 0
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
             state = self._write_label(r) if key == "actions" else self.labels.get(r.get("state"), "")
             if key == "reminders" and self._linked_reminder_status(r):
                 state = "待核对"
-            if key == "drafts" and row_id(r) in self._unverified_draft_decisions:
+            if key == "drafts" and self._unverified_draft_decision(r) is not None:
                 state = "决定待核对"
             prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
@@ -3563,7 +3577,10 @@ class AssistantWindow:
         waiting_memory = key == "memory" and getattr(box, "_focus_id", None) == ""
         waiting_notice = key == "alerts" and getattr(box, "_focus_id", None) == ""
         waiting_followup = key == "followups" and getattr(box, "_focus_id", None) == ""
-        box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice or waiting_followup else None)
+        waiting_draft = key == "drafts" and getattr(box, "_focus_id", None) == ""
+        waiting_action = key == "actions" and getattr(box, "_focus_id", None) == ""
+        box._focus_id = row_id(row) if row else ("" if waiting_memory or waiting_notice or waiting_followup
+                                                   or waiting_draft or waiting_action else None)
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             self._sync_memory_edit_controls(row)
@@ -3629,7 +3646,9 @@ class AssistantWindow:
             allow, reject, check = self._write_buttons
             unknown = bool(row and row["id"] in self._unverified_writes)
             unconfirmed_create = bool(row and self._preview_create_unconfirmed(row["id"]))
-            state = row["state"] if row and not unknown and not unconfirmed_create and not self._sending_write else None
+            scope = self._followup_receipt_scope()
+            state = (row["state"] if row and scope is not None and not unknown
+                     and not unconfirmed_create and not self._sending_write else None)
             allow.configure(state="normal" if state in ("pending", "approved") else "disabled")
             reject.configure(state="normal" if state == "pending" else "disabled")
             check.configure(state="normal" if unknown and not self._sending_write else "disabled")
@@ -3638,7 +3657,10 @@ class AssistantWindow:
                 if unconfirmed_create:
                     label = "预览创建尚未确认。请在草稿页核对原编号，不要提交决定。"
                 elif unknown:
-                    label += "。核对只读取记录，不会重新提交决定。"
+                    if scope is not None and self._unverified_write_scopes.get(row["id"]) != scope:
+                        label += "。原决定属于其他服务，当前记录不能核对原结果；不会再次提交。"
+                    else:
+                        label += "。核对只读取记录，不会重新提交决定。"
                 elif row["state"] == "written":
                     label += f"\n写入时间：{local_stamp(row['written_at'])}（本机时间）。历史回执不代表文件仍在原处。"
                 elif state == "approved":
@@ -3654,10 +3676,12 @@ class AssistantWindow:
                 box._draft_review_revision = getattr(box, "_draft_review_revision", 0) + 1
             self._sync_draft_decision_controls(row)
             if row:
-                if row_id(row) in self._unverified_draft_decisions:
+                if self._unverified_draft_decision(row) is not None:
                     value = "状态：决定待核对\n仅核对原编号，不会再次提交决定。\n\n" + value
                 else:
                     value = "状态：" + self.labels.get(row.get("state"), "待确认") + "\n\n" + value
+            elif waiting_draft and self.snapshot.get("drafts"):
+                value = "本机草稿服务已变化，请重新选择并核对草稿全文。"
         # An unchanged seven-second poll should not jump back to the top
         # while the owner is reading a long preview.
         if draft_changed or key not in ("actions", "memory", "drafts") or detail.get("1.0", "end-1c") != value:
@@ -6199,7 +6223,10 @@ class AssistantWindow:
                 and (scope is None or scope == self._pending_draft_scope)):
             self.status.set("这条草稿保存尚未核实，请先核对原记录。")
             return False
-        if row_id(row) in self._unverified_draft_decisions:
+        if scope is None:
+            self.status.set("暂未核实本机草稿服务，请刷新后重新选择。")
+            return False
+        if self._unverified_draft_decision(row) is not None:
             self.status.set("草稿决定尚未核对，请先只读核对原编号。")
             return False
         return True
@@ -6412,12 +6439,16 @@ class AssistantWindow:
                  notice="正在生成待确认的本机写入预览…")
 
     def _write_label(self, row):
+        state = {"pending": "待核对", "approved": "已批准，等待写入回执",
+                 "written": "已写入", "rejected": "已拒绝"}.get(row["state"], "未知")
+        scope = self._followup_receipt_scope()
         if row["id"] == self._sending_write:
-            return "正在提交决定…"
+            return ("正在提交决定…" if scope is None or scope == self._sending_write_scope
+                    else state + " · 原服务决定回执待核对")
         if row["id"] in self._unverified_writes:
-            return "回执待核对"
-        return {"pending": "待核对", "approved": "已批准，等待写入回执",
-                "written": "已写入", "rejected": "已拒绝"}.get(row["state"], "未知")
+            return ("回执待核对" if scope is None or self._unverified_write_scopes.get(row["id"]) == scope
+                    else state + " · 原服务决定回执待核对")
+        return state
 
     @classmethod
     def _matches_write(cls, preview, record):
@@ -6441,14 +6472,20 @@ class AssistantWindow:
         except (TypeError, ValueError):
             return False
 
-    def _check_writes(self, rows):
-        # Reconcile only against the original immutable preview. A missing
-        # record or another binding is not permission to decide again.
+    def _check_writes(self, rows, *, scope):
+        # Reconcile only the original service and immutable preview. A
+        # restored DB may contain an identical ID, binding and destination.
+        # Its current rows remain visible but cannot settle an old decision.
+        if scope is None:
+            return list(self.snapshot.get("actions", []))
         rows = list(rows)
         for key, preview in list(self._unverified_writes.items()):
+            if self._unverified_write_scopes.get(key) != scope:
+                continue
             matching = [r for r in rows if r.get("id") == key]
             if len(matching) == 1 and self._matches_write(preview, matching[0]):
                 del self._unverified_writes[key]
+                self._unverified_write_scopes.pop(key, None)
                 self.status.set("已核对本机记录：" + self._write_label(matching[0]) + "。")
             else:
                 rows = [preview] + [r for r in rows if r.get("id") != key]
@@ -6457,7 +6494,8 @@ class AssistantWindow:
     def decide_write(self, approve):
         from tkinter import messagebox
         r = self.require_selection("actions")
-        if (not r or self._sending_write or self._preview_create_unconfirmed(r["id"])
+        scope = self._followup_receipt_scope()
+        if (scope is None or not self._intro_snapshot_ok or not r or self._sending_write or self._preview_create_unconfirmed(r["id"])
                 or r["id"] in self._unverified_writes
                 or r["state"] not in (("pending", "approved") if approve else ("pending",))):
             return
@@ -6467,6 +6505,7 @@ class AssistantWindow:
 
         def still_current():
             return (self.tabs.select() == str(frame)
+                    and self._intro_snapshot_ok and scope == self._followup_receipt_scope()
                     and not self._sending_write and not self._preview_create_unconfirmed(r["id"])
                     and r["id"] not in self._unverified_writes
                     and getattr(box, "_action_preview_revision", 0) == revision
@@ -6489,22 +6528,34 @@ class AssistantWindow:
 
         def resolved(receipt):
             self._sending_write = None
+            self._sending_write_scope = None
+            matched = self._matches_write(r, receipt) and receipt["state"] == ("written" if approve else "rejected")
+            if scope != self._followup_receipt_scope():
+                if not matched:
+                    self._unverified_writes[r["id"]] = r
+                    self._unverified_write_scopes[r["id"]] = scope
+                self.status.set("本机文件操作服务已变化，原决定结果不能确认当前记录。")
+                self.fill_panel("actions")
+                self.refresh()
+                return
             self._write_revision += 1
-            if self._matches_write(r, receipt) and receipt["state"] == ("written" if approve else "rejected"):
+            if matched:
                 self._confirmed_preview_creates.pop(r["id"], None)
                 self.snapshot["actions"] = [receipt if row["id"] == r["id"] else row
                                             for row in self.snapshot["actions"]]
                 self.status.set("已收到文件写入回执。" if approve else "已拒绝，未写入。")
             else:
                 self._unverified_writes[r["id"]] = r
+                self._unverified_write_scopes[r["id"]] = scope
                 self.status.set("还不能确认结果，请核对本机记录，不要重复提交。")
             self.fill_panel("actions")
             self.refresh()
 
-        payload = {"id": shown[0], "binding": shown[1], "approve": approve}
+        payload = {"id": shown[0], "binding": shown[1], "approve": approve, "epoch": scope[0]}
         if self.run("change-actions", lambda: self.api.request(BASE + "/actions", payload),
                     resolved, on_error=lambda _: resolved(None), notice="正在提交文件操作决定…"):
             self._sending_write = r["id"]
+            self._sending_write_scope = scope
             self.fill_panel("actions")
 
     @staticmethod
@@ -6518,13 +6569,17 @@ class AssistantWindow:
                 and cls._matches_draft_create((ident, original["text"]), row)
                 and row["created_at"] == original["created_at"])
 
+    def _unverified_draft_decision(self, row):
+        scope = self._followup_receipt_scope()
+        return self._unverified_draft_decisions.get((scope, row_id(row))) if row and scope is not None else None
+
     def _sync_draft_decision_controls(self, row):
         waiting = self._pending_draft_create
         scope = self._followup_receipt_scope()
         if scope is not None and scope != self._pending_draft_scope:
             waiting = None
-        unknown = bool(row and row_id(row) in self._unverified_draft_decisions)
-        idle = "change-drafts" not in self.active
+        unknown = self._unverified_draft_decision(row) is not None
+        idle = scope is not None and "change-drafts" not in self.active
         allowed = (row and row.get("state") == "pending" and idle and not unknown
                    and not (waiting and row["id"] == waiting[0]))
         approve, reject = self._draft_decision_buttons
@@ -6532,9 +6587,19 @@ class AssistantWindow:
                           state="normal" if allowed or unknown and idle else "disabled")
         reject.configure(state="normal" if allowed else "disabled")
 
-    def _draft_decision_result(self, original, desired, receipt, *, checked):
+    def _draft_decision_result(self, original, desired, receipt, *, checked, scope):
         """Do not reopen a decided row from a captured overview or lost reply."""
         ident = original["id"]
+        decision_key = (scope, ident)
+        if scope != self._followup_receipt_scope():
+            # Retain the original reviewed row without pinning it into a new
+            # workspace or granting permission to re-submit its decision.
+            self._unverified_draft_decisions[decision_key] = original
+            self.fill_panel("drafts")
+            if self.tabs.select() == str(self.panels["drafts"][0]):
+                self.status.set("本机草稿服务已变化，原决定不能确认当前记录。请重新选择。")
+            self.refresh()
+            return
         self._draft_create_revision += 1
         rows = self.snapshot.get("drafts", [])
         current = [row for row in rows if row_id(row) == ident]
@@ -6545,14 +6610,14 @@ class AssistantWindow:
                            and row["state"] != receipt["state"] for row in current):
             matched = False
         if matched:
-            self._unverified_draft_decisions.pop(ident, None)
+            self._unverified_draft_decisions.pop(decision_key, None)
             self._confirmed_draft_creates[ident] = receipt
             self.snapshot["drafts"] = ([receipt if row_id(row) == ident else row for row in rows]
                                        if len(current) == 1 else
                                        [receipt, *(row for row in rows if row_id(row) != ident)])
             notice = ("已核对：这条草稿" if checked else "已收到决定回执：这条草稿") + self.labels[receipt["state"]] + "。"
         else:
-            self._unverified_draft_decisions[ident] = original
+            self._unverified_draft_decisions[decision_key] = original
             if len(current) != 1 or not self._same_draft(original, current[0]):
                 self.snapshot["drafts"] = [original, *(row for row in rows if row_id(row) != ident)]
             notice = "草稿决定尚未确认。请核对原记录，不要重复提交。"
@@ -6565,13 +6630,14 @@ class AssistantWindow:
     def approve(self, approved):
         from tkinter import messagebox
         r = self.require_selection("drafts")
-        original = self._unverified_draft_decisions.get(row_id(r)) if r else None
+        scope = self._followup_receipt_scope()
+        original = self._unverified_draft_decision(r)
         if original is not None:
             if (approved and "change-drafts" not in self.active
                     and self.tabs.select() == str(self.panels["drafts"][0])):
-                self.run("change-drafts", lambda: self.api.request(BASE + "/drafts/" + original["id"]),
-                         lambda receipt: self._draft_decision_result(original, None, receipt, checked=True),
-                         on_error=lambda _: self._draft_decision_result(original, None, None, checked=True),
+                self.run("change-drafts", lambda: self.api.request(BASE + "/drafts/" + original["id"] + "/epoch/" + scope[0]),
+                         lambda receipt: self._draft_decision_result(original, None, receipt, checked=True, scope=scope),
+                         on_error=lambda _: self._draft_decision_result(original, None, None, checked=True, scope=scope),
                          notice="正在核对草稿原决定…")
             return
         if (not self._draft_action_allowed(r) or r.get("state") != "pending"
@@ -6582,7 +6648,8 @@ class AssistantWindow:
         revision = getattr(box, "_draft_review_revision", 0)
 
         def current():
-            return (self.tabs.select() == str(frame) and "change-drafts" not in self.active
+            return (scope is not None and scope == self._followup_receipt_scope()
+                    and self.tabs.select() == str(frame) and "change-drafts" not in self.active
                     and getattr(box, "_draft_review_revision", 0) == revision
                     and getattr(box, "_draft_review", None) == reviewed
                     and self._draft_review_key(self.selected_record("drafts")) == reviewed
@@ -6599,9 +6666,10 @@ class AssistantWindow:
             self.status.set(changed)
             return
         desired = "approved" if approved else "rejected"
-        self.run("change-drafts", lambda: self.api.request(BASE + "/drafts", {"id": row_id(r), "approve": approved}),
-                 lambda receipt: self._draft_decision_result(r, desired, receipt, checked=False),
-                 on_error=lambda _: self._draft_decision_result(r, desired, None, checked=False),
+        self.run("change-drafts", lambda: self.api.request(BASE + "/drafts",
+                         {"id": row_id(r), "approve": approved, "epoch": scope[0]}),
+                 lambda receipt: self._draft_decision_result(r, desired, receipt, checked=False, scope=scope),
+                 on_error=lambda _: self._draft_decision_result(r, desired, None, checked=False, scope=scope),
                  notice="正在提交草稿决定…")
 
     def open_files(self):

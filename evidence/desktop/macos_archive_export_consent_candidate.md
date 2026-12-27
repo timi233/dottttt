@@ -108,7 +108,7 @@ selection in a disposable Mac GUI (or an independently established scoped
 input path) and the actual modal result; no forced URL, programmatic
 affirmative response, AX/TCC request, global keyboard/mouse injection or
 pretend cancellation. No user device test is requested. Existing-file
-FD acquisition remains an independent release blocker.
+FD acquisition remains an independent release blocker. The [independent manual Aqua operator gate](MACOS_MANUAL_AQUA_OPERATOR_GATE.md) records the exact future synthetic QA protocol; its manual observer is not implemented or executable today.
 
 The separate frozen-workflow step **Verify actual Aqua directory picker to
 unconfirmed scope (source only)** compiles an independent AppKit fixture and the
