@@ -232,6 +232,20 @@ def desktop_lookup(instruction, *, expected=None):
     return field_lookup(instruction, expected=expected)
 
 
+def _mixed_field_format(files):
+    if not 2 <= len(files) <= CHAT_ATTACHMENT_BATCH_LIMIT:
+        return False
+    formats = {Path(f["filename"]).suffix.lower() for f in files}
+    return len(formats) >= 2 and formats <= {".txt", ".docx", ".xlsx"}
+
+
+def _mixed_field_binding(task, scope, thread, request, question, field, result):
+    # Local correlation/integrity receipt; never a grant or a model claim.
+    exact = ["typed-inline-field/1", task, scope, thread, request, question, field, result]
+    return hashlib.sha256(json.dumps(exact, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _word_check_tag(source, instruction, manifest):
     # A deterministic correlation hint, never a bearer grant or content proof.
     exact = ["word-check/1", source, instruction, [[f["filename"], f["sha256"]] for f in manifest]]
@@ -538,6 +552,63 @@ class Workbench:
             v = self.core.status(self._task_scope(row), key)
             return self._task_status(row, v)
 
+    def _inline_mixed_field_material(self, key, scope, question, manifest, *, processing, saved=None):
+        # Positively registered inline original conversation only. No
+        # entitlement based on a manually linked task, phone reservation,
+        # an imported job, file extension, or a title. Use the independent
+        # registration/outbox/event verification also used by native owners.
+        from attachment_model_owner import _inspect_sources, _registered_originals
+        from native_attachment_review import check
+        with self.lock:
+            own = not self.db.in_transaction
+            if own:
+                self.db.execute("BEGIN")
+            try:
+                registration = self.db.execute("""SELECT assistant_thread_id
+                    FROM workbench_chat_batch_requests WHERE batch_id=?""", (key,)).fetchone()
+                if registration is None:
+                    return None
+                row = self.row(key)
+                check(row["feishu_scope"] is None and self._task_scope(row) == scope
+                      and row["result"] == saved)
+                thread = registration[0]
+                check(type(thread) is str and TASK_ID.fullmatch(thread))
+                rid, q, pins = _inspect_sources(self, thread, key, processing=processing)
+                check(q == question and manifest == [{"filename": n, "sha256": h} for n,_,h in pins])
+                slots = tuple((n,h) for n,_,h in pins)
+                bodies = _registered_originals(self, key, slots)
+                return thread, rid, slots, bodies
+            finally:
+                if own:
+                    self.db.rollback()
+
+    def _checked_saved_mixed_field(self, row, question, expected, manifest, saved):
+        # A mixed natural-field result could not previously have been
+        # published legitimately. Never accept a stripped or transplanted
+        # receipt as an ordinary literal answer after partial backup/restore.
+        marker = "typed_inline_field"
+        if marker not in saved and (saved.get("mode") != "literal-fields"
+                                   or not _mixed_field_format(manifest)):
+            return saved
+        lookup = desktop_lookup(question, expected=expected)
+        if marker not in saved and type(lookup) is not GroundedFieldAnswer:
+            return saved
+        if (type(lookup) is not GroundedFieldAnswer or not _mixed_field_format(manifest)
+                or set(saved) != {"mode","files","text",marker}
+                or saved["mode"] != "literal-fields" or saved["files"] != manifest):
+            raise ValueError("invalid inline field receipt")
+        material = self._inline_mixed_field_material(
+            row["id"], self._task_scope(row), question, manifest, processing=False, saved=row["result"])
+        if material is None:
+            raise ValueError("missing inline field registration")
+        thread, rid, _, _ = material
+        public = {k: saved[k] for k in ("mode","files","text")}
+        if saved[marker] != _mixed_field_binding(row["id"], self._task_scope(row), thread, rid, question, lookup.field, public):
+            raise ValueError("inline field receipt mismatch")
+        # Never expose internal identifiers, binding or any extra source bytes
+        # in the ordinary response. The standard publication gate still runs.
+        return public
+
     def _task_status(self, row, v):
         """Apply the ordinary result policy to a local task read."""
         key = row["id"]
@@ -567,6 +638,9 @@ class Workbench:
                     manifest = [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]]
                     if (saved.get("files") != manifest or (not manifest and v["expected"] != 0)):
                         raise ValueError("saved manifest mismatch")
+                saved = self._checked_saved_mixed_field(
+                    row, v["instruction"], v["expected"],
+                    [{k: f[k] for k in ("filename", "sha256")} for f in v["files"]], saved)
                 result = project_attachment_result(saved)
                 if word_receipt:
                     proof = result["word_citations"]
@@ -581,8 +655,8 @@ class Workbench:
                             or row["feishu_scope"] is not None
                             or self.core._reservation_row(self.db, key) is not None):
                         raise ValueError("saved XLSX citation scope mismatch")
-            except (ValueError, AttributeError, RecursionError):
-                state, error = "failed", "保存的结果与来源无法核对，未显示结果。"
+            except (ValueError, AttributeError, RecursionError, KeyError, TypeError, sqlite3.Error, Problem):
+                state, error, result = "failed", "保存的结果与来源无法核对，未显示结果。", None
         if (state == "complete" and error is None and row["feishu_scope"] is None
                 and type(row["result"]) is str and result is not None
                 and result["mode"] == "literal-fields"):
@@ -780,7 +854,7 @@ class Workbench:
             # Read sizes directly from the immutable queued source batch without
             # reopening local paths or materializing the original attachment blobs.
             sources = self.db.execute("""
-                SELECT b.expected, f.filename, f.digest AS sha256, length(f.content) AS size
+                SELECT b.expected, b.instruction, f.filename, f.digest AS sha256, length(f.content) AS size
                 FROM batches b LEFT JOIN files f ON f.batch_id=b.id AND f.scope=b.scope
                 WHERE b.id=? AND b.scope=? AND b.state='queued' ORDER BY f.seq
             """, (key, scope)).fetchall()
@@ -788,8 +862,11 @@ class Workbench:
                 raise Problem(409, "原始附件记录不完整，未生成下载。")
             files = sources if sources[0]["filename"] is not None else []
             try:
-                return render_markdown(json.loads(row["result"]), files)
-            except (ValueError, RecursionError):
+                saved = self._checked_saved_mixed_field(
+                    row, sources[0]["instruction"], sources[0]["expected"],
+                    [{k: f[k] for k in ("filename","sha256")} for f in files], json.loads(row["result"]))
+                return render_markdown(saved, files)
+            except (ValueError, AttributeError, RecursionError, KeyError, TypeError, sqlite3.Error, Problem):
                 raise Problem(409, "保存的结果与来源无法核对，未生成下载。") from None
 
     def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None):
@@ -1622,6 +1699,40 @@ class Workbench:
                           and lookup.mixed_formats(file["filename"] for file in task["files"]))
         office_requires_instruction = (documents and not (isinstance(lookup, DocxFields) or mixed_versions)
                                        or spreadsheets and not isinstance(lookup, (XlsxQuery, DocxFields)))
+        if (first_party and reservation is None and office_requires_instruction
+                and type(lookup) is GroundedFieldAnswer and _mixed_field_format(task["files"])):
+            from attachment_model_owner import _Unsupported
+            from attachment_typed_field import check_typed_field
+            # The literal question itself is an explicit *local* request.
+            # No provider/model path, no widening the existing Office intake,
+            # never read a manually associated/phone batch with this reader.
+            manifest = [{k: f[k] for k in ("filename","sha256")} for f in task["files"]]
+            if lookup.source_count is not None and lookup.source_count != task["expected"]:
+                raise Problem(409, "问题中的附件数量与登记清单不一致，未给出字段结果。")
+            try:
+                material = self._inline_mixed_field_material(
+                    key, scope, task["instruction"], manifest, processing=True)
+            except _Unsupported:
+                material = None  # keep the existing generic Office withholding
+            except ValueError:
+                raise Problem(409, "登记的全部原件无法核对，未给出字段结果。") from None
+            if material is not None:
+                thread, rid, slots, bodies = material
+                checked = check_typed_field(lookup.field, bodies, sealed_manifest=slots)
+                if checked.kind in ("agreement","different","missing","ambiguous","incomplete"):
+                    # Missing/conflict states are literal observations, not a
+                    # guessed answer. Mark every disposition offline even
+                    # when the separate native card's error prose omits it.
+                    text = checked.owner_text
+                    if checked.kind not in ("agreement", "different"):
+                        text += "\n原文核对未调用模型。"
+                    answer = {"mode":"literal-fields","text":text,"files":manifest}
+                    answer["typed_inline_field"] = _mixed_field_binding(
+                        key, scope, thread, rid, task["instruction"], lookup.field, answer)
+                    return answer, None
+                if checked.kind == "unavailable":
+                    raise Problem(409, "登记的全部原件无法核对，未给出字段结果。")
+                return withhold_attachment_draft(manifest), None
         configured = self.model if lookup is None and not (spreadsheets or documents) else None
         withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
         model = configured if configured and not withheld_on_start else None

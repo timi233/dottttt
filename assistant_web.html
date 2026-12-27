@@ -2065,14 +2065,22 @@ function sameAlertSource(row,target){
 async function openAlertConversation(target){
  const {id,thread_id:thread,message_id:messageId}=target;
  if(sending||threadBusy){say('当前消息处理完成后，再回到原对话。');return}
- const start=active,historyAt=historyVersion,jump=++alertJumpVersion,shown=messageKey,draft=$('prompt').value;
+ const start=active,historyAt=historyVersion,jump=++alertJumpVersion,shown=messageKey,draft=$('prompt').value,
+  epoch=state.memory_create_epoch,focus=document.activeElement;
+ // This read is only a navigation intent. Later editor input or focus
+ // movement supersedes it, even if the draft/focus subsequently returns to
+ // its old value. A previous service lifetime cannot authorize the jump.
+ let moved=false;
+ const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focus)moved=true};
  const unchanged=()=>jump===alertJumpVersion&&historyAt===historyVersion&&active===start&&
-   !sending&&!threadBusy&&shown===messageKey&&$('prompt').value===draft;
- const available=()=>state.threads.some(t=>idOf(t)===thread)&&
+   !sending&&!threadBusy&&!moved&&document.activeElement===focus&&shown===messageKey&&
+   $('prompt').value===draft&&state.memory_create_epoch===epoch;
+ const available=()=>state.ready&&isTaskId(epoch)&&state.threads.some(t=>idOf(t)===thread)&&
    state.alerts.some(row=>sameAlertSource(row,target))&&!pending.has('alerts:'+id);
  const unavailable=()=>say('无法确认原对话或原消息，未切换会话。请刷新通知后再试。');
  if(!hasAlertSource(target)||!available()){unavailable();return}
  const path='/threads/'+thread,controller=new AbortController();
+ document.addEventListener('input',edit,true);document.addEventListener('focusin',move);
  const deadline=setTimeout(()=>controller.abort(),8000);
  try{
   // Read history without changing selection, then recheck the exact unread
@@ -2092,7 +2100,9 @@ async function openAlertConversation(target){
   }
   await select(thread,false,{messages,messageId});
  }catch{if(unchanged())unavailable()}
- finally{clearTimeout(deadline)}
+ finally{
+  clearTimeout(deadline);document.removeEventListener('input',edit,true);document.removeEventListener('focusin',move);
+ }
 }
 function alertFollowup(notice,items){
  if(notice?.state!=='unread'||!isTaskId(notice.id)||!isTaskId(notice.reminder_id)||
@@ -3362,6 +3372,19 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
 (()=>{
  const key='dottttt.recurring-review.v1',days=['周一','周二','周三','周四','周五','周六','周日'];
  let snapshot=null,busy=false,held=null,storageOK=true,removal=null,zoneEdited=false;
+ let formRevision=0,creationDraft=null;
+ const formFields=['rcText','rcRepeat','rcTime','rcZone'];
+ const rawForm=()=>formFields.map(id=>$(id).value);
+ // Exact, same-page receipt only. A later edit (including A→B→A) is
+ // independent; never clear it on a lost receipt check or another client.
+ function settleCreation(pointer){
+  if(pointer.op!=='create'||creationDraft?.id!==pointer.id)return false;
+  const reviewed=creationDraft;creationDraft=null;
+  if(reviewed.revision!==formRevision||rawForm().some((v,i)=>v!==reviewed.values[i]))return false;
+  $('rcText').value='';$('rcTime').value='';$('rcRepeat').value='';
+  $('rcZone').value=deviceZone||'';zoneEdited=false;++formRevision;
+  return true;
+ }
  const record=p=>p&&isTaskId(p.id)&&isTaskId(p.epoch)&&validDigest(p.digest)&&
   ['create','start','stop','delete'].includes(p.op)&&Number.isSafeInteger(p.before)&&p.before>=0;
  try{
@@ -3424,7 +3447,11 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
     if(s.epoch!==held.epoch)note('当前服务与上次不同，不能核对原操作。没有重新提交。');
     else if(held.op==='delete'&&!row){if(save(null))note('已核对：当前规则列表里没有该编号。没有重新删除。')}
     else if(held.op!=='delete'&&row&&await fingerprint(row)===held.digest&&matches(held,row)){
-     if(save(null))note('已核对原规则，当前为'+(row.active?'启用':'停用')+'。本次没有重新提交。');
+     const receipt=held;
+     if(save(null)){
+      settleCreation(receipt);
+      note('已核对原规则，当前为'+(row.active?'启用':'停用')+'。本次没有重新提交。');
+     }
     }else note('尚未找到匹配的操作回执。没有重新提交；可以稍后再核对。');
    }else note(rowsNote(s.rules.length));
   }catch(e){snapshot=null;note('暂时无法读取周期规则。'+e.message)}
@@ -3441,10 +3468,12 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   const spec=op==='create'?{id:crypto.randomUUID().replaceAll('-',''),text:$('rcText').value.trim(),zone:$('rcZone').value.trim(),
    minute:t,weekday:$('rcRepeat').value===''?null:Number($('rcRepeat').value)}:row;
   if(!spec.text||!spec.zone){note('请填写提醒内容和时区。');return}
+  const submitted=op==='create'?{id:spec.id,revision:formRevision,values:rawForm()}:null;
   busy=true;paint();const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
   try{
    const pointer={id:spec.id,epoch,op,before:op==='create'?0:row.revision,digest:await fingerprint(spec)};
    if(!save(pointer)){note('无法保留操作编号，没有发送。');return}
+   if(submitted)creationDraft=submitted;
    const req=op==='create'?{op,epoch,...spec}:{op,epoch,id:row.id,revision:row.revision};
    const reply=await api('/recurring',req,ctl.signal),r=reply?.rule;
    if(op==='delete'){
@@ -3456,10 +3485,10 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
       !matches(pointer,r)||op==='create'&&r.active!==true)throw Error('不匹配的保存回执');
    snapshot={epoch,rules:[r,...snapshot.rules.filter(x=>x.id!==r.id)]};
    if(!save(null)){note('操作收到回执，但无法清除本页编号。请核对规则。');return}
-   if(op==='create'){$('rcText').value='';note('规则已保存并启用。')}
+   if(op==='create'){settleCreation(pointer);note('规则已保存并启用。')}
    else note(op==='start'?'已启用这条规则。':'已停用这条规则。');
   }catch(e){
-   if(e.serverRejection&&e.status===400){save(null);snapshot=null;note('未执行。'+e.message+' 请刷新规则后再操作。')}
+   if(e.serverRejection&&e.status===400){save(null);creationDraft=null;snapshot=null;note('未执行。'+e.message+' 请刷新规则后再操作。')}
    else note(held?'未确认操作结果。'+e.message+' 请只读核对，不要重复提交。':'没有发送。'+e.message);
   }
   finally{clearTimeout(timer);busy=false;paint()}
@@ -3467,6 +3496,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
  $('rcZone').value=deviceZone||'';
  // The pristine automatic timezone may be replaced by the specifically
  // previewed zone. A real existing form draft is never overwritten.
+ for(const id of formFields)for(const event of ['input','change'])$(id).addEventListener(event,()=>{++formRevision});
  const editedZone=()=>{zoneEdited=!!$('rcZone').value};
  $('rcZone').addEventListener('input',editedZone);
  $('rcZone').addEventListener('change',editedZone);
@@ -3486,7 +3516,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   const spec=review.spec;
   $('rcText').value=spec.text;$('rcTime').value=spec.minute;
   $('rcRepeat').value=spec.weekday===null?'':String(spec.weekday);
-  $('rcZone').value=spec.zone;zoneEdited=true;
+  $('rcZone').value=spec.zone;zoneEdited=true;++formRevision;
   // No API mutation or automatic form submit. Opening the existing panel
   // may perform its normal read; saving still requires its own button.
   proposalHint('已填入周期提醒，尚未启用。原消息仍在输入框，请核对表单后选择保存并启用。');
@@ -3497,7 +3527,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
  $('rcRefresh').onclick=read;
  $('rcForget').onclick=()=>{
   if(!held||busy||!confirm('只放下核对，不撤销或重复原操作。先核对规则列表，再决定是否另建。'))return;
-  if(save(null)){snapshot=null;paint();void read()}
+  if(save(null)){creationDraft=null;snapshot=null;paint();void read()}
  };
  $('recurringForm').onsubmit=e=>{e.preventDefault();void operate('create')};
 })();

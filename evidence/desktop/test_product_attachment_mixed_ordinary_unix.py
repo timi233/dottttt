@@ -207,8 +207,8 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.task = rows[0][0]
         self.assertEqual(rows, ((self.task, "complete"),))
         current = app.api.task(self.task)["result"]
-        # Ordinary chat has no general Office answer; this separate optional
-        # review must not overwrite that existing, correctly withheld result.
+        # No general Office answer; the optional separate review must not
+        # overwrite either the exact offline field result or withheld result.
         has_office = any(name.endswith((".docx", ".xlsx")) for name, _, _ in self.files)
         self.assertEqual(current["mode"], self.ordinary_mode or ("attachment-withheld" if has_office else "offline"))
         if self.ordinary_result is None:
@@ -423,7 +423,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         key, value = "Primary stencil", "Larch 82"
         self.question = ('What is "Primary stencil" across all three attachments?' if typed
                          else '这三份附件的「Primary stencil」是什么？')
-        self.ordinary_mode = None if typed else "literal-fields"
+        self.ordinary_mode = "literal-fields"
         text = f"{key}: {value}\nSpare stencil: {value}\n"
         if typed:
             from test_attachment_typed_field import cols
@@ -453,6 +453,13 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             self.assertNotIn(inner, text)
             self.assertFalse(entry.allow_button.winfo_ismapped())
             self.assertEqual(app.api.task(self.task)["result"], self.ordinary_result)
+            if typed:
+                # The ordinary exact offline result is independently grounded
+                # even when the separate model card cites the spare cell.
+                for evidence in ('3 份原件均记录为', value, '第 1 行',
+                                 '正文第 1 段','字段 A4 / 值 B4','未调用模型'):
+                    self.assertIn(evidence, self.ordinary_result["text"])
+                self.assertNotIn("B8", self.ordinary_result["text"])
             return True
         self.drive(self.new, self.attach, self.send_task, self.history, self.open_card, self.approve, visible)
         self.assertEqual(len(self.posts()), 1)

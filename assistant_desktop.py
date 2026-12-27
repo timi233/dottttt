@@ -1595,6 +1595,7 @@ class AssistantWindow:
         self._attachment_selection_revision = 0
         self.attachment_notices = {}
         self.attachment_resume_rows = {}
+        self._attachment_resume_refresh = set()
         self._painted_resume_target = None
         self._attachment_resume_dialog = False
         self._attachment_painted_thread = None
@@ -1758,8 +1759,25 @@ class AssistantWindow:
         index = self.attachment_choice.current()
         return self.attachment_history_rows[index] if 0 <= index < len(self.attachment_history_rows) else None
 
+    def _resume_rows_after_known_links(self, identifier, rows):
+        # Current task links and resume manifests are independently fetched.
+        # An older collecting receipt can arrive after a newer terminal link
+        # from another client. Never offer recovery for a known sealed task;
+        # omission from the bounded history is NOT proof it has been sealed.
+        if self.chat_id != identifier or self.attachment_history_phase != "ready":
+            return rows
+        states = dict(self.attachment_history_rows)
+        return tuple(row for row in rows if states.get(row.task_id, "collecting") == "collecting")
+
+    def _store_resume_rows(self, identifier, rows):
+        rows = self._resume_rows_after_known_links(identifier, rows)
+        if rows:
+            self.attachment_resume_rows[identifier] = rows
+        else:
+            self.attachment_resume_rows.pop(identifier, None)
+
     def _visible_resume_rows(self):
-        rows = self.attachment_resume_rows.get(self.chat_id, ())
+        rows = self._resume_rows_after_known_links(self.chat_id, self.attachment_resume_rows.get(self.chat_id, ()))
         if not self.attachment_history_open:
             return rows
         link = self._selected_attachment_task_link()
@@ -2099,19 +2117,34 @@ class AssistantWindow:
     def load_chat_attachment_resumes(self, identifier):
         if self.snapshot.get("inline_attachments_enabled") is not True:
             return
+        key = ("attachment-resumes", identifier)
+        if key in self.active:
+            # A new read request may be a new same-name conversation visit
+            # or a newer progress check while the old HTTP reply is delayed.
+            # The old run key will retire before the callback; then obtain
+            # exactly one replacement instead of repainting obsolete slots.
+            self._attachment_resume_refresh.add(identifier)
+            return
+        self._attachment_resume_refresh.discard(identifier)
         version = self.attachment_link_version
+        epoch = self._attachment_selection_revision
 
         def received(rows):
-            if self.chat_id != identifier or "send" in self.active or version != self.attachment_link_version:
+            newer = identifier in self._attachment_resume_refresh
+            self._attachment_resume_refresh.discard(identifier)
+            if (self.chat_id != identifier or "send" in self.active
+                    or identifier in self.attachment_pending
+                    or self.snapshot.get("inline_attachments_enabled") is not True):
                 return
-            if rows:
-                self.attachment_resume_rows[identifier] = rows
-            else:
-                self.attachment_resume_rows.pop(identifier, None)
+            if (newer or version != self.attachment_link_version
+                    or epoch != self._attachment_selection_revision):
+                self.load_chat_attachment_resumes(identifier)
+                return
+            self._store_resume_rows(identifier, rows)
             self._update_attachment_summary()
             self.update_controls()
 
-        self.run(("attachment-resumes", identifier), lambda: chat_attachment_resumes(self.api, identifier),
+        self.run(key, lambda: chat_attachment_resumes(self.api, identifier),
                  received, on_error=lambda _: received(()))
 
     def choose_chat_attachment_resume(self):
@@ -2482,6 +2515,9 @@ class AssistantWindow:
                     or version != self.attachment_link_version or epoch != self._attachment_selection_revision):
                 return
             self._paint_attachment_history(rows or (), "error" if rows is None else "ready")
+            # Retire obsolete cached resume rows as soon as a current
+            # metadata link proves the batch is no longer collecting.
+            self._store_resume_rows(identifier, self.attachment_resume_rows.get(identifier, ()))
             if rows:
                 self.attachment_links[identifier] = rows[0]
             else:
@@ -3216,6 +3252,9 @@ class AssistantWindow:
             if entry is not None:
                 entry.changed()
             self._attachment_selection_revision += 1
+            # A new visit needs its own current missing-originals proof.
+            # Do not briefly show a previous visit's cached recovery action.
+            self.attachment_resume_rows.pop(identifier, None)
             self._paint_attachment_history((), "hidden")
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
         self.chat_id = identifier

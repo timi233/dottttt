@@ -45,6 +45,11 @@ class NativeReviewTest(unittest.TestCase):
         self.assertIs(tk._default_root, previous)
 
 
+@unittest.skipUnless(
+    os.name == "posix" and all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW"))
+    and os.stat in os.supports_dir_fd and os.stat in os.supports_follow_symlinks,
+    "POSIX directory descriptors and no-follow relative stat are required for export review",
+)
 class ExportReviewNative(NativeReviewTest):
     def setUp(self):
         super().setUp()

@@ -310,6 +310,9 @@ class DarwinHeldReader(_HeldFixture,unittest.TestCase):
         subprocess.run(["/usr/bin/xcrun","--sdk","macosx","clang","-std=c11","-D_DARWIN_C_SOURCE",
                         "-DPA_HELD_READER_SYNTHETIC=1","-Wall","-Wextra","-Werror",
                         str(ROOT/"macos_archive_held_reader.c"),"-o",str(cls.exe)],check=True,timeout=30)
+        from evidence.desktop.macos_archive_c_dependency_gate import audit_compiled_c_helper
+        seal = audit_compiled_c_helper(cls.exe)
+        print("hosted C archive held reader exact system direct load table sha256=" + seal, flush=True)
         probe=cls.build/"policy"
         subprocess.run(["/usr/bin/xcrun","--sdk","macosx","clang","-std=c11","-D_DARWIN_C_SOURCE",
                         "-Wall","-Wextra","-Werror",str(ROOT/"macos_archive_custody_witness.c"),"-o",str(probe)],

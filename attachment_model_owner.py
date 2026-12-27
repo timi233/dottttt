@@ -123,7 +123,8 @@ def _raw_budget(pins):
         raise _Unsupported()
 
 
-def _inspect_sources(wb, thread, task):
+def _inspect_sources(wb, thread, task, *, processing=False):
+    check(type(processing) is bool)
     db = wb.db
     # The ordinary Workbench registration, its thread link, the sealed outbox,
     # and every physical slot must all describe the same complete batch.
@@ -137,13 +138,14 @@ def _inspect_sources(wb, thread, task):
              JOIN outbox o ON o.batch_id=b.id
              WHERE r.batch_id=? AND r.assistant_thread_id=? AND typeof(r.expected)='integer'
                AND r.expected BETWEEN 1 AND 8 AND b.expected=r.expected AND b.state='queued'
-               AND w.outcome='complete' AND w.error IS NULL AND w.result IS NOT NULL
+               AND w.outcome=? AND w.error IS NULL
+               AND ((? AND w.result IS NULL) OR (NOT ? AND w.result IS NOT NULL))
                AND NOT EXISTS(SELECT 1 FROM workbench_feishu_jobs f WHERE f.id=w.id)
                AND NOT EXISTS(SELECT 1 FROM native_attachment_reservations n WHERE n.batch_id=w.id)
                AND typeof(r.manifest)='text' AND length(CAST(r.manifest AS BLOB)) BETWEEN 2 AND 8192
                AND typeof(o.payload)='text' AND length(CAST(o.payload AS BLOB)) BETWEEN 2 AND 16384
                AND typeof(b.instruction)='text' AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 4096""",
-             (task, thread)).fetchone()
+             (task, thread, "running" if processing else "complete", processing, processing)).fetchone()
     check(row is not None)
     owner,scope,q,rid,expected,manifest,qsha,payload = tuple(row)
     check(type(owner) is str and _ID.fullmatch(owner) and type(rid) is str and _ID.fullmatch(rid)
@@ -266,19 +268,25 @@ def _metadata(wb, s):
 def originals(wb, rec):
     # Called only after consent, in the same snapshot as the complete metadata
     # check. Never truncate a larger batch to an apparent authorized prefix.
-    count = len(rec.slots)
+    return _registered_originals(wb, rec.task, rec.slots)
+
+
+def _registered_originals(wb, task, slots):
+    # Shared bounded local BLOB/hash reader. No provider entitlement. Caller
+    # must check independent registered metadata in the SAME snapshot.
+    count = len(slots)
     check(1 <= count <= 8)
     # _exact has already bounded the complete batch inside this snapshot.
     # Apply a second per-name guard inside SQLite before returning any BLOB.
     # Names are SQL parameters; repeated names retain every physical slot.
-    limits = {name: _raw_limit(name) for name, _ in rec.slots}
+    limits = {name: _raw_limit(name) for name, _ in slots}
     limit_sql = "CASE filename " + "WHEN ? THEN ? " * len(limits) + "ELSE 0 END"
     params = tuple(v for pair in limits.items() for v in pair)
     rows = tuple(tuple(r) for r in wb.db.execute(f"""SELECT filename,
         CASE WHEN typeof(content)='blob' AND length(content) BETWEEN 1 AND ({limit_sql}) THEN content END,digest
-        FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (*params, rec.task, count + 1)))
+        FROM files WHERE batch_id=? ORDER BY seq LIMIT ?""", (*params, task, count + 1)))
     check(len(rows) == count and all(type(body) is bytes and (n,d) == pin and sha256(body).hexdigest() == d
-          for (n,body,d),pin in zip(rows,rec.slots,strict=True)))
+          for (n,body,d),pin in zip(rows,slots,strict=True)))
     _raw_budget(tuple((n, len(b), d) for n, b, d in rows))
     return rows
 

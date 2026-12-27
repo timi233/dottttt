@@ -397,6 +397,9 @@ class HostedArchiveExportHandoff(unittest.TestCase):
         helper = cls.scratch / 'macos_archive_capability_writer'
         prior._run(*compile_, str(prior.SOURCE / 'macos_archive_capability_writer.c'), '-o', str(helper))
         (cls.scratch / 'macos_archive_qa_cdhash').write_text(_sign_and_pin(helper), encoding='ascii')
+        from evidence.desktop.macos_archive_c_dependency_gate import audit_compiled_c_helper
+        seal = audit_compiled_c_helper(helper)
+        print("hosted C archive capability writer exact system direct load table sha256=" + seal, flush=True)
         subprocess.run(['/usr/bin/xcrun', '--sdk', 'macosx', 'swiftc', '-D', 'PA_FIXTURE_DIAGNOSTIC', '-emit-library',
                         str(prior.SOURCE / 'macos_archive_verified_launch.swift'), '-o',
                         str(cls.scratch / 'macos_archive_verified_launch_fixture.dylib')], check=True,

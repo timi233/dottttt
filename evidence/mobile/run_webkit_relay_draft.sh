@@ -6,6 +6,7 @@ case "${1:-relay-draft}" in
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
+  recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
@@ -22,6 +23,7 @@ case "${1:-relay-draft}" in
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
+  alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;

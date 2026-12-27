@@ -1,4 +1,4 @@
-"""Pure, conservative proposals for a local reminder or follow-up from Chinese chat."""
+"""Pure, conservative local chat proposals and bounded recurring-rule previews."""
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 import re
 import unicodedata
@@ -70,9 +70,9 @@ QUALIFIED_CADENCE = re.compile(
 # Do not mistake an embedded noun phrase (“核对每个月的账单”) for an instruction.
 MEASURED_CADENCE_CLAUSE = re.compile(
     r"(?:^|[,，;；。]|此后|以后|之后|往后|后续)\s*(?:再\s*)?每\s*个\s*(?:月|星期|周)")
-# The local chat parser is Chinese-only. Accept a standalone English
-# recurrence *qualifier* on an otherwise recognized request, not English
-# task prose, instructions or an expanded action vocabulary.
+# Accept a standalone English recurrence *qualifier* on an otherwise
+# recognized Chinese request. This is not ordinary English task prose;
+# the separately bounded direct English recurring preview is below.
 EN_CADENCE_CLAUSE = re.compile(
     r"(?:^|[,，;；。])\s*(?:(?:and\s+)?then\s+)?(?:repeat\s+)?every\s+"
     r"(?:(?:other|[0-9]{1,3}|one|two|three|four|five|six|seven)\s+)?"
@@ -84,11 +84,47 @@ UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以�
 SEP = " \t,，;；：:"
 # Only the existing daily/single-weekday rule shapes. Explicit clock +
 # direct reminder prefix; no durations, ranges, start/end dates or conditions.
-RULE_CADENCE = re.compile(r"每\s*(?:天|日|(?:周|星期)(?P<weekday>[一二三四五六日天]))")
+RULE_CADENCE = re.compile(r"每\s*(?:一?天|一?日|(?:个\s*)?(?:周|星期)(?P<weekday>[一二三四五六日天]))")
 RULE_TASK_CONSTRAINT = re.compile(
     r"[,，;；。！？!?]|(?:节假日|假期|周末|工作日).*(?:除外|不提醒|跳过)|"
-    r"(?:直到|截止|开始|除外|不提醒|跳过|改为|仅在|只在|每逢|到期|时区|为期|持续|仅限|限于|只到|总共|一共)"
+    r"(?:直到|截止|开始|除外|不提醒|跳过|改为|仅在|只在|每逢|到期|时区|为期|持续|仅限|限于|只到|总共|一共|为止|只提醒|仅提醒)"
 )
+# Narrow direct English reminder grammar for the SAME daily/one-weekday
+# local rule form. No arbitrary English action parser, recurrence range,
+# quoted request, model instruction, implied date, alternate time or zone.
+EN_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+EN_RULE_CADENCE = r"(?P<frequency>daily|every\s+(?:day|" + "|".join(EN_WEEKDAYS) + "))"
+EN_RULE_CLOCK = r"(?P<hour>[0-9]{1,2})(?::(?P<minute>[0-9]{2}))?(?:\s*(?P<meridiem>[ap]\.?m\.?))?"
+EN_REQUEST = r"(?:(?:please|could you|can you)\s+)?remind\s+me"
+EN_RULES = tuple(re.compile(pattern, re.I | re.ASCII) for pattern in (
+    rf"{EN_REQUEST}\s+{EN_RULE_CADENCE}\s+at\s+{EN_RULE_CLOCK}\s+to\s+(?P<task>.+)",
+    rf"{EN_REQUEST}\s+at\s+{EN_RULE_CLOCK}\s+{EN_RULE_CADENCE}\s+to\s+(?P<task>.+)",
+    rf"(?:please\s+)?{EN_RULE_CADENCE}\s+at\s+{EN_RULE_CLOCK}\s*,?\s+remind\s+me\s+to\s+(?P<task>.+)",
+))
+EN_DIRECT = re.compile(r"^" + EN_REQUEST + r"\b", re.I)
+EN_LEADING_REPEAT = re.compile(r"^(?:please\s+)?(?:every|each|daily|weekly|monthly|hourly)\b", re.I)
+EN_REPEAT = re.compile(r"\b(?:every|each|daily|weekly|monthly|hourly|yearly|annually|biweekly|fortnightly|repeat)\b", re.I)
+EN_ZONE = re.compile(
+    r"\b(?:UTC|GMT|PST|PDT|EST|EDT|CST|CDT|MST|MDT|BST|CET|CEST)\b|"
+    r"[+-][0-9]{2}:[0-9]{2}|(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|英国|美国|欧洲|当地|格林尼治)时间|"
+    r"时区|[东西][一二三四五六七八九十0-9]+区", re.I)
+# Preserve common cadence adjectives used as literal document names, not
+# additional scheduling clauses: "review the weekly report daily" still
+# fails because the trailing daily is not part of the document name.
+EN_TASK_CADENCE_NOUN = re.compile(
+    r"\b(?:daily|weekly|monthly|yearly|annual)\s+(?:reports?|logs?|summar(?:y|ies)|"
+    r"schedules?|checklists?|planners?|budgets?|statements?|records?)\b", re.I)
+EN_UNSUPPORTED_TAIL = re.compile(
+    r"\b(?:and|or|then|also|every|each|daily|weekly|monthly|hourly|yearly|annually|biweekly|fortnightly|repeats?|"
+    r"until|except|excluding|unless|skip|only|start|starting|begin|beginning|through|ending|from|before|after|instead|"
+    r"tomorrow|today|weekends?|weekdays?|holidays?|"
+    r"send|reply|forward|call|contact|purchase|book|pay|transfer|delete|publish|deploy|upload|share|submit|notify|message|post)\b"
+    r"|\b(?:for\s+(?:the\s+)?(?:next\s+)?(?:a|one|two|three|four|five|six|seven|[0-9]+)\s+(?:days?|weeks?|months?|years?|hours?)"
+    r"|(?:local|beijing|shanghai|london|new york|tokyo|pacific|eastern|central)\s+time|"
+    r"time\s*zone|at\s+[0-9]|remind\s+me|"
+    r"(?:next|this|last)\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b"
+    r"|^(?:email|text|execute)\b|[0-9]{1,2}:[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|\b[0-9]+\s+times?\b|[.]", re.I)
+
 PREVIEW_CADENCE = re.compile(
     rf"预览\s*(?P<cadence>每周一(?:到|至)周五|每周[一二三四五六日天]|每天|每日|"
     rf"(?P<monthly>每个?月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号]))\s*"
@@ -289,6 +325,8 @@ def _recurring_rule_preview(text, tz):
     if not cadence:
         return None
     rest = rest[cadence.end():].lstrip()
+    if rest.startswith(("的", "在")):
+        rest = rest[1:].lstrip()
     period = PERIOD.match(rest)
     if period:
         rest = rest[period.end():].lstrip()
@@ -308,17 +346,56 @@ def _recurring_rule_preview(text, tz):
     # turn a compound instruction into one indefinitely repeated rule.
     if (not tail or len(tail) > 160 or not tail.isprintable()
             or any(pattern.search(tail) for pattern in (
-                REMINDER, FOLLOWUP, OTHER_TZ, RECURRENCE, CADENCE_CLAUSE,
+                REMINDER, FOLLOWUP, OTHER_TZ, RECURRENCE, RULE_CADENCE, CADENCE_CLAUSE,
                 QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE,
                 RULE_TASK_CONSTRAINT))):
         return None
     hour, minute, reason = _clock_values(clock, colon, period[0] if period else "")
     if reason:
         return _clarify("reminder", reason)
+    weekday = WEEKDAY.index(cadence["weekday"].replace("天", "日")) if cadence["weekday"] else None
+    return _rule_preview(tail, tz, weekday, hour, minute)
+
+
+def _english_recurring_preview(text, tz):
+    direct = EN_DIRECT.search(text) or (EN_LEADING_REPEAT.search(text) and re.search(r"\bremind\s+me\b", text, re.I))
+    # Only the schedule clause can establish a repeat request. A later
+    # task noun like "review the daily report" must not create a cadence.
+    schedule = re.split(r"\s+to\s+", text, maxsplit=1, flags=re.I)[0]
+    if not direct or not EN_REPEAT.search(schedule):
+        return None  # Leave nonrecurring English and reported text untouched.
+    if EN_ZONE.search(text):
+        return _clarify("reminder", "timezone_not_supported")
+    match = next((result for grammar in EN_RULES if (result := grammar.fullmatch(text))), None)
+    if not match:
+        return _clarify("reminder", "recurring_not_supported")
+    tail = match["task"].strip().removesuffix(".").rstrip()
+    # Mask only the constrained document-name adjective phrase while
+    # checking for an extra scope. Never change the reviewed original text.
+    tail_constraints = EN_TASK_CADENCE_NOUN.sub("", tail)
+    if (not tail or len(tail) > 160 or not tail.isprintable() or EN_UNSUPPORTED_TAIL.search(tail_constraints)
+            or any(pattern.search(tail) for pattern in (
+                REMINDER, FOLLOWUP, RECURRENCE, RULE_CADENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE,
+                MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE, RULE_TASK_CONSTRAINT))):
+        return _clarify("reminder", "recurring_not_supported")
+    hour = int(match["hour"])
+    minute = int(match["minute"] or "0")
+    meridiem = (match["meridiem"] or "").lower().replace(".", "")
+    if not meridiem and match["minute"] is None:
+        return _clarify("reminder", "clock_ambiguous")
+    if minute > 59 or (meridiem and not 1 <= hour <= 12) or (not meridiem and hour > 23):
+        return _clarify("reminder", "clock_invalid")
+    if meridiem:
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    frequency = match["frequency"].lower().split()[-1]
+    weekday = None if frequency in ("daily", "day") else EN_WEEKDAYS.index(frequency)
+    return _rule_preview(tail, tz, weekday, hour, minute)
+
+
+def _rule_preview(tail, tz, weekday, hour, minute):
     zone = _rule_zone(tz)
     if zone is None:
         return _clarify("reminder", "timezone_not_supported")
-    weekday = WEEKDAY.index(cadence["weekday"].replace("天", "日")) if cadence["weekday"] else None
     when = f"{hour:02d}:{minute:02d}"
     name = "每天" if weekday is None else "每周" + WEEKDAY[weekday]
     # No next instant promise: activation and the actual service clock
@@ -460,10 +537,18 @@ def propose(text, *, now, tz):
     clean = POLITE.sub("", clean, count=1).strip(SEP)
     if clean.startswith("预览") and clean.endswith("提醒日期"):
         return _recurrence_date_preview(clean, now, tz)
+    english = _english_recurring_preview(clean, tz)
+    if english is not None:
+        return english
     head = FOLLOWUP.match(clean)
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):
-        if any(rule.search(clean) for rule in (RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
+        # Additional explicit cadence spellings are recognized only at the
+        # reminder's head. An interval noun phrase inside a task remains text.
+        reminder_head = REMINDER.match(clean)
+        direct_cadence = RULE_CADENCE.match(clean[reminder_head.end():].strip(SEP) if reminder_head else clean)
+        if direct_cadence or any(rule.search(clean) for rule in (
+                RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
             if not head and not OTHER_TZ.search(clean):
                 preview = _recurring_rule_preview(clean, tz)
                 if preview is not None:

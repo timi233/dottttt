@@ -86,6 +86,12 @@ app, an audit-token/peer identity boundary, or a user's Mac. Native positive and
 tests must both execute in the ordinary disposable hosted gate before
 considering even this candidate validated on macOS. No user testing is implied.
 
+## Direct C helper load-table QA is not signing
+
+Before the existing hosted native held-reader/capability-writer fixture executes the exact compiled C helper, a separate bounded read-only audit verifies its thin native Mach-O header and declared direct loader/dependency commands. The only accepted dynamic linker is `/usr/lib/dyld`, with exactly one `/usr/lib/libSystem.B.dylib` load. Relative/local/alternate library names, weak/lazy/upward/re-export commands, runpaths, embedded dyld environment settings, unsupported or malformed load commands, non-macOS architecture/target and flat namespace linkage fail closed. The audit reads only the header/load table of the independently created private fixture and reports the table digest. The compiler output and existing ad-hoc verifier are still separate gates. An unsupported new SDK command remains a failed inspection until independently reviewed; it is not automatically allowed.
+
+This candidate check does not validate a signature or entitlements, transitive OS dependency identity, the Swift shim's distinct linked libraries, runtime `dlopen`, inherited environment or peer/pre-exec custody, and it is not applied to arbitrary selected files or the shipped `.app`. It cannot make the current archive reader/writer production-ready.
+
 ## Installed packaging exclusion is a separate QA guard
 
 The exact 489ad06 hosted source run (159544800584) passed the signed
