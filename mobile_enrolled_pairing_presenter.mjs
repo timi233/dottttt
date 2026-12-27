@@ -151,8 +151,10 @@ function mount(readiness, readinessEnabled) {
         armComparison();
         if (!pairing.view().canRedeem) return;
       } else if (view.state === 'invite') clearComparison();
+      const focused = document.activeElement;
+      const follow = focused === document.body || ['invitation','start','redeem','confirm-again'].includes(focused?.id);
       paint();
-      if (document.hidden) return;
+      if (document.hidden || !document.hasFocus() || !follow) return;
       if (view.canRedeem) $('compare-title').focus();
       else if (view.paired) $('paired-title').focus();
       else if (view.canConfirmAgain) $('confirm-again').focus();

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
-from assistant_store import MEMORY_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
+from assistant_store import OFFLINE, MEMORY_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text)
 from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text
@@ -468,6 +468,47 @@ class _PendingChatTurn:
     operation: str
     raw: str
     separate: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class _FirstOfflineSend:
+    epoch: str
+    operation: str
+    thread: str
+    title: str
+    text: str
+    raw: str
+    visit: int
+
+
+def _first_offline_matches(doc, req):
+    """The fixed offline pair, not a plausible latest conversation or reply."""
+    if (not isinstance(doc, dict) or set(doc) != {"status", "operation_id", "epoch", "thread", "turn", "messages"}
+            or doc.get("status") != "complete"
+            or doc.get("epoch") != req.epoch or doc.get("operation_id") != req.operation):
+        return False
+    row, turn, messages = doc.get("thread"), doc.get("turn"), doc.get("messages")
+    if not isinstance(row, dict) or not isinstance(turn, dict):
+        return False
+    stamp = row.get("created_at")
+    try:
+        if (not isinstance(stamp, str) or not stamp.endswith("+00:00")
+                or datetime.fromisoformat(stamp).isoformat(timespec="microseconds") != stamp):
+            return False
+    except ValueError:
+        return False
+    user, reply = turn.get("user_message"), turn.get("assistant_message")
+    return (set(row) == {"id", "title", "created_at"} and row.get("id") == req.thread and row.get("title") == req.title
+            and turn.get("id") == req.operation and turn.get("thread_id") == req.thread
+            and turn.get("created_at") == turn.get("updated_at") == stamp
+            and turn.get("state") == "complete" and type(turn.get("attempts")) is int and turn["attempts"] == 1
+            and turn.get("retryable") is False and "origin" not in turn
+            and isinstance(user, dict) and isinstance(reply, dict)
+            and messages == [user, reply] and user.get("role") == "user" and reply.get("role") == "assistant"
+            and user.get("text") == req.text and reply.get("text") == OFFLINE
+            and user.get("created_at") == reply.get("created_at") == stamp
+            and user.get("thread_id") == reply.get("thread_id") == req.thread
+            and _history_identity(user.get("id")) and _history_identity(reply.get("id")) and user["id"] != reply["id"])
 
 
 def _matches_chat_turn_receipt(doc, thread, operation, text):
@@ -1334,6 +1375,9 @@ class AssistantWindow:
         # A lost/unverified automatically created destination is not a safe
         # reason to create another chat. Only an explicit destination choice
         # can retire this page-memory gate.
+        self._first_offline_pending = None  # in-memory exact owner action, never auto-replayed
+        self._first_offline_epoch_retired = False
+        self._first_offline_abandoned = False
         self._auto_create_unconfirmed = False
         self._intro_key = self._intro_owner = self._intro_button = None
         self.history.tag_configure("speaker", foreground="#24588f", spacing1=8)
@@ -1367,6 +1411,13 @@ class AssistantWindow:
         self.chat_only_button = ttk.Button(footer, text="仅聊天", width=0, command=self.chat_only)
         self.chat_only_button.pack(side="right", padx=(0, 8))
         self._chat_shortcut.pack(side="left")
+        # Tk's tab traversal follows widget creation, not pack order. Keep
+        # compose -> timezone -> Send -> Only Chat before the separate route.
+        self.first_offline_button = ttk.Button(conv, text="离线发送普通文字", command=self.first_offline_send)
+        self.first_offline_abandon_button = ttk.Button(
+            conv, text="放下核对，不重发…", command=self._abandon_first_offline)
+        self.first_offline_expired_label = ttk.Label(
+            conv, text="本机服务已变化，旧首发无法核对，可能已保存。", wraplength=300)
 
         compact = False
         layout_pending = False
@@ -1913,7 +1964,7 @@ class AssistantWindow:
     def _can_start_attachment_thread(self):
         # No file picker or preselected file may exist before a confirmed
         # conversation. This is only an explicit shortcut to the title form.
-        return (self.chat_id is None and self._intro_snapshot_ok
+        return (self.chat_id is None and self._first_offline_pending is None and self._intro_snapshot_ok
                 and self.snapshot.get("inline_attachments_enabled") is True
                 and isinstance(self.snapshot.get("threads"), list)
                 and not self.threads.curselection()
@@ -2761,9 +2812,21 @@ class AssistantWindow:
         # the editor usable, but never deliver its draft to the old chat
         # (or auto-create a second chat from an unbound first draft).
         busy = bool({"create", "send", "attach-read"} & self.active)
+        first_pending = self._first_offline_scope_pending()
+        self._show_attachment_widget(self.first_offline_button, self._first_offline_available(),
+                                     anchor="w", before=self.compose, side="bottom", pady=(2, 0))
+        self.first_offline_button.configure(state="disabled" if busy else "normal")
+        expired_first = self._first_offline_pending if self._first_offline_epoch_retired else None
+        self._show_attachment_widget(self.first_offline_abandon_button, expired_first is not None,
+                                     anchor="w", before=self.compose, side="bottom", pady=(2, 0))
+        self._show_attachment_widget(self.first_offline_expired_label, expired_first is not None,
+                                     anchor="w", before=self.compose, side="bottom", pady=(2, 0))
+        self.first_offline_abandon_button.configure(
+            state="disabled" if busy or (expired_first is not None and
+                    ("first-offline-check", expired_first.operation) in self.active) else "normal")
         self.send_button.configure(text="重试同一任务" if frozen else ("发送附件任务" if items else "发送"),
-                                   state="disabled" if busy else "normal")
-        self.new_button.configure(state="disabled" if {"create", "send", "attach-read"} & self.active else "normal")
+                                   state="disabled" if busy or first_pending else "normal")
+        self.new_button.configure(state="disabled" if busy or (first_pending and self.chat_id is None) else "normal")
         identifier = self.chat_id
         separate = self._has_separate_attachment_context(identifier)
         pending = self.unacknowledged_turns.get(identifier)
@@ -2771,7 +2834,7 @@ class AssistantWindow:
         chat_label = "重试独立文字…" if pending and pending.separate else "另发文字…"
         chat_only_ready = separate_ready if separate else not (busy or items or "retry-turn" in self.active)
         self.chat_only_button.configure(text=chat_label if separate else "仅聊天",
-                                        state="normal" if chat_only_ready else "disabled")
+                                        state="normal" if chat_only_ready and not first_pending else "disabled")
         editable = self.chat_id is not None and not busy and not frozen
         can_attach = editable and self.snapshot.get("inline_attachments_enabled") is True
         start_attachment = self._can_start_attachment_thread()
@@ -2787,10 +2850,12 @@ class AssistantWindow:
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
         pending_turn = self.unacknowledged_turns.get(self.chat_id)
         show_turn_check = pending_turn is not None and self.snapshot.get("turn_resume_enabled") is True
-        self._show_attachment_widget(self.turn_receipt_button, show_turn_check, anchor="w",
+        self._show_attachment_widget(self.turn_receipt_button, show_turn_check or (first_pending is not None and not expired_first), anchor="w",
                                      before=self.compose, side="bottom", pady=(4, 0))
         checking_turn = pending_turn is not None and ("tracked-status", pending_turn.operation) in self.active
-        self.turn_receipt_button.configure(state="disabled" if turn_busy or checking_turn else "normal")
+        self.turn_receipt_button.configure(state="disabled" if turn_busy or checking_turn or
+                                          (first_pending and ("first-offline-check", first_pending.operation) in self.active)
+                                          else "normal")
         item = self.chat_proposals[self.proposal_index] if self.chat_proposals else {}
         unknown = (self.chat_id, item.get("id")) in self.uncertain_proposals
         busy_proposal = bool({"decide-proposal", "check-proposal"} & self.active)
@@ -3062,6 +3127,16 @@ class AssistantWindow:
                     self._settle_memory_changes(memory_checks, memory_matches)
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
+            pending_first = self._first_offline_pending
+            observed_epoch = snapshot.get("memory_create_epoch")
+            if (pending_first is not None and _history_identity(observed_epoch)
+                    and observed_epoch != pending_first.epoch):
+                # An observed replacement service permanently retires this
+                # window's old receipt address, even if an older overview
+                # arrives later. A missing/malformed epoch is not evidence.
+                self._first_offline_epoch_retired = True
+                if self._first_offline_scope_pending() is pending_first:
+                    self.status.set("本机服务已变化，旧首发可能已保存。请先查看历史，不要重发。")
             self._refresh_empty_intro()
             self._update_attachment_summary()
             self.update_controls()
@@ -3089,7 +3164,7 @@ class AssistantWindow:
                     and not self.thread_rows and not active_chat and not self._unverified_writes):
                 self.status.set(self._empty_chat_status(snapshot))
             if (self.chat_id is None and self.thread_rows and not active_chat
-                    and "create" not in self.active and not self._auto_create_unconfirmed
+                    and "create" not in self.active and not self._auto_create_unconfirmed and self._first_offline_pending is None
                     and not self.compose.get("1.0", "end-1c")):
                 # Do not let a broad list preempt an unbound first draft, or
                 # outrun the exact receipt of an explicit new conversation.
@@ -3478,6 +3553,7 @@ class AssistantWindow:
         if not identifier:
             return
         self._auto_create_unconfirmed = False
+        self._first_offline_abandoned = False
         changed_chat = identifier != self.chat_id
         if changed_chat:
             entry = getattr(self, "_ordinary_native_text", None)
@@ -3933,6 +4009,9 @@ class AssistantWindow:
             archive.rendered(seen)
 
     def new_thread(self, *, attach_after=False):
+        if self.chat_id is None and self._first_offline_scope_pending():
+            self.status.set("请先核对这条离线首发，未重复新建会话。")
+            return
         from tkinter import simpledialog
         if attach_after:
             if (not self._can_start_attachment_thread() or self.tabs.select() != str(self.chat_tab)
@@ -4037,6 +4116,9 @@ class AssistantWindow:
         return "break"
 
     def check_turn_receipt(self):
+        if first := self._first_offline_scope_pending():
+            self._read_first_offline(first)
+            return
         pending = self.unacknowledged_turns.get(self.chat_id)
         if pending:
             self._check_turn_receipt(pending, manual=True)
@@ -4197,7 +4279,134 @@ class AssistantWindow:
 
         self.run("send", work, received, on_error=failed, notice="正在单独发送文字，不会提交附件…")
 
+    def _first_offline_scope_pending(self):
+        row = self._first_offline_pending
+        return row if row is not None and self.chat_id in (None, row.thread) else None
+
+    def _first_offline_available(self):
+        return (self.chat_id is None and self._first_offline_pending is None and self._intro_snapshot_ok
+                and not self._auto_create_unconfirmed and not self.threads.curselection()
+                and self.snapshot.get("first_offline_turn_enabled") is True
+                and self.snapshot.get("model_enabled") is False
+                and self.snapshot.get("turn_resume_enabled") is True
+                and self.snapshot.get("chat_proposals_enabled") is True
+                and _history_identity(self.snapshot.get("memory_create_epoch"))
+                and isinstance(self.snapshot.get("threads"), list)
+                and not self.attachment_drafts.get(None) and None not in self.attachment_pending
+                and not self.attachment_resume_rows.get(None) and None not in self.unacknowledged_turns
+                and not self._attachment_resume_dialog)
+
+    def _abandon_first_offline(self):
+        from tkinter import messagebox
+        req = self._first_offline_pending
+        if (req is None or not self._first_offline_epoch_retired
+                or {"create", "send", "retry-turn", "attach-read", ("first-offline-check", req.operation)} & self.active):
+            return
+        if not messagebox.askyesno(
+                "放下离线首发核对", "旧服务已变化，这条消息可能已经保存，仍无法确认。"
+                "\n请先查看旧会话历史，不要按原输入再次发送。"
+                "\n确定放下本次核对吗？原稿和当前输入仍保留，不会发送或删除消息。",
+                parent=self.root, default="no"):
+            return
+        if self._first_offline_pending is not req or not self._first_offline_epoch_retired:
+            return
+        self._first_offline_pending = None
+        if self.chat_id is None:
+            # Reuse the explicit destination gate. Unlike a failed old-style
+            # thread creation, we cannot say that this message was not sent.
+            self._auto_create_unconfirmed = True
+            self._first_offline_abandoned = True
+        self.update_controls()
+        self.status.set("已放下旧首发核对；消息仍未确认。请查看历史后再决定，未重发。原稿保留。")
+
+    def _first_offline_done(self, req, doc):
+        if self._first_offline_pending is not req:
+            return
+        if (self._first_offline_epoch_retired or not _first_offline_matches(doc, req)
+                or self.snapshot.get("memory_create_epoch") != req.epoch):
+            return False
+        self._first_offline_pending = None
+        if (self.chat_id is None and self._attachment_selection_revision == req.visit
+                and not self.threads.curselection()):
+            self.chat_id = req.thread
+            if self.compose.get("1.0", "end-1c") == req.raw:
+                self.compose.delete("1.0", "end")
+            self.history_number += 1
+            self.write_history(doc["messages"])
+            self.load_tracked_turn(req.thread)
+        elif self.typed.get(None) == req.raw:
+            self.typed.pop(None, None)
+        if self.chat_id == req.thread:
+            saved = "已核对：这条离线消息已保存，没有调用模型。"
+            self.status.set(saved)
+            self.load_history(req.thread, ready_notice=saved, on_error=lambda _: None)
+        self.update_controls()
+        self.refresh()
+        return True
+
+    def _read_first_offline(self, req):
+        if self._first_offline_pending is not req:
+            return
+        def unknown(_=None):
+            if self._first_offline_scope_pending() is req:
+                self.status.set("本机服务已变化，旧首发可能已保存。请查看历史，或放下核对，不要重发。"
+                                if self._first_offline_epoch_retired else
+                                "离线首发仍未核对。输入保留，没有重发；可再次核对原消息。")
+        if (self._first_offline_epoch_retired or not self._intro_snapshot_ok
+                or self.snapshot.get("memory_create_epoch") != req.epoch):
+            unknown()
+            return
+        def received(doc):
+            if not self._first_offline_done(req, doc):
+                unknown()
+        self.run(("first-offline-check", req.operation),
+                 lambda: self.api.request(BASE + "/first-offline-turn/" + req.epoch + "/" + req.operation),
+                 received, on_error=unknown)
+
+    def first_offline_send(self):
+        if (not self._first_offline_available() or {"create", "send", "attach-read", "retry-turn"} & self.active
+                or self.tabs.select() != str(self.chat_tab)):
+            return
+        raw = self.compose.get("1.0", "end-1c")
+        text, zone = raw.strip(), self.proposal_timezone.get().strip()
+        if not text or len(text) > 8000 or "\0" in text or len(zone) > 64:
+            self.status.set("请核对普通文字（1 至 8000 字）和时区，尚未发送。")
+            return
+        operation = str(uuid4())
+        compact = operation.replace("-", "")
+        thread = compact[:12] + "8" + compact[13:]
+        if any(row_id(r) == thread for r in [*self.thread_rows, *self.snapshot["threads"]]):
+            self.status.set("会话编号已有记录，尚未发送。")
+            return
+        req = _FirstOfflineSend(self.snapshot["memory_create_epoch"], operation, thread,
+                                brief(text, 32), text, raw, self._attachment_selection_revision)
+        self._first_offline_epoch_retired = False
+        self._first_offline_pending = req
+        payload = {"operation_id": req.operation, "epoch": req.epoch, "title": req.title,
+                   "text": req.text, "timezone": zone}
+        def unknown(_=None):
+            self._ordinary_send_owner = None
+            self._read_first_offline(req)
+        def received(doc):
+            self._ordinary_send_owner = None
+            if (not self._first_offline_epoch_retired and type(doc) is dict and doc.get("no_write") is True and
+                    doc == {"status": "not_eligible", "operation_id": operation, "epoch": req.epoch,
+                            "thread_id": thread, "no_write": True} and self.snapshot.get("memory_create_epoch") == req.epoch):
+                self._first_offline_pending = None
+                self.update_controls()
+                if self.chat_id is None:
+                    self.status.set("这段文字可能包含待办或提醒，未创建会话、未发送。可改用「发送」查看预览。")
+                return
+            if not self._first_offline_done(req, doc):
+                unknown()
+        self._ordinary_send_owner = (None,)
+        self.run("send", lambda: self.api.request(BASE + "/first-offline-turn", payload),
+                 received, on_error=unknown, notice="正在保存离线首条消息，不会调用模型。")
+
     def send(self, *, as_chat=False):
+        if self._first_offline_scope_pending():
+            self.status.set("请先核对这条离线首发，未重新发送。")
+            return
         if "create" in self.active:  # Ctrl/Command+Enter bypasses the disabled button.
             self.status.set("正在新建会话；请等到会话切换后再发送。")
             return
@@ -4220,7 +4429,9 @@ class AssistantWindow:
         known_ids = set()
         if initial is None:
             if self._auto_create_unconfirmed:
-                self.status.set("尚未核对上一次新建会话，消息没有发送。请先复制当前输入，再手动选择会话或明确新建。")
+                self.status.set("旧首发仍可能已保存。请先查看历史；如需另发，请手动选择会话或明确新建。"
+                                if self._first_offline_abandoned else
+                                "尚未核对上一次新建会话，消息没有发送。请先复制当前输入，再手动选择会话或明确新建。")
                 return
             observed_threads = self.snapshot.get("threads")
             if not self._intro_snapshot_ok or not isinstance(observed_threads, list):

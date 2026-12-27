@@ -148,7 +148,11 @@ def _field_value_start(text, field, candidate):
     if label != field or rhs is None or rhs.strip(" \t") != candidate:
         return None
     start = len(text) - len(rhs.lstrip(" \t"))
-    return start if _whole(text, start, start + len(candidate)) else None
+    # The parsed separator is a field boundary, even in "Folio 7:042".
+    # Applying prose-token rules across that colon treats it as a time or
+    # ratio and wrongly drops an independently verified complete RHS. Apply
+    # the remaining span checks inside the RHS; do not alter generic spans.
+    return start if _whole(text[start:], 0, len(candidate)) else None
 
 
 def _anchor(row, value, document, *, scoped_pos=None):

@@ -100,7 +100,10 @@ def _locate(literal, candidate, *, scoped_pos=None):
     i = literal.find(candidate)
     while i != -1:
         j = i + len(candidate)
-        if (scoped_pos is None or i == scoped_pos) and _whole(literal, i, j):
+        # The scoped offset is supplied only for an exact parsed text/Word
+        # field RHS. A cell or unscoped excerpt still needs prose boundaries.
+        whole = _whole(literal, i, j) if scoped_pos is None else i == scoped_pos
+        if whole:
             _check(found is None)
             start = len(literal[:i].encode())
             quoted = literal[i:j]

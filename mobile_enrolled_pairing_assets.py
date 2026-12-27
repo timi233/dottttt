@@ -22,7 +22,7 @@ _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
      "b64799b40aca97200e9482d9dab6f9ae4488e8f67d943daabfc22e845329d955", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "e8849b9308f3e6d07c99fa06d7802b569ea1e74296f11634904213883cc247c2", "cors", "script"),
+     "0a4df519b71669f912a43f1d268c2433aa0e51d790faf8d3be1d609215dba1fd", "cors", "script"),
     (Action.ENROLLED_PAIR_READINESS, "mobile_enrolled_conversation_readiness.mjs", "text/javascript",
      "22a908c00d3f83eabf985e6ba693a5bf088bb1d76bb104de5d69d94a2c093a2e", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",

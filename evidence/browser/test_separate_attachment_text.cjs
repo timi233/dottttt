@@ -34,6 +34,10 @@ const releaseGate=()=>{
   segment('const trackedLabels=', 'const deciding='),
   segment('async function api(', 'let memoryLookupVersion'),
   segment('function paintEmptyHistory(', 'function msgList('),
+  // This fixture starts with an ordinary selected conversation and no atomic
+  // first-send witness. Extract the real shared declaration/guard.
+  segment('let firstOfflinePending=null;', 'const firstRoute='),
+  segment('function firstOfflineBlocked(){', 'function paintFirstOffline('),
   segment('function moveChatComposer(', 'function validResume('),
   segment('async function select(', 'function drawThreads('),
   segment('function showSavedTurn(', 'const decision='),

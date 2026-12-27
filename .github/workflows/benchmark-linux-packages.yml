@@ -301,6 +301,7 @@ jobs:
           display(dict(os.environ))
           required = {
               "test_native_first_auto_create_receipt.NativeFirstAutoCreateReceipt": 7,
+              "test_native_atomic_first_offline.NativeAtomicFirstOffline": 10,
               "test_native_recurring_draft_receipt.NativeRecurringDraftReceipt": 1,
           }
           suite = unittest.TestSuite()

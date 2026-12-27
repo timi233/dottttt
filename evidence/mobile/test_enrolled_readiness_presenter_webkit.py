@@ -89,6 +89,55 @@ class ReadinessPresenter(unittest.TestCase):
         scope_fixture.EnrolledConversationKernel.setUp(self)
         map_host(self.host)
 
+    def test_late_pairing_receipts_respect_exit_focus(self):
+        # Hold the delivery of a genuine mTLS response to application JS, not
+        # the pairing protocol. Both the browser and private SQLite finish the
+        # original request exactly once. No scope/status/READ capability is used.
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock: seen.append(request["raw_target"])
+            return original(**request)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568); b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","enrolled entry")
+            b.act("""window.holdPair='/api/mobile/pair/claim';window.releasePair=null;
+                const originalFetch=window.fetch.bind(window);window.fetch=async(...args)=>{
+                  const response=await originalFetch(...args);
+                  if (new URL(args[0],location.href).pathname===window.holdPair && response.ok) {
+                    await new Promise(resolve=>{window.releasePair=resolve;});
+                    window.releasePair=null;
+                  }
+                  return response;
+                };""")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            def wait_move_release():
+                b.expect("typeof window.releasePair==='function'","actual successful receipt held")
+                b.tab()
+                b.expect("document.activeElement.id==='exit'","trusted Tab reached exit during wait")
+                b.act("window.releasePair()")
+
+            b.activate("#start"); wait_move_release()
+            b.expect("!document.querySelector('#compare').hidden","claim still opens comparison")
+            b.act("window.afterClaimFocus=document.activeElement.id")
+            shown=self.pairer.pending_comparison()
+            self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.act("window.holdPair='/api/mobile/pair/confirm'")
+            b.activate("#redeem"); wait_move_release()
+            b.expect("!document.querySelector('#paired').hidden","real paired receipt")
+            b.act("window.afterConfirmFocus=document.activeElement.id")
+            self.assertIsNotNone(self.owner.phone())
+            self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+            self.assertEqual(self.assistant.history(self.other["id"]),[])
+            with lock: self.assertEqual(seen,[CLAIM_ROUTE,REDEEM_ROUTE,"/api/mobile/pair/confirm"])
+            b.expect("afterClaimFocus==='exit'&&afterConfirmFocus==='exit'","late receipt stole Exit focus")
+            b.enter()
+            b.expect("document.querySelector('#exit').disabled","Enter still operates the chosen exit")
+
     def test_explicit_paired_scope_check_with_real_TLS(self):
         original = self.pairer._reply
         seen, lock = [], Lock()

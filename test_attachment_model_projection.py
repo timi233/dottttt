@@ -221,6 +221,25 @@ class AttachmentProjection(unittest.TestCase):
                          self.explicit(q, [data[0], f"Other: {value}"], raw)):
             self.assertEqual((rejected.kind, rejected.receipt()["groups"]), ("unavailable", []))
 
+    def test_digit_flanked_field_separator_is_not_an_unscoped_token_boundary(self):
+        key, value = "Folio 7", "042"
+        q = f'What is "{key}" in the attachments?'
+        docs = ["Index: fixture\nFolio 7:042", "Folio 7：042\nSpare: 042"]
+        ok = reply(claim(value, (1,2), (2,1)))
+        card = self.explicit(q, docs, ok)
+        self.assertEqual(card.kind, "literal_field_agreement")
+        for a, d in zip(card.receipt()["groups"][0], docs, strict=True):
+            start = d.encode().index(b"042")
+            self.assertEqual((a["byte_start"], a["byte_end"]), (start, start + 3))
+        for rejected in (self.explicit("Which number appears?", docs, ok),
+                         self.explicit(q, docs, reply(claim("42", (1,2), (2,1)))),
+                         self.explicit(q, docs, reply(claim(value, (1,2), (2,2)))),
+                         self.explicit(q, docs, reply(claim(value, (1,2)))),
+                         self.explicit(q, [docs[0], "Folio 7：043"], ok),
+                         self.explicit(q, [docs[0], "Spare：042"], ok)):
+            self.assertEqual((rejected.kind, rejected.receipt()["groups"]), ("unavailable", []))
+            self.assertNotIn(value, rejected.owner_text)
+
     def test_named_literal_field_is_verified_against_all_records(self):
         records = ["North rack / series: Amber\nSouth rack / series: Green",
                    "South rack / series: Pink\nNorth rack / series: Amber"]

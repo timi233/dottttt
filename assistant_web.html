@@ -139,9 +139,18 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="proposal-help" id="firstCreatePendingRow" hidden><p id="firstCreateStatus" role="status"></p>
 <details id="firstCreateDetails"><summary>查看本次待发送原文</summary><p id="firstCreateOriginal" dir="auto"></p></details></div>
 <p id="createReceiptHelp" class="meta" hidden>不能确认是否已新建会话。消息没有发送。请<a href="#sessions-title">查看会话列表</a>，选择要继续的会话，或手动新建。</p>
+<p id="firstOfflineAbandonHelp" class="meta" hidden>原离线消息可能已保存。草稿仍在输入框，请先<a href="#sessions-title">核对会话历史</a>，再选择或手动新建会话。不会自动重发。</p>
 <div class="proposal-help" id="checkTurnReceiptRow" hidden><p id="turnReceiptStatus" role="status"></p>
 <details id="turnReceiptDetails" hidden><summary>查看待确认的原文</summary><p id="turnReceiptOriginal" dir="auto"></p></details>
 <button type="button" id="checkTurnReceipt" class="quiet" aria-describedby="turnReceiptStatus">核对上一条消息是否已保存</button></div>
+<button id="firstOfflineSend" type="button" class="quiet" aria-describedby="firstOfflineHint" hidden>离线发送普通文字</button>
+<p id="firstOfflineHint" class="meta" hidden>新会话和第一条消息一起保存，不调用模型。提醒、跟进请用「发送」。</p>
+<section id="firstOfflineRecovery" class="proposal-help" hidden><p id="firstOfflineStatus" role="status"></p>
+<details id="firstOfflineDetails"><summary>查看这次的原稿</summary><p id="firstOfflineOriginal" dir="auto"></p></details>
+<button id="firstOfflineCheck" type="button" class="quiet">只读核对这条消息</button>
+<details id="firstOfflineLeaveDetails"><summary>放下核对，不重发</summary>
+<p class="meta">原消息可能已保存。请先查看会话历史；列表没有记录不代表没有写入。放下不会删除消息，也不会重发。当前输入会保留；如尚未选择会话，须明确核对历史、选择或手动新建后才可另发。</p>
+<button id="firstOfflineLeave" type="button" class="quiet">确认放下核对</button></details></section>
 <div class="line between"><span id="sendStatus" class="mutestatus" role="status" aria-live="polite">正在连接本机服务…</span><button type="submit" id="send" disabled>发送</button></div></form>
 </section>
 <aside class="desk" id="desk" aria-labelledby="desk-title"><h2 id="desk-title">记忆与待办</h2><p class="meta">这些记录保存在本机，刷新后仍可查看。</p>
@@ -267,11 +276,11 @@ $('prompt').addEventListener('compositionend',()=>{promptComposing=false});
 const idOf=x=>String(x.id??x.thread_id??''), textOf=x=>String(x.text??x.content??x.body??x.message??''), threadTitle=t=>String(t.title||'未命名会话');
 const dt=x=>{if(!x)return '';let d=new Date(x);return Number.isNaN(+d)?String(x):d.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function tag(name,text,css){const n=document.createElement(name);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
-async function api(path='',data,signal){
+async function api(path='',data,signal,expectedStatus){
  let r;try{r=await fetch(base+path,data===undefined?{cache:'no-store',signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store',signal})}
  catch{throw Error('无法联系本机服务，请确认服务仍在运行。')}
  let v;try{v=await r.json()}catch{const error=Error('本机服务未返回有效数据。');error.status=r.status;throw error}
- if(!r.ok){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
+ if(!r.ok||(expectedStatus&&r.status!==expectedStatus)){const error=Error(typeof v?.error==='string'?v.error:'操作失败，请刷新核对状态。');
    error.code=v?.code||v?.reason;error.status=r.status;error.serverRejection=typeof v?.error==='string';throw error}return v;
 }
 let memoryLookupVersion=0,memoryLookupController=null,memoryWrites=0,memoryReceipt=0,memoryListReads=0;
@@ -372,7 +381,7 @@ function paintEmptyHistory(){
  const text=pending?.unverified?'上一条消息是否已保存，还未确认。':
    sending&&!active&&state.firstCreatePending?'正在等待本机确认新会话，消息尚未发送。':
    sending&&pending?'正在等待本机确认消息已保存…':sending?'正在处理当前请求，请稍候。':
-   !active&&state.autoCreateUnconfirmed?'消息没有发送。请先核对会话列表。':
+   !active&&state.autoCreateUnconfirmed?(state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对会话历史。':'消息没有发送。请先核对会话列表。'):
    active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
  if(hint.textContent!==text)hint.textContent=text;
 }
@@ -562,7 +571,8 @@ async function loadLinkedTasks(thread,recentTerminal=null){
 }
 function moveChatComposer(thread){
  if(thread===active)return;
- if(thread&&active===null)delete state.autoCreateUnconfirmed;
+ if(firstOfflinePending){$('firstOfflineDetails').open=false;$('firstOfflineLeaveDetails').open=false}
+ if(thread&&active===null){delete state.autoCreateUnconfirmed;delete state.firstOfflineAbandoned}
  if(state.firstCreateUnsubmitted){$('firstCreateRecoveryDetails').open=false;paintFirstCreateRecovery()}
  cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
@@ -576,7 +586,9 @@ function moveChatComposer(thread){
  const next=chatFileDrafts.get(thread);
  // The unassigned first draft follows its initial conversation. After a
  // conversation has been chosen, only drafts from that exact thread follow it.
- const unassigned=active===null?text:'';
+ // An uncertain atomic first send belongs only to its derived conversation.
+ const withheld=firstOfflinePending&&firstOfflinePending.raw===text;
+ const unassigned=active===null&&!withheld?text:'';
  $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
  parkedComposer.delete(thread);
 }
@@ -2757,11 +2769,12 @@ function draw(){
  drawActions(state.actions);
  drawDrafts();
  const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true,needsOriginalChoice=!active&&!!state.firstCreateUnsubmitted;
- $('createReceiptHelp').hidden=!needsThreadChoice;
+ $('createReceiptHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned===true;
+ $('firstOfflineAbandonHelp').hidden=!needsThreadChoice||state.firstOfflineAbandoned!==true;
  $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;
  $('recurringPrefill').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
- $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
- renderChatFiles();renderChatResume();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
+ $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
+ renderChatFiles();renderChatResume();paintFirstOffline();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
@@ -2819,11 +2832,16 @@ async function refresh(signal){
   if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
  }
  if(state.memory_create_epoch!==nextEpoch){
+  if(firstOfflinePending&&firstOfflinePending.epoch!==nextEpoch)firstOfflinePending.retired=true;
   invalidateRecurringPreview();
   if(state.ready&&active)retireLinkedEvidence();
  }
  state.memory_create_epoch=nextEpoch;
  const proposalsWereEnabled=state.chat_proposals_enabled;
+ // Do not interpret a missing, falsey, or legacy model flag as authority.
+ state.first_offline_turn_enabled=d.first_offline_turn_enabled===true&&d.model_enabled===false&&
+  d.turn_resume_enabled===true&&d.chat_proposals_enabled===true&&Array.isArray(d.threads)&&
+  d.threads.every(t=>t&&isTaskId(t.id))&&isTaskId(nextEpoch);
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
  if(proposalsWereEnabled&&!state.chat_proposals_enabled)resetProposals(active);
  if(!first&&!proposalsWereEnabled&&state.chat_proposals_enabled&&active)void loadProposals(active);
@@ -3038,6 +3056,116 @@ async function act(path,payload,success,after){
   if(path==='memory'&&payload.if_match&&e.status===400)void refresh().catch(()=>{});
  }finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
 }
+// Explicit, owner-local first message only. Normal Send still checks proposals;
+// a lost reply is never permission to create another thread, proposal or turn.
+let firstOfflinePending=null;
+const firstRoute='/first-offline-turn';
+const firstOfflineText='当前未配置本机模型。这条消息已保存在本对话中，但没有生成模型回答。你仍可手动管理记忆、提醒和草稿。';
+function firstOfflineAvailable(){
+ return active===null&&state.ready&&state.first_offline_turn_enabled===true&&state.model_enabled===false&&
+  isTaskId(state.memory_create_epoch)&&state.turn_resume_enabled===true&&state.chat_proposals_enabled===true&&
+  typeof crypto.randomUUID==='function'&&!state.firstCreateUnsubmitted&&!state.autoCreateUnconfirmed&&
+  !promptComposing&&!fileWork&&!resumeDraft&&!chatFileDraft()&&!separateEditor&&!checkingTurnReceipt;
+}
+function firstOfflineBlocked(){return !!firstOfflinePending&&(!active||active===firstOfflinePending.thread)}
+function paintFirstOffline(){
+ const w=firstOfflinePending,available=firstOfflineAvailable();
+ const send=$('firstOfflineSend'),box=$('firstOfflineRecovery'),details=$('firstOfflineDetails');
+ send.hidden=!available||!!w;send.disabled=send.hidden||sending||threadBusy;
+ $('firstOfflineHint').hidden=send.hidden;
+ box.hidden=!w;const busy=!!w?.busy;
+ if(!w||busy){details.open=false;$('firstOfflineLeaveDetails').open=false}
+ const original=w&&details.open?w.raw:'';
+ if($('firstOfflineOriginal').textContent!==original)$('firstOfflineOriginal').textContent=original;
+ $('firstOfflineCheck').disabled=!w||busy||sending||threadBusy||w.retired||state.memory_create_epoch!==w.epoch;
+ $('firstOfflineLeave').disabled=!w||busy||sending||threadBusy;
+ $('firstOfflineStatus').textContent=w?(w.busy==='post'?'正在保存离线消息。确认前请勿重发。':
+  w.busy==='get'?'正在只读核对原消息，不会重新发送。':
+  w.retired||state.memory_create_epoch!==w.epoch?'原本机服务已变化，不能用新服务核对旧请求。可以查看会话历史，或放下核对；原稿仅留在本页。':
+  '没有确认是否已保存。可只读核对原消息；不会自动重发。原稿仅留在本页。'):'';
+ if(firstOfflineBlocked()){
+  $('send').disabled=true;$('chatOnly').disabled=true;
+  $('sendStatus').textContent=busy?'请稍候，不要重复发送。':'先核对上一条离线消息。';
+ }
+}
+function firstOfflineDraw(){renderKey='';draw()}
+$('firstOfflineDetails').ontoggle=paintFirstOffline;
+function verifiedFirstReceipt(d,w){
+ const t=d?.thread,v=d?.turn,m=d?.messages,u=v?.user_message,a=v?.assistant_message,stamp=t?.created_at;
+ const same=(x,y)=>x&&y&&['id','thread_id','role','text','created_at'].every(k=>x[k]===y[k]);
+ if(d?.status!=='complete'||Object.keys(d).sort().join(',')!=='epoch,messages,operation_id,status,thread,turn'||
+    d.operation_id!==w.id||d.epoch!==w.epoch||w.retired||state.memory_create_epoch!==w.epoch||
+    t?.id!==w.thread||Object.keys(t).sort().join(',')!=='created_at,id,title'||t.title!==w.title||!reminderTime(stamp)||
+    !matchesTurnReceipt(v,w.thread,w.id,w.text)||v.state!=='complete'||v.attempts!==1||
+    v.lease_until!==null||v.retryable!==false||Object.hasOwn(v,'origin')||v.created_at!==stamp||v.updated_at!==stamp||
+    u.created_at!==stamp||!isTaskId(a?.id)||a.id===u.id||a.thread_id!==w.thread||a.role!=='assistant'||
+    a.created_at!==stamp||a.text!==firstOfflineText||!Array.isArray(m)||m.length!==2||
+    !same(m[0],u)||!same(m[1],a))return false;
+ const observed=state.threads.filter(r=>idOf(r)===w.thread);
+ return !w.wasKnown&&observed.length<=1&&observed.every(r=>r.title===w.title&&r.created_at===stamp);
+}
+function acceptFirstReceipt(doc,w,start){
+ if(firstOfflinePending!==w||!verifiedFirstReceipt(doc,w))return false;
+ // Only bind the new composer, never overwrite a different conversation or
+ // its homonymous title/draft. A read can arrive after explicit navigation.
+ const bind=start.active===active&&start.rev===historyVersion&&(active===null||active===w.thread);
+ if(bind&&active===null)moveChatComposer(w.thread);
+ firstOfflinePending=null;observedThreadIds.add(w.thread);++version;
+ state.threads=[doc.thread,...state.threads.filter(r=>idOf(r)!==w.thread)];
+ if(bind){
+  const wasNew=active===null;
+  active=w.thread;localActive(active);++historyVersion;
+  if(wasNew){resetProposals(active);resetTracked();resetLinkedTasks();messageKey='';msgList(doc.messages,true)}
+  if(wasNew&&$('prompt').value===w.raw)$('prompt').value='';
+  if(!wasNew)reopenHistory(active,doc.turn.user_message);
+ }
+ say(bind?'已核对：第一条文字已保存在新会话中，没有调用模型。':'原会话的第一条文字已保存。当前会话和草稿未改动。');
+ return true;
+}
+$('firstOfflineSend').onclick=async()=>{
+ if(!firstOfflineAvailable()||firstOfflinePending||sending||threadBusy)return;
+ const raw=$('prompt').value,text=raw.trim(),title=Array.from(text).slice(0,36).join('').trim();
+ if(!text||raw.length>8000||text.includes('\0')){say('请先输入 1 到 8000 字的普通文字。');$('prompt').focus();return}
+ const id=crypto.randomUUID();if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))return;
+ const compact=id.replaceAll('-',''),thread=compact.slice(0,12)+'8'+compact.slice(13);
+ const wasKnown=observedThreadIds.has(thread)||state.threads.some(r=>idOf(r)===thread)||savedActive()===thread;
+ if(wasKnown){say('不能确认新会话编号，没有发送。');return}
+ const start={active,rev:historyVersion},w={id,thread,title,text,raw,wasKnown,epoch:state.memory_create_epoch,busy:'post'};
+ firstOfflinePending=w;sending=true;firstOfflineDraw();
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),turnReceiptTimeout);
+ try{
+  const d=await api(firstRoute,{operation_id:id,title,text,timezone:currentZone()||'',epoch:w.epoch},controller.signal,200);
+  if(acceptFirstReceipt(d,w,start))return;
+  if(firstOfflinePending===w&&!w.retired&&state.memory_create_epoch===w.epoch&&active===null&&d?.status==='not_eligible'&&
+     d.operation_id===id&&d.thread_id===thread&&d.epoch===w.epoch&&d.no_write===true&&
+     Object.keys(d).sort().join(',')==='epoch,no_write,operation_id,status,thread_id'&&!observedThreadIds.has(thread)){
+   const changed=$('prompt').value!==w.raw;
+   if(changed){state.firstCreateUnsubmitted={raw:w.raw};$('firstCreateRecoveryDetails').open=false}
+   firstOfflinePending=null;say('未写入会话或消息。'+(changed?'原稿留在未发送原稿区，当前输入未改动。':'提醒、跟进等内容请用「发送」预览。'));
+  }
+ }catch{/* A timeout or error response can follow a commit. No replay or fallback. */}
+ finally{clearTimeout(deadline);w.busy=null;sending=false;firstOfflineDraw()}
+};
+$('firstOfflineCheck').onclick=async()=>{
+ const w=firstOfflinePending;
+ if(!w||w.busy||w.retired||sending||threadBusy||state.memory_create_epoch!==w.epoch)return;
+ const start={active,rev:historyVersion};w.busy='get';firstOfflineDraw();const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),turnReceiptTimeout);
+ try{
+  const d=await api(firstRoute+'/'+w.epoch+'/'+w.id,undefined,controller.signal,200);
+  acceptFirstReceipt(d,w,start);
+ }catch{/* Unknown is not a negative receipt. The original pointer remains. */}
+ finally{clearTimeout(deadline);w.busy=null;firstOfflineDraw()}
+};
+$('firstOfflineLeave').onclick=()=>{
+ const w=firstOfflinePending;if(!w||w.busy||sending||threadBusy)return;
+ if(!$('firstOfflineLeaveDetails').open)return;
+ // Abandoning a receipt is not evidence of absence. Keep the editor intact
+ // and require a deliberate destination choice before another first send.
+ if(!active){state.autoCreateUnconfirmed=true;state.firstOfflineAbandoned=true;}
+ firstOfflinePending=null;firstOfflineDraw();
+ say('已放下核对，未重发。原消息是否保存仍未确认；当前草稿已保留。'+
+     (!active?'请先核对历史，再明确选择或新建会话。':''));
+};
 async function makeThread(title){
  const expectedTitle=title.trim();
  const known=new Set([...observedThreadIds,...state.threads.map(idOf)]),epoch=state.memory_create_epoch;
@@ -3238,8 +3366,9 @@ $('checkTurnReceipt').onclick=async()=>{
  }
 };
 async function sendMessage(proposeFirst){
+ if(firstOfflineBlocked()){say('上一条离线消息是否保存还未核实，请先只读核对。');return}
  if(!state.ready||sending||threadBusy||chatFileDraft()?.files.length||separateEditor)return;
- if(!active&&state.autoCreateUnconfirmed){say('消息没有发送。请先核对会话列表，选择会话后再发送。');return}
+ if(!active&&state.autoCreateUnconfirmed){say(state.firstOfflineAbandoned?'原离线消息可能已保存。请先核对历史，再选择或新建会话。':'消息没有发送。请先核对会话列表，选择会话后再发送。');return}
  if(!active&&state.firstCreateUnsubmitted){say('请先处理本页未发送的原稿，或手动选择、新建会话。');return}
  if(unacknowledgedTurns.get(active)?.separate){say('请先核对独立文字，或重试同一条文字。');return}
  const raw=$('prompt').value,text=raw.trim();if(!text){say('请先输入消息。');$('prompt').focus();return}
@@ -3471,18 +3600,25 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    const li=tag('li',null,'record'),when=(r.weekday===null?'每天':'每'+days[r.weekday])+' '+r.minute+' · '+r.zone;
    li.append(tag('p',r.text),tag('small',when));const actions=tag('div',null,'line');
    actions.append(tag('small',r.active?'已启用':'未启用'));
-   const b=btn(r.active?'停用':'启用',()=>operate(r.active?'stop':'start',r));b.disabled=disabled;
+   const b=btn(r.active?'停用':'启用',()=>{if(list.contains(b))void operate(r.active?'stop':'start',r)});b.disabled=disabled;
    b.dataset.rcId=r.id;b.setAttribute('aria-label',(r.active?'停用':'启用')+'：'+r.text+'，'+when);
    actions.append(b);
    if(!r.active){
     const removing=removal===r;
     const remove=btn(removing?'确认删除此规则':'删除规则',()=>{
-     if(disabled||!snapshot?.rules.includes(r))return;
-     if(removal===r){void operate('delete',r);return}
+     // A retired first-stage button never becomes permission to delete.
+     if(!list.contains(remove)||remove.disabled||!snapshot?.rules.includes(r))return;
+     if(removing){if(removal===r)void operate('delete',r);return}
      removal=r;paint();$('rcRules').querySelector('[data-rc-cancel]')?.focus();
     },'danger');
-    remove.disabled=disabled;actions.append(remove);
-    if(removing){const cancel=btn('保留规则',()=>{removal=null;paint();list.querySelector('[data-rc-id="'+r.id+'"]')?.focus()});
+    remove.dataset.rcDeleteId=r.id;remove.disabled=disabled;actions.append(remove);
+    if(removing){const cancel=btn('保留规则',()=>{
+      if(removal!==r||!list.contains(cancel)||!snapshot?.rules.includes(r))return;
+      removal=null;paint();
+      // Return to the review opener, never to Enable: repeated Enter must
+      // not start an inactive rule when the user just chose to keep it.
+      list.querySelector('[data-rc-delete-id="'+r.id+'"]')?.focus();
+     });
      cancel.dataset.rcCancel='';actions.append(cancel)}
    }
    li.append(actions);list.append(li);

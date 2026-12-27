@@ -46,7 +46,8 @@ from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_res
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
-from assistant_api import AssistantAPI, LOCAL_CREATE_RECEIPT, THREAD_HISTORY_HEAD
+from assistant_api import (AssistantAPI, FIRST_OFFLINE, FIRST_OFFLINE_RECEIPT,
+                           LOCAL_CREATE_RECEIPT, THREAD_HISTORY_HEAD)
 from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
@@ -2282,10 +2283,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "不允许跨站请求。")
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 raise Problem(403, "不允许跨站请求。")
-            review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts",
+            review_collection = self.path in (FIRST_OFFLINE, "/api/assistant/actions", "/api/assistant/drafts",
                                               "/api/assistant/reminders", "/api/assistant/followups",
                                               "/api/assistant/memory/once", "/api/assistant/recurring")
-            if THREAD_HISTORY_HEAD.fullmatch(self.path):
+            if THREAD_HISTORY_HEAD.fullmatch(self.path) or FIRST_OFFLINE_RECEIPT.fullmatch(self.path):
                 # Same-origin browser reads (or the existing guarded native client).
                 # The legacy overview and receipt shapes are unchanged.
                 site = self.headers.get_all("Sec-Fetch-Site", [])
@@ -2684,7 +2685,9 @@ _NATIVE_TEXT_STORE = object()
 
 def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/completions", *,
           on_ready=None, enable_file_watch=False, mobile_loopback=None, unix_chat_model=None, desktop_outbound=None,
-          _first_windows_data=False, _native_text_store=None):
+          _first_windows_data=False, _native_text_store=None, enable_first_offline_turn=True):
+    if type(enable_first_offline_turn) is not bool:
+        raise ValueError("首次离线发送开关必须是布尔值。")
     if _native_text_store is not None and (
             _native_text_store is not _NATIVE_TEXT_STORE or sys.platform not in ("linux", "darwin")
             or _first_windows_data or model is not None or enable_file_watch
@@ -2780,6 +2783,11 @@ def serve(db, port=8765, model=None, model_url="http://127.0.0.1:11434/v1/chat/c
                 httpd.unix_chat_model = unix_chat
             native_options = {"native_chat_only": unix_chat} if unix_chat is not None else {}
             httpd.assistant = AssistantAPI(store, model, model_port, actions=actions, file_watch=file_watch,
+                # First-write Windows custody stays separate. The optional
+                # native text pin does not select a model or grant HTTP
+                # authority; its owner-only per-turn approval is unchanged.
+                first_offline_owner=(enable_first_offline_turn and ordinary_drain is not None and model is None
+                                     and not _first_windows_data),
                 legacy_turn_fencing=mobile_options is not None or desktop_outbound is not None, **native_options)
 
             transport = nullcontext()
@@ -2871,10 +2879,13 @@ if __name__ == "__main__":
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--model", help="已安装的本机模型名；默认不调用模型")
     p.add_argument("--model-url", default="http://127.0.0.1:11434/v1/chat/completions")
+    p.add_argument("--disable-first-offline-turn", action="store_true",
+                   help="关闭普通离线文字的独立首次发送入口；默认发送保持不变")
     p.add_argument("--enable-file-watch", action="store_true",
                    help="允许为 Linux 私有工作区明确开启一个本机文件跟进；不会自动选择文件")
     args = p.parse_args()
     try:
-        serve(args.db, args.port, args.model, args.model_url, enable_file_watch=args.enable_file_watch)
+        serve(args.db, args.port, args.model, args.model_url, enable_file_watch=args.enable_file_watch,
+              enable_first_offline_turn=not args.disable_first_offline_turn)
     except (ValueError, OSError, sqlite3.Error) as exc:
         p.exit(1, "启动失败：" + str(exc) + "\n")

@@ -947,14 +947,15 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.assertEqual(len(self.posts()),1)
         self.assertEqual(self.attempts(),[(self.task,"received")])
 
-    def check_mixed_field_sources(self, *, wrong_cell, key="Kiln mark", value="Fern 47"):
+    def check_mixed_field_sources(self, *, wrong_cell, key="Kiln mark", value="Fern 47", compact=False):
         # Same batch and identical fully cited value in BOTH Excel rows.
         # Only the value cell belonging to the requested field may qualify.
         from test_attachment_typed_field import cols
         self.question = f'What is "{key}" in the attachments?'
         grid = cols(1, "Field", "Value") + cols(5, key, value) + cols(9, "Reserve", value)
-        self.stage_files((("ledger.txt", f"{key}: {value}\n".encode(), []),
-                          ("ledger.docx", document("", f"{key}: {value}"), []),
+        txt_sep, word_sep = (":", "：") if compact else (": ", ": ")
+        self.stage_files((("ledger.txt", f"{key}{txt_sep}{value}\n".encode(), []),
+                          ("ledger.docx", document("", f"{key}{word_sep}{value}"), []),
                           ("ledger.xlsx", packed(parts(sheet(grid))), [])))
         refs = [{"slot": 1, "locator": line(1)}, {"slot": 2, "locator": paragraph(2)},
                 {"slot": 3, "locator": cell("项目", "B9" if wrong_cell else "B5")}]
@@ -983,6 +984,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.drive(self.new,self.attach,self.send_task,self.history,self.open_card,self.approve,check)
         self.assertEqual(len(self.posts()), 1)
         self.assertEqual(self.attempts(), [(self.task, "withheld" if wrong_cell else "received")])
+
+    def test_compact_numbered_field_text_word_excel_agree_without_losing_leading_zero(self):
+        self.check_mixed_field_sources(wrong_cell=False, key="Folio 7", value="042", compact=True)
+
+    def test_compact_numbered_field_still_rejects_same_text_in_wrong_excel_row(self):
+        self.check_mixed_field_sources(wrong_cell=True, key="Folio 7", value="042", compact=True)
 
     def test_exact_field_mixed_ordinary_owner_card_agreement(self):
         self.check_mixed_field_sources(wrong_cell=False)

@@ -10,12 +10,16 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from assistant_proposal import propose
-from assistant_store import MODEL_NOTE_LIMIT, OFFLINE, memory_create_id
+from assistant_store import (FirstOfflineNotEligible, MODEL_NOTE_LIMIT, OFFLINE,
+                             first_offline_thread_id, memory_create_id)
 
 ROOT = "/api/assistant"
+FIRST_OFFLINE = ROOT + "/first-offline-turn"
+FIRST_OFFLINE_RECEIPT = re.compile(re.escape(FIRST_OFFLINE) + r"/([0-9a-f]{32})/([0-9a-f-]{36})\Z")
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
 MEMORY_CREATE_CAP = 4096
+FIRST_OFFLINE_CAP = 16384
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
 THREAD_HISTORY_HEAD = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/history-head\Z")
@@ -250,7 +254,7 @@ def proposal_wire(view):
 
 class AssistantAPI:
     def __init__(self, store, model=None, model_port=11434, *, actions=None, file_watch=None,
-                 legacy_turn_fencing=False, native_chat_only=None):
+                 legacy_turn_fencing=False, native_chat_only=None, first_offline_owner=False):
         if type(model_port) is not int or not 1 <= model_port <= 65535:
             raise ValueError("需要本机模型端口")
         if model is not None and (not isinstance(model, str) or len(model) > 256):
@@ -260,6 +264,7 @@ class AssistantAPI:
         self.store, self.model, self.model_port = store, model, model_port
         if native_chat_only is not None and (model is not None or legacy_turn_fencing or file_watch is not None):
             raise ValueError("本机仅聊天模式不能与其他模型入口或文件跟进同时启用。")
+        self._first_offline_owner = first_offline_owner is True
         self._native_chat_only = native_chat_only
         self._legacy_turn_fencing = legacy_turn_fencing is True
         # Fixed-size lock table: no unbounded lock entries for untrusted IDs.
@@ -271,6 +276,64 @@ class AssistantAPI:
         self._memory_create_epoch = uuid4().hex
         self._memory_create_lock = threading.Lock()
         self._used_memory_creates = set()
+        # Service-local admission and exact committed receipt witnesses.
+        # No database (even TEMP) schema, provider capability or saved text.
+        # Neither a new epoch nor a copied DB may re-label an old receipt.
+        self._first_offline_lock = threading.Lock()
+        self._first_offline_receipts = {}
+
+    def _can_first_offline(self):
+        # The ordinary loopback listener is the only grantor. No grant from a
+        # model name, request header, payload, private mobile or native API.
+        return (self._first_offline_owner and self.model is None and not self._legacy_turn_fencing
+                and self._native_chat_only is None and self.file_watch is None)
+
+    @staticmethod
+    def _first_offline_digest(pair):
+        return hashlib.sha256(json.dumps(pair, sort_keys=True, ensure_ascii=True,
+                                         separators=(",", ":")).encode("ascii")).digest()
+
+    def _first_offline(self, epoch, operation, *, payload=None):
+        if not self._can_first_offline() or epoch != self._memory_create_epoch:
+            raise ValueError("首次离线发送不可用或本机服务已变化；不要重发。")
+        thread_id = first_offline_thread_id(operation)
+        if payload is None:
+            with self._first_offline_lock:
+                witness = self._first_offline_receipts.get(operation)
+            if witness is None:
+                raise ValueError("本次服务未核实原发送；不要重发。")
+            pair = self.store._first_offline_receipt(operation)
+            if witness != self._first_offline_digest(pair):
+                raise ValueError("原发送回执已变化，不能确认。")
+        else:
+            text, title = field(payload, "text", 8000), field(payload, "title", 160)
+            if (text != payload["text"] or title != payload["title"]
+                    or not isinstance(payload["timezone"], str) or len(payload["timezone"]) > 64):
+                raise ValueError("需要本次原文、标题与时区。")
+            try:
+                zone = proposal_timezone(payload["timezone"])
+            except ValueError:
+                # Exactly like the existing proposal preview: UTC is a
+                # classify-only probe. Never create a local-time action here.
+                zone = timezone.utc
+            with self._first_offline_lock:
+                if operation in self._first_offline_receipts:
+                    raise ValueError("该编号已用于本次发送；请只核对原记录。")
+                if len(self._first_offline_receipts) >= FIRST_OFFLINE_CAP:
+                    raise ValueError("本次服务的发送编号已达上限；请核对原记录。")
+                # Consume before storage. A failed or interrupted admission
+                # never becomes safe to replay. Only confirmed completion
+                # publishes the digest. An interruption may withhold a
+                # committed receipt but can never cause a duplicate write.
+                self._first_offline_receipts[operation] = None
+            try:
+                pair = self.store._begin_first_offline_turn(operation, title, text, tz=zone, _fresh_only=True)
+            except FirstOfflineNotEligible:
+                return {"status": "not_eligible", "no_write": True,
+                        "operation_id": operation, "thread_id": thread_id, "epoch": epoch}
+            with self._first_offline_lock:
+                self._first_offline_receipts[operation] = self._first_offline_digest(pair)
+        return {"status": "complete", "epoch": epoch, "operation_id": operation, **pair}
 
     def _create_memory_once(self, payload):
         if set(payload) != {"text", "request_id", "creation_epoch"}:
@@ -549,6 +612,9 @@ class AssistantAPI:
                 return s.recurring_change(payload)
             raise ValueError("无效的周期规则操作")
         if method == "GET":
+            first = FIRST_OFFLINE_RECEIPT.fullmatch(path)
+            if first:
+                return self._first_offline(*first.groups())
             receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
             if receipt:
                 kind, key = receipt.groups()
@@ -591,6 +657,7 @@ class AssistantAPI:
                         "actions": self.actions.list() if self.actions is not None else [],
                         "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
                         "model_enabled": bool(self.model), "chat_proposals_enabled": True,
+                        "first_offline_turn_enabled": self._can_first_offline(),
                         "turn_resume_enabled": True, "memory_create_epoch": self._memory_create_epoch}
             if match:
                 return {"messages": s.history(match[1])}
@@ -598,6 +665,8 @@ class AssistantAPI:
         if method != "POST" or not isinstance(payload, dict):
             raise ValueError("需要 POST JSON 对象")
         p = payload
+        if path == FIRST_OFFLINE and set(p) == {"operation_id", "title", "text", "timezone", "epoch"}:
+            return self._first_offline(p["epoch"], p["operation_id"], payload=p)
         if turn_match and turn_match[2] is None:
             key = turn_match[1]
             if set(p) == {"id", "text"}:
