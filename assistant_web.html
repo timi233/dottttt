@@ -189,6 +189,8 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 'use strict';
 const $=id=>document.getElementById(id),base='/api/assistant',state={threads:[],memory:[],reminders:[],alerts:[],drafts:[],actions:[],followups:[],file_watch:{enabled:false},memory_create_epoch:null,model_enabled:false,chat_proposals_enabled:false,turn_resume_enabled:false,inline_attachments_enabled:false,ready:false};
 let active=null,version=0,historyVersion=0,sending=false,pending=new Set(),seenAlerts=null,threadBusy=false,messageKey='',renderKey='';
+// Page-memory-only identity witness: a temporarily absent row is not a new thread.
+const observedThreadIds=new Set();
 let renderedHistory=null;
 const offsetKey='dottttt.assistant.proposal.fixed-offset.v1';
 const validOffset=value=>typeof value==='string'&&/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value);
@@ -2770,6 +2772,7 @@ async function refresh(signal){
     else if(memorySeen)memoryDeletionWitness=true;
    }
   }
+  if(k==='threads')for(const row of next){const id=row&&idOf(row);if(isTaskId(id))observedThreadIds.add(id)}
   state[k]=next;
  }
  const nextEpoch=isTaskId(d.memory_create_epoch)?d.memory_create_epoch:null;
@@ -2998,11 +3001,22 @@ async function act(path,payload,success,after){
  }finally{pending.delete(lock);if(path==='memory'){$('memLookupRun').disabled=--memoryWrites>0}}
 }
 async function makeThread(title){
- const known=new Set(state.threads.map(idOf)),created=await api('/threads',{title}),id=created?.id;
- if(!isTaskId(id)||known.has(id)||typeof created.title!=='string'||!created.title.trim())throw Error('新会话返回格式不正确，请刷新核对。');
+ const expectedTitle=title.trim();
+ const known=new Set([...observedThreadIds,...state.threads.map(idOf)]),epoch=state.memory_create_epoch;
+ const remembered=savedActive();if(isTaskId(remembered))known.add(remembered);
+ const created=await api('/threads',{title}),id=created?.id;
+ const current=state.threads.filter(row=>idOf(row)===id);
+ // A reply may follow a real commit yet describe an old conversation. Do
+ // not bind a draft to an ID already seen before sending, even if an older
+ // list temporarily omitted that row. A list DURING the POST may correctly
+ // show the committed new row, so require agreement, not unseen-at-return.
+ if(!isTaskId(id)||known.has(id)||!isTaskId(epoch)||state.memory_create_epoch!==epoch||
+    created.title!==expectedTitle||!reminderTime(created.created_at)||current.length>1||
+    (current.length===1&&(current[0].title!==expectedTitle||current[0].created_at!==created.created_at)))
+  throw Error('新会话返回格式不正确，请刷新核对。');
  // This acknowledged thread, not a later list GET, governs the next write.
  // Invalidate snapshots started before the receipt and show the exact new row.
- ++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
+ observedThreadIds.add(id);++version;state.threads=[created,...state.threads.filter(t=>idOf(t)!==id)];
  moveChatComposer(id);active=id;localActive(id);++historyVersion;resetProposals(id);resetTracked();resetLinkedTasks();messageKey='';msgList([]);draw();return id;
 }
 $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return;threadBusy=true;draw();
@@ -3014,6 +3028,7 @@ $('newForm').onsubmit=async e=>{e.preventDefault();if(sending||threadBusy)return
   else{
    // The create may have committed. Refresh only the list; never retry the
    // POST or select a possibly unrelated row by its (non-unique) title.
+   if(!active)state.autoCreateUnconfirmed=true;
    say('没能确认是否已新建会话。请先核对会话列表，不要重复创建。');
    void refresh().catch(()=>{});
   }
@@ -3199,7 +3214,7 @@ async function sendMessage(proposeFirst){
  try{
   let id=active;
   if(!id){
-   try{id=await makeThread(text.slice(0,36))}
+   try{id=await makeThread(Array.from(text).slice(0,36).join(''))}
    catch(error){
     // A thread request may have committed, but no message/proposal request has run.
     // Without the create receipt, a matching title never authorizes choosing a thread.

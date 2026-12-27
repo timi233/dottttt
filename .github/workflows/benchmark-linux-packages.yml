@@ -268,3 +268,51 @@ jobs:
           )
           VERIFY
           test -z "$(git status --porcelain --untracked-files=all)"
+
+      - name: Verify private source first-message and recurring-draft receipts
+        run: |
+          set -euo pipefail
+          # Ordinary discovery has a graphical server but is not network
+          # isolated. This separate, ephemeral source-test container reuses
+          # the already built image with distro Python/Tk, without exposing
+          # the checkout to the installed-package acceptance container.
+          export DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)"
+          export DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)"
+          docker run --rm -i --platform linux/amd64 --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777 --security-opt no-new-privileges \
+            --workdir /checkout --mount "type=bind,source=$GITHUB_WORKSPACE,target=/checkout,readonly" \
+            --env DOT_TEST_PARENT_NETNS --env DOT_TEST_PARENT_MNTNS \
+            "$BUILD_IMAGE" /bin/bash -euo pipefail -s <<'SOURCE_TEST'
+          install -d -m 1777 /tmp/.X11-unix
+          home="$(mktemp -d /tmp/dottttt-source-qa.XXXXXX)"
+          chown dottttt-ci "$home"
+          runuser -u dottttt-ci -- env -i \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            PYTHONDONTWRITEBYTECODE=1 DOT_TEST_PARENT_NETNS="$DOT_TEST_PARENT_NETNS" \
+            DOT_TEST_PARENT_MNTNS="$DOT_TEST_PARENT_MNTNS" \
+            bash /checkout/evidence/desktop/linux_package_display.sh /opt/dot-build/bin/python -B - <<'PY'
+          import os
+          import unittest
+          from evidence.desktop.frozen_unix_acceptance import display, loopback_only_linux
+
+          if os.geteuid() == 0:
+              raise SystemExit("Private source acceptance must run as an ordinary non-root user")
+          loopback_only_linux()
+          display(dict(os.environ))
+          required = {
+              "test_native_first_auto_create_receipt.NativeFirstAutoCreateReceipt": 7,
+              "test_native_recurring_draft_receipt.NativeRecurringDraftReceipt": 1,
+          }
+          suite = unittest.TestSuite()
+          for module, minimum in required.items():
+              cases = unittest.defaultTestLoader.loadTestsFromName(module)
+              if cases.countTestCases() < minimum:
+                  raise SystemExit(f"Incomplete private receipt acceptance: {module} needs at least {minimum} tests")
+              suite.addTests(cases)
+          expected = suite.countTestCases()
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun != expected or result.skipped:
+              raise SystemExit(f"Expected all {expected} private receipt tests to pass without skips")
+          PY
+          SOURCE_TEST
+          test -z "$(git status --porcelain --untracked-files=all)"

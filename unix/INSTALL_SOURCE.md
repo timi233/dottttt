@@ -7,22 +7,22 @@
 先把核对过的本地源码快照解压到一个目录，再从该源码目录运行：
 
 ```sh
-python3 -B unix/install.py install
+python3 -IBS unix/install.py install
 ```
 
 **按构建记录锁定版本（可选）：**验收人员先从可信的同一提交构建记录取得 `source-id`，再在已信任的源码目录执行。下面的 `expected` 必须是那份独立记录中的 64 位小写 SHA-256，不能用待验文件自己生成的值代替。安装器对读取进内存的同一批文件进行核对，摘要不符时，不写入程序或资料。无摘要的旧命令仍可使用。
 
 ```sh
-python3 -IB unix/install.py source-id
-python3 -IB unix/install.py install --expect-source-sha256 "$expected"
+python3 -IBS unix/install.py source-id
+python3 -IBS unix/install.py install --expect-source-sha256 "$expected"
 # 更新时改用：
-python3 -IB unix/install.py update --expect-source-sha256 "$expected"
+python3 -IBS unix/install.py update --expect-source-sha256 "$expected"
 ```
 
 `source-id` 不安装程序，仅标识本次源码中的安装器和精确运行文件清单，不包含个人资料、无关文件或 Git 元数据。换行转换也会改变摘要。它不是签名，不能用来判断未受信任的脚本是否可以执行。新版 `status` 分别显示运行文件版号和实际安装身份；后者用同一摘要算法核对当前固定入口和实际运行文件，而非简单复述本次更新的源码摘要。升级不会替换原先的固定入口。如果更新提示固定入口和新源码不同，核对时使用独立可信构建记录：
 
 ```sh
-python3 -IB unix/install.py status --expect-source-sha256 "$expected"
+python3 -IBS unix/install.py status --expect-source-sha256 "$expected"
 ```
 
 从已核对的新版源码运行上面的命令，甚至可以核对一个旧固定入口，不需要启动助手。已经使用新版固定入口时也可运行 `"$HOME/.dottttt-program/dottttt" status --expect-source-sha256 "$expected"`。退出码为 0 且显示摘要一致，才证明当前入口及运行文件与指定源码摘要一致；摘要不符时退出码为 1，只读核对，不切换程序或修改资料。如果仅入口不同，可仍从可信新版源码启动已安装版本，或先正常退出、核对备份，再按下文卸载并重新安装程序。此核对不是签名或发行许可，也不核对其他保留版本、数据库内容或恢复结果。
@@ -33,7 +33,7 @@ python3 -IB unix/install.py status --expect-source-sha256 "$expected"
 "$HOME/.dottttt-program/dottttt" run --db "/原资料目录/assistant.sqlite"
 ```
 
-工作区路径、端口、安装或更新时的预期摘要各自只写一次。如果启动脚本和命令行都传了同一个选项，新版入口会拒绝执行，不会默选最后一个值。旧安装的固定入口不会随更新替换；先核对脚本里有没有重复参数，或从已核对的新版源码用 `python3 -IB unix/install.py run --db "/原资料目录/assistant.sqlite"` 启动已安装的程序。
+工作区路径、端口、安装或更新时的预期摘要各自只写一次。如果启动脚本和命令行都传了同一个选项，新版入口会拒绝执行，不会默选最后一个值。旧安装的固定入口不会随更新替换；先核对脚本里有没有重复参数，或从已核对的新版源码用 `python3 -IBS unix/install.py run --db "/原资料目录/assistant.sqlite"` 启动已安装的程序。
 
 普通运行打开的是可读写工作区。启动前检查现有主库或 SQLite 辅助文件的所有者读写权限位；缺少其中一项时拒绝，不为这次拒绝创建锁文件或更改权限。若主数据库缺失但还有 SQLite 辅助文件（包括正常退出后可能留下的服务锁文件），不会在原处新建空库。若主数据库已存在但为 0 字节，也不会将它改写成新库。需要新建工作区时，请使用尚不存在的文件路径。请保留所有原文件，核对原资料路径；不要删锁文件来强行启动。只读冷备份请保留原件，在 Linux 上使用下文的恢复命令，或在另一个私有目录准备已核对的可读写完整副本。
 
@@ -50,7 +50,9 @@ python3 -IB unix/install.py status --expect-source-sha256 "$expected"
 
 启动参数不表示同意。核对原生窗口里的工作区、名称和端口后，选择“仅本次启用”，才会把之后从这个窗口发送的新聊天文字交给 `127.0.0.1` 上的服务。不带历史、记忆或附件，网页与多文件工作台仍离线。关闭确认窗、工作区不满足私有权限或重启后均不沿用授权。不会探测、安装模型或保存设置；模型服务自身是否转发数据，请自行确认。
 
-**旧版升级：** `update` 不替换固定入口。若 `"$HOME/.dottttt-program/dottttt" run --help` 没有这两个选项，先按下文备份、更新，再从同一份已核对的新源码目录把上例中的 `"$HOME/.dottttt-program/dottttt" run` 换成 `python3 -IB unix/install.py run`，仍启动已安装的程序。不必删除旧入口或移动资料。
+**旧版升级：** `update` 不替换固定入口。若 `"$HOME/.dottttt-program/dottttt" run --help` 没有这两个选项，先按下文备份、更新，再从同一份已核对的新源码目录把上例中的 `"$HOME/.dottttt-program/dottttt" run` 换成 `python3 -IBS unix/install.py run`，仍启动已安装的程序。不必删除旧入口或移动资料。
+
+新安装的固定入口在用户选定的 Python 解释器中隔离 Python 启动搜索路径、用户/系统 site 启动钩子，随后只加入已核验的程序版本目录。无需用户 site 包；Tk 与 SQLite 仍由可信解释器自身提供。不会更新、卸载或改写现有虚拟环境。旧安装的固定入口不会随 update 静默替换；要使用新的隔离启动方式，请从核对过的新源码运行 `python3 -IBS unix/install.py run --db "/原资料目录/assistant.sqlite"`。如需让固定入口也更新，可先核对数据备份并正常卸载旧**程序**、重新安装；不要删除资料。直接运行新入口要求本机 /usr/bin/env 支持 -S（Ubuntu、Arch 及现代 macOS 的公开命令支持）；此命令若不可用，使用上述明确的 Python 解释器方式。
 
 ## Linux：从已安装的入口取回一段聊天
 
@@ -64,13 +66,13 @@ python3 -IB unix/install.py status --expect-source-sha256 "$expected"
 
 先确认只读查看备份目录，再按会话 ID 选择并确认写入。即使标题相同也不会合并。取消不写入；目标已存在则拒绝，不覆盖。成功不自动运行。需要续聊时用同一安装入口的 `run --db "/home/me/private-workspaces/recovered-weekend/assistant.sqlite"`。只取回所选聊天的文字，不带附件、审批、任务或设备授权。
 
-使用旧的固定入口时，`update` 不会替换入口本身。若安装入口的 `--help` 没有 `recover-chat`，先按下文从可信的新源码完成更新，再以 `python3 -IB unix/install.py recover-chat` 代替示例的第一段命令；仍只运行已安装且核验过的版本。旧版或回退版缺模块会拒绝。详细备份和目标要求见 [单会话恢复](RECOVER_SELECTED_CHAT.md)。较新的 Linux 安装包也提供 [取回聊天命令](../INSTALL_LINUX_PACKAGES.md#备份和卸载)；macOS 不提供此命令。
+使用旧的固定入口时，`update` 不会替换入口本身。若安装入口的 `--help` 没有 `recover-chat`，先按下文从可信的新源码完成更新，再以 `python3 -IBS unix/install.py recover-chat` 代替示例的第一段命令；仍只运行已安装且核验过的版本。旧版或回退版缺模块会拒绝。详细备份和目标要求见 [单会话恢复](RECOVER_SELECTED_CHAT.md)。较新的 Linux 安装包也提供 [取回聊天命令](../INSTALL_LINUX_PACKAGES.md#备份和卸载)；macOS 不提供此命令。
 
 ## 升级、回退、卸载
 
-- **升级：**正常退出原助理（源码方式运行的也要退出），将整个资料目录备份到另一个私有目录。进入核对过的新源码目录，运行 `python3 -B unix/install.py update`。再次用原数据库绝对路径启动。安装器只切换程序代码，不接触数据库、不自动迁移资料。新版本第一次打开数据库时可能执行应用升级；先检查旧记录，再继续工作。
+- **升级：**正常退出原助理（源码方式运行的也要退出），将整个资料目录备份到另一个私有目录。进入核对过的新源码目录，运行 `python3 -IBS unix/install.py update`。再次用原数据库绝对路径启动。安装器只切换程序代码，不接触数据库、不自动迁移资料。新版本第一次打开数据库时可能执行应用升级；先检查旧记录，再继续工作。
 - **核对和回退：**新版 `"$HOME/.dottttt-program/dottttt" status` 显示当前代码版号和已通过文件校验的可回退版号；若安装登记完整但上一版内容损坏或缺失，会明确显示不能回退，但当前可用的程序不受影响；若安装登记本身无法核对，则拒绝报告可用版号。状态核对不修改文件，真正回退时仍会重新校验。退出助理后运行 `"$HOME/.dottttt-program/dottttt" rollback`，只切到已核对的上一版代码，不改 SQLite。**用旧版备份的独立副本启动核对**，不要假定旧代码能打开升级过的数据库，不要把备份直接覆盖现用资料。若当前程序内容损坏但记录及上一版都完好，也可回退。重复回退会在已登记的两版间切换。
-- **卸载：**退出后运行 `"$HOME/.dottttt-program/dottttt" remove`。只移除已验证的程序目录和固定入口，不删资料、附件、备份或原源码。若安装入口自己损坏，可从一份可信源码执行 `python3 -B unix/install.py status` 核对，不会自动覆盖损坏或不能归属的文件。
+- **卸载：**退出后运行 `"$HOME/.dottttt-program/dottttt" remove`。只移除已验证的程序目录和固定入口，不删资料、附件、备份或原源码。若安装入口自己损坏，可从一份可信源码执行 `python3 -IBS unix/install.py status` 核对，不会自动覆盖损坏或不能归属的文件。
 
 安装程序只管理物理 HOME 下私有的 `.dottttt-program`。HOME 的每一级上级目录都必须归本人或系统所有、不能被其他用户替换；只例外允许少数系统拥有且带 sticky 位的标准临时目录。已经存在的外来目录、链接、额外文件、损坏的清单或不完整安装不能被接管或清空。断电留下无法自动核对的目录时，请正常确认自己的助理已退出，人工把该目录保留到别处后重装程序；保留现用资料。已通过固定入口打开的助理会使升级、回退和卸载拒绝执行；不会扫描或终止别的进程。已安装代码版本最多保留 32 个；此上限不影响资料。
 

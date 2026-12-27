@@ -28,6 +28,30 @@ class FieldCheck:
     owner_text: str = private(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class MixedFieldLocations:
+    """An explicit local audit of label positions, not values or equality."""
+    field: str
+    source_count: int
+
+    @classmethod
+    def parse(cls, instruction):
+        count_pattern = r"([两二三四五六七八2-8])"
+        text = instruction.strip()
+        match = re.fullmatch(
+            rf"(?:请)?逐份列出这{count_pattern}份附件中字段「([^」]+)」的出现位置[。？?]?", text)
+        if match is None:
+            match = re.fullmatch(
+                rf"这{count_pattern}份附件中(?:字段)?「([^」]+)」分别出现在哪里[？?]", text)
+        if match is None:
+            return None
+        count, field = match.groups()
+        if not _KEY.fullmatch(field) or field != field.strip():
+            raise ValueError("请指定一个完整的原文字段名。")
+        number = int(count) if count.isascii() else "二三四五六七八".index(count.replace("两", "二")) + 2
+        return cls(field, number)
+
+
 class _Layout(ValueError):
     pass
 
@@ -288,6 +312,47 @@ def _scan_field(field, sources, *, allow_typed=False):
             value, where, locator, kind = hits[0]
             confirmed.append((value, _label(src) + " · " + where, (src.slot, locator), kind))
     return issues, confirmed
+
+
+def check_field_locations(field, originals, *, sealed_manifest):
+    """List exact occurrences throughout a fully validated mixed batch.
+
+    Unlike a comparison, multiple identical labels are the requested result.
+    Never expose target or unrelated values, and never claim any is correct.
+    """
+    if type(field) is not str or not _KEY.fullmatch(field) or field != field.strip():
+        return FieldCheck("unavailable", "请指定一个完整的原文字段名。")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    report = []
+    for src in sources:
+        word_table = type(src.units[0].locator) is _WordTableCell
+        tabular = word_table or src.format == "xlsx"
+        records = (_sheet_records(src) if src.format == "xlsx" else
+                   ((*record, "text") for record in (_word_rows(src) if word_table else _text_records(src))))
+        matches = []
+        try:
+            for label, literal, _, where, kind in records:
+                if label != field and tabular and not literal:
+                    raise _Layout
+                if label == field:
+                    # Keep the existing cross-format text-only boundary.
+                    # An empty target can still occupy an exact field slot.
+                    if kind != "text":
+                        raise _NonText
+                    matches.append(where)
+        except _Layout:
+            return FieldCheck("unsupported", "")
+        report.append(f"{_label(src)}：{len(matches)} 处")
+        report.extend(f"  · {where}" for where in matches)
+    return FieldCheck("locations", "\n".join([
+        f"字段「{field}」的完整字段名出现位置（逐份核对 {len(sources)} 份原件）。",
+        *report,
+        "仅列出完全匹配的字段名位置，不显示字段值、不判断一致性或实际情况。未调用模型。",
+    ]))
 
 
 def verify_typed_field_selection(field, sources, value, positions):

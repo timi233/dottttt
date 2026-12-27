@@ -516,6 +516,61 @@ if action=='copy':
                 self.assertEqual(list(self.data.iterdir()), [])
         self.assertEqual(self.dist_tree(), before)
 
+    def test_verified_ordinary_run_ignores_ambient_python_user_site(self):
+        # Discover the actual interpreter's standard per-user site, only under
+        # the disposable HOME. A harmless .pth hook is a real Python startup
+        # action, not a mocked import or a modification to the real profile.
+        probe = command((sys.executable, "-BE", "-c",
+                         "import site; print(site.getusersitepackages())"), self.home)
+        self.check(probe)
+        entry_python = shutil.which("python3")
+        self.assertIsNotNone(entry_python)
+        # The direct installed shebang still chooses python3 from the user's
+        # PATH. Prepare the known disposable site for that interpreter too.
+        direct = command((entry_python, "-BE", "-c",
+                          "import site; print(site.getusersitepackages())"), self.home)
+        self.check(direct)
+        marker = self.home / "synthetic-site-hook-ran"
+        for site in {Path(probe.stdout.strip()), Path(direct.stdout.strip())}:
+            self.assertTrue(site.is_absolute() and site.is_relative_to(self.home))
+            site.mkdir(parents=True, exist_ok=True)
+            (site / "fixture.pth").write_text("import pathlib; pathlib.Path("
+                                           + repr(str(marker)) + ").write_text('synthetic')\n",
+                                           encoding="utf-8")
+        # Positive control without isolation; a correctly configured venv may
+        # already disable user sites. Never change it to manufacture a failure.
+        for interpreter in {sys.executable, entry_python}:
+            enabled = command((interpreter, "-BE", "-c",
+                               "import site; print(site.ENABLE_USER_SITE)"), self.home)
+            self.check(enabled)
+            self.assertIn(enabled.stdout.strip(), ("True", "False"))
+            self.assertEqual(marker.exists(), enabled.stdout.strip() == "True")
+            if marker.exists():
+                self.assertEqual(marker.read_text(), "synthetic")
+                marker.unlink()
+
+        source_manager = (sys.executable, "-IBS", INSTALL)
+        self.check(command((*source_manager, "install"), self.home))
+        before = self.dist_tree()
+        self.assertFalse(marker.exists())
+        db = self.data / "missing-directory" / "synthetic.sqlite"
+        # The real installed launcher must reach its ordinary path validation
+        # before Tk or SQLite; no display, product service or model is needed.
+        result = command((*source_manager, "run", "--db", db, "--port", "0"),
+                         self.home, display=False)
+        self.check(result, code=1, detail="找不到数据目录")
+        self.assertFalse(marker.exists(), "installed child ran ambient user site startup")
+        self.assertFalse(db.parent.exists())
+        self.check(self.managed("status"))
+        self.assertFalse(marker.exists(), "new fixed entry ran the site hook before validation")
+        self.check(self.managed("run", "--db", db, "--port", "0", display=False),
+                   code=1, detail="找不到数据目录")
+        self.assertFalse(marker.exists())
+        self.assertFalse(db.parent.exists())
+        self.assertEqual(self.dist_tree(), before)
+        self.check(self.managed("remove"))
+        self.assertFalse(marker.exists())
+
     def test_duplicate_source_pins_refused_before_install_or_code_switch(self):
         flag = "--expect-source-sha256"
         old = self.source("source-id").stdout.strip()

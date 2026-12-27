@@ -34,6 +34,7 @@ from record_word_pair import (WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, RecordedWor
 from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
+from attachment_typed_field import MixedFieldLocations
 from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import NumericComparison
@@ -175,7 +176,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison,
+    for question in (MixedFieldLocations, XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison,
                      CountedComparison):
         answer = question.parse(instruction)
         if answer is not None:
@@ -239,9 +240,20 @@ def _mixed_field_format(files):
     return len(formats) >= 2 and formats <= {".txt", ".docx", ".xlsx"}
 
 
+def _mixed_field_operation(lookup):
+    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations)
+
+
+def _mixed_field_check(lookup, originals, slots):
+    from attachment_typed_field import check_field_locations, check_typed_field
+    if type(lookup) is MixedFieldLocations:
+        return check_field_locations(lookup.field, originals, sealed_manifest=slots)
+    return check_typed_field(lookup.field, originals, sealed_manifest=slots)
+
+
 def _mixed_field_public(checked, manifest):
     """The canonical public report, identical at first processing and on later reads."""
-    if checked.kind in ("agreement", "different"):
+    if checked.kind in ("agreement", "different", "locations"):
         text = checked.owner_text
     elif checked.kind in ("missing", "ambiguous", "incomplete"):
         text = checked.owner_text + "\n原文核对未调用模型。"
@@ -596,7 +608,7 @@ class Workbench:
     def _bound_mixed_field_inputs(self, row, question, manifest, saved, lookup):
         """Check registration and receipt only. Caller must derive evidence from these bytes."""
         marker = "typed_inline_field"
-        if (type(lookup) is not GroundedFieldAnswer or not _mixed_field_format(manifest)
+        if (not _mixed_field_operation(lookup) or not _mixed_field_format(manifest)
                 or set(saved) != {"mode","files","text",marker}
                 or saved["mode"] != "literal-fields" or saved["files"] != manifest):
             raise ValueError("invalid inline field receipt")
@@ -618,12 +630,11 @@ class Workbench:
                                    or not _mixed_field_format(manifest)):
             return saved
         lookup = desktop_lookup(question, expected=expected)
-        if marker not in saved and type(lookup) is not GroundedFieldAnswer:
+        if marker not in saved and not _mixed_field_operation(lookup):
             return saved
         public, slots, originals = self._bound_mixed_field_inputs(
             row, question, manifest, saved, lookup)
-        from attachment_typed_field import check_typed_field
-        current = _mixed_field_public(check_typed_field(lookup.field, originals, sealed_manifest=slots), manifest)
+        current = _mixed_field_public(_mixed_field_check(lookup, originals, slots), manifest)
         if current is None or current != public:
             raise ValueError("saved inline report differs from current originals")
         return current
@@ -1009,6 +1020,8 @@ class Workbench:
                 raise ValueError()
             question, expected = tuple(batch)
             lookup = desktop_lookup(question, expected=expected)
+            if type(lookup) is not GroundedFieldAnswer:
+                raise ValueError()
             public, slots, originals = self._bound_mixed_field_inputs(
                 row, question, manifest, saved, lookup)
             name, digest, raw = source
@@ -1774,9 +1787,8 @@ class Workbench:
         office_requires_instruction = (documents and not (isinstance(lookup, DocxFields) or mixed_versions)
                                        or spreadsheets and not isinstance(lookup, (XlsxQuery, DocxFields)))
         if (first_party and reservation is None and office_requires_instruction
-                and type(lookup) is GroundedFieldAnswer and _mixed_field_format(task["files"])):
+                and _mixed_field_operation(lookup) and _mixed_field_format(task["files"])):
             from attachment_model_owner import _Unsupported
-            from attachment_typed_field import check_typed_field
             # The literal question itself is an explicit *local* request.
             # No provider/model path, no widening the existing Office intake,
             # never read a manually associated/phone batch with this reader.
@@ -1792,7 +1804,7 @@ class Workbench:
                 raise Problem(409, "登记的全部原件无法核对，未给出字段结果。") from None
             if material is not None:
                 thread, rid, slots, bodies = material
-                checked = check_typed_field(lookup.field, bodies, sealed_manifest=slots)
+                checked = _mixed_field_check(lookup, bodies, slots)
                 answer = _mixed_field_public(checked, manifest)
                 if answer is not None:
                     answer["typed_inline_field"] = _mixed_field_binding(
@@ -1801,6 +1813,11 @@ class Workbench:
                 if checked.kind == "unavailable":
                     raise Problem(409, "登记的全部原件无法核对，未给出字段结果。")
                 return withhold_attachment_draft(manifest), None
+        if type(lookup) is MixedFieldLocations:
+            # This opt-in operation cannot broaden the existing ordinary
+            # reader, manually linked, text-only or unregistered task path.
+            return withhold_attachment_draft(
+                [{k: f[k] for k in ("filename","sha256")} for f in task["files"]]), None
         configured = self.model if lookup is None and not (spreadsheets or documents) else None
         withheld_on_start = bool(configured) and not self._batch_in_this_lifetime(key, scope)
         model = configured if configured and not withheld_on_start else None

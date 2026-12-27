@@ -171,7 +171,8 @@ def exercise(folder, mode):
                      discard_verified_text=mode not in ("normal", "unknown-list", "lost-recover"))
 
 
-@skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "private native X11 fixture required")
+@skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and os.getenv("DOT_TEST_PARENT_NETNS"),
+            "private Linux loopback and native X11 fixture required")
 class NativeFirstAutoCreateReceipt(TestCase):
     def run_scenario(self, mode):
         with TemporaryDirectory() as folder:

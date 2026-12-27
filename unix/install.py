@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IBS
 """Per-user Dottttt source installation for macOS and Linux, offline by default."""
 import argparse
 from contextlib import contextmanager
@@ -476,7 +476,14 @@ def launch(home, root, state, lease, args):
     with directory(home, owner=True) as reopened:
         if not same_inode(reopened, PROGRAM, root):
             bad("程序安装路径在准备启动期间发生变化；没有运行。")
-        argv = [sys.executable, "-B", "-E", str(program), "--db", str(db), "--port", str(args.port)]
+        # Same isolated startup contract as the selected-chat recovery tool.
+        # Python ignores ambient paths, user and system site startup hooks;
+        # only the exact validated release is explicitly inserted. Continue to
+        # use the owner's selected interpreter (do not change their venv).
+        bootstrap = ("import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                     "runpy.run_module('unix_launcher',run_name='__main__',alter_sys=True)")
+        argv = [sys.executable, "-IBS", "-c", bootstrap, str(program.parent),
+                "--db", str(db), "--port", str(args.port)]
         if args.chat_model:
             # Selection only. The installed launcher validates before startup;
             # only the live native owner's decision can enable the new turn.

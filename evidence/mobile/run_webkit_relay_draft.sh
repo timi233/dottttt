@@ -25,6 +25,7 @@ case "${1:-relay-draft}" in
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
+  first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
   review-id-identity) module=evidence.browser.check_review_id_identity_webkit ;;
