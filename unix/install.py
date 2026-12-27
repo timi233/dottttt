@@ -488,7 +488,7 @@ def main(argv=None):
     command = parser.add_subparsers(dest="command", required=True)
     for name in ("install", "update"):
         action = command.add_parser(name, allow_abbrev=False)
-        action.add_argument("--expect-source-sha256", help="可信构建记录中的源码摘要（64 位小写十六进制）")
+        action.add_argument("--expect-source-sha256", action="append", help="可信构建记录中的源码摘要（64 位小写十六进制）")
     for name in ("source-id", "status", "rollback", "remove"):
         command.add_parser(name)
     if sys.platform == "linux":
@@ -497,11 +497,23 @@ def main(argv=None):
         recovery.add_argument("--backup", required=True, action="append")
         recovery.add_argument("--new-workspace", required=True, action="append")
     run = command.add_parser("run", allow_abbrev=False)
-    run.add_argument("--db", required=True)
-    run.add_argument("--port", type=int, default=8765)
+    run.add_argument("--db", action="append", required=True)
+    run.add_argument("--port", action="append", type=int, help="本机端口，默认 8765")
     run.add_argument("--chat-model", action="append", help="仅本次桌面新消息的本机模型名，仍需窗口确认")
     run.add_argument("--chat-model-port", action="append", help="本机模型数字端口，不接受网址")
     args = parser.parse_args(argv)
+    # A wrapper and its caller can both specify a target. Never silently
+    # replace the user's workspace, listener port, or trusted source digest
+    # with the final occurrence; reject before reading any installation.
+    if args.command == "run":
+        if len(args.db) != 1 or (args.port is not None and len(args.port) != 1):
+            run.error("--db 与 --port 各自只能指定一次")
+        args.db = args.db[0]
+        args.port = 8765 if args.port is None else args.port[0]
+    if args.command in ("install", "update") and args.expect_source_sha256 is not None:
+        if len(args.expect_source_sha256) != 1:
+            parser.error("--expect-source-sha256 只能指定一次")
+        args.expect_source_sha256 = args.expect_source_sha256[0]
     if args.command == "recover-chat" and (len(args.backup) != 1 or len(args.new_workspace) != 1):
         recovery.error("来源和新目标各自只能指定一次")
     if args.command == "run" and (args.chat_model or args.chat_model_port):

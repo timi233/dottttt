@@ -144,14 +144,14 @@ def pack_sources(originals, *, sealed_manifest) -> tuple[TypedSource, ...]:
     return _pack(originals, sealed_manifest, _office_units)
 
 
-def _pack(originals, sealed_manifest, office_reader):
+def _pack(originals, sealed_manifest, office_reader, *, txt_reader=_txt_units):
     """Shared immutable batch and aggregate limits; only pack_sources builds model input."""
     formats = _formats(originals, sealed_manifest)
     result = []
     count = size = 0
     for slot, (row, fmt, pin) in enumerate(zip(originals, formats, sealed_manifest), 1):
         name, data, digest = row
-        reader = _txt_units(data, slot) if fmt == "txt" else office_reader(row, pin, slot)
+        reader = txt_reader(data, slot) if fmt == "txt" else office_reader(row, pin, slot)
         units = []
         for unit in reader:
             length = len(unit.literal.encode("utf-8"))

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 case "${1:-relay-draft}" in
+  live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;

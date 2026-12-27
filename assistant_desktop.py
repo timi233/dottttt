@@ -2515,7 +2515,10 @@ class AssistantWindow:
         self._refresh_word_save_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
-        busy = bool({"send", "attach-read"} & self.active)
+        # A pending explicit create has no confirmed destination yet. Keep
+        # the editor usable, but never deliver its draft to the old chat
+        # (or auto-create a second chat from an unbound first draft).
+        busy = bool({"create", "send", "attach-read"} & self.active)
         self.send_button.configure(text="重试同一任务" if frozen else ("发送附件任务" if items else "发送"),
                                    state="disabled" if busy else "normal")
         self.new_button.configure(state="disabled" if {"create", "send", "attach-read"} & self.active else "normal")
@@ -2538,7 +2541,7 @@ class AssistantWindow:
         self.attachment_resume.configure(state="normal" if editable and not self._attachment_resume_dialog
                                          and self.attachment_resume_rows.get(self.chat_id) else "disabled")
         self.compose.configure(state="disabled" if frozen else "normal")
-        turn_busy = bool({"send", "retry-turn"} & self.active)
+        turn_busy = bool({"create", "send", "retry-turn"} & self.active)
         self.retry_button.configure(state="normal" if self.tracked_turn and self.tracked_turn.get("retryable") and not turn_busy else "disabled")
         pending_turn = self.unacknowledged_turns.get(self.chat_id)
         show_turn_check = pending_turn is not None and self.snapshot.get("turn_resume_enabled") is True
@@ -3243,7 +3246,7 @@ class AssistantWindow:
     def retry_turn(self):
         item = self.tracked_turn
         identifier = self.chat_id
-        if not item or item.get("thread_id") != identifier or not item.get("retryable") or "send" in self.active:
+        if not item or item.get("thread_id") != identifier or not item.get("retryable") or {"send", "create"} & self.active:
             return
         def received(doc):
             if self.chat_id == identifier:
@@ -3642,7 +3645,7 @@ class AssistantWindow:
                 self.activate(row_id(row))
             self.refresh()
         self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title}),
-                 created, notice="正在新建会话…")
+                 created, notice="正在新建会话；收到确认前不会发送输入。")
 
     @staticmethod
     def traverse_composer(event, *, reverse=False):
@@ -3708,7 +3711,7 @@ class AssistantWindow:
         pending = self.unacknowledged_turns.get(identifier)
         return (self._has_separate_attachment_context(identifier)
                 and self.snapshot.get("turn_resume_enabled") is True
-                and not ({"send", "retry-turn", "attach-read"} & self.active)
+                and not ({"create", "send", "retry-turn", "attach-read"} & self.active)
                 and not self._attachment_resume_dialog
                 and (pending is None or (pending.separate and
                      ("tracked-status", pending.operation) not in self.active)))
@@ -3818,6 +3821,9 @@ class AssistantWindow:
         self.run("send", work, received, on_error=failed, notice="正在单独发送文字，不会提交附件…")
 
     def send(self, *, as_chat=False):
+        if "create" in self.active:  # Ctrl/Command+Enter bypasses the disabled button.
+            self.status.set("正在新建会话；请等到会话切换后再发送。")
+            return
         if {"send", "retry-turn", "attach-read"} & self.active:
             return
         initial = self.chat_id

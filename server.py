@@ -45,7 +45,7 @@ from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_res
                                 withhold_attachment_draft)
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
-from assistant_api import AssistantAPI, LOCAL_CREATE_RECEIPT
+from assistant_api import AssistantAPI, LOCAL_CREATE_RECEIPT, THREAD_HISTORY_HEAD
 from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
@@ -2081,6 +2081,12 @@ class Handler(BaseHTTPRequestHandler):
             review_collection = self.path in ("/api/assistant/actions", "/api/assistant/drafts",
                                               "/api/assistant/reminders", "/api/assistant/followups",
                                               "/api/assistant/memory/once", "/api/assistant/recurring")
+            if THREAD_HISTORY_HEAD.fullmatch(self.path):
+                # Same-origin browser reads (or the existing guarded native client).
+                # The legacy overview and receipt shapes are unchanged.
+                site = self.headers.get_all("Sec-Fetch-Site", [])
+                if site and site != ["same-origin"]:
+                    raise Problem(403, "请从本机助理原会话检查新消息。")
             if self.path == "/api/assistant/recurring" or LOCAL_CREATE_RECEIPT.fullmatch(self.path) or (
                     self.command == "POST" and review_collection):
                 # Approval receipts contain private text. Explicit browser

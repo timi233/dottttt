@@ -18,6 +18,7 @@ LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|fol
 MEMORY_CREATE_CAP = 4096
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
 TRACKED_TURNS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/turns(?:/([0-9a-f-]{36}))?\Z")
+THREAD_HISTORY_HEAD = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/history-head\Z")
 THREAD_ALERTS = re.compile(r"/api/assistant/threads/([0-9a-f]{32})/alerts\Z")
 PROPOSALS = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})/proposals\Z")
 ZONE_OFFSET = re.compile(r"([+-])(0[0-9]|1[0-4]):([0-5][0-9])\Z")
@@ -565,6 +566,11 @@ class AssistantAPI:
             exact = re.fullmatch(r"/api/assistant/threads/([0-9a-f]{32})/proposals/([A-Za-z0-9_-]{43})", path)
             if exact:
                 return {"proposal": proposal_wire(s.proposal(*exact.groups()))}
+            history_head = THREAD_HISTORY_HEAD.fullmatch(path)
+            if history_head:
+                key = history_head[1]
+                return {"thread_id": key, "last_message_id": s.history_head(key),
+                        "epoch": self._memory_create_epoch}
             notices = THREAD_ALERTS.fullmatch(path)
             if notices:
                 return {"alerts": s.thread_alerts(notices[1])}

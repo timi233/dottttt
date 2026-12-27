@@ -46,7 +46,7 @@ REPORTED = re.compile(
     r"说(?!明|服|法|话|辞)|让我|让你|叫我|叫你|"
     r"(?:他|她|老板|主管|经理|客户|同事|对方)(?:刚才|刚|之前|在群里)?(?:要求|指示|写道|发来)")
 RECURRENCE = re.compile(r"每\s*(?:天|日|周|星期|月|年|隔|逢|次|[一二两三四五六七八九十0-9０-９]+\s*(?:分钟|小时))|定期|循环|反复|直到")
-# An explicit cadence clause is not reminder text. The scheduler only
+# An explicit cadence clause is not reminder text. A chat proposal only
 # supports a single instant. Do not turn this intent into one silent fire,
 # or reject an item merely because it names a biweekly report.
 CADENCE_CLAUSE = re.compile(
@@ -55,6 +55,17 @@ CADENCE_CLAUSE = re.compile(
     r"|隔\s*(?:天|日|周|月|年))\s*"
     r"(?:(?:都\s*)?提醒我|(?:(?:(?:重复|提醒我?)\s*)?[一1１]次"
     rf"|(?:{PERIOD.pattern})?\s*(?:{COLON.pattern}|{O_CLOCK.pattern}))?\s*(?=[,，;；。！？!?？]|$))")
+# Freestanding cadence qualifiers, not workload descriptions such as
+# “检查日志，每半小时一次的采样数据”. A leading “每半小时提醒我…” is
+# also a repeat request, even though no supported one-time date follows.
+SUBDAY = r"每\s*(?:半\s*(?:个?小时|天)|[一1１]?刻钟)"
+WEEKDAY_RANGE = r"(?:工作日|(?:周|星期)[一二三四五六日天]\s*(?:到|至)\s*(?:(?:周|星期)\s*)?[一二三四五六日天])"
+QUALIFIED_CADENCE = re.compile(
+    r"(?:^|[,，;；。]|此后|以后|之后|往后|后续)\s*"
+    rf"(?:(?:{SUBDAY}|{WEEKDAY_RANGE})\s*(?:都(?:要)?\s*)?提醒我"
+    rf"|(?:{SUBDAY}\s*(?:(?:重复|提醒)\s*)?(?:[一1１]次)?"
+    rf"|{WEEKDAY_RANGE}\s*(?:都(?:要)?\s*)?(?:重复|提醒)(?:\s*[一1１]次)?)"
+    r"\s*(?=[,，;；。！？!?？]|$))")
 # A separate cadence clause can use a measure word (“以后每个月最后一天重复”).
 # Do not mistake an embedded noun phrase (“核对每个月的账单”) for an instruction.
 MEASURED_CADENCE_CLAUSE = re.compile(
@@ -82,7 +93,7 @@ REASONS = {
     "clock_invalid": "这不是有效的时刻，请核对小时、分钟和上午／下午。",
     "future_time_required": "这个时间已经过去，请说一个将来的时间。",
     "local_clock_gap_or_fold": "这个本地时刻有夏令时歧义或并不存在，请换一个明确时刻。",
-    "recurring_not_supported": "不能安排循环提醒。可说「预览每周一 09:00 的提醒日期」，或给一个明确日期和时间，单独设一次。",
+    "recurring_not_supported": "这条消息未安排提醒。要设置每天或每周某一天的提醒，请打开网页工作区的「周期提醒」，或在桌面端选「提醒 → 周期提醒」，核对时区和时刻后启用。其他频率不能在这里直接设置；只想设一次，请单独给出日期和时间。",
     "recurrence_preview_format": "可预览每天、周一到周五、每周某天、每月指定日期或每月最后一天的明确时刻；不含节假日规则。例如「预览每周一 09:00 的提醒日期」。未安排提醒。",
     "timezone_not_supported": "请用当前工作台时区给出明确时刻；不会自行换算其它时区。",
     "single_time_required": "请选择一个明确时刻，不使用时间范围或备选时间。",
@@ -366,7 +377,7 @@ def propose(text, *, now, tz):
     head = FOLLOWUP.match(clean)
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):
-        if any(rule.search(clean) for rule in (RECURRENCE, CADENCE_CLAUSE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
+        if any(rule.search(clean) for rule in (RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
             return _clarify(kind, "recurring_not_supported")
         if OTHER_TZ.search(clean):
             return _clarify(kind, "timezone_not_supported")

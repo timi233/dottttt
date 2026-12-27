@@ -30,6 +30,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  #prompt,#chatSeparateText,#title,#desk input,#desk textarea{font-size:16px}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
+#historySyncBar{margin-top:.5rem}#checkHistory{font-size:.82rem}
 #listSyncStatus:empty{min-height:0;margin:0}
 #turnReceiptOriginal,#firstCreateOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
 #rcRepeat{width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #a4b9aa;border-radius:8px;padding:.48rem .62rem}
@@ -44,7 +45,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
 <form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
-<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p></div>
+<section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div></div>
 <section id="taskLinkRecoveryTray" class="proposal-tray" aria-labelledby="taskLinkRecoveryTitle" hidden>
 <h3 id="taskLinkRecoveryTitle" tabindex="-1">待核对的任务关联 <span id="taskLinkRecoveryCount" class="meta"></span></h3>
 <p class="meta">本标签仅保留原任务和会话编号及摘要，不会自动核对或重新关联。选择一条可查看原任务并只读核对。</p>
@@ -342,18 +343,20 @@ function paintEmptyHistory(){
    active?'会话已就绪。发送第一条消息即可开始。':'还没有选中的会话。直接发送消息会自动新建，也可以从历史会话继续。';
  if(hint.textContent!==text)hint.textContent=text;
 }
-function msgList(messages,scroll=false){
+function messageBubble(m){
+ const mine=m.role==='user'||m.role==='human',bubble=tag('div',null,'bubble'+(mine?' human':''));
+ if(m.role==='user'&&isTaskId(m.id))bubble.dataset.messageId=m.id;
+ bubble.append(tag('div',(mine?'你':m.role==='system'?'系统':'小蛙')+(m.created_at?' · '+dt(m.created_at):''),'who'),tag('p',textOf(m)));
+ return bubble;
+}
+function msgList(messages,scroll=false,epoch=state.memory_create_epoch){
  const key=JSON.stringify([active,messages]);if(key===messageKey)return;messageKey=key;
- renderedHistory={thread:active,messages};
+ renderedHistory={thread:active,messages,epoch};
  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
  box.replaceChildren();if(!messages.length){
   const hint=tag('p',null,'empty');hint.setAttribute('data-empty-history','');box.append(hint);paintEmptyHistory();return
  }
- for(const m of messages){
-  const mine=m.role==='user'||m.role==='human',bubble=tag('div',null,'bubble'+(mine?' human':''));
-  if(m.role==='user'&&isTaskId(m.id))bubble.dataset.messageId=m.id;
-  bubble.append(tag('div',(mine?'你':m.role==='system'?'系统':'小蛙')+(m.created_at?' · '+dt(m.created_at):''),'who'),tag('p',textOf(m)));box.append(bubble);
- }
+ for(const m of messages)box.append(messageBubble(m));
  if(scroll||bottom)box.scrollTop=box.scrollHeight;
 }
 function drawLinkedTasks(){
@@ -1015,7 +1018,8 @@ async function recoverHistory(){
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
- const rev=++historyVersion;failedHistory=null;
+ const rev=++historyVersion,readEpoch=state.memory_create_epoch;failedHistory=null;
+ $('historySyncStatus').textContent='';
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);return}
  $('messages').replaceChildren(tag('p','读取历史记录…','empty'));
@@ -1023,7 +1027,7 @@ async function select(id,focus=false,source=null){
  // delayed history response arrives after the user moved elsewhere.
  if(focus&&!source)$('prompt').focus();
  try{const d=source??await api('/threads/'+encodeURIComponent(id));
- if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true);
+ if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true,readEpoch);
  if(source){
   const anchor=$('messages').querySelector('[data-message-id="'+source.messageId+'"]');
   if(anchor){
@@ -1073,6 +1077,7 @@ function drawThreads(){
    else if(item.bottom>box.bottom)list.scrollTop+=item.bottom-box.bottom;
   }
  }
+ $('historySyncBar').hidden=!active;
  $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
 }
 function records(id,rows,empty,build){
@@ -3305,16 +3310,62 @@ void prepareTaskAttach(initialAttach);
 // A background GET describes the freshness of the lists, not whether a chat
 // message was saved. Keep this outage visible without replacing an operation
 // receipt, an unconfirmed-write warning, or an unrelated user action.
-function refreshVisibleLists(){
+// Read an exact, content-free head for the open thread only. Its tail is merely
+// a change hint; never select a thread, send a turn or resolve a lost receipt.
+let historySync=null;
+async function syncOpenHistory(thread,rev,manual){
+ const seen=renderedHistory,epoch=state.memory_create_epoch,matched=state.threads.filter(t=>t.id===thread);
+ const eligible=()=>!!messageKey&&active===thread&&historyVersion===rev&&seen===renderedHistory&&
+  seen?.thread===thread&&seen.epoch===epoch&&state.memory_create_epoch===epoch&&isTaskId(epoch)&&
+  !document.hidden&&!sending&&!threadBusy&&!failedHistory&&!unacknowledgedTurns.has(thread);
+ const note=text=>{if(manual&&active===thread&&historyVersion===rev)$('historySyncStatus').textContent=text};
+ if(!isTaskId(thread)||!eligible()||matched.length!==1){note('当前无法核对新消息。');return}
+ const prior=seen.messages;
+ if(historySync?.thread===thread&&historySync.rev===rev&&historySync.epoch===epoch){note('正在核对新消息。');return}
+ historySync?.controller.abort();
+ const controller=new AbortController(),check={thread,rev,epoch,controller};historySync=check;
+ const deadline=setTimeout(()=>controller.abort(),8000);
+ const current=()=>!controller.signal.aborted&&historySync===check&&eligible();
+ try{
+  const hint=await api('/threads/'+thread+'/history-head',undefined,controller.signal);
+  if(!current())return;
+  if(hint?.thread_id!==thread||hint.epoch!==epoch){note('当前无法核对新消息。');return}
+  const head=hint.last_message_id;
+  if(head===null&&!prior.length||isTaskId(head)&&head===prior.at(-1)?.id){note('没有新消息。');return}
+  if(!isTaskId(head)){note('当前无法核对新消息。');return}
+  const d=await api('/threads/'+thread,undefined,controller.signal),rows=d?.messages;
+  if(!current())return;
+  if(!Array.isArray(rows)||rows.length<=prior.length||rows.at(-1)?.id!==head||
+     !rows.every(m=>m?.thread_id===thread&&isTaskId(m.id)&&['user','assistant'].includes(m.role)&&
+       typeof m.text==='string'&&typeof m.created_at==='string')||new Set(rows.map(m=>m.id)).size!==rows.length||
+     !prior.every((m,i)=>['id','thread_id','role','text','created_at'].every(k=>m[k]===rows[i][k]))){
+   note('暂未核对到一致的新消息，保留原记录。');return
+  }
+  // Retain existing bubbles, text selection, focus and a scrolled-up viewport.
+  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60,selection=window.getSelection();
+  const reading=selection&&!selection.isCollapsed&&box.contains(selection.anchorNode);
+  if(!prior.length)box.replaceChildren();
+  const added=rows.slice(prior.length),tail=document.createDocumentFragment();
+  for(const m of added)tail.append(messageBubble(m));box.append(tail);
+  messageKey=JSON.stringify([thread,rows]);renderedHistory={thread,messages:rows,epoch};
+  if(bottom&&!reading)box.scrollTop=box.scrollHeight;
+  $('historySyncStatus').textContent='已同步 '+added.length+' 条新消息。';
+ }catch{if(historySync===check&&eligible())note('暂时无法读取新消息，保留原记录。')}
+ finally{clearTimeout(deadline);if(historySync===check)historySync=null}
+}
+function refreshVisibleLists(manual=false){
  if(document.hidden)return;
- const update=refresh(),revision=version;
- return update.catch(()=>{
+ const thread=active,historyAt=historyVersion,update=refresh(),revision=version;
+ return update.then(()=>{
+  if(revision===version&&thread===active&&historyAt===historyVersion)return syncOpenHistory(thread,historyAt,manual===true);
+ }).catch(()=>{
   if(revision!==version)return;
   if(!state.ready){say(initialReadUnavailable);return}
   const status=$('listSyncStatus'),warning='会话、记忆与待办列表暂未刷新，显示的记录可能不是最新。';
   if(status.textContent!==warning)status.textContent=warning;
  });
 }
+$('checkHistory').onclick=()=>refreshVisibleLists(true);
 setInterval(refreshVisibleLists,10000);
 document.addEventListener('visibilitychange',refreshVisibleLists);
 </script>

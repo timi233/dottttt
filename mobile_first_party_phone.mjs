@@ -657,15 +657,7 @@ function mountAttachmentPanel() {
     return {event_id: item.id, filename: item.file.name, data: btoa(binary)};
   }
 
-  function fail(text = STOPPED) {
-    phase = 'stalled';
-    message = text;
-    render();
-    if (!ui.panel.hidden) ui.retry.focus();
-    arm();
-  }
-
-  async function refreshForSend(current, bound) {
+  async function refreshForSend(current, bound, feedback, fail) {
     const fresh = await scope(current.signal);
     if (current.signal.aborted || transfer !== current) return false;
     if (fresh.kind === 'denied') { forget(); return false; }
@@ -676,8 +668,7 @@ function mountAttachmentPanel() {
     }
     access = fresh.view;
     if (access.received === access.expected) {
-      adopt(access);
-      ui.status.focus();
+      feedback(ui.status, () => adopt(access));
       return false;
     }
     const confirmed = files.filter(item => item.acknowledged).length;
@@ -691,13 +682,30 @@ function mountAttachmentPanel() {
     }
     phase = 'uploading';
     message = '';
-    render();
+    feedback(ui.status);
     arm();
     return true;
   }
 
-  async function sendFiles() {
+  async function sendFiles(trigger) {
     if (transfer || !liveAccess() || files.length !== access.expected) return;
+    // Keep a keyboard activation anchored while its button disappears. A
+    // receipt may change this card, not take focus back from a new draft.
+    let anchor = document.activeElement === trigger ? trigger : null;
+    function feedback(next, paint = render) {
+      const follow = anchor && document.activeElement === anchor && document.hasFocus() && !document.hidden;
+      paint();
+      if (follow && !ui.panel.hidden && !next.hidden) {
+        if (document.activeElement !== next) next.focus({preventScroll: true});
+        anchor = next;
+      } else anchor = null;
+    }
+    function fail(text = STOPPED) {
+      phase = 'stalled';
+      message = text;
+      feedback(ui.retry);
+      arm();
+    }
     // An explicit click replaces a focus/visibility probe; it does not get
     // lost behind that probe, and still obtains its own fresh scoped view.
     if (probe) {
@@ -709,8 +717,7 @@ function mountAttachmentPanel() {
       clearFiles();
       phase = 'unsupported';
       message = DISABLED;
-      render();
-      ui.status.focus();
+      feedback(ui.status);
       return;
     }
     const current = new AbortController(), bound = access.scope;
@@ -719,7 +726,7 @@ function mountAttachmentPanel() {
       await navigator.locks.request('dot-attachment-panel:' + bound, {ifAvailable: true}, async lock => {
         if (current.signal.aborted) return;
         if (!lock) { fail('另一个页面正在处理这批附件，请回到发起页面。'); return; }
-        if (!await refreshForSend(current, bound)) return;
+        if (!await refreshForSend(current, bound, feedback, fail)) return;
         const pending = [];
         try {
           // At most eight separately bounded originals/encoded payloads.
@@ -734,8 +741,7 @@ function mountAttachmentPanel() {
           else {
             phase = 'review';
             message = '至少一份文件不是可读取的 UTF-8 文本，没有上传。请取消选择后更换。';
-            render();
-            ui.cancel.focus();
+            feedback(ui.cancel);
           }
           return;
         }
@@ -748,14 +754,13 @@ function mountAttachmentPanel() {
           && prior.data === part.data))) {
           phase = 'review';
           message = '有两份附件同名，修改时间和内容也完全相同。尚未上传，请取消选择后更换。';
-          render();
-          ui.cancel.focus();
+          feedback(ui.cancel);
           return;
         }
         for (let index = 0; index < pending.length; index++) {
           if (!pending[index]) continue;
           if (current.signal.aborted) return;
-          if (!liveAccess() && !await refreshForSend(current, bound)) return;
+          if (!liveAccess() && !await refreshForSend(current, bound, feedback, fail)) return;
           started = true;
           render();
           const reply = await request(ATTACH_UPLOAD, pending[index], {[ATTACH_PROOF]: access.proof},
@@ -783,8 +788,7 @@ function mountAttachmentPanel() {
         clearFiles();
         phase = 'done';
         message = '';
-        render();
-        ui.status.focus();
+        feedback(ui.status);
       });
     } catch {
       if (!current.signal.aborted && transfer === current) fail();
@@ -806,8 +810,8 @@ function mountAttachmentPanel() {
     render();
     ui.choose.focus();
   });
-  ui.upload.addEventListener('click', () => { void sendFiles(); });
-  ui.retry.addEventListener('click', () => { void (started ? sendFiles() : check(true)); });
+  ui.upload.addEventListener('click', () => { void sendFiles(ui.upload); });
+  ui.retry.addEventListener('click', () => { void (started ? sendFiles(ui.retry) : check(true)); });
   window.addEventListener('focus', () => { void check(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

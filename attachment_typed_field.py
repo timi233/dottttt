@@ -16,7 +16,7 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipError
 
 from attachment_typed_sources import (TextLine, WordParagraph, XlsxCell, TypedSourceError,
-                                      TypedUnit, _office_units, _pack)
+                                      TypedUnit, _office_units, _pack, _txt_units)
 from attachment_office_sources import _SECTION, _WORD_DEFAULTS, _W, _SPACE
 from docx_evidence import _MAIN, _MC, _known_parts
 from literal_fields import _KEY, _literal_value, _record_parts
@@ -117,6 +117,14 @@ def _stock_table_cells(raw, slot):
                              and (txt == txt.strip(" ") or el.attrib == {_SPACE:"preserve"}))
                         chunks.append(txt)
                 yield TypedUnit(_WordTableCell(tn,rn,cn),"".join(chunks))
+
+
+def _field_text_units(raw, slot):
+    # Offline *physical line* lookup only. The batch preflight hashes the
+    # unchanged bytes first. Recognize a single file-initial UTF-8 signature
+    # and CRLF pairs; never fold lone CR, Unicode breaks or interior BOMs.
+    # The provider's narrower TXT wire/locator contract remains untouched.
+    yield from _txt_units(raw.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n"), slot)
 
 
 def _field_units(row, pin, slot):
@@ -290,7 +298,7 @@ def check_typed_field(field, originals, *, sealed_manifest):
     if type(field) is not str or not _KEY.fullmatch(field) or field != field.strip():
         return FieldCheck("unavailable", "请指定一个完整的原文字段名，不使用模糊匹配。")
     try:
-        sources = _pack(originals, sealed_manifest, _field_units)
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
     except TypedSourceError as e:
         if e.reason in ("changed_original", "invalid_original", "incomplete_batch"):
             return FieldCheck("unavailable", "附件与原登记清单不匹配，未生成字段核对结果。")

@@ -190,5 +190,100 @@ class ResultKeyboardUX(unittest.TestCase):
             b.reachable('#connection-action')
 
 
+
+class UploadKeyboardUX(unittest.TestCase):
+    """Late receipts may update the upload card, not interrupt a new draft."""
+    setUp = fixture.PhoneUX.setUp
+    counts = fixture.PhoneUX.counts
+
+    def exercise(self, *, drop=False, move=False):
+        task = self.work.new({'instruction': '查原文字段：编号', 'expected': 1})['batch_id']
+        self.work.link_chat_task(self.shared, {'task_id': task})
+        with ExitStack() as stack:
+            folder = Path(stack.enter_context(TemporaryDirectory()))
+            original = folder/'合成.txt'
+            original.write_text('编号：本地-067\n', encoding='utf-8')
+            port, model = stack.enter_context(_synthetic_provider(lambda _: 200))
+            host = stack.enter_context(open_first_party_mobile_host(
+                enabled=True, assistant=self.app, workbench=self.work, thread_id=self.shared,
+                local_model=LoopbackMobileTextProvider('synthetic', port, enabled=True, timeout_seconds=12),
+                cert_file=self.cert, key_file=self.key, verify_private_directory=lambda _: True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task, 1), confirm_loopback_attachments=True))
+            original_emit = host._server._emit
+            held, release = Event(), Event()
+            seen, lock = [], Lock()
+
+            def emit(conn, target, reply, body):
+                with lock:
+                    seen.append(target)
+                if target == UPLOAD and reply.status == 200:
+                    held.set()
+                    if not release.wait(8):
+                        return
+                    if drop:
+                        conn.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{')
+                        return
+                return original_emit(conn, target, reply, body)
+            stack.enter_context(patch.object(host._server, '_emit', new=emit))
+            stack.callback(release.set)
+            b = KeyboardPhone(stack, self.cert)
+            b.size(375, 667)
+            b.navigate(host.origin+'/mobile/pair/')
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length", 'pair form')
+            invitation = host.pairing.new_invitation(confirmed=True)
+            b.act("const e=document.querySelector('#invite');e.value="+json.dumps(invitation.secret)+
+                  ";e.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#claim-action').click()")
+            b.expect("document.querySelector('#compare-step:not([hidden])')?.getClientRects().length", 'compare')
+            cmp = host.pairing.snapshot().comparison
+            self.assertTrue(host.pairing.approve(cmp, cmp.code))
+            b.activate('#redeem-action')
+            b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'", 'no implicit chat')
+            phone, = host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone, confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone, self.shared, confirmed=True).state, 'allowed')
+            self.assertTrue(host.attachment_controls.grant(phone, confirmed=True))
+            b.activate('#connection-action')
+            b.expect("document.querySelector('#attachment-choose').getClientRects().length && "
+                     "document.querySelector('[data-el=draft]:not(:disabled)')", 'paired chat and upload')
+            b.pick([original])
+            b.expect("document.querySelector('#attachment-upload:not([hidden])')?.getClientRects().length && "
+                     "document.querySelector('#attachment-files').textContent==='合成.txt'", 'selection visible before send')
+            b.activate('#attachment-upload')
+            end = monotonic() + 2
+            while not held.is_set() and monotonic() < end:
+                b.spin(.02)
+            self.assertTrue(held.is_set(), 'post-commit reply was not held')
+            draft = "document.querySelector('[data-el=draft]')"
+            if move:
+                b.act("const e="+draft+";e.focus();e.value='尚未发送的第二件事';"
+                      "e.dispatchEvent(new Event('input',{bubbles:true}));e.setSelectionRange(2,5)")
+                b.expect("document.activeElement==="+draft, 'focus moved to new unsent draft')
+            release.set()
+            target = "document.getElementById('attachment-"+('retry' if drop else 'status')+"')"
+            receipt = "document.getElementById('attachment-status').textContent"
+            b.expect(receipt+(".includes('没有自动重试')" if drop else ".includes('电脑已收齐')"), 'terminal upload notice')
+            b.expect("document.activeElement==="+(draft if move else target), 'late upload receipt stole or lost focus')
+            if move:
+                b.expect(f"{draft}.value==='尚未发送的第二件事' && {draft}.selectionStart===2 && {draft}.selectionEnd===5",
+                         'draft or selection changed')
+            self.assertEqual(self.app.history(self.shared), [])
+            self.assertEqual(model(), ())
+            with lock:
+                self.assertEqual((seen.count(UPLOAD), seen.count(READ), seen.count(SEND_ROUTE)), (1, 0, 0))
+            self.assertEqual(self.counts(task), (1, 1, 1, 1))
+
+    def test_delayed_upload_keeps_composer(self):
+        self.exercise(move=True)
+
+    def test_lost_receipt_keeps_composer(self):
+        self.exercise(move=True, drop=True)
+
+    def test_unmoved_keyboard_upload_reaches_status(self):
+        self.exercise()
+
+    def test_unmoved_keyboard_upload_reaches_retry(self):
+        self.exercise(drop=True)
+
+
 if __name__=='__main__':
     unittest.main()

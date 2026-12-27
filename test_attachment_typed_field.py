@@ -63,6 +63,37 @@ class MixedField(TestCase):
             self.assertIn(label,card.owner_text)
         self.assertNotIn(VALUE, repr(card))
 
+    def test_windows_text_in_offline_field_check_preserves_coordinates_and_dialect(self):
+        from attachment_typed_sources import TypedSourceError, pack_sources
+        key, value = "点验区", "北台 09"
+        first = "领用：回架".encode()
+        last = (key + "：" + value).encode()
+        other = (word(key + "：" + value), book(cols(7, key, value)))
+        for bom, sep, ending in ((b"", b"\r\n", b""), (b"\xef\xbb\xbf", b"\r\n", b"\r\n"),
+                                 (b"\xef\xbb\xbf", b"\n", b"\n")):
+            body = bom + first + sep + b"\n" + last + ending
+            rows = (src("交接.txt", body), *other)
+            with self.subTest(bom=bom, sep=sep, ending=ending):
+                result = check(rows, key)
+                self.assertEqual(result.kind, "agreement")
+                self.assertIn('附件 1 · "交接.txt" · 第 3 行', result.owner_text)
+                self.assertIn(value, result.owner_text)
+                pins = tuple((n,h) for n,_,h in rows)
+                # This compatibility is local only. Do not change the
+                # provider's wire dialect, even after owner approval.
+                with self.assertRaises(TypedSourceError):
+                    pack_sources(rows, sealed_manifest=pins)
+                normalized = body.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+                self.assertEqual(check((src("交接.txt", normalized), *other), key, pins=pins).kind,
+                                 "unavailable")
+        # Other controls never turn into separators or silently disappear.
+        for broken in (first + b"\r" + last, last + b"\r", last + b"\r\r\n", b"\xff" + last,
+                       b"\xef\xbb\xbf" * 2 + last, first + b"\n\xef\xbb\xbf" + last,
+                       last + "\u2028".encode(), last + "\u202e".encode()):
+            result = check((src("交接.txt", broken), *other), key)
+            self.assertEqual(result.kind, "unsupported")
+            self.assertNotIn(value, result.owner_text)
+
     def test_difference_is_physical_not_adjudicated(self):
         items = (txt(KEY+": Indigo"), book(cols(4, KEY, "INDIGO")), word(KEY+": Indigo"))
         res = check(items)

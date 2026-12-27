@@ -34,6 +34,21 @@ class AssistantStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fn()
 
+    def test_thread_head_hints_at_exact_last_message_without_changing_legacy_overview(self):
+        a, b = [self.store.new_thread("same title") for _ in range(2)]
+        self.assertIsNone(self.store.history_head(a["id"]))
+        m1 = self.store.append(a["id"], "user", "same literal")
+        m2 = self.store.append(b["id"], "user", "same literal")
+        self.assertEqual(self.store.history_head(a["id"]), m1["id"])
+        m3 = self.store.append(a["id"], "assistant", "same literal")
+        before = self.store._db.total_changes
+        self.assertEqual(self.store.history_head(a["id"]), m3["id"])
+        self.assertEqual(self.store.history_head(b["id"]), m2["id"])
+        self.assertEqual(self.store.threads(), [b, a])
+        with self.assertRaises(ValueError):
+            self.store.history_head("absent")
+        self.assertEqual(self.store._db.total_changes, before)
+
     def test_memory_write_delete_and_boundaries(self):
         key = self.store.save_memory("synthetic preference")["id"]
         self.assertEqual(self.conn().memory()[0]["id"], key)

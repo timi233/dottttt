@@ -1056,7 +1056,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             word_raw = stock_table((("字段","值"),("地区","水桥"),("交接编号","Hazel-63")))
         else:
             word_raw = document("交接编号：Hazel-63" if mode != "missing" else "地区：水桥")
-        self.stage_files((("交接.txt", "备注：月末\n交接编号：Hazel-63\n".encode(), []),
+        txt = ("备注：月末\n交接编号：Hazel-63\n".encode() if mode != "windows-text" else
+               "\ufeff备注：月末\r\n\r\n交接编号：Hazel-63\r\n".encode())
+        self.stage_files((("交接.txt", txt, []),
                           ("交接.docx", word_raw, []),
                           ("工作表.xlsx", packed(parts(sheet(table))), [])))
         release, running = Event(), Event()
@@ -1125,7 +1127,8 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 else:
                     word_location = ("正文第 1 张表，第 3 行（字段第 1 列 / 值第 2 列）"
                                      if mode == "word-table" else "正文第 1 段")
-                    for needle in ("3 份原件均记录为", "Hazel-63","第 2 行",word_location,"字段 A2 / 值 B2"):
+                    line = "第 3 行" if mode == "windows-text" else "第 2 行"
+                    for needle in ("3 份原件均记录为", "Hazel-63",line,word_location,"字段 A2 / 值 B2"):
                         self.assertIn(needle,text)
                     self.assertNotIn("月末",text)
                     self.assertIn("不判断实际情况",text)
@@ -1180,12 +1183,18 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.assertEqual(self.reads,[(False,self.task)])
         self.assertEqual((self.posts(),self.attempts()),([],[]))
         with closing(sqlite3.connect(self.db)) as db:
+            if mode == "windows-text":
+                self.assertEqual(db.execute("SELECT content, digest FROM files WHERE filename='交接.txt'").fetchone(),
+                                 (txt, sha256(txt).hexdigest()))
             dump="\n".join(db.iterdump())
             self.assertNotIn("本机原文字段核对",dump)
             self.assertNotIn("原件均记录为",dump)
 
     def test_local_field_action_fresh_mixed_result_without_model(self):
         self.check_offline_field_action("good")
+
+    def test_offline_field_action_with_windows_bom_crlf_source(self):
+        self.check_offline_field_action("windows-text")
 
     def test_local_field_action_default_word_table_without_model(self):
         from test_word_table_offline_field import DOCX_AVAILABLE

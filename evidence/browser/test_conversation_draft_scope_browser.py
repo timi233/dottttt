@@ -80,6 +80,19 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         self.assertEqual(self.users(self.b), [])
         self.assertFalse(self.errors)
 
+    def test_explicit_check_adds_other_clients_saved_turn_without_sending_draft(self):
+        # No synthetic message DOM or substituted transport: another ordinary
+        # HTTP client commits the turn, the installed browser reads its receipt.
+        self.prompt.fill("Unsent local draft")
+        self.api.request(thread_path(self.a), {"text": "New ordinary message from client two"})
+        self.page.locator("#checkHistory").press("Enter")
+        expect(self.page.locator("#messages .human p")).to_have_text("New ordinary message from client two")
+        expect(self.prompt).to_have_value("Unsent local draft")
+        expect(self.page.locator("#checkHistory")).to_be_focused()
+        self.assertEqual(self.users(self.a), ["New ordinary message from client two"])
+        self.assertEqual(self.users(self.b), [])
+        self.assertFalse(self.errors)
+
     def test_delayed_create_with_lost_receipt(self):
         self.check_uncertain_create('disconnect')
 

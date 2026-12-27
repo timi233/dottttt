@@ -292,6 +292,14 @@ class AssistantStore:
         with self._tx():
             return self._rows("SELECT * FROM assistant_threads ORDER BY rowid DESC")
 
+    def history_head(self, thread_id):
+        """Read one exact conversation's change hint without its contents."""
+        with self._tx():
+            self._one("threads", thread_id)
+            row = self._db.execute("SELECT id FROM assistant_messages WHERE thread_id=? "
+                                   "ORDER BY rowid DESC LIMIT 1", (thread_id,)).fetchone()
+            return row["id"] if row is not None else None
+
     def history(self, thread_id):
         with self._tx():
             self._one("threads", thread_id)

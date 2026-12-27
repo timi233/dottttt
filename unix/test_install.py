@@ -497,6 +497,46 @@ if action=='copy':
         self.assertEqual(original.read_bytes(), before)
         self.check(self.managed("status"))
 
+    def test_installed_run_rejects_ambiguous_workspace_or_port_before_startup(self):
+        self.check(self.source("install"))
+        other = self.data / "another.sqlite"
+        before = self.dist_tree()
+        for args in (
+            ("--db", self.db, "--db=" + str(other)),
+            ("--db", other, "--db", self.db),
+            ("--db", self.db, "--db", self.db),
+            ("--db", self.db, "--port", "0", "--port=8752"),
+            ("--db", self.db, "--port", "0", "--port", "0"),
+        ):
+            with self.subTest(args=args):
+                result = self.managed("run", *args, display=False)
+                self.check(result, code=2, detail="各自只能指定一次")
+                self.assertNotIn(str(self.data), result.stderr)
+                self.assertNotIn("Local Assistant:", result.stdout)
+                self.assertEqual(list(self.data.iterdir()), [])
+        self.assertEqual(self.dist_tree(), before)
+
+    def test_duplicate_source_pins_refused_before_install_or_code_switch(self):
+        flag = "--expect-source-sha256"
+        old = self.source("source-id").stdout.strip()
+        self.db.write_bytes(b"synthetic unmodified data")
+        for first in ("0" * 64, old):
+            result = self.source("install", flag, first, flag + "=" + old)
+            self.check(result, code=2, detail="只能指定一次")
+            self.assertNotIn(old, result.stderr)
+            self.assertFalse(self.program.exists())
+        self.check(self.source("install", flag, old))
+        before = self.dist_tree()
+        updated = self.release_source("alternate snapshot", altered=True)
+        new = self.source("source-id", root=updated).stdout.strip()
+        self.assertNotEqual(old, new)
+        for first, last in ((old, new), (new, old), (new, new)):
+            result = self.source("update", flag, first, flag, last, root=updated)
+            self.check(result, code=2, detail="只能指定一次")
+            self.assertNotIn(first, result.stderr)
+            self.assertEqual(self.dist_tree(), before)
+        self.assertEqual(self.db.read_bytes(), b"synthetic unmodified data")
+
     def test_installed_chat_flags_reject_partial_duplicate_and_invalid_choices_before_launch(self):
         self.check(self.source("install"))
         name, port = ("--chat-model", "synthetic:2"), ("--chat-model-port", "11434")
