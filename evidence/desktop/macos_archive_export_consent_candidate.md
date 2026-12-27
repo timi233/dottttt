@@ -52,8 +52,9 @@ acknowledgment without any body, and changed source/cancel after body.
 The host's real conditional Darwin/APFS fixture can additionally exercise this
 exact consent protocol with its existing signed synthetic helper and cancel
 after the second successful live identity check before releasing bytes.
-Those Darwin cases remain pending until a real disposable hosted run passes;
-Linux analog does not establish APFS, signing or native execution custody.
+Actual disposable Apple silicon source evidence now passed; see the exact
+R85 frozen job's independent source step below. Linux analog still does not
+establish APFS, signing or native execution custody.
 
 The source-reader and owner token in the hosted fixture are synthetic inputs,
 not a Mac production snapshot source. Real in-process owners must enforce
@@ -83,7 +84,31 @@ not prove that the writer worked, and a successful source witness does not
 mean the installed app can select, read, or export archives. No archive
 component is added to the bundle and no release artifact is published.
 
-## Genuine Aqua directory selection source-only witness (pending native execution)
+## Genuine Aqua directory selection source-only witness (observed NO-GO)
+
+In the exact [R85 frozen job](https://github.com/timi233/dottttt/actions/runs/52139999457/job/161226474211)
+for commit `88735d104843e840e007825199e100cd95024b11`, ordinary installed
+Aqua runtime and the separate held-FD/read/reviewed-export source step both
+passed. The directory-picker step failed at 16:53:52 UTC with
+`NO-GO: Aqua modal witness unavailable (rc=22, posted=0)`. The first case
+was supposed to exercise actual Escape/cancel, but the app-local visible
+key-modal prerequisites were not observed before the bounded deadline.
+No key was posted; no cancel, selected URL, independent directory FD,
+fresh confirmation or file authority was proved. This result does not
+identify a bug in AppKit itself or invalidate the separate installed/
+already-held native evidence.
+
+Apple [documents that Open panels are drawn by a separate system process
+on macOS 10.15 and later](https://developer.apple.com/documentation/appkit/nsopenpanel).
+That gives a plausible reason why the strict local event route could not
+start, not proof of the precise window-routing mechanism on this host.
+Do not repeat the same unchanged input experiment as delivery progress.
+A new legitimate interactive fixture may proceed only with genuine operator
+selection in a disposable Mac GUI (or an independently established scoped
+input path) and the actual modal result; no forced URL, programmatic
+affirmative response, AX/TCC request, global keyboard/mouse injection or
+pretend cancellation. No user device test is requested. Existing-file
+FD acquisition remains an independent release blocker.
 
 The separate frozen-workflow step **Verify actual Aqua directory picker to
 unconfirmed scope (source only)** compiles an independent AppKit fixture and the

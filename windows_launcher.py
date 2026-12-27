@@ -44,11 +44,16 @@ def startup_failure(exc):
                                   "SQLite 无法识别或读取本机数据文件。请先关闭此提示，退出所有助手实例，"
                                   "完整备份 %LOCALAPPDATA%\\Dottttt\\data 后再处理。"
                                   "不要删除数据库或锁文件；本次不会重置数据。")
+        if primary == sqlite3.SQLITE_FULL:
+            return StartupFailure("Dottttt · 本机存储空间不足",
+                                  "SQLite 报告工作区存储已满或达到容量限制。请保留原数据库及全部辅助文件，"
+                                  "核对工作区所在卷的可用空间或在另一私有目录准备可读写的完整备份副本。"
+                                  "不要删除锁文件；本次不会重置数据。")
         if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             return StartupFailure("Dottttt · 本机数据正在使用",
                                   "SQLite 暂时无法取得所需的锁。请先退出其他助手或正在使用该数据的应用，"
                                   "再重新打开。不要删除数据库或锁文件。")
-    # Workbench deliberately collapses all service-lock acquisition failures.
+    # Workbench retains the conservative fallback for other unclassified lock failures.
     # Do not claim the lock definitely belongs to a running second process.
     if type(exc) is ValueError and exc.args == ("该数据库正被另一服务占用，或无法加锁。",):
         return StartupFailure("Dottttt · 无法锁定本机数据",

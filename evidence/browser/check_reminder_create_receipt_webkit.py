@@ -36,8 +36,9 @@ class ReminderCreate(DashboardPollWebKit):
         raw=f"sessionStorage.getItem({json.dumps(KEY)})"
         digest=sha256(json.dumps(["reminders",record["text"],record["due_at"]],
                                  ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
-        self.b.expect(f"!!{raw}&&Object.keys(JSON.parse({raw})).sort().join(',')==='digest,id,kind'&&"
+        self.b.expect(f"!!{raw}&&Object.keys(JSON.parse({raw})).sort().join(',')==='digest,epoch,id,kind'&&"
                       f"JSON.parse({raw}).id==={json.dumps(record['id'])}&&"
+                      f"JSON.parse({raw}).epoch===state.memory_create_epoch&&"
                       f"JSON.parse({raw}).kind==='reminders'&&JSON.parse({raw}).digest==={json.dumps(digest)}&&"
                       f"!{raw}.includes({json.dumps(record['text'])})&&!{raw}.includes({json.dumps(record['due_at'])})&&"
                       "!document.querySelector('#reminderReviewPending').hidden",
@@ -133,7 +134,7 @@ class ReminderCreate(DashboardPollWebKit):
                 overview=conflict;self.poll();self.cancelled(record)
             overview=None;self.poll()
             self.b.expect("!document.querySelector('#listSyncStatus').textContent","matching current list did not settle")
-        self.assertEqual(reads,[ROUTE+"/"+record["id"]]*5)
+        self.assertEqual(reads,[ROUTE+"/"+record["id"]+"/epoch/"+self.srv.assistant._memory_create_epoch]*5)
         self.assertEqual(len(writes),1)
         [final]=self.api.request(BASE)["reminders"]
         self.assertEqual((final["id"],final["state"]),(record["id"],"cancelled"))
@@ -189,7 +190,7 @@ class ReminderCreate(DashboardPollWebKit):
             self.b.expect("document.querySelector('#notice').textContent.includes('先只读核对原创建编号')",
                           "missing exact ID allowed automatic repeat")
             self.expect_fields(TEXT,TIME)
-            self.assertEqual(writes,[payload]);self.assertEqual(reads,[ROUTE+"/"+payload["request_id"]])
+            self.assertEqual(writes,[payload]);self.assertEqual(reads,[ROUTE+"/"+payload["request_id"]+"/epoch/"+self.srv.assistant._memory_create_epoch])
             self.assertEqual(self.srv.assistant.store.reminders(),[])
 
     def test_late_exact_receipt_releases_form_and_preserves_new_editor_despite_list_loss(self):

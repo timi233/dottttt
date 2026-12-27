@@ -55,6 +55,33 @@ class MixedFieldLocations:
         return cls(field, number)
 
 
+@dataclass(frozen=True, slots=True)
+class MixedFieldValues:
+    """Explicit original-value listing, distinct from comparison and model questions."""
+    keys: tuple[str, ...]
+    source_count: int
+
+    @classmethod
+    def parse(cls, instruction):
+        from literal_fields import _quoted_fields, _source_count, _unsafe
+        text = instruction.strip()
+        prefix = re.match(r"(?:请)?逐份列出这([一两二三四五六七八九十0-9]{1,4})份附件(?:中|的) *(?:字段 *)?", text)
+        # This narrow operation never takes over generic summarization or
+        # the existing single-field location/comparison questions.
+        if not prefix or not re.search(r"的(?:原文值|原始值)", text):
+            return None
+        try:
+            if len(text) > 1024 or _unsafe(text):
+                raise ValueError()
+            count = _source_count(prefix[1])
+            fields = tuple(_quoted_fields(text[prefix.end():], re.compile(r"的(?:原文值|原始值)[。？?]?")))
+            if not 2 <= count <= 8 or not 2 <= len(fields) <= 8:
+                raise ValueError()
+            return cls(fields, count)
+        except ValueError:
+            raise ValueError("请明确列出 2–8 份附件、2–8 个不同原文字段，例如：逐份列出这三份附件中「设备型号」和「数量」的原文值。") from None
+
+
 class _Layout(ValueError):
     pass
 
@@ -532,6 +559,51 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
         *(f"{where}：「{request.field}」 = {_quote(value)}" for _, _, where, value, _ in records),
         "仅比较原文数字及相同单位记号，不确认实际币种、报价口径或税费，不判断哪份有效或更值得选。未调用模型。",
     ]), _verified_numeric_word_rows(confirmed), _verified_numeric_xlsx_cells(confirmed))
+
+
+def check_mixed_field_values(request, originals, *, sealed_manifest):
+    """One explicit raw-value list, with independent all-slot proof per requested field."""
+    if (type(request) is not MixedFieldValues or type(request.source_count) is not int or not 2 <= request.source_count <= 8
+            or type(request.keys) is not tuple or not 2 <= len(request.keys) <= 8
+            or any(type(k) is not str or not _KEY.fullmatch(k) or k != k.strip() for k in request.keys)
+            or len(set(request.keys)) != len(request.keys)):
+        return FieldCheck("unavailable", "")
+    try:
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+    except TypedSourceError as e:
+        return FieldCheck("unavailable" if e.reason in
+                          ("changed_original", "invalid_original", "incomplete_batch") else "unsupported", "")
+    if request.source_count != len(sources):
+        return FieldCheck("unavailable", "")
+    if len({src.format for src in sources}) < 2:
+        return FieldCheck("unsupported", "")
+    if len({src.sha256 for src in sources}) != len(sources):
+        return FieldCheck("field-values", f"未完成字段请求 · 完整字段 0/{len(request.keys)}。有原件内容完全相同，请核对是否重复提交；未显示任何原值。未调用模型。")
+    sections, complete = [], 0
+    for index, field in enumerate(request.keys, 1):
+        issues, confirmed = _scan_field(field, sources, allow_typed=True,
+                                        locate_ambiguity=True, location_limit=4)
+        if any(kind == "unsupported" for kind, _ in issues):
+            # Structural ambiguity anywhere invalidates the entire report,
+            # even a previously found field from the same originals.
+            return FieldCheck("unsupported", "")
+        if issues:
+            # Values from other slots are never leaked for an incomplete
+            # field. Only verified positions and missing/duplicate diagnostics.
+            body = ["未完成：该字段证据不全，不显示任何部分值。", *(msg for _, msg in issues)]
+            body.extend(where + "：已定位唯一记录，本字段证据不全，不显示值。"
+                        for _, where, _, _ in confirmed)
+        else:
+            complete += 1
+            body = [f"已核对 {len(confirmed)} / {len(sources)} 份原件的原文值。",
+                    *(f"{where}：{_quote(value)}〔原文类型：{_typed_label(kind, value)}〕"
+                      for value, where, _, kind in confirmed)]
+        sections.append(f"字段 {index} · 「{field}」\n" + "\n".join(body))
+    status = ("全部字段已核对" if complete == len(request.keys) else "部分核对（未完成全部字段请求）"
+              if complete else "未完成任何字段")
+    head = (f"{len(sources)} 份附件 · {status} · 完整字段 {complete}/{len(request.keys)}。\n"
+            "仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。")
+    return FieldCheck("field-values", "\n\n".join([head, *sections]))
 
 
 def check_typed_fields(fields, originals, *, sealed_manifest):

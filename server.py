@@ -34,7 +34,7 @@ from record_word_pair import (WORD_PAIR_MAX_BYTES, WORD_PAIR_TITLES, RecordedWor
 from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_lookup, natural_field_intent,
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
-from attachment_typed_field import MixedFieldLocations
+from attachment_typed_field import MixedFieldLocations, MixedFieldValues
 from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import CountTotal, NumericComparison
@@ -47,7 +47,8 @@ from openqa_publication import (ATTACHMENT_WITHHELD_MODE, project_attachment_res
 from approved_action import MarkdownActions
 from assistant_store import TASK_ALERT_SCHEMA, AssistantStore
 from assistant_api import (AssistantAPI, FIRST_OFFLINE, FIRST_OFFLINE_RECEIPT,
-                           LOCAL_CREATE_RECEIPT, SCOPED_FOLLOWUP_RECEIPT, THREAD_HISTORY_HEAD)
+                           LOCAL_CREATE_RECEIPT, SCOPED_FOLLOWUP_RECEIPT, SCOPED_REMINDER_RECEIPT,
+                           THREAD_HISTORY_HEAD)
 from xlsx_intake import XlsxError, read_workbook
 
 FILE_LIMIT = 256 * 1024
@@ -177,7 +178,7 @@ class Problem(Exception):
 
 def _desktop_answer(instruction):
     """Use the same scope at creation, manual seal and worker restart."""
-    for question in (MixedFieldLocations, XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison,
+    for question in (MixedFieldLocations, MixedFieldValues, XlsxQuery, DocxFields, VersionChanges, EvidencePacket, Chronology, NumericComparison,
                      CountedComparison):
         answer = question.parse(instruction)
         if answer is not None:
@@ -242,18 +243,20 @@ def _mixed_field_format(files):
 
 
 def _mixed_field_operation(lookup):
-    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations, CountedComparison, CountTotal, NumericComparison)
+    return type(lookup) in (GroundedFieldAnswer, MixedFieldLocations, MixedFieldValues, CountedComparison, CountTotal, NumericComparison)
 
 
 def _mixed_field_selector(lookup):
     # Keep prior single-field receipts byte-compatible. The exact ordered
     # multi-field key tuple is part of the new receipt, not parsed answer prose.
-    return lookup.keys if type(lookup) is CountedComparison else lookup.field
+    return lookup.keys if type(lookup) in (CountedComparison, MixedFieldValues) else lookup.field
 
 
 def _mixed_field_check(lookup, originals, slots):
-    from attachment_typed_field import (check_field_locations, check_mixed_count, check_mixed_numeric,
+    from attachment_typed_field import (check_field_locations, check_mixed_count, check_mixed_numeric, check_mixed_field_values,
                                         check_typed_field, check_typed_fields)
+    if type(lookup) is MixedFieldValues:
+        return check_mixed_field_values(lookup, originals, sealed_manifest=slots)
     if type(lookup) is NumericComparison:
         return check_mixed_numeric(lookup, originals, sealed_manifest=slots)
     if type(lookup) is CountTotal:
@@ -267,7 +270,7 @@ def _mixed_field_check(lookup, originals, slots):
 
 def _mixed_field_public(checked, manifest):
     """The canonical public report, identical at first processing and on later reads."""
-    if checked.kind in ("agreement", "different", "locations", "multi-fields", "count-total", "numeric-compare"):
+    if checked.kind in ("agreement", "different", "locations", "multi-fields", "count-total", "numeric-compare", "field-values"):
         text = checked.owner_text
     elif checked.kind in ("missing", "ambiguous", "incomplete"):
         text = checked.owner_text + "\n原文核对未调用模型。"
@@ -418,7 +421,12 @@ class Workbench:
             self.owner = startup.enter_context(closing(sqlite3.connect(str(self.db_path) + ".service-lock", timeout=0)))
             try:
                 self.owner.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as exc:
+                # SQLite can need a page/journal block even to reserve a new
+                # service-lock DB. A proven FULL is storage, not contention.
+                code = getattr(exc, "sqlite_errorcode", None)
+                if isinstance(code, int) and (code & 0xff) == sqlite3.SQLITE_FULL:
+                    raise
                 raise ValueError("该数据库正被另一服务占用，或无法加锁。") from None
             self.core = startup.enter_context(closing(Inbox(str(self.db_path))))
             self._native_attachment_ports = WeakSet()
@@ -1884,7 +1892,7 @@ class Workbench:
                 if checked.kind == "unavailable":
                     raise Problem(409, "登记的全部原件无法核对，未给出字段结果。")
                 return withhold_attachment_draft(manifest), None
-        if type(lookup) is MixedFieldLocations:
+        if type(lookup) in (MixedFieldLocations, MixedFieldValues):
             # This opt-in operation cannot broaden the existing ordinary
             # reader, manually linked, text-only or unregistered task path.
             return withhold_attachment_draft(
@@ -2356,6 +2364,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(403, "请从本机助理原会话检查新消息。")
             if (self.path == "/api/assistant/recurring" or LOCAL_CREATE_RECEIPT.fullmatch(self.path)
                     or SCOPED_FOLLOWUP_RECEIPT.fullmatch(self.path)
+                    or SCOPED_REMINDER_RECEIPT.fullmatch(self.path)
                     or (self.command == "POST" and review_collection)):
                 # Approval receipts contain private text. Explicit browser
                 # Fetch Metadata must be exactly this origin; native clients

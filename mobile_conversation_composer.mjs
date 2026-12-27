@@ -102,7 +102,7 @@ export function createMobileComposerState({ onChange = () => {}, newId } = {}) {
   function getView() {
     return Object.freeze({
       phase, draft, draftIssue, previousReply, question: operation?.text ?? '', reply: operation?.reply ?? '',
-      recovering: operation?.recovery === true,
+      recovering: operation?.recovery === true, received: operation?.received === true,
       remaining: MAX_INPUT - (countScalars(draft, MAX_INPUT) ?? MAX_INPUT),
       canSend: WRITABLE.has(phase) && exactText(draft, MAX_INPUT),
       canStartAnother: FINISHED.has(phase) && canStartAnother(link),
@@ -553,11 +553,13 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     // Keep the receipt next to the message, even when the separate
     // connection panel is offscreen on small phones.
     const questionTitle = view.phase === 'waiting' || view.phase === 'read_interrupted'
+      || (view.phase === 'checking' && view.received)
       ? '电脑已收到消息'
       : view.phase === 'relay_review' ? '待确认的消息'
       : view.phase === 'relay_review_expired' ? '等待超时的消息'
       : RELAY_RECOVER.has(view.phase) ? '未送达的消息'
-      : (RELAY_PENDING.has(view.phase) || ['offline', 'uncertain', 'relay_read_interrupted', 'relay_unknown'].includes(view.phase))
+      : (RELAY_PENDING.has(view.phase) || ['offline', 'uncertain', 'relay_read_interrupted', 'relay_unknown'].includes(view.phase)
+        || (view.phase === 'checking' && view.question))
         ? '送达情况未确认' : '你的消息';
     if (elements.questionTitle.textContent !== questionTitle) elements.questionTitle.textContent = questionTitle;
     const changedQuestion = elements.question.textContent !== view.question;

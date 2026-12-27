@@ -30,6 +30,24 @@ STATES = {"collecting": "收件中", "queued": "已排队", "running": "处理�
           "complete": "已完成", "failed": "失败"}
 
 
+def incomplete_field_listing_label(result):
+    """Presentation only, after the existing checked local result read."""
+    if type(result) is not dict or result.get("mode") != "literal-fields" or type(result.get("text")) is not str:
+        return ""
+    head = result["text"].partition("\n")[0]
+    if re.fullmatch(r"[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]/[2-8]。", head):
+        return "部分核对"
+    if re.match(r"(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0/[2-8]。", head):
+        return "未完成字段核对"
+    return ""
+
+
+def _task_display_state(task):
+    state = task.get("state", "未知")
+    partial = incomplete_field_listing_label(task.get("result")) if state == "complete" else ""
+    return partial or STATES.get(state, state)
+
+
 class ClientError(Exception):
     pass
 
@@ -376,7 +394,7 @@ def details(t, *, word_available=False):
     files = t.get("files") or []
     ready = t.get("ready", 0)
     target = t.get("expected")
-    stage = STATES.get(t.get("state"), t.get("state", "未知"))
+    stage = _task_display_state(t)
     lines = [f"状态：{stage}    已收：{ready} / {target if target is not None else '未指定'}"]
     withheld = withheld_sources(t)
     if withheld:
@@ -869,7 +887,7 @@ class Desktop:
             if iid not in self.items:
                 self.tree.delete(iid)
         for n, (iid, t) in enumerate(self.items.items()):
-            label = f"{STATES.get(t['state'], t['state'])}  ·  {' '.join(t['instruction'].split())[:28]}"
+            label = f"{_task_display_state(t)}  ·  {' '.join(t['instruction'].split())[:28]}"
             if self.tree.exists(iid):
                 self.tree.item(iid, text=label)
                 self.tree.move(iid, "", n)

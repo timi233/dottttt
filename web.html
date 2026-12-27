@@ -164,6 +164,15 @@
 'use strict';
 const el=id=>document.getElementById(id);
 const names={collecting:'收集中',queued:'已排队',running:'处理中',complete:'已完成',failed:'失败'};
+function taskResultLabel(task){
+ const result=task?.result;
+ if(task?.state==='complete'&&result?.mode==='literal-fields'&&typeof result.text==='string'){
+  const head=result.text.split('\n',1)[0];
+  if(/^[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]\/[2-8]。$/.test(head))return '部分核对';
+  if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[2-8]。/.test(head))return '未完成字段核对';
+ }
+ return names[task.state]||task.state;
+}
 const linkedTask=/^#task=([a-f0-9]{32})$/.exec(location.hash)?.[1]??null;
 let selected=linkedTask,busy=false,items=[],epoch=0,createReceiptUnknown=false;
 let passiveRefreshPending=false,wordCheckDraftTask=null,queuedUploadRead=null;
@@ -737,7 +746,7 @@ function drawTaskList(){
    const button=document.createElement('button');button.type='button';
    button.onclick=()=>{selected=id;clearUploadSelection();notice('');draw()};row.append(button);
   }
-  const button=row.firstElementChild,label=(names[t.state]||t.state)+' · '+t.instruction.slice(0,36);
+  const button=row.firstElementChild,label=taskResultLabel(t)+' · '+t.instruction.slice(0,36);
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
   if(button.textContent!==label)button.textContent=label;
   if(row!==cursor)list.insertBefore(row,cursor);
@@ -833,7 +842,7 @@ function draw(){
   if(wordAnchor.nextElementSibling!==word)wordAnchor.after(word);
  }else if(word.nextElementSibling!==el('textMode'))el('textMode').before(word);
  if(!task){if(uploadAttempts.size)clearUploadSelection();return}
- el('state').textContent=names[task.state]||task.state;el('instruction').textContent=task.instruction;
+ el('state').textContent=taskResultLabel(task);el('instruction').textContent=task.instruction;
  el('counts').textContent=task.expected===0?'纯文本任务（无附件）':'已就绪 '+task.ready+' / '+(task.expected===null?'手动收齐':task.expected);
  el('files').replaceChildren();for(const f of task.files)line(el('files'),f.filename);
  if(!task.files.length&&task.expected!==0)line(el('files'),'尚未添加文件');

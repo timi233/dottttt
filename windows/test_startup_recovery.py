@@ -102,6 +102,23 @@ class WindowsLauncherRecovery(unittest.TestCase):
             with closing(sqlite3.connect(db)) as s:
                 self.assertEqual(s.execute("SELECT n FROM synthetic_marker").fetchone(), (71,))
 
+    def test_native_sqlite_full_has_fixed_storage_guidance(self):
+        # Actual SQLite capacity-limit failure, without exhausting a real
+        # disk. This checks the portable Windows launcher classifier only.
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE fixture(value BLOB)")
+            pages = conn.execute("PRAGMA page_count").fetchone()[0]
+            conn.execute(f"PRAGMA max_page_count={pages}")
+            with self.assertRaises(sqlite3.OperationalError) as failure:
+                conn.execute("INSERT INTO fixture VALUES(zeroblob(1024 * 1024))")
+        self.assertEqual(failure.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+        problem = startup_failure(failure.exception)
+        self.assertEqual(problem.title, "Dottttt · 本机存储空间不足")
+        self.assertIn("容量限制", str(problem))
+        self.assertIn("全部辅助文件", str(problem))
+        self.assertIn("不要删除锁文件", str(problem))
+        self.assertNotIn("本机数据正在使用", str(problem))
+
     def test_unknown_sqlite_or_os_error_is_not_diagnosed_as_corruption(self):
         for exc in (sqlite3.DatabaseError("private note: file is not a database"),
                     OSError("private denied path"), ValueError("private text")):

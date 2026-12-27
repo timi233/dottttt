@@ -19,6 +19,7 @@ FIRST_OFFLINE_RECEIPT = re.compile(re.escape(FIRST_OFFLINE) + r"/([0-9a-f]{32})/
 LOCAL_REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 LOCAL_CREATE_RECEIPT = re.compile(r"/api/assistant/(drafts|actions|reminders|followups|memory)/([0-9a-f]{32})\Z")
 SCOPED_FOLLOWUP_RECEIPT = re.compile(r"/api/assistant/followups/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
+SCOPED_REMINDER_RECEIPT = re.compile(r"/api/assistant/reminders/([0-9a-f]{32})/epoch/([0-9a-f]{32})\Z")
 MEMORY_CREATE_CAP = 4096
 FIRST_OFFLINE_CAP = 16384
 THREAD = re.compile(r"/api/assistant/threads/([^/\s?#]{1,128})\Z")
@@ -622,6 +623,12 @@ class AssistantAPI:
                 if epoch != self._memory_create_epoch:
                     raise ValueError("本机服务已变化，不能核对原跟进编号。")
                 return s.followup_receipt(key)
+            scoped_reminder = SCOPED_REMINDER_RECEIPT.fullmatch(path)
+            if scoped_reminder:
+                key, epoch = scoped_reminder.groups()
+                if epoch != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，不能核对原提醒编号。")
+                return s.reminder_receipt(key)
             receipt = LOCAL_CREATE_RECEIPT.fullmatch(path)
             if receipt:
                 kind, key = receipt.groups()
@@ -716,7 +723,9 @@ class AssistantAPI:
         if path == ROOT + "/reminders":
             if set(p) == {"text", "due_at"}:
                 return result(s.schedule(field(p, "text", 2048), field(p, "due_at", 64)))
-            if set(p) == {"text", "due_at", "request_id"}:
+            if set(p) in ({"text", "due_at", "request_id"}, {"text", "due_at", "request_id", "epoch"}):
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未创建提醒。请刷新后重新选择。")
                 return s.schedule(field(p, "text", 2048), field(p, "due_at", 64),
                                   request_id=local_request_id(p["request_id"]))
             if set(p) == {"id", "cancel"} and p["cancel"] is True:
@@ -740,7 +749,15 @@ class AssistantAPI:
             if set(p) in ({"text", "next_step"}, {"text", "next_step", "due_at"}):
                 return result(s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
                                              field(p, "due_at", 64) if "due_at" in p else None))
-            if set(p) in ({"text", "next_step", "request_id"}, {"text", "next_step", "due_at", "request_id"}):
+            if set(p) in ({"text", "next_step", "request_id"}, {"text", "next_step", "due_at", "request_id"},
+                          {"text", "next_step", "request_id", "epoch"},
+                          {"text", "next_step", "due_at", "request_id", "epoch"}):
+                # The explicit ordinary operation ID is only idempotent
+                # within its intended service. A pre-create backup can lack
+                # that ID entirely. Reject a scoped stale request before
+                # validating or mutating either follow-up or linked plan.
+                if "epoch" in p and p["epoch"] != self._memory_create_epoch:
+                    raise ValueError("本机服务已变化，未创建跟进。请刷新后重新选择。")
                 return s.new_followup(field(p, "text", 160), field(p, "next_step", 2048),
                                       field(p, "due_at", 64) if "due_at" in p else None,
                                       request_id=local_request_id(p["request_id"]))

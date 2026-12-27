@@ -21,7 +21,8 @@ from uuid import uuid4
 from assistant_store import OFFLINE, MEMORY_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
 from approved_action import (KIND as _MARKDOWN_KIND, _binding as _markdown_binding,
                              _receipt_state as _markdown_receipt_state, _text as _markdown_text)
-from desktop import EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text
+from desktop import (EXTENSIONS, LIMIT, ClientError, LocalAPI, _word_table_citations, _word_table_source_text,
+                     incomplete_field_listing_label)
 from docx_evidence import read_docx
 from inbox import _filename
 from literal_fields import _unsafe
@@ -389,7 +390,7 @@ def _read_attachment_detail(api, thread, task):
     # The compact native card shows only 2–4 lines. Lead with the actual
     # outcome, not a wall of same-name digests. Keep the complete ordered
     # manifest available below; the stored result and export are unchanged.
-    label = {"literal-fields": "原文核对", "offline": "离线核对",
+    label = incomplete_field_listing_label(result) or {"literal-fields": "原文核对", "offline": "离线核对",
              "attachment-withheld": "未给出结论"}[result["mode"]]
     text = f"{label} · {expected} 份附件\n{answer}\n\n原件清单（{expected} 份）\n" + "\n".join(
         f"附件 {i} · {row['filename']} · {row['sha256'][:12]}" for i, row in enumerate(manifest, 1))
@@ -1354,6 +1355,7 @@ class AssistantWindow:
         self._retained_memory_edits = {}  # unsaved text, current window only
         self._reminder_revision = 0
         self._pending_reminder_create = None
+        self._pending_reminder_scope = None
         self._confirmed_reminder_creates = {}
         self._unverified_reminders = {}
         self._followup_revision = 0
@@ -3014,6 +3016,8 @@ class AssistantWindow:
         self._sync_draft_create_controls()
         self._sync_draft_decision_controls(self.selected_record("drafts"))
         self._sync_preview_create_controls()
+        self._sync_followup_create_controls()
+        self._sync_reminder_create_controls()
         self._refresh_word_save_controls()
         self._refresh_table_controls()
         items = self.attachment_drafts.get(self.chat_id, ())
@@ -3184,11 +3188,12 @@ class AssistantWindow:
                     # service; the owner must deliberately choose it again.
                     self.panels["alerts"][2]._focus_id = ""
                     self.panels["followups"][2]._focus_id = ""
-                    # Known old receipts may not replace the actual follow-up
-                    # rows or linked alerts returned by a restored workspace.
-                    for receipt in self._confirmed_followup_creates.values():
-                        self._confirmed_reminder_creates.pop(receipt.get("reminder_id"), None)
+                    # Known old receipts may not replace the actual rows or
+                    # linked alerts returned by a restored workspace.
+                    self._confirmed_reminder_creates.clear()
                     self._confirmed_followup_creates.clear()
+                    if self.status.get().startswith(("提醒已保存（", "已核对原提醒（")):
+                        self.status.set("本机提醒服务已变化，原保存结果不能用于当前记录。请重新核对。")
                     if self.status.get() in ("正在完成跟进…", "跟进已完成。", _FOLLOWUP_UNCONFIRMED):
                         self.status.set("本机跟进服务已变化，原完成结果不能用于当前记录。请重新核对。")
                     self._alert_reader = self._notice_plan_jump = None
@@ -3266,7 +3271,7 @@ class AssistantWindow:
                     del self._unverified_reminders[row_id(row)]
                     if self.status.get() in (_REMINDER_UNCONFIRMED, "正在刷新…"):
                         self.status.set(notice)
-            if not stale_reminders and self._confirmed_reminder_creates:
+            if not stale_reminders and followup_scope is not None and self._confirmed_reminder_creates:
                 # Keep a just-verified exact receipt until the overview has
                 # its own matching current row. Missing/conflicting same-ID
                 # rows or a terminal rollback cannot reopen its creation.
@@ -3281,7 +3286,8 @@ class AssistantWindow:
                     else:
                         rows = [receipt, *(row for row in rows if row_id(row) != ident)]
                 snapshot = {**snapshot, "reminders": rows}
-            if self._pending_reminder_create is not None:
+            if (self._pending_reminder_create is not None and followup_scope is not None
+                    and self._pending_reminder_scope == followup_scope):
                 # A broad poll may contain the committed plan, but cannot
                 # settle the unknown create. Keep its real alerts visible:
                 # a reminder can already have fired while its create is uncertain.
@@ -5266,8 +5272,10 @@ class AssistantWindow:
             text="查看并核对提醒…" if pending else "新建提醒", state="disabled" if busy else "normal")
         notice = self._reminder_create_notice
         if pending:
-            notice.configure(text=("正在核对原提醒，请勿重复创建。" if busy else
-                "提醒保存尚未确认。该提醒可能已经生效；核对只读取原编号，不会重复创建。"))
+            other_service = self._followup_receipt_scope() != self._pending_reminder_scope
+            notice.configure(text=("原提醒属于其他或暂未核实的服务。原文字仍保留；当前服务不能确认它，不会重发。"
+                if other_service else ("正在核对原提醒，请勿重复创建。" if busy else
+                "提醒保存尚未确认。该提醒可能已经生效；核对只读取原编号，不会重复创建。")))
             if not notice.winfo_manager():
                 notice.pack(before=self.panels["reminders"][2], anchor="w", fill="x", pady=(0, 5))
         else:
@@ -5293,9 +5301,15 @@ class AssistantWindow:
     def _reminder_create_result(self, pending, receipt, *, checked):
         if self._pending_reminder_create is not pending:
             return
+        scope = self._followup_receipt_scope()
+        if scope is None or scope != self._pending_reminder_scope:
+            self.status.set("原提醒属于其他或暂未核实的服务，当前记录不能确认原保存请求；不会重发。")
+            self.refresh()
+            return
         self._reminder_revision += 1
         if self._matches_reminder_create(pending, receipt):
             self._pending_reminder_create = None
+            self._pending_reminder_scope = None
             self._confirmed_reminder_creates[pending[0]] = receipt
             rows = [row for row in self.snapshot.get("reminders", []) if row_id(row) != pending[0]]
             rows.append(receipt)
@@ -5359,16 +5373,26 @@ class AssistantWindow:
             if self._pending_reminder_create is not pending or "create-reminder" in self.active:
                 return
             if choice == "check":
-                self.run("create-reminder", lambda: self.api.request(BASE + "/reminders/" + pending[0]),
+                scope = self._pending_reminder_scope
+                if scope is None or self._followup_receipt_scope() != scope:
+                    self.status.set("本机提醒服务已变化，不能用当前服务核对原保存请求。")
+                    return
+                path = BASE + "/reminders/" + pending[0] + "/epoch/" + scope[0]
+                self.run("create-reminder", lambda: self.api.request(path),
                          lambda receipt: self._reminder_create_result(pending, receipt, checked=True),
                          on_error=lambda _: self._reminder_create_result(pending, None, checked=True),
                          notice="正在读取原提醒，以核对保存状态…")
             elif choice == "forget":
                 self._pending_reminder_create = None
+                self._pending_reminder_scope = None
                 self._reminder_revision += 1
                 self.status.set("已停止本次核对。不会撤回提醒，请先检查原列表和通知。")
                 self.refresh()
             self._sync_reminder_create_controls()
+            return
+        scope = self._followup_receipt_scope()
+        if scope is None:
+            self.status.set("暂未核实本机服务；请刷新后创建提醒。")
             return
         text = self.prompt_text("新建提醒", "提醒你做什么？")
         if not text:
@@ -5380,6 +5404,9 @@ class AssistantWindow:
         value = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分）：", parent=self.root, initialvalue=start)
         if value is None or self._pending_reminder_create is not None or "create-reminder" in self.active:
             return
+        if scope != self._followup_receipt_scope():
+            self.status.set("本机服务已变化，未提交；请重新核对提醒。")
+            return
         try:
             due = datetime.fromisoformat(local_to_utc(value)).isoformat(timespec="microseconds")
         except ValueError as exc:
@@ -5387,9 +5414,10 @@ class AssistantWindow:
             return
         pending = (uuid4().hex, text, due)
         self._pending_reminder_create = pending
+        self._pending_reminder_scope = scope
         self._reminder_revision += 1
         self.run("create-reminder", lambda: self.api.request(BASE + "/reminders", {
-                     "request_id": pending[0], "text": pending[1], "due_at": pending[2]}),
+                     "request_id": pending[0], "text": pending[1], "due_at": pending[2], "epoch": scope[0]}),
                  lambda receipt: self._reminder_create_result(pending, receipt, checked=False),
                  on_error=lambda _: self._reminder_create_result(pending, None, checked=False),
                  notice="正在保存提醒至本机…")
@@ -5447,8 +5475,10 @@ class AssistantWindow:
             text="查看并核对跟进…" if pending else "新建跟进", state="disabled" if busy else "normal")
         notice = self._followup_create_notice
         if pending:
-            notice.configure(text=("正在核对原跟进，请勿重复创建。" if busy else
-                "跟进保存尚未确认。关联提醒可能已经生效；核对只读取原编号，不会重复创建。"))
+            other_service = self._followup_receipt_scope() != self._pending_followup_scope
+            notice.configure(text=("原跟进属于其他或暂未核实的服务。原文字仍保留；当前服务不能确认它，不会重发。"
+                if other_service else ("正在核对原跟进，请勿重复创建。" if busy else
+                "跟进保存尚未确认。关联提醒可能已经生效；核对只读取原编号，不会重复创建。")))
             if not notice.winfo_manager():
                 notice.pack(before=self.panels["followups"][2], anchor="w", fill="x", pady=(0, 5))
         else:
@@ -5612,10 +5642,12 @@ class AssistantWindow:
             if self._pending_followup_create is not pending or "create-followup" in self.active:
                 return
             if choice == "check":
-                if self._followup_receipt_scope() != self._pending_followup_scope:
+                scope = self._pending_followup_scope
+                if scope is None or self._followup_receipt_scope() != scope:
                     self.status.set("本机跟进服务已变化，不能用当前服务核对原保存请求。")
                     return
-                self.run("create-followup", lambda: self.api.request(BASE + "/followups/" + pending[0]),
+                path = BASE + "/followups/" + pending[0] + "/epoch/" + scope[0]
+                self.run("create-followup", lambda: self.api.request(path),
                          lambda receipt: self._followup_create_result(pending, receipt, checked=True),
                          on_error=lambda _: self._followup_create_result(pending, None, checked=True),
                          notice="正在读取原跟进，以核对保存状态…")
@@ -5671,7 +5703,10 @@ class AssistantWindow:
                 self.status.set(str(exc))
             return
         pending = (uuid4().hex, text, step, due)
-        payload = {"request_id": pending[0], "text": text, "next_step": step}
+        # The UI may not yet have seen a replacement service on the same
+        # listener. Fence the actual POST to the scope captured before the
+        # owner's three dialogs, not a later overview or the response ID.
+        payload = {"request_id": pending[0], "text": text, "next_step": step, "epoch": scope[0]}
         if due is not None:
             payload["due_at"] = due
         self._pending_followup_create = pending

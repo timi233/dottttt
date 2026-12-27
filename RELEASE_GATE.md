@@ -2,6 +2,16 @@
 
 目标是个人助理，而不是聊天模块合集。使用同一个测试用户、同一个本机数据目录和同一项待办，尽量沿真实使用路径验收。不要把过了某个测试等同已对标完成。以下都是人为构造的测试数据。
 
+## R85 实际托管验收：首次建会话超时与 Aqua 选择器
+
+精确提交 [88735d1](https://github.com/timi233/dottttt/commit/88735d104843e840e007825199e100cd95024b11) 私有 Xorg 全量 2656 项、2452 通过、204 条条件跳过、0 失败；独立非管理员私网原生 51/51。这里分开记录实际托管验收，不能用上述本地数据覆盖托管失败。
+
+- [Windows 安装版](https://github.com/timi233/dottttt/actions/runs/52139999403/job/161226474533)：R84 的两项新标签页失败此次未再出现，手机端授权、续聊、附件上传/原文、结果与手机就绪组通过。但普通键盘组的 `test_unconfirmed_first_turn_keeps_draft_without_replay` 等待首次建会话收据超过原 5 秒门槛。实际服务在 2359ms 进入创建，2578ms 完成 INSERT 后仍在 SQLite COMMIT；5 秒失败采样时已耗 4781ms，之后实际 COMMIT 返回耗时 8172ms，尚未启动 turn，不是已经证明的 turn 丢失。页面显示等待建会话，未显示已保存气泡。尚不能判定平台延迟根因，也不能放宽原门槛。独立源码旧首写候选仍因 `assistant_store.py` 与审查基线不一致而拒绝执行。
+- [macOS 安装与源码归档](https://github.com/timi233/dottttt/actions/runs/52139999457/job/161226474211)：实际 Apple Silicon 可见 Aqua 安装版三个进程生命周期、同会话消息与端口保护通过；整包内容运行前后 SHA-256 `6f43cacd0c5c352cc6970c3e24b6964df960b6b140eab2cee74a9fb750936db9` 不变。已持 FD 读与经审查写入/取消独立源码用例 4/4（12.324 秒）通过。之后真正目录选择器候选返回 `NO-GO: Aqua modal witness unavailable (rc=22, posted=0)`，未观察到可核验的本地模态事件目标或键盘提交；没有选中路径、取消回执或获取 FD 的证据。不能用强制 URL、全局输入、无障碍权限或伪造事件代替真实选择。目录候选并非文件 FD 读写，更非公证签名安装版。
+- [Ubuntu 与 Arch Linux 安装](https://github.com/timi233/dottttt/actions/runs/52139999398)：两平台成功。独立配套 [普通源码任务](https://github.com/timi233/dottttt/actions/runs/52139999493) 的 Arch 已通过，Ubuntu 取消；macOS 普通源码随后取消，未运行，不能归咎源码。
+
+真实 iPhone 私网同一会话续聊、Win11 非管理员工作区、真实模型三附件准确率、Mac 已安装归档获取与签名公证/合法发行仍为独立未通过门槛。仅凭合成回归、开发安装或此前一次低延迟不发布成品。
+
 ## R84 实际托管验收与新标签页测试迁移
 
 精确提交 [866c444](https://github.com/timi233/dottttt/commit/866c4440d83daed5f895be2c076218967008fb8a) 私有 Xorg 全量 2648 项、2444 通过、204 条条件跳过、0 失败。Ubuntu 和 Arch 实际安装、独立私网非管理员原生45/45 通过，Arch 普通源码整组通过，Ubuntu 与 Mac 普通源码及独立冻结/Aqua候选任务取消。

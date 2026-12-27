@@ -133,6 +133,7 @@ class PreflightTest(unittest.TestCase):
             pass
         for code, expected in (
                 (sqlite3.SQLITE_CANTOPEN, launcher._WORKSPACE_STORAGE),
+                (sqlite3.SQLITE_FULL, launcher._WORKSPACE_STORAGE),
                 (sqlite3.SQLITE_READONLY | (3 << 8), launcher._WORKSPACE_STORAGE),
                 (sqlite3.SQLITE_BUSY, launcher._WORKSPACE_LOCKED),
                 (sqlite3.SQLITE_CORRUPT, "SQLite 无法读取该数据文件；未重置数据。请先停止其他实例并完整备份。"),

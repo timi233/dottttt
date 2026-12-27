@@ -505,6 +505,15 @@ function addInlineNumericXlsx(row,item,proof){
  }
  row.append(actions,panel);
 }
+function incompleteFieldListingLabel(result){
+ // Processing may finish with unverified requested fields. The canonical
+ // report heading supplies presentation status only, never source authority.
+ if(result?.mode!=='literal-fields'||typeof result.text!=='string')return '';
+ const head=result.text.split('\n',1)[0];
+ if(/^[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]\/[2-8]。$/.test(head))return '部分核对';
+ if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[2-8]。/.test(head))return '未完成字段核对';
+ return '';
+}
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
@@ -533,7 +542,7 @@ function drawLinkedTasks(){
   }else if(inline){
    row.dataset.inlineBatch=task_id;
    const title=tag('div',null,'line between');
-   title.append(tag('h4','附件任务'),tag('small',detailUnavailable?'状态待核对':linkedTaskState[taskState],'meta'));row.append(title);
+   title.append(tag('h4','附件任务'),tag('small',detailUnavailable?'状态待核对':taskState==='complete'&&incompleteFieldListingLabel(result)||linkedTaskState[taskState],'meta'));row.append(title);
    if(detail){
     row.append(tag('p',detail.instruction,'wrap'));
     const files=Array.isArray(detail.files)?detail.files.map(f=>f?.filename).filter(validChatFileName).slice(0,CHAT_FILES_MAX):[];
@@ -679,7 +688,7 @@ async function loadLinkedTasks(thread,recentTerminal=null){
  }catch{if(current())retireLinkedEvidence()}
  finally{clearTimeout(deadline);if(linkedTaskRead===controller)linkedTaskRead=null}
 }
-function moveChatComposer(thread,bindNew=false){
+function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  if(thread===active)return;
  const parkingNew=active===null&&unboundDraft&&!bindNew;
  const consumingNew=active===null&&unboundDraft&&bindNew;
@@ -711,7 +720,7 @@ function moveChatComposer(thread,bindNew=false){
   $('prompt').value=unboundDraft.raw;
   if(unboundDraft.choiceRequired)state.autoCreateUnconfirmed=true;
   if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
- }else $('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
+ }else if(!keepPreedit)$('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
  parkedComposer.delete(thread);
 }
 function chatFileHelp(files){
@@ -1702,7 +1711,20 @@ for(const area of reviewAreas){
 // Reminder creation has its own one-shot ID and digest-only tab pointer.
 // A lost create means manual exact GET, never a retry or a guessed new plan.
 const reminderArea='reminders',reminderLock='reminders:new',createdReminders=new Map();
-let reminderPointer=loadReviewPointer(reminderArea),reminderNote='';
+const legacyCreatePointerNote='旧核对编号缺少服务身份，当前记录不能确认原保存请求。可以明确放下核对；不会读取、删除或重新提交。';
+let reminderGeneration=0;
+function reminderScopeCurrent(epoch,generation){
+ return isTaskId(epoch)&&state.memory_create_epoch===epoch&&reminderGeneration===generation;
+}
+function loadReminderPointer(){
+ try{
+  const item=JSON.parse(sessionStorage.getItem(reviewKey(reminderArea))||'null');
+  if(item&&Object.keys(item).sort().join(',')==='digest,epoch,id,kind'&&item.kind===reminderArea&&
+     isTaskId(item.id)&&isTaskId(item.epoch)&&validDigest(item.digest))return item;
+ }catch{}
+ return loadReviewPointer(reminderArea);
+}
+let reminderPointer=loadReminderPointer(),reminderNote='';
 function uniqueLocalReminderUTC(time){
  // datetime-local is a wall clock, not a uniquely identified instant. Date
  // alone normalizes skipped times and picks one side of a repeated time.
@@ -1756,9 +1778,11 @@ function forwardReminder(a,b){
  return sameReminderCreate(a,b)&&reminderRowValid(b)&&
   (a.state==='scheduled'||a.state===b.state&&a.cancelled_at===b.cancelled_at);
 }
-function keepCreatedReminders(rows){
- for(const [id,receipt] of createdReminders){
-  const matches=rows.filter(row=>row?.id===id);
+function keepCreatedReminders(rows,epoch){
+ for(const [id,entry] of createdReminders){
+  if(!isTaskId(epoch))continue;
+  if(entry.epoch!==epoch){createdReminders.delete(id);continue}
+  const receipt=entry.receipt,matches=rows.filter(row=>row?.id===id);
   if(matches.length===1&&forwardReminder(receipt,matches[0])){createdReminders.delete(id);continue}
   rows=[receipt,...rows.filter(row=>row?.id!==id)];
  }
@@ -1769,7 +1793,8 @@ function paintReminderPointer(){
  $('reminderReviewPending').hidden=!item;
  $('reminderReviewId').textContent=item?.id??'';
  $('reminderReviewStatus').textContent=item?(reminderNote||
-  '这条提醒可能已经生效。只读核对原编号，不会重新提交。刷新后仅保留编号和内容摘要，不保留正文或原时间。'):'';
+  '这条提醒可能已经生效。只读核对原编号，不会重新提交。刷新后仅保留编号、服务身份和内容摘要，不保留正文或原时间。')+
+  (!isTaskId(item.epoch)?' '+legacyCreatePointerNote:state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能确认原保存请求。':''):'';
  $('reminderReviewCheck').disabled=busy;$('reminderReviewForget').disabled=busy;
 }
 function noteReminder(text){reminderNote=text;paintReminderPointer();say(text)}
@@ -1785,8 +1810,8 @@ async function exactReminderReceipt(item,row){
  if(!reminderRowValid(row)||row.id!==item.id)return false;
  try{return await reviewDigest(JSON.stringify(reminderProjection(row)))===item.digest}catch{return false}
 }
-function acceptReminderReceipt(item,receipt){
- if(reminderPointer!==item)return null;
+function acceptReminderReceipt(item,receipt,epoch,generation){
+ if(reminderPointer!==item||!reminderScopeCurrent(epoch,generation)||item.epoch!==epoch)return null;
  // An independently observed, matching terminal plan may be newer than a
  // delayed scheduled create reply. Conflicting or absent overview data may
  // not overwrite the exact receipt, especially not terminal -> scheduled.
@@ -1795,7 +1820,7 @@ function acceptReminderReceipt(item,receipt){
   if(receipt.state==='scheduled')receipt=observed;
   else if(!forwardReminder(observed,receipt))return null;
  }
- ++version;createdReminders.set(receipt.id,receipt);
+ ++version;createdReminders.set(receipt.id,{receipt,epoch});
  state.reminders=[receipt,...state.reminders.filter(row=>row?.id!==receipt.id)]
   .sort((a,b)=>a.due_at<b.due_at?-1:a.due_at>b.due_at?1:0);
  clearReminderPointer();renderKey='';draw();
@@ -1806,6 +1831,15 @@ async function reminderOperation(form,payload,checking){
  if(pending.has(reminderLock))return;
  if(!checking&&reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
  if(checking&&!reminderPointer)return;
+ // A previous-version pointer has an ID/digest but no origin lifetime.
+ // Never infer that identity from a restored current workspace.
+ if(checking&&!isTaskId(reminderPointer.epoch)){noteReminder(legacyCreatePointerNote);return}
+ const epoch=state.memory_create_epoch,generation=reminderGeneration;
+ const current=()=>reminderScopeCurrent(epoch,generation);
+ if(!current()||checking&&reminderPointer.epoch&&reminderPointer.epoch!==epoch){
+  if(checking)noteReminder('本机服务已变化或暂未核实，不能确认原提醒保存；不会重新提交。');
+  else say('本机服务已变化或暂未核实，未创建提醒。');return;
+ }
  const fields=Array.from(form.querySelectorAll('input')),values=fields.map(f=>f.value);
  const submit=form.querySelector('button'),label=submit.textContent;
  let edited=false,item=reminderPointer;
@@ -1816,27 +1850,27 @@ async function reminderOperation(form,payload,checking){
   if(!checking){
    let digest,id;
    try{digest=await reviewDigest(JSON.stringify(reminderProjection(payload)));id=crypto.randomUUID().replace(/-/g,'')}catch{}
-   if(!validDigest(digest)||!isTaskId(id)||state.reminders.some(row=>row.id===id)){
+   if(!current()||!validDigest(digest)||!isTaskId(id)||state.reminders.some(row=>row.id===id)){
     say('无法生成核对编号和摘要；本次没有提交。');return
    }
-   item={kind:reminderArea,id,digest};
+   item={kind:reminderArea,id,digest,epoch};
    if(!saveReminderPointer(item)){say('浏览器无法保留核对编号；本次没有提交。');return}
    renderKey='';draw();
   }
   noteReminder(checking?'正在只读核对原编号，不会重新提交。':'正在等待本机创建回执，不会重新提交。');
   let receipt;
-  try{receipt=checking?await actionRequest('/reminders/'+encodeURIComponent(item.id)):
-    await actionRequest('/reminders',{...payload,request_id:item.id})}
+  try{receipt=checking?await actionRequest('/reminders/'+encodeURIComponent(item.id)+'/epoch/'+encodeURIComponent(item.epoch)):
+    await actionRequest('/reminders',{...payload,request_id:item.id,epoch})}
   catch{
    noteReminder(checking?'仍未核实此编号。可能已经保存；只允许再次只读核对，不会重发。':
     '提醒保存未确认。原输入仍保留，可能已经生效；请只读核对原编号，不要重复提交。');return
   }
-  if(reminderPointer!==item||!await exactReminderReceipt(item,receipt)){
+  if(!current()||reminderPointer!==item||!await exactReminderReceipt(item,receipt)){
    noteReminder('本次'+(checking?'读取':'创建回执')+'与原编号或内容时间摘要不匹配；未确认保存，不会重发。');return
   }
   let matchesEditor=!checking;
   if(checking&&payload)try{matchesEditor=await reviewDigest(JSON.stringify(reminderProjection(payload)))===item.digest}catch{}
-  let success=acceptReminderReceipt(item,receipt);
+  let success=acceptReminderReceipt(item,receipt,epoch,generation);
   if(!success){noteReminder('原提醒回执与列表中的终态冲突，未确认保存；请只读核对原编号，不会重发。');return}
   if(matchesEditor&&!edited&&fields.every((field,i)=>field.value===values[i]))for(const field of fields)field.value='';
   else if(fields.some(field=>field.value.trim()))success+=' 输入框中的新内容尚未提交。';
@@ -1851,7 +1885,7 @@ $('reminderReviewForget').onclick=()=>{
  const item=reminderPointer;
  if(!item||pending.has(reminderLock)||!confirm('仅放下此次核对编号，不会撤回或删除已保存的提醒。另建可能重复；请先核对提醒与通知。确定吗？'))return;
  clearReminderPointer();++version;
- state.reminders=state.reminders.filter(row=>row.id!==item.id);
+ if(item.epoch===state.memory_create_epoch)state.reminders=state.reminders.filter(row=>row.id!==item.id);
  renderKey='';draw();paintReminderPointer();
  say('已放下核对；未撤回、删除或创建提醒。');void refresh().catch(()=>{});
 };
@@ -1972,7 +2006,7 @@ function paintFollowupPointer(){
  $('followupReviewId').textContent=item?.id??'';
  $('followupReviewStatus').textContent=item?(followupNote||
   '跟进与关联提醒可能已经保存。只读核对原编号，不会重新提交。刷新后仅保留编号、服务身份和内容摘要，不保留正文、下一步或时间。')+
-  (item.epoch&&state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能确认原保存请求。':''):'';
+  (!isTaskId(item.epoch)?' '+legacyCreatePointerNote:state.ready&&item.epoch!==state.memory_create_epoch?' 本机服务已经变化；不能确认原保存请求。':''):'';
  $('followupReviewCheck').disabled=busy;$('followupReviewForget').disabled=busy;
 }
 function noteFollowup(text){followupNote=text;paintFollowupPointer();say(text)}
@@ -1990,7 +2024,7 @@ function terminalConflict(a,b){
   (a.reminder.state!==b.reminder.state||a.reminder.cancelled_at!==b.reminder.cancelled_at);
 }
 function acceptFollowupReceipt(item,receipt,epoch,generation){
- if(followupPointer!==item||!followupScopeCurrent(epoch,generation)||item.epoch&&item.epoch!==epoch)return null;
+ if(followupPointer!==item||!followupScopeCurrent(epoch,generation)||item.epoch!==epoch)return null;
  // Another already displayed followup may not claim the linked plan the
  // exact receipt describes; the durable relation is unique.
  if(receipt.reminder!==null&&state.followups.some(row=>row?.id!==item.id&&row?.reminder_id===receipt.reminder.id))return null;
@@ -2013,6 +2047,7 @@ async function followupOperation(form,payload,checking){
  if(pending.has(followupLock))return;
  if(!checking&&followupPointer){say('先只读核对原创建编号，不要重复提交。未创建新跟进。');return}
  if(checking&&!followupPointer)return;
+ if(checking&&!isTaskId(followupPointer.epoch)){noteFollowup(legacyCreatePointerNote);return}
  const epoch=state.memory_create_epoch,generation=followupGeneration;
  const current=()=>followupScopeCurrent(epoch,generation);
  if(!current()||checking&&followupPointer.epoch&&followupPointer.epoch!==epoch){
@@ -2038,9 +2073,8 @@ async function followupOperation(form,payload,checking){
   noteFollowup(checking?'正在只读核对原编号，不会重新提交。':'正在等待跟进与关联提醒回执，不会重新提交。');
   let receipt;
   const wire=payload?{text:payload.text,next_step:payload.next_step,...(payload.due_at===null?{}:{due_at:payload.due_at})}:null;
-  try{receipt=checking?await actionRequest('/followups/'+encodeURIComponent(item.id)+
-    (item.epoch?'/epoch/'+encodeURIComponent(item.epoch):'')):
-    await actionRequest('/followups',{...wire,request_id:item.id})}
+  try{receipt=checking?await actionRequest('/followups/'+encodeURIComponent(item.id)+'/epoch/'+encodeURIComponent(item.epoch)):
+    await actionRequest('/followups',{...wire,request_id:item.id,epoch})}
   catch{
    noteFollowup(checking?'仍未核实此编号。可能已经保存；只允许再次只读核对，不会重发。':
     '跟进保存未确认。原输入仍保留，关联提醒可能已生效；请只读核对原编号，不要重复提交。');return
@@ -2063,8 +2097,10 @@ $('followupReviewForget').onclick=()=>{
  const item=followupPointer,link=pendingFollowupObserved?.reminder;
  if(!item||pending.has(followupLock)||!confirm('仅放下本次核对编号，不会删除跟进或撤回提醒。另建可能重复；请先核对跟进、提醒和通知。确定吗？'))return;
  clearFollowupPointer();++version;
- state.followups=state.followups.filter(row=>row.id!==item.id);
- if(link)state.reminders=state.reminders.filter(row=>!sameReminderCreate(row,link));
+ if(item.epoch===state.memory_create_epoch){
+  state.followups=state.followups.filter(row=>row.id!==item.id);
+  if(link)state.reminders=state.reminders.filter(row=>!sameReminderCreate(row,link));
+ }
  renderKey='';draw();paintFollowupPointer();
  say('已放下核对；未删除、撤回或新建任何事项。');void refresh().catch(()=>{});
 };
@@ -3039,7 +3075,9 @@ async function refresh(signal){
  const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
  if(state.memory_create_epoch!==nextEpoch){
-  ++followupGeneration;
+  ++followupGeneration;++reminderGeneration;
+  if(state.ready&&/^(?:已按原编号核对：)?提醒(?:已设定。|已保存并已触发|已保存，当前已撤回。)/.test($('notice').textContent))
+   say('本机服务已变化，原提醒回执不能确认当前记录。');
   pendingFollowupObserved=null;pendingFollowupLatest=null;
   if(state.ready&&(/^(?:已按原编号核对：)?跟进(?:已完成。|已记录。|已保存，当前已完成。)/.test($('notice').textContent)))
    say('本机服务已变化，原跟进回执不能确认当前记录。');
@@ -3057,7 +3095,7 @@ async function refresh(signal){
   if(k==='actions'&&actionsAt!==actionRevision||k==='drafts'&&draftsAt!==draftRevision)continue;
   let next=Array.isArray(d[k])?d[k]:[];
   if(k==='actions'||k==='drafts')next=keepCreatedReviews(k,next);
-  if(k==='reminders')next=keepVerifiedReminderCancels(keepCreatedReminders(next),d.memory_create_epoch);
+  if(k==='reminders')next=keepVerifiedReminderCancels(keepCreatedReminders(next,d.memory_create_epoch),d.memory_create_epoch);
   if(k==='drafts'&&draftChecks.size){
    next=[...Array.from(draftChecks.values(),check=>check.row),...next.filter(r=>!draftChecks.has(r.id))];
   }
@@ -3365,35 +3403,39 @@ function acceptFirstReceipt(doc,w,start){
  // Only bind the new composer, never overwrite a different conversation or
  // its homonymous title/draft. A read can arrive after explicit navigation.
  const bind=start.active===active&&start.rev===historyVersion&&(active===null||active===w.thread);
+ // The committed textarea value may still equal w.raw while IME preedit is
+ // working on the next draft. Even assigning the same value can end it.
+ const composingUnbound=active===null&&promptComposing;
  // A prior pending operation may settle while another conversation (or a
  // later visit to the same unbound draft) is selected. Never rebind there;
  // retire only the original draft if its exact raw text is still present.
  let keptEditedDraft=false,clearedActiveDraft=false;
  if(w.newDraft&&w.newDraft===unboundDraft&&(!bind||active!==null)){
   const currentRaw=active===null?$('prompt').value:unboundDraft.raw;
-  if(currentRaw===w.raw){
+  if(currentRaw===w.raw&&!composingUnbound){
    if(active===null){$('prompt').value='';clearedActiveDraft=true}
    else unboundDraft.raw='';
-  }else if(currentRaw.trim()){
+  }else if(currentRaw.trim()||composingUnbound){
    // These edits might be an intended continuation of the now-saved
    // conversation. Keep them, but require a new explicit send destination.
    unboundDraft.choiceRequired=true;unboundDraft.confirmedEarlier=true;keptEditedDraft=true;
    if(active===null)state.autoCreateUnconfirmed=true;
   }
  }
- if(bind&&active===null)moveChatComposer(w.thread,true);
+ if(bind&&active===null)moveChatComposer(w.thread,true,composingUnbound);
  firstOfflinePending=null;observedThreadIds.add(w.thread);++version;
  state.threads=[doc.thread,...state.threads.filter(r=>idOf(r)!==w.thread)];
  if(bind){
   const wasNew=active===null;
   active=w.thread;localActive(active);++historyVersion;
   if(wasNew){resetProposals(active);resetTracked();resetLinkedTasks();messageKey='';msgList(doc.messages,true)}
-  if(wasNew&&$('prompt').value===w.raw)$('prompt').value='';
+  if(wasNew&&!composingUnbound&&$('prompt').value===w.raw)$('prompt').value='';
   if(!wasNew)reopenHistory(active,doc.turn.user_message);
  }
  say(keptEditedDraft?'原离线消息已保存，另有未发送改稿。已保留，须先明确选择目的地。':
      clearedActiveDraft?'已核对原离线消息保存成功，已移除相同的待发原稿。未切换会话。':
-     bind?'已核对：第一条文字已保存在新会话中，没有调用模型。':'原会话的第一条文字已保存。当前会话和草稿未改动。');
+     bind?'已核对：第一条文字已保存在新会话中，没有调用模型。'+(composingUnbound?' 当前输入法编辑已保留。':''):
+     '原会话的第一条文字已保存。当前会话和草稿未改动。');
  return true;
 }
 $('firstOfflineSend').onclick=async()=>{

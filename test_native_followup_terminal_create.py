@@ -59,6 +59,7 @@ def lifetime(folder, mode):
             if app.active:
                 return False
             fix.assertFalse(app.snapshot["model_enabled"])
+            records["epoch"] = app.snapshot["memory_create_epoch"]
             # Same label, same next step, same due time: only the target id may be affected.
             with patch.object(app, "prompt_text", side_effect=["同名跟进", "核对合成资料"]), patch(
                     "tkinter.simpledialog.askstring", return_value=WHEN if linked else ""):
@@ -120,7 +121,9 @@ def lifetime(folder, mode):
                 fix.assertIn(saved["reminder"], app.snapshot["reminders"])
             if mode == "fired":
                 fix.assertEqual([r["reminder_id"] for r in app.snapshot["alerts"]], [saved["reminder"]["id"]])
-            fix.assertEqual(reads, [ROUTE + "/" + saved["followup"]["id"]] * (1 + int(late_get)))
+            fix.assertEqual(reads, [ROUTE + "/" + saved["followup"]["id"] + "/epoch/" +
+                                    records["epoch"]] * (1 + int(late_get)))
+            fix.assertEqual(posts[0]["epoch"], records["epoch"])
             fix.assertEqual(len(posts), 1)
             overview = original(app.api, BASE)
             fix.assertEqual(next(r for r in overview["followups"] if r["id"] == records["decoy"])["state"], "open")

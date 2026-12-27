@@ -106,10 +106,9 @@ class _OwnedService:
                 self.error = "SQLite 无法读取该数据文件；未重置数据。请先停止其他实例并完整备份。"
             elif primary in (sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_BUSY):
                 self.error = _WORKSPACE_LOCKED
-            elif primary in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY):
-                # These codes do not identify a specific cause (e.g. media,
-                # directory permissions or path availability). Still provide
-                # storage guidance instead of the default reinstall advice.
+            elif primary in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_FULL):
+                # Use fixed storage guidance; even FULL can represent a
+                # capacity limit rather than a particular full media volume.
                 self.error = _WORKSPACE_STORAGE
         except ValueError as exc:
             if exc.args == (_WORKSPACE_LOCKED,):

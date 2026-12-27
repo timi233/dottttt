@@ -21,6 +21,101 @@ from test_mobile_local_provider_composed import _synthetic_provider, _ANSWER
 
 class ReturnControl(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
+    def test_first_send_receipt_stays_next_to_question_during_actual_read(self):
+        # Existing opted-in direct HTTPS composer. The fixture provider returns
+        # a fixed local string without inference. Hold only actual wire receipt
+        # delivery after the desktop has processed the request.
+        first="首条已确认送达的合成原文"
+        second="第二条送达回执丢失的合成原文"
+        other=self.app.new_thread("另一个隔离会话")["id"]
+        with ExitStack() as stack:
+            port, stub=stack.enter_context(_synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,
+                workbench=self.work,thread_id=self.shared,cert_file=self.cert,key_file=self.key,
+                verify_private_directory=lambda _:True,
+                local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12)))
+            original=host._server._emit
+            hold,entered,release,drop=(Event() for _ in range(4))
+            stack.callback(release.set)
+            wire,lock=[],Lock()
+            def observe(conn,route,reply,body):
+                if route in (BOOTSTRAP_ROUTE,SEND_ROUTE,REPLY_ROUTE):
+                    with lock:wire.append((route,reply.status,json.loads(body)))
+                if route==SEND_ROUTE and reply.status==200 and drop.is_set():
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
+                    return
+                if route==REPLY_ROUTE and reply.status==200 and hold.is_set():
+                    hold.clear();entered.set()
+                    if not release.wait(8): return
+                return original(conn,route,reply,body)
+            stack.enter_context(patch.object(host._server,"_emit",observe))
+            b=fixture.TouchWindow(stack,self.cert);b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","pair entry")
+            invitation=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invitation.secret)+";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","TLS comparison")
+            comp=host.pairing.snapshot().comparison;self.assertTrue(host.pairing.approve(comp,comp.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title').textContent==='未获得续聊权限'","pair alone cannot send")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            b.activate("#connection-action")
+            b.expect("!document.querySelector('[data-el=draft]').disabled","same conversation editor")
+            b.act("window.q=name=>document.querySelector('[data-el='+name+']')")
+            def type_send(text):
+                b.act("q('draft').value="+json.dumps(text)+";q('draft').dispatchEvent(new Event('input',{bubbles:true}))")
+                b.activate("[data-el=send]")
+            def wait_read():
+                end=monotonic()+5
+                while not entered.is_set() and monotonic()<end: b.spin(.025)
+                self.assertTrue(entered.is_set(),"actual reply is held")
+            def current_history():
+                return [(row["role"],row["text"]) for row in self.app.history(self.shared)]
+            hold.set()
+            try:
+                type_send(first);wait_read()
+                self.assertEqual(current_history(),[("user",first),("assistant",_ANSWER)])
+                with lock:self.assertEqual([r for r,_,_ in wire if r in (SEND_ROUTE,REPLY_ROUTE)],[SEND_ROUTE,REPLY_ROUTE])
+                b.expect("q('question').textContent==="+json.dumps(first)+"&&!q('reply').textContent&&"
+                         "document.querySelector('#connection-title').textContent==='电脑已收到消息'&&"
+                         "q('questionTitle').textContent==='电脑已收到消息'",
+                         "confirmed first-send delivery must stay next to the question while read is pending")
+                b.act("q('questionTitle').scrollIntoView({block:'start'})")
+                b.expect("""(()=>{
+                    const receipt=q('questionTitle').getBoundingClientRect(),
+                          banner=document.querySelector('#connection-title').getBoundingClientRect();
+                    return receipt.top>=0&&receipt.bottom<=innerHeight&&banner.bottom<=0;
+                })()""","actual small screen reads inline receipt with connection banner offscreen")
+            finally:release.set()
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&q('again').getClientRects().length","first exact reply")
+            b.activate("[data-el=again]")
+            b.expect("!q('draft').disabled","explicit fresh continuation")
+            drop.set()
+            type_send(second)
+            b.expect("q('questionTitle').textContent==='送达情况未确认'&&q('check').getClientRects().length",
+                     "lost SEND does not prove delivery")
+            drop.clear();entered.clear();release.clear();hold.set()
+            try:
+                b.activate("[data-el=check]");wait_read()
+                b.expect("q('question').textContent==="+json.dumps(second)+"&&!q('reply').textContent&&"
+                         "q('questionTitle').textContent==='送达情况未确认'",
+                         "manual check cannot invent a missing positive SEND receipt")
+            finally:release.set()
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&q('again').getClientRects().length","second recovered reply")
+            self.assertEqual(current_history(),[("user",first),("assistant",_ANSWER),("user",second),("assistant",_ANSWER)])
+            self.assertEqual(self.app.history(other),[])
+            with lock:
+                actual=[(r,body) for r,_,body in wire if r in (SEND_ROUTE,REPLY_ROUTE)]
+            self.assertEqual([r for r,_ in actual],[SEND_ROUTE,REPLY_ROUTE,SEND_ROUTE,REPLY_ROUTE])
+            self.assertEqual([body["prompt"] for _,body in actual],[first,first,second,second])
+            self.assertTrue(all(body["thread_id"]==self.shared for _,body in actual))
+            self.assertEqual(actual[0][1]["operation_id"],actual[1][1]["operation_id"])
+            self.assertEqual(actual[2][1]["operation_id"],actual[3][1]["operation_id"])
+            self.assertNotEqual(actual[0][1]["operation_id"],actual[2][1]["operation_id"])
+            self.assertEqual(len(stub()),2)
+
     def test_network_return_rechecks_unsent_draft_after_desktop_change(self):
         # Real WebKit + HTTPS + SQLite. Only the connectivity notification is
         # synthesized: no physical phone, external link or host networking.

@@ -172,6 +172,7 @@ class NativeReminderCreate(unittest.TestCase):
         self.app=desktop.AssistantWindow(self.root,self.api)
         self.root.geometry("960x660")
         self.pump()
+        self.epoch=self.app.snapshot["memory_create_epoch"]
         self.frame=self.app.panels["reminders"][0]
         self.app.tabs.select(self.frame); self.root.update()
 
@@ -252,7 +253,7 @@ class NativeReminderCreate(unittest.TestCase):
         self.pump()
         row,=self.local.request(desktop.BASE)["reminders"]
         self.assertEqual(self.app.snapshot["reminders"],[row])
-        self.assertEqual(self.api.creates,[{"request_id":row["id"],"text":TEXT,"due_at":row["due_at"]}])
+        self.assertEqual(self.api.creates,[{"request_id":row["id"],"text":TEXT,"due_at":row["due_at"],"epoch":self.epoch}])
         self.assertEqual(self.api.reads,[])
         self.assertTrue(self.button("新建提醒").instate(["!disabled"]))
         self.assertTrue(self.button("撤回所选").instate(["!disabled"]))
@@ -264,20 +265,20 @@ class NativeReminderCreate(unittest.TestCase):
         self.pump()
         record,=self.local.request(desktop.BASE)["reminders"]
         self.assertRegex(record["id"],r"^[0-9a-f]{32}$")
-        self.assertEqual(self.api.creates,[{"request_id":record["id"],"text":TEXT,"due_at":record["due_at"]}])
+        self.assertEqual(self.api.creates,[{"request_id":record["id"],"text":TEXT,"due_at":record["due_at"],"epoch":self.epoch}])
         self.assertEqual(self.app.snapshot["reminders"],[])
         self.assertEqual(self.api.reads,[])
         self.review(record,"关闭")
         self.assertEqual(self.api.reads,[])
         self.review(record,"仅核对保存状态")
-        self.assertEqual(self.api.reads,[ROUTE+"/"+record["id"]])
+        self.assertEqual(self.api.reads,[ROUTE+"/"+record["id"]+"/epoch/"+self.epoch])
         self.assertEqual(self.app.snapshot["reminders"],[])
         self.assertEqual(len(self.local.request(desktop.BASE)["reminders"]),1)
         self.local.request(ROUTE,{"id":record["id"],"cancel":True})
         self.api.bad_read=False
         self.api.bad_overview={"state":"scheduled","cancelled_at":None}
         self.review(record,"仅核对保存状态")
-        self.assertEqual(self.api.reads,[ROUTE+"/"+record["id"]]*2)
+        self.assertEqual(self.api.reads,[ROUTE+"/"+record["id"]+"/epoch/"+self.epoch]*2)
         current,=self.app.snapshot["reminders"]
         self.assertEqual(current["state"],"cancelled")
         self.assertEqual(current["id"],record["id"])

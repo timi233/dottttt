@@ -199,10 +199,11 @@ class NativeFollowupReceipt(unittest.TestCase):
                 row,=state["followups"]
                 reminder,=[r for r in state["reminders"] if r["id"]==row["reminder_id"]]
                 decoy,=[r for r in state["reminders"] if r["id"]!=row["reminder_id"]]
-                proof.update(id=row["id"],open=row,open_reminder=reminder,decoy=decoy)
+                proof.update(id=row["id"],open=row,open_reminder=reminder,decoy=decoy,
+                             epoch=state["memory_create_epoch"])
                 self.assertEqual((reminder["text"],reminder["due_at"]),(decoy["text"],decoy["due_at"]))
                 self.assertEqual(posts,[{"request_id":row["id"],"text":TEXT,"next_step":STEP,
-                                        "due_at":row["due_at"]}])
+                                        "due_at":row["due_at"],"epoch":proof["epoch"]}])
                 self.assertEqual(app.snapshot["followups"],[])
                 self.assertEqual(app.snapshot["reminders"],[decoy])  # same text/time sibling remains
                 self.assertEqual(reads,[])
@@ -212,7 +213,7 @@ class NativeFollowupReceipt(unittest.TestCase):
             elif phase==2:
                 self.assertEqual(app.snapshot["followups"],[])
                 self.assertEqual(app.snapshot["reminders"],[proof["decoy"]])
-                self.assertEqual(reads,[ROUTE+"/"+proof["id"]])
+                self.assertEqual(reads,[ROUTE+"/"+proof["id"]+"/epoch/"+proof["epoch"]])
                 # Another authorized local control has completed the same
                 # saved followup. The exact new read must not reactivate it.
                 real(app.api,ROUTE,{"id":proof["id"],"complete":True})
@@ -223,7 +224,7 @@ class NativeFollowupReceipt(unittest.TestCase):
                 row,=app.snapshot["followups"]
                 self.assertEqual((row["id"],row["state"]),(proof["id"],"done"))
                 self.assertEqual(len(posts),1)
-                self.assertEqual(reads,[ROUTE+"/"+proof["id"]]*2)
+                self.assertEqual(reads,[ROUTE+"/"+proof["id"]+"/epoch/"+proof["epoch"]]*2)
                 self.assertIsNone(app._pending_followup_create)
                 saved=real(app.api,ROUTE+"/"+proof["id"])
                 linked,=[r for r in app.snapshot["reminders"] if r["id"]==row["reminder_id"]]
