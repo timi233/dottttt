@@ -168,11 +168,12 @@ def _ask_field(parent, names):
             files.configure(state="disabled")
             files.pack(fill="both",expand=True,pady=4)
             if all(name.lower().endswith(".xlsx") for name in self.names):
-                guide = (f"将逐份核对这 {len(self.names)} 个工作簿。每张非空工作表须为 A/B 两列文本，"
-                         "首行为「字段 / 值」或「Field / Value」。同一字段在每份原件中仅出现一次。")
+                guide = (f"将逐份核对这 {len(self.names)} 个工作簿。每张非空工作表须为 A/B 两列，字段名为文本，"
+                         "首行为「字段 / 值」或「Field / Value」。同一字段每份仅出现一次。"
+                         "可核对文本、数值、布尔值或原始日期；只比较原始类型与字面值，不换算。")
             else:
-                guide = ("TXT / Word 段落：每条写成「字段：值」。Word 也支持只含默认两列表的文档；"
-                         "Excel 使用 A/B 两列文本。表格首行须为「字段 / 值」或「Field / Value」。")
+                guide = ("TXT / Word 正文：每条写成「字段：值」。Word 也支持只含默认两列表的文档；"
+                         "Excel 使用 A/B 两列，字段名和目标值须为文本。表格首行须为「字段 / 值」或「Field / Value」。")
             ttk.Label(master,text=guide,wraplength=width).pack(anchor="w")
             ttk.Label(master,text="完整字段名（例如：负责人）").pack(anchor="w",pady=(6,0))
             self.field = ttk.Entry(master, width=chars)

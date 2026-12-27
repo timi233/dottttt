@@ -24,6 +24,11 @@ const releaseGate=()=>{
   assert(start>=0&&end>start);return script.slice(start,end);
  };
  const product=[
+  // The composer input/selection path shares the actual proposal state
+  // and preview-invalidation helpers; don't supply no-op invalidation.
+  segment('const offsetKey=', 'let trackedRows='),
+  segment('const currentZone=', 'function setZoneLabel('),
+  segment('function chatOnlyMatches(', 'function proposalValid('),
   segment('const trackedPath=', 'const linkedTaskState='),
   segment('const validChatFileName=', 'const initialAttach'),
   segment('const trackedLabels=', 'const deciding='),
@@ -53,10 +58,10 @@ const releaseGate=()=>{
   base,idOf:r=>r.id,threadTitle:r=>r.title,active:A,sending:false,threadBusy:false,proposals:[],parkedComposer:new Map(),
   renderedFiles:'',separateEditor:null,resumeDraft:null,resumePicker:null,filePickerThread:null,fileWork:null,
   chatFileDrafts:new Map(),unacknowledgedTurns:new Map(),checkingTurnReceipt:null,historyVersion:0,
-  chatOnlyDraft:null,promptComposing:false,
+  promptComposing:false,deviceZone:'UTC',localStorage:{getItem:()=>null},uncheckedProposals:new Map(),
   CHAT_FILES_MAX:8,CHAT_FILE_BYTES:256*1024,crypto:{randomUUID:()=>webcrypto.randomUUID(),subtle:webcrypto.subtle},btoa,
-  paintTracked(){},draw:()=>host.renderChatFiles(),proposalHint(){},loadLinkedTasks(){},loadTracked(){},loadProposals(){},
-  confirm:()=>true,localActive(){},resetTracked(){},resetProposals(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
+  paintTracked(){},paintProposals(){},draw:()=>host.renderChatFiles(),loadLinkedTasks(){},loadTracked(){},loadProposals(){},
+  confirm:()=>true,localActive(){},resetTracked(){},resetLinkedTasks(){},messageKey:'',renderKey:'',failedHistory:null,renderedHistory:null,
   tag:()=>({append(){},setAttribute(){}}),msgList(rows){
    history=rows;
    host.renderedHistory={messages:rows,thread:host.active};
@@ -84,7 +89,7 @@ const releaseGate=()=>{
    return res;
   },
  };
- vm.createContext(host);vm.runInContext(product,host);
+ vm.createContext(host);vm.runInContext(product,host);host.resetProposals(A);
  const prompt=$('prompt'),plain=$('chatSeparateText'),open=$('chatSeparateOpen'),send=$('chatSeparateSend');
  const primary='每份附件的负责人是谁？';
  const chosen=['甲','乙','丙'].map(value=>{
@@ -110,7 +115,22 @@ const releaseGate=()=>{
  const unsent='  只留在原批次的独立文字\n保留换行  ';
  prepare(unsent);await host.select(B);
  assert.equal(plain.value,'');assert(open.hidden);assert.equal(prompt.value,'');
+ // Deliberately seed a valid, read-only preview in the other independent
+ // composer, then exercise the exact served input listener. This controlled
+ // fixture is not a scheduling API invocation or installed browser proof.
+ const generation=()=>vm.runInContext('recurrenceDraftGeneration',host);
+ prompt.value='每周五15:30提醒我核对清单';
+ host.proposalHint('合成周期提醒预览，未安排', {thread:B,raw:prompt.value,zone:'UTC',
+  epoch:state.memory_create_epoch,generation:generation()},
+  {text:'核对清单',zone:'UTC',minute:'15:30',weekday:4});
+ assert.equal($('recurringPrefill').hidden,false);
+ assert.equal(vm.runInContext('recurringChatReview.spec.minute',host),'15:30');
+ const beforeEdit=generation();
  prompt.value='同名 B 的独立主草稿';prompt.dispatchEvent(new Event('input'));
+ assert.equal(generation(),beforeEdit+1);
+ assert.equal(vm.runInContext('recurringChatReview',host),null);
+ assert.equal($('recurringPrefill').hidden,true);
+ assert.equal(wire.filter(r=>r.method==='POST').length,attachmentPosts);
  await host.select(A);assert.equal(prompt.value,primary);
  assert.equal(host.separateEditor,null);assert.equal(plain.value,'');
  assert.equal(open.textContent,'继续写独立文字…');

@@ -285,5 +285,134 @@ class UploadKeyboardUX(unittest.TestCase):
         self.exercise(drop=True)
 
 
+class PickerGrantUX(unittest.TestCase):
+    """A real delayed OS file chooser belongs to the grant that opened it."""
+    setUp = fixture.PhoneUX.setUp
+    counts = fixture.PhoneUX.counts
+
+    def exercise(self, replace):
+        task=self.work.new({'instruction':'查原文字段：编号','expected':1})['batch_id']
+        self.work.link_chat_task(self.shared,{'task_id':task})
+        with ExitStack() as stack:
+            directory=Path(stack.enter_context(TemporaryDirectory()))
+            first=directory/'原选择.txt'
+            next_file=directory/'新选择.txt'
+            first.write_text('编号：原批次\n',encoding='utf-8')
+            next_file.write_text('编号：新批次\n',encoding='utf-8')
+            port,model=stack.enter_context(_synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(
+                enabled=True,assistant=self.app,workbench=self.work,thread_id=self.shared,
+                local_model=LoopbackMobileTextProvider('synthetic',port,enabled=True,timeout_seconds=12),
+                cert_file=self.cert,key_file=self.key,verify_private_directory=lambda _:True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task,1),confirm_loopback_attachments=True))
+            original_emit=host._server._emit
+            boot_scopes=[]
+            seen=[]
+            lock=Lock()
+            from mobile_first_party_attachment_protocol import ATTACHMENT_BOOTSTRAP_ROUTE as BOOT
+            def emit(conn,target,reply,body):
+                with lock:
+                    seen.append(target)
+                    if target==BOOT and reply.status==200:
+                        boot_scopes.append(json.loads(reply.body)['view_scope'])
+                return original_emit(conn,target,reply,body)
+            stack.enter_context(patch.object(host._server,'_emit',emit))
+            b=KeyboardPhone(stack,self.cert)
+            b.size(375,667)
+            b.navigate(host.origin+'/mobile/pair/')
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length",'pair ready')
+            invitation=host.pairing.new_invitation(confirmed=True)
+            b.act("const e=document.querySelector('#invite');e.value="+json.dumps(invitation.secret)+
+                  ";e.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#claim-action').click()")
+            b.expect("document.querySelector('#compare-step:not([hidden])')?.getClientRects().length",'compare')
+            comparison=host.pairing.snapshot().comparison
+            self.assertTrue(host.pairing.approve(comparison,comparison.code))
+            b.activate('#redeem-action')
+            b.expect("document.querySelector('#connection-title')?.textContent==='未获得续聊权限'","no default grant")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            owner=host.attachment_controls
+            self.assertTrue(owner.grant(phone,confirmed=True))
+            b.activate('#connection-action')
+            b.expect("document.querySelector('#attachment-choose').getClientRects().length",'first upload grant visible')
+
+            b.defer_picker=True
+            b.activate('#attachment-choose')
+            deadline=monotonic()+2
+            while b.held_chooser is None and monotonic()<deadline:
+                b.spin(.03)
+            self.assertTrue(b.held_chooser,'native chooser opened')
+            # Observe the actual grant refresh, not merely owner-side state.
+            b.act("window.refreshPaints=0;window.returnedFiles=0;"
+                  "new MutationObserver(()=>refreshPaints++).observe(document.querySelector('#attachment-count'),"
+                  "{childList:true});document.addEventListener('change',ev=>{"
+                  "if(ev.target.id==='attachment-picker')returnedFiles++},true)")
+            b.expect("window.refreshPaints===0&&window.returnedFiles===0",'before refresh')
+            with lock:
+                before=len(boot_scopes)
+                prior=boot_scopes[-1]
+            if replace:
+                self.assertTrue(owner.revoke(phone,confirmed=True))
+                self.assertTrue(owner.grant(phone,confirmed=True))
+            b.act("window.dispatchEvent(new Event('focus'))")
+            deadline=monotonic()+3
+            while monotonic()<deadline:
+                b.spin(.04)
+                with lock:
+                    if len(boot_scopes)>before:
+                        break
+            with lock:
+                self.assertGreater(len(boot_scopes),before)
+                self.assertEqual(boot_scopes[-1]!=prior,replace)
+            # Real page has painted the refresh while the native chooser remains open.
+            b.expect("window.refreshPaints>0",'refreshed grant actually painted')
+            self.assertTrue(b.held_chooser)
+            if replace:
+                # A second refresh of the new grant normally updates the
+                # empty card's status. Delayed selection must still explain
+                # the discarded original, not silently ignore it.
+                b.act("window.refreshPaints=0;window.dispatchEvent(new Event('focus'))")
+                b.expect("window.refreshPaints>0",'new grant repainted before return')
+            b.finish_picker([first])
+            b.expect("window.returnedFiles===1",'original native selection returned')
+            selector="document.querySelector('#attachment-files')"
+            upload="document.querySelector('#attachment-upload')"
+            self.assertEqual(self.counts(task),(0,0,1,0))
+            with lock:
+                self.assertEqual(seen.count(UPLOAD),0)
+            if replace:
+                b.expect(f"!{selector}.children.length && {upload}.hidden && "+
+                         "document.querySelector('#attachment-choose').getClientRects().length && "+
+                         "document.querySelector('#attachment-status').textContent.includes('上次打开的选择未加入')",
+                         'old chooser selected into revised grant or lacked explanation' )
+                b.defer_picker=False
+                b.pick([next_file])
+                wanted=next_file
+            else:
+                wanted=first
+            b.expect(f"{selector}.textContent==="+json.dumps(wanted.name)+f" && !{upload}.hidden",
+                     'current authorized original still selectable')
+            b.activate('#attachment-upload')
+            b.expect("document.querySelector('#attachment-status').textContent.includes('电脑已收齐')",
+                     'explicit current original accepted')
+            deadline=monotonic()+6
+            while self.counts(task)!=(1,1,1,1) and monotonic()<deadline:
+                b.spin(.03)
+            self.assertEqual(self.counts(task),(1,1,1,1))
+            with self.work.lock:
+                result=self.work.db.execute("SELECT filename,content FROM files WHERE batch_id=?",(task,)).fetchall()
+            self.assertEqual([tuple(r) for r in result],[(wanted.name,wanted.read_bytes())])
+            with lock:
+                self.assertEqual((seen.count(UPLOAD),seen.count(READ),seen.count(SEND_ROUTE)),(1,0,0))
+            self.assertEqual(self.app.history(self.shared),[])
+            self.assertEqual(model(),())
+
+    def test_changed_grant_discards_late_native_choice(self):
+        self.exercise(True)
+
+    def test_same_grant_keeps_native_choice(self):
+        self.exercise(False)
+
+
 if __name__=='__main__':
     unittest.main()

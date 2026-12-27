@@ -26,13 +26,34 @@ class TouchWindow(Browser):
     def __init__(self, stack, cert):
         super().__init__(stack,cert)
         self.pending=None
+        self.defer_picker=False
+        self.held_chooser=None
         gtk=CDLL("libgtk-3.so.0"); wk=CDLL("libwebkit2gtk-4.1.so.0"); obj=CDLL("libgobject-2.0.so.0")
         ptr=c_void_p
         self.window=bind(gtk,"gtk_widget_get_toplevel",ptr,ptr)(self.view)
         self._resize=bind(gtk,"gtk_window_resize",None,ptr,c_int,c_int)
         select=bind(wk,"webkit_file_chooser_request_select_files",None,ptr,POINTER(c_char_p))
+        ref=bind(obj,"g_object_ref",ptr,ptr)
+        unref=bind(obj,"g_object_unref",None,ptr)
+        cancel=bind(wk,"webkit_file_chooser_request_cancel",None,ptr)
+        def resolve(paths=None):
+            request=self.held_chooser
+            self.held_chooser=None
+            if request:
+                if paths is None:
+                    cancel(request)
+                else:
+                    values=[os.fsencode(p) for p in paths]
+                    select(request,(c_char_p*(len(values)+1))(*values,None))
+                unref(request)
+        self.finish_picker=resolve
+        stack.callback(resolve)
         @CFUNCTYPE(c_int,ptr,ptr,ptr)
         def chosen(_view,request,_):
+            if self.defer_picker:
+                assert self.held_chooser is None
+                self.held_chooser=ref(request)
+                return 1
             assert self.pending
             values= [os.fsencode(p) for p in self.pending]
             self.pending=None

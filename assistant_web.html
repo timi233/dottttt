@@ -31,6 +31,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 #historySyncBar{margin-top:.5rem}#checkHistory{font-size:.82rem}
+.thread-filter{margin:.85rem 0 .15rem;gap:.35rem}.thread-filter-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem}.thread-filter-entry input{min-width:0}.thread-filter-entry button{font-size:.8rem;padding:.35rem .55rem}.thread-row-meta{display:block;padding:0 .85rem .25rem;font-size:.74rem;line-height:1.4;overflow-wrap:anywhere}
 #listSyncStatus:empty{min-height:0;margin:0}
 #turnReceiptOriginal,#firstCreateOriginal{margin:.3rem 0;padding:.45rem .65rem;max-height:6rem;overflow:auto;border-inline-start:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
 #rcRepeat{width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #a4b9aa;border-radius:8px;padding:.48rem .62rem}
@@ -44,7 +45,13 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div id="listSyncStatus" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 <main>
 <aside class="rail" id="sessions" aria-labelledby="sessions-title"><h2 id="sessions-title" class="sectionlabel" tabindex="-1">会话</h2>
-<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form><ul class="threads" id="threads"></ul></aside>
+<form id="newForm" class="stack"><label for="title" class="fieldlabel">新会话标题</label><input id="title" maxlength="120" placeholder="例如：周报讨论"><button type="submit" class="quiet">＋ 新建会话</button></form>
+<div class="thread-filter stack"><label for="threadFilter" class="fieldlabel">查找历史会话</label><div class="thread-filter-entry">
+<input id="threadFilter" type="search" maxlength="160" autocomplete="off" spellcheck="false" aria-controls="threads" aria-describedby="threadFilterHint" placeholder="会话标题关键词">
+<button id="threadFilterClear" class="quiet" type="button" aria-label="清除会话筛选" disabled>清除</button></div>
+<small id="threadFilterHint">只查已载入的标题，不发送关键词。↓ 移到结果，Enter 打开。</small>
+<small id="threadFilterCount" role="status" aria-live="polite" aria-atomic="true">正在读取本机会话…</small></div>
+<ul class="threads" id="threads" aria-label="会话列表"></ul></aside>
 <section class="chat" id="chat" aria-labelledby="chatTitle"><div class="chat-head"><div class="line between"><div class="eyebrow">当前对话</div><a id="chatAttachmentTask" href="/">＋ 新建附件任务</a></div><h2 class="wrap" id="chatTitle">开始新的对话</h2><p id="modeInfo" class="meta"></p><div class="line" id="historySyncBar" hidden><button type="button" class="quiet" id="checkHistory" aria-controls="messages">检查新消息</button><span id="historySyncStatus" class="meta" role="status"></span></div></div>
 <section id="taskLinkRecoveryTray" class="proposal-tray" aria-labelledby="taskLinkRecoveryTitle" hidden>
 <h3 id="taskLinkRecoveryTitle" tabindex="-1">待核对的任务关联 <span id="taskLinkRecoveryCount" class="meta"></span></h3>
@@ -99,7 +106,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><button id="chatSeparateSend" type="button">发送文字</button><button id="chatSeparateClose" type="button" class="quiet">取消</button></div>
 <p id="chatSeparateStatus" class="meta wrap" role="status"></p>
 </section>
-<div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button></div>
+<div class="proposal-help" id="proposalHelp" hidden><p id="proposalNotice" role="status"></p><button type="button" id="chatOnly" class="quiet" hidden>仅发为对话</button><button type="button" id="recurringPrefill" class="quiet" hidden>填入周期提醒</button></div>
 <details id="proposalZone" class="proposal-zone" hidden><summary id="proposalZoneLabel">本机提议时区</summary>
 <p class="meta">默认用设备时区。需要时可明确指定固定偏移，例如 +08:00。固定偏移不会自动调整夏令时。</p>
 <div class="line"><label for="proposalOffset" class="fieldlabel">固定时区偏移</label><input id="proposalOffset" placeholder="+08:00" maxlength="6" autocomplete="off" spellcheck="false">
@@ -165,6 +172,7 @@ function savedOffset(){
  try{const value=localStorage.getItem(offsetKey);return validOffset(value)?value:''}catch{return ''}
 }
 let proposalThread=null,proposalRevision=0,proposalRows=[],chatOnlyDraft=null,zoneOverride=savedOffset();
+let recurringChatReview=null,recurrenceDraftGeneration=0;
 let trackedRows=[], trackedRevision=0;
 const unacknowledgedTurns=new Map();
 let checkingTurnReceipt=null;
@@ -1044,21 +1052,50 @@ async function select(id,focus=false,source=null){
 }
 function btn(label,fn,cls='quiet'){const b=tag('button',label,cls);b.type='button';b.onclick=fn;return b}
 let threadListEpoch=null;
+// The finder is a projection of the already-loaded catalogue. It never
+// changes the active thread, persists keywords, or fetches a transcript.
+const threadSearchText=value=>String(value).normalize('NFKC').toLowerCase();
 function drawThreads(){
- const list=$('threads'),focused=list.contains(document.activeElement)?document.activeElement:null,
+ const list=$('threads'),field=$('threadFilter'),focused=list.contains(document.activeElement)?document.activeElement:null,
   epoch=state.memory_create_epoch,sameEpoch=epoch===threadListEpoch;
  threadListEpoch=epoch;
+ const terms=threadSearchText(field.value).trim().split(/\s+/u).filter(Boolean),
+  filtered=state.threads.filter(t=>terms.every(word=>threadSearchText(threadTitle(t)).includes(word)));
+ const hiddenActive=terms.length&&active&&!filtered.some(t=>idOf(t)===active);
+ const count=state.ready?(terms.length?'匹配 '+filtered.length+' / '+state.threads.length+' 个会话':'共 '+state.threads.length+' 个会话')+
+  (hiddenActive?' · 当前对话不在筛选结果中':''):'正在读取本机会话…';
+ if($('threadFilterCount').textContent!==count)$('threadFilterCount').textContent=count;
+ $('threadFilterClear').disabled=!field.value;
+ const titles=new Map(),prefixes=new Map();
+ for(const t of state.threads){
+  const title=threadSearchText(threadTitle(t)),prefix=title+'\0'+idOf(t).slice(0,8);
+  titles.set(title,(titles.get(title)||0)+1);prefixes.set(prefix,(prefixes.get(prefix)||0)+1);
+ }
  const existing=sameEpoch?new Map(Array.from(list.querySelectorAll('button[data-thread-id]'),b=>[b.dataset.threadId,b])):new Map();
  const rows=[];
- for(const t of state.threads){
-  const id=idOf(t),title=threadTitle(t);let b=existing.get(id);
+ for(const t of filtered){
+  const id=idOf(t),title=threadTitle(t),key=threadSearchText(title);let b=existing.get(id);
   if(b)existing.delete(id);
-  else{const li=tag('li');b=btn(title,()=>{say('');select(id,true)},'');b.dataset.threadId=id;li.append(b)}
+  else{
+   const li=tag('li');
+   b=btn(title,()=>{
+    if(!b.isConnected||!list.contains(b)||state.memory_create_epoch!==epoch||
+       state.threads.filter(t=>idOf(t)===id).length!==1)return;
+    say('');select(id,true)
+   },'');
+   b.dataset.threadId=id;
+   const detail=tag('small',null,'thread-row-meta');detail.id='thread-detail-'+id;
+   b.setAttribute('aria-describedby',detail.id);li.append(b,detail);
+  }
   if(b.textContent!==title)b.textContent=title;
+  const detail=b.nextElementSibling,stamp=dt(t.created_at)||'创建时间未记录',
+   duplicate=titles.get(key)>1,shortId=prefixes.get(key+'\0'+id.slice(0,8))>1?id:id.slice(0,8);
+  const description=stamp+(duplicate?' · 编号 '+shortId:'');
+  if(detail.textContent!==description)detail.textContent=description;
   b.setAttribute('aria-current',String(id===active));b.disabled=sending||threadBusy;
   rows.push(b.parentElement);
  }
- if(!rows.length)rows.push(tag('li','暂无历史会话。','meta'));
+ if(!rows.length)rows.push(tag('li',terms.length?'没有匹配的会话。可换关键词或清除筛选。':'暂无历史会话。','meta'));
  // Keep the real same-ID control attached during unrelated refreshes or
  // insertions. A reordering may still blur it; restore only that exact node.
  const keep=new Set(rows);
@@ -1080,6 +1117,32 @@ function drawThreads(){
  $('historySyncBar').hidden=!active;
  $('chatTitle').textContent=state.threads.find(x=>idOf(x)===active)?.title||(active?'当前会话':'开始新的对话');
 }
+// Search controls do not steal global browser finding shortcuts or IME
+// candidate keys. Down/Up move among visible controls; only activating a row
+// opens a conversation. Enter in the search box never guesses a destination.
+function clearThreadFilter(){
+ const field=$('threadFilter');field.value='';drawThreads();field.focus({preventScroll:true});
+}
+$('threadFilter').oninput=drawThreads;
+$('threadFilterClear').onclick=clearThreadFilter;
+$('threadFilter').onkeydown=e=>{
+ if(e.isComposing||e.keyCode===229)return;
+ if(e.key==='Escape'&&$('threadFilter').value){e.preventDefault();clearThreadFilter()}
+ else if(e.key==='ArrowDown'){
+  const first=$('threads').querySelector('button[data-thread-id]:not(:disabled)');
+  if(first){e.preventDefault();first.focus()}
+ }
+};
+$('threads').onkeydown=e=>{
+ if(e.isComposing||e.keyCode===229||!e.target.matches('button[data-thread-id]'))return;
+ if(e.key==='Escape'&&$('threadFilter').value){e.preventDefault();clearThreadFilter();return}
+ if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+ const rows=[...$('threads').querySelectorAll('button[data-thread-id]:not(:disabled)')],
+  index=rows.indexOf(e.target),next=index+(e.key==='ArrowUp'?-1:1);
+ if(index<0)return;
+ e.preventDefault();
+ if(next<0)$('threadFilter').focus();else rows[next]?.focus();
+};
 function records(id,rows,empty,build){
  const list=$(id);list.replaceChildren();
  if(!rows.length){list.append(tag('li',empty,'meta'));return}
@@ -2098,14 +2161,37 @@ function setZoneLabel(){
 function chatOnlyMatches(draft){
  return !!draft&&active===draft.thread&&proposalThread===draft.thread&&!promptComposing&&$('prompt').value===draft.raw;
 }
-function proposalHint(message='',draft=null){
+// Optional read-only rule prefill only. The four field object is not a
+// proposal, capability, operation ID or activation receipt.
+function recurringReviewMatches(draft){
+ return chatOnlyMatches(draft)&&state.ready&&state.chat_proposals_enabled&&isTaskId(draft.epoch)&&
+  state.memory_create_epoch===draft.epoch&&draft.zone===currentZone()&&draft.generation===recurrenceDraftGeneration&&
+  state.threads.filter(t=>idOf(t)===draft.thread).length===1&&!chatFileDraft()?.files.length&&!separateEditor;
+}
+function recurringPrefillOK(spec,zone){
+ const canonical=validOffset(zone)?(/[+-]00:00$/.test(zone)?'UTC':'UTC'+zone):zone;
+ return !!spec&&typeof spec==='object'&&!Array.isArray(spec)&&
+  Object.keys(spec).sort().join(',')==='minute,text,weekday,zone'&&typeof spec.text==='string'&&
+  spec.text===spec.text.trim()&&spec.text.length>0&&Array.from(spec.text).length<=160&&!/[\x00-\x1f\x7f]/.test(spec.text)&&
+  typeof spec.zone==='string'&&spec.zone===canonical&&spec.zone.length<=64&&
+  typeof spec.minute==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(spec.minute)&&
+  (spec.weekday===null||Number.isInteger(spec.weekday)&&spec.weekday>=0&&spec.weekday<=6);
+}
+function proposalHint(message='',draft=null,prefill=null){
  chatOnlyDraft=chatOnlyMatches(draft)?draft:null;
+ recurringChatReview=recurringReviewMatches(draft)&&recurringPrefillOK(prefill,draft.zone)?
+  {draft:{...draft},spec:Object.freeze({...prefill})}:null;
  $('proposalNotice').textContent=message;
  $('proposalHelp').hidden=!message;
  $('chatOnly').hidden=!chatOnlyDraft;
+ $('recurringPrefill').hidden=!recurringChatReview;
+}
+function invalidateRecurringPreview(){
+ ++recurrenceDraftGeneration;
+ if(recurringChatReview)proposalHint();
 }
 function resetProposals(thread){
- ++proposalRevision;proposalThread=thread;
+ ++recurrenceDraftGeneration;++proposalRevision;proposalThread=thread;
  proposalRows=[...uncheckedProposals.values()].filter(check=>check.thread===thread).map(check=>check.row);
  proposalHint();paintProposals();
 }
@@ -2540,7 +2626,8 @@ function draw(){
  drawDrafts();
  const needsThreadChoice=!active&&state.autoCreateUnconfirmed===true,needsOriginalChoice=!active&&!!state.firstCreateUnsubmitted;
  $('createReceiptHelp').hidden=!needsThreadChoice;
- $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
+ $('send').disabled=!state.ready||sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('chatOnly').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;
+ $('recurringPrefill').disabled=sending||threadBusy||needsThreadChoice||needsOriginalChoice;$('title').disabled=sending||threadBusy;$('newForm').querySelector('button').disabled=sending||threadBusy;
  $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?'选择会话后即可发送。':needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
@@ -2598,6 +2685,7 @@ async function refresh(signal){
   const old=confirmedAttachReceipt;confirmedAttachReceipt=null;
   if(active===old.thread){linkedTaskRows=linkedTaskRows.filter(row=>!(row.receiptOnly&&row.task_id===old.task));drawLinkedTasks()}
  }
+ if(state.memory_create_epoch!==nextEpoch)invalidateRecurringPreview();
  state.memory_create_epoch=nextEpoch;
  const proposalsWereEnabled=state.chat_proposals_enabled;
  state.model_enabled=Boolean(d.model_enabled);state.chat_proposals_enabled=d.chat_proposals_enabled===true;state.turn_resume_enabled=d.turn_resume_enabled===true;state.inline_attachments_enabled=d.inline_attachments_enabled===true;state.ready=true;
@@ -3034,14 +3122,16 @@ async function sendMessage(proposeFirst){
    }finally{delete state.firstCreatePending;paintFirstCreatePending()}
   }
   if(proposeFirst&&state.chat_proposals_enabled){
-   checking=true;checkedDraft={thread:id,raw};++proposalRevision;
-   const result=await api(proposalPath(id),{text,timezone:currentZone()});
+   checking=true;checkedDraft={thread:id,raw,zone:currentZone(),epoch:state.memory_create_epoch,
+    generation:recurrenceDraftGeneration};++proposalRevision;
+   const result=await api(proposalPath(id),{text,timezone:checkedDraft.zone});
    if(active!==id||proposalThread!==id)return;
    if(result.status==='clarify'){
     if(!chatOnlyMatches(checkedDraft)){
      proposalHint('上一条消息需要补充信息，没有发送。当前草稿已更改，请按「发送」重新预览。');return;
     }
-    proposalHint(typeof result.message==='string'?result.message:'请补充明确的日期、时间或下一步。',checkedDraft);
+    proposalHint(typeof result.message==='string'?result.message:'请补充明确的日期、时间或下一步。',checkedDraft,
+     result.reason==='recurrence_rule_preview'&&result.kind==='reminder'?result.recurring_preview:null);
     if(result.reason==='invalid_timezone'){$('proposalZone').open=true;$('proposalOffset').focus()}
     else if($('prompt').value===raw)$('prompt').focus();
     return;
@@ -3117,8 +3207,8 @@ $('sendForm').onsubmit=e=>{
 // the beginning of IME preedit) retires the alternative; check again on click
 // for value changes that did not dispatch input.
 function retireChatOnly(){if(chatOnlyDraft)proposalHint()}
-$('prompt').addEventListener('compositionstart',retireChatOnly);
-$('prompt').addEventListener('input',()=>{if(chatOnlyDraft&&!chatOnlyMatches(chatOnlyDraft))retireChatOnly()});
+$('prompt').addEventListener('compositionstart',()=>{invalidateRecurringPreview();retireChatOnly()});
+$('prompt').addEventListener('input',()=>{invalidateRecurringPreview();if(chatOnlyDraft&&!chatOnlyMatches(chatOnlyDraft))retireChatOnly()});
 $('chatOnly').onclick=()=>{
  if($('chatOnly').hidden)return;
  if(!chatOnlyMatches(chatOnlyDraft)){retireChatOnly();return}
@@ -3129,12 +3219,12 @@ $('applyOffset').onclick=()=>{
  if(!validOffset(value)){
   $('zoneHint').textContent='请输入 ±HH:MM，例如 +08:00。';return;
  }
- zoneOverride=value;try{localStorage.setItem(offsetKey,value)}catch{}
+ invalidateRecurringPreview();zoneOverride=value;try{localStorage.setItem(offsetKey,value)}catch{}
  setZoneLabel();$('zoneHint').textContent='已选择固定偏移。请核对消息后重新发送。';
  $('prompt').focus();
 };
 $('resetOffset').onclick=()=>{
- zoneOverride='';try{localStorage.removeItem(offsetKey)}catch{}
+ invalidateRecurringPreview();zoneOverride='';try{localStorage.removeItem(offsetKey)}catch{}
  $('proposalOffset').value='';setZoneLabel();
  $('zoneHint').textContent=deviceZone?'已恢复设备时区。':'未能识别设备时区，请明确输入偏移。';
 };
@@ -3187,7 +3277,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
 // a persisted pointer can check a previous action but can never replay one.
 (()=>{
  const key='dottttt.recurring-review.v1',days=['周一','周二','周三','周四','周五','周六','周日'];
- let snapshot=null,busy=false,held=null,storageOK=true,removal=null;
+ let snapshot=null,busy=false,held=null,storageOK=true,removal=null,zoneEdited=false;
  const record=p=>p&&isTaskId(p.id)&&isTaskId(p.epoch)&&validDigest(p.digest)&&
   ['create','start','stop','delete'].includes(p.op)&&Number.isSafeInteger(p.before)&&p.before>=0;
  try{
@@ -3291,6 +3381,34 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   finally{clearTimeout(timer);busy=false;paint()}
  }
  $('rcZone').value=deviceZone||'';
+ // The pristine automatic timezone may be replaced by the specifically
+ // previewed zone. A real existing form draft is never overwritten.
+ const editedZone=()=>{zoneEdited=!!$('rcZone').value};
+ $('rcZone').addEventListener('input',editedZone);
+ $('rcZone').addEventListener('change',editedZone);
+ $('recurringPrefill').onclick=()=>{
+  const review=recurringChatReview;
+  if($('recurringPrefill').hidden||$('recurringPrefill').disabled)return;
+  if(!review||!recurringReviewMatches(review.draft)){
+   invalidateRecurringPreview();return;
+  }
+  if(busy||held||!storageOK){
+   $('proposalNotice').textContent='周期提醒有待核对的操作或暂不可编辑；未填入，未启用。';return;
+  }
+  if($('rcText').value||$('rcTime').value||$('rcRepeat').value||
+     $('rcZone').value&&(zoneEdited||$('rcZone').value!==(deviceZone||''))){
+   $('proposalNotice').textContent='周期提醒表单中已有内容，未覆盖。请先保留或清空该草稿，再填入本次预览。';return;
+  }
+  const spec=review.spec;
+  $('rcText').value=spec.text;$('rcTime').value=spec.minute;
+  $('rcRepeat').value=spec.weekday===null?'':String(spec.weekday);
+  $('rcZone').value=spec.zone;zoneEdited=true;
+  // No API mutation or automatic form submit. Opening the existing panel
+  // may perform its normal read; saving still requires its own button.
+  proposalHint('已填入周期提醒，尚未启用。原消息仍在输入框，请核对表单后选择保存并启用。');
+  $('recurringPanel').open=true;
+  $('recurringPanel').querySelector('summary').focus();
+ };
  $('recurringPanel').ontoggle=()=>{if($('recurringPanel').open)void read()};
  $('rcRefresh').onclick=read;
  $('rcForget').onclick=()=>{

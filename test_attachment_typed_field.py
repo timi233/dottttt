@@ -37,6 +37,10 @@ def cols(n, a=None, b=None, *, qty=None):
         cells += f'<c r="B{n}" t="n"><v>{qty}</v></c>'
     return f'<row r="{n}">{cells}</row>'
 
+def typed_row(n, key, kind, literal):
+    # Actual bounded OOXML constant cells, not a substituted parser result.
+    return cols(n, key).replace("</row>", f'<c r="B{n}" t="{kind}"><v>{literal}</v></c></row>')
+
 
 HEAD = cols(1, "Field", "Value")
 KEY = "Archive rack / label"
@@ -146,6 +150,76 @@ class MixedField(TestCase):
             res=check((txt(KEY+": 1"),book_xml(HEAD+content.format(data))))
             self.assertEqual(res.kind,"unsupported")
         self.assertEqual(check((txt(KEY+": 001"),book(cols(2,KEY,"1")))).kind,"different")
+
+    def test_unrelated_typed_workbook_values_do_not_hide_exact_text_field(self):
+        key, label = "Dispatch stamp", "WILLOW-519"
+        siblings = (typed_row(4, "Quantity", "n", "117.65"),
+                    typed_row(9, "Released", "b", "0"),
+                    typed_row(16, "Date", "d", "2029-08-17"))
+        rows = (txt(f"{key}: {label}"), word("", f"{key}: {label}"),
+                book(*siblings[:1], cols(6, key, label), *siblings[1:]))
+        result = check(rows, key)
+        self.assertEqual(result.kind, "agreement")
+        self.assertIn("3 份原件均记录为", result.owner_text)
+        self.assertIn("字段 A6 / 值 B6", result.owner_text)
+        self.assertIn(label, result.owner_text)
+        for unused in ("Quantity", "Released", "Date", "117.65", "2029-08-17"):
+            self.assertNotIn(unused, result.owner_text)
+        disagree = check((*rows[:2], book(cols(6, key, "LARCH-638"), *siblings[1:])), key)
+        self.assertEqual(disagree.kind, "different")
+        self.assertIn("LARCH-638", disagree.owner_text)
+        # Non-text keys and every unsupported populated column/layout still
+        # invalidate the entire sheet, irrespective of the requested key.
+        for extra in ('<row r="7"><c r="A7" t="n"><v>371</v></c>'
+                      '<c r="B7" t="inlineStr"><is><t>Unused</t></is></c></row>',
+                      '<row r="7"><c r="C7" t="n"><v>371</v></c></row>',
+                      typed_row(7, key, "n", "371"), cols(7, "Unpaired"),
+                      '<row r="7"><c r="A7" t="inlineStr"><is><t>Formula</t></is></c>'
+                      '<c r="B7"><f>17+5</f><v>22</v></c></row>'):
+            denied = check((*rows[:2], book(cols(6, key, label), extra)), key)
+            self.assertNotIn(denied.kind, ("agreement", "different"))
+            self.assertNotIn(label, denied.owner_text)
+
+    def test_offline_workbooks_compare_raw_types_and_values_without_coercion(self):
+        key = "Transfer mark"
+        number = book(typed_row(3, key, "n", "1"))
+        boolean = book(typed_row(7, key, "b", "1"))
+        text = book(cols(9, key, "1"))
+        date = book(typed_row(10, key, "d", "2028-06-13"))
+        for rows, indicator in (((number, number), "数值（未格式化）"),
+                                ((boolean, boolean), "布尔值（1 = TRUE）"),
+                                ((date, date), "日期（未格式化）")):
+            result = check(rows, key)
+            self.assertEqual(result.kind, "agreement")
+            self.assertIn("原始类型与字面值", result.owner_text)
+            self.assertIn(indicator, result.owner_text)
+        result = check((number, boolean, text), key)
+        self.assertEqual(result.kind, "different")
+        self.assertIn("原始类型或字面值不同", result.owner_text)
+        self.assertIn("字段 A3 / 值 B3", result.owner_text)
+        self.assertIn("字段 A7 / 值 B7", result.owner_text)
+        self.assertIn("字段 A9 / 值 B9", result.owner_text)
+        self.assertIn("数值（未格式化）", result.owner_text)
+        self.assertIn("布尔值（1 = TRUE）", result.owner_text)
+        self.assertIn("原始单元格类型：文本", result.owner_text)
+        self.assertIn("不判断数值等价", result.owner_text)
+        result = check((number, book(typed_row(11, key, "n", "1.00"))), key)
+        self.assertEqual(result.kind, "different")
+        self.assertIn("不判断数值等价", result.owner_text)
+        false = check((boolean, book(typed_row(11, key, "b", "0"))), key)
+        self.assertIn("布尔值（0 = FALSE）", false.owner_text)
+        date_text = check((date, book(cols(10, key, "2028-06-13"))), key)
+        self.assertEqual(date_text.kind, "different")
+        # Any missing/ambiguous/unsupported field blocks the entire result;
+        # never display another workbook's private literal value.
+        for sibling in (book(cols(4, "Other", "17")),
+                        book(typed_row(3, key, "n", "18"), cols(4, key, "18")),
+                        book(cols(4, key, None)),
+                        book(typed_row(4, key, "n", "9").replace('r="4">', 'r="4" hidden="1">', 1))):
+            denied = check((date, sibling), key)
+            self.assertNotIn(denied.kind, ("agreement", "different"))
+            self.assertNotIn("2028-06-13", denied.owner_text)
+        self.assertEqual(check((txt(f"{key}: 1"), boolean), key).kind, "unsupported")
 
     def test_independent_complete_manifest_and_hidden_sibling(self):
         a,b=word(KEY+": "+VALUE),book(cols(2,KEY,VALUE))

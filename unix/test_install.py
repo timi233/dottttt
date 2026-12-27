@@ -633,6 +633,80 @@ if action=='copy':
         self.check(self.managed("status"), detail=old)
         self.assertEqual(self.db.read_bytes(), b"existing synthetic profile")
 
+    def test_installed_status_distinguishes_verified_payload_from_retained_entry(self):
+        flag = "--expect-source-sha256"
+        self.db.write_bytes(b"synthetic data never opened by status")
+        old_source = self.source("source-id").stdout.strip()
+        self.check(self.source("install", flag, old_source))
+        self.check(self.managed("status", flag, old_source), detail="源码摘要一致")
+        old_state = self.doc()
+        old_entry = self.entry.read_bytes()
+        update = self.release_source("updated entry and runtime", altered=True)
+        manager = update / "unix" / "install.py"
+        manager.write_bytes(manager.read_bytes() + b"\n# isolated manager version change\n")
+        new_source = self.source("source-id", root=update).stdout.strip()
+        self.assertNotEqual(old_source, new_source)
+        self.check(self.source("update", flag, new_source, root=update),
+                   detail="固定入口仍为原版")
+        self.assertEqual(self.entry.read_bytes(), old_entry)
+        state = self.doc()
+        self.assertNotEqual(old_state["active"], state["active"])
+        # Derive the identity independently from the actual installed manager
+        # and the actual active manifest, not the fixture's claimed new digest.
+        real = sha256(json.dumps({
+            "schema": 1, "manager": sha256(self.entry.read_bytes()).hexdigest(),
+            "payload": sha256((self.installed_version() / "payload.json").read_bytes()).hexdigest(),
+        }, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n").hexdigest()
+        self.assertNotEqual(real, new_source)
+        before = self.dist_tree()
+        self.check(self.managed("status", flag, new_source), code=1, detail="安装身份与指定源码摘要不同")
+        observed = self.source("status", flag, real, root=update)
+        self.check(observed, detail=f"安装身份（固定入口及当前运行文件）：{real}")
+        self.assertIn("源码摘要一致", observed.stdout)
+        for invalid in ((flag, old_source, flag, real), (flag, "not-a-digest")):
+            self.check(self.managed("status", *invalid), code=2)
+        self.assertEqual(self.dist_tree(), before)
+        self.assertEqual(self.db.read_bytes(), b"synthetic data never opened by status")
+        # The digest comparison isn't only against state metadata; corrupt a
+        # byte under the active manifest and verify the receipt disappears.
+        active = self.installed_version() / "assistant_web.html"
+        active.write_bytes(active.read_bytes() + b"\n<!-- changed after installation -->")
+        before = self.dist_tree()
+        result = self.managed("status", flag, real)
+        self.check(result, code=1, detail="校验失败")
+        self.assertNotIn("安装身份", result.stdout)
+        self.assertNotIn("源码摘要一致", result.stdout)
+        self.assertEqual(self.dist_tree(), before)
+        self.assertEqual(self.db.read_bytes(), b"synthetic data never opened by status")
+
+    def test_installed_status_never_advertises_unverified_rollback(self):
+        self.db.write_bytes(b"synthetic original bytes")
+        self.check(self.source("install"))
+        old = self.doc()["active"]
+        self.check(self.managed("status"), detail="可回退代码版号：无")
+        source = self.release_source("different payload", altered=True)
+        self.check(self.source("update", root=source))
+        self.check(self.managed("status"), detail=f"可回退代码版号：{old}")
+        previous = self.program / ("v-" + old)
+        candidate = previous / "web.html"
+        data = candidate.read_bytes()
+        candidate.write_bytes(data + b"\n<!-- damaged prior candidate -->\n")
+        before = self.dist_tree()
+        result = self.managed("status")
+        self.check(result, detail=f"登记的上一版：{old}（校验未通过；不能回退）")
+        self.assertIn("可回退代码版号：无", result.stdout)
+        self.assertNotIn(f"可回退代码版号：{old}", result.stdout)
+        self.check(self.managed("rollback"), code=1, detail="校验失败")
+        self.assertEqual(self.dist_tree(), before)
+        self.assertEqual(self.db.read_bytes(), b"synthetic original bytes")
+        # Missing or wrong-shaped previous files also cannot be advertised.
+        candidate.unlink()
+        self.check(self.managed("status"), detail="不能回退")
+        candidate.symlink_to(self.db)
+        self.check(self.managed("status"), detail="不能回退")
+        self.assertTrue(candidate.is_symlink())
+        self.assertEqual(self.db.read_bytes(), b"synthetic original bytes")
+
     def test_packaged_runtime_is_explicit_and_matches_product_dependencies(self):
         local = {path.stem for path in ROOT.glob("*.py")}
         actual = {Path(name).stem for name in FILES if name.endswith(".py")}

@@ -102,7 +102,7 @@ class ProposalTests(unittest.TestCase):
             "提醒我2026-12-11T14:30Z检查": "timezone_not_supported",
             "提醒我北京时间明天18点检查": "timezone_not_supported",
             "提醒我明天18:00核对仓库，每 10 分钟一次": "recurring_not_supported",
-            "每天上午九点提醒我检查进度": "recurring_not_supported",
+            "每天九点提醒我检查进度": "clock_ambiguous",
             "提醒我明天18:00": "reminder_text_required",
             "提醒我明天18点核对仓库；再设个提醒后天20点看日志": "one_item_required",
         }
@@ -173,7 +173,7 @@ class ProposalTests(unittest.TestCase):
                 self.assertEqual(answer['status'], 'clarify')
                 self.assertNotEqual(answer['reason'], 'recurrence_date_preview')
                 self.assertNotIn('+08:00', answer['message'])
-        self.clarify("每周五09:00提醒我核对清单", "recurring_not_supported", now=at)
+        self.clarify("每周五09:00或10:00提醒我核对清单", "single_time_required", now=at)
         self.assertEqual(propose("不要预览每天 09:00 的提醒日期", now=at, tz=CHINA)['status'], 'abstain')
 
     def test_monthly_exact_day_skips_missing_month_instead_of_moving_it(self):

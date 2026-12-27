@@ -20,7 +20,7 @@ class CadenceHandoff(unittest.TestCase):
             history = BASE + "/threads/" + tid
             for text in ("每天上午九点提醒我检查清单", "每周五 09:00 提醒我检查清单"):
                 row = self.call(port, history + "/proposals", {"text": text, "timezone": "+08:00"})
-                self.assertEqual((row["status"], row["reason"]), ("clarify", "recurring_not_supported"))
+                self.assertEqual((row["status"], row["reason"]), ("clarify", "recurrence_rule_preview"))
                 self.assertIn("周期提醒", row["message"])
                 self.assertIn("未安排", row["message"])
                 self.assertNotIn("proposal", row)

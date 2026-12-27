@@ -93,6 +93,48 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         self.assertEqual(self.users(self.b), [])
         self.assertFalse(self.errors)
 
+    def test_local_title_finder_opens_exact_duplicate_without_sending_draft(self):
+        name = "ＡＵＤＩＴ archive Q4"
+        older, newer = [self.api.request(BASE + "/threads", {"title": name})["id"] for _ in range(2)]
+        self.api.request(thread_path(older), {"text": "Older synthetic conversation"})
+        self.api.request(thread_path(newer), {"text": "Newer synthetic conversation"})
+        for index in range(12):
+            self.api.request(BASE + "/threads", {"title": f"Unrelated synthetic {index}"})
+        self.page.reload()
+        self.select("Synthetic scoped A")
+        self.prompt.fill("Unsent only in original conversation")
+        observed = []
+        paths = {self.url + thread_path(key) for key in (older, newer)}
+        self.page.on("request", lambda request: observed.append((request.method, request.url))
+                     if request.method == "POST" or request.url in paths else None)
+        query = self.page.locator("#threadFilter")
+        query.fill("q4 audit")
+        rows = self.page.locator("#threads button")
+        expect(rows).to_have_count(2)
+        expect(rows.nth(0)).to_have_attribute("data-thread-id", newer)
+        expect(rows.nth(1)).to_have_attribute("data-thread-id", older)
+        expect(self.page.locator("#thread-detail-" + newer)).to_contain_text(newer[:8])
+        expect(self.page.locator("#thread-detail-" + older)).to_contain_text(older[:8])
+        expect(self.page.locator("#chatTitle")).to_have_text("Synthetic scoped A")
+        expect(self.prompt).to_have_value("Unsent only in original conversation")
+        query.press("ArrowDown")
+        expect(rows.nth(0)).to_be_focused()
+        rows.nth(0).press("ArrowDown")
+        expect(rows.nth(1)).to_be_focused()
+        self.assertEqual(observed, [])
+        rows.nth(1).press("Enter")
+        expect(self.page.locator("#messages .human p")).to_have_text("Older synthetic conversation")
+        expect(self.prompt).to_be_focused()
+        expect(self.prompt).to_have_value("")
+        self.assertEqual(observed, [("GET", self.url + thread_path(older))])
+        self.page.get_by_role("button", name="清除会话筛选").click()
+        self.select("Synthetic scoped A")
+        expect(self.prompt).to_have_value("Unsent only in original conversation")
+        self.assertEqual(self.users(self.a), [])
+        self.assertEqual(self.users(older), ["Older synthetic conversation"])
+        self.assertEqual(self.users(newer), ["Newer synthetic conversation"])
+        self.assertFalse(self.errors)
+
     def test_delayed_create_with_lost_receipt(self):
         self.check_uncertain_create('disconnect')
 

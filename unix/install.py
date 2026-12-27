@@ -263,11 +263,39 @@ def payload(source, *, core_only=False):
     return digest(manifest), manager, contents, manifest
 
 
+def distribution_id(manager_digest, payload_digest):
+    return digest(encoded({"schema": 1, "manager": manager_digest, "payload": payload_digest}))
+
+
 def source_id(package):
     # Bind the installer as well as the exact payload that will be written.
     # Updates deliberately retain the original fixed entry already on disk.
     version, manager, _, _ = package
-    return digest(encoded({"schema": 1, "manager": digest(manager), "payload": version}))
+    return distribution_id(digest(manager), version)
+
+
+def describe_status(root, state, expected):
+    # state_doc has checked the fixed manager's real bytes; valid_release now
+    # checks the active payload's actual tree before reporting an identity.
+    valid_release(root, state["active"])
+    installed = distribution_id(state["manager"], state["active"])
+    previous = state["previous"]
+    print(f"程序版号：{state['active']}\n安装身份（固定入口及当前运行文件）：{installed}")
+    if previous is None:
+        print("可回退代码版号：无")
+    else:
+        try:
+            valid_release(root, previous)
+        except (OSError, InstallError):
+            # The current program can still be usable, but a damaged earlier
+            # payload is not a usable rollback. Never delete or repair it here.
+            print(f"可回退代码版号：无\n登记的上一版：{previous}（校验未通过；不能回退）")
+        else:
+            print(f"可回退代码版号：{previous}")
+    if expected is not None:
+        if installed != expected:
+            bad("当前安装身份与指定源码摘要不同；固定入口可能仍为旧版，或运行文件版号不同。未切换程序或修改资料。")
+        print("当前固定入口及运行文件与指定源码摘要一致。")
 
 
 @contextmanager
@@ -489,8 +517,11 @@ def main(argv=None):
     for name in ("install", "update"):
         action = command.add_parser(name, allow_abbrev=False)
         action.add_argument("--expect-source-sha256", action="append", help="可信构建记录中的源码摘要（64 位小写十六进制）")
-    for name in ("source-id", "status", "rollback", "remove"):
+    for name in ("source-id", "rollback", "remove"):
         command.add_parser(name)
+    status = command.add_parser("status", allow_abbrev=False)
+    status.add_argument("--expect-source-sha256", action="append",
+                        help="只读核对当前实际安装与可信源码摘要是否一致")
     if sys.platform == "linux":
         recovery = command.add_parser("recover-chat", allow_abbrev=False,
                                       help="仅取回所选会话到新私有目录，不启动服务")
@@ -510,10 +541,12 @@ def main(argv=None):
             run.error("--db 与 --port 各自只能指定一次")
         args.db = args.db[0]
         args.port = 8765 if args.port is None else args.port[0]
-    if args.command in ("install", "update") and args.expect_source_sha256 is not None:
+    if args.command in ("install", "update", "status") and args.expect_source_sha256 is not None:
         if len(args.expect_source_sha256) != 1:
             parser.error("--expect-source-sha256 只能指定一次")
         args.expect_source_sha256 = args.expect_source_sha256[0]
+        if args.command == "status" and not is_digest(args.expect_source_sha256):
+            status.error("--expect-source-sha256 须为 64 位小写十六进制摘要")
     if args.command == "recover-chat" and (len(args.backup) != 1 or len(args.new_workspace) != 1):
         recovery.error("来源和新目标各自只能指定一次")
     if args.command == "run" and (args.chat_model or args.chat_model_port):
@@ -547,9 +580,11 @@ def main(argv=None):
                     if args.command in ("install", "update"):
                         changed = update(root, state, package, only_if_same=args.command == "install")
                         print("已切换程序版本；未修改资料。" if changed else "相同程序版本已安装；未修改资料。")
+                        if digest(package[1]) != state["manager"]:
+                            print("固定入口仍为原版，与本次源码入口不同；没有替换。"
+                                  "请从已核对的本次源码执行 status 核对实际安装身份。")
                     elif args.command == "status":
-                        valid_release(root, state["active"])
-                        print(f"程序版号：{state['active']}\n可回退代码版号：{state['previous'] or '无'}")
+                        describe_status(root, state, args.expect_source_sha256)
                     elif args.command == "rollback":
                         previous = state["previous"]
                         if previous is None:

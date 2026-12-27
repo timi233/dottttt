@@ -563,6 +563,27 @@ def row_text(row):
     return str(row.get("text") or row.get("content") or row.get("message") or row.get("title") or "")
 
 
+def _history_identity(value):
+    return isinstance(value, str) and _TASK_ID.fullmatch(value) is not None
+
+
+def _history_rows(messages, thread):
+    """Exact raw message identity, only for append-only passive history sync."""
+    if not isinstance(messages, list) or not _history_identity(thread):
+        return None
+    rows = []
+    identifiers = set()
+    for row in messages:
+        if (not isinstance(row, dict) or row.get("thread_id") != thread
+                or not _history_identity(row.get("id")) or row["id"] in identifiers
+                or row.get("role") not in ("user", "assistant")
+                or not isinstance(row.get("text"), str) or not isinstance(row.get("created_at"), str)):
+            return None
+        identifiers.add(row["id"])
+        rows.append(tuple(row[key] for key in ("id", "thread_id", "role", "text", "created_at")))
+    return tuple(rows)
+
+
 def _proposal_record(row, thread, original=None):
     """Only render a local proposal from this thread; verify any settled receipt."""
     def match(rx, value):
@@ -1211,6 +1232,7 @@ class AssistantWindow:
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
         self.history.pack(fill="both", expand=True, pady=7)
         self._transcript_thread, self._transcript_rows = None, ()
+        self._live_history = None
         self._latest_pack = {"side": "right", "before": chat_title_label}
         def show_latest():
             self.history.see("end")
@@ -2599,7 +2621,7 @@ class AssistantWindow:
         self.root.after(70, self.pump)
 
     def tick(self):
-        self.refresh(False)
+        self.refresh(False, sync_history=True)
         if self.chat_id and not ({"send", "retry-turn"} & self.active):
             self.load_tracked_turn(self.chat_id)
             self.load_chat_attachment_links(self.chat_id)
@@ -2608,7 +2630,9 @@ class AssistantWindow:
     def _empty_chat_status(self, snapshot):
         return "工作台已就绪。输入第一条消息即可新建会话。"
 
-    def refresh(self, explicit=False):
+    def refresh(self, explicit=False, *, sync_history=False):
+        watch = (self.chat_id, self.history_number, self._attachment_selection_revision,
+                 self._live_history) if sync_history else None
         memory_revision = self._memory_revision
         reminder_revision = self._reminder_revision
         followup_revision = self._followup_revision
@@ -2815,6 +2839,8 @@ class AssistantWindow:
                 self.load_chat_attachment_links(self.chat_id)
                 self.load_chat_proposals(self.chat_id)
                 self.load_tracked_turn(self.chat_id)
+            elif watch is not None:
+                self._sync_open_history(*watch)
             if stale_reminders or stale_followups or stale_memory or stale_alerts or stale_writes or stale_drafts:
                 self.refresh()
         def disconnected(msg):
@@ -3418,12 +3444,86 @@ class AssistantWindow:
         self.run("decide-proposal", lambda: self.api.request(thread_path(thread) + "/proposals",
                  {"id": key[1], "decision": decision}), done, on_error=uncertain, notice="正在保存本机决定…")
 
+    def _sync_open_history(self, identifier, version, visit, seen):
+        """Passive, exact-thread GETs only; never resolve a write receipt."""
+        if seen is None or not _history_identity(identifier):
+            return
+        thread, epoch, prior = seen
+        if thread != identifier or not _history_identity(epoch):
+            return
+        from tkinter import TclError
+
+        def current():
+            local_text = getattr(self, "_ordinary_native_text", None)
+            if (self._live_history is not seen or self.history_number != version
+                    or not self._intro_snapshot_ok or self.snapshot.get("memory_create_epoch") != epoch
+                    or not self._thread_visit_current(identifier, visit)
+                    or identifier in self.unacknowledged_turns or identifier in self.attachment_pending
+                    or local_text is not None and identifier in local_text.pending
+                    or {"create", "send", "retry-turn", "attach-read",
+                        "decide-proposal", "check-proposal"} & self.active
+                    or sum(row_id(r) == identifier for r in self.thread_rows) != 1):
+                return False
+            try:
+                return (self.root.winfo_viewable() and self.tabs.select() == str(self.chat_tab)
+                        and self.root.grab_current() is None)
+            except (TclError, KeyError):
+                return False
+
+        if not current() or "live-history" in self.active:
+            return
+
+        path = thread_path(identifier)
+        head_path = path + "/history-head"
+        def read_head(doc):
+            if (isinstance(doc, dict) and doc.get("thread_id") == identifier
+                    and doc.get("epoch") == epoch and "last_message_id" in doc):
+                return doc["last_message_id"]
+            return False
+
+        def head_received(doc):
+            if not current():
+                return
+            head = read_head(doc)
+            if head == (prior[-1][0] if prior else None) or not _history_identity(head):
+                return
+
+            def history_received(reply):
+                if not current():
+                    return
+                messages = reply.get("messages") if isinstance(reply, dict) else None
+                rows = _history_rows(messages, identifier)
+                if (rows is None or len(rows) <= len(prior) or rows[:len(prior)] != prior
+                        or rows[-1][0] != head):
+                    return
+
+                # The legacy transcript response has no epoch. Recheck the
+                # head after the read so a replacement service on the same
+                # port cannot silently extend a previous service's history.
+                def checked(final_head):
+                    if current() and read_head(final_head) == head:
+                        self.history_number += 1
+                        self.write_history(messages, preserve_reader=True)
+
+                self.run("live-history", lambda: self.api.request(head_path),
+                         checked, on_error=lambda _: None)
+
+            self.run("live-history", lambda: self.api.request(path),
+                     history_received, on_error=lambda _: None)
+
+        self.run("live-history", lambda: self.api.request(head_path),
+                 head_received, on_error=lambda _: None)
+
     def load_history(self, identifier, *, ready_notice="会话已就绪。", on_error=None):
         self.history_number += 1
         version = self.history_number
+        epoch = self.snapshot.get("memory_create_epoch")
+        self._live_history = None
         def show(doc):
             if self.chat_id == identifier and self.history_number == version:
                 self.write_history(doc.get("messages", []))
+                if self.snapshot.get("memory_create_epoch") != epoch or "messages" not in doc:
+                    self._live_history = None
                 # A text turn in another conversation must not leave its
                 # “waiting for reply” notice on this already loaded history.
                 owner = getattr(self, "_ordinary_send_owner", None)
@@ -3493,7 +3593,12 @@ class AssistantWindow:
             self._intro_button.destroy()
             self._intro_button = None
 
-    def write_history(self, messages, empty=None):
+    def write_history(self, messages, empty=None, *, preserve_reader=False):
+        # A loading/error/foreign history cannot anchor a passive append.
+        epoch = self.snapshot.get("memory_create_epoch")
+        known = _history_rows(messages, self.chat_id) if empty is None else None
+        self._live_history = ((self.chat_id, epoch, known) if known is not None
+                              and self._intro_snapshot_ok and _history_identity(epoch) else None)
         archive = getattr(self, "_native_history_archive", None)
         if archive is not None:
             archive.invalidate_render()
@@ -3535,7 +3640,8 @@ class AssistantWindow:
         extend = same_owner and self._transcript_thread == self.chat_id and rows[:len(previous)] == previous
         start = len(previous) if extend else 0
         if not extend or len(rows) > start:
-            follow = not extend or self.history.yview()[1] >= 1.0
+            follow = not extend or (self.history.yview()[1] >= 1.0
+                                    and not (preserve_reader and self.history.tag_ranges("sel")))
             self.history.configure(state="normal")
             if not extend:
                 self.history.delete("1.0", "end")

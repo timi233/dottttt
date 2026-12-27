@@ -228,6 +228,7 @@ function mountAttachmentPanel() {
   const RECOVER = '这个页面没有原批次的上传记录。请回到原页面继续，或请电脑新建一批；这里不会补传新文件。';
   const STOPPED = '暂时无法核对接收情况，没有自动重试。';
   const DISABLED = '此浏览器无法锁定本次上传，请换一个支持的浏览器。';
+  const PICKER_CHANGED = '附件授权已变更。上次打开的选择未加入，请重新选择。';
   const ui = {};
   for (const name of ['panel', 'count', 'progress', 'status', 'files', 'picker', 'choose', 'cancel', 'upload', 'retry']) {
     ui[name] = document.getElementById('attachment-' + name);
@@ -235,6 +236,7 @@ function mountAttachmentPanel() {
 
   let access = null, rememberedScope = null, files = [], started = false;
   let phase = 'hidden', message = '', paused = false, probe = null, transfer = null;
+  let pendingPicker = null;
   let poll = 0, expiry = 0;
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
   // A failed read keeps only an in-page pointer, never a proof or a field value.
@@ -431,6 +433,7 @@ function mountAttachmentPanel() {
   function clearFiles() {
     files = [];
     started = false;
+    pendingPicker = null;
     ui.picker.value = '';
     ui.files.replaceChildren();
   }
@@ -543,6 +546,7 @@ function mountAttachmentPanel() {
 
   function adopt(view) {
     const changed = rememberedScope !== null && rememberedScope !== view.scope;
+    const pickerChanged = changed && pendingPicker !== null;
     if (changed) { clearFiles(); clearResult(); }
     rememberedScope = view.scope;
     access = view;
@@ -560,6 +564,7 @@ function mountAttachmentPanel() {
       phase = 'unsupported';
     } else {
       phase = files.length ? 'review' : 'idle';
+      if (pickerChanged) message = PICKER_CHANGED;
     }
     render();
     arm();
@@ -603,25 +608,52 @@ function mountAttachmentPanel() {
 
   function select() {
     if (!liveAccess() || started || !['idle', 'review'].includes(phase)) return;
-    ui.picker.click();
+    // Native file results may return after a scoped refresh, an owner
+    // revoke/regrant, or a later chooser. Bind to the exact generation at
+    // opening and use a distinct input so old events cannot borrow a new
+    // selection's ticket. Reading bytes and upload remain explicit.
+    const picker = ui.picker.cloneNode(false);
+    const request = {picker, scope: access.scope};
+    ui.picker.replaceWith(picker);
+    ui.picker = picker;
+    pendingPicker = request;
+    picker.addEventListener('cancel', () => {
+      if (pendingPicker === request) pendingPicker = null;
+    }, {once: true});
+    picker.addEventListener('change', () => acceptSelection(request), {once: true});
+    picker.click();
   }
 
-  ui.picker.addEventListener('change', () => {
-    const picked = ui.picker.files;
-    if (!liveAccess() || started || !['idle', 'review'].includes(phase) || !picked?.length) {
-      ui.picker.value = '';
+  function acceptSelection(request) {
+    const {picker, scope} = request;
+    const picked = picker.files;
+    if (pendingPicker !== request) {
+      picker.value = '';
+      // If a passive refresh has already removed the earlier warning,
+      // explain this discarded chooser on its return. A newer chooser,
+      // upload or selection remains untouched; never move the user's focus.
+      if (ui.picker === picker && pendingPicker === null && liveAccess()
+          && access.scope !== scope && phase === 'idle' && !transfer) {
+        message = PICKER_CHANGED;
+        render();
+      }
+      return;
+    }
+    pendingPicker = null;
+    if (!liveAccess() || access.scope !== scope || started || !['idle', 'review'].includes(phase) || !picked?.length) {
+      picker.value = '';
       return;
     }
     // Check the list length before copying File references. Metadata checks
     // bound all retained originals to expected <= 8, each <= 256 KiB.
     if (picked.length > access.expected - files.length) {
-      ui.picker.value = '';
+      picker.value = '';
       message = '所选文件超过本批次数量，未加入。请减少后重试。';
       render();
       return;
     }
     const chosen = Array.from(picked);
-    ui.picker.value = '';
+    picker.value = '';
     const safeName = name => typeof name === 'string' && name.length >= 1 && name.length <= 255
       && name.trim() === name && /\.(txt|log)$/i.test(name) && !/[:/\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name);
     if (chosen.some(file => !safeName(file.name) || file.size < 1 || file.size > MAX_FILE)) {
@@ -636,7 +668,7 @@ function mountAttachmentPanel() {
     render();
     if (!ui.upload.hidden) ui.upload.focus();
     else ui.choose.focus();
-  });
+  }
 
   function ack(data, count) {
     return liveAccess() && exactFields(data, ACK_FIELDS)

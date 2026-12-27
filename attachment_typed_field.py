@@ -11,7 +11,7 @@ from io import BytesIO
 import json
 import re
 from struct import error as StructError
-from xml.etree.ElementTree import ParseError, fromstring
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipError
 
@@ -30,6 +30,13 @@ class FieldCheck:
 
 class _Layout(ValueError):
     pass
+
+
+class _NonText(_Layout):
+    pass
+
+
+_CELL_TYPES = frozenset(("text", "number", "boolean", "date"))
 
 
 def _quote(value):
@@ -195,28 +202,15 @@ def _text_records(src):
         yield label, text, pos, where
 
 
-def _text_cells_only(raw):
-    # The already-validated, bounded workbook reader produces a literal string
-    # for numeric and boolean cells too ("1" could mean TRUE or the number 1).
-    # It is not a type-preserving field-table dialect. Reject populated cells
-    # of those types, using the SAME immutable bytes, not guessed data formats.
-    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    with ZipFile(BytesIO(raw)) as z:
-        for name in z.namelist():
-            if re.fullmatch(r"xl/worksheets/sheet[1-9][0-9]*\.xml", name):
-                for cell in fromstring(z.read(name)).iter(ns + "c"):
-                    if len(cell) and cell.get("t") not in ("s", "inlineStr"):
-                        raise _Layout
-
-
-def _sheet_records(src, raw):
-    _text_cells_only(raw)
-    # Every sheet with a visible nonblank unit must identify the A/B schema.
-    # An empty sheet/row holds no record. Never pair an arbitrary neighbor.
+def _sheet_records(src):
+    # Each emitted value and its original OOXML type were already checked
+    # together by the bounded source reader. No second ZIP walk or guessed
+    # type from the string representation. Every populated sheet must
+    # identify the same A/B schema and all field names must be text.
     sheets = {}
     for unit in src.units:
         pos = unit.locator
-        if type(pos) is not XlsxCell:
+        if type(pos) is not XlsxCell or unit.cell_type not in _CELL_TYPES:
             raise _Layout
         match = re.fullmatch(r"([AB])([1-9][0-9]{0,6})", pos.address)
         if not match:
@@ -225,44 +219,62 @@ def _sheet_records(src, raw):
         row = rows.setdefault(int(match[2]), {})
         if match[1] in row:
             raise _Layout
-        row[match[1]] = unit.literal
+        row[match[1]] = unit
     for sheet, rows in sheets.items():
         head = rows.get(1, {})
-        if (head.get("A"), head.get("B")) not in (("字段", "值"), ("Field", "Value")):
+        a, b = head.get("A"), head.get("B")
+        if (a is None or b is None or a.cell_type != "text" or b.cell_type != "text"
+                or (a.literal, b.literal) not in (("字段", "值"), ("Field", "Value"))):
             raise _Layout
         for n, row in sorted(rows.items()):
             if n == 1:
                 continue
             key = row.get("A")
-            if key is None or not _KEY.fullmatch(key) or key != key.strip():
+            if (key is None or key.cell_type != "text" or not _KEY.fullmatch(key.literal)
+                    or key.literal != key.literal.strip()):
                 raise _Layout
-            # The pinned reader omits blank cells. A key with a blank value
-            # is an incomplete record; it may NOT be called absent.
-            yield key, row.get("B", ""), XlsxCell(sheet, f"B{n}"), f"工作表 {_quote(sheet)}，字段 A{n} / 值 B{n}"
+            # The reader omits blank cells; a key with blank value is an
+            # incomplete record, not evidence of a missing field.
+            value = row.get("B")
+            yield (key.literal, value.literal if value is not None else "",
+                   XlsxCell(sheet, f"B{n}"), f"工作表 {_quote(sheet)}，字段 A{n} / 值 B{n}",
+                   value.cell_type if value is not None else "text")
 
 
-def _scan_field(field, sources, originals):
+def _typed_label(kind, value):
+    if kind == "boolean":
+        # The reader admits exactly 0 or 1. It cannot mean a numeric amount.
+        return "布尔值（1 = TRUE）" if value == "1" else "布尔值（0 = FALSE）"
+    return {"text": "文本", "number": "数值（未格式化）", "date": "日期（未格式化）"}[kind]
+
+
+def _scan_field(field, sources, *, allow_typed=False):
     issues, confirmed = [], []
     for src in sources:
         word_table = type(src.units[0].locator) is _WordTableCell
         tabular = word_table or src.format == "xlsx"
-        records = (_word_rows(src) if word_table else _sheet_records(src, originals[src.slot - 1][1])
-                   if src.format == "xlsx" else _text_records(src))
+        records = (_sheet_records(src) if src.format == "xlsx" else
+                   ((*record, "text") for record in (_word_rows(src) if word_table else _text_records(src))))
         hits = []
         try:
-            for label, literal, locator, where in records:
+            for label, literal, locator, where, kind in records:
                 if label != field and tabular and not literal:
                     raise _Layout  # unpaired table record; no partial lookup
                 if label == field:
+                    if kind != "text" and not allow_typed:
+                        raise _NonText
                     value = _literal_value(literal, len(literal.encode()) <= 256, comparison=True)
                     # A sheet value has no field separator/padding. Never strip
                     # a meaningful leading/trailing space to manufacture agreement.
                     if value and (not value.isprintable() or tabular and value != literal):
                         value = None
-                    hits.append((value, where, locator))
+                    hits.append((value, where, locator, kind))
+        except _NonText:
+            issues.append(("unsupported", _label(src) + "：目标字段值不是文本；跨格式核对不将数值、日期或布尔值当作文本。"))
+            continue
         except _Layout:
             issues.append(("unsupported", _label(src) + "：格式不支持。"
-                           + ("每张非空工作表须用 A/B 两列文本单元格，首行为「字段 / 值」或「Field / Value」。"
+                           + ("每张非空工作表须用 A/B 两列，字段名为文本，首行为「字段 / 值」或「Field / Value」。"
                               if src.format == "xlsx" else "每张 Word 表须为「字段 / 值」或「Field / Value」两列表。"
                               if word_table else "每个非空行或正文段落都须为「字段：值」。")))
             continue
@@ -273,24 +285,27 @@ def _scan_field(field, sources, originals):
         elif hits[0][0] is None:
             issues.append(("incomplete", _label(src) + f" · {hits[0][1]}：值为空、占位或不符合文字限制。"))
         else:
-            confirmed.append((hits[0][0], _label(src) + " · " + hits[0][1], (src.slot, hits[0][2])))
+            value, where, locator, kind = hits[0]
+            confirmed.append((value, _label(src) + " · " + where, (src.slot, locator), kind))
     return issues, confirmed
 
 
-def verify_typed_field_selection(field, sources, originals, value, positions):
+def verify_typed_field_selection(field, sources, value, positions):
     """Use only the caller's full, independently repacked batch after consent.
 
     A matching value in a different cell/paragraph is not evidence, even
     where the selected field happens to contain that same value elsewhere.
     Never substitute the offline result for an incomplete model selection.
     """
-    issues, confirmed = _scan_field(field, sources, originals)
-    if (issues or not confirmed or any(v != value for v, _, _ in confirmed)
-            or positions != {key for _, _, key in confirmed}):
+    # Model claims carry no typed value contract. Only the original text
+    # target can cross this gate; typed comparisons are offline-only.
+    issues, confirmed = _scan_field(field, sources)
+    if (issues or not confirmed or any(v != value for v, _, _, _ in confirmed)
+            or positions != {key for _, _, key, _ in confirmed}):
         return None
     return (f"逐份核对了 {len(confirmed)} 份原件的字段「{field}」。"
             f"原文记录的值为「{confirmed[0][0]}」。仅核对该完整字段，不判断记录是否属实。\n"
-            + "\n".join(where for _, where, _ in confirmed))
+            + "\n".join(where for _, where, _, _ in confirmed))
 
 
 def check_typed_field(field, originals, *, sealed_manifest):
@@ -305,19 +320,32 @@ def check_typed_field(field, originals, *, sealed_manifest):
         prefix = f"附件 {e.slot}" if type(e.slot) is int else "这批附件"
         return FieldCheck("unsupported", prefix + " 无法完整读取为受支持的可见原文，未给出部分结果。")
 
-    issues, confirmed = _scan_field(field, sources, originals)
+    workbooks_only = all(src.format == "xlsx" for src in sources)
+    issues, confirmed = _scan_field(field, sources, allow_typed=workbooks_only)
     if issues:
         # Private values from other originals cannot appear beside an incomplete
         # batch. Keep all missing/ambiguous slots actionable without ranking them.
         kinds = {k for k,_ in issues}
         return FieldCheck(next(iter(kinds)) if len(kinds) == 1 else "incomplete",
                           "未完成整批字段核对，不显示部分值。\n" + "\n".join(s for _,s in issues))
-    values = {v for v,_,_ in confirmed}
+    # Compare raw typed tokens only within the workbook-only owner action.
+    # 1, 1.0 and a boolean encoded as 1 are not the same raw typed record.
+    if any(kind != "text" for _, _, _, kind in confirmed):
+        consistent = len({(kind, value) for value, _, _, kind in confirmed}) == 1
+        head = (f"已逐份核对字段「{field}」：{len(sources)} 份原件的原始类型与字面值一致。"
+                if consistent else f"字段「{field}」的原始类型或字面值不同，未选择其中任何一份作为答案。")
+        rows = [f"{loc}：{_quote(val)}〔原始单元格类型：{_typed_label(kind, val)}〕"
+                for val, loc, _, kind in confirmed]
+        return FieldCheck("agreement" if consistent else "different", "\n".join([
+            head, *rows,
+            "仅比较原始单元格类型与字面值，不判断数值等价，不转换单位或格式，不判断实际情况。未调用模型。",
+        ]))
+    values = {v for v,_,_,_ in confirmed}
     if len(values) == 1:
         status = "agreement"
         head = f"已逐份核对字段「{field}」：{len(sources)} 份原件均记录为 {_quote(confirmed[0][0])}。"
     else:
         status = "different"
         head = f"字段「{field}」记录的值不同，未选择其中任何一份作为答案。"
-    rows = [f"{loc}：{_quote(val)}" for val, loc,_ in confirmed]
+    rows = [f"{loc}：{_quote(val)}" for val, loc,_,_ in confirmed]
     return FieldCheck(status, "\n".join([head, *rows, "仅比较所选原件中这个完整字段的字面值，不判断实际情况。未调用模型。"]))

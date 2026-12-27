@@ -1051,6 +1051,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
             return f'<c r="{col}{r}" t="inlineStr"><is><t>{value}</t></is></c>'
         table = ('<row r="1">'+c('A',1,'字段')+c('B',1,'值')+'</row><row r="2">'
                  +c('A',2,'交接编号')+c('B',2,'Hazel-63')+'</row>')
+        if mode == "typed-sibling":
+            from test_attachment_typed_field import typed_row
+            table += typed_row(5, "点验数量", "n", "932.4") + typed_row(8, "启用", "b", "1")
         if mode == "word-table":
             from test_word_table_offline_field import stock_table
             word_raw = stock_table((("字段","值"),("地区","水桥"),("交接编号","Hazel-63")))
@@ -1131,6 +1134,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                     for needle in ("3 份原件均记录为", "Hazel-63",line,word_location,"字段 A2 / 值 B2"):
                         self.assertIn(needle,text)
                     self.assertNotIn("月末",text)
+                    if mode == "typed-sibling":
+                        self.assertNotIn("932.4", text)
+                        self.assertNotIn("点验数量", text)
                     self.assertIn("不判断实际情况",text)
                     app.toggle_attachment_history()
                     self.assertNotIn("Hazel-63",app.attachment_card.get("1.0","end-1c"))
@@ -1196,6 +1202,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
     def test_offline_field_action_with_windows_bom_crlf_source(self):
         self.check_offline_field_action("windows-text")
 
+    def test_offline_field_action_with_unrelated_typed_workbook_records(self):
+        self.check_offline_field_action("typed-sibling")
+
     def test_local_field_action_default_word_table_without_model(self):
         from test_word_table_offline_field import DOCX_AVAILABLE
         if not DOCX_AVAILABLE:
@@ -1212,7 +1221,7 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         self.check_offline_field_action("stale")
 
     def check_workbooks_alone(self, n, mode):
-        from test_attachment_typed_field import cols
+        from test_attachment_typed_field import cols, typed_row
         from tkinter import Text
         prefs = LocalModelPreferences(self.folder)
         prefs.save(None, checked=prefs.load(), confirmed=True)
@@ -1223,7 +1232,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
         for index in range(n):
             label = "备用编号" if mode == "missing" and index == n-1 else field
             val = "Coral-208" if mode == "different" and index == n-1 else value
-            table = head + cols(index+3, label, val)
+            if mode == "typed-different":
+                field_value = "1"
+                table = head + (typed_row(index+3, field, ("n", "b")[index], field_value)
+                                if index < 2 else cols(index+3, field, field_value))
+            else:
+                table = head + cols(index+3, label, val)
             other = head + cols(22,field,val) if mode == "duplicate" and index == n-1 else None
             body = packed(parts(sheet(table), secondary=sheet(other) if other else None))
             # Eight physical receipts may share one basename; never collapse
@@ -1271,6 +1285,12 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
                 self.assertIn(f'附件 {n} · "交接表.xlsx"',text)
                 self.assertIn("未找到" if mode=="missing" else "出现 2 次",text)
                 self.assertNotIn(value,text)
+            elif mode == "typed-different":
+                self.assertIn("原始类型或字面值不同", text)
+                self.assertIn("不判断数值等价", text)
+                for i, label in enumerate(("数值（未格式化）", "布尔值（1 = TRUE）", "文本"), 1):
+                    self.assertIn(f'附件 {i} · "交接表.xlsx" · 工作表 "项目"，字段 A{i+2} / 值 B{i+2}："1"'
+                                  f'〔原始单元格类型：{label}〕', text)
             else:
                 self.assertIn(f"{n} 份原件均记录为" if mode=="agreement" else "未选择",text)
                 for i in range(n):
@@ -1308,6 +1328,9 @@ class ProductAttachmentMixedOrdinaryUnix(unittest.TestCase):
 
     def test_workbooks_only_two_different_values_no_winner(self):
         self.check_workbooks_alone(2,"different")
+
+    def test_workbooks_only_text_boolean_number_distinct_without_model(self):
+        self.check_workbooks_alone(3, "typed-different")
 
     def test_workbooks_only_missing_last_slot_no_partial(self):
         self.check_workbooks_alone(3,"missing")

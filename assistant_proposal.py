@@ -82,6 +82,13 @@ OTHER_TZ = re.compile(r"(?:北京|上海|济南|伦敦|东京|纽约|洛杉矶|�
                       r"时区|[东西][一二三四五六七八九十0-9]+区|GMT|UTC|PST|EST|CST|Z(?=\s|$)", re.I)
 UNCERTAIN_SUFFIX = ("左右", "前", "后", "之前", "之后", "以前", "以后", "多", "或", "还是", "~", "～", "-", "－", ":", "：")
 SEP = " \t,，;；：:"
+# Only the existing daily/single-weekday rule shapes. Explicit clock +
+# direct reminder prefix; no durations, ranges, start/end dates or conditions.
+RULE_CADENCE = re.compile(r"每\s*(?:天|日|(?:周|星期)(?P<weekday>[一二三四五六日天]))")
+RULE_TASK_CONSTRAINT = re.compile(
+    r"[,，;；。！？!?]|(?:节假日|假期|周末|工作日).*(?:除外|不提醒|跳过)|"
+    r"(?:直到|截止|开始|除外|不提醒|跳过|改为|仅在|只在|每逢|到期|时区|为期|持续|仅限|限于|只到|总共|一共)"
+)
 PREVIEW_CADENCE = re.compile(
     rf"预览\s*(?P<cadence>每周一(?:到|至)周五|每周[一二三四五六日天]|每天|每日|"
     rf"(?P<monthly>每个?月)\s*(?:的?最后一天|(?P<month_day>{DIGIT}{{1,2}})[日号]))\s*"
@@ -172,6 +179,29 @@ def _time_tail(raw):
     return tail, None
 
 
+def _clock_values(clock, colon, period, implied=""):
+    try:
+        hour = _number(clock[1])
+        minute_part = clock[2] if colon else (clock[2] or "").removesuffix("分")
+        special = {"": 0, "半": 30, "整": 0, "一刻": 15, "三刻": 45, "一刻钟": 15, "三刻钟": 45}
+        minutes = special[minute_part] if minute_part in special else _number(minute_part)
+        if not (0 <= hour <= 23 and 0 <= minutes <= 59):
+            return None, None, "clock_invalid"
+        if period:
+            if ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
+                    or (period == "中午" and hour == 1)):
+                hour += 12
+            for label in {period, implied} - {""}:
+                lo, hi = PERIODS[label]
+                if not lo <= hour < hi:
+                    return None, None, "clock_invalid"
+        elif not colon and 1 <= hour <= 12:
+            return None, None, "clock_ambiguous"
+    except (KeyError, ValueError, OverflowError):
+        return None, None, "clock_invalid"
+    return hour, minutes, None
+
+
 def _time_prefix(text, now, tz):
     """Return (UTC timestamp, remaining text, clarification reason)."""
     text = re.sub(r"^在\s*", "", text.strip(SEP))
@@ -215,25 +245,12 @@ def _time_prefix(text, now, tz):
     tail, reason = _time_tail(rest[clock.end():])
     if reason:
         return None, tail, reason
+    hour, minutes, reason = _clock_values(clock, colon, period, implied)
+    if reason:
+        return None, tail, reason
     try:
-        hour = _number(clock[1])
-        minute_part = clock[2] if colon else (clock[2] or "").removesuffix("分")
-        special = {"": 0, "半": 30, "整": 0, "一刻": 15, "三刻": 45, "一刻钟": 15, "三刻钟": 45}
-        minutes = special[minute_part] if minute_part in special else _number(minute_part)
-        if not (0 <= hour <= 23 and 0 <= minutes <= 59):
-            return None, tail, "clock_invalid"
-        if period:
-            if ((period in {"下午", "傍晚", "晚上"} and 1 <= hour < 12)
-                    or (period == "中午" and hour == 1)):
-                hour += 12
-            for label in {period, implied} - {""}:
-                lo, hi = PERIODS[label]
-                if not lo <= hour < hi:
-                    return None, tail, "clock_invalid"
-        elif not colon and 1 <= hour <= 12:
-            return None, tail, "clock_ambiguous"
         due = _unique_local(datetime.combine(day, time(hour, minutes)), tz)
-    except (KeyError, ValueError, OverflowError):
+    except (ValueError, OverflowError):
         return None, tail, "clock_invalid"
     if due is None:
         return None, tail, "local_clock_gap_or_fold"
@@ -244,6 +261,75 @@ def _time_prefix(text, now, tz):
 
 def _clarify(kind, reason):
     return {"status": "clarify", "kind": kind, "reason": reason, "message": REASONS[reason]}
+
+
+def _rule_zone(tz):
+    """Concrete scheduler zone identity, never a guessed region or offset."""
+    if isinstance(tz, ZoneInfo):
+        key = tz.key
+        if (isinstance(key, str) and 0 < len(key) <= 64 and
+                re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", key)):
+            return key
+    elif isinstance(tz, timezone):
+        offset = tz.utcoffset(None)
+        if offset is not None and offset.total_seconds() % 60 == 0:
+            minutes = int(offset.total_seconds()) // 60
+            if minutes == 0:
+                return "UTC"
+            if abs(minutes) <= 14 * 60:
+                return f"UTC{'+' if minutes > 0 else '-'}{abs(minutes)//60:02d}:{abs(minutes)%60:02d}"
+    return None
+
+
+def _recurring_rule_preview(text, tz):
+    """Read-only handoff into the existing rule form, not a proposal or grant."""
+    reminder = REMINDER.match(text)
+    rest = text[reminder.end():].strip(SEP) if reminder else text
+    cadence = RULE_CADENCE.match(rest)
+    if not cadence:
+        return None
+    rest = rest[cadence.end():].lstrip()
+    period = PERIOD.match(rest)
+    if period:
+        rest = rest[period.end():].lstrip()
+    colon = COLON.match(rest)
+    clock = colon or O_CLOCK.match(rest)
+    if not clock:
+        return None
+    tail, reason = _time_tail(rest[clock.end():])
+    if reason:
+        return _clarify("reminder", reason)
+    if not reminder:
+        marker = REMINDER.match(tail)
+        if not marker:
+            return None
+        tail = tail[marker.end():].strip(SEP)
+    # Never quietly strip unsupported scope qualifiers from user text, or
+    # turn a compound instruction into one indefinitely repeated rule.
+    if (not tail or len(tail) > 160 or not tail.isprintable()
+            or any(pattern.search(tail) for pattern in (
+                REMINDER, FOLLOWUP, OTHER_TZ, RECURRENCE, CADENCE_CLAUSE,
+                QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE,
+                RULE_TASK_CONSTRAINT))):
+        return None
+    hour, minute, reason = _clock_values(clock, colon, period[0] if period else "")
+    if reason:
+        return _clarify("reminder", reason)
+    zone = _rule_zone(tz)
+    if zone is None:
+        return _clarify("reminder", "timezone_not_supported")
+    weekday = WEEKDAY.index(cadence["weekday"].replace("天", "日")) if cadence["weekday"] else None
+    when = f"{hour:02d}:{minute:02d}"
+    name = "每天" if weekday is None else "每周" + WEEKDAY[weekday]
+    # No next instant promise: activation and the actual service clock
+    # determine the first valid occurrence. DST semantics are those of the
+    # existing explicitly enabled rule, not one-off date preview semantics.
+    detail = ("固定偏移不随夏令时变化。" if isinstance(tz, timezone) else
+              "夏令时不存在的当地时刻跳过，重复时刻采用第一次。")
+    return {"status": "clarify", "kind": "reminder", "reason": "recurrence_rule_preview",
+            "recurring_preview": {"text": tail, "zone": zone, "minute": when, "weekday": weekday},
+            "message": f"未安排提醒。周期提醒预览：{name} {when}（{zone}）· {tail}。"
+                       + detail + "请在「周期提醒」核对并启用；仅在当前服务运行期间有效，重启需手动启用。"}
 
 
 def _recurrence_date_preview(text, now, tz):
@@ -378,6 +464,10 @@ def propose(text, *, now, tz):
     kind = "followup" if head else "reminder"
     if head or REMINDER.search(clean):
         if any(rule.search(clean) for rule in (RECURRENCE, CADENCE_CLAUSE, QUALIFIED_CADENCE, MEASURED_CADENCE_CLAUSE, EN_CADENCE_CLAUSE)):
+            if not head and not OTHER_TZ.search(clean):
+                preview = _recurring_rule_preview(clean, tz)
+                if preview is not None:
+                    return preview
             return _clarify(kind, "recurring_not_supported")
         if OTHER_TZ.search(clean):
             return _clarify(kind, "timezone_not_supported")

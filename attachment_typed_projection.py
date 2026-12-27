@@ -215,7 +215,7 @@ def project_typed_reply(question_utf8, originals, raw_reply, *, sealed_manifest,
             # owner-specified field, one answer claim and a complete proof
             # using the offline field reader can cross the agreement gate.
             _check(status == "answer" and len(selections) == 1)
-            agreed = verify_typed_field_selection(owner_scope.field, sources, originals, selections[0][0], cited)
+            agreed = verify_typed_field_selection(owner_scope.field, sources, selections[0][0], cited)
             _check(agreed is not None)
             return TypedProjection("literal_field_agreement", "\n".join([agreed, *quotes]), scope, tuple(groups))
         # A matching value in a cell/paragraph cannot establish which entity,

@@ -208,6 +208,38 @@ class TypedProjectionTest(unittest.TestCase):
         self.assertEqual(broad.kind, "source_excerpts")
         self.assertIn("不能据此作答", broad.owner_text)
 
+    def test_typed_siblings_allow_only_the_exact_text_target(self):
+        from test_attachment_typed_field import cols, typed_row
+        key, value = "Pass count code", "1"
+        q = f'What is "{key}" in the attachments?'.encode()
+        header = cols(1, "Field", "Value")
+        sheet_rows = header + typed_row(3, "Spare count", "b", "1")
+        def excel(target_row):
+            return row("test.xlsx", packed(parts(sheet(sheet_rows + target_row))))
+        text, docx = row("test.txt", f"{key}: {value}".encode()), row("test.docx", document(f"{key}: {value}"))
+        def show(workbook, address="B7"):
+            rows = (text, docx, workbook)
+            raw = reply(claim(value, (1, line(1)), (2, word(1)), (3, cell(addr=address))))
+            return project_typed_reply(q, rows, raw, sealed_manifest=pins(rows), question_sha256=sha256(q).hexdigest())
+        normal = excel(cols(7, key, value) + typed_row(9, "Other", "n", "514.2"))
+        ok = show(normal)
+        self.assertEqual(ok.kind, "literal_field_agreement")
+        self.assertIn("字段 A7 / 值 B7", ok.owner_text)
+        self.assertNotIn("Spare count", ok.owner_text)
+        self.assertNotIn("514.2", ok.owner_text)
+        for card in (show(normal, "B3"),
+                     show(excel(typed_row(7, key, "b", "1"))),
+                     show(excel(typed_row(7, key, "n", "1"))),
+                     show(excel(cols(7, key, value) + typed_row(9, key, "n", "1")))):
+            self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+        # Even an all-Excel exact candidate does not carry a typed claim.
+        # The typed comparison capability is solely the offline owner action.
+        numeric = (excel(typed_row(7, key, "n", "1")),) * 2
+        proposed = reply(claim(value, (1, cell(addr="B7")), (2, cell(addr="B7"))))
+        card = project_typed_reply(q, numeric, proposed, sealed_manifest=pins(numeric),
+                                   question_sha256=sha256(q).hexdigest())
+        self.assertEqual((card.kind, card.receipt()["groups"]), ("unavailable", []))
+
     def test_exact_field_anchors_only_complete_rhs_not_matching_key_or_neighbor(self):
         from test_attachment_typed_field import cols
         key, value = "印章 槐木 型号", "槐木"
