@@ -4,6 +4,7 @@ Run with a native display and isolated loopback: python -B -m unittest -v
 evidence.desktop.test_ordinary_memory_native
 Fault injection only delays or discards completed real HTTP responses.
 """
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
@@ -383,6 +384,13 @@ class OrdinaryMemoryNative(unittest.TestCase):
                 expected = ([{**target, "text": later}] if later is not None else []) + [
                     {**sibling, "text": KEEP} if sibling_only else sibling]
                 detail = later if later is not None else "请选择一条记忆，再编辑或删除。"
+                visible = [row["text"] for row in expected]
+                if later == OLD:
+                    # Returning to the original body makes two distinct records
+                    # visually identical without the R116 display ordinals.
+                    visible = [f"同文记忆 2 / 2    {OLD}", f"同文记忆 1 / 2    {OLD}"]
+                    saved_clock = datetime.fromisoformat(target["created_at"].replace("Z", "+00:00")).astimezone().isoformat(sep=" ")
+                    detail = f"同文记忆 2 / 2 · 保存于 {saved_clock}\n\n{OLD}"
                 committed, release, next_poll, resume_poll = (Event() for _ in range(4))
                 stage, posts = ["edit"], []
                 def held(api, path, data=None):
@@ -413,7 +421,9 @@ class OrdinaryMemoryNative(unittest.TestCase):
                         stage[0] = "observe"
                     elif stage[0] == "observe" and "snapshot" not in app.active:
                         self.assertEqual(app.snapshot["memory"], expected)
-                        self.pane(app, [row["text"] for row in expected], detail=detail)
+                        self.pane(app, visible, detail=detail)
+                        if later == OLD:
+                            self.assertEqual(app.selected_record("memory")["id"], target["id"])
                         release.set()
                         stage[0] = "late"
                     elif stage[0] == "late" and next_poll.is_set():
@@ -421,7 +431,9 @@ class OrdinaryMemoryNative(unittest.TestCase):
                         # edit must not overwrite the newer visible value/deletion.
                         try:
                             self.assertEqual(app.snapshot["memory"], expected)
-                            self.pane(app, [row["text"] for row in expected], detail=detail)
+                            self.pane(app, visible, detail=detail)
+                            if later == OLD:
+                                self.assertEqual(app.selected_record("memory")["id"], target["id"])
                             if sibling_only:
                                 self.assertEqual(app.status.get(), "记忆已更新。")
                             else:
