@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,13 @@ import unix_launcher
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY"), "private X11 fixture required")
 class FirstRunHeader(unittest.TestCase):
     def test_compact_high_dpi_first_run_readiness_entry(self):
+        # Tk's X11 scaling and named-font metrics can outlive this root in
+        # a suite that shares a process. Set the synthetic DPI only in a child.
+        r = subprocess.run([sys.executable, "-B", "-m", "test_native_first_run_header", "--fixture"],
+                           capture_output=True, text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def check_compact_high_dpi_first_run_readiness_entry(self):
         db = Path(self.enterContext(TemporaryDirectory())).resolve() / "new.sqlite"
         initialize = unix_launcher._initialize_tk
         def large_text(*args):
@@ -71,3 +79,9 @@ class FirstRunHeader(unittest.TestCase):
         with (patch.object(unix_launcher, "_initialize_tk", large_text),
               patch.object(AssistantAPI, "request", observe)):
             native.OrdinaryMemoryNative().run_app(db, exercise, discard_verified_text=True)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--fixture"]:
+    case = FirstRunHeader("check_compact_high_dpi_first_run_readiness_entry")
+    outcome = unittest.TextTestRunner(verbosity=2).run(case)
+    raise SystemExit(0 if outcome.wasSuccessful() and not outcome.skipped else 1)

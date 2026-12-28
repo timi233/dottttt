@@ -4,11 +4,14 @@
 
 ## 当前候选：能否交付
 
-**不能正式交付。** 最近一次已核实的托管证据只属于 [R104/R105 的 `b198fc0`](https://github.com/timi233/dottttt/commit/b198fc098c36c3379c11c599de4e67c4e9dd90af)；不把某个子任务通过算作整个平台通过。换提交或安装包后，必须重新标明证据适用范围。
+**不能正式交付。** 最近一次已核实的托管证据只属于 [R107 的 `910c5e4`](https://github.com/timi233/dottttt/commit/910c5e45535ceb472615b285934a2a6c1900e619)；不把某个子任务通过算作整个平台通过。换提交或安装包后，必须重新标明证据适用范围。
 
-- **Windows：安装通过，整个工作流未通过。** [已安装应用](https://github.com/timi233/dottttt/actions/runs/52301783110/job/161750211513)及 Edge 手机页面组 34/34 通过，此前丢回执用例这次通过，原因仍未证实。[源码回归](https://github.com/timi233/dottttt/actions/runs/52301783110/job/161750211100)共 2855 项，其中 1050 项按环境跳过、零失败；随后旧首写候选因源码变化拒绝运行。不改校验基线来取得绿灯。
-- **Ubuntu、Arch：托管开发包安装通过。** [Ubuntu amd64](https://github.com/timi233/dottttt/actions/runs/52301783097/job/161750210984) 和 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/52301783097/job/161750211345)各通过 181/181 项原生专项。不是面向用户发行的安装包。
-- **macOS：本提交没有原生验收结果。** [源码](https://github.com/timi233/dottttt/actions/runs/52301783125/job/161763413770)和[冻结应用](https://github.com/timi233/dottttt/actions/runs/52301783204/job/161763399745)首次及补验共四个任务均未分配 runner，约 15 分钟后取消，未执行测试；未分配的具体原因未知。不能据此断言产品失败，也不能沿用前一提交的通过结果。
+- **Windows：安装通过，整个工作流未通过。** [已安装应用](https://github.com/timi233/dottttt/actions/runs/52315162569/job/161795424055)及 Edge 手机页面组 34/34、键盘 32/32 通过。[源码回归](https://github.com/timi233/dottttt/actions/runs/52315162569/job/161795423534)共 2863 项，1055 项按环境跳过，1 项工作台测试夹具初始化错误；旧首写候选仍因源码变化拒绝运行。不改校验基线来取得绿灯。
+- **Ubuntu、Arch：实际开发包安装与重放通过，原生专项未全过。** [Ubuntu amd64](https://github.com/timi233/dottttt/actions/runs/52315162573/job/161795423617) 和 [Arch x86_64](https://github.com/timi233/dottttt/actions/runs/52315162573/job/161795423980)各 181/183 项，均有实际界面布局失败。[Ubuntu 源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795423648) 2701 项、335 跳过、8 失败与 1 错误；[Arch 源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795422879) 2701 项、397 跳过、10 失败与 1 错误。不是面向用户发行的安装包。
+- **macOS：普通冻结应用已实际运行，归档验收未通过。** [冻结应用](https://github.com/timi233/dottttt/actions/runs/52315162496/job/161795423373) 原生 Aqua Tk 穿越三个独立进程，包内容摘要 `173058fb8774e8580239266e1b49a5b1bce226d872c5b9b56de096f628b674ac` 不变；独立源码持有句柄读写 4/4，真实目录选择测试仍拒绝（rc=22，posted=0）。[源码](https://github.com/timi233/dottttt/actions/runs/52315162555/job/161795423479) 被取消，无本提交完整源码证据。不能把开发包当作签名发行。
+
+
+R108 修复 R107 的高 DPI 回归：单行紧凑顶栏保留文字和键盘菜单，不挤占会话；首次启动的真实 144 DPI 夹具改为独立子进程，实测父显示器缩放及尺寸不变。周期提醒按钮按真实请求宽度排布，Word 保存按钮在紧凑 X11 窗口保留完整文字及高度。旧工作台夹具补齐真实构造器已有的 Excel 可用性字段。合并候选的私有非 root CJK Tk 定向 11/11，新增 144 DPI 周期提醒与扩展 Word 尺寸回归 2/2（周期测试独立子进程内两项原断言均通过）。这些是本地定向结果；整套托管 CI 与真实目标机仍是独立门槛。
 
 | 待放行项 | 执行前必须具备 | 验收人员从实际入口应看到什么 |
 | --- | --- | --- |

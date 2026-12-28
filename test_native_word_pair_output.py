@@ -378,7 +378,9 @@ class NativePairedWord(TestCase):
                     theme = style.theme_use()
                     scaling = float(root.tk.call("tk", "scaling"))
                     try:
-                        for scale in dict.fromkeys((scaling, max(1.7, scaling))):
+                        # 144 DPI (2 px/pt) squeezed the second save action
+                        # below the 700x500 clam viewport on a real CJK Tk.
+                        for scale in dict.fromkeys((scaling, max(1.7, scaling), max(2.0, scaling))):
                             root.tk.call("tk", "scaling", scale)
                             for face, original_size in zip(fonts, sizes):
                                 face.configure(size=original_size)

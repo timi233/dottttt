@@ -127,6 +127,7 @@ class DesktopTest(unittest.TestCase):
 
     def test_unchanged_output_does_not_replace_widget_on_refresh(self):
         pane = object.__new__(desktop.Desktop)
+        pane.xlsx_available = False  # Match a real Desktop before file types are advertised.
         pane.output, pane.selected, pane._painted_output = MagicMock(), "a" * 32, None
         task = {"state": "complete", "instruction": "核对合成原件", "result": {
             "mode": "literal-fields", "text": "第一处原文", "files": [],
