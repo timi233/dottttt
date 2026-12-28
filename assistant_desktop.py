@@ -70,6 +70,17 @@ class ChatAttachmentBatch:
 
 
 @dataclass(frozen=True, repr=False)
+class _ChatUploadProgress:
+    thread: str
+    request_id: str
+    attempt_id: str
+    epoch: str | None
+    task_id: str
+    received: int
+    expected: int
+
+
+@dataclass(frozen=True, repr=False)
 class ChatAttachmentResume:
     thread_id: str
     task_id: str
@@ -229,7 +240,7 @@ def _relation_word_intent_matches(instruction, names):
     return plan is not None and plan.expected_count == len(names) and _comparison_names(names)
 
 
-def submit_chat_attachments(api, batch, verified_receipt):
+def submit_chat_attachments(api, batch, verified_receipt, *, on_progress=None):
     """Retry against the same origin with the same manifest, bytes and IDs."""
     expected = len(batch.files)
     manifest = [item.manifest for item in batch.files]
@@ -250,14 +261,16 @@ def submit_chat_attachments(api, batch, verified_receipt):
                         or _confirmed_chat_prefix(doc, task_id, batch.instruction, batch.request_id,
                                                   manifest) != row.received):
                     raise ClientError("未能核对原任务的已收附件。没有继续发送文件。")
+                _notify_chat_upload(on_progress,doc,task_id,row.received,expected)
                 return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest,
                                                 batch.files[row.received:], thread_id=batch.thread_id,
-                                                first=row.received)
+                                                first=row.received,on_progress=on_progress)
         # A previously uncertain final receipt may already have sealed the
         # batch. Accept only a read from the correct thread and a full proof.
         doc = _read_final_chat_receipt(api, batch.thread_id, task_id)
         if (_confirmed_chat_prefix(doc, task_id, batch.instruction, batch.request_id, manifest) == expected
                 and type(doc.get("state")) is str and doc["state"] in _ATTACH_STATES and doc["state"] != "collecting"):
+            _notify_chat_upload(on_progress,doc,task_id,expected,expected)
             return task_id, doc["state"]
         raise ClientError("找不到可核对的原任务收件记录。没有重建任务或重发文件。")
     doc = api.request(thread_path(batch.thread_id) + "/attachment-batches", {
@@ -270,7 +283,7 @@ def submit_chat_attachments(api, batch, verified_receipt):
         raise ClientError("未能核对附件任务与原会话的关系。没有继续发送文件。")
     verified_receipt[:] = [task_id]
     return _upload_chat_attachments(api, task_id, batch.instruction, batch.request_id, manifest, batch.files,
-                                    thread_id=batch.thread_id)
+                                    thread_id=batch.thread_id,on_progress=on_progress)
 
 
 def attachment_history_rows(payload):
@@ -619,6 +632,97 @@ class _AttachmentDetail:
         return tuple(sorted(self.tables + self.cells + self.comparisons, key=lambda c: c.slot))
 
 
+def _read_attachment_receipt(api,thread,task,state,epoch):
+    """Read the selected sealed task's ordered registration metadata only.
+
+    A ready receipt is not an independent reread of file contents, nor does
+    it prove any particular file completed analysis. Keep every existing
+    result and source gate separate, including terminal failures.
+    """
+    issue="未能核对原会话及所选批次的登记收件记录，未显示原件收件清单。"
+    if (state not in ("complete","failed") or not _history_identity(thread)
+            or not _history_identity(task) or not _history_identity(epoch)):
+        raise ClientError(issue)
+    route=thread_path(thread)
+    def linked():
+        return (task,state) in attachment_history_rows(api.request(route+"/task-links"))
+    if not linked():
+        raise ClientError(issue)
+    doc=api.task(task)
+    if (type(doc) is not dict or doc.get("batch_id")!=task or doc.get("state")!=state
+            or "source" in doc or "inline_collecting" in doc):
+        raise ClientError(issue)
+    files,expected,result=doc.get("files"),doc.get("expected"),doc.get("result")
+    if (type(expected) is not int or not 1<=expected<=ATTACHMENT_LIMIT
+            or type(doc.get("ready")) is not int or doc["ready"]!=expected
+            or type(files) is not list or len(files)!=expected):
+        raise ClientError(issue)
+    manifest=[]
+    rid=None
+    for i,item in enumerate(files):
+        if (type(item) is not dict or item.keys()!={"event_id","filename","sha256","status"}
+                or item["status"]!="ready"):
+            raise ClientError(issue)
+        event,name,digest=item["event_id"],item["filename"],item["sha256"]
+        if (type(event) is not str or not re.fullmatch(r"[a-f0-9]{32}:[0-7]",event)
+                or event[33:]!=str(i) or rid is not None and event[:32]!=rid
+                or type(name) is not str or not 1<=len(name)<=255 or _unsafe(name) or "\t" in name
+                or type(digest) is not str or not re.fullmatch(r"[a-f0-9]{64}",digest)):
+            raise ClientError(issue)
+        try:
+            _filename(name)
+        except ValueError:
+            raise ClientError(issue) from None
+        rid=event[:32]
+        manifest.append({"filename":name,"sha256":digest})
+    if state=="failed":
+        if result is not None:
+            raise ClientError(issue)
+        disposition="任务未完成，未发布可核对结果；不能从收件记录推断逐份处理是否完成。"
+        slot_report="无已发布结论"
+    else:
+        if (doc.get("error") is not None or type(result) is not dict
+                or not _same_relation_json(manifest,result.get("files"))
+                or result.get("mode") not in ("attachment-withheld","offline","literal-fields")
+                or type(result.get("text")) is not str or not result["text"]
+                or len(result["text"])>64000):
+            raise ClientError(issue)
+        mode,answer=result["mode"],result["text"]
+        if mode=="attachment-withheld":
+            disposition="任务未发布可核对结论；不能从收件记录推断逐份分析是否完成。"
+            slot_report="无已发布结论"
+        elif mode=="offline":
+            prefix=(f"离线核对（非模型分析）：已读取并校验全部 {expected} 个附件。"
+                    "以下是逐份摘要信息与原文节选，不是对任务指令的推理回答。")
+            if (answer.startswith(prefix+"\n\n")
+                    and all(Path(f["filename"]).suffix.lower() in EXTENSIONS for f in manifest)):
+                disposition="原处理报告为逐份原文节选（不是任务推理回答）；不是本次重新读取原件。"
+                slot_report="原报告有逐份节选"
+            elif answer.startswith(f"{expected} 份附件均无可供分析的正文，无法据此回答。"):
+                disposition="原处理报告标明无可供分析的正文，未给出结论。"
+                slot_report="原报告无可分析正文"
+            else:
+                disposition="已有离线核对报告；逐份是否命中以原结果为准，不从收件状态推断处理。"
+                slot_report="逐份范围见原报告"
+        elif incomplete_field_listing_label(result):
+            disposition="已有部分原文字段核对；未完成全部字段请求，以原结果为准。"
+            slot_report="逐份范围见原报告"
+        else:
+            disposition="已有原文核对报告；逐项完成范围以原结果为准，不从收件状态推断处理。"
+            slot_report="逐份范围见原报告"
+    # A service restart (even onto a copy with the same task IDs) or a
+    # moved/removed link cannot publish the earlier registration snapshot.
+    head=api.request(route+"/history-head")
+    if (type(head) is not dict or head.get("thread_id")!=thread or head.get("epoch")!=epoch
+            or not linked()):
+        raise ClientError(issue)
+    return (f"登记收件 {expected}/{expected} · 收件不等于已分析。\n"
+            f"{disposition}\n"
+            f"原任务 {task} · 本次读取登记清单，未重新读取原件。\n\n"+
+            "\n\n".join(f"附件 {i} · {row['filename']}\n登记状态：已收件 · 报告：{slot_report}\nSHA-256：{row['sha256']}"
+                         for i,row in enumerate(manifest,1)))
+
+
 def _read_attachment_detail(api, thread, task):
     """Two metadata GETs; never read document bytes merely to show a card."""
     issue = "未能核对原会话、已完成结果和有序原件清单，未显示结果。"
@@ -870,7 +974,25 @@ def _confirmed_chat_prefix(doc, task_id, instruction, request_id, manifest):
     return ready
 
 
-def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, thread_id, first=0):
+def _notify_chat_upload(callback,doc,task_id,ready,expected):
+    # Called only after the existing exact ordered-prefix validation.
+    # A progress observation is neither a new read nor permission to skip,
+    # replay or change a write. Invalid status must not paint a receipt.
+    if callback is None or "source" in doc:
+        return
+    state=doc.get("state")
+    if (ready<expected and state=="collecting" and doc.get("inline_collecting") is True
+            or ready==expected and state in ("queued","running","complete","failed")
+            and "inline_collecting" not in doc):
+        try:
+            callback(task_id,ready)
+        except Exception:
+            # A view observation must never interrupt the underlying upload.
+            pass
+
+
+def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, files, *, thread_id, first=0,
+                             on_progress=None):
     expected = len(manifest)
     for index, item in enumerate(files, first):
         try:
@@ -889,6 +1011,7 @@ def _upload_chat_attachments(api, task_id, instruction, request_id, manifest, fi
         ready = _confirmed_chat_prefix(doc, task_id, instruction, request_id, manifest)
         if ready is None or ready < index + 1:
             raise ClientError("附件接收回执与原任务不符。没有继续发送文件。")
+        _notify_chat_upload(on_progress,doc,task_id,ready,expected)
     state = doc.get("state")
     if type(state) is not str or state not in _ATTACH_STATES or state == "collecting":
         raise ClientError("已收到附件，但未核对到任务开始状态。")
@@ -1534,7 +1657,7 @@ class _NativeRecurringRules:
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
         outer.rowconfigure(6, weight=1)
-        intro = ttk.Label(outer, text="只在本机服务运行时提醒。服务重启后，须手动启用，不补发停用期间的提醒。",
+        intro = ttk.Label(outer, text="规则状态为上次读取。只在本机服务运行时提醒；重启须手动启用，不补发停用期间的提醒。",
                          wraplength=510, justify="left")
         intro.grid(row=0, columnspan=3, sticky="w", pady=(0, 7))
         ttk.Label(outer, text="提醒内容").grid(row=1, column=0, sticky="w")
@@ -1632,6 +1755,15 @@ class _NativeRecurringRules:
         return self.rows.get(selection[0]) if len(selection) == 1 else None
 
     def sync(self):
+        # A pending operation can have committed before its reply is lost.
+        # Keep its exact row for readback, but never assert the old active
+        # status (or the opposite). Other rows retain their last-read status.
+        uncertain = (self.pending[0]["id"] if self.pending
+                     and self.pending[0]["epoch"] == self.epoch else None)
+        for ident, item in self.rows.items():
+            status = "待核对" if ident == uncertain else ("启用" if item["active"] else "停用")
+            if self.list.exists(ident) and self.list.set(ident, "state") != status:
+                self.list.set(ident, "state", status)
         row = self.selected()
         self.detail.configure(text=row["text"] if row else "选择一条规则后可查看完整内容。")
         if row:
@@ -1642,7 +1774,9 @@ class _NativeRecurringRules:
                 f"计划时刻（规则时区）：{day} {row['minute']}",
                 f"{zone} · " + ("固定偏移，不随夏令时变化" if fixed else "地区时区，按当地时区规则变化"),
                 "最近触发日（规则时区）：" + (row["last_day"] or "尚无记录"),
-                "已启用" if row["active"] else "未启用时不会触发。",
+                ("状态待核对 · 下次实际触发时刻未核对" if row["id"] == uncertain else
+                 "上次读取：已启用 · 下次实际触发时刻未核对" if row["active"] else
+                 "上次读取：未启用时不会触发。"),
             )))
         else:
             self.plan.configure(text="")
@@ -1946,6 +2080,20 @@ class AssistantWindow:
         self.threads.pack(fill="both", expand=True)
         self.threads.bind("<<ListboxSelect>>", self.select_thread)
         self.threads.bind("<Control-f>", self.find_thread)
+        # A long chat title can be clipped in both the rail and the heading.
+        # Keep the existing heading/authority string intact, and expose the
+        # selected full caption and identity in a bounded read-only reader.
+        current_thread = ttk.LabelFrame(side, text="当前会话 · 只读", padding=3)
+        current_thread.pack(side="bottom", fill="x", before=self.threads, pady=(4, 0))
+        self._current_thread_text = tk.StringVar(value="未选择已保存会话")
+        self._current_thread_reader = ttk.Entry(current_thread, width=1,
+                                                textvariable=self._current_thread_text,
+                                                state="readonly", takefocus=True, exportselection=False)
+        self._current_thread_reader.pack(fill="x")
+        title_scroll = ttk.Scrollbar(current_thread, orient="horizontal",
+                                     command=self._current_thread_reader.xview, takefocus=False)
+        self._current_thread_reader.configure(xscrollcommand=title_scroll.set)
+        title_scroll.pack(fill="x")
         # Create after the existing list to preserve its earlier keyboard
         # order; the separate entry itself is also reachable by Tab.
         self.new_draft_button = ttk.Button(side, text="＋ 新草稿", width=0, command=self.start_new_draft)
@@ -2091,15 +2239,25 @@ class AssistantWindow:
             nonlocal compact, layout_pending, last_sash_budget
             layout_pending = False
             word_open = bool(self.attachment_word_actions.winfo_manager())
+            table_open = bool(self.attachment_table_actions.winfo_manager())
+            receipt_open = bool(self._attachment_read_actions.winfo_manager())
 
-            # Give small windows enough chat width for both saves in a row.
-            # Adjust only for a new width or metric budget, not a user's drag.
+            # Give a compact chat room for the visible result actions and
+            # their pickers. Adjust only for a new width or metric budget,
+            # not a user's drag.
             width = split.winfo_width()
             if 1 < width < 800:
                 word_width = (sum(b.winfo_reqwidth() for b in self.attachment_word_buttons) + 4
                               if word_open else 0)
+                source_width = (self.attachment_table_choice.winfo_reqwidth()
+                                + self.attachment_table_read.winfo_reqwidth() + 4
+                                if table_open and self.attachment_table_choice.winfo_manager() else 0)
+                read_buttons = [b for b in (self.attachment_receipt, self.attachment_relation_followup)
+                                if b.winfo_manager()]
+                read_width = sum(b.winfo_reqwidth() for b in read_buttons) + (4 if len(read_buttons) == 2 else 0)
                 left_min = max(132, self.new_button.winfo_reqwidth() + 8)
-                limit = max(left_min, width - max(self.compose.winfo_reqwidth(), word_width) - 38)
+                limit = max(left_min, width - max(self.compose.winfo_reqwidth(), word_width,
+                                                  source_width, read_width) - 38)
                 budget = (width, limit)
                 if budget != last_sash_budget and split.sashpos(0) > limit:
                     split.sashpos(0, limit)
@@ -2125,7 +2283,7 @@ class AssistantWindow:
                 focused = focused.master
             has_draft = (bool(self.attachment_drafts.get(self.chat_id)) or self.chat_id in self.attachment_pending
                          or bool(self.attachment_resume_rows.get(self.chat_id)))
-            result_view = (word_open and conv.winfo_height() < short_needed
+            result_view = ((word_open or receipt_open) and conv.winfo_height() < short_needed
                            and not has_draft and focused is not self.attachment_bar)
             if result_view != self._attachment_results_only:
                 self._attachment_results_only = result_view
@@ -2136,6 +2294,8 @@ class AssistantWindow:
                     self.attachment_bar.pack_forget()
                 else:
                     self.attachment_bar.pack(fill="x")
+            elif result_view:
+                self._label_attachment_history()
             if short == compact:
                 return
             compact = short
@@ -2156,7 +2316,9 @@ class AssistantWindow:
                 root.after_idle(fit_chat)
 
         for widget in (split, conv, chat_heading, self.history.frame, self.attachment_area, self.attachment_card,
-                       self.attachment_word_actions, *self.attachment_word_buttons, self.compose, footer):
+                       self.attachment_word_actions, *self.attachment_word_buttons, self.attachment_picker_bar,
+                       self._attachment_read_actions, self.attachment_table_actions, self.attachment_table_choice,
+                       self.attachment_table_read, self.compose, footer):
             widget.bind("<Configure>", schedule_chat_layout, add="+")
 
         self.make_panel("memory", "记忆", "这里是你主动保存的本机记忆。修改或删除不会改写已有聊天。", [("新增记忆", self.add_memory), ("编辑所选", self.edit_memory), ("删除所选", self.del_memory)])
@@ -2270,7 +2432,11 @@ class AssistantWindow:
         from tkinter.scrolledtext import ScrolledText
         frame = self.ttk.Frame(self.tabs, padding=12)
         self.tabs.add(frame, text=f" {title} ")
-        self.ttk.Label(frame, text=hint).pack(anchor="w")
+        if key == "reminders":
+            self._reminder_summary = self.ttk.Label(frame, text="提醒状态待核对 · 本机服务须保持运行", justify="left")
+            self._reminder_summary.pack(anchor="w")
+        else:
+            self.ttk.Label(frame, text=hint).pack(anchor="w")
         if key == "memory":
             search_bar = self.ttk.Frame(frame)
             search_bar.pack(fill="x", pady=(8, 0))
@@ -2352,6 +2518,7 @@ class AssistantWindow:
         tk, ttk = self.tk, self.ttk
         self.attachment_drafts = {}
         self.attachment_pending = {}
+        self._attachment_upload_runs = {}  # Tk-only current frozen request + last exact prefix
         self._attachment_exit_prompt_open = False
         self.attachment_links = {}
         self._attachment_task_link_target = None
@@ -2362,6 +2529,7 @@ class AssistantWindow:
         self._attachment_results_only = False
         self.attachment_card_revision = 0
         self._attachment_card_context = None
+        self._attachment_receipt_context = None
         self.attachment_word_context = None
         self.attachment_word_dialog = False
         self.attachment_table_context = None
@@ -2420,9 +2588,17 @@ class AssistantWindow:
         self.attachment_read = ttk.Button(tray_bar, text="查看结果", width=0, style=result_button_style,
                                           command=self.open_attachment_card)
         self.attachment_read.grid(row=0, column=1, padx=(4, 0))
-        self.attachment_relation_followup = ttk.Button(tray_bar, text="同批原件再核对…", width=0,
+        # The optional native attachment entries own picker rows 2/3.
+        # Keep receipt and same-batch review in their own adaptive row so
+        # neither stock action can cover an existing local setup/field control.
+        self._attachment_read_actions = ttk.Frame(tray_bar)
+        self.attachment_receipt = ttk.Button(self._attachment_read_actions,text="查看收件清单",width=0,
+                                             style=result_button_style,command=self.open_attachment_receipt)
+        self.attachment_relation_followup = ttk.Button(self._attachment_read_actions, text="同批原件再核对…", width=0,
                                                         style=result_button_style, command=self.open_relation_followup)
         self._relation_followup_window = self._relation_followup_scope = None
+        for widget in (self._attachment_read_actions, self.attachment_receipt, self.attachment_relation_followup):
+            widget.bind("<Configure>", self._fit_attachment_read_actions, add="+")
 
         def fit_picker(event):
             stacked = event.width < self.attachment_choice.winfo_reqwidth() + self.attachment_read.winfo_reqwidth() + 4
@@ -2528,8 +2704,46 @@ class AssistantWindow:
             return self._attachment_painted_keys[selection[0]]
         return None
 
+    def _visible_chat_upload_prefix(self,identifier,items):
+        view=self._attachment_upload_runs.get(identifier)
+        frozen=self.attachment_pending.get(identifier)
+        if (view is None or frozen is None or view[0] is not frozen
+                or frozen[0].files is not items or not _history_identity(view[2])
+                or self.snapshot.get("memory_create_epoch")!=view[2]):
+            return None
+        return view[3]
+
+    def _apply_chat_upload_progress(self,event):
+        view=self._attachment_upload_runs.get(event.thread)
+        frozen=self.attachment_pending.get(event.thread)
+        if (view is None or frozen is None or view[0] is not frozen
+                or view[1]!=event.attempt_id or view[2]!=event.epoch
+                or not _history_identity(event.epoch) or self.snapshot.get("memory_create_epoch")!=event.epoch
+                or "send" not in self.active or frozen[0].request_id!=event.request_id
+                or frozen[0].thread_id!=event.thread or frozen[1]!=[event.task_id]
+                or type(event.received) is not int or type(event.expected) is not int
+                or not 0<=event.received<=event.expected==len(frozen[0].files)):
+            return
+        old=view[3]
+        if old is not None and (old.task_id!=event.task_id or old.received>=event.received):
+            return
+        self._attachment_upload_runs[event.thread]=(*view[:3],event)
+        if self._thread_visit_current(event.thread,self._attachment_selection_revision):
+            self._paint_chat_attachments()
+
+    def _retire_stale_chat_upload_progress(self):
+        epoch=self.snapshot.get("memory_create_epoch")
+        repaint=False
+        for thread,view in tuple(self._attachment_upload_runs.items()):
+            if view[2]!=epoch:
+                self._attachment_upload_runs.pop(thread,None)
+                repaint=repaint or self.chat_id==thread
+        return repaint
+
     def _paint_chat_attachments(self):
         items = self.attachment_drafts.get(self.chat_id, ())
+        frozen=self.attachment_pending.get(self.chat_id)
+        progress=self._visible_chat_upload_prefix(self.chat_id,items)
         selected = self._selected_attachment_key()
         self._attachment_painted_thread = self.chat_id
         self._attachment_painted_keys = tuple(item.source_key for item in items)
@@ -2549,6 +2763,9 @@ class AssistantWindow:
                         and source_labels.count(source_labels[index]) == 1):
                     label = f"{parent} · {label}"
                 label = f"第 {index + 1} 份 · {label}"
+            if frozen is not None:
+                prefix="已确认收件" if progress is not None and index<progress.received else "待收件确认"
+                label=f"{prefix} · {label}"
             self.attachment_list.insert("end", label)
             if item.source_key == selected:
                 self.attachment_list.selection_set(index)
@@ -2622,8 +2839,12 @@ class AssistantWindow:
         frozen = identifier in self.attachment_pending
         link = self._selected_attachment_task_link()
         if items:
-            label = "附件待确认" if frozen else "附件草稿"
-            summary = f"{label} · {len(items)} / {ATTACHMENT_LIMIT} 份"
+            if frozen:
+                progress=self._visible_chat_upload_prefix(identifier,items)
+                summary=(f"收件确认 · {progress.received}/{len(items)}" if progress is not None
+                         else f"等待收件回执 · {len(items)} 份")
+            else:
+                summary=f"附件草稿 · {len(items)} / {ATTACHMENT_LIMIT} 份"
         elif link:
             summary = ("所选批次 · " if self.attachment_history_open else "附件任务 · ") + _ATTACH_STATES[link[1]]
         elif self.attachment_history_open:
@@ -2633,6 +2854,7 @@ class AssistantWindow:
                        else ("合为一条任务" if identifier else "先确认新会话，再选择文件"))
         self.attachment_summary.set(summary)
         self._sync_attachment_task_link()
+        self._sync_attachment_receipt()
         self._show_attachment_widget(self.attachment_edit, frozen, side="right")
         resume_rows = self._visible_resume_rows()
         # The combobox can already point elsewhere before its selection event.
@@ -2662,6 +2884,8 @@ class AssistantWindow:
             note = "只需重选尚未收到的原件，核对后再续传；不会改动新草稿。"
         elif not note and link and link[1] == "collecting" and not frozen:
             note = "此任务仍在收件；还未确认可续传的清单。"
+        if frozen and items:
+            note=(note+"\n" if note else "")+"收件不等于分析；待确认不表示未送达。"
         self.attachment_notice.set(note)
         self._show_attachment_widget(self.attachment_notice_label, bool(note), fill="x", pady=(3, 0))
 
@@ -2742,13 +2966,16 @@ class AssistantWindow:
         # Every actual tab transition retires the earlier review.
         self._dismiss_relation_plan()
         self._dismiss_relation_followup()
+        self._retire_attachment_receipt()
         self._sync_mixed_field_example()
         self._sync_relation_followup()
+        self._sync_attachment_receipt()
 
     def _relation_unmapped(self, event):
         if event.widget is self.root:
             self._dismiss_relation_plan()
             self._dismiss_relation_followup()
+            self._retire_attachment_receipt()
 
     def _dismiss_relation_plan(self):
         win, self._relation_plan_window = self._relation_plan_window, None
@@ -3107,6 +3334,7 @@ class AssistantWindow:
         if (proceed and self._thread_visit_current(identifier, revision)
                 and self.attachment_pending.get(identifier) is frozen):
             self.attachment_pending.pop(identifier)
+            self._attachment_upload_runs.pop(identifier,None)
             self.attachment_notices.pop(identifier, None)
             self._paint_chat_attachments()
             self.compose.focus_set()
@@ -3151,11 +3379,20 @@ class AssistantWindow:
             return
         self.attachment_link_version += 1
         self.attachment_notices[identifier] = "正在提交这组附件…"
-        self._update_attachment_summary()
+        # Each explicit attempt starts with no current prefix assertion.
+        # A retry's existing receipt read may subsequently confirm a prefix.
+        attempt,epoch=uuid4().hex,self.snapshot.get("memory_create_epoch")
+        self._attachment_upload_runs[identifier]=(frozen,attempt,epoch,None)
+        mailbox=self.inbox
+        request_id,expected=batch.request_id,len(batch.files)
+        def progress(task_id,ready):
+            mailbox.put(_ChatUploadProgress(identifier,request_id,attempt,epoch,task_id,ready,expected))
+        self._paint_chat_attachments()
 
         def received(receipt):
             task_id, state = receipt
             self.attachment_pending.pop(identifier, None)
+            self._attachment_upload_runs.pop(identifier,None)
             self.attachment_drafts.pop(identifier, None)
             self.attachment_links[identifier] = (task_id, state)
             self.attachment_notices.pop(identifier, None)
@@ -3177,7 +3414,7 @@ class AssistantWindow:
                 self._paint_chat_attachments()
                 self.status.set(message)
 
-        self.run("send", lambda: submit_chat_attachments(self.api, batch, verified_receipt),
+        self.run("send", lambda: submit_chat_attachments(self.api, batch, verified_receipt,on_progress=progress),
                  received, on_error=failed, notice="正在将附件作为一条本机任务提交…")
 
     def load_chat_attachment_resumes(self, identifier):
@@ -3560,6 +3797,27 @@ class AssistantWindow:
     def _same_relation_followup_scope(left, right):
         return bool(left and right and left[0] is right[0] and left[1:] == right[1:])
 
+    def _fit_attachment_read_actions(self, _event=None):
+        frame = self._attachment_read_actions
+        receipt, follow = self.attachment_receipt, self.attachment_relation_followup
+        show_receipt, show_follow = bool(receipt.winfo_manager()), bool(follow.winfo_manager())
+        if not (show_receipt or show_follow):
+            if frame.winfo_manager():
+                frame.grid_remove()
+            return
+        if not frame.winfo_manager():
+            frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        if show_follow:
+            width = frame.winfo_width()
+            if width <= 1:
+                width = self.attachment_picker_bar.winfo_width()
+            stacked = show_receipt and width < receipt.winfo_reqwidth() + follow.winfo_reqwidth() + 4
+            row, column = (1, 0) if stacked else (0, int(show_receipt))
+            info = follow.grid_info()
+            if (int(info["row"]), int(info["column"])) != (row, column):
+                follow.grid_configure(row=row, column=column, sticky="w",
+                                      padx=(4, 0) if column else (0, 0))
+
     def _sync_relation_followup(self):
         target = self._relation_followup_target()
         if self._relation_followup_scope is not None and not self._same_relation_followup_scope(
@@ -3568,14 +3826,13 @@ class AssistantWindow:
         button = self.attachment_relation_followup
         if target:
             if not button.winfo_manager():
-                # Rows zero/one are the existing picker, two/three the
-                # separately mounted native attachment review actions.
-                button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
+                button.grid(row=0, column=1, sticky="w", padx=(4, 0))
             context = target[0]
             button.configure(state="disabled" if ("relation-followup", *context[:2]) in self.active
                              or self._relation_followup_window is not None else "normal")
         elif button.winfo_manager():
             button.grid_remove()
+        self._fit_attachment_read_actions()
 
     def _dismiss_relation_followup(self):
         win, self._relation_followup_window = self._relation_followup_window, None
@@ -3731,6 +3988,73 @@ class AssistantWindow:
         win.grab_set()
         edit.focus_set()
 
+    def _attachment_receipt_target(self):
+        selected=self._attachment_task_target()
+        epoch=self.snapshot.get("memory_create_epoch")
+        if (selected is None or not selected[2] or selected[4] not in ("complete","failed")
+                or not _history_identity(epoch)
+                or self.tabs.select()!=str(self.chat_tab) or not self.root.winfo_viewable()
+                or not self._thread_visit_current(selected[0],selected[1])):
+            return None
+        return (*selected,epoch)
+
+    def _retire_attachment_receipt(self):
+        old,self._attachment_receipt_context=self._attachment_receipt_context,None
+        if old is not None and old[1]==self.attachment_card_revision:
+            self._card_text("当前会话、批次或本机服务已变化，请重新查看收件清单。")
+
+    def _sync_attachment_receipt(self):
+        target=self._attachment_receipt_target()
+        old=self._attachment_receipt_context
+        if old is not None and old[0]!=target:
+            self._retire_attachment_receipt()
+        button=self.attachment_receipt
+        if target is None:
+            if button.winfo_manager():
+                button.grid_remove()
+            button.configure(state="disabled")
+            self._fit_attachment_read_actions()
+            return
+        if not button.winfo_manager():
+            button.grid(row=0,column=0,sticky="w")
+        busy=any((kind,target[0],target[3]) in self.active for kind in ("attachment-receipt","attachment-card"))
+        button.configure(state="disabled" if busy else "normal")
+        self._fit_attachment_read_actions()
+
+    def open_attachment_receipt(self):
+        target=self._attachment_receipt_target()
+        if target is None or not self.attachment_receipt.winfo_viewable():
+            return
+        thread,_visit,_expanded,task,state,epoch=target
+        key=("attachment-receipt",thread,task)
+        if key in self.active or ("attachment-card",thread,task) in self.active:
+            return
+        self._dismiss_relation_followup()
+        self._retire_private_attachment_dialog()
+        if before_change:=getattr(self,"_attachment_card_invalidation",None):
+            before_change()
+        self.attachment_card_revision+=1
+        self._attachment_card_context=None
+        self.attachment_word_context=None
+        self._clear_attachment_table()
+        self._sync_relation_followup()
+        self._refresh_word_save_controls()
+        context=(target,self.attachment_card_revision)
+        self._attachment_receipt_context=context
+        self._card_text("正在核对所选批次的登记收件清单…")
+
+        def current():
+            return (self._attachment_receipt_context is context
+                    and self.attachment_card_revision==context[1]
+                    and self._attachment_receipt_target()==target)
+        def show(text):
+            if current():
+                self._card_text(text)
+                self._sync_attachment_receipt()
+        if not self.run(key,lambda:_read_attachment_receipt(self.api,thread,task,state,epoch),
+                        show,on_error=lambda _:show("未能核对所选批次的登记记录，未显示原件收件清单。")):
+            show("未能开始核对，未显示原件收件清单。")
+
     def _current_attachment_card(self, context):
         if context is None or self._attachment_card_context is not context:
             return False
@@ -3779,6 +4103,7 @@ class AssistantWindow:
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
         self._attachment_card_context = None
+        self._attachment_receipt_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
         self._sync_relation_followup()
@@ -3793,7 +4118,7 @@ class AssistantWindow:
                     "collecting": "这批附件还没有收齐，暂时没有结果。",
                     "queued": "这批附件已排队，暂时没有结果。",
                     "running": "正在处理这批附件，结果尚未就绪。",
-                    "failed": "这批附件未处理完成，没有可核对的结果。"}[state]
+                    "failed": "这批附件未处理完成，没有可核对的结果。可查看登记收件清单。"}[state]
         elif self.attachment_history_phase == "error":
             text = "未能读取附件记录。可以用窗口顶部的「刷新」重新核对。"
         elif self.attachment_history_phase == "loading":
@@ -3837,7 +4162,12 @@ class AssistantWindow:
 
     def _label_attachment_history(self):
         if self._attachment_results_only and self.attachment_history_open:
-            self.attachment_history_button.configure(text="返回附件")
+            # Word save actions retain their established return label.
+            # In the compact receipt/result view, make the return to the
+            # full conversation explicit even when its transcript is short.
+            text = "返回附件" if self.attachment_word_actions.winfo_manager() else "返回对话"
+            if self.attachment_history_button.cget("text") != text:
+                self.attachment_history_button.configure(text=text)
             return
         action = "收起附件记录" if self.attachment_history_open else "本会话的附件记录"
         suffix = f"（{len(self.attachment_history_rows)} 批）" if self.attachment_history_phase == "ready" else ""
@@ -3871,6 +4201,7 @@ class AssistantWindow:
             return
         self.attachment_card_revision += 1
         self._attachment_card_context = None
+        self._attachment_receipt_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
         self._sync_relation_followup()
@@ -3998,6 +4329,7 @@ class AssistantWindow:
         self._refresh_word_save_controls()
         self._refresh_table_controls()
         self._sync_relation_followup()
+        self._sync_attachment_receipt()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
         # A pending explicit create has no confirmed destination yet. Keep
@@ -4080,6 +4412,8 @@ class AssistantWindow:
         if key in self.active or inbox.retired:
             return False
         self.active.add(key)
+        if key in ("create-reminder", "change-reminders", "create-followup", "change-followups"):
+            self._sync_reminder_overview()
         self._result_callbacks[key] = (on_done, on_error or self.status.set)
         self.update_controls()
         if notice:
@@ -4099,7 +4433,11 @@ class AssistantWindow:
     def pump(self):
         try:
             while not self.inbox.retired:
-                key, ok, value = self.inbox.get_nowait()
+                message=self.inbox.get_nowait()
+                if type(message) is _ChatUploadProgress:
+                    self._apply_chat_upload_progress(message)
+                    continue
+                key,ok,value=message
                 callbacks = self._result_callbacks.pop(key, None)
                 self.active.discard(key)
                 if callbacks is None:
@@ -4109,6 +4447,8 @@ class AssistantWindow:
                     callbacks[0 if ok else 1](value)
                 except (KeyError, TypeError, ValueError, IndexError):
                     self.status.set("本机服务的数据格式不匹配，请检查服务与客户端版本。")
+                if key in ("create-reminder", "change-reminders", "create-followup", "change-followups"):
+                    self._sync_reminder_overview()
         except queue.Empty:
             pass
         if not self.inbox.retired:
@@ -4425,7 +4765,10 @@ class AssistantWindow:
                 if self._first_offline_scope_pending() is pending_first:
                     self.status.set("本机服务已变化，旧首发可能已保存。请先查看历史，不要重发。")
             self._refresh_empty_intro()
-            self._update_attachment_summary()
+            if self._retire_stale_chat_upload_progress():
+                self._paint_chat_attachments()
+            else:
+                self._update_attachment_summary()
             self.update_controls()
             if snapshot.get("chat_proposals_enabled") and not self.tz_row.winfo_manager():
                 self.tz_row.pack(side="left", padx=12, before=self._chat_shortcut)
@@ -4469,6 +4812,7 @@ class AssistantWindow:
         def disconnected(msg):
             self._intro_snapshot_ok = False
             self._followup_plan_overview = None
+            self._sync_reminder_overview()
             self.panel_detail("followups")
             self._sync_recurring_resume_cue()
             self._sync_alert_dismiss_control()
@@ -4579,6 +4923,8 @@ class AssistantWindow:
         if hold_memory and choice is None:
             box._focus_id = ""  # Retain a lost selection across polls until the owner picks.
         self.panel_detail(key)
+        if key == "reminders":
+            self._sync_reminder_overview()
         count = len([r for r in rows if not r.get("dismissed")]) if key == "alerts" else len(rows)
         if key == "followups":
             count = sum(r.get("state") == "open" for r in rows)
@@ -4748,7 +5094,11 @@ class AssistantWindow:
             top = row_id(previous[box.nearest(0)]) if previous and box.size() else None
             box.delete(0, "end")
             for row in rows:
-                box.insert("end", brief(row.get("title") or "新会话", 32))
+                identifier = row_id(row)
+                title = brief(row.get("title") or "新会话", 32)
+                # Put the same short identity cue as the finder ahead of the
+                # caption, where a narrow rail cannot hide it behind a title.
+                box.insert("end", f"{identifier[:8]} · {title}" if _TASK_ID.fullmatch(identifier) else title)
             if top:
                 anchor = next((i for i, row in enumerate(rows) if row_id(row) == top), None)
                 if anchor is not None:
@@ -4760,8 +5110,29 @@ class AssistantWindow:
         if entry is not None:
             entry.sync()
 
+    def _paint_current_thread(self, row):
+        if row is not None:
+            identifier, title = row_id(row), row.get("title")
+            if _TASK_ID.fullmatch(identifier) and isinstance(title, str) and title.strip():
+                caption = f"{identifier[:8]} · {title} · 编号 {identifier}"
+            else:
+                caption = "当前会话资料待核对"
+        elif self.chat_id is not None:
+            caption = "当前会话资料待核对"
+        elif self._explicit_unbound_draft:
+            caption = "新会话草稿 · 未绑定"
+        else:
+            caption = "未选择已保存会话"
+        # An ordinary overview refresh must not reset the owner's read
+        # position or selection in the unchanged read-only title.
+        if self._current_thread_text.get() != caption:
+            self._current_thread_text.set(caption)
+            self._current_thread_reader.selection_clear()
+            self._current_thread_reader.xview_moveto(0)
+
     def mark_thread(self, *, reveal=True):
         self.threads.selection_clear(0, "end")
+        selected = None
         for i, row in enumerate(self.thread_rows):
             if row_id(row) == self.chat_id:
                 self.threads.selection_set(i)
@@ -4771,7 +5142,9 @@ class AssistantWindow:
                 if reveal:
                     self.threads.see(i)
                 self.chat_title.set(brief(row.get("title") or "新会话"))
+                selected = row
                 break
+        self._paint_current_thread(selected)
         if self.chat_proposals:
             # A fresh preview can precede the first list containing its thread.
             self.update_controls()
@@ -6573,6 +6946,49 @@ class AssistantWindow:
                 dialog.bind("<Escape>", dialog.cancel)
 
         return PendingReview(self.root, title="未确认的提醒").result
+
+    def _sync_reminder_overview(self):
+        # The list is ordered oldest first, including history. Expose the
+        # earliest *recorded pending* plan without reordering the exact rows
+        # or interpreting the device clock as scheduler/delivery evidence.
+        scope = self._followup_receipt_scope()
+        observed = self._followup_plan_overview
+        text = "提醒状态待核对 · 本机服务须保持运行"
+        if (self._intro_snapshot_ok and scope is not None and observed is not None
+                and observed[0] == (scope, self._followup_revision, self._reminder_revision, self._alert_revision)
+                and not ({"create-reminder", "change-reminders", "create-followup", "change-followups"} & self.active)
+                and not (self._pending_reminder_create is not None and self._pending_reminder_scope == scope)
+                and not (self._pending_followup_create is not None and self._pending_followup_scope == scope)
+                and not any(owner == scope for owner, _ in self._unverified_reminders)
+                and scope not in self._unverified_followup_scopes.values()):
+            rows = observed[1]["reminders"]
+            # Overview returns the complete local reminder list in the same
+            # read transaction as notices/follow-ups, before receipt overlays.
+            def canonical(stamp):
+                try:
+                    return (isinstance(stamp, str) and stamp.endswith("+00:00")
+                            and datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp)
+                except ValueError:
+                    return False
+            if (rows == self.snapshot.get("reminders")
+                    and all(set(row) == {"id", "text", "created_at", "due_at", "state", "cancelled_at"}
+                            and _history_identity(row["id"]) and canonical(row["created_at"])
+                            and canonical(row["due_at"])
+                            and (canonical(row["cancelled_at"]) if row["state"] == "cancelled" else
+                                 row["state"] in ("scheduled", "fired") and row["cancelled_at"] is None)
+                            for row in rows) and len({row["id"] for row in rows}) == len(rows)):
+                pending = [row["due_at"] for row in rows if row["state"] == "scheduled"]
+                prefix = f"待触发 {len(pending)} 条 / 共 {len(rows)} 条"
+                if not pending:
+                    text = prefix + " · 本机服务须保持运行"
+                else:
+                    earliest = min(pending)
+                    local, utc_clock = reminder_plan_clock(earliest)
+                    if local != "时间无法核对" and utc_clock != "时间无法核对":
+                        text = (f"{prefix} · 最早计划（同刻 {pending.count(earliest)} 条） · 本机服务须保持运行"
+                                f"\n本机 {local} · UTC {utc_clock}")
+        if self._reminder_summary.cget("text") != text:
+            self._reminder_summary.configure(text=text)
 
     def _sync_recurring_resume_cue(self):
         button = self._recurring_resume_button

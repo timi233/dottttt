@@ -508,6 +508,124 @@ def _window(root, port, *, native_chat=None, desktop_outbound_owner=None, _owned
     return app
 
 
+
+def _local_data_help_text(platform):
+    # Static guidance for a healthy ordinary launcher. No workspace path
+    # discovery, filesystem check, restore token, or archive action.
+    default = ("~/Library/Application Support/Dottttt" if platform == "darwin"
+               else "~/.local/share/dottttt")
+    text = (
+        "这里只提供本机说明，不会检查、复制、打开或恢复任何文件，也不会上传资料。\n\n"
+        "一、先安全地制作备份\n"
+        "先关闭助手主窗口，等待本次前台服务完全退出；确认其他窗口或版本也没有使用同一工作区。"
+        "如果无法确认服务已停止，先不要复制。不要在服务运行时直接复制正在使用的 SQLite 文件。\n"
+        "退出后，在文件管理器将完整工作区目录复制到新的私有本机目录。保留原件和全部数据库辅助文件，"
+        "不要删除锁文件或日志，不要覆盖原工作区或已有备份。不要仅复制程序目录。"
+        "如果原数据目录混有无关文件或不是独立私有目录，先核对；不确定就停止。\n\n"
+        "二、核对保存位置\n"
+        "未另指定路径的桌面安装默认工作区目录：\n" + default + "\n"
+        "源码启动或手动指定路径时，以原启动命令的 --db 所指主数据库所在目录为准。"
+        "这里不会搜索本机目录或确认实际路径。\n\n"
+        "三、只从独立工作副本启动\n"
+        "有完整冷备份后，将整份备份再复制到另一个私有位置，保留原工作区和备份原件。"
+        "沿用已经核对的同一版本应用及启动方式，将 --db 改为可读写的工作副本中主数据库的绝对路径。"
+        "打开工作副本会写入副本，不是只读预览。没有完整备份或无法确认路径时先停止，勿改权限、删锁或覆盖原数据。\n"
+    )
+    if platform == "darwin":
+        text += ("Finder 双击应用只会打开默认工作区，不会选取副本。若使用已安装的 .app 而非源码，"
+                 "可在终端使用你已核对的同一份应用中的 Contents/MacOS/Dottttt，"
+                 "明确加上 --db 及工作副本主数据库的绝对路径（可选 --port 0）。"
+                 "这里只是手动启动说明；若系统安全提示阻止运行，请停止。\n")
+    text += ("\n四、区分备份与聊天存档\n"
+             "聊天存档不是工作区备份。只读文字存档（如当前平台具备该入口）不能恢复整个工作区、续接附件任务或授权。"
+             "本说明不启用任何存档、预览或恢复能力，也不检查备份是否完整。")
+    return text
+
+
+def _mount_local_data_help(root):
+    """Append an independent display-only help entry to the ordinary menubar."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    menuname = str(root.cget("menu"))
+    bar = root.nametowidget(menuname) if menuname else tk.Menu(root, tearoff=False)
+    menu = tk.Menu(bar, tearoff=False)
+    window = None
+    previous = None
+
+    def open_help(_event=None):
+        nonlocal window, previous
+        if window is not None and window.winfo_exists():
+            window.deiconify()
+            window.lift()
+            return "break"
+        previous = root.focus_get()
+        window = win = tk.Toplevel(root)
+        win.withdraw()
+        win.title("本机备份与恢复说明")
+        win.transient(root)
+        win.geometry(f"{max(220, min(640, root.winfo_screenwidth()-40))}x"
+                     f"{max(170, min(500, root.winfo_screenheight()-64))}")
+        outer = ttk.Frame(win, padding=12)
+        outer.pack(fill="both", expand=True)
+
+        def close(_event=None):
+            nonlocal window, previous
+            focus, previous = previous, None
+            window = None
+            win.destroy()
+            if focus is not None and focus.winfo_exists():
+                focus.focus_set()
+            return "break"
+
+        # Leave the close button and scrollbar visible at small sizes. The
+        # entire fixed text is selectable/readable; do not truncate guidance.
+        dismiss = ttk.Button(outer, text="关闭", command=close, takefocus=True)
+        dismiss.pack(side="bottom", anchor="e", pady=(8, 0))
+        row = ttk.Frame(outer)
+        row.pack(fill="both", expand=True)
+        reader = tk.Text(row, width=1, height=1, wrap="word", padx=8, pady=8,
+                         takefocus=True, exportselection=False)
+        scroll = ttk.Scrollbar(row, orient="vertical", command=reader.yview)
+        reader.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        reader.pack(side="left", fill="both", expand=True)
+        reader.insert("1.0", _local_data_help_text(sys.platform))
+        reader.configure(state="disabled")
+
+        def reader_key(event):
+            if event.keysym in ("Prior", "Next"):
+                reader.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
+            elif event.keysym in ("Home", "End"):
+                reader.yview_moveto(0 if event.keysym == "Home" else 1)
+            else:
+                dismiss.focus_set()
+            return "break"
+
+        def back_to_reader(_event):
+            reader.focus_set()
+            return "break"
+
+        for key in ("<Prior>", "<Next>", "<Home>", "<End>", "<Tab>", "<Shift-Tab>"):
+            reader.bind(key, reader_key)
+        for key in ("<Tab>", "<Shift-Tab>"):
+            dismiss.bind(key, back_to_reader)
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            reader.bind("<ISO_Left_Tab>", reader_key)
+            dismiss.bind("<ISO_Left_Tab>", back_to_reader)
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", close)
+        win.deiconify()
+        reader.focus_set()
+        return "break"
+
+    menu.add_command(label="本机备份与恢复说明…", command=open_help, accelerator="F1")
+    bar.add_cascade(label="帮助", menu=menu)
+    if not menuname:
+        root.configure(menu=bar)
+    root.bind("<F1>", open_help, add="+")
+
+
 def _tk():
     try:
         import tkinter as tk
@@ -658,6 +776,8 @@ def main(argv=None, *, desktop_outbound=None, attachment_review=None):
                 root.quit()
 
         ordinary = selection is None and attachment_review is None and desktop_outbound is None
+        if ordinary:
+            _mount_local_data_help(root)
         root.protocol("WM_DELETE_WINDOW", close_window if ordinary else root.quit)
         if interrupted:
             return 128 + interrupted

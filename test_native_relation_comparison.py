@@ -41,6 +41,7 @@ def exercise(folder, mode):
     arrivals = []
     release, pending = Event(), Event()
     stage, index = 0, 0
+    next_source = None
     task = None
     sources = originals(mode == "missing")
     paths = []
@@ -88,6 +89,35 @@ def exercise(folder, mode):
         case.assertGreaterEqual(control.winfo_height(), control.winfo_reqheight(), str(control))
         case.assertLessEqual(control.winfo_rootx() + control.winfo_width(), win.winfo_rootx() + win.winfo_width())
         case.assertLessEqual(control.winfo_rooty() + control.winfo_height(), win.winfo_rooty() + win.winfo_height())
+
+    def select_source(app, slot, afterwards):
+        nonlocal stage, next_source
+        combo = app.attachment_table_choice
+        case.assertTrue(combo.winfo_viewable())
+        next_source = (slot, afterwards, len(scope_calls()), app.attachment_table_context,
+                       app._attachment_table_revision)
+        # Tk's stock native combobox posts its selection event at "mark".
+        # Do not combine this gesture with a source click in the same
+        # callback before the selected row has actually been painted.
+        app.root.tk.call("ttk::combobox::SelectEntry", str(combo), slot)
+        stage = "source-selected"
+
+    def click_source(app, slot):
+        control = app.attachment_table_read
+        case.assertTrue(app._current_table_card(app.attachment_table_context))
+        case.assertEqual(app.attachment_table_choice.current(), slot)
+        case.assertEqual(app._attachment_table_selected, slot)
+        case.assertTrue(control.instate(["!disabled"]))
+        require_fit(app.root, control)
+        x, y = control.winfo_width() // 2, control.winfo_height() // 2
+        case.assertIs(app.root.winfo_containing(control.winfo_rootx()+x, control.winfo_rooty()+y),
+                      control, "the selected source button must be visibly clickable")
+        # One actual button press/release at the painted control, not a
+        # programmatic command on a retired or unpainted selection.
+        control.event_generate("<ButtonPress-1>", x=x, y=y)
+        control.event_generate("<ButtonRelease-1>", x=x, y=y)
+        case.assertIn(("attachment-table", owners[0], task), app.active,
+                      "one explicit click must begin the exact selected source read")
 
     def drive(app):
         nonlocal stage, index, task
@@ -188,12 +218,28 @@ def exercise(folder, mode):
             case.assertIn("项目!B11", options[3])
             case.assertEqual(scope_calls(), [])
             if mode in ("foreign","late"):
-                app.attachment_table_choice.current(2)
-                app.attachment_table_choice.event_generate("<<ComboboxSelected>>")
-                app.attachment_table_read.invoke()
-                stage = 6 if mode == "foreign" else 7
+                select_source(app, 2, 6 if mode == "foreign" else 7)
                 return False
-            app.attachment_table_read.invoke()
+            click_source(app, 0)
+        elif stage == "source-selected":
+            slot, afterwards, before, context, revision = next_source
+            case.assertIs(app.attachment_table_context, context)
+            case.assertEqual(app.attachment_table_choice.current(), slot)
+            case.assertEqual(len(scope_calls()), before,
+                             "selection alone must not submit an original read")
+            # Wait only for the stock selection/geometry event, not for a
+            # failed request to be retried. The existing 12s fixture bound
+            # still applies if the native control never becomes reachable.
+            app.root.update_idletasks()
+            if (app._attachment_table_selected != slot or app._attachment_table_revision <= revision
+                    or not app.attachment_table_read.winfo_viewable()
+                    or app.attachment_table_read.instate(["disabled"])):
+                return False
+            case.assertFalse(app._attachment_table_visible)
+            case.assertIn("已逐份比较原文关系", card(app))
+            click_source(app, slot)
+            stage = afterwards
+            return False
         elif stage == 5:
             label = ("文本","数值（未格式化）","布尔值（1 = TRUE）","日期（未格式化）")[index]
             location = ("实体第 3 行第 1 列 / 值第 2 列", "实体 A7 / 值 B7", "实体 A9 / 值 B9", "实体 A11 / 值 B11")[index]
@@ -212,9 +258,7 @@ def exercise(folder, mode):
                              [f"/api/tasks/{task}/sources/{i}/relation-compare" for i in range(index+1)])
             index += 1
             if index < len(sources):
-                app.attachment_table_choice.current(index)
-                app.attachment_table_choice.event_generate("<<ComboboxSelected>>")
-                app.attachment_table_read.invoke()
+                select_source(app, index, 5)
                 return False
             with closing(HTTPConnection("127.0.0.1", app.api.port, timeout=5)) as conn:
                 conn.request("GET",f"/api/tasks/{task}/result.md")

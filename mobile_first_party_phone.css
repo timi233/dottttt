@@ -33,13 +33,13 @@ body{margin:0}
 .fp-attachments progress::-webkit-progress-value{border-radius:999px;background:#28734f}
 .fp-attachments progress::-moz-progress-bar{border-radius:999px;background:#28734f}
 .fp-attachment-status{margin:0;color:#3f5d4e;font-size:.88rem;overflow-wrap:anywhere}
-.fp-attachment-files{margin:8px 0 0;padding:5px 10px 5px 28px;border-radius:10px;background:#f2f6f1;color:#315343;font-size:.85rem;overflow-wrap:anywhere}
+.fp-attachment-files{margin:8px 0 0;padding:5px 10px 5px 28px;border-radius:10px;background:#f2f6f1;color:#315343;font-size:.85rem;overflow-wrap:anywhere;max-height:36vh;overflow:auto;overscroll-behavior:contain}
 .fp-attachment-files li{padding:2px 0}
 .fp-attachment-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .fp-attachment-actions:has(button:not([hidden])){margin-top:11px}
 .fp-attachment-actions button{min-height:44px;min-width:44px;padding:7px 12px;border:1px solid #c7dfd0;border-radius:10px;color:#234d39;background:#eff5ee;font:700 .85rem/1.25 system-ui,sans-serif;touch-action:manipulation}
 .fp-attachment-actions .fp-attachment-primary{border-color:#235f43;background:#235f43;color:#fff}
-.fp-attachment-actions button:focus-visible,.fp-attachment-status:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
+.fp-attachment-actions button:focus-visible,.fp-attachment-status:focus-visible,.fp-attachment-files:focus-visible{outline:3px solid #2a7956;outline-offset:2px}
 @media(max-width:360px){.fp-attachments{padding:12px}.fp-attachment-actions button{flex-grow:1}}
 
 /* One bounded original-field result for the current paired conversation. */

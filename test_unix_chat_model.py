@@ -167,7 +167,7 @@ class UnixChatModelNativeTest(unittest.TestCase):
             os.umask(old_mask)
         return thread, other, prior, queued
 
-    def run_native(self, provider, driver, *, use_model=True):
+    def run_native(self, provider, driver, *, use_model=True, failure_detail=None):
         real_window, real_offer = unix_launcher._window, unix_launcher._offer_chat_model
         seen = {}
 
@@ -178,7 +178,14 @@ class UnixChatModelNativeTest(unittest.TestCase):
 
             def guarded():
                 try:
-                    self.assertLess(monotonic(), limit, "native progression did not finish")
+                    now = monotonic()
+                    detail = "native progression did not finish"
+                    if now >= limit and failure_detail is not None:
+                        try:
+                            detail += "; " + failure_detail(seen)
+                        except Exception:
+                            detail += "; fixture state unavailable"
+                    self.assertLess(now, limit, detail)
                     if not driver(seen):
                         current = guarded_ref()
                         if current is not None:
@@ -214,6 +221,22 @@ class UnixChatModelNativeTest(unittest.TestCase):
         thread, other, prior, queued = self.seed()
         with model_fixture() as (provider, seen_model):
             progress = ["start"]
+            last_task = [None]
+            observed = {}
+
+            def failure_detail(seen):
+                app = seen["app"]
+                active = sorted(k if isinstance(k, str) else str(k[0]) for k in app.active)
+                return repr({"stage": progress[0], "snapshot": bool(app.snapshot),
+                             "offer": "offer" in seen, "selected": app.chat_id == thread,
+                             "resume_enabled": app.snapshot.get("turn_resume_enabled"),
+                             "model_enabled": app.snapshot.get("model_enabled"),
+                             "active": active, "painted_reply": REPLY in app.history.get("1.0", "end-1c"),
+                             "retained_draft": ASK == app.compose.get("1.0", "end-1c"),
+                             "provider_records": seen_model.qsize(), "offline_state": last_task[0],
+                             "turn_state": (app.tracked_turn or {}).get("state"),
+                             "unacknowledged": len(app.unacknowledged_turns),
+                             "last_send": observed})
 
             def drive(seen):
                 app, port, root = seen["app"], seen["port"], seen["root"]
@@ -253,10 +276,19 @@ class UnixChatModelNativeTest(unittest.TestCase):
                     self.no_calls(seen_model)
                     app.activate(thread)
                     app.compose.insert("1.0", ASK)
+                    observed["enabled_before_invoke"] = str(app.chat_only_button.cget("state"))
                     app.chat_only_button.invoke()
+                    observed["send_started"] = "send" in app.active
                     progress[0] = "send"
                 elif progress[0] == "send":
                     local_result = app.api.request("/api/tasks/" + queued)
+                    last_task[0] = local_result.get("state")
+                    if "send" not in app.active and "first_retired_notice" not in observed:
+                        notice = app.status.get()
+                        observed["first_retired_notice"] = (
+                            "reply_saved" if notice == "回复已保存至本机会话。" else
+                            "send_uncertain" if "请先核对" in notice else
+                            "ready" if notice == "会话已就绪。" else "other")
                     if (REPLY in app.history.get("1.0", "end-1c") and "send" not in app.active
                             and local_result["state"] == "complete"):
                         self.assertEqual(local_result["result"]["mode"], "offline")
@@ -275,7 +307,7 @@ class UnixChatModelNativeTest(unittest.TestCase):
                         return True
                 return False
 
-            self.run_native(provider, drive)
+            self.run_native(provider, drive, failure_detail=failure_detail)
             self.assertEqual(progress[0], "done")
 
             def offline_again(seen):

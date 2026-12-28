@@ -3,7 +3,7 @@ Only sealed Linux WebKitGTK/X11 with disposable fixture certificates. A
 metadata-only check is not a usable mobile history or chat delivery result.
 """
 from contextlib import ExitStack
-from ctypes import CDLL, CFUNCTYPE, c_char_p, c_int, c_ulong, c_void_p
+from ctypes import CDLL, CFUNCTYPE, c_char_p, c_double, c_int, c_ulong, c_void_p
 import json
 import os
 from pathlib import Path
@@ -778,6 +778,96 @@ class TextPresenter(unittest.TestCase):
                              [self.original["text"],fresh_text,_ANSWER])
             self.assertEqual([row["text"] for row in self.assistant.history(self.other["id"])],
                              ["不同会话绝不进入本次文字"])
+
+    def test_long_enrolled_reply_is_keyboard_scrollable_in_large_text(self):
+        """Real mTLS/WebKit layout and key events; fixed synthetic reply only."""
+        from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE
+        import test_mobile_enrolled_text as provider_fixture
+        response="\n".join(f"{i+1:02}｜合成的长回复内容，只用于验证窄屏键盘阅读与文字放大。"
+                         for i in range(42))
+        prompt="合成键盘阅读请求"
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock:seen.append((request["raw_target"],json.loads(request["body"])))
+            return original(**request)
+        def calls():
+            with lock:return list(seen)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            stack.enter_context(patch.object(provider_fixture,"_ANSWER",response))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","actual enrolled entry")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","actual comparison")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-text').hidden","actual pair")
+            self.wall[0]=int(__import__('time').time())
+            scope=self.select(duration=90)
+            permit=self.channel.allow_send(scope,confirmed=True);self.assertIsNotNone(permit)
+            b.activate("#check-scope");b.expect("!document.querySelector('#text-permit').disabled","share confirmed")
+            b.activate("#text-permit");b.expect("!document.querySelector('#text-composer').hidden","separate permit")
+            b.act("const entry=document.querySelector('#text-draft');entry.value="+json.dumps(prompt)+
+                  ";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            self.synthetic.finish.set()
+            b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').hidden&&!document.querySelector('#text-read').disabled",
+                     "one explicit send leaves read")
+            self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+            self.assertFalse(self.channel._worker.is_alive())
+            b.activate("#text-read")
+            b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(response),"verified long exact reply")
+            self.assertEqual(len(self.synthetic.requests),1)
+            sends=[p for r,p in calls() if r==SEND_ROUTE];self.assertEqual(len(sends),1)
+            op=sends[0]["operation_id"]
+            self.assertEqual([p for r,p in calls() if r==REPLY_ROUTE][-2:],[{"operation_id":op},{}])
+            before=calls()
+            # Use WebKit's actual per-view text-only zoom (no injected layout
+            # style), retaining the same 320px handset viewport.
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            settings=bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
+            bind(wk,"webkit_settings_set_zoom_text_only",None,c_void_p,c_int)(settings,1)
+            set_zoom=bind(wk,"webkit_web_view_set_zoom_level",None,c_void_p,c_double)
+            set_zoom(b.view,1.45);b.spin(.2)
+            b.expect("innerWidth===320&&document.documentElement.scrollWidth<=innerWidth&&"+
+                     "document.querySelector('#text-reply').scrollHeight>document.querySelector('#text-reply').clientHeight",
+                     "large-text reply genuinely overflows its bounded vertical region but not viewport horizontally")
+            b.act("document.querySelector('#check-scope').focus();")
+            b.tab()
+            try:
+                b.expect("document.activeElement===document.querySelector('#text-reply')",
+                         "keyboard reaches the scrollable verified reply before next action")
+            except AssertionError:
+                b.expect("document.activeElement===document.querySelector('#text-next')",
+                         "reply not keyboard reachable")
+                self.fail("keyboard skipped the long reply region to the next-send action")
+            b.expect("document.querySelector('#text-reply').getAttribute('role')==='region'&&"+
+                     "document.getElementById(document.querySelector('#text-reply').getAttribute('aria-labelledby')).textContent==='电脑的回复'",
+                     "focused scroll region is labeled by the visible heading")
+            b.act("document.querySelector('#text-reply').scrollTop=0")
+            # Actual X11 PageDown, not programmatic scroll or a forged key.
+            x11,xt=CDLL("libX11.so.6"),CDLL("libXtst.so.6")
+            d=bind(x11,"XOpenDisplay",c_void_p,c_char_p)(None);self.assertTrue(d)
+            stack.callback(bind(x11,"XCloseDisplay",c_int,c_void_p),d)
+            page_down=bind(x11,"XKeysymToKeycode",c_int,c_void_p,c_ulong)(d,0xff56)
+            press=bind(xt,"XTestFakeKeyEvent",c_int,c_void_p,c_int,c_int,c_ulong)
+            self.assertTrue(press(d,page_down,1,0) and press(d,page_down,0,0))
+            bind(x11,"XSync",c_int,c_void_p,c_int)(d,0)
+            b.expect("document.activeElement===document.querySelector('#text-reply')&&document.querySelector('#text-reply').scrollTop>0",
+                     "real PageDown scrolls inside the reply while focus stays there")
+            b.tab()
+            b.expect("document.activeElement===document.querySelector('#text-next')","next remains reachable after reading")
+            self.assertEqual(calls(),before)
+            b.enter()
+            b.expect("document.querySelector('#text-answer').hidden&&!document.querySelector('#text-reply').textContent&&"+
+                     "document.activeElement===document.querySelector('#check-scope')",
+                     "explicit local next hides and scrubs the retired reply region")
+            self.assertEqual(calls(),before)
+            self.assertEqual([r["text"] for r in self.assistant.history(self.selected["id"])],
+                             [self.original["text"],prompt,response])
 
     def test_expired_permit_clears_draft_without_send(self):
         self.exercise(expires=True)

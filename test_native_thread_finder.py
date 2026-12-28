@@ -74,7 +74,11 @@ class NativeThreadFinder(unittest.TestCase):
         return window, find("TEntry"), find("Listbox"), open_selected
 
     def test_search_cancel_and_open_one_of_two_same_title_threads(self):
-        self.assertEqual(len(set(self.app.threads.get(0, "end"))), 1)
+        # Ordinary rows now carry an exact, visible identity cue as well.
+        # The finder must still match the full unshortened titles.
+        self.assertEqual(len(set(self.app.threads.get(0, "end"))), 3)
+        for i, row in enumerate(self.app.thread_rows):
+            self.assertTrue(self.app.threads.get(i).startswith(row["id"][:8]))
         w, query, rows, open_selected = self.show()
         query.insert("end", "bEtA")
         self.root.update()
@@ -358,4 +362,112 @@ class NativeThreadFinder(unittest.TestCase):
             self.test_real_compact_same_name_long_titles_keep_two_readable_rows_and_exact_selected_identity()
         finally:
             self.root.tk.call("tk","scaling",scaling)
+            remeasure()
+
+
+    def test_main_same_name_selected_title_reader_remains_exact_and_keyboard_readable(self):
+        # The normal sidebar must identify similar long rows without forcing
+        # a separate search dialog, at both supported window sizes and native
+        # high-DPI font metrics. Keep the shared chat_title scope untouched.
+        from tkinter import font
+        from assistant_desktop import brief
+        scaling = float(self.root.tk.call("tk", "scaling"))
+        faces = [font.nametofont(name, root=self.root) for name in
+                 ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkHeadingFont")]
+        sizes = [int(face.cget("size")) for face in faces]
+
+        def remeasure():
+            for face, size in zip(faces, sizes):
+                face.configure(size=size+(1 if size >= 0 else -1))
+                face.configure(size=size)
+
+        try:
+            self.root.tk.call("tk", "scaling", 2.0)
+            remeasure()
+            self.assertGreater(float(self.root.tk.call("tk", "scaling")), 1.9)
+            title = "同一个长期合成事项的完整标题" * 8 + "唯一末尾词"
+            a, b = [self.api.request(BASE + "/threads", {"title": title})["id"] for _ in range(2)]
+            self.app.refresh(True)
+            self.settle(lambda: len(self.app.thread_rows) == 5 and not self.app.active)
+            self.app.activate(a)
+            self.settle(lambda: self.app.chat_id == a and not self.app.active)
+            actual = self.app.threads
+            choices = {row["id"]: i for i, row in enumerate(self.app.thread_rows)}
+            for identifier in (a, b):
+                self.assertTrue(actual.get(choices[identifier]).startswith(identifier[:8]),
+                                "same-name rows need their visible identity before the clipped title")
+            self.assertNotEqual(actual.get(choices[a]), actual.get(choices[b]))
+            self.assertEqual(self.app.chat_title.get(), brief(title))
+            reader = self.app._current_thread_reader
+            self.assertTrue(reader.instate(["readonly"]))
+            self.assertEqual(reader.get(), f"{a[:8]} · {title} · 编号 {a}")
+            self.app.compose.insert("1.0", "A 的独立未发草稿")
+            self.paths.clear()
+
+            for width, height in ((700, 500), (990, 710), (700, 500)):
+                self.root.geometry(f"{width}x{height}")
+                self.root.update()
+                self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (width, height))
+                self.assertTrue(reader.winfo_viewable())
+                self.assertTrue(actual.winfo_viewable())
+                for widget in (reader, actual, self.app.send_button):
+                    self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(),
+                                         self.root.winfo_rootx()+width)
+                    self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(),
+                                         self.root.winfo_rooty()+height)
+                actual.yview(0)
+                self.root.update_idletasks()
+                self.assertIsNotNone(actual.bbox(0))
+                self.assertIsNotNone(actual.bbox(1))
+                self.assertGreaterEqual(actual.winfo_height(), actual.bbox(1)[1]+actual.bbox(1)[3])
+                cue_pixels = int(self.root.tk.call("font", "measure", actual.cget("font"), a[:8]+" · "))
+                self.assertLess(cue_pixels, actual.winfo_width()-4)
+                reader.focus_force()
+                self.root.update()
+                reader.event_generate("<End>")
+                self.root.update()
+                self.assertEqual(reader.xview()[1], 1.0, "complete title and original ID must be reachable")
+                self.assertGreater(reader.xview()[0], 0.0)
+                # A passive repaint must not pull the reader away from the
+                # tail that the owner explicitly scrolled to inspect.
+                self.app.refresh_thread_list(self.app.thread_rows)
+                self.root.update()
+                self.assertEqual(reader.xview()[1], 1.0)
+                self.assertIs(self.root.focus_get(), reader)
+                reader.event_generate("<Home>")
+                self.root.update()
+                self.assertEqual(reader.xview()[0], 0.0)
+                reader.event_generate("<KeyPress>", keysym="x")
+                self.root.update()
+                self.assertEqual(reader.get(), f"{a[:8]} · {title} · 编号 {a}")
+                next_widget = reader.tk_focusNext()
+                reader.event_generate("<Tab>")
+                self.root.update()
+                self.assertIs(self.root.focus_get(), next_widget)
+            self.assertEqual(self.paths, [], "reading the exact caption must not request history or send")
+            self.assertEqual(self.app.compose.get("1.0", "end-1c"), "A 的独立未发草稿")
+
+            # Physical list selection must open just the intended same-name
+            # record. Its complete reader and unsent draft remain separate.
+            actual.see(choices[b])
+            self.root.update_idletasks()
+            _, y, _, h = actual.bbox(choices[b])
+            actual.event_generate("<ButtonPress-1>", x=8, y=y+h//2)
+            actual.event_generate("<ButtonRelease-1>", x=8, y=y+h//2)
+            self.settle(lambda: self.app.chat_id == b and not self.app.active)
+            self.assertEqual(reader.get(), f"{b[:8]} · {title} · 编号 {b}")
+            self.assertEqual(reader.xview()[0], 0.0)
+            self.assertEqual(self.app.compose.get("1.0", "end-1c"), "")
+            self.assertTrue(self.paths)
+            self.assertTrue(all(path.startswith(thread_path(b)) and data is None
+                                for path, data in self.paths))
+            self.paths.clear()
+            self.app.new_draft_button.invoke()
+            self.root.update()
+            self.assertIsNone(self.app.chat_id)
+            self.assertIn("未绑定", reader.get())
+            self.assertNotIn(b, reader.get())
+            self.assertEqual(self.paths, [])
+        finally:
+            self.root.tk.call("tk", "scaling", scaling)
             remeasure()

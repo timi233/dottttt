@@ -803,7 +803,7 @@ def startup_dialog_control(pid, title, message):
     return (hwnd, ok, control_id), state
 
 
-def startup_error_dialog(app, env, port, title, message):
+def startup_error_dialog(app, env, port, title, message, *, while_visible=None):
     """Use only the newly started synthetic test process and its own modal."""
     p = subprocess.Popen([str(app), "--port", str(port)], env=env)
     state = "dialog not yet observed"
@@ -820,6 +820,8 @@ def startup_error_dialog(app, env, port, title, message):
             until(ready, title)
         except RuntimeError as exc:
             raise AssertionError(f"startup error dialog was not ready for {title!r}: {state}") from exc
+        if while_visible is not None:
+            while_visible()
         # Re-identify just before posting; never send keys, change focus, or click
         # by coordinates. WM_COMMAND carries the selected control ID + HWND.
         target = ready()
@@ -834,6 +836,64 @@ def startup_error_dialog(app, env, port, title, message):
         if p.poll() is None:
             p.terminate()
             p.wait(timeout=15)
+
+
+def exercise_installed_truncated_primary(app, env, tmp, port, closed_primary, closed_lease):
+    """Keep real installed recovery data intact; start the EXE on fresh copies only."""
+    assert isinstance(closed_primary, bytes) and len(closed_primary) >= 100
+    assert closed_primary.startswith(b"SQLite format 3\x00")
+    assert isinstance(closed_lease, bytes)
+    expected = (
+        "主数据库长度不足完整 SQLite 头（100 字节）。"
+        "本次未启动服务，也未创建服务锁或改写数据库。"
+        "本次不会新建空数据库。若助手正在启动，请回到原窗口；否则请在助手退出后"
+        "先备份整个数据目录，再核对是否有完整备份。不要删除锁文件或数据库日志。"
+    )
+
+    # Every case gets its own disposable LOCALAPPDATA, never the initialized
+    # profile or the preserved source. No opening SQLite on the short files.
+    for length, companions in ((1, False), (99, False), (99, True)):
+        with tempfile.TemporaryDirectory(prefix="short-primary-", dir=tmp) as fresh:
+            profile = Path(fresh) / "Local profile"
+            data = profile / "Dottttt" / "data"
+            data.mkdir(parents=True)
+            primary = data / "assistant.sqlite"
+            primary.write_bytes(closed_primary[:length])
+            if companions:
+                (data / "assistant.sqlite.service-lock").write_bytes(closed_lease)
+                (data / "assistant.sqlite-wal").write_bytes(b"synthetic partial companion")
+
+            def snapshot():
+                # Include all leaves, unlike the live profile observation
+                # which intentionally ignores transient SQLite companions.
+                assert set(profile.iterdir()) == {data.parent}
+                assert set(data.parent.iterdir()) == {data}
+                files = {}
+                for leaf in data.iterdir():
+                    info = leaf.lstat()
+                    assert stat.S_ISREG(info.st_mode)
+                    files[leaf.name] = (
+                        sha256(leaf.read_bytes()).hexdigest(), info.st_size, info.st_mode,
+                        info.st_mtime_ns, getattr(info, "st_file_attributes", 0),
+                    )
+                return files
+
+            before = snapshot()
+
+            def preserved():
+                assert snapshot() == before, (
+                    f"installed short primary {length} (companions={companions}) "
+                    "changed the source, companion inventory or file metadata")
+
+            # Check the actual installed process's exact visible refusal
+            # before acknowledging it, and again after its expected exit.
+            startup_error_dialog(app, {**env, "LOCALAPPDATA": str(profile)}, port,
+                                 "Dottttt · 本机数据目录不完整", expected,
+                                 while_visible=preserved)
+            preserved()
+    print("Installed short-primary recovery: actual 1- and 99-byte SQLite-prefix copies, "
+          "including existing service lock and WAL, preserved inventory, bytes and metadata "
+          "at the native refusal and after exit; no new service lock.")
 
 
 def verify_restored_offline_attachment(port, task_id):
@@ -1721,6 +1781,13 @@ def test_install(setup, tmp):
             "确认已退出并有目录写权限后再试。不要删除锁文件。")
         assert held.in_transaction and db.read_bytes() == primary_before
         held.rollback()
+
+    # The closed recovery fixture supplies real, unchanged SQLite prefixes.
+    # Truncated candidates and their companions are independent copies.
+    lease_before = lock.read_bytes()
+    exercise_installed_truncated_primary(app, env, tmp, port, primary_before, lease_before)
+    assert db.read_bytes() == primary_before, "short-primary cases changed the original recovery database"
+    assert lock.read_bytes() == lease_before, "short-primary cases changed the original service lock"
 
     # Move only the test's own closed database aside, leaving its companions.
     # The installed app must neither create a replacement nor clear the traces.

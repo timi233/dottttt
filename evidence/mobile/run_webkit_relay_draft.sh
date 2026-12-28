@@ -12,10 +12,13 @@ case "${1:-relay-draft}" in
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
+  recurring-status-uncertain) module=evidence.browser.check_recurring_status_uncertain_webkit ;;
   recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;
   inline-source-draft) module=evidence.browser.check_inline_source_draft_webkit ;;
+  inline-source-visibility) module=evidence.browser.check_inline_source_visibility_webkit ;;
+  inline-received-manifest) module=evidence.browser.check_inline_received_manifest_webkit ;;
   inline-result-sibling) module=evidence.browser.check_inline_result_sibling_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
@@ -36,6 +39,7 @@ case "${1:-relay-draft}" in
   reminder-create-epoch) module=evidence.browser.check_reminder_create_epoch_webkit ;;
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
+  next-reminder) module=evidence.browser.check_next_reminder_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   reminder-cancel-epoch) module=evidence.browser.check_reminder_cancel_epoch_webkit ;;
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;

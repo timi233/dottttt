@@ -1,5 +1,5 @@
 """Network-free adapter contract tests. Scripted sockets are NOT TLS evidence."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
@@ -10,7 +10,7 @@ import ssl
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
@@ -63,6 +63,91 @@ class _Socket:
 
     def makefile(self, mode):
         return BytesIO(self.raw)
+
+
+# Failure-only observation of the existing fixture worker. Do not query
+# SQLite, start a request, retry, sample arbitrary threads, or disclose
+# frame locals/arguments. Fixed module/line labels tell us which original
+# phase was last visible at the unchanged two-second assertion.
+_ADMITTED_WRITE_PHASES = {
+    "test_mobile_outbound_https": "fixture",
+    "mobile_outbound_client": "client", "mobile_outbound_https": "adapter",
+    "mobile_outbound_identity": "identity", "mobile_outbound_owner": "owner",
+    "mobile_outbound_turn": "turn", "mobile_model_coordinator": "coordinator",
+    "mobile_model_context": "context", "mobile_model_call": "provider-call",
+    "mobile_loopback_text_provider": "provider", "assistant_store": "store",
+}
+
+
+def _admitted_write_timeout(future, worker_id, *, dials, verified, provider_entered, writer_entered):
+    phase = []
+    if future.running() and worker_id is not None:
+        frame = sys._current_frames().get(worker_id)
+        for _ in range(40):
+            if frame is None or len(phase) == 8:
+                break
+            label = _ADMITTED_WRITE_PHASES.get(frame.f_globals.get("__name__"))
+            if label:
+                phase.append(f"{label}:{frame.f_lineno}")
+            frame = frame.f_back
+        del frame
+    if future.done():
+        # No result body or exception message enters the host diagnostic.
+        phase = []
+        try:
+            result = future.result(timeout=0)
+            state = "returned-none" if result is None else "returned-true" if result is True else (
+                "returned-false" if result is False else "unexpected-result")
+        except BaseException:
+            state = "worker-exception"
+    else:
+        state = "running" if future.running() else "not-started"
+    return ("admitted writer not entered at original two-second gate; "
+            f"worker={state}; stages={' <- '.join(phase) or 'not sampled'}; "
+            f"dials={dials}; verified={verified}; provider_entered={int(provider_entered)}; "
+            f"writer_entered={int(writer_entered)}")
+
+
+class AdmittedWriterDiagnostics(unittest.TestCase):
+    def test_finished_worker_classification_has_no_payload_or_exception_text(self):
+        for result, label in ((None, "returned-none"), (True, "returned-true"), (False, "returned-false"),
+                              ("fixture-secret-must-not-be-rendered", "unexpected-result")):
+            with self.subTest(label=label):
+                future = Future(); future.set_result(result)
+                note = _admitted_write_timeout(future, None, dials=1, verified=1,
+                                               provider_entered=False, writer_entered=False)
+                self.assertIn(f"worker={label}", note)
+                self.assertIn("stages=not sampled", note)
+                self.assertNotIn("fixture-secret", note)
+        future = Future(); future.set_exception(ValueError("private-exception-text"))
+        note = _admitted_write_timeout(future, None, dials=0, verified=0,
+                                       provider_entered=False, writer_entered=False)
+        self.assertIn("worker=worker-exception", note)
+        self.assertNotIn("private-exception-text", note)
+
+    def test_running_worker_reports_only_bounded_fixed_stage_labels(self):
+        seen, release = Event(), Event()
+        worker = [None]
+
+        def pending():
+            private_frame_local = "fixture-frame-local-must-not-be-rendered"
+            worker[0] = get_ident()
+            seen.set()
+            release.wait(2)
+            return private_frame_local
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(pending)
+            try:
+                self.assertTrue(seen.wait(1))
+                note = _admitted_write_timeout(future, worker[0], dials=1, verified=1,
+                                               provider_entered=True, writer_entered=False)
+                self.assertIn("worker=running", note)
+                self.assertIn("fixture:", note)
+                self.assertIn("provider_entered=1; writer_entered=0", note)
+                self.assertNotIn("fixture-frame-local", note)
+            finally:
+                release.set()
 
 
 class DesktopHTTPSTests(unittest.TestCase):
@@ -197,9 +282,20 @@ assert callable(mobile_outbound_https.open_loopback_desktop_https)
     def test_revoke_drains_admitted_write_but_ui_does_not_wait_or_publish(self):
         # A transaction that already passed the completion check may commit.
         # revoke() must drain it; retire() and status must remain nonblocking.
-        client, history, app = self.desktop_turn(lambda *_: "已经获准保存")
+        provider_entered = Event()
+
+        def answer(*_):
+            provider_entered.set()
+            return "已经获准保存"
+
+        client, history, app = self.desktop_turn(answer)
         entered, release = Event(), Event()
         complete = app.complete_mobile_model_turn
+        worker = [None]
+
+        def run_observed():
+            worker[0] = get_ident()
+            return client.run_once()
 
         def in_writer(*args, **kwargs):
             entered.set()
@@ -209,9 +305,13 @@ assert callable(mobile_outbound_https.open_loopback_desktop_https)
 
         with (patch.object(app, "complete_mobile_model_turn", in_writer),
               ThreadPoolExecutor(max_workers=3) as pool):
-            turn = pool.submit(client.run_once)
+            turn = pool.submit(run_observed)
             try:
-                self.assertTrue(entered.wait(2))
+                if not entered.wait(2):
+                    self.fail(_admitted_write_timeout(turn, worker[0], dials=self.dial.call_count,
+                                                     verified=self.verify.call_count,
+                                                     provider_entered=provider_entered.is_set(),
+                                                     writer_entered=entered.is_set()))
                 self.assertIsNotNone(pool.submit(client.active_deadline).result(timeout=1))
                 pool.submit(self.identity.retire).result(timeout=1)
                 self.assertIsNone(pool.submit(client.active_deadline).result(timeout=1))

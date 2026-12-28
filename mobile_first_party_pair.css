@@ -49,4 +49,4 @@ body{margin:0}
 /* Source-only direct enrolled single text pilot. */
 #enrolled-text{margin-top:18px;padding-top:13px;border-top:1px solid #d5e2d7}
 #enrolled-text textarea{width:100%;min-height:72px;box-sizing:border-box;padding:8px;border:1px solid #bdcfc1;border-radius:10px;font:inherit;resize:vertical}
-#text-reply{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto}
+#text-reply{margin:1em 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto;overscroll-behavior:contain}

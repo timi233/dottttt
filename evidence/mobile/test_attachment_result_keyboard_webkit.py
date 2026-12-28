@@ -63,6 +63,136 @@ class ResultKeyboardUX(unittest.TestCase):
     setUp = fixture.PhoneUX.setUp
     counts = fixture.PhoneUX.counts
 
+    def test_large_text_multi_file_review_keeps_filename_selection_and_keyboard_path(self):
+        """Real direct TLS, native file chooser, WebKit text zoom and keys."""
+        from ctypes import c_double
+        from mobile_first_party_attachment_protocol import ATTACHMENT_BOOTSTRAP_ROUTE as BOOT
+        task=self.work.new({"instruction":"查原文字段：编号","expected":2})["batch_id"]
+        self.work.link_chat_task(self.shared,{"task_id":task})
+        with ExitStack() as stack:
+            folder=Path(stack.enter_context(TemporaryDirectory()))
+            prefix="synthetic-review-"+("longfilename"*15)
+            paths=[folder/(prefix+suffix) for suffix in ("-first.txt","-second.txt")]
+            paths[0].write_text("编号：本地合成-A0\n",encoding="utf-8")
+            paths[1].write_text("备注：仅为合成附件核对\n",encoding="utf-8")
+            port,model=stack.enter_context(_synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,workbench=self.work,
+                thread_id=self.shared,local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12),
+                cert_file=self.cert,key_file=self.key,verify_private_directory=lambda _:True,
+                loopback_attachment_batch=LoopbackAttachmentBatch(task,2),confirm_loopback_attachments=True))
+            original=host._server._emit
+            seen,lock=[],Lock()
+            def observe(conn,route,reply,body):
+                with lock:seen.append((route,reply.status))
+                return original(conn,route,reply,body)
+            stack.enter_context(patch.object(host._server,"_emit",new=observe))
+            def calls():
+                with lock:return list(seen)
+            def count(route):
+                return sum(r==route for r,_ in calls())
+
+            b=KeyboardPhone(stack,self.cert);b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","pairing")
+            invite=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invite.secret)+";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","real compare")
+            shown=host.pairing.snapshot().comparison;self.assertTrue(host.pairing.approve(shown,shown.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title').textContent==='未获得续聊权限'","no default grant")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            owner=host.attachment_controls
+            self.assertTrue(owner.grant(phone,confirmed=True))
+            b.activate("#connection-action")
+            b.expect("document.querySelector('#attachment-choose')?.getClientRects().length","exact attachment grant")
+            b.act("window.el=id=>document.getElementById(id)")
+            wk=CDLL("libwebkit2gtk-4.1.so.0")
+            settings=bind(wk,"webkit_web_view_get_settings",c_void_p,c_void_p)(b.view)
+            bind(wk,"webkit_settings_set_zoom_text_only",None,c_void_p,c_int)(settings,1)
+            bind(wk,"webkit_web_view_set_zoom_level",None,c_void_p,c_double)(b.view,1.45);b.spin(.2)
+            b.reachable("#attachment-choose")
+            b.pick(paths)
+            b.expect("el('attachment-files').children.length===2&&document.activeElement===el('attachment-upload')&&"+
+                     "el('attachment-files').children[0].textContent==="+json.dumps(paths[0].name)+"&&"+
+                     "el('attachment-files').children[1].textContent==="+json.dumps(paths[1].name),
+                     "actual native picker keeps exact two long filenames in order")
+            b.expect("innerWidth===320&&document.documentElement.scrollWidth<=innerWidth","large text no horizontal overflow")
+            self.assertEqual(self.counts(task),(0,0,1,0));self.assertEqual(count(UPLOAD),0)
+            # One real same-scope status refresh, triggered by a controlled
+            # foreground signal, must not destroy the reader's selected text
+            # or identical filename DOM nodes.
+            b.spin(.2)
+            b.act("""window.firstName=el('attachment-files').children[0];window.secondName=el('attachment-files').children[1];
+              const range=document.createRange(),text=firstName.firstChild;
+              range.setStart(text,text.length-9);range.setEnd(text,text.length);
+              const selected=getSelection();selected.removeAllRanges();selected.addRange(range);
+              window.selectedName=selected.toString();""")
+            b.expect("selectedName.length>0&&getSelection().toString()===selectedName","filename suffix actively selected")
+            before_boot=count(BOOT)
+            b.act("dispatchEvent(new Event('focus'))")
+            end=monotonic()+5
+            while count(BOOT)==before_boot and monotonic()<end:b.spin(.025)
+            self.assertEqual(count(BOOT),before_boot+1)
+            b.spin(.25)
+            try:
+                b.expect("el('attachment-files').children[0]===firstName&&el('attachment-files').children[1]===secondName&&"+
+                         "getSelection().toString()===selectedName","same-scope refresh preserves filename reading selection")
+            except AssertionError:
+                b.expect("!firstName.isConnected&&!secondName.isConnected&&getSelection().toString()!==selectedName",
+                         "same-scope refresh lost selected filename")
+                self.fail("ordinary metadata refresh replaced unchanged selected filename nodes")
+            b.expect("el('attachment-files').scrollHeight>el('attachment-files').clientHeight",
+                     "long enlarged filenames stay in a bounded vertical review list")
+            # Actual Shift+Tab reaches cancel then the named list.
+            b.act("getSelection().removeAllRanges();el('attachment-upload').focus()")
+            x11,xt=CDLL("libX11.so.6"),CDLL("libXtst.so.6")
+            d=bind(x11,"XOpenDisplay",c_void_p,c_char_p)(None);self.assertTrue(d)
+            stack.callback(bind(x11,"XCloseDisplay",c_int,c_void_p),d)
+            keycode=bind(x11,"XKeysymToKeycode",c_int,c_void_p,c_ulong)
+            press=bind(xt,"XTestFakeKeyEvent",c_int,c_void_p,c_int,c_int,c_ulong)
+            sync=bind(x11,"XSync",c_int,c_void_p,c_int)
+            def keys(*values):
+                for symbol,down in values:self.assertTrue(press(d,keycode(d,symbol),down,0))
+                sync(d,0);b.spin(.12)
+            twice=lambda:keys((0xffe1,1),(0xff09,1),(0xff09,0),(0xffe1,0))
+            twice();b.expect("document.activeElement===el('attachment-cancel')","cancel before upload remains reachable")
+            twice();b.expect("document.activeElement===el('attachment-files')","keyboard reaches named exact filename review")
+            b.expect("el('attachment-files').getAttribute('aria-label')==='本页所选文件'","review list has useful accessible name")
+            b.act("el('attachment-files').scrollTop=0")
+            keys((0xff56,1),(0xff56,0))
+            b.expect("document.activeElement===el('attachment-files')&&el('attachment-files').scrollTop>0",
+                     "real PageDown scrolls the selected filename list")
+            b.tab();b.expect("document.activeElement===el('attachment-cancel')","Tab returns to cancel")
+            before=count(UPLOAD);b.enter()
+            b.expect("el('attachment-files').hidden&&!el('attachment-files').children.length&&!firstName.isConnected&&!secondName.isConnected",
+                     "explicit cancel scrubs old review list")
+            self.assertEqual(count(UPLOAD),before);self.assertEqual(self.counts(task),(0,0,1,0))
+            b.pick(paths)
+            b.expect("el('attachment-files').children.length===2&&document.activeElement===el('attachment-upload')&&"+
+                     "el('attachment-files').children[0]!==firstName","fresh chooser displays new review")
+            b.enter()
+            b.expect("el('attachment-status').textContent.includes('收齐不代表处理完成')&&"+
+                     "document.activeElement===el('attachment-status')&&el('attachment-files').hidden&&"+
+                     "!el('attachment-files').children.length&&el('attachment-result').hidden",
+                     "after actual upload keyboard remains on truthful pending receipt, no false result")
+            end=monotonic()+6
+            while self.counts(task)!=(2,1,1,1) and monotonic()<end:b.spin(.05)
+            self.assertEqual(self.counts(task),(2,1,1,1));self.assertEqual(count(UPLOAD),2)
+            self.assertTrue(owner.grant_result(phone,confirmed=True))
+            b.act("dispatchEvent(new Event('focus'))")
+            b.expect("el('attachment-open-result').getClientRects().length&&document.activeElement===el('attachment-status')",
+                     "explicit result approval adds action without moving receipt focus")
+            b.tab();b.expect("document.activeElement===el('attachment-open-result')","Tab reaches result")
+            b.reachable("#attachment-open-result")
+            b.enter()
+            b.expect("el('attachment-result-fields').textContent.includes('本地合成-A0')&&"+
+                     "document.activeElement===el('attachment-result-title')&&innerWidth===320&&"+
+                     "document.documentElement.scrollWidth<=innerWidth","explicit result readable in enlarged narrow view")
+            self.assertEqual(count(READ),1);self.assertEqual(count(UPLOAD),2);self.assertEqual(count(SEND_ROUTE),0)
+            self.assertEqual(model(),());self.assertEqual(self.app.history(self.shared),[])
+
     def test_retry_focus_and_late_result_do_not_steal_keyboard(self):
         task=self.work.new({'instruction':'查原文字段：编号','expected':1})['batch_id']
         self.work.link_chat_task(self.shared,{'task_id':task})

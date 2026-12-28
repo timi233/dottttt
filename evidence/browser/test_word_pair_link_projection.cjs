@@ -18,7 +18,10 @@ async function json(url){
  const renderer=whole.indexOf('function drawLinkedTasks(){');
  const start=whole.lastIndexOf('const linkedCompleteCardProof=new WeakMap();',renderer);
  const end=whole.indexOf('function moveChatComposer(',renderer);
- assert(renderer>=0&&end>renderer);
+ // Inline receipt metadata uses the same actual page digest predicate,
+ // declared outside this isolated linked-task renderer slice.
+ const digestHelper=whole.match(/^const validDigest=[^\n]+;$/m);
+ assert(renderer>=0&&end>renderer&&digestHelper);
  // The projection-only fixture has no focused node. Model the actual
  // parent/child relationships and DOM insertBefore moves used by the served
  // renderer; removing a card must also remove its output links from the tree.
@@ -70,7 +73,7 @@ async function json(url){
   setTimeout(fn,delay){if(delay===8000)return setTimeout(fn,delay);assert.equal(delay,850);assert.equal(timer,null);timer=fn;return fn},
   clearTimeout(id){if(id===timer)timer=null;else clearTimeout(id)},
  };
- vm.createContext(host);vm.runInContext(whole.slice(start<0?renderer:start,end),host);
+ vm.createContext(host);vm.runInContext(digestHelper[0]+'\n'+whole.slice(start<0?renderer:start,end),host);
  await host.loadLinkedTasks(thread);
  // Detail from the later read is genuinely complete; the earlier link read
  // has no authority to offer file downloads until its projection catches up.

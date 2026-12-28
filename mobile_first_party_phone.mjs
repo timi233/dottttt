@@ -240,7 +240,7 @@ function mountAttachmentPanel() {
 
   let access = null, rememberedScope = null, files = [], started = false;
   let phase = 'hidden', message = '', paused = false, probe = null, transfer = null;
-  let pendingPicker = null;
+  let pendingPicker = null, paintedFiles = [];
   let poll = 0, expiry = 0;
   let resultAccess = null, disclosed = null, resultRequest = null, resultTimer = 0;
   // A failed read keeps only an in-page pointer, never a proof or a field value.
@@ -460,12 +460,17 @@ function mountAttachmentPanel() {
 
   resultUI['open-result'].addEventListener('click', () => { if (!openingResult) void syncResult(true); });
 
+  function clearFileRows() {
+    paintedFiles = [];
+    if (ui.files.hasChildNodes()) ui.files.replaceChildren();
+  }
+
   function clearFiles() {
     files = [];
     started = false;
     pendingPicker = null;
     ui.picker.value = '';
-    ui.files.replaceChildren();
+    clearFileRows();
   }
 
   function stopTimers() {
@@ -486,7 +491,7 @@ function mountAttachmentPanel() {
     const show = liveAccess() && phase !== 'hidden';
     ui.panel.hidden = !show;
     if (!show) {
-      ui.files.replaceChildren();
+      clearFileRows();
       ui.count.textContent = '';
       ui.status.textContent = '';
       clearResult();
@@ -506,13 +511,20 @@ function mountAttachmentPanel() {
     ui.upload.textContent = '上传 ' + expected + ' 个附件';
     ui.files.hidden = !editing || files.length === 0;
     if (!ui.files.hidden) {
-      ui.files.replaceChildren(...files.map(({file}) => {
-        const row = document.createElement('li');
-        row.textContent = file.name;
-        return row;
-      }));
+      // A same-scope metadata refresh cannot invalidate reading or selecting
+      // these exact in-page filenames. Reuse rows only for the unchanged
+      // ordered selection references, never on matching names or bytes.
+      if (paintedFiles.length !== files.length || ui.files.childElementCount !== files.length
+          || files.some((item, i) => item !== paintedFiles[i])) {
+        ui.files.replaceChildren(...files.map(({file}) => {
+          const row = document.createElement('li');
+          row.textContent = file.name;
+          return row;
+        }));
+        paintedFiles = [...files];
+      }
     } else {
-      ui.files.replaceChildren();
+      clearFileRows();
     }
     const copy = {
       idle: EMPTY,

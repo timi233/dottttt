@@ -119,6 +119,12 @@ def exercise(folder,mode):
                 case.assertFalse(button.winfo_manager())
             app.attachment_read.invoke()
         elif stage==4:
+            if mode=="combined-layout":
+                local_entry=getattr(app,"_product_attachment_entry",None)
+                case.assertIsNotNone(local_entry)
+                scope=local_entry.selected()
+                if scope is None or local_entry.checked_scope!=scope:
+                    return False  # real stock metadata presentation, not bypassed
             old_card=value(app.attachment_card)
             case.assertIn("Old-31",old_card);case.assertIn("Old-32",old_card)
             old_md=export(app);old_db=snapshot()
@@ -127,6 +133,62 @@ def exercise(folder,mode):
             case.assertIsNotNone(button,"成功比较结果缺少不重传的明确同批续问入口")
             fit(app.root,[button,app.attachment_table_read])
             case.assertEqual(followups(),[])
+            if mode=="combined-layout":
+                root=app.root
+                case.assertGreater(float(root.tk.call("tk","scaling")),1.9)
+                case.assertEqual((root.winfo_width(),root.winfo_height()),(700,500))
+                receipt=app.attachment_receipt
+                widgets=(app.attachment_history_button,app.attachment_read,receipt,button,
+                         app.attachment_table_read,app.send_button,app.chat_only_button)
+                def contained(widget):
+                    case.assertTrue(widget.winfo_viewable())
+                    x,y,w,h=widget.winfo_rootx(),widget.winfo_rooty(),widget.winfo_width(),widget.winfo_height()
+                    parent=widget.master
+                    while parent is not None:
+                        u,v,p,q=parent.winfo_rootx(),parent.winfo_rooty(),parent.winfo_width(),parent.winfo_height()
+                        case.assertTrue(u<=x and v<=y and x+w<=u+p and y+h<=v+q,
+                                        f"{widget} extends beyond {parent}")
+                        parent=parent.master
+                fit(root,widgets)
+                for widget in (*widgets,app._current_thread_reader,app.compose,app.attachment_card):
+                    contained(widget)
+                for widget in widgets:
+                    x=widget.winfo_rootx()+widget.winfo_width()//2
+                    y=widget.winfo_rooty()+widget.winfo_height()//2
+                    case.assertIs(root.winfo_containing(x,y),widget,f"{widget} is covered")
+                case.assertEqual(receipt.winfo_y(),button.winfo_y(),
+                                 "both read actions fit in their measured compact row")
+                case.assertLessEqual(receipt.winfo_x()+receipt.winfo_width(),button.winfo_x())
+                case.assertTrue(app._current_thread_reader.get().startswith(owners[0][:8]))
+                case.assertIsNotNone(app.threads.bbox(0))
+                case.assertIsNotNone(app.threads.bbox(1))
+                case.assertGreaterEqual(app.threads.winfo_height(),app.threads.bbox(1)[1]+app.threads.bbox(1)[3])
+                line=int(root.tk.call("font","metrics",app.compose.cget("font"),"-linespace"))
+                case.assertGreaterEqual(app.compose.winfo_height(),line*2)
+                root.focus_force();app.attachment_read.focus_set();root.update_idletasks()
+                app.attachment_read.event_generate("<Tab>")
+                case.assertIs(root.focus_get(),receipt)
+                receipt.event_generate("<Tab>")
+                case.assertIs(root.focus_get(),button)
+                case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
+                # The established compact result view has an explicit action
+                # returning to the full conversation/attachment entry. It
+                # must restore the transcript without altering this draft.
+                case.assertEqual(app.attachment_history_button.cget("text"),"返回对话")
+                before=list(requests)
+                app.attachment_history_button.focus_set();root.update_idletasks()
+                case.assertIs(root.focus_get(),app.attachment_history_button)
+                app.attachment_history_button.event_generate("<space>")
+                root.update()
+                case.assertFalse(app.attachment_history_open)
+                case.assertTrue(app.history.winfo_viewable())
+                case.assertGreaterEqual(app.history.winfo_height(),line*2)
+                case.assertTrue(app.attach_button.winfo_viewable())
+                case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
+                case.assertEqual(requests,before)
+                case.assertEqual(snapshot(),old_db)
+                app.compose.delete("1.0","end")
+                return True
             button.invoke();window=app._relation_followup_window
             case.assertIsNotNone(window);window.update_idletasks()
             controls=list(walk(window))
@@ -296,7 +358,22 @@ def exercise(folder,mode):
         stage+=1;return False
 
     with patch.object(AssistantAPI,"request",request),patch("server.ask_model",side_effect=AssertionError("no model")):
-        try:case.run_app(db,drive)
+        try:
+            if mode=="combined-layout":
+                from tkinter import font
+                import unix_launcher
+                real_window=unix_launcher._window
+                def scaled(root,port,**kwargs):
+                    root.tk.call("tk","scaling",2.0)
+                    for name in ("TkDefaultFont","TkTextFont","TkFixedFont","TkHeadingFont"):
+                        face=font.nametofont(name,root=root)
+                        size=int(face.cget("size"))
+                        face.configure(size=size+(1 if size>=0 else -1));face.configure(size=size)
+                    return real_window(root,port,**kwargs)
+                with patch.object(unix_launcher,"_window",scaled):
+                    case.run_app(db,drive)
+            else:
+                case.run_app(db,drive)
         finally:release.set()
 
 
@@ -309,6 +386,7 @@ class NativeRelationFollowup(unittest.TestCase):
                                   capture_output=True,text=True,timeout=45)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr[-4000:])
     def test_explicit_same_batch_readonly_followup_keeps_original_report_and_draft(self):self.check("success")
+    def test_high_dpi_combined_actions_are_clickable_and_chat_history_reachable(self):self.check("combined-layout")
     def test_missing_entity_displays_no_partial_value(self):self.check("missing")
     def test_wrong_context_proof_never_displays_followup(self):self.check("foreign")
     def test_late_response_cannot_reappear_after_same_name_thread_aba(self):self.check("late")
