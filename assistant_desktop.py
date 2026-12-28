@@ -562,6 +562,18 @@ def _comparison_citations(answer, manifest, instruction):
     return tuple(out) if lines[2] == f"字面值：{values}；原始类型：{kinds}。" else ()
 
 
+def _same_relation_json(left, right):
+    # bool/integer and float/integer equality cannot pass a physical
+    # row, column or attachment ordinal proof.
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(_same_relation_json(left[key], right[key]) for key in left)
+    if type(left) is list:
+        return len(left) == len(right) and all(_same_relation_json(a,b) for a,b in zip(left,right))
+    return left == right
+
+
 def _read_relation_comparison_source(api, thread, task, detail, citation):
     issue = "未能核对当前关系比较的原值与类型，未显示原文。"
     if citation not in detail.comparisons or _read_attachment_detail(api, thread, task) != detail:
@@ -578,17 +590,7 @@ def _read_relation_comparison_source(api, thread, task, detail, citation):
                 "context_refs": [ref(1,1), ref(1,2), ref(citation.row,1)], "value_anchor": ref(citation.row,2)}
     record = api.request(api.path(task) + f"/sources/{citation.slot - 1}/relation-compare",
                          selection, source_preview=True)
-    def same_json(left, right):
-        # bool/integer and float/integer equality cannot pass a physical
-        # row, column or attachment ordinal proof.
-        if type(left) is not type(right):
-            return False
-        if type(left) is dict:
-            return left.keys() == right.keys() and all(same_json(left[key], right[key]) for key in left)
-        if type(left) is list:
-            return len(left) == len(right) and all(same_json(a,b) for a,b in zip(left,right))
-        return left == right
-    if not same_json(expected, record) or _read_attachment_detail(api, thread, task) != detail:
+    if not _same_relation_json(expected, record) or _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
     position = (f"表头第 1 行 · 实体第 {citation.row} 行第 1 列 / 值第 2 列" if citation.format == "txt"
                 else f"正文第 {citation.region} 张表 · 表头第 1 行 · 实体第 {citation.row} 行第 1 列 / 值第 {citation.row} 行第 2 列"
@@ -609,6 +611,7 @@ class _AttachmentDetail:
     manifest: tuple = ()
     cells: tuple = ()
     comparisons: tuple = ()
+    comparison_instruction: str | None = None
 
     @property
     def citations(self):
@@ -675,7 +678,71 @@ def _read_attachment_detail(api, thread, task):
             ) and len(comparisons) != expected:
         raise ClientError(issue)
     return _AttachmentDetail(text, word_pair, tables,
-                             tuple((item["filename"], item["sha256"]) for item in manifest), cells, comparisons)
+                             tuple((item["filename"], item["sha256"]) for item in manifest), cells, comparisons,
+                             instruction if comparisons else None)
+
+
+def _relation_followup_query(detail, entity):
+    """A local question only: do not extract new labels or inspect any file."""
+    from attachment_row_witness import RowComparisonPlan
+    plan = RowComparisonPlan.parse(detail.comparison_instruction) if detail.comparisons else None
+    if (plan is None or plan.expected_count != len(detail.manifest)
+            or type(entity) is not str or not 1 <= len(entity) <= 64 or entity == plan.entity):
+        return None
+    # Exact prior headers already passed the authoritative grammar. They
+    # may contain slash/dot or other valid literals outside the narrower
+    # natural-language proposal helper. Preserve them without inventing,
+    # trimming or interpreting any user-supplied value.
+    text = (f"逐份比较这{plan.expected_count}份附件中「{plan.entity_field}」为「{entity}」"
+            f"的「{plan.target_field}」原文字面及原始类型")
+    return text if RowComparisonPlan.parse(text) == RowComparisonPlan(
+        plan.expected_count, plan.entity_field, entity, plan.target_field) else None
+
+
+def _read_relation_followup(api, thread, task, detail, epoch, instruction):
+    """Explicitly read one new entity from the same proved comparison batch.
+
+    Only transient verified literal report rows are returned to the native
+    modal; they are never a chat turn, old-source permission, or task result.
+    """
+    issue = "未能核对这一批原件的完整续问结果，未显示部分值。"
+    from attachment_row_witness import RowComparisonPlan
+    plan = RowComparisonPlan.parse(instruction)
+    if (plan is None or _relation_followup_query(detail, plan.entity) != instruction
+            or not _history_identity(epoch) or _read_attachment_detail(api, thread, task) != detail):
+        raise ClientError(issue)
+    files = [{"filename":name, "sha256":digest} for name,digest in detail.manifest]
+    prior_scope = detail.comparisons[0].scope_sha256
+    request = {"epoch":epoch, "source_scope_sha256":prior_scope, "instruction":instruction, "files":files}
+    payload = api.request(thread_path(thread) + f"/tasks/{task}/relation-followup", request, source_preview=True)
+    if (type(payload) is not dict or payload.keys() != {"kind","epoch","thread_id","task_id",
+            "source_scope_sha256","instruction","scope_sha256","result","sources"}
+            or any(payload[key] != value or type(payload[key]) is not str
+                   for key,value in (("kind","relation-followup"),("epoch",epoch),("thread_id",thread),
+                       ("task_id",task),("source_scope_sha256",prior_scope),("instruction",instruction)))):
+        raise ClientError(issue)
+    result = payload["result"]
+    if (type(result) is not dict or result.keys() != {"mode","text","files"}
+            or result["mode"] != "literal-fields" or not _same_relation_json(files, result["files"])
+            or type(result["text"]) is not str or not 1 <= len(result["text"]) <= 64000
+            or _unsafe(result["text"].replace("\n",""))):
+        raise ClientError(issue)
+    citations = _comparison_citations(result["text"], files, instruction)
+    if (len(citations) != len(files) or payload["scope_sha256"] != citations[0].scope_sha256
+            or payload["scope_sha256"] == prior_scope or type(payload["scope_sha256"]) is not str):
+        raise ClientError(issue)
+    expected = []
+    for cite in citations:
+        ref = lambda row, col: {"format":cite.format,"region":cite.region,"row":row,"column":col}
+        expected.append({"attachment":cite.slot,"filename":cite.filename,"sha256":cite.digest,
+            "entity_field":cite.entity_field,"entity":cite.entity,"target_field":cite.target_field,
+            "value":cite.value,"cell_type":cite.cell_type,
+            "context_refs":[ref(1,1),ref(1,2),ref(cite.row,1)],"value_anchor":ref(cite.row,2)})
+    if not _same_relation_json(expected,payload["sources"]) or _read_attachment_detail(api,thread,task) != detail:
+        raise ClientError(issue)
+    return ("同一批原件 · 本次只读续问\n" + result["text"] +
+            "\n\n本次已核对原件 SHA-256：\n" +
+            "\n".join(f"附件 {c.slot} · {c.filename} · {c.digest}" for c in citations))
 
 
 def _read_word_table_source(api, thread, task, detail, citation):
@@ -1878,7 +1945,7 @@ class AssistantWindow:
         self._relation_edit_trace = root.register(self._relation_editor_changed)
         root.tk.call("trace", "add", "execution", str(self.compose), "enter", self._relation_edit_trace)
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self._relation_tab_changed(), add="+")
-        root.bind("<Unmap>", lambda event: self._dismiss_relation_plan() if event.widget is root else None, add="+")
+        root.bind("<Unmap>", self._relation_unmapped, add="+")
         for gesture in ("<<Paste>>", "<<Cut>>", "<<Undo>>", "<<Redo>>"):
             self.compose.bind(gesture, lambda _: self.root.after_idle(self._sync_mixed_field_example), add="+")
         if sys.platform == "darwin":
@@ -2232,6 +2299,9 @@ class AssistantWindow:
         self.attachment_read = ttk.Button(tray_bar, text="查看结果", width=0, style=result_button_style,
                                           command=self.open_attachment_card)
         self.attachment_read.grid(row=0, column=1, padx=(4, 0))
+        self.attachment_relation_followup = ttk.Button(tray_bar, text="同批原件再核对…", width=0,
+                                                        style=result_button_style, command=self.open_relation_followup)
+        self._relation_followup_window = self._relation_followup_scope = None
 
         def fit_picker(event):
             stacked = event.width < self.attachment_choice.winfo_reqwidth() + self.attachment_read.winfo_reqwidth() + 4
@@ -2550,7 +2620,14 @@ class AssistantWindow:
         # Two queued tab events may both observe the final chat tab.
         # Every actual tab transition retires the earlier review.
         self._dismiss_relation_plan()
+        self._dismiss_relation_followup()
         self._sync_mixed_field_example()
+        self._sync_relation_followup()
+
+    def _relation_unmapped(self, event):
+        if event.widget is self.root:
+            self._dismiss_relation_plan()
+            self._dismiss_relation_followup()
 
     def _dismiss_relation_plan(self):
         win, self._relation_plan_window = self._relation_plan_window, None
@@ -3345,6 +3422,161 @@ class AssistantWindow:
         self.run(key, lambda: read(self.api, thread, task, detail, citation), show,
                  on_error=fail)
 
+    def _relation_followup_target(self):
+        context = self._attachment_card_context
+        if (not self._current_attachment_card(context)
+                or self.tabs.select() != str(self.chat_tab) or not self.root.winfo_viewable()
+                or not self._thread_visit_current(context[0], self._attachment_selection_revision)
+                or not _history_identity(self.snapshot.get("memory_create_epoch"))):
+            return None
+        detail = context[3]
+        if not detail.comparisons or not detail.comparison_instruction:
+            return None
+        return context, self.snapshot["memory_create_epoch"], self._attachment_selection_revision
+
+    @staticmethod
+    def _same_relation_followup_scope(left, right):
+        return bool(left and right and left[0] is right[0] and left[1:] == right[1:])
+
+    def _sync_relation_followup(self):
+        target = self._relation_followup_target()
+        if self._relation_followup_scope is not None and not self._same_relation_followup_scope(
+                self._relation_followup_scope, target):
+            self._dismiss_relation_followup()
+        button = self.attachment_relation_followup
+        if target:
+            if not button.winfo_manager():
+                # Rows zero/one are the existing picker, two/three the
+                # separately mounted native attachment review actions.
+                button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
+            context = target[0]
+            button.configure(state="disabled" if ("relation-followup", *context[:2]) in self.active
+                             or self._relation_followup_window is not None else "normal")
+        elif button.winfo_manager():
+            button.grid_remove()
+
+    def _dismiss_relation_followup(self):
+        win, self._relation_followup_window = self._relation_followup_window, None
+        self._relation_followup_scope = None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def open_relation_followup(self):
+        scope = self._relation_followup_target()
+        if scope is None or self._relation_followup_window is not None or not self.attachment_relation_followup.winfo_viewable():
+            return
+        context, epoch, _visit = scope
+        thread, task, _revision, detail = context
+        key = ("relation-followup", thread, task)
+        if key in self.active:
+            return
+        from tkinter.scrolledtext import ScrolledText
+        tk, ttk = self.tk, self.ttk
+        win = self._relation_followup_window = tk.Toplevel(self.root)
+        self._relation_followup_scope = scope
+        win.title("同批原件 · 只读续问")
+        win.transient(self.root)
+        form = ttk.Frame(win, padding=12)
+        form.pack(fill="both", expand=True)
+
+        def current():
+            return (self._relation_followup_window is win and self._relation_followup_scope is scope
+                    and win.winfo_viewable()
+                    and self._same_relation_followup_scope(scope, self._relation_followup_target()))
+
+        def close(_event=None):
+            if self._relation_followup_window is win:
+                self._dismiss_relation_followup()
+                self._sync_relation_followup()
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", close)
+        win.bind("<Unmap>", lambda event: close() if event.widget is win else None)
+        header = ttk.Label(form, text=f"原附件任务 {task[:12]} · {len(detail.manifest)} 份原件。"
+                           "\n只核对另一实体，原结果不变；不重新上传、不保存新问题或结果、不调用模型。",
+                           wraplength=420, justify="left")
+        header.pack(fill="x", anchor="w")
+        origin = ScrolledText(form, wrap="word", height=4, width=42, state="normal", exportselection=False)
+        origin.insert("1.0","原任务编号："+task+"\n原问题："+detail.comparison_instruction+"\n原件清单：\n"+
+                      "\n".join(f"附件 {i} · {name} · {digest}"
+                                for i,(name,digest) in enumerate(detail.manifest,1)))
+        origin.configure(state="disabled")
+        origin.pack(fill="x", pady=(5, 5))
+        row = ttk.Frame(form)
+        row.pack(fill="x")
+        ttk.Label(row, text="另一实体原文").pack(side="left", padx=(0, 6))
+        entity = tk.StringVar(win, value="")
+        edit = ttk.Entry(row, textvariable=entity, width=18)
+        edit.pack(fill="x", expand=True)
+        preview = ttk.Label(form, wraplength=420, justify="left")
+        preview.pack(fill="x", pady=(4, 5))
+        bar = ttk.Frame(form)
+        bar.pack(side="bottom", fill="x", pady=(5, 0))
+        output = ScrolledText(form, wrap="word", height=7, width=42, state="disabled", exportselection=False)
+        output.pack(fill="both", expand=True)
+        revision = 0
+
+        def paint_result(text):
+            output.configure(state="normal")
+            output.delete("1.0","end")
+            output.insert("1.0",text)
+            output.configure(state="disabled")
+            output.yview_moveto(0)
+
+        def query():
+            return _relation_followup_query(detail, entity.get())
+
+        def repaint(*_args):
+            nonlocal revision
+            revision += 1  # Edit then undo must not accept an older reply.
+            paint_result("")
+            question = query()
+            preview.configure(text=question or "请输入不同且完整的实体原文，不改原表头与目标列。")
+            execute.configure(state="normal" if question and key not in self.active else "disabled")
+
+        def read():
+            question = query()
+            if (not current() or question is None or preview.cget("text") != question or key in self.active):
+                return
+            captured = revision
+            execute.configure(state="disabled")
+            paint_result("正在核对本次明确问题。原任务及原结果不会改变…")
+
+            def finish(text, *, ok):
+                if not current():
+                    return
+                if revision != captured or query() != question:
+                    execute.configure(state="normal" if query() else "disabled")
+                    return
+                paint_result(text if ok else "未能核对完整原件的本次续问，未显示部分值。")
+                execute.configure(state="normal")
+
+            if not self.run(key, lambda: _read_relation_followup(self.api, thread, task, detail, epoch, question),
+                            lambda result: finish(result, ok=True), on_error=lambda _: finish("", ok=False)):
+                paint_result("")
+                execute.configure(state="normal")
+
+        execute = ttk.Button(bar, text="仅核对此问题", command=read, width=0)
+        execute.pack(side="right")
+        ttk.Button(bar, text="关闭", command=close, width=0).pack(side="right", padx=(0, 6))
+        def fit(event):
+            if event.width > 40:
+                width = min(420, event.width - 32)
+                for label in (header,preview):
+                    if int(label.cget("wraplength")) != width:
+                        label.configure(wraplength=width)
+        form.bind("<Configure>", fit, add="+")
+        token = entity.trace_add("write", repaint)
+        def cleanup(event):
+            if event.widget is win:
+                entity.trace_remove("write",token)
+                if self._relation_followup_window is win:
+                    self._relation_followup_window = self._relation_followup_scope = None
+        win.bind("<Destroy>", cleanup, add="+")
+        repaint()
+        self._sync_relation_followup()
+        win.grab_set()
+        edit.focus_set()
+
     def _current_attachment_card(self, context):
         if context is None or self._attachment_card_context is not context:
             return False
@@ -3388,11 +3620,13 @@ class AssistantWindow:
             dialog.close()
 
     def reset_attachment_card(self):
+        self._dismiss_relation_followup()
         self._retire_private_attachment_dialog()
         self.attachment_card_revision += 1
         self._attachment_card_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
+        self._sync_relation_followup()
         if before_change := getattr(self, "_attachment_card_invalidation", None):
             before_change()  # optional local view observer; never authorizes a read
         self._refresh_word_save_controls()
@@ -3464,6 +3698,7 @@ class AssistantWindow:
                                      fill="x", after=self._attachment_tray_anchor)
 
     def open_attachment_card(self):
+        self._dismiss_relation_followup()
         self._retire_private_attachment_dialog()
         if before_change := getattr(self, "_attachment_card_invalidation", None):
             before_change()  # optional local view observer; never authorizes a read
@@ -3483,6 +3718,7 @@ class AssistantWindow:
         self._attachment_card_context = None
         self.attachment_word_context = None
         self._clear_attachment_table()
+        self._sync_relation_followup()
         self._refresh_word_save_controls()
         revision = self.attachment_card_revision
         def show(detail):
@@ -3501,6 +3737,7 @@ class AssistantWindow:
                 else:
                     self._card_text(detail)
                 self._refresh_word_save_controls()
+                self._sync_relation_followup()
                 self.attachment_read.configure(state="normal")
         self.attachment_read.configure(state="disabled")
         self._card_text("正在核对原会话和附件清单…")
@@ -3604,6 +3841,7 @@ class AssistantWindow:
         self._sync_reminder_create_controls()
         self._refresh_word_save_controls()
         self._refresh_table_controls()
+        self._sync_relation_followup()
         items = self.attachment_drafts.get(self.chat_id, ())
         frozen = self.chat_id in self.attachment_pending
         # A pending explicit create has no confirmed destination yet. Keep

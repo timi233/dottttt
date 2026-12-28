@@ -37,9 +37,9 @@ _HISTORY_ASSET = (Action.ENROLLED_PAIR_HISTORY, "mobile_enrolled_history_reader.
 
 _TEXT_ASSETS = (
     (Action.ENROLLED_PAIR_TEXT, "mobile_enrolled_text_panel.mjs", "text/javascript",
-     "f8908c106e942e0f6c6cdcdb95fbfdc92b0c5f8500695de1e56f22570a67dbdd", "cors", "script"),
+     "250c98d1ace8c928568b457d3c3eadcc37650e94e0606581ac54a7c85da342c1", "cors", "script"),
     (Action.ENROLLED_PAIR_TEXT_CONTROLLER, "mobile_enrolled_text_turn.mjs", "text/javascript",
-     "a23faf8c6d3fa8a96aea588e02b5df9013635b9ffc6092edd344b6236425c15b", "cors", "script"),
+     "23cd1920d44291f2e5f44656d2311b642dc8b329a51df7a2ea4859feacd0ea31", "cors", "script"),
 )
 
 @dataclass(frozen=True, slots=True, repr=False)

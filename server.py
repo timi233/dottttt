@@ -67,6 +67,7 @@ SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx\Z")
+CHAT_RELATION_FOLLOWUP_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/relation-followup\Z")
 CHAT_ATTACHMENT_BATCH_LIMIT = 8
 CHAT_ATTACHMENT_RECOVERY_LIMIT = 8
 _SHA256_HEX = re.compile(r"[a-f0-9]{64}\Z")
@@ -800,6 +801,11 @@ class Workbench:
 
     def _checked_saved_relation(self, row, question, expected, manifest, saved):
         """Check the durable relation receipt and independently regenerate every source."""
+        public, witness, _ = self._checked_relation_evidence(row, question, expected, manifest, saved)
+        return public, witness
+
+    def _checked_relation_evidence(self, row, question, expected, manifest, saved):
+        """Trusted internal reader; never serialize the returned original material."""
         # Even when a damaged relation marker, heading and apparent operation
         # have all disappeared, an inline request still has an independently
         # registered instruction digest. Refuse a changed question before
@@ -813,7 +819,7 @@ class Workbench:
                 or hashlib.sha256(question.encode("utf-8")).hexdigest() != registered[0]):
             raise ValueError("registered instruction changed")
         if not _relation_receipt_required(question, saved):
-            return saved, None
+            return saved, None, None
         plan = _relation_plan(question)
         marker = _relation_marker(plan)
         if (not _relation_format(plan, expected, manifest) or
@@ -833,7 +839,115 @@ class Workbench:
                 saved[marker] != _relation_result_binding(
                     row["id"], self._task_scope(row), thread, rid, question, witness, public)):
             raise ValueError("relation receipt/report changed")
-        return public, witness
+        return public, witness, material
+
+    def relation_followup(self, thread, key, payload, *, service_epoch):
+        """One explicit, transient read of a different entity on a selected comparison.
+
+        No task/message/receipt creation, upload, persistent query, model, or
+        new source entitlement. The original successful comparison and the
+        new independently checked question are both verified in one SQLite
+        read snapshot. The response carries only the new literal relation.
+        """
+        if (type(payload) is not dict or payload.keys() !=
+                {"epoch","source_scope_sha256","instruction","files"}
+                or type(thread) is not str or not TASK_ID.fullmatch(thread)
+                or type(key) is not str or not TASK_ID.fullmatch(key)
+                or type(payload["epoch"]) is not str or not TASK_ID.fullmatch(payload["epoch"])
+                or type(payload["source_scope_sha256"]) is not str
+                or not _SHA256_HEX.fullmatch(payload["source_scope_sha256"])
+                or type(service_epoch) is not str or not TASK_ID.fullmatch(service_epoch)
+                or type(payload["files"]) is not list or not 2 <= len(payload["files"]) <= 8):
+            raise Problem(400, "请明确核对原比较任务、附件清单及另一实体。")
+        if payload["epoch"] != service_epoch:
+            raise Problem(409, "本机服务已变化，请重新打开原比较任务。")
+        instruction = payload["instruction"]
+        plan = RowComparisonPlan.parse(instruction)
+        if plan is None:
+            raise Problem(400, "仅支持同一表格关系的明确逐份比较问法。")
+        manifest = _inline_manifest(payload["files"],len(payload["files"]))
+        if not _relation_format(plan, plan.expected_count, manifest):
+            raise Problem(400, "请核对原比较任务的完整有序附件清单。")
+        unavailable = "无法从原比较任务完整核对这次续问，未显示任何原值。"
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                # Positively bind this task to the *path's* original local
+                # conversation before any original BLOB is read. A task id,
+                # matching basename, prior status/source grant or old text
+                # is not the registered conversation.
+                # Bound the saved result before materializing it as text.
+                if self.db.execute("""SELECT 1 FROM workbench_tasks
+                       WHERE id=? AND outcome='complete' AND error IS NULL
+                         AND typeof(result)='text' AND length(CAST(result AS BLOB)) BETWEEN 2 AND 32768""",
+                       (key,)).fetchone() is None:
+                    raise ValueError()
+                row = self.row(key)
+                if row["feishu_scope"] is not None or type(row["result"]) is not str:
+                    raise ValueError()
+                registration = self.db.execute("""SELECT b.instruction,b.expected
+                    FROM workbench_chat_batch_requests r
+                    JOIN workbench_chat_task_links l ON l.task_id=r.batch_id
+                         AND l.assistant_thread_id=r.assistant_thread_id
+                    JOIN assistant_threads t ON t.id=l.assistant_thread_id
+                    JOIN batches b ON b.id=r.batch_id AND b.expected=r.expected
+                    WHERE r.batch_id=? AND r.assistant_thread_id=? AND b.scope=?
+                          AND b.state='queued'
+                          AND typeof(b.instruction)='text'
+                          AND length(CAST(b.instruction AS BLOB)) BETWEEN 1 AND 1024
+                          AND NOT EXISTS(SELECT 1 FROM native_attachment_reservations n
+                                         WHERE n.batch_id=r.batch_id)""",
+                            (key,thread,_scope_key(self._task_scope(row)))).fetchone()
+                if registration is None:
+                    raise ValueError()
+                old_question, expected = tuple(registration)
+                prior = RowComparisonPlan.parse(old_question)
+                if (not _relation_format(prior,expected,manifest) or
+                        prior.expected_count != plan.expected_count or
+                        prior.entity_field != plan.entity_field or prior.target_field != plan.target_field
+                        or prior.entity == plan.entity):
+                    raise ValueError()
+                # Refuse a stale selected scope before entering the actual
+                # sealed-original reader. Its own independent checks are
+                # still required; this unkeyed digest is never authority.
+                pins = tuple((m["filename"],m["sha256"]) for m in manifest)
+                old_scope = hashlib.sha256(json.dumps(["row-witness-compare-v1",
+                    hashlib.sha256(old_question.encode("utf-8")).hexdigest(),pins],
+                    ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest()
+                if payload["source_scope_sha256"] != old_scope:
+                    raise ValueError()
+                _, old_witness, material = self._checked_relation_evidence(
+                    row,old_question,expected,manifest,json.loads(row["result"],object_pairs_hook=_unique_json_object))
+                if (type(old_witness) is not RowComparisonWitness or material is None
+                        or old_witness.scope_sha256 != old_scope):
+                    raise ValueError()
+                registered_thread, _, slots, originals = material
+                if registered_thread != thread or slots != pins:
+                    raise ValueError()
+                # No reuse of prior answers, excerpts or cited subsets. All
+                # current originals are independently parsed for the new
+                # precise entity; missing/ambiguous/unsupported means no
+                # partial result from any slot.
+                next_witness = derive_row_comparison(instruction.encode("utf-8"),originals,
+                    sealed_manifest=slots,question_sha256=hashlib.sha256(instruction.encode("utf-8")).hexdigest())
+                if type(next_witness) is not RowComparisonWitness or next_witness.plan != plan:
+                    raise ValueError()
+                public = _comparison_report(next_witness,manifest)
+                sources = []
+                for entry in next_witness.rows:
+                    record=entry.record
+                    sources.append({"attachment":record.slot,"filename":record.filename,"sha256":record.sha256,
+                        "entity_field":plan.entity_field,"entity":plan.entity,"target_field":plan.target_field,
+                        "value":entry.value,"cell_type":entry.cell_type,
+                        "context_refs":[asdict(ref) for ref in record.context_refs],
+                        "value_anchor":asdict(record.value_anchor)})
+                return {"kind":"relation-followup","epoch":service_epoch,"thread_id":thread,"task_id":key,
+                    "source_scope_sha256":old_scope,"instruction":instruction,
+                    "scope_sha256":next_witness.scope_sha256,"result":public,"sources":sources}
+            except (ValueError,AttributeError,RecursionError,KeyError,TypeError,IndexError,sqlite3.Error,Problem):
+                raise Problem(409, unavailable) from None
+            finally:
+                self.db.rollback()
 
     def _checked_saved_result(self, row, question, expected, manifest, saved):
         public, witness = self._checked_saved_relation(row, question, expected, manifest, saved)
@@ -2747,8 +2861,11 @@ class Handler(BaseHTTPRequestHandler):
             chat_links = CHAT_TASK_LINKS_ROUTE.fullmatch(self.path)
             chat_batch = CHAT_ATTACHMENT_BATCH_ROUTE.fullmatch(self.path)
             chat_word = CHAT_WORD_RESULT_ROUTE.fullmatch(self.path)
+            chat_relation_followup = CHAT_RELATION_FOLLOWUP_ROUTE.fullmatch(self.path)
             word_check = WORD_CHECK_ROUTE.fullmatch(self.path)
             if self.command == "GET":
+                if chat_relation_followup:
+                    raise Problem(404, "续问必须从原会话明确提交。")
                 self._ordinary_admit_storage()
                 wb = self.server.workbench
                 if word_check:
@@ -2814,7 +2931,7 @@ class Handler(BaseHTTPRequestHandler):
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):
                         raise Problem(403, "请从当前任务页面打开原文。")
-                if chat_links or chat_batch:
+                if chat_links or chat_batch or chat_relation_followup:
                     site = self.headers.get_all("Sec-Fetch-Site", [])
                     if origins != ["http://" + host] or (site and site != ["same-origin"]):
                         raise Problem(403, "请从本机助理页面明确关联附件任务。")
@@ -2823,12 +2940,12 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                     raise Problem(400, "需要唯一的 Content-Length。")
                 size = int(self.headers["Content-Length"])
-                if not 0 < size <= BODY_LIMIT:
+                if not 0 < size <= (16384 if chat_relation_followup else BODY_LIMIT):
                     raise Problem(413, "请求过大或为空。")
                 body_started = True
                 data = self.rfile.read(size)
                 p = json.loads(data, object_pairs_hook=_unique_json_object
-                               if chat_batch or source or word_check or review_collection else None)
+                               if chat_batch or source or word_check or review_collection or chat_relation_followup else None)
                 if not isinstance(p, dict):
                     raise Problem(400, "需要 JSON 对象。")
                 self._ordinary_admit_storage()
@@ -2837,6 +2954,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, wb.link_chat_task(chat_links[1], p))
                 if chat_batch:
                     return self.reply(*wb.new_chat_batch(chat_batch[1], p))
+                if chat_relation_followup:
+                    thread,key=chat_relation_followup.groups()
+                    return self.reply(200,wb.relation_followup(thread,key,p,
+                        service_epoch=self.server.assistant._memory_create_epoch))
                 if self.path == "/api/assistant" or self.path.startswith("/api/assistant/"):
                     try:
                         res = self.server.assistant.handle("POST", self.path, p)

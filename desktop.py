@@ -603,6 +603,12 @@ class Desktop:
         self._painted_output = None
         self.status = tk.StringVar(value="正在连接本机服务…")
         ttk.Label(wrap, textvariable=self.status, wraplength=605).pack(anchor="w", pady=(8, 0))
+        # The host previously only deiconified its existing Workbench.
+        # An idle, already-settled list then never learned about tasks created
+        # by the conversation window or another local client while it was hidden.
+        self._mapped_once = bool(root.winfo_ismapped())
+        self._revisit_pending = False
+        root.bind("<Map>", self._revisit_map, add="+")
         self.paint()
         root.after(60, self.poll)
         root.after(5000, self.tick)
@@ -931,7 +937,24 @@ class Desktop:
                         fn(val)
         except queue.Empty:
             pass
+        self._refresh_revisit()
         self.win.after(80, self.poll)
+
+    def _revisit_map(self, event):
+        if event.widget is not self.win:
+            return  # Mapping a child control is not another visit.
+        if not self._mapped_once:
+            self._mapped_once = True
+            return  # The construction-time refresh already covers first map.
+        self._revisit_pending = True
+        self._refresh_revisit()
+
+    def _refresh_revisit(self):
+        if self._revisit_pending and not self.busy and self.win.winfo_viewable():
+            # If an older operation or list read is held, several mappings
+            # coalesce here after it settles. No extra polling while hidden,
+            # no replay of that operation and no replacement of the draft.
+            self.refresh()
 
     def tick(self):
         if not self.busy and any(t.get("state") in ("queued", "running") for t in self.items.values()):
@@ -943,6 +966,10 @@ class Desktop:
         # automatically. The unchanged result still needs a new explicit read.
         if not self.busy:
             self._table_view = None
+            if self.win.winfo_viewable():
+                # Any real visible refresh (manual, existing timer or revisit)
+                # consumes the coalesced request before starting its list read.
+                self._revisit_pending = False
         def fetch():
             return self.api.file_types(), self.api.tasks()
 

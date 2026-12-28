@@ -113,7 +113,7 @@ export function createEnrolledTextTurn(config = {}, {
       phase, message:COPY[phase],
       showComposer:phase === 'open', draft, reply,
       canProbe, canSend:phase === 'open' && hasText(draft),
-      canRead, canNext:phase === 'received' || (phase === 'expired' && op?.seen === true),
+      canRead, canNext:op?.seen === true && !pending,
       readLabel: '查看这条消息',
       validForMs: phase === 'open' ? Math.min(lifetime(permit), scopeView.validForMs) :
         showOperation && now && op && !op.retired ? lifetime(op) : 0,

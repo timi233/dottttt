@@ -534,6 +534,148 @@ class TextPresenter(unittest.TestCase):
     def test_expired_sent_unknown_editor_stays_read_only_even_after_new_native_grant(self):
         self.expired_editor_recovery(sent_unknown=True)
 
+    def return_after_background(self, *, verified):
+        """Two separately native-approved same-thread turns, not a real iPhone.
+        A genuine prior answer may be cleared by backgrounding, while its own
+        verified terminal receipt must not be confused with an unread send.
+        """
+        from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE
+        from test_mobile_enrolled_text import _ANSWER
+        from mobile_loopback_text_provider import _SYSTEM
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock:seen.append((request["raw_target"],json.loads(request["body"])))
+            return original(**request)
+        def calls():
+            with lock:return list(seen)
+        first_text="第一条合成：已经发送的问句。"
+        second_text="第二条合成：返回页面后明确发送的新问句。"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","text page")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","real paired compare")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-text').hidden","paired page")
+            self.wall[0]=int(__import__('time').time())
+            first=self.select(duration=90)
+            permit=self.channel.allow_send(first,confirmed=True);self.assertIsNotNone(permit)
+            b.activate("#check-scope");b.expect("!document.querySelector('#text-permit').disabled","scope confirmed")
+            b.activate("#text-permit");b.expect("!document.querySelector('#text-composer').hidden","first editor")
+            b.act("window.entry=document.querySelector('#text-draft');entry.value="+json.dumps(first_text)+
+                  ";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("!document.querySelector('#text-send').disabled","first exact input")
+            self.synthetic.finish.set();b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').disabled&&!document.querySelector('#text-read').hidden",
+                     "first submitted with explicit read")
+            self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+            self.assertFalse(self.channel._worker.is_alive())
+            first_packets=[packet for route,packet in calls() if route==SEND_ROUTE]
+            self.assertEqual(len(first_packets),1)
+            op=first_packets[0]["operation_id"]
+            if verified:
+                before=calls();b.activate("#text-read")
+                b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(_ANSWER)+
+                         "&&!document.querySelector('#text-next').hidden","first complete answer visibly verified")
+                self.assertEqual(calls()[len(before):],[(REPLY_ROUTE,{"operation_id":op}),(REPLY_ROUTE,{})])
+            else:
+                b.expect("document.querySelector('#text-next').hidden&&document.querySelector('#text-answer').hidden",
+                         "completed on PC is not a verified phone reply")
+            history=[self.original["text"],first_text,_ANSWER]
+            self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],history)
+            # Authentic GTK window visibility lifecycle; do not substitute a
+            # synthetic visibilitychange event or a forged verified receipt.
+            gtk=CDLL("libgtk-3.so.0")
+            before=calls()
+            bind(gtk,"gtk_widget_hide",None,c_void_p)(b.window)
+            b.expect("document.hidden&&document.querySelector('#text-answer').hidden&&"+
+                     "!document.querySelector('#text-reply').textContent&&!entry.value",
+                     "background scrubs all private presentation")
+            self.assertTrue(self.channel.revoke_send(permit,confirmed=True))
+            self.assertTrue(self.owner.revoke(first,confirmed=True))
+            self.wall[0]=int(__import__('time').time())
+            second=self.select(duration=90)
+            second_permit=self.channel.allow_send(second,confirmed=True);self.assertIsNotNone(second_permit)
+            self.assertEqual(first.thread,second.thread)
+            self.assertNotEqual(permit.selector,second_permit.selector)
+            # Native regrant while phone is hidden must not implicitly fetch.
+            bind(gtk,"gtk_widget_show_all",None,c_void_p)(b.window)
+            bind(gtk,"gtk_window_present",None,c_void_p)(b.window)
+            b.expect("!document.hidden&&document.querySelector('#text-composer').hidden&&"+
+                     "document.querySelector('#text-answer').hidden&&!document.querySelector('#text-reply').textContent&&"+
+                     "!entry.value","foreground retains no private old content or editor")
+            b.spin(.25);self.assertEqual(calls(),before)
+            self.assertEqual(len(self.synthetic.requests),1)
+            # Even important old read attempts with a new native grant cannot
+            # return the old reply, and must not confuse the two permissions.
+            b.activate("#text-read")
+            b.expect("document.querySelector('#text-answer').hidden&&"+
+                     "!document.querySelector('#text-read').disabled&&"+
+                     "document.querySelector('#text-status').textContent.includes("+
+                     ("'上一条回复此前已收到'" if verified else "'暂时无法查看'")+")",
+                     "native revoked old result remains unreadable")
+            self.assertEqual(calls()[len(before):],[(REPLY_ROUTE,{"operation_id":op})])
+            if not verified:
+                b.expect("document.querySelector('#text-next').hidden&&document.querySelector('#text-permit').hidden",
+                         "unknown/unread exact old operation cannot be retired to another send")
+                before=calls()
+                b.activate("#check-scope")
+                b.expect("document.querySelector('#scope-status').textContent.includes('已确认电脑选定')&&"+
+                         "document.querySelector('#text-composer').hidden&&document.querySelector('#text-next').hidden&&"+
+                         "document.querySelector('#text-permit').hidden",
+                         "fresh share cannot unlock unknown old turn")
+                self.assertEqual([route for route,_ in calls()[len(before):]],[ENROLLED_BOOTSTRAP_ROUTE])
+                self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[SEND_ROUTE])
+                self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],history)
+                return
+            b.expect("!document.querySelector('#text-next').hidden&&!document.querySelector('#text-next').disabled",
+                     "known verified terminal turn, despite privacy scrub, must permit explicit next")
+            before=calls()
+            b.activate("#text-next")
+            b.expect("document.activeElement.id==='check-scope'&&document.querySelector('#text-composer').hidden&&"+
+                     "document.querySelector('#text-permit').hidden","next retires only local old turn")
+            b.spin(.25);self.assertEqual(calls(),before)
+            b.activate("#check-scope")
+            b.expect("!document.querySelector('#text-permit').hidden&&!document.querySelector('#text-permit').disabled",
+                     "independent scope check after explicit next")
+            b.activate("#text-permit")
+            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&"+
+                     "document.querySelector('#text-send').disabled","blank, separately permitted new editor")
+            self.assertEqual([route for route,_ in calls()[len(before):]],[ENROLLED_BOOTSTRAP_ROUTE,REPLY_ROUTE])
+            self.assertEqual(len(self.synthetic.requests),1)
+            b.act("entry.value="+json.dumps(second_text)+";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("!document.querySelector('#text-send').disabled","second message newly entered")
+            self.synthetic.begin.clear()
+            b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').disabled&&!document.querySelector('#text-read').hidden",
+                     "second send leaves explicit read")
+            self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+            self.assertFalse(self.channel._worker.is_alive())
+            b.activate("#text-read")
+            b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(_ANSWER),"second exact reply")
+            packets=[packet for route,packet in calls() if route==SEND_ROUTE]
+            self.assertEqual(len(packets),2);self.assertEqual(packets[1]["grant"],second_permit.selector)
+            self.assertNotEqual(packets[1]["operation_id"],op)
+            self.assertEqual([packet["text"] for packet in packets],[first_text,second_text])
+            self.assertEqual(len(self.synthetic.requests),2)
+            self.assertEqual(self.synthetic.requests[1][1]["messages"],
+                             [{"role":"system","content":_SYSTEM},{"role":"user","content":second_text}])
+            self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],
+                             history+[second_text,_ANSWER])
+            self.assertEqual([row["text"] for row in self.assistant.history(self.other["id"])],
+                             ["不同会话绝不进入本次文字"])
+
+    def test_background_cleared_verified_reply_can_prepare_independent_next(self):
+        self.return_after_background(verified=True)
+
+    def test_background_unread_reply_keeps_previous_operation_read_only(self):
+        self.return_after_background(verified=False)
+
     def test_expired_permit_clears_draft_without_send(self):
         self.exercise(expires=True)
 

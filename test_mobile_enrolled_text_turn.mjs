@@ -386,3 +386,39 @@ test('expiry never rearms by itself; after unknown receipt local next remains fo
     assert.equal(probe(c),null);
   }
 });
+
+test('background scrub preserves only confirmed completion, not an unknown or pending read',()=>{
+  for (const verified of [true,false]) {
+    const freshIds=[op,other], c=open(fixture({},()=>freshIds.shift()).client);
+    settle(c,send(c),{state:'complete',operation_id:op});
+    if (verified) settle(c,read(c),complete);
+    c.suspend();
+    assert.equal(c.view().reply,'');assert.equal(c.view().draft,'');
+    assert.equal(c.view().canNext,verified);
+    const pendingRead=read(c);
+    assert.equal(c.view().canNext,false);
+    assert.equal(c.next({requested:true}),false);
+    settle(c,pendingRead,null,{status:403});
+    assert.equal(c.view().canNext,verified);
+    assert.equal(c.next({requested:true}),verified);
+    assert.equal(send(c),null);
+    assert.equal(probe(c),null);
+    if (!verified) {
+      assert.equal(c.view().canRead,true);
+      continue;
+    }
+    assert.equal(c.scope.view().state,'idle');
+    const scope=c.scope.check({requested:true});
+    settle(c.scope,scope,{state:'scope_ready',thread_id:'d'.repeat(32),expires_at:base/1000+60});
+    settle(c,probe(c),authorize);
+    assert.equal(c.view().showComposer,false); // same old selector
+    const approval=probe(c);
+    settle(c,pendingRead,complete); // stale original callback
+    assert.equal(c.view().reply,'');
+    settle(c,approval,{...authorize,grant:replacement});
+    assert.equal(c.view().showComposer,true);assert.equal(c.view().draft,'');
+    assert.equal(send(c),null);
+    assert.equal(c.writeDraft('新的独立文字'),true);
+    wire(send(c),SEND,{operation_id:other,text:'新的独立文字',grant:replacement});
+  }
+});

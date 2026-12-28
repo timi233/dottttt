@@ -71,7 +71,9 @@ case "${1:-relay-draft}" in
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
   relation-word-compare) module=evidence.browser.check_relation_word_comparison_webkit; fixture_python="$(type -P python3)" ;;
+  relation-followup-chat) module=evidence.browser.check_relation_followup_webkit ;;
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
+  chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;

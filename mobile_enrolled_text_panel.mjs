@@ -87,6 +87,7 @@ export function createEnrolledTextPanel(config){
     answer.hidden=!shown||!live||!v.reply;
     reply.textContent=answer.hidden?'':v.reply;
     const msg=retired?'本次文字许可已到期。原文与回复已清除，请在电脑核对。'
+      :v.canNext&&!v.reply?'上一条回复此前已收到。原文与回复已清除；可结束这条，待电脑单独允许后继续。'
       :unsentExpired&&['locked','permission_unknown'].includes(v.phase)?
         '本次文字许可已到期，原稿已清除且未提交。请在电脑重新批准，再检查电脑分享。'
       :again&&v.phase==='locked'?'上一条已结束。请在电脑撤回上一条的许可、允许下一条，再点「检查电脑分享」。'
