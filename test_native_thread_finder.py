@@ -236,3 +236,126 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertTrue(go.instate(["disabled"]))
         self.assertEqual(self.paths, [])
         self.assertEqual(self.app.chat_id, self.a)
+
+
+    def test_real_compact_same_name_long_titles_keep_two_readable_rows_and_exact_selected_identity(self):
+        title=("跨项目共同超长会话标题供核对"*10)+"唯一末尾词"
+        self.assertLessEqual(len(title),160)
+        for _ in range(2):
+            self.api.request(BASE+"/threads",{"title":title})
+        self.app.refresh(True)
+        self.settle(lambda:len(self.app.thread_rows)==5 and not self.app.active)
+        targets=[r for r in self.app.thread_rows if r["title"]==title]
+        self.paths.clear()
+        w,query,rows,go=self.show()
+        query.insert(0,"唯一末尾词")
+        w.geometry("360x235")
+        self.root.update()
+        self.assertEqual((w.winfo_width(),w.winfo_height()),(360,235))
+        self.assertEqual(rows.size(),2)
+        self.assertFalse(rows.curselection())
+        self.assertTrue(go.instate(["disabled"]))
+        rows.selection_set(1);rows.event_generate("<<ListboxSelect>>")
+        self.root.update()
+        # The exact supported compact geometry previously let a long Label
+        # eat the list: height12px, second row bbox=None, and identity clipped.
+        self.assertTrue(rows.winfo_viewable())
+        for i in (0,1):
+            bounds=rows.bbox(i)
+            self.assertIsNotNone(bounds,"both same-name choices must remain readable")
+            self.assertLessEqual(bounds[1]+bounds[3],rows.winfo_height())
+        def walk(parent):
+            yield parent
+            for child in parent.winfo_children():yield from walk(child)
+        detail=next((item for item in walk(w) if item.winfo_class()=="Text"),None)
+        self.assertIsNotNone(detail,"the exact selected identity/long title must have a scrollable reader")
+        text=detail.get("1.0","end-1c")
+        self.assertEqual(detail.cget("state"),"disabled")
+        self.assertIn(targets[1]["id"],text)
+        self.assertIn(title,text)
+        self.assertIn(targets[1]["created_at"][:4],text)
+        self.assertNotIn(targets[0]["id"],text)
+        for i,row in enumerate(targets):
+            self.assertTrue(rows.get(i).startswith(row["id"][:8]),"identifier must be visible before a long caption")
+        for width,height in ((360,235),(420,300),(700,440)):
+            w.geometry(f"{width}x{height}");self.root.update()
+            self.assertEqual((w.winfo_width(),w.winfo_height()),(width,height))
+            self.assertTrue(go.winfo_viewable())
+            self.assertTrue(detail.winfo_viewable())
+            self.assertGreaterEqual(rows.winfo_height(),rows.bbox(1)[1]+rows.bbox(1)[3])
+            self.assertLessEqual(detail.winfo_rootx()+detail.winfo_width(),w.winfo_rootx()+w.winfo_width())
+            self.assertLessEqual(detail.winfo_rooty()+detail.winfo_height(),w.winfo_rooty()+w.winfo_height())
+        w.geometry("360x235");self.root.update()
+        self.assertEqual((w.winfo_width(),w.winfo_height()),(360,235))
+        self.assertLess(detail.yview()[1],1.0,"the remaining title must be reachable by scrolling")
+        # Exercise the actual scrollbar's user drag callback once after
+        # resizing, including its wrapped-pixel layout synchronisation.
+        detail.tk.call(detail.vbar.cget("command"),"moveto","1.0")
+        self.root.update()
+        self.assertEqual(detail.yview()[1],1.0)
+        self.assertIsNotNone(detail.bbox("end-2c"))
+        self.assertIn("唯一末尾词",detail.get(detail.index("@3,3"),"end-1c"))
+        self.assertEqual(rows.curselection(),(1,))
+        self.assertEqual(self.paths,[])
+        self.assertEqual(self.app.chat_id,self.a)
+        go.invoke()
+        self.settle(lambda:self.app.chat_id==targets[1]["id"] and not self.app.active)
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(targets[1]["id"])) and data is None for path,data in self.paths))
+        self.app.activate(self.a);self.settle(lambda:not self.app.active)
+        self.assertEqual(self.app.compose.get("1.0","end-1c"),"只留在 A 的草稿")
+
+    def test_queued_selection_before_detail_repaint_never_opens_another_same_name_thread(self):
+        w,query,rows,go=self.show()
+        query.insert(0,"BETA");self.root.update()
+        targets=[r for r in self.app.thread_rows if r["title"].endswith("BETA")]
+        self.assertEqual(rows.size(),2)
+        rows.selection_set(0);rows.event_generate("<<ListboxSelect>>");self.root.update()
+        self.assertTrue(go.instate(["!disabled"]))
+        # The native selection may change before its virtual event is
+        # delivered; the old already-confirmed identity is not the new row.
+        rows.selection_clear(0,"end");rows.selection_set(1)
+        go.invoke()
+        self.root.update()
+        self.assertTrue(w.winfo_exists(),"old visible detail opened another same-name thread")
+        self.assertEqual(self.app.chat_id,self.a)
+        self.assertEqual(self.paths,[])
+        def walk(parent):
+            yield parent
+            for child in parent.winfo_children():yield from walk(child)
+        detail=next(item for item in walk(w) if item.winfo_class()=="Text")
+        self.assertIn(targets[1]["id"],detail.get("1.0","end-1c"))
+        self.assertNotIn(targets[0]["id"],detail.get("1.0","end-1c"))
+        self.assertTrue(any("选择已变化" in item.cget("text")
+                            for item in walk(w) if item.winfo_class()=="TLabel"))
+        rows.event_generate("<<ListboxSelect>>");self.root.update()
+        self.assertEqual(rows.curselection(),(1,))
+        self.assertTrue(go.instate(["!disabled"]))
+        go.invoke()
+        self.settle(lambda:self.app.chat_id==targets[1]["id"] and not self.app.active)
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(targets[1]["id"])) and data is None for path,data in self.paths))
+
+
+    def test_high_dpi_compact_same_name_rows_and_scroll_end_stay_usable(self):
+        # Tk's display scaling outlives an individual window on X11. Check
+        # a real higher-DPI display with freshly configured native fonts,
+        # while restoring both metrics before the owning root is destroyed.
+        from tkinter import font
+        scaling=float(self.root.tk.call("tk","scaling"))
+        faces=[font.nametofont(name,root=self.root) for name in
+               ("TkDefaultFont","TkTextFont","TkFixedFont","TkHeadingFont")]
+        sizes=[int(face.cget("size")) for face in faces]
+        def remeasure():
+            for face,size in zip(faces,sizes):
+                face.configure(size=size+(1 if size>=0 else -1))
+                face.configure(size=size)
+        try:
+            self.root.tk.call("tk","scaling",2.0)
+            remeasure()
+            self.assertGreater(float(self.root.tk.call("tk","scaling")),1.9)
+            print("high-DPI finder actual line metrics:",faces[0].metrics("linespace"),flush=True)
+            self.test_real_compact_same_name_long_titles_keep_two_readable_rows_and_exact_selected_identity()
+        finally:
+            self.root.tk.call("tk","scaling",scaling)
+            remeasure()

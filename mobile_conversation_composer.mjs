@@ -666,7 +666,11 @@ export function mountMobileConversationComposer(root, {onReturnToEditor, prepare
     void actWithKeyboardFocus(elements.again, async () => {
       elements.again.disabled = true;
       try {
-        if (await prepareNewMessage() === true) returnToEditor('again', machine.newMessage, false);
+        // The transport may reconcile only a locally presented, verified
+        // reply. Other terminal UI states are not a successful READ.
+        const shown = machine.getView();
+        if (await prepareNewMessage(shown.phase === 'done' && Boolean(shown.reply)) === true)
+          returnToEditor('again', machine.newMessage, false);
       } catch { /* A failed check must leave the existing reply in place. */ }
       finally { elements.again.disabled = false; }
     });

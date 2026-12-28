@@ -1810,6 +1810,7 @@ class AssistantWindow:
         self._confirmed_reminder_creates = {}
         self._unverified_reminders = {}  # (service scope, reminder ID) -> original plan
         self._followup_revision = 0
+        self._followup_plan_overview = None  # Original, unmerged atomic overview for display only.
         self._followup_time_correction = None  # unsent form; this window/service only
         self._unverified_followups = {}
         self._unverified_followup_scopes = {}
@@ -4102,6 +4103,7 @@ class AssistantWindow:
 
         def applied(pair):
             snapshot, memory_matches = pair
+            plan_rows = {key: snapshot.get(key) for key in ("followups", "reminders", "alerts")}
             incoming_alert_epoch = snapshot.get("memory_create_epoch")
             alert_scope_changed = (_history_identity(incoming_alert_epoch)
                                    and incoming_alert_epoch != self._alert_epoch)
@@ -4337,6 +4339,17 @@ class AssistantWindow:
                     self._settle_memory_changes(memory_checks, memory_matches, scope=followup_scope)
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
+            # A current linked plan is a property of the original atomic read,
+            # not an independently pinned create/completion/cancel receipt.
+            # Keep a separate local observation; later client overlays cannot
+            # turn an incomplete or stale pair into a verified current state.
+            self._followup_plan_overview = (
+                ((followup_scope, self._followup_revision, self._reminder_revision, self._alert_revision),
+                 {key: [dict(row) if key != "alerts" else {"reminder_id": row.get("reminder_id")}
+                        for row in rows] for key, rows in plan_rows.items()})
+                if (followup_scope is not None and not (stale_followups or stale_reminders or stale_alerts)
+                    and all(isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+                            for rows in plan_rows.values())) else None)
             self._sync_recurring_resume_cue()
             pending_first = self._first_offline_pending
             observed_epoch = snapshot.get("memory_create_epoch")
@@ -4392,6 +4405,8 @@ class AssistantWindow:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
+            self._followup_plan_overview = None
+            self.panel_detail("followups")
             self._sync_recurring_resume_cue()
             self._sync_alert_dismiss_control()
             self._invalid_visible_attachment_card(self._attachment_card_context)
@@ -4574,14 +4589,16 @@ class AssistantWindow:
                 value += ("\n\n当前只监视 dot-watch 中的 " + active["filename"] if active
                           else "\n\n没有启用文件监视。")
         if row and key == "followups":
+            value += "\n\n关联提醒：" + self._followup_plan_label(row)
+            if row.get("due_at") is not None:
+                local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
+                value += f"\n原计划时间（本机）：{local_clock}\nUTC：{utc_clock}"
             value += "\n\n下一步：" + row["next_step"]
             if row_id(row) in self._unverified_followups:
                 if self._unverified_followup_scopes.get(row_id(row)) != self._followup_receipt_scope():
                     value += "\n原完成请求属于其他服务或暂未核实；当前记录不能确认原请求，不会再次提交。"
                 else:
                     value += "\n完成请求尚未核实。点击「完成所选」只会刷新状态，不会再次提交。"
-            if row.get("due_at"):
-                value += "\n原提醒时间：" + local_stamp(row["due_at"])
         if key == "actions":
             allow, reject, check = self._write_buttons
             unknown = bool(row and row["id"] in self._unverified_writes)
@@ -4694,15 +4711,51 @@ class AssistantWindow:
         win.transient(self.root)
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="只查已载入的会话标题。多个关键词用空格分开。").pack(anchor="w")
+        intro = "仅查已载入标题，空格分隔关键词。"
+        hint = ttk.Label(frame, text=intro, wraplength=420, justify="left")
+        hint.pack(fill="x", anchor="w")
+
+        def fit_hint(event):
+            if event.width > 32:
+                width = max(1, min(420, event.width - 28))
+                if int(hint.cget("wraplength")) != width:
+                    hint.configure(wraplength=width)
+
+        frame.bind("<Configure>", fit_hint, add="+")
         query = tk.StringVar(master=win)
         entry = ttk.Entry(frame, textvariable=query, width=42)
         entry.pack(fill="x", pady=(6, 5))
         buttons = ttk.Frame(frame)
         buttons.pack(side="bottom", fill="x", pady=(8, 0))
-        info = tk.StringVar(master=win)
-        detail = ttk.Label(frame, textvariable=info, wraplength=420, justify="left")
-        detail.pack(side="bottom", anchor="w", pady=(4, 0))
+        from tkinter.scrolledtext import ScrolledText
+        # A long caption must not push the list (and another same-name row)
+        # out of the compact dialog. The exact selected identity is always
+        # in a bounded, scrollable reader, independent of the result list.
+        detail = ScrolledText(frame, wrap="char", height=3, width=1, padx=4, pady=2,
+                              takefocus=True, state="disabled", exportselection=False)
+        detail.pack(side="bottom", fill="x", pady=(4, 0))
+
+        def scroll_detail(*args):
+            if args and args[0] == "moveto":
+                # Tk can retain the old line-pixel total briefly after a
+                # resize. A thumb fraction is not accurate until the wrapped
+                # lines of this bounded title/identity have been measured.
+                # Synchronise those real metrics before this one user drag.
+                detail.count("1.0", "end", "update", "ypixels")
+            detail.yview(*args)
+
+        detail.vbar.configure(takefocus=False, command=scroll_detail)
+        detail.bind("<Tab>", self.traverse_composer)
+        detail.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if self.root.tk.call("tk", "windowingsystem") == "x11":
+            detail.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
+
+        def paint_info(text):
+            detail.configure(state="normal")
+            detail.delete("1.0", "end")
+            detail.insert("1.0", text)
+            detail.configure(state="disabled")
+            detail.yview_moveto(0)
         grid = ttk.Frame(frame)
         grid.pack(fill="both", expand=True)
         grid.columnconfigure(0, weight=1)
@@ -4715,6 +4768,10 @@ class AssistantWindow:
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")
         matches = []
+        painted = None
+
+        def summary():
+            return f"{len(matches)} 个匹配。选择后打开。" if matches else "没有匹配的已载入会话。"
 
         def close(_event=None):
             self._finder_window = None
@@ -4722,13 +4779,19 @@ class AssistantWindow:
             self.threads.focus_set()
             return "break"
 
-        def select(_event=None):
+        def select(_event=None, *, reconfirm=False):
+            nonlocal painted
             ix = box.curselection()
-            if not ix:
+            hint.configure(text="选择已变化，核对编号后再打开。" if reconfirm else intro)
+            if not ix or ix[0] >= len(matches):
+                painted = None
+                paint_info(summary())
                 go.state(["disabled"])
                 return
-            identifier, title, stamp = matches[ix[0]]
-            info.set(f"{title}\n创建时间：{local_stamp(stamp) or '未记录'}  ·  会话编号：{identifier}")
+            painted = matches[ix[0]]
+            identifier, title, stamp = painted
+            instant = reminder_plan_clock(stamp)[0] if stamp else "未记录"
+            paint_info(f"会话编号：{identifier}\n创建时间（本机）：{instant}\n标题：{title}")
             go.state(["!disabled"])
 
         def identity(row):
@@ -4740,6 +4803,9 @@ class AssistantWindow:
             return unicodedata.normalize("NFKC", text).casefold()
 
         def fill(*_args):
+            nonlocal painted
+            painted = None
+            hint.configure(text=intro)
             terms = search_text(query.get()).split()
             matches[:] = []
             for row in self.thread_rows:
@@ -4749,14 +4815,22 @@ class AssistantWindow:
                     matches.append((key, title, stamp))
             box.delete(0, "end")
             if matches:
-                box.insert("end", *(f"{title}  ·  {local_stamp(stamp)}  ·  {key[:8]}" for key, title, stamp in matches))
-            info.set(f"{len(matches)} 个匹配。选择后打开。" if matches else "没有匹配的已载入会话。")
+                # Keep the distinguishing identity at the visible start of
+                # the row, even when two titles differ beyond the viewport.
+                box.insert("end", *(f"{key[:8]}  ·  {local_stamp(stamp)}  ·  {title}" for key, title, stamp in matches))
+            paint_info(summary())
             go.state(["disabled"])
 
         def open_selected(_event=None):
             ix = box.curselection()
-            if ix:
+            if ix and ix[0] < len(matches):
                 selected = matches[ix[0]]
+                if selected != painted:
+                    # A native selection can precede its virtual event. An
+                    # old visible identity is not a request to open another
+                    # same-name conversation. Paint first, require a fresh click.
+                    select(reconfirm=True)
+                    return "break"
                 if selected in map(identity, self.thread_rows):
                     key = selected[0]
                     close()
@@ -4765,7 +4839,7 @@ class AssistantWindow:
                     self.compose.focus_set()
                 else:
                     fill()
-                    info.set("会话列表已更新，请重新选择。")
+                    paint_info("会话列表已更新，请重新选择。")
             return "break"
 
         def enter_results(_event):
@@ -4779,7 +4853,58 @@ class AssistantWindow:
 
         go = ttk.Button(buttons, text="打开会话", command=open_selected)
         go.pack(side="right")
-        ttk.Button(buttons, text="取消", command=close).pack(side="right", padx=(0, 6))
+        cancel = ttk.Button(buttons, text="取消", command=close)
+        cancel.pack(side="right", padx=(0, 6))
+
+        last_layout = None
+
+        def fit_height(_event=None):
+            nonlocal last_layout
+            height = frame.winfo_height()
+            if height <= 1:
+                return
+            # Use this display's actual font metrics, not a DPI assumption.
+            # Always reserve two complete result rows and the horizontal
+            # scrollbar before allowing the bounded title reader more lines.
+            def linespace(widget):
+                return int(widget.tk.call("font", "metrics", widget.cget("font"), "-linespace"))
+
+            row_edges = 2 * (int(box.cget("borderwidth")) + int(box.cget("highlightthickness")))
+            configured_rows = max(1, int(box.cget("height")))
+            row_height = max(linespace(box), (box.winfo_reqheight() - row_edges + configured_rows - 1)
+                             // configured_rows)
+            list_height = max(row_edges + 2 * row_height, vertical.winfo_reqheight()) + horizontal.winfo_reqheight()
+            text_line = max(1, linespace(detail))
+            text_edges = 2 * sum(int(detail.cget(k)) for k in ("pady", "borderwidth", "highlightthickness"))
+
+            def reader_height(lines):
+                return max(text_edges + lines * text_line, detail.vbar.winfo_reqheight())
+
+            fixed = hint.winfo_reqheight() + entry.winfo_reqheight() + max(go.winfo_reqheight(), cancel.winfo_reqheight()) + list_height
+            normal = fixed + 24 + 11 + 8 + 4 + reader_height(3)
+            compact = height < normal
+            pad, entry_gap, action_gap, detail_gap = (4, (2, 1), (2, 0), (2, 0)) if compact else (12, (6, 5), (8, 0), (4, 0))
+            used = fixed + 2 * pad + sum(entry_gap) + sum(action_gap) + sum(detail_gap)
+            lines = next((n for n in (3, 2, 1) if used + reader_height(n) <= height), 1)
+            # Exceptionally large accessibility fonts may not physically
+            # fit both rows and even one reader line in a 235px window. Ask
+            # Tk for only that measured minimum; never clip either control.
+            minimum = fixed + 8 + 3 + 2 + 2 + reader_height(1)
+            layout = (pad, entry_gap, action_gap, detail_gap, lines, minimum)
+            if layout == last_layout:
+                return
+            last_layout = layout
+            frame.configure(padding=(12, pad))
+            entry.pack_configure(pady=entry_gap)
+            buttons.pack_configure(pady=action_gap)
+            detail.pack_configure(pady=detail_gap)
+            if int(detail.cget("height")) != lines:
+                detail.configure(height=lines)
+            if win.minsize()[1] != minimum:
+                win.minsize(win.minsize()[0], minimum)
+
+        for widget in (frame, hint, entry, go, cancel, detail, box, horizontal, vertical):
+            widget.bind("<Configure>", fit_height, add="+")
         box.bind("<<ListboxSelect>>", select)
         box.bind("<Return>", open_selected)
         entry.bind("<Down>", enter_results)
@@ -6500,6 +6625,7 @@ class AssistantWindow:
                     self._unverified_reminders[pending_key] = target
                 self.status.set("本机提醒服务已变化，原撤回结果不能确认当前计划。请重新核对。")
                 self.fill_panel("reminders")
+                self.panel_detail("followups")
                 self.refresh()
                 return
             self._reminder_revision += 1
@@ -6515,11 +6641,13 @@ class AssistantWindow:
                 self._unverified_reminders[pending_key] = target
                 self.status.set(_REMINDER_UNCONFIRMED)
             self.fill_panel("reminders")
+            self.panel_detail("followups")
             self.refresh()
 
         self.run("change-reminders", lambda: self.api.request(BASE + "/reminders",
                  {"id": key, "cancel": True, "epoch": scope[0]}),
                  resolved, on_error=lambda _: resolved(None), notice="正在撤回提醒…")
+        self.panel_detail("followups")
 
     def _sync_followup_create_controls(self):
         pending = self._pending_followup_create is not None
@@ -6569,6 +6697,61 @@ class AssistantWindow:
                     (ident, f"跟进：{pending[1]} · {pending[2]}", pending[3]), reminder)
                 and reminder["created_at"] == stamp
                 and not (row["state"] == "done" and reminder["state"] == "scheduled"))
+
+    @classmethod
+    def _followup_plan_pair(cls, row, snapshot):
+        """Presentation-only validation of an already visible, exact pair."""
+        ident = row.get("id")
+        if not _history_identity(ident):
+            return None
+        lists = [snapshot.get(key) for key in ("followups", "reminders", "alerts")]
+        if not all(isinstance(items, list) and all(isinstance(item, dict) for item in items)
+                   for items in lists):
+            return None
+        followups, reminders, alerts = lists
+        matches = [item for item in followups if item.get("id") == ident]
+        if len(matches) != 1 or matches[0] != row:
+            return None
+        text, step, due, rid = (row.get(key) for key in ("text", "next_step", "due_at", "reminder_id"))
+        if not all(isinstance(value, str) and value.strip() and len(value) <= limit and "\0" not in value
+                   for value, limit in ((text, 160), (step, 2048))):
+            return None
+        plan = None
+        if due is not None:
+            try:
+                if not (isinstance(due, str) and due.endswith("+00:00")
+                        and datetime.fromisoformat(due).isoformat(timespec="microseconds") == due):
+                    return None
+            except ValueError:
+                return None
+            linked = [item for item in reminders if item.get("id") == rid]
+            if len(linked) != 1 or sum(item.get("reminder_id") == rid for item in followups) != 1:
+                return None
+            plan = linked[0]
+            if row.get("state") == "done" and any(item.get("reminder_id") == rid for item in alerts):
+                return None
+        pair = {"followup": row, "reminder": plan}
+        return pair if cls._matches_followup_create((ident, text, step, due), pair) else None
+
+    def _followup_plan_label(self, row):
+        unknown = "状态待核对"
+        scope = self._followup_receipt_scope()
+        observation = self._followup_plan_overview
+        if (not self._intro_snapshot_ok or scope is None or observation is None
+                or observation[0] != (scope, self._followup_revision, self._reminder_revision, self._alert_revision)
+                or {"change-followups", "change-reminders"} & self.active
+                or row_id(row) in self._unverified_followups
+                or (scope, row.get("reminder_id")) in self._unverified_reminders):
+            return unknown
+        observed = self._followup_plan_pair(row, observation[1])
+        if observed is None or self._followup_plan_pair(row, self.snapshot) != observed:
+            return unknown
+        plan = observed["reminder"]
+        return ("未设置提醒" if plan is None else {
+            "scheduled": "待触发 · 本机服务须保持运行",
+            "fired": "已触发 · 不代表通知已读",
+            "cancelled": "已撤回 · 不会触发",
+        }[plan["state"]])
 
     def _observe_pending_followup(self, pending, row, reminders):
         # An overview cannot confirm a create. It can disqualify older
@@ -6840,11 +7023,13 @@ class AssistantWindow:
             # reminder was cancelled or fired. Render the exact old scheduled
             # row as awaiting a fresh overview, without inventing a state.
             self.fill_panel("reminders")
+            self.panel_detail("followups")
             self.refresh()
 
         self.run("change-followups", lambda: self.api.request(BASE + "/followups",
                  {"id": key, "complete": True, "epoch": scope[0]}),
                  resolved, on_error=lambda _: resolved(None), notice="正在完成跟进…")
+        self.panel_detail("followups")
 
     def watch_settings(self):
         settings = self.snapshot.get("file_watch") or {}

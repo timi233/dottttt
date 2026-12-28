@@ -390,26 +390,23 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
         page.get_by_role("button", name="继续提问", exact=True).tap()
         previous = page.locator("[data-el=previous]")
         previous_reply = page.locator("[data-el=previousReply]")
+        expect(draft).to_be_enabled()
+        expect(draft).to_have_value("")
+        expect(previous).to_be_visible()
+        expect(previous_reply).to_be_hidden()
+        previous.locator("summary").tap()
+        expect(previous_reply).to_have_text(ANSWER)
+        self.assertEqual(mailbox.status(phone, operation), "acknowledged")
+        selection = {"thread_id":scope["thread_id"],"operation_id":operation}
+        expected = [(BOOTSTRAP_ROUTE,None)]
+        reads = [(REPLY_ROUTE,selection),(ACK_ROUTE,selection)]
         if mode == "before":
-            expect(page.locator("#connection-title")).to_have_text("回复已显示，取回状态待确认")
-            expect(page.locator("#connection-detail")).to_contain_text("在电脑的原对话继续")
-            expect(reply).to_have_text(ANSWER)
-            expect(previous).to_be_hidden()
-            expect(previous_reply).to_have_text("")
-            expect(draft).to_be_disabled()
-            expect(page.locator("[data-el=send]")).to_be_disabled()
-        else:
-            expect(draft).to_be_enabled()
-            expect(draft).to_have_value("")
-            expect(previous).to_be_visible()
-            expect(previous_reply).to_be_hidden()
-            previous.locator("summary").tap()
-            expect(previous_reply).to_have_text(ANSWER)
-        self.assertEqual(mailbox.status(phone, operation), durable)
-        self.assertEqual(events[offset:], [(BOOTSTRAP_ROUTE, None)])
-        self.assertEqual([(route, packet) for route, packet in events if route in {REPLY_ROUTE, ACK_ROUTE}],
-                         [(route, {"thread_id": scope["thread_id"], "operation_id": operation})
-                          for route in (REPLY_ROUTE, ACK_ROUTE)])
+            # The same visible, already read reply can now explicitly
+            # reconcile its uncommitted ACK; no reload or second READ.
+            expected += [(ACK_ROUTE,selection),(BOOTSTRAP_ROUTE,None)]
+            reads += [(ACK_ROUTE,selection)]
+        self.assertEqual(events[offset:],expected)
+        self.assertEqual([(route, packet) for route, packet in events if route in {REPLY_ROUTE, ACK_ROUTE}],reads)
         self.assertEqual([route for route, _ in events if route == SEND_ROUTE], [SEND_ROUTE])
         self.assertTrue(page.evaluate("document.cookie === '' && !localStorage.length && !sessionStorage.length"))
         context.close()
@@ -619,24 +616,12 @@ class PhoneCoordinatorBrowser(unittest.TestCase):
             self.assertEqual(traffic(), wanted)
             cold.get_by_role("button", name="继续提问", exact=True).tap()
             if mode == "before":
-                expect(cold.locator("#connection-title")).to_have_text("回复已显示，取回状态待确认")
-                expect(cold.locator("#connection-detail")).to_contain_text("在电脑的原对话继续")
-                expect(reply).to_have_text(ANSWER)
-                expect(cold.locator("[data-el=draft]")).to_be_disabled()
-                self.assertEqual(mailbox.status(phone, op), "reply")
-                self.assertEqual(traffic(), wanted)
-                # A normal reload is only BOOT. The next explicit recovery
-                # checks the same reply and can now receive an exact ACK.
-                cold.reload()
-                expect(restore).to_be_visible()
-                self.assertEqual(traffic(), wanted)
-                restore.tap()
-                expect(reply).to_have_text(ANSWER)
-                self.assertEqual(mailbox.status(phone, op), "acknowledged")
-                wanted += [REPLY_ROUTE, ACK_ROUTE]
-                cold.get_by_role("button", name="继续提问", exact=True).tap()
+                # An exact, already displayed cold reply can reconcile
+                # just its ACK, without another original body READ.
+                wanted += [ACK_ROUTE]
             expect(cold.locator("[data-el=draft]")).to_be_enabled()
             expect(cold.locator("[data-el=draft]")).to_have_value("")
+            self.assertEqual(mailbox.status(phone, op), "acknowledged")
             self.assertEqual(traffic(), wanted)
             for route, packet in events:
                 if route in {REPLY_ROUTE, ACK_ROUTE}:

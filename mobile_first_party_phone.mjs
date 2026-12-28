@@ -41,7 +41,8 @@ const NOTICE = {
   recoveryNextOffline: ['暂时无法核对续聊权限', '已取回的回复仍留在本页。连接恢复后再试。'],
   recoveryNextHeld: ['还有回复没有取回', '上一条回复尚未结束，暂不能在本页发送新消息。'],
   recoveryAckPending: ['回复已显示，取回状态待确认',
-    '转发服务还没确认本次取回。你可以在电脑的原对话继续，或刷新本页后再点「找回上一条」。不会重发原消息。'],
+    '连接恢复后再点「继续提问」，只确认已显示的这条回复，不会重新读取或重发。也可以在电脑的原对话继续。'],
+  recoveryAckChecking: ['正在确认已取回的回复', '确认这条已显示的回复并核对续聊权限，不会读取正文或发送新消息。'],
   relayComplete: ['本次回复已取回', '回复只留在本页。要发新消息，请先在电脑核对续聊权限。'],
   relayDraft: ['已取回为草稿', '留在本页，尚未发送。内容确认后可以手动发送。'],
   relayDraftHeld: ['本次请求已结束', '原文仅供查看。要再次提交，请在电脑重新开启审核。'],
@@ -1057,10 +1058,10 @@ async function dispatch(route, requestData) {
       }
       // Keep the reply even if the receipt was lost, but a local display
       // alone does not prove the relay released this operation's slot.
-      if (current.operation?.id === requestData.operationId) {
-        current.operation.replyAckPending = !(ack.kind === 'ok'
-          && exactFields(ack.payload, ['state']) && ack.payload.state === 'acknowledged');
-      }
+      const shown = current.operation?.id === requestData.operationId ? current.operation
+        : current.recovering?.operation_id === requestData.operationId ? current.recovering : null;
+      if (shown) shown.replyAckPending = !(ack.kind === 'ok'
+        && exactFields(ack.payload, ['state']) && ack.payload.state === 'acknowledged');
     }
     render(coordinated && !canContinue(current) ? 'relayComplete' : 'ready');
     return data;
@@ -1073,52 +1074,80 @@ const scope = view => coordinated ? view.thread + ':' + view.generation : view.t
 const canContinue = current => current.operation ? current.operation.ordinaryRelay
   : current.recovering?.can_continue === true;
 
-async function recheckContinuation() {
+async function recheckContinuation(displayedReply = false) {
   const current = link;
   if (!current || (coordinated && !canContinue(current))) return false;
-  // A confirmed ACK releases the previous operation's slot, not the
-  // scope for the next turn. Recheck before dropping the shown reply or
-  // opening a new editor, including normal same-page acknowledged replies.
-  const operation = current.operation;
-  const recoveryId = operation ? (operation.replyAckPending ? operation.id : null)
-    : current.recovering?.operation_id;
-  // A cached SEND proof can still be live in the browser after the
-  // owner has withdrawn it. Check once on the user's explicit continuation
-  // before inviting a new draft. Keep the already displayed reply if the
-  // empty scope check is offline; scrub on a different/refused scope.
-  // No automatic polling, plaintext transmission or replay happens here.
+  // An exact, already displayed READ whose ACK was not confirmed is the
+  // only local operation eligible for an explicit acknowledgement repair.
+  // No unseen reply or terminal/unknown state can use a recovered pointer.
+  const shown = current.operation || current.recovering;
+  const recoveryId = displayedReply === true && shown?.replyAckPending === true
+    ? (current.operation ? shown.id : shown.operation_id) : null;
+  // A confirmed ACK releases the previous slot, not the next SEND grant.
+  // Even a fresh cached proof must never substitute for an explicit check.
   if (current.continuation) return false;
   const check = current.continuation = new AbortController();
-  render('recoveryNextChecking');
+  const active = () => link === current && current.continuation === check && !check.signal.aborted;
   const checkedBefore = directInterruption;
-  const refreshed = await bootstrap(check.signal);
-  if (link !== current || check.signal.aborted) return false;
-  current.continuation = null;
-  if (refreshed.kind === 'offline') {
-    render('recoveryNextOffline');
-    return false;
+  render('recoveryNextChecking');
+  const checkedScope = async (repair = false) => {
+    const value = await bootstrap(check.signal);
+    if (!active()) return null;
+    if (value.kind === 'offline') {
+      render(repair ? 'recoveryAckPending' : 'recoveryNextOffline');
+      return null;
+    }
+    if (value.kind !== 'ok' || scope(value) !== scope(current) || !live(value.send)) {
+      reset(value.kind === 'ok' && scope(value) !== scope(current) ? 'changed' : 'refused', true);
+      return null;
+    }
+    if (!coordinated && (document.hidden || checkedBefore !== directInterruption)) {
+      current.send = null;
+      render('recoveryNextInterrupted');
+      return null;
+    }
+    return value;
+  };
+  try {
+    let refreshed = await checkedScope();
+    if (!refreshed) return false;
+    if (refreshed.recoverable !== null) {
+      if (!coordinated || recoveryId === null || refreshed.recoverable.operation_id !== recoveryId
+          || refreshed.recoverable.can_continue !== true || !live(refreshed.ack)) {
+        render(refreshed.recoverable.operation_id === recoveryId
+          ? 'recoveryAckPending' : 'recoveryNextHeld');
+        return false;
+      }
+      // One explicit click owns one metadata-only ACK for the exact previously
+      // displayed reply. Never repeat READ or SEND, never carry the prompt,
+      // and never release a different operation (even in the same thread).
+      render('recoveryAckChecking');
+      const ack = await request(ACK, {thread_id:current.thread, operation_id:recoveryId},
+        {[CSRF]:refreshed.ack.value}, check.signal, 3500, 128);
+      if (!active()) return false;
+      if (ack.kind === 'denied') { reset('refused', true); return false; }
+      if (ack.kind !== 'ok' || !exactFields(ack.payload, ['state']) || ack.payload.state !== 'acknowledged') {
+        render('recoveryAckPending');
+        return false;
+      }
+      // ACK might consume the old reply while a different slot/consent
+      // arrives. Only a fresh current empty scope can open the next editor.
+      refreshed = await checkedScope(true);
+      if (!refreshed) return false;
+      if (refreshed.recoverable !== null) {
+        render(refreshed.recoverable.operation_id === recoveryId
+          ? 'recoveryAckPending' : 'recoveryNextHeld');
+        return false;
+      }
+    }
+    current.send = refreshed.send;
+    current.reply = refreshed.reply;
+    current.ack = refreshed.ack;
+    if (!coordinated) render('ready');
+    return true;
+  } finally {
+    if (current.continuation === check) current.continuation = null;
   }
-  if (refreshed.kind !== 'ok' || scope(refreshed) !== scope(current) || !live(refreshed.send)) {
-    reset(refreshed.kind === 'ok' && scope(refreshed) !== scope(current) ? 'changed' : 'refused', true);
-    return false;
-  }
-  if (!coordinated && (document.hidden || checkedBefore !== directInterruption)) {
-    current.send = null;
-    render('recoveryNextInterrupted');
-    return false;
-  }
-  if (refreshed.recoverable !== null) {
-    // The exact reply is already on this page, but the mailbox might not
-    // have recorded its ACK. This is not the same as an unread operation.
-    render(refreshed.recoverable.operation_id === recoveryId
-      ? 'recoveryAckPending' : 'recoveryNextHeld');
-    return false;
-  }
-  current.send = refreshed.send;
-  current.reply = refreshed.reply;
-  current.ack = refreshed.ack;
-  if (!coordinated) render('ready');
-  return true;
 }
 
 async function connect(expectedThread = null) {

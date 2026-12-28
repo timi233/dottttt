@@ -1106,7 +1106,12 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 context.set_offline(False)
             page.keyboard.press("Tab")
             expect(retry).to_be_focused()
-            page.keyboard.press("Enter")
+            # The offline event retired the old READ proof, not the
+            # exact-ID SEND retry. Its completed ack must now be followed
+            # by a fresh EMPTY scope check before the original READ.
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as read_scope:
+                page.keyboard.press("Enter")
+            self.assertEqual(read_scope.value.post_data_json, {})
             expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
             expect(page.locator("[data-el=replyTitle]")).to_be_focused()
             page.keyboard.press("Tab")
@@ -1118,16 +1123,16 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             expect(editor).to_be_editable()
             expect(editor).to_have_value("")
             rows = selected.record()[start:]
-            # Submit and its exact-ID retry use the SEND grant already
-            # renewed on Continue. Only the explicit second Continue checks
-            # the fresh scope once, with no operation or reply read.
+            # Both SENDs use the same already-authorized operation.
+            # The interrupted READ proof is renewed with an empty BOOT,
+            # and the second explicit Continue has its own scope check.
             self.assertEqual([(route, status) for route, status, _ in rows],
-                             [(SEND_ROUTE, 200), (SEND_ROUTE, 200), (REPLY_ROUTE, 200),
-                              (BOOTSTRAP_ROUTE, 200)])
+                             [(SEND_ROUTE, 200), (SEND_ROUTE, 200), (BOOTSTRAP_ROUTE, 200),
+                              (REPLY_ROUTE, 200), (BOOTSTRAP_ROUTE, 200)])
             operation = rows[0][2]
             self.assertIsNotNone(operation)
-            self.assertTrue(all(op == operation for _, _, op in rows[:3]))
-            self.assertIsNone(rows[3][2])
+            self.assertTrue(all(rows[i][2] == operation for i in (0, 1, 3)))
+            self.assertTrue(all(rows[i][2] is None for i in (2, 4)))
             self.assertNotIn(operation, [op for _, _, op in selected.record()[:before_continue]])
             self.assertEqual(len(captured()), 2)
             self.assertEqual([row["role"] for row in self.app.history(self.shared)], ["user", "assistant"] * 2)
@@ -1629,15 +1634,20 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 self.assertEqual(pending.value.json(), {"state": "running"})
                 expect(page.locator("#connection-title")).to_have_text("电脑已收到消息")
                 expect(page.locator("[data-el=state]")).to_have_text("等待回复")
-                # Previously an interrupted check lost the running receipt
-                # and even offered another SEND after the proof expired.
+                # The offline event now retires the READ proof. Its next
+                # explicit check must fail at the EMPTY bootstrap, before
+                # an original body READ. Preserve the same hard event gate.
                 context.set_offline(True)
+                before_check = len(attempts), len(selected.record())
                 try:
-                    with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(REPLY_ROUTE)):
+                    with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith(BOOTSTRAP_ROUTE)) as stopped:
                         check.tap()
+                    self.assertEqual(stopped.value.post_data_json, {})
                     expect(check).to_be_visible()
                     expect(retry).to_be_hidden(timeout=1000)
                     expect(page.locator("[data-el=questionTitle]")).to_have_text("电脑已收到消息")
+                    self.assertEqual(attempts[before_check[0]:], [BOOTSTRAP_ROUTE])
+                    self.assertEqual(len(selected.record()), before_check[1])
                 finally:
                     context.set_offline(False)
                 expect(page.locator("[data-el=question]")).to_have_text(prompt)
@@ -1645,13 +1655,19 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 expect(check).to_be_enabled()
                 expect(retry).to_be_hidden()
                 self.assertEqual(attempts.count(SEND_ROUTE), 1)
-                self.assertEqual(attempts.count(REPLY_ROUTE), 2)
+                self.assertEqual(attempts.count(REPLY_ROUTE), 1)
             finally:
                 release.set()
                 self.assertTrue(selected.send_done.wait(5))
-            with page.expect_response(wire.chat.endpoint.origin + REPLY_ROUTE) as completed:
-                check.tap()
+            before_read = len(selected.record())
+            with page.expect_request(wire.chat.endpoint.origin + BOOTSTRAP_ROUTE) as renewed:
+                with page.expect_response(wire.chat.endpoint.origin + REPLY_ROUTE) as completed:
+                    check.tap()
+            self.assertEqual(renewed.value.post_data_json, {})
             self.assertEqual(completed.value.status, 200)
+            self.assertEqual([(route, status) for route, status, _ in selected.record()[before_read:]],
+                             [(BOOTSTRAP_ROUTE, 200), (REPLY_ROUTE, 200)])
+            self.assertEqual(attempts.count(REPLY_ROUTE), 2)
             expect(page.locator("[data-el=reply]")).to_have_text(_ANSWER)
             rows = [r for r in selected.record() if r[0] in (SEND_ROUTE, REPLY_ROUTE)]
             self.assertEqual([r[0] for r in rows], [REPLY_ROUTE, SEND_ROUTE, REPLY_ROUTE])

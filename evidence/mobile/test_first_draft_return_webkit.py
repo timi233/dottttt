@@ -265,6 +265,155 @@ class ReturnControl(unittest.TestCase):
     def test_direct_send_ack_after_background_return_defers_original_read(self):
         self.interrupted_direct_read(hold_send=True,return_before_ack=True)
 
+    def offline_read_contract(self, *, running):
+        # A genuine TLS SEND is admitted once. This fixture cuts a real
+        # request's browser receipt or reply, while the fixed loopback
+        # responder and exact SQLite conversation remain authoritative.
+        from evidence.mobile.test_attachment_result_keyboard_webkit import KeyboardPhone
+        prompt="同一条合成手机消息：中断读取后不得重复执行。"
+        other=self.app.new_thread("隔离对话")["id"]
+        entered,release=Event(),Event()
+        def answer(_):
+            entered.set()
+            return (200 if release.wait(8) else 503) if running else 200
+        with ExitStack() as stack:
+            stack.callback(release.set)
+            port,provider=stack.enter_context(_synthetic_provider(answer))
+            host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,
+                workbench=self.work,thread_id=self.shared,cert_file=self.cert,key_file=self.key,
+                verify_private_directory=lambda _:True,
+                local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12)))
+            actual=host._server._emit
+            drop_scope=Event();wire,lock=[],Lock()
+            lost_send=not running
+            def emit(conn,route,reply,body):
+                nonlocal lost_send
+                if route in (BOOTSTRAP_ROUTE,SEND_ROUTE,REPLY_ROUTE):
+                    with lock:wire.append((route,reply.status,json.loads(body),json.loads(reply.body)))
+                cut=route==BOOTSTRAP_ROUTE and drop_scope.is_set()
+                if route==SEND_ROUTE and reply.status==200 and lost_send:
+                    lost_send=False;cut=True
+                if cut:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{")
+                    return
+                return actual(conn,route,reply,body)
+            stack.enter_context(patch.object(host._server,"_emit",emit))
+            def calls():
+                with lock:return list(wire)
+            def rows():
+                return [(row["role"],row["text"]) for row in self.app.history(self.shared)]
+            def wait_for(predicate):
+                end=monotonic()+5
+                while not predicate() and monotonic()<end:b.spin(.025)
+                self.assertTrue(predicate())
+            b=KeyboardPhone(stack,self.cert);b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","pair entry")
+            invite=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invite.secret)+";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","real TLS comparison")
+            shown=host.pairing.snapshot().comparison;self.assertTrue(host.pairing.approve(shown,shown.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title').textContent==='未获得续聊权限'","pair alone no grant")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            b.activate("#connection-action")
+            b.expect("!document.querySelector('[data-el=draft]').disabled","approved composer")
+            b.act("""window.q=name=>document.querySelector('[data-el='+name+']');
+              window.realFetch=window.fetch.bind(window);window.cutOnStart=false;window.failBeforeWire=false;
+              window.fetch=(url,opts)=>{
+                if(String(url).endsWith('/api/mobile/chat/send')&&(cutOnStart||failBeforeWire)){
+                  const cut=new AbortController();
+                  if(cutOnStart){cutOnStart=false;window.cutOriginal=()=>cut.abort();}
+                  else {failBeforeWire=false;cut.abort();}
+                  return realFetch(url,{...opts,signal:cut.signal});
+                }
+                return realFetch(url,opts);
+              };""")
+            b.act("q('draft').value="+json.dumps(prompt)+
+                  ";q('draft').dispatchEvent(new Event('input',{bubbles:true}));q('draft').focus();")
+            if running:b.act("cutOnStart=true")
+            b.enter(ctrl=True)
+            try:
+                wait_for(entered.is_set)
+                if running:
+                    b.expect("typeof cutOriginal==='function'","genuine accepted SEND awaiting browser receipt")
+                    b.act("cutOriginal()")
+                b.expect("document.activeElement===q('check')&&q('check').getClientRects().length&&"
+                         "q('question').textContent==="+json.dumps(prompt)+"&&!q('reply').textContent",
+                         "interrupted original send leaves same keyboard recovery control")
+                self.assertEqual(len(provider()),1)
+                if running:
+                    self.assertEqual(rows(),[("user",prompt)])
+                    b.enter()
+                    b.expect("q('state').textContent==='等待回复'&&document.activeElement===q('check')&&"
+                             "q('questionTitle').textContent==='电脑已收到消息'&&q('retry').hidden",
+                             "actual exact READ running receipt is affirmative and read-only")
+                    received=calls()[-1]
+                    self.assertEqual((received[0],received[1],received[3]),(REPLY_ROUTE,200,{"state":"running"}))
+                    original=received[2]
+                    before=calls()
+                    b.act("dispatchEvent(new Event('offline'))")
+                    drop_scope.set()
+                    try:
+                        b.enter()
+                        b.expect("q('state').textContent==='已送达，回复暂未取回'&&document.activeElement===q('check')&&"
+                                 "q('questionTitle').textContent==='电脑已收到消息'&&q('retry').hidden",
+                                 "offline empty bootstrap failure preserves known running receipt and focus")
+                        self.assertEqual([(r,p) for r,_,p,_ in calls()[len(before):]],[(BOOTSTRAP_ROUTE,{})])
+                    finally:drop_scope.clear()
+                    self.assertEqual(rows(),[("user",prompt)])
+                    release.set()
+                    wait_for(lambda:any(r==SEND_ROUTE for r,_,_,_ in calls()))
+                    before=calls()
+                    b.act("dispatchEvent(new Event('online'))")
+                    b.spin(.15);self.assertEqual(calls(),before)
+                    b.enter()
+                    b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&document.activeElement===q('replyTitle')",
+                             "explicit current empty BOOT and same old READ recovers finished reply")
+                    self.assertEqual([(r,p) for r,_,p,_ in calls()[len(before):]],
+                                     [(BOOTSTRAP_ROUTE,{}),(REPLY_ROUTE,original)])
+                    moves=[(r,p) for r,_,p,_ in calls() if r in (SEND_ROUTE,REPLY_ROUTE)]
+                    self.assertEqual([r for r,_ in moves],[REPLY_ROUTE,SEND_ROUTE,REPLY_ROUTE])
+                    self.assertTrue(all(p==original for _,p in moves))
+                else:
+                    self.assertEqual(rows(),[("user",prompt),("assistant",_ANSWER)])
+                    original=[p for r,_,p,_ in calls() if r==SEND_ROUTE][0]
+                    b.tab();b.expect("document.activeElement===q('retry')","original exact-ID retry keyboard focus")
+                    before=calls()
+                    # Browser offline hint plus an aborted fetch before wire:
+                    # no test fakes a success or dispatches another operation.
+                    b.act("dispatchEvent(new Event('offline'));failBeforeWire=true")
+                    b.enter()
+                    b.expect("document.activeElement===q('check')&&q('check').getClientRects().length",
+                             "offline same-ID retry returns to non-resend focus")
+                    self.assertEqual(calls(),before)
+                    b.act("dispatchEvent(new Event('online'))")
+                    b.spin(.15);self.assertEqual(calls(),before)
+                    b.tab();b.expect("document.activeElement===q('retry')","explicit retry selection")
+                    b.enter()
+                    b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&document.activeElement===q('replyTitle')",
+                             "same-ID retry result, fresh READ scope, reply keyboard focus")
+                    self.assertEqual([(r,p) for r,_,p,_ in calls()[len(before):]],
+                                     [(SEND_ROUTE,original),(BOOTSTRAP_ROUTE,{}),(REPLY_ROUTE,original)])
+                    b.tab();b.expect("document.activeElement===q('again')","continue keyboard focus")
+                    before=calls();b.enter()
+                    b.expect("document.activeElement===q('draft')&&!q('draft').disabled&&!q('draft').value",
+                             "explicit next scope yields new blank focused editor")
+                    self.assertEqual([(r,p) for r,_,p,_ in calls()[len(before):]],[(BOOTSTRAP_ROUTE,{})])
+                self.assertEqual(len(provider()),1)
+                self.assertEqual(rows(),[("user",prompt),("assistant",_ANSWER)])
+                self.assertEqual(self.app.history(other),[])
+            finally:
+                release.set()
+
+    def test_actual_running_receipt_offline_check_renews_before_original_read(self):
+        self.offline_read_contract(running=True)
+
+    def test_actual_exact_send_retry_after_offline_renews_read_before_focus(self):
+        self.offline_read_contract(running=False)
+
     def test_network_return_rechecks_unsent_draft_after_desktop_change(self):
         # Real WebKit + HTTPS + SQLite. Only the connectivity notification is
         # synthesized: no physical phone, external link or host networking.

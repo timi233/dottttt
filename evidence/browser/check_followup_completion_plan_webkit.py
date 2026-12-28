@@ -48,6 +48,10 @@ class FollowupCompletionPlan(fixture.DashboardPollWebKit):
         other_cancel = self.button("reminder",sibling_plan,"撤回提醒")
         independent_cancel = self.button("reminder",independent["id"],"撤回提醒")
         plan = self.card("reminder",original_plan)
+        followup_card=self.card("followup",target["id"])
+        sibling_card=self.card("followup",sibling["id"])
+        self.b.expect(f"{followup_card}?.textContent.includes('关联提醒：待触发')&&"
+                      f"{sibling_card}?.textContent.includes('关联提醒：待触发')", "current exact pair observation")
         self.b.expect(f"!!{complete}&&!!{old_cancel}&&!!{other_cancel}&&!!{independent_cancel}",
                       "all separate genuine open plans initially actionable")
         entered,release,second=Event(),Event(),Event()
@@ -75,7 +79,10 @@ class FollowupCompletionPlan(fixture.DashboardPollWebKit):
                 self.held(entered)
                 committed=self.srv.assistant.store.followup_receipt(target["id"])
                 self.assertEqual((committed["followup"]["state"],committed["reminder"]["state"]),("done","cancelled"))
-                if mode=="pending":
+                if mode == "pending":
+                    self.b.expect(f"{followup_card}?.textContent.includes('关联提醒：状态待核对')&&"
+                                  f"{sibling_card}?.textContent.includes('关联提醒：待触发')",
+                                  "in-flight completion must not claim its plan will still trigger")
                     self.b.expect(f"{plan}?.textContent.includes('跟进完成处理中')&&!{old_cancel}&&"
                                   f"!!{other_cancel}&&!!{independent_cancel}",
                                   "in-flight completion still offered cancellation against the linked old plan")
@@ -117,6 +124,9 @@ class FollowupCompletionPlan(fixture.DashboardPollWebKit):
                     self.b.act(f"{check}.click()")
                 self.b.expect(f"{plan}?.textContent.includes('已取消')&&!{old_cancel}",
                               "read-only reconciliation did not show the authoritative cancellation")
+                self.b.expect(f"{followup_card}?.textContent.includes('关联提醒：已撤回')&&"
+                              f"{sibling_card}?.textContent.includes('关联提醒：待触发')",
+                              "exact current terminal plan observation after receipt reconciliation")
                 self.assertEqual(len(mutations),1)
                 # A separate same-name plan may still be cancelled when, and
                 # only when, the owner explicitly clicks and confirms it.

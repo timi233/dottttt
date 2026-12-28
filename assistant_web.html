@@ -2046,12 +2046,28 @@ function savedActive(){try{return localStorage.getItem('dottttt.assistant.active
 // A failed history GET is independent of the attachment cards. Retry just
 // that read on a healthy snapshot, never select() again or change a draft.
 let failedHistory=null;
+let historySelectionGeneration=0,retiredHistoryThread=null;
+function paintRetiredHistorySelection(){
+ $('historySyncStatus').textContent=messageKey?
+  '本机服务已变化，当前显示的是之前读取的记录。请从会话列表重新选择后再核对新消息。':
+  '本机服务已变化，未显示原服务的历史记录。请从会话列表重新选择。';
+}
+function retireHistorySelection(){
+ // An observed service transition retires the selection's read authority,
+ // even if the same conversation ID and prior epoch later return.
+ ++historySelectionGeneration;
+ failedHistory=null;
+ retiredHistoryThread=active;
+ if(!active)return;
+ if(!messageKey)$('messages').replaceChildren(tag('p','历史记录待重新选择会话后核对。','empty'));
+ paintRetiredHistorySelection();
+}
 const transientRead=e=>!e.status||e.status>=500;
 async function recoverHistory(){
  const retry=failedHistory;
- if(!retry||retry.reading||sending||threadBusy)return;
+ if(!retry||retry.reading||sending||threadBusy||retiredHistoryThread===active)return;
  const {id,rev,epoch}=retry;
- const current=()=>retry===failedHistory&&rev===historyVersion&&active===id&&!messageKey&&
+ const current=()=>retry===failedHistory&&rev===historyVersion&&active===id&&!messageKey&&retiredHistoryThread!==id&&
   epoch===state.memory_create_epoch&&
   state.threads.some(t=>idOf(t)===id);
  if(!current())return;
@@ -2095,8 +2111,11 @@ $('newDraft').onclick=()=>{
 };
 async function select(id,focus=false,source=null){
  if(sending||threadBusy)return;
+ retiredHistoryThread=null;
  moveChatComposer(id);active=id;localActive(id);messageKey='';renderKey='';resetProposals(id);resetTracked();resetLinkedTasks();draw();
- const rev=++historyVersion,readEpoch=state.memory_create_epoch;failedHistory=null;
+ const rev=++historyVersion,readEpoch=state.memory_create_epoch,readGeneration=historySelectionGeneration;failedHistory=null;
+ const current=()=>rev===historyVersion&&active===id&&state.memory_create_epoch===readEpoch&&
+  readGeneration===historySelectionGeneration&&retiredHistoryThread!==id;
  $('historySyncStatus').textContent='';
  if(id){void loadProposals(id);void loadTracked(id);void loadLinkedTasks(id)}
  if(!id){msgList([]);if(focus&&!source)$('prompt').focus();return}
@@ -2105,7 +2124,7 @@ async function select(id,focus=false,source=null){
  // delayed history response arrives after the user moved elsewhere.
  if(focus&&!source)$('prompt').focus();
  try{const d=source??await api('/threads/'+encodeURIComponent(id));
- if(rev!==historyVersion||active!==id)return;msgList(Array.isArray(d.messages)?d.messages:[],true,readEpoch);
+ if(!current())return;msgList(Array.isArray(d.messages)?d.messages:[],true,readEpoch);
  if(source){
   const anchor=$('messages').querySelector('[data-message-id="'+source.messageId+'"]');
   if(anchor){
@@ -2114,7 +2133,7 @@ async function select(id,focus=false,source=null){
   say('已回到原对话。通知仍未读。');
  }
  }catch(e){
-  if(rev!==historyVersion||active!==id)return;
+  if(!current())return;
   $('messages').replaceChildren(tag('p','未能读取会话记录。','empty'));
   if(!source&&isTaskId(id)&&transientRead(e))failedHistory={id,rev,epoch:readEpoch};
   else say(e.message);
@@ -2781,6 +2800,63 @@ function snapshotFollowupPair(snapshot,id){
 function pairCurrent(snapshot,pair){
  return pair.followup.state!=='done'||Array.isArray(snapshot.alerts)&&!snapshot.alerts.some(alert=>linkedAlert(alert,pair));
 }
+// Presentation only: observe the exact linked pair from one ordinary
+// overview, before any locally pinned create/completion/cancel receipts.
+let followupPlanOverview=null;
+function indexFollowupPlans(snapshot){
+ const keys=['followups','reminders','alerts'];
+ if(!keys.every(key=>Array.isArray(snapshot[key])&&snapshot[key].every(row=>row&&typeof row==='object'&&!Array.isArray(row))))return new Map();
+ const unique=rows=>{const result=new Map();for(const row of rows)result.set(row.id,result.has(row.id)?null:row);return result};
+ const followups=unique(snapshot.followups),reminders=unique(snapshot.reminders),links=new Map(),
+  notified=new Set(snapshot.alerts.map(row=>row.reminder_id));
+ for(const row of snapshot.followups)links.set(row.reminder_id,(links.get(row.reminder_id)||0)+1);
+ const pairs=new Map();
+ for(const [id,row] of followups){
+  if(!followupDatumValid(row))continue;
+  const rid=row.reminder_id,plan=rid===null?null:reminders.get(rid);
+  if(rid!==null&&(links.get(rid)!==1||!plan||row.state==='done'&&notified.has(rid)))continue;
+  const pair={followup:row,reminder:plan};
+  if(followupPairValid(pair))pairs.set(id,pair);
+ }
+ return pairs;
+}
+function captureFollowupPlanOverview(snapshot){
+ if(!isTaskId(snapshot.memory_create_epoch)){followupPlanOverview=null;return}
+ // Copy only verified pairs, indexed once rather than scanning every list
+ // for every repeatedly painted card.
+ followupPlanOverview={epoch:snapshot.memory_create_epoch,generation:followupGeneration,pairs:new Map([...indexFollowupPlans(snapshot)].map(([id,pair])=>
+  [id,{followup:{...pair.followup},reminder:pair.reminder===null?null:{...pair.reminder}}]))};
+}
+function followupPlanLabel(id,index){
+ const unknown='关联提醒：状态待核对',old=followupPlanOverview,current=index.get(id);
+ if(!old||!current||!followupScopeCurrent(old.epoch,old.generation)||followupPointer?.id===id||
+    pendingFollowupCompletions.has(id)||unverifiedFollowups.has(id)||reminderCancelChecks.has(current.followup.reminder_id))return unknown;
+ const observed=old.pairs.get(id);
+ if(!observed||!pairIdentity(observed,current)||!pairForward(observed,current)||!pairForward(current,observed))return unknown;
+ const plan=observed.reminder;
+ return '关联提醒：'+(plan===null?'未设置提醒':{scheduled:'待触发 · 本机服务须保持运行',
+  fired:'已触发 · 不代表通知已读',cancelled:'已撤回 · 不会触发'}[plan.state]);
+}
+function followupPlanClock(stamp){
+ if(!reminderTime(stamp))return '原计划时间无法核对';
+ const date=new Date(stamp),pad=n=>String(n).padStart(2,'0'),offset=-date.getTimezoneOffset();
+ const local=String(date.getFullYear()).padStart(4,'0')+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+
+  pad(date.getHours())+':'+pad(date.getMinutes())+':'+pad(date.getSeconds())+stamp.slice(19,26)+
+  (offset<0?'-':'+')+pad(Math.floor(Math.abs(offset)/60))+':'+pad(Math.abs(offset)%60);
+ return '原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
+}
+function paintFollowupPlanStatuses(){
+ // Update only these status labels on a failed read or during an existing
+ // operation. Leave the follow-up card, focus and active composer alone.
+ const labels=$('followups').querySelectorAll('[data-followup-plan-status]');
+ if(!labels.length)return;
+ const index=indexFollowupPlans(state);
+ for(const label of labels){
+  const id=label.closest('li')?.dataset.followupId;
+  const text=followupPlanLabel(id,index);
+  if(label.textContent!==text)label.textContent=text;
+ }
+}
 function putFollowupPair(snapshot,pair){
  const f=pair.followup,r=pair.reminder;
  snapshot.followups=[f,...(snapshot.followups||[]).filter(row=>row?.id!==f.id)]
@@ -3152,6 +3228,7 @@ async function checkReminderCancellation(check){
 let reminderCards=new Map();
 const reminderCardIdentity=new WeakMap();
 function drawReminders(rows){
+ paintFollowupPlanStatuses();
  const list=$('reminders'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const prior=focused?reminderCardIdentity.get(focused.closest('li')):null,cards=new Map(),seenChecks=new Set();
  const blocked=reminderCancelStartProblem(),storageStatus=$('reminderCancelStorageStatus'),
@@ -3215,14 +3292,15 @@ function sameAlertSource(row,target){
 async function openAlertConversation(target){
  const {id,thread_id:thread,message_id:messageId}=target;
  if(sending||threadBusy){say('当前消息处理完成后，再回到原对话。');return}
- const start=active,historyAt=historyVersion,jump=++alertJumpVersion,shown=messageKey,draft=$('prompt').value,
+ const start=active,historyAt=historyVersion,historyGeneration=historySelectionGeneration,
+  jump=++alertJumpVersion,shown=messageKey,draft=$('prompt').value,
   epoch=state.memory_create_epoch,focus=document.activeElement;
  // This read is only a navigation intent. Later editor input or focus
  // movement supersedes it, even if the draft/focus subsequently returns to
  // its old value. A previous service lifetime cannot authorize the jump.
  let moved=false;
  const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focus)moved=true};
- const unchanged=()=>jump===alertJumpVersion&&historyAt===historyVersion&&active===start&&
+ const unchanged=()=>jump===alertJumpVersion&&historyAt===historyVersion&&historyGeneration===historySelectionGeneration&&active===start&&
    !sending&&!threadBusy&&!moved&&document.activeElement===focus&&shown===messageKey&&
    $('prompt').value===draft&&state.memory_create_epoch===epoch;
  const available=()=>state.ready&&isTaskId(epoch)&&state.threads.some(t=>idOf(t)===thread)&&
@@ -3897,10 +3975,14 @@ function draw(){
  $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
  $('reminderCount').textContent='('+state.reminders.length+')';$('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
  drawAlerts(alerts,rule);
+ const visibleFollowupPlans=indexFollowupPlans(state);
  records('followups',state.followups,'暂无跟进事项。',(li,r)=>{
  if(isTaskId(r.id)){li.dataset.followupId=r.id;li.tabIndex=-1}
  if(followupPointer?.id===r.id){li.append(tag('p','跟进创建回执待核对'),tag('small','只读核对原编号；关联提醒可能已经生效。'));return}
- li.append(tag('p',textOf(r)),tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',[stateNames[decision(r)],r.due_at?'原提醒：'+dt(r.due_at):''].filter(Boolean).join(' · ')));
+ const planStatus=tag('p',followupPlanLabel(r.id,visibleFollowupPlans),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
+ li.append(tag('p',textOf(r)),planStatus);
+ if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
+ li.append(tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',stateNames[decision(r)]));
  const check=unverifiedFollowups.get(r.id);
  if(check){
   if(check.retired||check.epoch!==state.memory_create_epoch)row.append(tag('small',changedFollowupService));
@@ -3939,7 +4021,8 @@ async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
  let d;
  try{d=await api('',undefined,signal)}catch(error){
-  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported);throw error}
+  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported);
+   followupPlanOverview=null;paintFollowupPlanStatuses();throw error}
   return
  }
  if(rev!==version)return;
@@ -3954,6 +4037,7 @@ async function refresh(signal){
  const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
  if(state.memory_create_epoch!==nextEpoch){
+  if(state.ready)retireHistorySelection();
   retireRelationPlan();retireChatFileDrop();retireActiveRelationFollowup();retireChatResumeEpoch(nextEpoch);
   ++followupGeneration;++reminderGeneration;++reviewGeneration;
   for(const area of reviewAreas)reviewCanResume[area]=null;
@@ -3971,6 +4055,7 @@ async function refresh(signal){
  if(observed&&pairIdentity(pendingFollowupObserved,observed)&&pairCurrent(d,observed)&&
     (!pendingFollowupLatest||pairForward(pendingFollowupLatest,observed)))pendingFollowupLatest=observed;
  const originalOverview=d;
+ captureFollowupPlanOverview(originalOverview);
  d=keepCreatedFollowups(d);
  // A page can load while the first snapshot request is disconnected.
  // Restore the remembered conversation after the first successful read.
@@ -4033,7 +4118,7 @@ async function refresh(signal){
  state.file_watch=d.file_watch?.enabled?d.file_watch:{enabled:false};
  const now=new Set(state.alerts.filter(x=>!x.dismissed&&!x.dismissed_at&&decision(x)!=='dismissed').map(idOf));
  if(seenAlerts&&Array.from(now).some(x=>!seenAlerts.has(x))){$('alertPanel').open=true;say('有新通知，请查看「通知」。')}seenAlerts=now;
- draw();
+ draw();paintFollowupPlanStatuses();
  // Only a current, applied dashboard snapshot resolves a dashboard read warning.
  const listWarning=createdReviews.actions.size||createdReviews.drafts.size?
   '审批列表暂未核对完整，已收到回执的记录仍保留。':createdFollowups.size?
@@ -4976,8 +5061,12 @@ void prepareTaskAttach(initialAttach);
 // a change hint; never select a thread, send a turn or resolve a lost receipt.
 let historySync=null;
 async function syncOpenHistory(thread,rev,manual){
+ if(retiredHistoryThread===thread&&isTaskId(thread)){
+  if(manual&&active===thread&&historyVersion===rev)paintRetiredHistorySelection();
+  return;
+ }
  const seen=renderedHistory,epoch=state.memory_create_epoch,matched=state.threads.filter(t=>t.id===thread);
- const eligible=()=>!!messageKey&&active===thread&&historyVersion===rev&&seen===renderedHistory&&
+ const eligible=()=>!!messageKey&&active===thread&&historyVersion===rev&&seen===renderedHistory&&retiredHistoryThread!==thread&&
   seen?.thread===thread&&seen.epoch===epoch&&state.memory_create_epoch===epoch&&isTaskId(epoch)&&
   !document.hidden&&!sending&&!threadBusy&&!failedHistory&&!unacknowledgedTurns.has(thread);
  const note=text=>{if(manual&&active===thread&&historyVersion===rev)$('historySyncStatus').textContent=text};

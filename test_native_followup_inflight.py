@@ -79,7 +79,10 @@ class NativeFollowupInflight(unittest.TestCase):
                 # genuinely-open snapshot cannot prove the first handler stopped.
                 self.assertEqual(writes, [{"id": a["id"], "complete": True,
                                            "epoch": app.snapshot["memory_create_epoch"]}])
-                self.assertIn("不会再次提交", app.panels["followups"][3].get("1.0", "end-1c"))
+                detail=app.panels["followups"][3].get("1.0", "end-1c")
+                self.assertIn("不会再次提交", detail)
+                self.assertIn("关联提醒：状态待核对", detail)
+                self.assertNotIn("关联提醒：待触发", detail)
                 self.assertEqual(ask.call_count, 1)
                 self.assertGreaterEqual(len(opens), 2)
                 self.assertTrue(all(state == "open" for state in opens))
@@ -99,6 +102,8 @@ class NativeFollowupInflight(unittest.TestCase):
                 self.assertEqual(next(row for row in app.snapshot["followups"] if row["id"] == b["id"]), b)
                 plans = {row["id"]: row["state"] for row in app.snapshot["reminders"]}
                 self.assertEqual((plans[a["reminder_id"]], plans[b["reminder_id"]]), ("cancelled", "scheduled"))
+                self.assertEqual(app.selected_record("followups")["id"],a["id"])
+                self.assertIn("关联提醒：已撤回",app.panels["followups"][3].get("1.0","end-1c"))
                 self.assertEqual(len(writes), 1)
                 return True
             phase += 1

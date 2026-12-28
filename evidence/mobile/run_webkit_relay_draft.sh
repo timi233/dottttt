@@ -21,12 +21,14 @@ case "${1:-relay-draft}" in
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
+  history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
+  followup-plan-status) module=evidence.browser.check_followup_plan_status_webkit ;;
   followup-completion-pending) module=evidence.browser.check_followup_completion_pending_webkit ;;
   followup-epoch) module=evidence.browser.check_followup_epoch_webkit ;;
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
@@ -39,6 +41,7 @@ case "${1:-relay-draft}" in
   task-link-receipt) module=evidence.browser.check_task_link_receipt_webkit ;;
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
+  alert-history-generation) module=evidence.browser.check_alert_history_generation_webkit ;;
   due-notification-epoch) module=evidence.browser.check_due_notification_epoch_webkit ;;
   alert-plan-epoch) module=evidence.browser.check_alert_plan_epoch_webkit ;;
   first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
@@ -53,6 +56,7 @@ case "${1:-relay-draft}" in
   upload-resume) module=evidence.browser.check_upload_resume_webkit ;;
   upload-pending) module=evidence.browser.check_upload_pending_webkit ;;
   relay-draft) module=evidence.mobile.run_webkit_relay_draft ;;
+  relay-ack-recovery) module=evidence.mobile.test_relay_ack_recovery_webkit ;;
   matching-originals) module=evidence.mobile.test_matching_originals_webkit ;;
   expired-followup) module=evidence.mobile.test_expired_followup_webkit ;;
   fresh-followup) module=evidence.mobile.test_fresh_followup_webkit ;;
@@ -82,6 +86,7 @@ case "${1:-relay-draft}" in
   mixed-field-composer) module=evidence.browser.check_mixed_field_composer_webkit ;;
   attachment-history-recovery) module=evidence.browser.check_attachment_history_recovery_webkit ;;
   chat-resume-slots) module=evidence.browser.check_resume_slots_webkit ;;
+  chat-resume-word-refusal) module=evidence.browser.check_resume_word_refusal_webkit ;;
   chat-resume-other-client) module=evidence.browser.check_chat_resume_other_client_webkit ;;
   workbench-launch-drafts) module=evidence.browser.check_workbench_launch_drafts_webkit ;;
   chat-ime-receipt) module=evidence.browser.check_chat_ime_receipt_webkit ;;
