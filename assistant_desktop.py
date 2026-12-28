@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from urllib.parse import quote
 from uuid import uuid4
 from assistant_store import OFFLINE, MEMORY_CHANGED, MEMORY_SERVICE_CHANGED, PROPOSAL_ID, memory_create_id, memory_match
@@ -1661,6 +1662,7 @@ class _NativeRecurringRules:
                     else:
                         note += " 输入有变化，保留的草稿尚未提交。"
                 self.pending = None
+                self.owner.refresh()  # Obtain the current count from the ordinary overview.
             else:
                 note = "当前列表与上次操作的预期状态不同，无法确认结果。不会重发；可结束核对。"
         for r in rows.values():
@@ -1741,6 +1743,41 @@ class _NativeRecurringRules:
             self.refresh()
 
 
+class _NativeViewInbox:
+    """One window's plain I/O results; Tk callbacks stay on the UI thread."""
+    def __init__(self):
+        self._results = queue.Queue()
+        self._gate = Lock()
+        self._retired = False
+
+    @property
+    def retired(self):
+        with self._gate:
+            return self._retired
+
+    def put(self, result):
+        with self._gate:
+            if not self._retired:
+                self._results.put_nowait(result)
+
+    def get_nowait(self):
+        return self._results.get_nowait()
+
+    def qsize(self):
+        return self._results.qsize()
+
+    def retire(self):
+        # Serialise retirement with late worker publication. No wait for
+        # the underlying service work, cancellation, retry or Tk calls here.
+        with self._gate:
+            self._retired = True
+            try:
+                while True:
+                    self._results.get_nowait()
+            except queue.Empty:
+                pass
+
+
 class AssistantWindow:
     def __init__(self, root, api, *, mobile_pairing=None, mobile_thread_access=None):
         import tkinter as tk
@@ -1756,7 +1793,8 @@ class AssistantWindow:
         self._mobile_thread_access = mobile_thread_access
         self._mobile_pairing = mobile_pairing
         self._mobile_dialog = None
-        self.inbox = queue.Queue()
+        self.inbox = _NativeViewInbox()
+        self._result_callbacks = {}
         self.active = set()
         self.chat_id, self.history_number = None, 0
         self.snapshot = {}
@@ -1823,6 +1861,9 @@ class AssistantWindow:
         self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
         connection_label = ttk.Label(outer, textvariable=self.connection)
         connection_label.pack(anchor="w", pady=(3, 9))
+        # A collapsed rule editor must not be the only place an owner learns
+        # that durable recurring templates are inert after a service restart.
+        self._recurring_resume_button = ttk.Button(outer, command=self.open_recurring_rules)
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
         self.chat_tab = ttk.Frame(self.tabs, padding=8)
@@ -2100,6 +2141,22 @@ class AssistantWindow:
                 connection_var.trace_remove("write", connection_trace)
 
         root.bind("<Destroy>", release_connection_trace, add="+")
+        # The launcher may release a stopped view's fields before the native
+        # root is destroyed. Bind its exact mailbox/registry here without
+        # depending on those fields, or holding the root/view in a new cycle.
+        from weakref import ref
+        root_owner = ref(root)
+        result_inbox, result_callbacks = self.inbox, self._result_callbacks
+
+        def retire_result_delivery(event):
+            owner = root_owner()
+            if owner is not None and event.widget is owner:
+                # Descendant dialogs also generate Destroy events. Only
+                # actual root teardown retires this UI delivery, on Tk's thread.
+                result_inbox.retire()
+                result_callbacks.clear()
+
+        root.bind("<Destroy>", retire_result_delivery, add="+")
 
         def fit_window_chrome(event):
             nonlocal tight_chrome
@@ -3089,7 +3146,8 @@ class AssistantWindow:
             self._update_attachment_summary()
             self.update_controls()
 
-        self.run(key, lambda: chat_attachment_resumes(self.api, identifier),
+        api = self.api
+        self.run(key, lambda: chat_attachment_resumes(api, identifier),
                  received, on_error=lambda _: received(()))
 
     def choose_chat_attachment_resume(self):
@@ -3511,19 +3569,49 @@ class AssistantWindow:
         preview.pack(fill="x", pady=(4, 5))
         bar = ttk.Frame(form)
         bar.pack(side="bottom", fill="x", pady=(5, 0))
+        copy_notice = ttk.Label(form, text="复制不等于保存到会话。", wraplength=420, justify="left")
+        copy_notice.pack(side="bottom", fill="x", pady=(3, 0))
         output = ScrolledText(form, wrap="word", height=7, width=42, state="disabled", exportselection=False)
         output.pack(fill="both", expand=True)
         revision = 0
+        verified = None
 
-        def paint_result(text):
+        def retire_copy():
+            nonlocal verified
+            verified = None
+            copy_button.configure(state="disabled")
+            copy_notice.configure(text="复制不等于保存到会话。")
+
+        def paint_result(text, *, proven=False):
+            nonlocal verified
+            retire_copy()
             output.configure(state="normal")
             output.delete("1.0","end")
             output.insert("1.0",text)
             output.configure(state="disabled")
             output.yview_moveto(0)
+            if proven:
+                verified = (revision, query(), text)
+                copy_button.configure(state="normal")
 
         def query():
             return _relation_followup_query(detail, entity.get())
+
+        def copy_report():
+            # Only the exact, currently displayed verified transcript from
+            # this modal may be copied. Never refetch, copy old question or
+            # hidden receipt fields, paste into chat, or persist a report.
+            if (not current() or key in self.active or verified is None
+                    or verified[:2] != (revision, query())
+                    or output.get("1.0", "end-1c") != verified[2]):
+                return
+            try:
+                win.clipboard_clear()
+                win.clipboard_append(verified[2])
+            except tk.TclError:
+                copy_notice.configure(text="未能复制到系统剪贴板；没有保存到会话。")
+            else:
+                copy_notice.configure(text="已复制到系统剪贴板；未保存到会话。")
 
         def repaint(*_args):
             nonlocal revision
@@ -3547,7 +3635,7 @@ class AssistantWindow:
                 if revision != captured or query() != question:
                     execute.configure(state="normal" if query() else "disabled")
                     return
-                paint_result(text if ok else "未能核对完整原件的本次续问，未显示部分值。")
+                paint_result(text if ok else "未能核对完整原件的本次续问，未显示部分值。", proven=ok)
                 execute.configure(state="normal")
 
             if not self.run(key, lambda: _read_relation_followup(self.api, thread, task, detail, epoch, question),
@@ -3558,10 +3646,12 @@ class AssistantWindow:
         execute = ttk.Button(bar, text="仅核对此问题", command=read, width=0)
         execute.pack(side="right")
         ttk.Button(bar, text="关闭", command=close, width=0).pack(side="right", padx=(0, 6))
+        copy_button = ttk.Button(bar, text="复制本次临时核对", command=copy_report, width=0, state="disabled")
+        copy_button.pack(side="left", padx=(0, 4))
         def fit(event):
             if event.width > 40:
                 width = min(420, event.width - 32)
-                for label in (header,preview):
+                for label in (header,preview,copy_notice):
                     if int(label.cget("wraplength")) != width:
                         label.configure(wraplength=width)
         form.bind("<Configure>", fit, add="+")
@@ -3610,8 +3700,9 @@ class AssistantWindow:
             if self._current_attachment_card(context) and fresh != detail:
                 self._invalid_visible_attachment_card(context)
 
+        api = self.api
         self.run(("attachment-card-check", thread, task),
-                 lambda: _read_attachment_detail(self.api, thread, task), checked, on_error=checked)
+                 lambda: _read_attachment_detail(api, thread, task), checked, on_error=checked)
 
     def _retire_private_attachment_dialog(self):
         dialog = getattr(self, "_private_attachment_dialog", None)
@@ -3790,8 +3881,9 @@ class AssistantWindow:
             self._update_attachment_summary()
             self._check_visible_attachment_card()
 
+        api = self.api
         self.run(("attachment-links", identifier),
-                 lambda: attachment_history_rows(self.api.request(thread_path(identifier) + "/task-links")),
+                 lambda: attachment_history_rows(api.request(thread_path(identifier) + "/task-links")),
                  received, on_error=lambda _: received(None))
 
     def open_chat_attachment_task(self):
@@ -3920,35 +4012,43 @@ class AssistantWindow:
             entry.sync()
 
     def run(self, key, work, on_done, *, on_error=None, notice=None):
-        if key in self.active:
+        inbox = self.inbox
+        if key in self.active or inbox.retired:
             return False
         self.active.add(key)
+        self._result_callbacks[key] = (on_done, on_error or self.status.set)
         self.update_controls()
         if notice:
             self.status.set(notice)
         def background():
             try:
-                job = (key, on_done, work())
+                job = (key, True, work())
             except Exception as exc:
                 problem = str(exc) if isinstance(exc, (ClientError, ValueError)) else "操作失败，请刷新并检查本机服务。"
-                job = (key, on_error or self.status.set, problem)
-            self.inbox.put(job)
+                job = (key, False, problem)
+            # Never hand Tk-bound callbacks to a worker or queue one after
+            # its window has been destroyed. The service work is unchanged.
+            inbox.put(job)
         threading.Thread(target=background, daemon=True).start()
         return True
 
     def pump(self):
         try:
-            while True:
-                key, callback, value = self.inbox.get_nowait()
+            while not self.inbox.retired:
+                key, ok, value = self.inbox.get_nowait()
+                callbacks = self._result_callbacks.pop(key, None)
                 self.active.discard(key)
+                if callbacks is None:
+                    continue
                 self.update_controls()
                 try:
-                    callback(value)
+                    callbacks[0 if ok else 1](value)
                 except (KeyError, TypeError, ValueError, IndexError):
                     self.status.set("本机服务的数据格式不匹配，请检查服务与客户端版本。")
         except queue.Empty:
             pass
-        self.root.after(70, self.pump)
+        if not self.inbox.retired:
+            self.root.after(70, self.pump)
 
     def tick(self):
         self.refresh(False, sync_history=True)
@@ -3973,12 +4073,14 @@ class AssistantWindow:
         write_revision = self._write_revision
         draft_revision = self._draft_create_revision
 
+        api, valid_memory_row = self.api, self._valid_memory_row
+
         def read_overview():
-            snapshot = self.api.request(BASE)
+            snapshot = api.request(BASE)
             matches = {}
             if memory_checks:
                 rows = snapshot.get("memory")
-                if (type(rows) is list and all(self._valid_memory_row(row) for row in rows)
+                if (type(rows) is list and all(valid_memory_row(row) for row in rows)
                         and len({row["id"] for row in rows}) == len(rows)):
                     for key, (original, submitted) in memory_checks:
                         scope, ident = key
@@ -3991,10 +4093,10 @@ class AssistantWindow:
                             matches[key] = None
                         elif current["created_at"] == original["created_at"]:
                             try:
-                                exact = self.api.request(BASE + "/memory/" + ident + "/epoch/" + scope[0])
+                                exact = api.request(BASE + "/memory/" + ident + "/epoch/" + scope[0])
                             except ClientError:
                                 continue
-                            if exact == current and self._valid_memory_row(exact):
+                            if exact == current and valid_memory_row(exact):
                                 matches[key] = exact
             return snapshot, matches
 
@@ -4235,6 +4337,7 @@ class AssistantWindow:
                     self._settle_memory_changes(memory_checks, memory_matches, scope=followup_scope)
             self.snapshot = snapshot
             self._intro_snapshot_ok = True
+            self._sync_recurring_resume_cue()
             pending_first = self._first_offline_pending
             observed_epoch = snapshot.get("memory_create_epoch")
             if (pending_first is not None and _history_identity(observed_epoch)
@@ -4289,6 +4392,7 @@ class AssistantWindow:
                 self.refresh()
         def disconnected(msg):
             self._intro_snapshot_ok = False
+            self._sync_recurring_resume_cue()
             self._sync_alert_dismiss_control()
             self._invalid_visible_attachment_card(self._attachment_card_context)
             self._refresh_empty_intro()
@@ -4802,7 +4906,8 @@ class AssistantWindow:
             self.tracked_turn = next((r for r in candidates if r.get("retryable")), None)
             self.tracked_turn = self.tracked_turn or (candidates[0] if candidates else None)
             self.paint_tracked_turn()
-        self.run(("tracked-turns", version), lambda: self.api.request(thread_path(identifier) + "/turns"),
+        api = self.api
+        self.run(("tracked-turns", version), lambda: api.request(thread_path(identifier) + "/turns"),
                  received, on_error=lambda _: None)
 
     def retry_turn(self):
@@ -5009,6 +5114,7 @@ class AssistantWindow:
         if not current() or "live-history" in self.active:
             return
 
+        api = self.api
         path = thread_path(identifier)
         head_path = path + "/history-head"
         def read_head(doc):
@@ -5041,13 +5147,13 @@ class AssistantWindow:
                         self.history_number += 1
                         self.write_history(messages, preserve_reader=True)
 
-                self.run("live-history", lambda: self.api.request(head_path),
+                self.run("live-history", lambda: api.request(head_path),
                          checked, on_error=lambda _: None)
 
-            self.run("live-history", lambda: self.api.request(path),
+            self.run("live-history", lambda: api.request(path),
                      history_received, on_error=lambda _: None)
 
-        self.run("live-history", lambda: self.api.request(head_path),
+        self.run("live-history", lambda: api.request(head_path),
                  head_received, on_error=lambda _: None)
 
     def load_history(self, identifier, *, ready_notice="会话已就绪。", on_error=None):
@@ -5294,7 +5400,8 @@ class AssistantWindow:
                     return
                 self.activate(row_id(row))
             self.refresh()
-        self.run("create", lambda: self.api.request(BASE + "/threads", {"title": title}),
+        api = self.api
+        self.run("create", lambda: api.request(BASE + "/threads", {"title": title}),
                  created, notice="正在新建会话；收到确认前不会发送输入。")
 
     @staticmethod
@@ -6264,6 +6371,26 @@ class AssistantWindow:
                 dialog.bind("<Escape>", dialog.cancel)
 
         return PendingReview(self.root, title="未确认的提醒").result
+
+    def _sync_recurring_resume_cue(self):
+        button = self._recurring_resume_button
+        data = self.snapshot.get("recurring_status")
+        text = ""
+        if "recurring_status" in self.snapshot:
+            valid = (self._intro_snapshot_ok and _history_identity(self.snapshot.get("memory_create_epoch"))
+                     and type(data) is dict and set(data) == {"active", "inactive"}
+                     and all(type(v) is int and 0 <= v <= 128 for v in data.values())
+                     and sum(data.values()) <= 128)
+            if not valid:
+                text = "周期提醒状态待核对 · 查看规则…"
+            elif data["inactive"]:
+                text = f"{data['inactive']} 条周期提醒未启用，不会触发 · 查看规则…"
+        if text:
+            button.configure(text=text)
+            if not button.winfo_manager():
+                button.pack(before=self.tabs, anchor="w", pady=(0, 5))
+        else:
+            button.pack_forget()  # No empty badge or claim of active authority.
 
     def open_recurring_rules(self):
         if not hasattr(self, '_recurring_rules_view'):

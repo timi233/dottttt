@@ -194,7 +194,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <form id="watchForm" class="stack"><label for="watchName" class="fieldlabel">准确文件名（不带路径）</label><input id="watchName" required maxlength="69" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="例如：weekly-report.txt"><small>先将文件放入 dot-watch，权限设为 0600。</small><button type="submit" class="quiet">启用此文件的监视</button></form></div>
 <div id="watchActive" class="stack" hidden><p id="watchCurrent" class="wrap"></p><div><button type="button" id="watchStop" class="danger">停止监视</button></div></div></details>
 <details id="followupPanel"><summary>跟进事项 <span id="followupCount" class="count"></span></summary><form id="followupForm" class="stack" autocomplete="off"><label for="followText" class="fieldlabel">事项</label><input id="followText" maxlength="160" required placeholder="例如：核对下周的演示素材"><label for="followStep" class="fieldlabel">下一步</label><textarea id="followStep" rows="2" maxlength="2048" required placeholder="例如：确认两份样稿是否齐全"></textarea><label for="followTime" class="fieldlabel">本机提醒时间（选填）</label><input id="followTime" type="datetime-local"><button type="submit" class="quiet">记录跟进</button></form><section id="followupReviewPending" class="proposal-help" hidden><p id="followupReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="followupReviewId"></code></p><div class="line"><button type="button" id="followupReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="followupReviewForget" class="quiet">放下核对，另建</button></div></section><ul id="followups" class="recordlist"></ul></details>
-<details id="recurringPanel"><summary>周期提醒</summary>
+<details id="recurringPanel"><summary>周期提醒 <span id="rcOverview" class="count" role="status" aria-live="polite"></span></summary>
 <p class="meta">每天或每周，按规则时区的当地时间提醒。这里显示重复计划与最近触发日，实际触发以本机通知为准。服务重启后需要重新启用，不会向手机推送。</p>
 <form id="recurringForm" class="stack" autocomplete="off">
 <label class="fieldlabel" for="rcText">提醒内容</label><input id="rcText" required maxlength="160" placeholder="例如：整理本周工作记录">
@@ -262,7 +262,7 @@ const chatFileDrafts=new Map(), parkedComposer=new Map();
 // history, persisted browser storage or a write target.
 let unboundDraft=null;
 let relationPlan=null,relationOffer=null;
-let chatFileDropIntent=null,activeRelationFollowup=null;
+let chatFileDropIntent=null,activeRelationFollowup=null,activeRelationClipboardWrite=null;
 const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
 const chatFileDraft=()=>chatFileDrafts.get(active);
@@ -805,21 +805,26 @@ function addInlineRelationFollowup(row,item,proof){
   const status=tag('p','','meta wrap');status.setAttribute('role','status');status.setAttribute('data-followup-status','');
   const result=tag('pre','','inline-relation-followup-result');result.hidden=true;result.tabIndex=0;
   result.setAttribute('aria-label','本次续问完整比较结果（未保存）');result.setAttribute('data-followup-result','');
-  const refs=tag('details');refs.hidden=true;refs.append(tag('summary','本次核对的逐份物理来源（无需再次读取）'));
+  const refs=tag('details');refs.hidden=true;
+  const refsHeading='本次核对的逐份物理来源（无需再次读取）';refs.append(tag('summary',refsHeading));
+  const copy=btn('复制本次临时核对（含来源）',()=>void copyVerified());copy.hidden=copy.disabled=true;
+  copy.setAttribute('data-followup-copy','');
+  const copyStatus=tag('p','','meta wrap');copyStatus.setAttribute('role','status');copyStatus.setAttribute('data-followup-copy-status','');
   const proofs=tag('div');refs.append(proofs);
   const submit=btn('明确核对新实体',()=>void inspect(),'');submit.setAttribute('data-followup-submit','');
   const close=btn('关闭续问',()=>retire(true));close.setAttribute('data-followup-close','');
   const actions=tag('div',null,'line');actions.append(submit,close);
-  panel.append(title,note,original,manifest,fixed,label,entity,query,actions,status,result,refs);
-  let pending=null,composing=false;
-  const session={row,current,retire};
+  panel.append(title,note,original,manifest,fixed,label,entity,query,actions,status,result,copy,copyStatus,refs);
+  let pending=null,composing=false,verifiedCopy=null;
+  const session={row,current,retire,refreshCopy};
   function current(){
    const now=chatFileDraft(),nowFiles=now?.files??[];
    return activeRelationFollowup===session&&panel.parentElement===row&&ready()&&now===draft&&
     $('prompt').value===main&&nowFiles.length===staged.length&&nowFiles.every((f,i)=>f===staged[i]);
   }
   function scrub(){
-   pending?.abort();pending=null;result.hidden=true;result.textContent='';refs.hidden=true;refs.open=false;proofs.replaceChildren();
+   pending?.abort();pending=null;verifiedCopy=null;copy.hidden=copy.disabled=true;copyStatus.textContent='';
+   result.hidden=true;result.textContent='';refs.hidden=true;refs.open=false;proofs.replaceChildren();
   }
   function retire(restore=false){
    const same=current();scrub();entity.value='';query.textContent='';status.textContent='';
@@ -862,6 +867,42 @@ function addInlineRelationFollowup(row,item,proof){
    }
    return exact;
   }
+  function currentCopy(snapshot){
+   return snapshot!==null&&verifiedCopy===snapshot&&current()&&!pending&&!composing&&nextQuestion()===snapshot.instruction&&
+    !result.hidden&&result.textContent===snapshot.report&&!refs.hidden&&proofs.children.length===2*snapshot.contexts.length&&
+    snapshot.contexts.every((ctx,i)=>proofs.children[2*i]?.textContent===ctx.label&&proofs.children[2*i+1]?.textContent===ctx.text);
+  }
+  function refreshCopy(){
+   const valid=currentCopy(verifiedCopy);copy.hidden=!valid;copy.disabled=!valid||activeRelationClipboardWrite!==null;
+   if(valid&&activeRelationClipboardWrite&&activeRelationClipboardWrite.session!==session)
+    copyStatus.textContent='上一次复制尚未确认，未开始新的复制。';
+   else if(valid&&!activeRelationClipboardWrite&&copyStatus.textContent==='上一次复制尚未确认，未开始新的复制。')
+    copyStatus.textContent='复制包含本次报告和逐份来源；复制不等于保存到会话。';
+  }
+  async function copyVerified(){
+   const snapshot=verifiedCopy;
+   if(!currentCopy(snapshot)||copy.disabled||activeRelationClipboardWrite)return;
+   // This explicit click reveals exactly the previously rendered source
+   // context included in the clipboard text. No original/hash/path read,
+   // no new request, no ordinary chat/history/save operation.
+   refs.open=true;
+   const text=[snapshot.report,'',refsHeading,...snapshot.contexts.map(ctx=>ctx.label+'\n'+ctx.text)].join('\n');
+   const operation={session,snapshot};activeRelationClipboardWrite=operation;copy.disabled=true;
+   copyStatus.textContent='正在复制本次临时核对…';
+   const live=()=>activeRelationClipboardWrite===operation&&currentCopy(snapshot);
+   try{
+    if(typeof navigator.clipboard?.writeText!=='function')throw Error();
+    await navigator.clipboard.writeText(text);
+    if(live())copyStatus.textContent='已复制本次临时核对；未保存到会话。';
+   }catch{
+    if(live())copyStatus.textContent='未能访问剪贴板。可手动选择已展开的报告和来源复制；未保存到会话。';
+   }finally{
+    if(activeRelationClipboardWrite===operation)activeRelationClipboardWrite=null;
+    // An in-flight platform write cannot be withdrawn. Never initiate a
+    // second write automatically or claim that an unrelated new panel copied.
+    activeRelationFollowup?.refreshCopy();
+   }
+  }
   async function inspect(){
    if(!current()||pending)return;
    const instruction=nextQuestion();
@@ -885,8 +926,11 @@ function addInlineRelationFollowup(row,item,proof){
     if(!contexts)throw Error();
     if(!live())return;if(controller.signal.aborted)throw Error();
     result.textContent=body.result.text;result.hidden=false;
-    for(const [i,text] of contexts.entries())proofs.append(tag('p','附件 '+(i+1)+' · '+files[i].filename,'meta'),tag('pre',text));
+    const rendered=contexts.map((text,i)=>Object.freeze({label:'附件 '+(i+1)+' · '+files[i].filename,text}));
+    for(const ctx of rendered)proofs.append(tag('p',ctx.label,'meta'),tag('pre',ctx.text));
+    verifiedCopy=Object.freeze({instruction,report:body.result.text,contexts:Object.freeze(rendered)});
     refs.hidden=false;status.textContent='已核对本次新实体。此结果仅显示在本页，未保存新任务。';
+    copyStatus.textContent='复制包含本次报告和逐份来源；复制不等于保存到会话。';
     if(stillIntended()){
      result.focus({preventScroll:true});
      result.scrollIntoView({block:'start',inline:'nearest'});
@@ -899,7 +943,7 @@ function addInlineRelationFollowup(row,item,proof){
     if(pending===controller){
      pending=null;
      if(current()){
-      submit.disabled=nextQuestion()===null;
+      submit.disabled=nextQuestion()===null;refreshCopy();
       if(result.hidden&&!submit.disabled&&stillIntended())submit.focus({preventScroll:true});
      }
     }
@@ -973,7 +1017,8 @@ function drawLinkedTasks(){
       resume?`本机已保存 ${resume.received} / ${resume.files.length} 份。可重新选择剩余原件，继续这一批。`:
       '附件尚未收齐，目前无法核对续传记录。请刷新本会话后再试。','meta wrap'));
     if(resume&&!own){
-     const open=btn('继续上传',()=>openChatResume(task_id));
+     const resumeScope={thread:active,epoch:state.memory_create_epoch,generation:reviewGeneration,item:resume};
+     const open=btn('继续上传',()=>{if(open.isConnected&&open.closest('[data-inline-batch]')===row)openChatResume(task_id,resumeScope)});
      open.dataset.continueBatch=task_id;open.disabled=sending||threadBusy;
      open.setAttribute('aria-controls','chatResumeFiles');
      open.setAttribute('aria-expanded',String(resumeDraft?.item.task_id===task_id));
@@ -1622,13 +1667,49 @@ function sameChatResume(a,b){
  return a?.task_id===b.task_id&&a.request_id===b.request_id&&a.instruction===b.instruction&&
   a.files.length===b.files.length&&a.files.every((file,i)=>file.filename===b.files[i].filename&&file.sha256===b.files[i].sha256);
 }
+function currentChatResume(draft){
+ return !!draft&&draft===resumeDraft&&draft.thread===active&&state.ready&&state.inline_attachments_enabled&&
+  reviewScopeCurrent(draft.epoch,draft.generation);
+}
+function retireChatResumeEpoch(epoch){
+ const draft=resumeDraft;
+ if(draft&&draft.epoch!==epoch){
+  draft.parts=[];draft.stale=true;resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
+  say('本机服务已变化，已清除本页续传选择。请重新打开当前原任务。');
+ }
+ // Old collecting receipts must not remain clickable after an epoch
+ // transition (including A-B-A). The next exact scoped read can offer
+ // a fresh continuation, even if the underlying manifest looks identical.
+ if(linkedTaskRows.some(row=>row.state==='collecting'&&row.resume)){
+  linkedTaskRows=linkedTaskRows.map(row=>{
+   if(row.state!=='collecting'||!row.resume)return row;
+   const {resume,...safe}=row;return safe;
+  });
+  drawLinkedTasks();
+ }
+}
+function resumePartsComplete(draft){
+ const {item,parts}=draft;
+ return parts.length===item.files.length-item.received&&parts.every((part,i)=>{
+  const slot=item.received+i,file=item.files[slot];
+  return part.slot===slot&&part.filename===file.filename&&part.sha256===file.sha256&&typeof part.data==='string';
+ });
+}
+async function verifyChatResumeEpoch(draft){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ try{
+  // Content-free, current thread identity, not a saved receipt or a
+  // permission to upload after a workspace switch.
+  const head=await api('/threads/'+draft.thread+'/history-head',undefined,controller.signal);
+  return head?.thread_id===draft.thread&&head.epoch===draft.epoch;
+ }finally{clearTimeout(timer)}
+}
 // The complete original receipt may come from this tab after a lost reply
 // or from another local client while this tab is still preparing the files.
 // The scoped read must account for every original before retiring this pane.
 function reconcileChatResume(thread,rows){
  const draft=resumeDraft;
- if(!draft||draft.thread!==thread||active!==thread||sending||threadBusy||
-    !state.inline_attachments_enabled||!isTaskId(draft.epoch)||draft.epoch!==state.memory_create_epoch)return false;
+ if(!currentChatResume(draft)||draft.thread!==thread||sending||threadBusy)return false;
  const {item}=draft;
  const detail=rows.find(row=>row.inline===true&&row.task_id===item.task_id&&row.state!=='collecting')?.detail;
  if(!detail||detail.batch_id!==item.task_id||detail.source==='feishu'||detail.instruction!==item.instruction||
@@ -1646,7 +1727,7 @@ function reconcileChatResume(thread,rows){
 }
 function renderChatResume(){
  paintNewDraft();
- const draft=resumeDraft,show=Boolean(draft&&draft.thread===active&&state.inline_attachments_enabled);
+ const draft=resumeDraft,show=currentChatResume(draft);
  $('chatResumeFiles').hidden=!show;
  for(const button of $('linkedTaskList').querySelectorAll('[data-continue-batch]')){
   button.disabled=sending||threadBusy;
@@ -1664,59 +1745,70 @@ function renderChatResume(){
  $('chatResumeReset').hidden=!parts.length||draft.started||draft.stale;
  $('chatResumeReset').disabled=busy;
  $('chatResumeSubmit').textContent=draft.started?'重试续传':'继续原附件任务';
- $('chatResumeSubmit').disabled=busy||draft.stale||parts.length!==missing;
+ $('chatResumeSubmit').disabled=busy||draft.stale||!resumePartsComplete(draft);
  $('chatResumeCancel').disabled=sending;
  $('chatResumeStatus').textContent=draft.note;
- const key=JSON.stringify([item.task_id,item.received,parts.length,draft.confirmed]);
+ const key=JSON.stringify([item.task_id,item.received,parts.map(p=>p.slot),draft.confirmed]);
  if(key===resumeListKey)return;resumeListKey=key;
  const list=$('chatResumeMissing');list.replaceChildren();
  for(let i=item.received;i<item.files.length;i++)
   list.append(tag('li',`第 ${i+1} 份 · ${item.files[i].filename} · ${i<draft.confirmed?'已保存':
-    i-item.received<parts.length?'已核对':'待选择'}`,'meta'));
+    parts.some(p=>p.slot===i)?'已核对':'待选择'}`,'meta'));
 }
-function openChatResume(task){
+function openChatResume(task,scope){
  const item=linkedTaskRows.find(r=>r.inline===true&&r.state==='collecting'&&r.task_id===task)?.resume;
- if(!item||!state.inline_attachments_enabled||!isTaskId(active)||sending||threadBusy)return;
+ if(!item||!scope||scope.thread!==active||!reviewScopeCurrent(scope.epoch,scope.generation)||
+    !sameChatResume(item,scope.item)||item.received!==scope.item.received||
+    !state.ready||!state.inline_attachments_enabled||!isTaskId(active)||sending||threadBusy)return;
  if(resumeDraft?.thread===active&&resumeDraft.item.task_id===task&&!resumeDraft.stale){
   $('chatResumeTitle').focus();return;
  }
  if(resumeDraft&&(resumeDraft.parts.length||resumeDraft.reading)){
   resumeDraft.note='先关闭或完成当前续传，再选择另一条任务。';renderChatResume();return;
  }
- resumeDraft={thread:active,epoch:state.memory_create_epoch,item,parts:[],confirmed:item.received,sentThrough:item.received,
+ retireActiveRelationFollowup();
+ resumeDraft={thread:active,epoch:scope.epoch,generation:scope.generation,item,parts:[],confirmed:item.received,sentThrough:item.received,
               started:false,reading:false,stale:false,note:''};
  resumePicker=null;renderChatResume();$('chatResumeTitle').focus();
 }
 $('chatResumeAdd').onclick=()=>{
- if($('chatResumeAdd').disabled||!resumeDraft)return;
+ if($('chatResumeAdd').disabled||!currentChatResume(resumeDraft))return;
  resumePicker=resumeDraft;$('chatResumePicker').click();
 };
 $('chatResumePicker').onchange=async()=>{
  const picker=$('chatResumePicker'),files=Array.from(picker.files),draft=resumePicker;
  picker.value='';resumePicker=null;
- if(!draft||!files.length||draft!==resumeDraft||draft.thread!==active||$('chatResumeAdd').disabled)return;
- const {item}=draft,offset=item.received+draft.parts.length;
- if(offset+files.length>item.files.length){
-  draft.note='所选比剩余文件多。请只选列表中还缺的原件。';renderChatResume();return;
+ if(!files.length||!currentChatResume(draft)||$('chatResumeAdd').disabled||draft.started||draft.stale)return;
+ const {item}=draft;
+ // The missing ordered manifest is the only authority. Match one explicit
+ // selected File to one still-unfilled original slot using exact name+SHA.
+ // Selection order and gaps never change the upload order or event IDs.
+ const available=item.files.map((file,slot)=>({file,slot})).filter(({slot})=>
+    slot>=item.received&&!draft.parts.some(p=>p.slot===slot));
+ if(files.length>available.length||new Set(files).size!==files.length){
+  draft.note='所选比剩余原件多或有重复选择。请只选列表中还缺的原件。';renderChatResume();return;
  }
  const pending=[];draft.reading=true;draft.note='正在本机核对所选原件…';renderChatResume();
  try{
-  for(const [i,file] of files.entries()){
-   if(resumeDraft!==draft||draft.thread!==active)return;
-   const expect=item.files[offset+i];
-   if(file.name!==expect.filename)throw Error(`第 ${offset+i+1} 份应是「${expect.filename}」。请按列表顺序重选。`);
+  for(const file of files){
+   if(!currentChatResume(draft))return;
+   if(!available.some(entry=>entry.file.filename===file.name))
+    throw Error('「'+file.name+'」不在当前尚未核对的原件清单中。请重选缺少的原件。');
    const part=await freezeChatFile(file);
-   if(part.sha256!==expect.sha256)throw Error(`「${expect.filename}」的内容与原件不一致。请重选当时提交的文件。`);
-   pending.push(part);
+   if(!currentChatResume(draft))return;
+   const match=available.findIndex(entry=>entry.file.filename===part.filename&&entry.file.sha256===part.sha256);
+   if(match<0)throw Error('「'+file.name+'」的内容与尚未核对的原件不一致，或已核对。请重选当时提交的原件。');
+   const [{slot}]=available.splice(match,1);
+   pending.push(Object.freeze({...part,slot}));
   }
-  if(resumeDraft!==draft||draft.thread!==active)return;
-  draft.parts.push(...pending);
-  draft.note=draft.parts.length===item.files.length-item.received?'缺少的原件已核对，可继续提交原任务。':'已核对本次选择，可继续选择剩余原件。';
- }catch(err){if(resumeDraft===draft)draft.note=err.message||'未能核对所选文件。'}
- finally{if(resumeDraft===draft){draft.reading=false;renderChatResume()}}
+  if(!currentChatResume(draft))return;
+  draft.parts.push(...pending);draft.parts.sort((a,b)=>a.slot-b.slot);
+  draft.note=resumePartsComplete(draft)?'缺少的原件已核对，可继续提交原任务。':'已核对本次选择，可继续选择剩余原件（无需按列表顺序）。';
+ }catch(err){if(currentChatResume(draft))draft.note=err.message||'未能核对所选文件。'}
+ finally{draft.reading=false;if(currentChatResume(draft))renderChatResume()}
 };
 $('chatResumeReset').onclick=()=>{
- if(!resumeDraft||$('chatResumeReset').disabled||$('chatResumeReset').hidden)return;
+ if(!currentChatResume(resumeDraft)||$('chatResumeReset').disabled||$('chatResumeReset').hidden)return;
  resumeDraft.parts=[];resumeDraft.note='已清除本页选择；本机已收件不受影响。';renderChatResume();$('chatResumeAdd').focus();
 };
 $('chatResumeCancel').onclick=()=>{
@@ -1726,8 +1818,8 @@ $('chatResumeCancel').onclick=()=>{
 };
 $('chatResumeSubmit').onclick=async()=>{
  const draft=resumeDraft,thread=active;
- if(!draft||draft.thread!==thread||$('chatResumeSubmit').disabled||!state.inline_attachments_enabled||sending||threadBusy)return;
- const {item}=draft,scoped=()=>resumeDraft===draft&&active===thread;
+ if(!currentChatResume(draft)||draft.thread!==thread||$('chatResumeSubmit').disabled||!resumePartsComplete(draft)||sending||threadBusy)return;
+ const {item}=draft,scoped=()=>currentChatResume(draft)&&active===thread;
  sending=true;draft.note='正在核对原任务与已收文件…';draw();paintTracked();
  try{
   const refreshed=(await getChatResumes(thread)).find(row=>row.task_id===item.task_id);
@@ -1738,7 +1830,15 @@ $('chatResumeSubmit').onclick=async()=>{
   draft.confirmed=refreshed.received;draft.started=true;
   // Recovery only uploads to the verified, already registered batch. Never register again.
   for(let index=draft.confirmed;index<item.files.length&&scoped();index++){
+   let sameEpoch;
+   try{sameEpoch=await verifyChatResumeEpoch(draft)}catch{
+    if(scoped())draft.note='暂无法核对本机服务，未继续上传。可明确重试核对同一批。';return;
+   }
+   if(!scoped())return;
+   if(!sameEpoch){draft.stale=true;draft.parts=[];draft.note='本机服务已变化，本页未继续上传。请重新打开当前原任务。';return}
    const part=draft.parts[index-item.received],event_id=item.request_id+':'+index;
+   if(!part||part.slot!==index||part.filename!==item.files[index].filename||part.sha256!==item.files[index].sha256)
+    throw Error('原件槽与清单不一致。');
    draft.sentThrough=index+1;
    draft.note=`正在续传第 ${index+1} / ${item.files.length} 份…`;renderChatResume();
    const receipt=await postChatFiles('/api/tasks/'+item.task_id+'/files',
@@ -3823,10 +3923,25 @@ function draw(){
  $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(unboundDraft?.confirmedEarlier?'原稿已保存；改稿须明确选择目的地。':state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintFirstOffline();paintNewDraft();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
+let recurringOverviewSupported=false;
+function paintRecurringOverview(summary,epoch,present){
+ recurringOverviewSupported=present;
+ let text='';
+ if(present){
+  const valid=isTaskId(epoch)&&summary&&Object.keys(summary).length===2&&
+   Number.isSafeInteger(summary.active)&&summary.active>=0&&
+   Number.isSafeInteger(summary.inactive)&&summary.inactive>=0&&summary.active+summary.inactive<=128;
+  text=!valid?'· 状态待核对':summary.inactive?'· '+summary.inactive+' 条未启用，不会触发':'';
+ }
+ $('rcOverview').textContent=text;
+}
 async function refresh(signal){
  const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
  let d;
- try{d=await api('',undefined,signal)}catch(error){if(rev===version)throw error;return}
+ try{d=await api('',undefined,signal)}catch(error){
+  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported);throw error}
+  return
+ }
  if(rev!==version)return;
  const memoryAt=memoryPointer,memoryListUsable=usableMemoryOverview(d.memory);
  let memoryObservation=null;
@@ -3839,7 +3954,7 @@ async function refresh(signal){
  const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
  if(state.memory_create_epoch!==nextEpoch){
-  retireRelationPlan();retireChatFileDrop();retireActiveRelationFollowup();
+  retireRelationPlan();retireChatFileDrop();retireActiveRelationFollowup();retireChatResumeEpoch(nextEpoch);
   ++followupGeneration;++reminderGeneration;++reviewGeneration;
   for(const area of reviewAreas)reviewCanResume[area]=null;
   if(state.ready&&/^(?:已按原编号核对：)?(?:仅生成了预览，未写入文件。|草稿已进入审批队列。|已核对创建回执；)/.test($('notice').textContent))
@@ -3905,6 +4020,7 @@ async function refresh(signal){
   if(state.ready&&active)retireLinkedEvidence();
  }
  state.memory_create_epoch=nextEpoch;
+ paintRecurringOverview(d.recurring_status,nextEpoch,Object.hasOwn(d,'recurring_status'));
  const proposalsWereEnabled=state.chat_proposals_enabled;
  // Do not interpret a missing, falsey, or legacy model flag as authority.
  state.first_offline_turn_enabled=d.first_offline_turn_enabled===true&&d.model_enabled===false&&
@@ -4777,6 +4893,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   if(!spec.text||!spec.zone){note('请填写提醒内容和时区。');return}
   const submitted=op==='create'?{id:spec.id,revision:formRevision,values:rawForm()}:null;
   busy=true;paint();const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
+  let overviewNeeded=false;
   try{
    const pointer={id:spec.id,epoch,op,before:op==='create'?0:row.revision,digest:await fingerprint(spec)};
    if(!save(pointer)){note('无法保留操作编号，没有发送。');return}
@@ -4786,11 +4903,13 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    if(op==='delete'){
     if(reply?.epoch!==epoch||reply?.deleted!==row.id)throw Error('不匹配的删除回执');
     snapshot={epoch,rules:snapshot.rules.filter(x=>x.id!==row.id)};
+    overviewNeeded=true;
     if(save(null))note('已删除这条未启用的规则。');return;
    }
    if(reply?.epoch!==epoch||!rowOK(r)||r.id!==spec.id||await fingerprint(r)!==pointer.digest||
       !matches(pointer,r)||op==='create'&&r.active!==true)throw Error('不匹配的保存回执');
    snapshot={epoch,rules:[r,...snapshot.rules.filter(x=>x.id!==r.id)]};
+   overviewNeeded=true;
    if(!save(null)){note('操作收到回执，但无法清除本页编号。请核对规则。');return}
    if(op==='create'){settleCreation(pointer);note('规则已保存并启用。')}
    else note(op==='start'?'已启用这条规则。':'已停用这条规则。');
@@ -4798,7 +4917,10 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    if(e.serverRejection&&e.status===400){save(null);creationDraft=null;snapshot=null;note('未执行。'+e.message+' 请刷新规则后再操作。')}
    else note(held?'未确认操作结果。'+e.message+' 请只读核对，不要重复提交。':'没有发送。'+e.message);
   }
-  finally{clearTimeout(timer);busy=false;paint()}
+  finally{
+   clearTimeout(timer);busy=false;paint();
+   if(overviewNeeded)void refresh().catch(()=>{});
+  }
  }
  $('rcZone').value=deviceZone||'';
  // The pristine automatic timezone may be replaced by the specifically

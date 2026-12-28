@@ -684,13 +684,14 @@ class AssistantAPI:
                 return {"proposals": [proposal_wire(v) for v in s.proposals(proposal_match[1])]}
             if path == ROOT:
                 s.tick()
-                notices = s.notification_snapshot()
+                notices = s.notification_snapshot(include_recurring_status=True)
                 alerts = notices["alerts"]
                 if self.file_watch is not None:
                     alerts.extend(self.file_watch.alerts())
                     alerts.sort(key=lambda item: item["created_at"], reverse=True)
                 return {"threads": s.threads(), "memory": s.memory(), "reminders": notices["reminders"],
                         "alerts": alerts, "drafts": s.drafts(), "followups": notices["followups"],
+                        "recurring_status": notices["recurring_status"],
                         "actions": self.actions.list() if self.actions is not None else [],
                         "file_watch": self.file_watch.settings() if self.file_watch is not None else {"enabled": False},
                         "model_enabled": bool(self.model), "chat_proposals_enabled": True,

@@ -34,6 +34,10 @@ def exercise(folder,mode):
     real=AssistantAPI.request
     stage,task=0,None
     owners,writes,received=[],[],[]
+    requests=[]
+    copy_modes=("copy","copy-missing","copy-edit","copy-error","copy-selection")
+    copy_button=None
+    clipboard_initial="原有剪贴板 · synthetic"
     entered,release=Event(),Event()
     old_card,old_md,old_db,window,entry,do_read,view=None,None,None,None,None,None,None
     rows=(txt(f"{FIELD}\t{TARGET}\n{FIRST}\tOld-31\n{SECOND}\t0005","清点.txt"),
@@ -44,6 +48,7 @@ def exercise(folder,mode):
     db=folder/"ordinary.sqlite"
 
     def request(api,path,data=None,**kw):
+        requests.append((path,data))
         if data is not None:writes.append((path,data,kw.get("source_preview",False)))
         result=real(api,path,data,**kw)
         if path.endswith("/relation-followup"):
@@ -51,7 +56,7 @@ def exercise(folder,mode):
             if mode=="foreign":
                 return {**result,"sources":[{**result["sources"][0],"value_anchor":{
                     **result["sources"][0]["value_anchor"],"column":True}},*result["sources"][1:]]}
-            if mode in ("late","edit","close"):
+            if mode in ("late","edit","close","copy-edit"):
                 entered.set();case.assertTrue(release.wait(5))
         return result
 
@@ -86,7 +91,7 @@ def exercise(folder,mode):
     def followups():return [(p,d,f) for p,d,f in writes if p.endswith("/relation-followup")]
 
     def drive(app):
-        nonlocal stage,task,old_card,old_md,old_db,window,entry,do_read,view
+        nonlocal stage,task,old_card,old_md,old_db,window,entry,do_read,view,copy_button
         if not app.snapshot or (stage not in (6,7,8) and app.active):return False
         if stage==0:
             owners[:]=[real(app.api,BASE+"/threads",{"title":"同名资产"})["id"] for _ in range(2)]
@@ -128,6 +133,14 @@ def exercise(folder,mode):
             entry=next(w for w in controls if w.winfo_class()=="TEntry")
             do_read=next(w for w in controls if w.winfo_class()=="TButton" and w.cget("text")=="仅核对此问题")
             labels=[w for w in controls if w.winfo_class()=="TLabel"]
+            if mode in copy_modes:
+                copy_button=next((w for w in controls if w.winfo_class()=="TButton"
+                                  and w.cget("text")=="复制本次临时核对"),None)
+                case.assertIsNotNone(copy_button,"已验证续问缺少显式复制完整核对及来源的操作")
+                app.root.clipboard_clear();app.root.clipboard_append(clipboard_initial)
+                case.assertTrue(copy_button.instate(["disabled"]))
+                copy_button.invoke()
+                case.assertEqual(app.root.clipboard_get(),clipboard_initial)
             texts=lambda:[w.cget("text") for w in labels]
             txts=[w for w in controls if w.winfo_class()=="Text"]
             case.assertEqual(len(txts),2)
@@ -138,19 +151,23 @@ def exercise(folder,mode):
             case.assertEqual(value(view),"")
             case.assertTrue(do_read.instate(["disabled"]))
             replace(entry,FIRST);case.assertTrue(do_read.instate(["disabled"]))
-            replace(entry,THIRD if mode=="missing" else SECOND)
-            case.assertIn(question(THIRD if mode=="missing" else SECOND),texts())
+            replace(entry,THIRD if mode in ("missing","copy-missing") else SECOND)
+            case.assertIn(question(THIRD if mode in ("missing","copy-missing") else SECOND),texts())
             for width in (360,420,700):
-                window.geometry(f"{width}x500");fit(window,[*labels,do_read])
+                window.geometry(f"{width}x500");fit(window,[*labels,do_read,*([copy_button] if copy_button else [])])
             case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
             case.assertEqual(value(app.attachment_card),old_card)
             case.assertEqual(followups(),[])
             do_read.invoke()
             case.assertTrue(do_read.instate(["disabled"]))
-            if mode in ("late","edit","close"):
+            if copy_button:
+                case.assertTrue(copy_button.instate(["disabled"]))
+                copy_button.invoke()
+                case.assertEqual(app.root.clipboard_get(),clipboard_initial)
+            if mode in ("late","edit","close","copy-edit"):
                 stage=6;return False
         elif stage==5:
-            expected_entity=THIRD if mode=="missing" else SECOND
+            expected_entity=THIRD if mode in ("missing","copy-missing") else SECOND
             case.assertEqual(len(followups()),1)
             route,body,origin=followups()[0]
             case.assertEqual(route,thread_path(owners[0])+f"/tasks/{task}/relation-followup")
@@ -159,7 +176,7 @@ def exercise(folder,mode):
             case.assertEqual(body["files"],[{"filename":n,"sha256":h} for n,_,h in rows])
             case.assertEqual(len(body["source_scope_sha256"]),64)
             case.assertEqual(body["epoch"],app.snapshot["memory_create_epoch"])
-            if mode in ("foreign","missing"):
+            if mode in ("foreign","missing","copy-missing"):
                 case.assertIn("未显示部分值",value(view))
                 for forbidden in ("0005","Old-31","B9"):
                     case.assertNotIn(forbidden,value(view))
@@ -170,6 +187,57 @@ def exercise(folder,mode):
                 case.assertNotIn("Old-31",text);case.assertNotIn("Old-32",text)
                 case.assertEqual(received[0]["source_scope_sha256"],body["source_scope_sha256"])
                 case.assertNotEqual(received[0]["scope_sha256"],body["source_scope_sha256"])
+            if copy_button:
+                case.assertEqual(app.root.clipboard_get(),clipboard_initial,"没有明确点击不得改变剪贴板")
+                before=list(requests)
+                if mode=="copy-missing":
+                    case.assertTrue(copy_button.instate(["disabled"]))
+                    copy_button.invoke()
+                    case.assertEqual(app.root.clipboard_get(),clipboard_initial)
+                else:
+                    case.assertTrue(copy_button.instate(["!disabled"]))
+                    if mode=="copy-selection":
+                        # The actual selected row can change before Tk queues
+                        # <<ListboxSelect>>. The old modal must not copy even
+                        # while its old confirmed report is still painted.
+                        ix=next(i for i,r in enumerate(app.thread_rows) if r["id"]==owners[1])
+                        app.threads.selection_clear(0,"end");app.threads.selection_set(ix)
+                        copy_button.invoke()
+                        case.assertEqual(app.root.clipboard_get(),clipboard_initial)
+                        case.assertEqual(requests,before)
+                        case.assertEqual(snapshot(),old_db);case.assertEqual(export(app),old_md)
+                        app.threads.event_generate("<<ListboxSelect>>")
+                        case.assertFalse(window.winfo_exists())
+                        stage=9;return False
+                    elif mode=="copy-error":
+                        import tkinter as tk
+                        with patch.object(window,"clipboard_append",side_effect=tk.TclError("synthetic clipboard error")):
+                            copy_button.invoke()
+                        case.assertTrue(any("未能复制" in w.cget("text") for w in walk(window) if w.winfo_class()=="TLabel"))
+                        case.assertFalse(any("已复制" in w.cget("text") for w in walk(window) if w.winfo_class()=="TLabel"))
+                    else:
+                        copy_button.invoke()
+                        case.assertEqual(app.root.clipboard_get(),value(view))
+                        case.assertTrue(any("已复制" in w.cget("text") and "未保存到会话" in w.cget("text")
+                                            for w in walk(window) if w.winfo_class()=="TLabel"))
+                        copied=value(view)
+                        for width in (360,420,700):
+                            window.geometry(f"{width}x500")
+                            fit(window,[w for w in walk(window) if w.winfo_class() in ("TLabel","TButton")])
+                            case.assertTrue(view.winfo_viewable())
+                            line=int(window.tk.call("font","metrics",view.cget("font"),"-linespace"))
+                            case.assertGreaterEqual(view.winfo_height(),line*2,"复制提示不能挤掉结果阅读区")
+                        for part in ("本次只读续问",SECOND,"0005","实体 A9 / 值 B9",rows[0][2],rows[1][2]):
+                            case.assertIn(part,copied)
+                        for part in (FIRST,"Old-31","Old-32","当前另一个未发送的草稿"):
+                            case.assertNotIn(part,copied)
+                        replace(entry,"Other-99");replace(entry,SECOND)
+                        case.assertEqual(value(view),"")
+                        case.assertTrue(copy_button.instate(["disabled"]))
+                        app.root.clipboard_clear();app.root.clipboard_append(clipboard_initial)
+                        copy_button.invoke()
+                        case.assertEqual(app.root.clipboard_get(),clipboard_initial)
+                case.assertEqual(requests,before,"本地复制不读取或写入服务")
             case.assertEqual(value(app.attachment_card),old_card)
             case.assertEqual(export(app),old_md)
             case.assertEqual(snapshot(),old_db)
@@ -183,7 +251,7 @@ def exercise(folder,mode):
                 close_button=next(w for w in walk(window) if w.winfo_class()=="TButton" and w.cget("text")=="关闭")
                 close_button.invoke()
                 case.assertFalse(window.winfo_exists());release.set();stage=8;return False
-            if mode=="edit":
+            if mode in ("edit","copy-edit"):
                 replace(entry,"Other-99");replace(entry,SECOND)
                 case.assertEqual(value(view),"")
                 release.set();stage=8;return False
@@ -192,14 +260,32 @@ def exercise(folder,mode):
         elif stage==7:
             if app.chat_id!=owners[1]:return False
             pick(app,owners[0])
+        elif stage==9:
+            if app.chat_id!=owners[1]:return False
+            case.assertEqual(app.compose.get("1.0","end-1c"),"")
+            pick(app,owners[0])
+        elif stage==10:
+            if app.chat_id!=owners[0]:return False
+            case.assertIsNone(app._relation_followup_window)
+            case.assertEqual(app.root.clipboard_get(),clipboard_initial)
+            case.assertEqual(snapshot(),old_db);case.assertEqual(export(app),old_md)
+            case.assertEqual(value(app.compose),"当前另一个未发送的草稿")
+            app.compose.delete("1.0","end")
+            return True
         else:
             if app.chat_id!=owners[0]:return False
             release.set()
             if app.active:return False
             case.assertEqual(len(followups()),1)
             case.assertEqual(snapshot(),old_db);case.assertEqual(export(app),old_md)
-            if mode=="edit":
+            if mode in ("edit","copy-edit"):
                 case.assertEqual(value(view),"")
+                if copy_button:
+                    case.assertTrue(copy_button.instate(["disabled"]))
+                    before=list(requests)
+                    copy_button.invoke()
+                    case.assertEqual(requests,before)
+                    case.assertEqual(app.root.clipboard_get(),clipboard_initial)
                 app._dismiss_relation_followup()
             else:
                 case.assertIsNone(app._relation_followup_window)
@@ -229,6 +315,11 @@ class NativeRelationFollowup(unittest.TestCase):
     def test_entity_edit_aba_retires_pending_result(self):self.check("edit")
     def test_explicit_close_during_read_never_reopens_or_overwrites_original(self):self.check("close")
     def test_exact_existing_slash_dot_labels_are_not_lost_by_narrow_natural_builder(self):self.check("wide-key")
+    def test_explicit_copy_exact_verified_transient_report_is_local_and_revoked_on_edit(self):self.check("copy")
+    def test_missing_relation_never_offers_partial_report_copy(self):self.check("copy-missing")
+    def test_late_verified_response_after_entity_aba_cannot_enable_copy(self):self.check("copy-edit")
+    def test_clipboard_write_failure_does_not_claim_success_or_save(self):self.check("copy-error")
+    def test_selected_thread_changes_before_virtual_event_prevent_copy_and_reopen(self):self.check("copy-selection")
 
 
 if __name__=="__main__":

@@ -897,6 +897,18 @@ async function dispatch(route, requestData) {
   const current = link;
   if (!current || requestData.capability !== current.capability || requestData.signal.aborted) return notPaired();
   const sending = route === SEND;
+  const enteredBefore = directInterruption;
+  const readInterrupted = () => {
+    current.reply = null;
+    render('readInterrupted');
+    return offline();
+  };
+  if (!coordinated && !sending && (document.hidden || current.operation?.deferOriginalRead)) {
+    // This may be the single automatic READ following an acknowledged SEND.
+    // Keep that receipt but do not start a private read after an interruption.
+    if (current.operation) current.operation.deferOriginalRead = false;
+    return readInterrupted();
+  }
   const replay = sending && current.operation?.id === requestData.operationId;
   let token = replay ? current.operation.token : sending ? current.send : current.reply;
   // A network hint can be wrong for a reachable LAN or relay. On a fresh,
@@ -941,7 +953,8 @@ async function dispatch(route, requestData) {
     // A direct, previously unsent draft was waiting only for this empty
     // check. An app switch or network loss retires that positive receipt, even if it arrives
     // after returning. Preserve the draft; no plaintext POST has started.
-    if (!coordinated && sending && (document.hidden || checkedBefore !== directInterruption)) {
+    if (!coordinated && (document.hidden || checkedBefore !== directInterruption)) {
+      if (!sending) return readInterrupted();
       current.send = null;
       render('unsent');
       return SEND_NOT_STARTED;
@@ -970,6 +983,12 @@ async function dispatch(route, requestData) {
     render(sending ? 'retry' : 'readInterrupted');
     return offline();
   }
+  // A previously authorized reply can arrive after background or network
+  // interruption and even after the owner rotates/revokes consent. Its body
+  // is not the current view's receipt. Keep only the old operation/confirmed
+  // SEND state; a new explicit READ requires a fresh empty scope check.
+  if (!coordinated && !sending && (document.hidden || enteredBefore !== directInterruption))
+    return readInterrupted();
   const data = result.payload;
   if (coordinated && exactFields(data, ['state']) && typeof data.state === 'string') {
     // Only the original positive SEND receipt of 'waiting' identifies a
@@ -1009,7 +1028,14 @@ async function dispatch(route, requestData) {
       reset('turnUnconfirmed', true);
       return notPaired();
     }
-    if (data.state === 'complete') render('retrieving');
+    if (data.state === 'complete') {
+      // The composer follows this acknowledged SEND with one READ. If the
+      // SEND crossed an interruption, let that call return read-only/offline
+      // without a wire request rather than fetch in or across the background.
+      if (current.operation?.id === requestData.operationId &&
+          (document.hidden || enteredBefore !== directInterruption)) current.operation.deferOriginalRead = true;
+      render('retrieving');
+    }
     else if (data.state === 'pending' || data.state === 'running') render('waiting');
     else render('retry');
     return data;
@@ -1301,6 +1327,9 @@ window.addEventListener('pageshow', event => {
 function invalidateDirectReadiness() {
   if (coordinated) return;
   directInterruption += 1;
+  // Retire any cached READ marker too. Awaited old receipts are rejected
+  // above; an explicit later read starts with a current empty scope check.
+  if (link) link.reply = null;
   // The composer knows whether the user is editing a first or later draft.
   // A network loss also retires a cached SEND proof even if the connection
   // returns before the next tap. It must not revive an old in-flight empty

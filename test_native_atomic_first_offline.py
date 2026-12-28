@@ -79,6 +79,9 @@ def exercise(folder, mode):
         if phase == 1:
             case.assertIsNone(app.chat_id)
             case.assertEqual([i["id"] for i in app.thread_rows],[neighbor])
+            # Completed HTTP/UI callbacks can precede Tk's pending geometry
+            # idles. Measure the settled control, not the timer ordering.
+            app.root.update_idletasks()
             case.assertTrue(app.first_offline_button.winfo_ismapped())
             if mode == "keyboard":
                 app.compose.focus_force()

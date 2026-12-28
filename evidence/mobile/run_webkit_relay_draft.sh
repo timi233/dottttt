@@ -10,6 +10,7 @@ case "${1:-relay-draft}" in
   enrolled-invite-detach) module=evidence.mobile.test_enrolled_invite_detach ;;
   recent-history-reader) module=evidence.mobile.test_recent_history_reader_webkit ;;
   recurring-keep-focus) module=evidence.browser.check_recurring_keep_focus_webkit ;;
+  recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
   recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
@@ -71,6 +72,7 @@ case "${1:-relay-draft}" in
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
   relation-word-compare) module=evidence.browser.check_relation_word_comparison_webkit; fixture_python="$(type -P python3)" ;;
+  relation-followup-copy) module=evidence.browser.check_relation_followup_copy_webkit ;;
   relation-followup-chat) module=evidence.browser.check_relation_followup_webkit ;;
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
@@ -79,6 +81,7 @@ case "${1:-relay-draft}" in
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;
   mixed-field-composer) module=evidence.browser.check_mixed_field_composer_webkit ;;
   attachment-history-recovery) module=evidence.browser.check_attachment_history_recovery_webkit ;;
+  chat-resume-slots) module=evidence.browser.check_resume_slots_webkit ;;
   chat-resume-other-client) module=evidence.browser.check_chat_resume_other_client_webkit ;;
   workbench-launch-drafts) module=evidence.browser.check_workbench_launch_drafts_webkit ;;
   chat-ime-receipt) module=evidence.browser.check_chat_ime_receipt_webkit ;;

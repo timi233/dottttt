@@ -1382,6 +1382,34 @@ class AssistantStore:
         grant = self._recurring_active.get(row["id"])
         return {**dict(row), "active": grant is not None and grant[0] == self._rule_signature(row)}
 
+    def _recurring_status_locked(self):
+        """Bounded presentation-only counts from the current store and grants."""
+        try:
+            rows = (self._db.execute("SELECT * FROM main.assistant_recurring_rules LIMIT 129").fetchall()
+                    if self._recurring_exists() else ())
+            if len(rows) > 128:
+                return None
+            active = 0
+            for row in rows:
+                # A damaged template must not be advertised as a valid plan;
+                # never repair it, recreate a grant, or guess a time zone.
+                if (type(row["id"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", row["id"])
+                        or type(row["revision"]) is not int or not 1 <= row["revision"] < 2**53
+                        or (row["last_day"] is not None and (type(row["last_day"]) is not str
+                            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row["last_day"])
+                            or datetime.fromisoformat(row["last_day"]).date().isoformat() != row["last_day"]))):
+                    return None
+                spec = tuple(row[k] for k in ("text", "zone", "minute", "weekday"))
+                checked, _ = self._rule_spec(*spec)
+                if checked != spec:
+                    return None
+                active += self._rule_wire(row)["active"]
+            return {"active": active, "inactive": len(rows) - active}
+        except (ValueError, TypeError, OverflowError, sqlite3.Error):
+            # The unrelated one-time reminder and follow-up overview remains
+            # usable even if the recurring-rule catalog is unavailable.
+            return None
+
     def recurring_rules(self):
         # No implicit activation, schema creation, scan or reminder firing.
         with self._tx():
@@ -1570,7 +1598,7 @@ class AssistantStore:
         with self._tx():
             return self._alerts_locked()
 
-    def notification_snapshot(self):
+    def notification_snapshot(self, *, include_recurring_status=False):
         """One read-only view of local notices and their plan/source rows.
 
         A concurrent due tick or follow-up completion can advance these rows
@@ -1579,8 +1607,11 @@ class AssistantStore:
         dismiss, replay or reserve a writer in this read.
         """
         with self._tx():
-            return {"alerts": self._alerts_locked(), "reminders": self._reminders_locked(),
-                    "followups": self._followups_locked()}
+            snapshot = {"alerts": self._alerts_locked(), "reminders": self._reminders_locked(),
+                        "followups": self._followups_locked()}
+            if include_recurring_status:
+                snapshot["recurring_status"] = self._recurring_status_locked()
+            return snapshot
 
     def dismiss(self, id):
         id = field(id, 128)

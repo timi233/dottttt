@@ -116,6 +116,155 @@ class ReturnControl(unittest.TestCase):
             self.assertNotEqual(actual[0][1]["operation_id"],actual[2][1]["operation_id"])
             self.assertEqual(len(stub()),2)
 
+    def interrupted_direct_read(self, *, revoked=False, hold_send=False, return_before_ack=False):
+        """A real direct read must not paint across a visibility interruption.
+        The fixed local HTTP responder is not a model or a physical phone.
+        """
+        first="首条已确认送达、但回复跨后台的合成原文"
+        second="返回后明确新发的另一条合成原文"
+        other=self.app.new_thread("另一个隔离会话")["id"]
+        with ExitStack() as stack:
+            port,stub=stack.enter_context(_synthetic_provider(lambda _:200))
+            host=stack.enter_context(open_first_party_mobile_host(enabled=True,assistant=self.app,
+                workbench=self.work,thread_id=self.shared,cert_file=self.cert,key_file=self.key,
+                verify_private_directory=lambda _:True,
+                local_model=LoopbackMobileTextProvider("synthetic",port,enabled=True,timeout_seconds=12)))
+            original=host._server._emit
+            entered,release=Event(),Event()
+            stack.callback(release.set)
+            wire,lock=[],Lock()
+            parked=SEND_ROUTE if hold_send else REPLY_ROUTE
+            def observe(conn,route,reply,body):
+                if route in (BOOTSTRAP_ROUTE,SEND_ROUTE,REPLY_ROUTE):
+                    with lock:wire.append((route,reply.status,json.loads(body)))
+                if route==parked and reply.status==200 and not entered.is_set():
+                    entered.set()
+                    if not release.wait(8):return
+                return original(conn,route,reply,body)
+            stack.enter_context(patch.object(host._server,"_emit",observe))
+            def all_calls():
+                with lock:return list(wire)
+            def moves():
+                return [(r,status,body) for r,status,body in all_calls() if r in (SEND_ROUTE,REPLY_ROUTE)]
+            def rows():
+                return [(row["role"],row["text"]) for row in self.app.history(self.shared)]
+
+            b=fixture.TouchWindow(stack,self.cert);b.size(320,568)
+            b.navigate(host.origin+"/mobile/pair/")
+            b.expect("document.querySelector('#invite:not(:disabled)')?.getClientRects().length","actual pair")
+            invite=host.pairing.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invite').value="+json.dumps(invite.secret)+";document.querySelector('#claim-action').click()")
+            b.expect("!document.querySelector('#compare-step').hidden","TLS comparison")
+            comp=host.pairing.snapshot().comparison;self.assertTrue(host.pairing.approve(comp,comp.code))
+            b.activate("#redeem-action")
+            b.expect("document.querySelector('#connection-title').textContent==='未获得续聊权限'","pair alone no send")
+            phone,=host.pairing.snapshot().phones
+            self.assertTrue(host.allow_status_for_thread(phone,confirmed=True))
+            self.assertEqual(host.owner_controls.allow(phone,self.shared,confirmed=True).state,"allowed")
+            b.activate("#connection-action")
+            b.expect("!document.querySelector('[data-el=draft]').disabled","same thread editor")
+            b.act("window.q=name=>document.querySelector('[data-el='+name+']');"
+                  "window.replyPainted=false;"
+                  "new MutationObserver(()=>{if(q('reply').textContent)replyPainted=true;}).observe(q('reply'),"
+                  "{childList:true,characterData:true,subtree:true})")
+            def type_send(text):
+                b.act("q('draft').value="+json.dumps(text)+";q('draft').dispatchEvent(new Event('input',{bubbles:true}))")
+                b.activate("[data-el=send]")
+            type_send(first)
+            try:
+                end=monotonic()+5
+                while not entered.is_set() and monotonic()<end:b.spin(.025)
+                self.assertTrue(entered.is_set(),"genuine original TLS result held")
+                expected=[SEND_ROUTE] if hold_send else [SEND_ROUTE,REPLY_ROUTE]
+                self.assertEqual([r for r,_,_ in moves()],expected)
+                op=moves()[0][2]["operation_id"]
+                history=[("user",first),("assistant",_ANSWER)]
+                self.assertEqual(rows(),history);self.assertEqual(len(stub()),1)
+                if not hold_send:
+                    b.expect("q('questionTitle').textContent==='电脑已收到消息'&&!q('reply').textContent",
+                             "delivery already verified before actual reply interrupted")
+                gtk=CDLL("libgtk-3.so.0")
+                bind(gtk,"gtk_widget_hide",None,c_void_p)(b.window)
+                b.expect("document.hidden","actual phone-sized WebKit background")
+                if revoked:self.assertTrue(host.owner_controls.revoke(phone,self.shared,confirmed=True))
+                if hold_send and not return_before_ack:
+                    # SEND ack becomes known while the window remains hidden.
+                    # No automatic original-body READ can start in background.
+                    release.set()
+                    b.expect("document.hidden&&q('questionTitle').textContent==='电脑已收到消息'&&"
+                             "q('check').getClientRects().length&&!q('reply').textContent",
+                             "actual background SEND completion remains read-only, waiting for visible tap")
+                    self.assertEqual([r for r,_,_ in moves()],[SEND_ROUTE])
+                bind(gtk,"gtk_widget_show_all",None,c_void_p)(b.window)
+                bind(gtk,"gtk_window_present",None,c_void_p)(b.window)
+                b.expect("!document.hidden","actual foreground")
+                if not hold_send or return_before_ack:release.set()
+                try:
+                    b.expect("q('questionTitle').textContent==='电脑已收到消息'&&q('draft').disabled&&"
+                             "q('check').getClientRects().length&&!q('reply').textContent&&!replyPainted&&"
+                             "document.querySelector('#connection-title').textContent==='暂未取回回复'",
+                             "late genuine read across interruption must not paint and must keep exact read-only recovery")
+                except AssertionError:
+                    # Diagnose an actual disclosure, not only an aggregate
+                    # status/selector mismatch. Never print the private body.
+                    if not hold_send:
+                        b.expect("replyPainted&&q('reply').textContent==="+json.dumps(_ANSWER),
+                                 "late receipt did not leave a verified read-only state")
+                        self.fail("genuine old reply text rendered after interruption")
+                    raise
+                self.assertEqual([r for r,_,_ in moves()],expected)
+                self.assertEqual([r for r,_,_ in all_calls() if r==BOOTSTRAP_ROUTE],[BOOTSTRAP_ROUTE]*2)
+                b.spin(.2);self.assertEqual([r for r,_,_ in moves()],expected)
+                self.assertEqual(rows(),history);self.assertEqual(len(stub()),1)
+            finally:
+                release.set()
+            before=all_calls()
+            b.activate("[data-el=check]")
+            if revoked:
+                b.expect("q('draft').disabled&&!q('question').textContent&&!q('reply').textContent&&!replyPainted",
+                         "old scope explicitly revoked; fresh read refuses without disclosure")
+                self.assertEqual([(r,status,body) for r,status,body in all_calls()[len(before):]],
+                                 [(BOOTSTRAP_ROUTE,403,{})])
+                self.assertEqual([(r,status) for r,status,_ in moves()],
+                                 [(SEND_ROUTE,200),(REPLY_ROUTE,200)])
+                self.assertEqual(rows(),history);self.assertEqual(len(stub()),1)
+                return
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER)+"&&q('again').getClientRects().length",
+                     "explicit fresh read returns only original exact reply")
+            actual=moves()
+            self.assertEqual([(r,status) for r,status,_ in all_calls()[len(before):]],
+                             [(BOOTSTRAP_ROUTE,200),(REPLY_ROUTE,200)])
+            self.assertEqual(all_calls()[len(before)][2],{})
+            self.assertEqual([r for r,_,_ in actual],expected+[REPLY_ROUTE])
+            self.assertTrue(all(body["operation_id"]==op and body["prompt"]==first
+                                and body["thread_id"]==self.shared for _,_,body in actual))
+            self.assertEqual(len(stub()),1);self.assertEqual(rows(),history)
+            b.activate("[data-el=again]")
+            b.expect("!q('draft').disabled&&!q('draft').value&&q('previousReply').textContent==="+json.dumps(_ANSWER),
+                     "explicit continuation opens empty composer, no replay")
+            self.assertEqual(moves(),actual)
+            type_send(second)
+            b.expect("q('reply').textContent==="+json.dumps(_ANSWER),"second independent result")
+            final=moves()
+            self.assertEqual([(r,status) for r,status,_ in final[len(actual):]],[(SEND_ROUTE,200),(REPLY_ROUTE,200)])
+            new=final[len(actual)][2]
+            self.assertNotEqual(new["operation_id"],op);self.assertEqual(new["prompt"],second)
+            self.assertEqual(new["thread_id"],self.shared);self.assertEqual(final[-1][2],new)
+            self.assertEqual(rows(),history+[("user",second),("assistant",_ANSWER)])
+            self.assertEqual(len(stub()),2);self.assertEqual(self.app.history(other),[])
+
+    def test_direct_late_read_after_background_remains_exact_manual_recovery(self):
+        self.interrupted_direct_read()
+
+    def test_direct_late_read_after_background_and_revoke_never_paints(self):
+        self.interrupted_direct_read(revoked=True)
+
+    def test_direct_send_ack_received_in_background_defers_original_read(self):
+        self.interrupted_direct_read(hold_send=True)
+
+    def test_direct_send_ack_after_background_return_defers_original_read(self):
+        self.interrupted_direct_read(hold_send=True,return_before_ack=True)
+
     def test_network_return_rechecks_unsent_draft_after_desktop_change(self):
         # Real WebKit + HTTPS + SQLite. Only the connectivity notification is
         # synthesized: no physical phone, external link or host networking.

@@ -10,7 +10,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 from assistant_desktop import AssistantAPI, BASE, thread_path
-from evidence.browser.manual_create_fault import hold_create_reply
+from evidence.browser.manual_create_fault import hold_create_reply, observe_manual_create
 from evidence.browser.test_keyboard_entry_browser import LostReplyProbe, lose_tracked_turn_reply
 from test_proposal_http import request
 from test_task_alerts import running_httpd
@@ -153,7 +153,17 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
         name = "Synthetic scoped A"  # Existing names cannot be used to identify the new row.
         self.page.locator("#title").fill(name)
         button = self.page.locator("#newForm button")
-        with hold_create_reply(self.service, name, self.a, outcome) as (release, phases):
+        target = self.url + BASE + "/threads"
+        browser_phases = []
+        def record(event, request):
+            if request.url == target and request.method == "POST" and len(browser_phases) < 12:
+                browser_phases.append(event)
+        self.page.on("request", lambda req: record("requested", req))
+        self.page.on("response", lambda res: record(f"headers-{res.status}", res.request))
+        self.page.on("requestfinished", lambda req: record("finished", req))
+        self.page.on("requestfailed", lambda req: record("failed", req))
+        with observe_manual_create(self.service) as trace, hold_create_reply(
+                self.service, name, self.a, outcome) as (release, phases):
             button.click()
             # Keep one five-second budget for *all* checks after the click.
             # Never charge a second APIRequestContext POST to the UI gate.
@@ -172,6 +182,7 @@ class ConversationDraftScopeBrowser(unittest.TestCase):
                 expect(self.page.locator("#notice")).to_contain_text("不要重复创建", timeout=remaining_ms())
             except AssertionError as error:
                 error.add_note(f"Manual create socket phases: {phases!r}")
+                error.add_note(trace.failure_note(browser_phases))
                 raise
             self.assertEqual(phases, ["committed", outcome])
         expect(self.page.get_by_role("button", name=name, exact=True)).to_have_count(2)
