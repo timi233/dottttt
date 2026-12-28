@@ -58,6 +58,72 @@ class RowWitnessPlan:
             return None
 
 
+# Local composer suggestion only. These narrower label rules are intentionally
+# an identical small Python/JavaScript alphabet, not a change to _EXPLICIT or
+# the existing exact relation parser's wider literal keys.
+_PROPOSAL_SCHEMA = "relation-plan-proposal/1"
+_PROPOSAL_SLOT = r"[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff \-]{0,63}"
+_PROPOSAL_LITERAL = re.compile(_PROPOSAL_SLOT)
+_PROPOSAL_KEYS = frozenset(("schema", "entity_field", "entity", "target_field"))
+_NATURAL_PREFIX = r"(?:请帮我|帮我|请)?(?:查一下|核对一下|看看)?(?:(?:这些|这批)附件(?:中|里)[，, ]?)?"
+_NATURAL_END = r"(?:的)?(?:原文是什么|原文值是什么|原文是多少|原文值是多少|原文写的是什么)[。？?]?"
+_NATURAL_PROPOSALS = tuple(re.compile(
+    _NATURAL_PREFIX +
+    re.escape(left) + "(" + _PROPOSAL_SLOT + ")" + re.escape(right) + r"(?:是|为|等于)" +
+    re.escape(left) + "(" + _PROPOSAL_SLOT + ")" + re.escape(right) + r"(?:的|时[，,]?)" +
+    re.escape(left) + "(" + _PROPOSAL_SLOT + ")" + re.escape(right) + _NATURAL_END
+) for left, right in (("「", "」"), ("“", "”"), ('"', '"')))
+
+
+def _proposal_slot(value):
+    return (_plain(value, 256) and _PROPOSAL_LITERAL.fullmatch(value) is not None)
+
+
+def build_row_relation_query(candidate, count):
+    """Validate three explicitly reviewed local labels; return a draft, not a task.
+
+    The caller supplies count from the current staged file selection, never
+    from candidate fields. Even an independently generated candidate would be
+    untrusted: no answer, authority, filename, locator, path, model/URL,
+    source count, scope or other field is accepted from it. The UI must
+    still show the exact converted query and obtain a separate owner action
+    to adopt it, then use the unchanged explicit attachment submission.
+    """
+    if (type(count) is not int or not 2 <= count <= 8 or type(candidate) is not dict
+            or not all(type(k) is str for k in candidate)
+            or candidate.keys() != _PROPOSAL_KEYS
+            or type(candidate["schema"]) is not str or candidate["schema"] != _PROPOSAL_SCHEMA
+            or not all(_proposal_slot(candidate[k]) for k in ("entity_field", "entity", "target_field"))
+            or candidate["entity_field"] == candidate["target_field"]):
+        return None
+    entity_field, entity, target = (candidate[k] for k in ("entity_field", "entity", "target_field"))
+    question = f"逐份核对这{count}份附件中「{entity_field}」为「{entity}」的「{target}」原文值"
+    # Round trip through the authoritative, already shipped exact grammar.
+    # Never broaden that grammar to accept a proposal as executable intent.
+    return question if RowWitnessPlan.parse(question) == RowWitnessPlan(count, entity_field, entity, target) else None
+
+
+def propose_row_relation(draft, count):
+    """Offer only an explicit natural, single-relation phrasing from draft text.
+
+    No file reads, inference, normalization, missing labels, version selection,
+    comparisons or extra requests. All three strings must be literally and
+    consistently quoted in the supplied natural-language draft. Exact
+    production questions remain unchanged and do not need a proposal.
+    """
+    if type(count) is not int or not 2 <= count <= 8 or not _plain(draft, 1024):
+        return None
+    for pattern in _NATURAL_PROPOSALS:
+        match = pattern.fullmatch(draft)
+        if match is None:
+            continue
+        entity_field, entity, target_field = match.groups()
+        candidate = {"schema": _PROPOSAL_SCHEMA, "entity_field": entity_field,
+                     "entity": entity, "target_field": target_field}
+        return candidate if build_row_relation_query(candidate, count) is not None else None
+    return None
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class CellRef:
     format: str

@@ -16,7 +16,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 .chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
-.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
+.relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 /* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
 @media(max-width:650px){
@@ -27,7 +27,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
  .inline-nav a{border:1px solid #cbded4;border-radius:.6rem}
  .chat button,.rail button,.desk button{min-height:44px;min-width:44px}
  .desk details summary{min-height:44px}
- #prompt,#chatSeparateText,#title,#desk input,#desk textarea{font-size:16px}
+ #prompt,#chatSeparateText,#title,#desk input,#desk textarea,.relation-plan input{font-size:16px}
  .chat,.rail,.desk{scroll-margin-top:.6rem}
 }
 .phone-handoff{margin:.55rem 0 0;padding:.35rem 0 0;border-top:0;font-size:.85rem;line-height:1.55}
@@ -136,7 +136,21 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
 <p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
-<div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRelationExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入按表行核对示例</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+<div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRelationExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入按表行核对示例</button><button id="chatRelationPlanOpen" type="button" class="quiet" aria-controls="chatRelationPlanPane" aria-expanded="false" hidden>预览按表行核对计划</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+<section id="chatRelationPlanPane" class="resume-box relation-plan" aria-labelledby="chatRelationPlanTitle" hidden>
+<h4 id="chatRelationPlanTitle">按表行核对计划 · 待确认</h4>
+<p class="meta">这里只整理你的说法，未读取文件、未核对答案。确认三个名称后，只填回消息草稿；仍需点击发送附件任务。</p>
+<p class="fieldlabel">原始说法</p><p id="chatRelationPlanOriginal" class="wrap"></p>
+<p class="fieldlabel">本批待发文件（按顺序）</p><ol id="chatRelationPlanFiles" class="resume-files"></ol>
+<div class="relation-fields">
+<label class="fieldlabel" for="chatRelationPlanEntityField">实体列名<input id="chatRelationPlanEntityField" maxlength="64" autocomplete="off" spellcheck="false"></label>
+<label class="fieldlabel" for="chatRelationPlanEntity">实体原文<input id="chatRelationPlanEntity" maxlength="64" autocomplete="off" spellcheck="false"></label>
+<label class="fieldlabel" for="chatRelationPlanTargetField">目标列名<input id="chatRelationPlanTargetField" maxlength="64" autocomplete="off" spellcheck="false"></label>
+</div>
+<p class="fieldlabel">拟填入的明确问法</p><p id="chatRelationPlanQuestion" class="wrap relation-query" aria-live="polite"></p>
+<p id="chatRelationPlanStatus" class="meta wrap" role="status"></p>
+<div class="line"><button id="chatRelationPlanAdopt" type="button" disabled>采用到草稿</button><button id="chatRelationPlanCancel" type="button" class="quiet">取消计划</button></div>
+</section>
 </section>
 <button id="chatSeparateOpen" type="button" class="quiet" aria-controls="chatSeparatePane" aria-expanded="false" hidden>另发文字…</button>
 <section id="chatSeparatePane" class="resume-box" aria-labelledby="chatSeparateLabel" hidden>
@@ -244,6 +258,7 @@ const chatFileDrafts=new Map(), parkedComposer=new Map();
 // Exactly one explicit unbound draft lives only in this page. It is not
 // history, persisted browser storage or a write target.
 let unboundDraft=null;
+let relationPlan=null,relationOffer=null;
 const CHAT_FILES_MAX=8, CHAT_RECOVERY_LIMIT=8, CHAT_FILE_BYTES=256*1024;
 let filePickerThread=null, fileWork=null, renderedFiles="", separateEditor=null;
 const chatFileDraft=()=>chatFileDrafts.get(active);
@@ -880,6 +895,7 @@ async function loadLinkedTasks(thread,recentTerminal=null){
 }
 function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  if(thread===active)return;
+ retireRelationPlan();
  const parkingNew=active===null&&unboundDraft&&!bindNew;
  const consumingNew=active===null&&unboundDraft&&bindNew;
  if(parkingNew){
@@ -918,7 +934,7 @@ function chatFileHelp(files){
  if(mixedFieldFiles(files)){
   const hint='可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
   // Word + TXT also has the established labelled-version comparison path.
-  return hint+(relationFieldFiles(files)?' 也可用相同两列标题的 TAB 分隔 TXT 与 XLSX，按实体精确核对表行。示例中的三个名称请按原件修改。':
+  return hint+(relationFieldFiles(files)?' 也可用相同两列标题的 TAB 分隔 TXT 与 XLSX，按实体精确核对表行。示例中的三个名称请按原件修改。带引号的自然问法可先预览核对计划。':
       files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
  }
  if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
@@ -936,6 +952,142 @@ function mixedFieldFiles(files){
 function relationFieldFiles(files){
  const suffixes=files.map(f=>/\.(txt|xlsx)$/i.exec(f.name)?.[1].toLowerCase());
  return files.length>=2&&files.length<=8&&suffixes.every(Boolean)&&new Set(suffixes).size===2;
+}
+// Pure companion to attachment_row_witness.py's relation-plan-proposal/1.
+// Only an exact unambiguous, quoted local draft can yield a proposed plan.
+function buildRowRelationQuery(candidate,count){
+ const exact=x=>typeof x==='string'&&/^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff \-]{0,63}$/.test(x)&&x===x.trim();
+ if(!Number.isInteger(count)||count<2||count>8||!candidate||typeof candidate!=='object'||Array.isArray(candidate)||
+    Object.getPrototypeOf(candidate)!==Object.prototype||Reflect.ownKeys(candidate).length!==4||
+    Object.keys(candidate).sort().join(',')!=='entity,entity_field,schema,target_field'||
+    candidate.schema!=='relation-plan-proposal/1'||
+    !['entity_field','entity','target_field'].every(k=>exact(candidate[k]))||
+    candidate.entity_field===candidate.target_field)return null;
+ return '逐份核对这'+count+'份附件中「'+candidate.entity_field+'」为「'+candidate.entity+'」的「'+candidate.target_field+'」原文值';
+}
+function proposeRowRelation(draft,count){
+ if(typeof draft!=='string'||!Number.isInteger(count)||count<2||count>8||draft.length>1024)return null;
+ const head='^(?:请帮我|帮我|请)?(?:查一下|核对一下|看看)?(?:(?:这些附件中|这些附件里|这批附件中|这批附件里)[，, ]?)?';
+ const field='([A-Za-z0-9_\\u4e00-\\u9fff][A-Za-z0-9_\\u4e00-\\u9fff \\-]{0,63})';
+ for(const [left,right] of [['「','」'],['“','”'],['"','"']]){
+  const quoted=left+field+right;
+  const re=new RegExp(head+quoted+'(?:是|为|等于)'+quoted+'(?:的|时[，,]?)'+quoted+
+      '(?:的)?(?:原文是什么|原文值是什么|原文是多少|原文值是多少|原文写的是什么)[。？?]?$');
+  const match=re.exec(draft);
+  if(match&&match[0]===draft){
+   const candidate={schema:'relation-plan-proposal/1',entity_field:match[1],entity:match[2],target_field:match[3]};
+   return buildRowRelationQuery(candidate,count)===null?null:candidate;
+  }
+ }
+ return null;
+}
+const relationFieldIds=Object.freeze(['chatRelationPlanEntityField','chatRelationPlanEntity','chatRelationPlanTargetField']);
+function currentRelationScope(scope){
+ return !!scope?.draft&&state.ready&&state.inline_attachments_enabled&&isTaskId(state.memory_create_epoch)&&
+  state.memory_create_epoch===scope.epoch&&active===scope.thread&&chatFileDraft()===scope.draft&&
+  state.threads.some(t=>idOf(t)===scope.thread)&&!sending&&!threadBusy&&!scope.draft.attempt&&
+  !fileWork&&!separateEditor&&!resumeDraft&&!promptComposing&&$('prompt').value===scope.raw&&
+  scope.draft.files.length===scope.files.length&&scope.draft.files.every((f,i)=>f===scope.files[i])&&relationFieldFiles(scope.files);
+}
+function retireRelationPlan(){
+ relationPlan=null;relationOffer=null;
+ const pane=$('chatRelationPlanPane'),open=$('chatRelationPlanOpen'),adopt=$('chatRelationPlanAdopt');
+ pane.hidden=true;open.hidden=true;open.disabled=true;open.onclick=null;open.setAttribute('aria-expanded','false');
+ adopt.disabled=true;adopt.onclick=null;$('chatRelationPlanCancel').onclick=null;
+ for(const id of relationFieldIds)$(id).value='';
+ for(const id of ['chatRelationPlanOriginal','chatRelationPlanFiles','chatRelationPlanQuestion','chatRelationPlanStatus'])$(id).textContent='';
+}
+function editedRelationQuery(plan){
+ if(!plan||plan!==relationPlan||!currentRelationScope(plan.scope)||plan.composing.size)return null;
+ return buildRowRelationQuery({schema:'relation-plan-proposal/1',entity_field:$(relationFieldIds[0]).value,
+     entity:$(relationFieldIds[1]).value,target_field:$(relationFieldIds[2]).value},plan.scope.files.length);
+}
+function paintRelationFields(plan){
+ if(plan!==relationPlan)return;
+ if(!currentRelationScope(plan.scope)){retireRelationPlan();renderChatFiles();return}
+ const query=editedRelationQuery(plan),preview=$('chatRelationPlanQuestion');
+ if(preview.textContent!==(query??''))preview.textContent=query??'';
+ $('chatRelationPlanAdopt').disabled=query===null;
+ $('chatRelationPlanStatus').textContent=plan.composing.size?'输入法编辑中，确认文字后再采用。':
+  query===null?'请按原文填写三个完整名称，列名不能相同。保留合法字符且不要加引号或空白边界。':'采用仅填回原草稿，附件和发送仍待确认。';
+}
+function paintRelationPlan(){
+ if(relationPlan){
+  if(currentRelationScope(relationPlan.scope)){paintRelationFields(relationPlan);return}
+  retireRelationPlan();
+ }
+ if(relationOffer&&!currentRelationScope(relationOffer.scope))retireRelationPlan();
+ if(!relationOffer){
+  const draft=chatFileDraft(),raw=$('prompt').value,files=draft?.files.slice()??[];
+  const scope=Object.freeze({epoch:state.memory_create_epoch,thread:active,draft,raw,files:Object.freeze(files)});
+  if(currentRelationScope(scope)){
+   const candidate=proposeRowRelation(raw,files.length);
+   if(candidate)relationOffer=Object.freeze({scope,candidate:Object.freeze(candidate)});
+  }
+ }
+ const button=$('chatRelationPlanOpen'),offer=relationOffer;
+ button.hidden=button.disabled=!offer;
+ button.onclick=offer?()=>{
+  if(relationOffer!==offer||relationPlan||!currentRelationScope(offer.scope)||button.disabled)return;
+  const plan={scope:offer.scope,composing:new Set()};
+  relationPlan=plan;relationOffer=null;button.hidden=button.disabled=true;button.onclick=null;
+  button.setAttribute('aria-expanded','true');
+  $('chatRelationPlanOriginal').textContent=plan.scope.raw;
+  $('chatRelationPlanFiles').replaceChildren(...plan.scope.files.map((f,i)=>tag('li','附件 '+(i+1)+' · '+f.name+'（'+f.size+' 字节）')));
+  const values=[offer.candidate.entity_field,offer.candidate.entity,offer.candidate.target_field];
+  // A delayed IME/input event for a previous plan must target only its
+  // detached editor, never this plan's newly created field with the same ID.
+  relationFieldIds.forEach((id,i)=>{
+   const previous=$(id),input=previous.cloneNode(false);input.value=values[i];
+   previous.replaceWith(input);bindRelationPlanInput(plan,input,id);
+  });
+  $('chatRelationPlanPane').hidden=false;
+  $('chatRelationPlanAdopt').onclick=()=>{
+   if(relationPlan!==plan||!currentRelationScope(plan.scope)||$('chatRelationPlanAdopt').disabled)return;
+   const query=editedRelationQuery(plan);
+   if(query===null||$('chatRelationPlanQuestion').textContent!==query){paintRelationFields(plan);return}
+   // Only this local draft is replaced. No request, file read, or model call.
+   retireRelationPlan();
+   const field=$('prompt');field.value=query;field.focus();field.setSelectionRange(query.length,query.length);
+   field.dispatchEvent(new Event('input',{bubbles:true}));renderChatFiles();
+  };
+  $('chatRelationPlanCancel').onclick=()=>{
+   if(relationPlan!==plan)return;
+   const same=currentRelationScope(plan.scope);
+   retireRelationPlan();renderChatFiles();
+   if(same)$('prompt').focus();
+  };
+  paintRelationFields(plan);renderChatFiles();$(relationFieldIds[0]).focus();
+ }:null;
+}
+function bindRelationPlanInput(plan,input,id){
+ const current=()=>relationPlan===plan&&$(id)===input;
+ input.addEventListener('input',()=>{if(current())paintRelationFields(plan)});
+ input.addEventListener('compositionstart',()=>{if(current()){plan.composing.add(id);paintRelationFields(plan)}});
+ input.addEventListener('compositionend',()=>{if(current()){plan.composing.delete(id);paintRelationFields(plan)}});
+ input.addEventListener('keydown',e=>{
+  if(!current()||e.isComposing||e.keyCode===229||plan.composing.size)return;
+  if(e.key==='Enter')e.preventDefault();
+  if(e.key==='Escape'){e.preventDefault();$('chatRelationPlanCancel').click()}
+ });
+}
+function relationPromptChanged(){
+ const had=!!relationPlan;
+ retireRelationPlan();
+ if(had)renderChatFiles();else{paintMixedFieldExample();paintRelationPlan()}
+}
+function bindRelationPlanControls(){
+ // Bind concrete DOM/page events exactly once during page startup. The
+ // local plan/query helpers themselves have no initialization side effect.
+ $('chatRelationPlanPane').addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!relationPlan?.composing.size&&relationPlan){
+    e.preventDefault();$('chatRelationPlanCancel').click();
+  }
+ });
+ $('prompt').addEventListener('compositionstart',relationPromptChanged);
+ $('prompt').addEventListener('compositionend',relationPromptChanged);
+ window.addEventListener('pagehide',retireRelationPlan);
+ window.addEventListener('pageshow',()=>renderChatFiles());
 }
 function paintMixedFieldExample(){
  const input=$('prompt'),draft=chatFileDraft(),files=draft?.files.slice()??[];
@@ -965,7 +1117,7 @@ function renderChatFiles(){
  const waiting=Boolean(state.inline_attachments_enabled&&draft?.attempt&&!sending&&!threadBusy);
  const allow=state.ready&&state.inline_attachments_enabled&&existing&&!sending&&!threadBusy&&!locked;
  $('chatFileComposer').hidden=!state.inline_attachments_enabled;
- paintMixedFieldExample();
+ paintMixedFieldExample();paintRelationPlan();
  $('chatAddFiles').disabled=!allow||files.length>=CHAT_FILES_MAX;
  $('chatFileCount').textContent=files.length?`${files.length} / ${CHAT_FILES_MAX} 份`:'最多 8 份 · 每份 256 KiB';
  $('chatRetryFiles').hidden=!waiting;
@@ -975,10 +1127,10 @@ function renderChatFiles(){
  paintSeparateText();
  $('prompt').readOnly=locked;
  $('send').textContent=files.length?'发送附件任务':'发送';
- if(files.length)$('send').disabled=!allow;
+ if(files.length)$('send').disabled=!allow||Boolean(relationPlan);
  if(files.length)$('chatOnly').disabled=true;
  $('chatFileStatus').textContent=draft?.note||(!existing?'先新建或选择会话，再添加文件。':chatFileHelp(files));
- if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':'附件需要点击按钮确认发送。';
+ if(files.length)$('sendStatus').textContent=sending?'正在提交附件任务…':relationPlan?'请先采用或取消核对计划。':'附件需要点击按钮确认发送。';
  const key=JSON.stringify([active,locked,sending,threadBusy,files.map(f=>[f.name,f.size,f.lastModified])]);
  if(key===renderedFiles)return;renderedFiles=key;
  const listing=$('chatFiles');
@@ -1004,7 +1156,7 @@ function renderChatFiles(){
  if(wasFocused&&!listing.contains(document.activeElement)&&!$('chatAddFiles').disabled)
   $('chatAddFiles').focus({preventScroll:true});
 }
-$('prompt').oninput=paintMixedFieldExample;
+$('prompt').oninput=relationPromptChanged;
 $('chatAddFiles').onclick=()=>{
  if($('chatAddFiles').disabled)return;
  filePickerThread=active;
@@ -1060,7 +1212,7 @@ async function freezeChatFiles(draft,raw){
 async function submitChatFiles(retry=false){
  const draft=chatFileDraft(),thread=active,raw=$('prompt').value;
  if(!state.ready||!state.inline_attachments_enabled||!draft?.files.length||!isTaskId(thread)||
-    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||promptComposing||separateEditor||Boolean(draft.attempt)!==retry)return;
+    !state.threads.some(t=>idOf(t)===thread)||sending||threadBusy||promptComposing||separateEditor||relationPlan||Boolean(draft.attempt)!==retry)return;
  if(!retry&&(!raw.trim()||/[\u0000-\u001f\u007f]/u.test(raw))){
   draft.note='请用一行说明希望一起处理这些附件的什么内容。';renderChatFiles();$('prompt').focus();return;
  }
@@ -3363,6 +3515,7 @@ async function refresh(signal){
  const observed=pendingAt?await observePendingFollowup(d,pendingAt):null;
  if(rev!==version||followupPointer!==pendingAt||memoryPointer!==memoryAt)return;
  if(state.memory_create_epoch!==nextEpoch){
+  retireRelationPlan();
   ++followupGeneration;++reminderGeneration;++reviewGeneration;
   for(const area of reviewAreas)reviewCanResume[area]=null;
   if(state.ready&&/^(?:已按原编号核对：)?(?:仅生成了预览，未写入文件。|草稿已进入审批队列。|已核对创建回执；)/.test($('notice').textContent))
@@ -4107,7 +4260,7 @@ async function sendMessage(proposeFirst){
 }
 $('sendForm').onsubmit=e=>{
  e.preventDefault();
- if(promptComposing)return;
+ if(promptComposing||relationPlan)return;
  if(chatFileDraft()?.files.length){if(e.submitter===$('send')&&!$('send').disabled)void submitChatFiles();return}
  void sendMessage(true);
 };
@@ -4362,6 +4515,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
  $('recurringForm').onsubmit=e=>{e.preventDefault();void operate('create')};
 })();
 
+bindRelationPlanControls();
 paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 if(memoryPointer)$('memPanel').open=true;
 if(followupPointer)$('followupPanel').open=true;

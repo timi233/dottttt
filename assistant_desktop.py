@@ -1688,6 +1688,12 @@ class AssistantWindow:
             self.compose.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.compose.bind("<Control-Return>", lambda e: self.send_key())
         self.compose.bind("<KeyRelease>", lambda _: self._sync_mixed_field_example(), add="+")
+        # Repaint callbacks alone cannot fence edit-then-undo or a late
+        # input-method commit in the reused composer.
+        self._relation_edit_trace = root.register(self._relation_editor_changed)
+        root.tk.call("trace", "add", "execution", str(self.compose), "enter", self._relation_edit_trace)
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self._relation_tab_changed(), add="+")
+        root.bind("<Unmap>", lambda event: self._dismiss_relation_plan() if event.widget is root else None, add="+")
         for gesture in ("<<Paste>>", "<<Cut>>", "<<Undo>>", "<<Redo>>"):
             self.compose.bind(gesture, lambda _: self.root.after_idle(self._sync_mixed_field_example), add="+")
         if sys.platform == "darwin":
@@ -2110,12 +2116,27 @@ class AssistantWindow:
         self.attachment_list.configure(yscrollcommand=scroll.set)
         self.attachment_remove = ttk.Button(self.attachment_list_row, text="移除所选", command=self.remove_chat_attachment)
         self.attachment_remove.pack(side="right", padx=(6, 0))
-        self.attachment_field_example = ttk.Button(area, text="填入字段核对示例", width=0,
+        self.attachment_examples = ttk.Frame(area)
+        self.attachment_field_example = ttk.Button(self.attachment_examples, text="填入字段核对示例", width=0,
                                                    command=self._insert_mixed_field_example)
-        self._painted_field_example = None
+        self.attachment_relation_plan = ttk.Button(self.attachment_examples, text="按行核对问法…", width=0,
+                                                    command=self.open_relation_plan)
+        self._painted_field_example = self._painted_relation_plan = None
+        self._relation_plan_window = self._relation_plan_scope = None
         self.attachment_notice = tk.StringVar()
         self.attachment_notice_label = ttk.Label(area, textvariable=self.attachment_notice,
                                                    wraplength=490, justify="left")
+
+        def fit_notice(event):
+            # ttk includes its style border/padding in the requested width.
+            # Use the allocated pane, not a fixed 490px text width that is
+            # wider than the pane on some actual CJK/native fonts.
+            if event.width > 12:
+                width = min(490, event.width - 8)
+                if int(self.attachment_notice_label.cget("wraplength")) != width:
+                    self.attachment_notice_label.configure(wraplength=width)
+
+        area.bind("<Configure>", fit_notice, add="+")
 
     @staticmethod
     def _show_attachment_widget(widget, show, **placement):
@@ -2281,11 +2302,157 @@ class AssistantWindow:
             return None
         return identifier, revision, items
 
+    def _relation_plan_target(self):
+        identifier, visit = self.chat_id, self._attachment_selection_revision
+        items = self.attachment_drafts.get(identifier, ())
+        if (not identifier or not self.root.winfo_viewable()
+                or self.tabs.select() != str(self.chat_tab)
+                or not self._thread_visit_current(identifier, visit)
+                or self._attachment_painted_thread != identifier
+                or tuple(item.source_key for item in items) != self._attachment_painted_keys
+                or not self._intro_snapshot_ok or self.snapshot.get("inline_attachments_enabled") is not True
+                or not _history_identity(self.snapshot.get("memory_create_epoch"))
+                or identifier in self.attachment_pending or identifier in self.unacknowledged_turns
+                or self._attachment_resume_dialog or self.attachment_resume_rows.get(identifier)
+                or {"create", "send", "attach-read", "retry-turn"} & self.active
+                or self.compose.cget("state") != "normal"
+                or not 2 <= len(items) <= ATTACHMENT_LIMIT
+                or {Path(item.filename).suffix.lower() for item in items} != {".txt", ".xlsx"}):
+            return None
+        return (identifier, visit, self.snapshot["memory_create_epoch"], tuple(items),
+                self.compose.get("1.0", "end-1c"))
+
+    @staticmethod
+    def _same_relation_plan(left, right, *, draft=True):
+        # Keep the actual selected file objects alive until the preview is
+        # retired. A repeated filename/digest or same-looking new file is
+        # not the selection that opened this review.
+        return bool(left is not None and right is not None and left[:3] == right[:3]
+                    and len(left[3]) == len(right[3])
+                    and all(a is b for a, b in zip(left[3], right[3]))
+                    and (not draft or left[4] == right[4]))
+
     def _sync_mixed_field_example(self):
         target = self._mixed_field_example_target()
-        self._painted_field_example = target
-        self._show_attachment_widget(self.attachment_field_example, target is not None,
-                                     anchor="w", after=self.attachment_list_row, pady=(2, 0))
+        relation = self._relation_plan_target()
+        self._painted_field_example, self._painted_relation_plan = target, relation
+        if self._relation_plan_scope is not None and not self._same_relation_plan(self._relation_plan_scope, relation):
+            self._dismiss_relation_plan()
+        self._show_attachment_widget(self.attachment_examples, target is not None or relation is not None,
+                                     fill="x", after=self.attachment_list_row, pady=(2, 0))
+        self._show_attachment_widget(self.attachment_field_example, target is not None, side="left")
+        if target is not None and self.attachment_relation_plan.winfo_manager():
+            self.attachment_field_example.pack_configure(before=self.attachment_relation_plan)
+        self._show_attachment_widget(self.attachment_relation_plan, relation is not None, side="left", padx=(4, 0))
+
+    def _relation_editor_changed(self, invocation, _op):
+        if self._relation_plan_window is None:
+            return
+        command = self.root.tk.call("lindex", invocation, 1)
+        if command in ("insert", "delete", "replace") or (
+                command == "edit" and self.root.tk.call("lindex", invocation, 2) in ("undo", "redo")):
+            self._dismiss_relation_plan()
+
+    def _relation_tab_changed(self):
+        # Two queued tab events may both observe the final chat tab.
+        # Every actual tab transition retires the earlier review.
+        self._dismiss_relation_plan()
+        self._sync_mixed_field_example()
+
+    def _dismiss_relation_plan(self):
+        win, self._relation_plan_window = self._relation_plan_window, None
+        self._relation_plan_scope = None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def open_relation_plan(self):
+        if self._relation_plan_window is not None:
+            return
+        scope = self._relation_plan_target()
+        if (not self._same_relation_plan(scope, self._painted_relation_plan, draft=False)
+                or not self.attachment_relation_plan.winfo_viewable()):
+            self._sync_mixed_field_example()
+            return
+        from attachment_row_witness import propose_row_relation, build_row_relation_query
+        count = len(scope[3])
+        proposal = propose_row_relation(scope[4], count)
+        # A natural sentence is only used to suggest editable values. A
+        # missing/ambiguous sentence must never invent or extract labels.
+        tk, ttk = self.tk, self.ttk
+        win = self._relation_plan_window = tk.Toplevel(self.root)
+        self._relation_plan_scope = scope
+        win.title("按行核对 · 核对问法")
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self._dismiss_relation_plan)
+        win.bind("<Escape>", lambda _event: self._dismiss_relation_plan())
+        def lost(event):
+            if event.widget is win and self._relation_plan_window is win:
+                self._relation_plan_window = self._relation_plan_scope = None
+        win.bind("<Destroy>", lost)
+        win.bind("<Unmap>", lambda event: self._dismiss_relation_plan()
+                 if event.widget is win and self._relation_plan_window is win else None)
+        form = ttk.Frame(win, padding=12)
+        form.pack(fill="both", expand=True)
+        ttk.Label(form, text=f"本次 {count} 份原件 · 只整理问法，未读取或提交附件。"
+                  "\n" + ("已从原稿识别三项，请核对修改。" if proposal is not None else
+                           "未能从原稿识别唯一问法，请填写三项。"),
+                  wraplength=365, justify="left").pack(anchor="w", fill="x")
+        grid = ttk.Frame(form)
+        grid.pack(fill="x", pady=(6, 0))
+        grid.columnconfigure(1, weight=1)
+        keys = ("entity_field", "entity", "target_field")
+        slots = {k: tk.StringVar(win, value=(proposal or {}).get(k, "")) for k in keys}
+        edits = []
+        for row, (key, title) in enumerate(zip(keys, ("实体列表头", "实体原文值", "目标列表头"))):
+            ttk.Label(grid, text=title).grid(row=row, column=0, sticky="w", padx=(0, 5), pady=2)
+            edit = ttk.Entry(grid, textvariable=slots[key], width=30)
+            edit.grid(row=row, column=1, sticky="ew", pady=2)
+            edits.append(edit)
+        actions = ttk.Frame(form)
+        actions.pack(side="bottom", fill="x", pady=(7, 0))
+        preview = ttk.Label(form, wraplength=365, justify="left")
+        preview.pack(fill="x", pady=(7, 0))
+        ttk.Label(form, text="采用将替换本次输入框的原稿，不会发送。核对后仍须另点发送附件任务。",
+                  wraplength=365, justify="left").pack(fill="x", pady=(3, 0))
+
+        def query():
+            return build_row_relation_query({"schema": "relation-plan-proposal/1",
+                                             **{k: slots[k].get() for k in keys}}, count)
+        def repaint(*_args):
+            text = query()
+            preview.configure(text=text or "请填入三个完整原文字面，两个表头不得相同。")
+            adopt.configure(state="normal" if text is not None else "disabled")
+        def apply():
+            if (self._relation_plan_window is not win or self._relation_plan_scope is not scope
+                    or not win.winfo_viewable()
+                    or not self._same_relation_plan(scope, self._relation_plan_target())):
+                if self._relation_plan_window is win:
+                    self._dismiss_relation_plan()
+                return
+            text = query()
+            if text is None or preview.cget("text") != text:
+                return
+            self._dismiss_relation_plan()
+            # A single explicit edit of the still-current draft, never a
+            # task start, file read, automatic send, or model approval.
+            self.compose.edit_separator()
+            self.compose.replace("1.0", "end-1c", text)
+            self.compose.edit_separator()
+            self.compose.focus_set()
+            self.status.set("已采用核对问法。尚未提交附件；请核对后再发送。")
+            self._sync_mixed_field_example()
+        adopt = ttk.Button(actions, text="采用此问法", command=apply, width=0)
+        adopt.pack(side="right")
+        ttk.Button(actions, text="取消", width=0, command=self._dismiss_relation_plan).pack(side="right", padx=(0, 6))
+        traces = tuple((v, v.trace_add("write", repaint)) for v in slots.values())
+        def cleanup(event):
+            if event.widget is win:
+                for v, token in traces:
+                    v.trace_remove("write", token)
+        win.bind("<Destroy>", cleanup, add="+")
+        repaint()
+        win.grab_set()
+        edits[0].focus_set()
 
     def _insert_mixed_field_example(self):
         target = self._mixed_field_example_target()
