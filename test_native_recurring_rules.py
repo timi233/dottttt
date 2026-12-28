@@ -115,7 +115,8 @@ class NativeRules(unittest.TestCase):
         self.assertEqual(v.list.selection(), (ident,))
         self.assertEqual(v.detail.cget("text"), LABEL)
         self.assertEqual(v.list.item(ident, "values"),
-                         ("启用" if active else "停用", "每周三 16:42 UTC", LABEL))
+                         ("启用" if active else "停用", "每周三 16:42", LABEL))
+        self.assertIn("UTC · 固定偏移", v.plan.cget("text"))
         self.assertEqual(v.selected()["revision"], rev)
         self.assertEqual(v.buttons["stop"].instate(["!disabled"]), active)
         self.assertEqual(v.buttons["delete"].instate(["!disabled"]), not active)

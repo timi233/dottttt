@@ -338,3 +338,51 @@ test('input is current plain UTF-8 within 2048 bytes and an exact v4 UUID is man
   assert.equal(send(broken), null);
   assert.equal(broken.view().showComposer, true);
 });
+
+test('next is local only after verified named READ, rejects old grants, IDs and late receipts',()=>{
+  const ids=[op,op,other], c=open(fixture({},()=>ids.shift()).client);
+  const r=send(c);settle(c,r,pending);
+  assert.equal(c.next({requested:true}),false);
+  const first=read(c);settle(c,first,complete);
+  assert.equal(c.next(),false);
+  assert.equal(c.view().reply,result);
+  assert.equal(c.next({requested:true}),true);
+  assert.equal(c.view().reply,'');
+  assert.equal(c.view().draft,'');
+  assert.equal(c.scope.view().state,'idle');
+  assert.equal(probe(c),null);assert.equal(read(c),null);assert.equal(send(c),null);
+  const check=c.scope.check({requested:true});
+  settle(c.scope,check,{state:'scope_ready',thread_id:'d'.repeat(32),expires_at:base/1000+60});
+  settle(c,probe(c),{state:'complete',operation_id:op});
+  assert.equal(c.view().canProbe,true);
+  settle(c,probe(c),authorize);
+  assert.equal(c.view().showComposer,false);
+  const fresh=probe(c);
+  settle(c,first,complete);
+  assert.equal(c.view().reply,'');
+  settle(c,fresh,{...authorize,grant:replacement});
+  assert.equal(c.view().canSend,false);
+  assert.equal(c.writeDraft(inquiry),true);
+  assert.equal(send(c),null);
+  const second=send(c);
+  wire(second,SEND,{operation_id:other,text:inquiry,grant:replacement});
+  assert.equal(c.next({requested:true}),false);
+  settle(c,second,{state:'pending',operation_id:other});
+  settle(c,read(c),complete);
+  assert.equal(c.view().reply,'');
+  assert.equal(c.next({requested:true}),false);
+});
+
+test('expiry never rearms by itself; after unknown receipt local next remains forbidden',()=>{
+  for (const received of [false,true]) {
+    const f=fixture(),c=open(f.client),cmd=send(c);
+    settle(c,cmd,null);
+    assert.equal(c.next({requested:true}),false);
+    if(received)settle(c,read(c),complete);
+    f.advance(30000);
+    assert.equal(c.view().phase,'expired');assert.equal(c.view().reply,'');
+    assert.equal(probe(c),null);assert.equal(send(c),null);
+    assert.equal(c.next({requested:true}),received);
+    assert.equal(probe(c),null);
+  }
+});

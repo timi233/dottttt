@@ -2,6 +2,7 @@
 # Opt-in fixture only. No package installation or display/host network fallback.
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
+fixture_python=python3
 case "${1:-relay-draft}" in
   enrolled-history) module=evidence.mobile.test_enrolled_history_reader_webkit ;;
   enrolled-readiness) module=evidence.mobile.test_enrolled_readiness_presenter_webkit ;;
@@ -89,9 +90,13 @@ case "${1:-relay-draft}" in
   mixed-field-values) module=evidence.browser.check_mixed_field_values_webkit ;;
   mixed-field-inventory) module=evidence.browser.check_mixed_field_inventory_webkit ;;
   partial-field-xlsx-source) module=evidence.browser.check_partial_field_value_source_webkit ;;
+  # This fixture generates a fresh stock Word original; keep the caller's
+  # installed Python executable, not its environment. Other aliases are unchanged.
+  complete-field-word-source) module=evidence.browser.check_complete_word_field_webkit; fixture_python="$(type -P python3)" ;;
+  word-row-choice-race) module=evidence.browser.check_word_row_choice_race_webkit; fixture_python="$(type -P python3)" ;;
   *) echo 'expected rejected-preview-race, preflight-deadline, relay-draft, matching-originals, expired-followup, attachment-read-retry offline-first-turn , pending-offline-receipt or review-create-receipt' >&2; exit 2 ;;
 esac
-exec env -i DOT_WEBKIT_FIXTURE="$module" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
+exec env -i DOT_WEBKIT_FIXTURE="$module" DOT_WEBKIT_FIXTURE_PYTHON="$fixture_python" PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C.UTF-8 \
   DOT_TEST_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
   DOT_TEST_PARENT_MNTNS="$(readlink /proc/self/ns/mnt)" \
   timeout --kill-after=5 90 unshare -Urnm bash -se <<'PRIVATE'
@@ -148,7 +153,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for _ in {1..50}; do
   if xdpyinfo >/dev/null 2>&1; then
-    python3 -sB -m "$DOT_WEBKIT_FIXTURE" || exit $?
+    "$DOT_WEBKIT_FIXTURE_PYTHON" -sB -m "$DOT_WEBKIT_FIXTURE" || exit $?
     exit 0
   fi
   kill -0 "$pid" 2>/dev/null || break

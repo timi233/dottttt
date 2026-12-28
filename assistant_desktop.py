@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import webbrowser
 from dataclasses import dataclass
 from hashlib import sha256
@@ -1207,14 +1208,19 @@ class _NativeRecurringRules:
         self.window = w = tk.Toplevel(owner.root)
         w.withdraw()
         w.title("周期提醒")
+        # Choose a starting viewport; do not let a reflowed action bar change
+        # the outer window's natural width and oscillate around a breakpoint.
+        w.geometry(f"{min(640, max(240, w.winfo_screenwidth() - 48))}x"
+                   f"{min(560, max(320, w.winfo_screenheight() - 80))}")
         w.transient(owner.root)
         w.protocol("WM_DELETE_WINDOW", w.withdraw)
         outer = ttk.Frame(w, padding=12)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
         outer.rowconfigure(6, weight=1)
-        ttk.Label(outer, text="只在本机服务运行时提醒。服务重启后，须手动启用，不补发停用期间的提醒。",
-                  wraplength=530).grid(row=0, columnspan=3, sticky="w", pady=(0, 7))
+        intro = ttk.Label(outer, text="只在本机服务运行时提醒。服务重启后，须手动启用，不补发停用期间的提醒。",
+                         wraplength=510, justify="left")
+        intro.grid(row=0, columnspan=3, sticky="w", pady=(0, 7))
         ttk.Label(outer, text="提醒内容").grid(row=1, column=0, sticky="w")
         self.text = ttk.Entry(outer)
         self.text.grid(row=1, column=1, columnspan=2, sticky="ew")
@@ -1229,35 +1235,61 @@ class _NativeRecurringRules:
         ttk.Label(outer, text="时区").grid(row=4, column=0, sticky="w")
         self.zone = ttk.Combobox(outer, values=("UTC", "Asia/Shanghai", "UTC+08:00"), width=22)
         self.zone.set("UTC")
-        self.zone.grid(row=4, column=1, sticky="w")
+        self.zone.grid(row=4, column=1, columnspan=2, sticky="ew")
         self.create_button = ttk.Button(outer, text="创建并启用", command=self.create)
-        self.create_button.grid(row=4, column=2, sticky="e")
+        self.create_button.grid(row=2, column=2, sticky="e")
         ttk.Separator(outer).grid(row=5, columnspan=3, sticky="ew", pady=9)
         list_frame = ttk.Frame(outer)
         list_frame.grid(row=6, columnspan=3, sticky="nsew")
         self.list = ttk.Treeview(list_frame, show="headings", selectmode="browse",
                                  columns=("state", "when", "text"), height=6)
-        for name, title, width in (("state", "状态", 55), ("when", "时间", 175), ("text", "提醒内容", 200)):
+        # The table is for choosing a rule; its second column is a compact wall
+        # time, not a clipped time zone. Exact zone and history are in the
+        # wrapping selection detail. Size the clock column in this Tk's font.
+        from tkinter import font
+        table_font = font.Font(root=w, font=ttk.Style(w).lookup("Treeview", "font") or "TkDefaultFont")
+        clock_width = max(table_font.measure(day + " 88:88") for day in self.days) + 18
+        for name, title, width in (("state", "状态", 55), ("when", "计划时刻", clock_width), ("text", "提醒内容", 230)):
             self.list.heading(name, text=title)
-            self.list.column(name, width=width, minwidth=45, stretch=name!="state")
+            self.list.column(name, width=width, minwidth=45 if name == "text" else width, stretch=name == "text")
         scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.list.yview)
         scroll.pack(side="right", fill="y")
         self.list.pack(fill="both", expand=True)
         self.list.configure(yscrollcommand=scroll.set)
         self.detail = ttk.Label(outer, wraplength=510, justify="left")
-        self.detail.grid(row=7, columnspan=3, sticky="w", pady=3)
+        self.detail.grid(row=7, columnspan=3, sticky="w", pady=(5, 1))
+        self.plan = ttk.Label(outer, wraplength=510, justify="left")
+        self.plan.grid(row=8, columnspan=3, sticky="w")
         bar = ttk.Frame(outer)
-        bar.grid(row=8, columnspan=3, sticky="ew", pady=3)
+        bar.grid(row=9, columnspan=3, sticky="ew", pady=3)
         self.buttons = {}
         for op, name in (("start", "启用"), ("stop", "停用"), ("delete", "删除…")):
             self.buttons[op] = ttk.Button(bar, text=name, command=lambda action=op: self.change(action))
-            self.buttons[op].pack(side="left", padx=(0, 4))
         self.refresh_button = ttk.Button(bar, text="刷新 / 核对", command=self.refresh)
-        self.refresh_button.pack(side="left", padx=2)
         self.forget_button = ttk.Button(bar, text="结束核对…", command=self.forget)
-        self.forget_button.pack(side="left", padx=2)
         self.notice = ttk.Label(outer, wraplength=510, justify="left")
-        self.notice.grid(row=9, columnspan=3, sticky="w", pady=(4, 0))
+        self.notice.grid(row=10, columnspan=3, sticky="w", pady=(4, 0))
+
+        controls = (*self.buttons.values(), self.refresh_button, self.forget_button)
+        for index, button in enumerate(controls):
+            button.grid(row=0, column=index, sticky="ew", padx=(0, 4))
+        last_width = None
+        def fit_controls(event):
+            nonlocal last_width
+            if event.width == last_width:
+                return
+            last_width = event.width
+            # Reposition the existing buttons, never recreate handlers or touch
+            # selection, form variables, pending receipts or the local service.
+            available = max(1, event.width)
+            cell = max(button.winfo_reqwidth() for button in controls) + 4
+            count = max(1, min(len(controls), available // cell))
+            for index, button in enumerate(controls):
+                row, col = divmod(index, count)
+                button.grid_configure(row=row, column=col, pady=(0, 2))
+            for label in (intro, self.detail, self.plan, self.notice):
+                label.configure(wraplength=max(1, min(510, available - 4)))
+        bar.bind("<Configure>", fit_controls)
         self.rows, self.epoch, self.pending, self.busy = {}, None, None, False
         # All input edits, including paste/space, combobox changes, and
         # editing away and back to the original value, invalidate a receipt's
@@ -1286,6 +1318,18 @@ class _NativeRecurringRules:
     def sync(self):
         row = self.selected()
         self.detail.configure(text=row["text"] if row else "选择一条规则后可查看完整内容。")
+        if row:
+            day = self.days[0 if row["weekday"] is None else row["weekday"] + 1]
+            zone = row["zone"]
+            fixed = zone == "UTC" or re.fullmatch(r"UTC[+-][0-9]{2}:[0-9]{2}", zone) is not None
+            self.plan.configure(text="\n".join((
+                f"计划时刻（规则时区）：{day} {row['minute']}",
+                f"{zone} · " + ("固定偏移，不随夏令时变化" if fixed else "地区时区，按当地时区规则变化"),
+                "最近触发日（规则时区）：" + (row["last_day"] or "尚无记录"),
+                "已启用" if row["active"] else "未启用时不会触发。",
+            )))
+        else:
+            self.plan.configure(text="")
         write_ok = bool(self.epoch and not self.busy and not self.pending)
         self.create_button.configure(state="normal" if write_ok else "disabled")
         for op, button in self.buttons.items():
@@ -1370,7 +1414,7 @@ class _NativeRecurringRules:
         for r in rows.values():
             day = self.days[0 if r["weekday"] is None else r["weekday"]+1]
             self.list.insert("", "end", iid=r["id"], values=(
-                "启用" if r["active"] else "停用", f'{day} {r["minute"]} {r["zone"]}', r["text"]))
+                "启用" if r["active"] else "停用", f'{day} {r["minute"]}', r["text"]))
         if chosen in rows:
             self.list.selection_set(chosen)
             self.list.see(chosen)
@@ -3892,7 +3936,7 @@ class AssistantWindow:
         win.transient(self.root)
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="按标题查找已载入的会话，不搜索消息或附件。").pack(anchor="w")
+        ttk.Label(frame, text="只查已载入的会话标题。多个关键词用空格分开。").pack(anchor="w")
         query = tk.StringVar(master=win)
         entry = ttk.Entry(frame, textvariable=query, width=42)
         entry.pack(fill="x", pady=(6, 5))
@@ -3932,10 +3976,19 @@ class AssistantWindow:
         def identity(row):
             return row_id(row), str(row.get("title") or "新会话"), row.get("created_at")
 
+        def search_text(text):
+            # Only the local search key is folded; display and open_selected()
+            # keep the exact original title, timestamp and conversation ID.
+            return unicodedata.normalize("NFKC", text).casefold()
+
         def fill(*_args):
-            needle = query.get().strip().casefold()
-            matches[:] = [(key, title, stamp) for key, title, stamp in map(identity, self.thread_rows)
-                          if key and needle in title.casefold()]
+            terms = search_text(query.get()).split()
+            matches[:] = []
+            for row in self.thread_rows:
+                key, title, stamp = identity(row)
+                folded = search_text(title)
+                if key and all(term in folded for term in terms):
+                    matches.append((key, title, stamp))
             box.delete(0, "end")
             if matches:
                 box.insert("end", *(f"{title}  ·  {local_stamp(stamp)}  ·  {key[:8]}" for key, title, stamp in matches))

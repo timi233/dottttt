@@ -35,6 +35,8 @@ export function createEnrolledTextPanel(config){
   const box=$('enrolled-text'), permit=$('text-permit'), compose=$('text-composer'),input=$('text-draft');
   const send=$('text-send'),read=$('text-read'),status=$('text-status'),answer=$('text-answer'),reply=$('text-reply');
   let job=null, timer=0,limit=null,retired=false,sent=false,invalid=false,composing=false;
+  let repaintScope,again=false;
+  const next=$('text-next');
   const eligible=()=>scope.pairing.view().paired&&!document.hidden;
   function left(){
     if(!limit)return 0;
@@ -70,9 +72,12 @@ export function createEnrolledTextPanel(config){
     send.disabled=blocked||compose.hidden||invalid||composing||!v.canSend||input.value!==v.draft;
     read.hidden=!live||!(v.canRead||v.phase==='checking');
     read.disabled=blocked||!v.canRead;
+    next.hidden=!shown||!v.canNext;
+    next.disabled=next.hidden||!!job||sv.state==='checking';
     answer.hidden=!shown||!live||!v.reply;
     reply.textContent=answer.hidden?'':v.reply;
     const msg=retired?'本次文字许可已到期。原文与回复已清除，请在电脑核对。'
+      :again&&v.phase==='locked'?'上一条已结束。请在电脑撤回上一条的许可、允许下一条，再点「检查电脑分享」。'
       :invalid?'文字过长或包含无效字符，请调整后再发送。':v.message;
     if(status.textContent!==msg)status.textContent=msg;
     const ms=Math.min(live?left():Infinity,v.validForMs>0?v.validForMs:Infinity);
@@ -119,6 +124,12 @@ export function createEnrolledTextPanel(config){
   function ready(event){
     return event.isTrusted&&!job&&!retired&&eligible()&&scope.view().state!=='checking';
   }
+  next.addEventListener('click',event=>{
+    if(!event.isTrusted||job||!eligible()||scope.view().state==='checking'||!turn.next({requested:true}))return;
+    sent=retired=false;limit=null;again=true;
+    repaintScope();
+    $('check-scope').focus();
+  });
   permit.addEventListener('click',event=>{
     if(ready(event))run(turn.probe({requested:true}),'permit');
   });
@@ -138,5 +149,5 @@ export function createEnrolledTextPanel(config){
     else paint();
   });
   paint();
-  return {scope,paint,cancel,busy:()=>!!job};
+  return {scope,paint,cancel,busy:()=>!!job,onPrepare:f=>{repaintScope=f;}};
 }

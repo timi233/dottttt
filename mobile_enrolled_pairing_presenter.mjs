@@ -59,6 +59,7 @@ function mount(readiness, scopeOn, reader = null, textPanel = null) {
     if (shown && view.validForMs > 0) scopeTimer = setTimeout(paintScope, Math.ceil(view.validForMs));
     textPanel?.paint();
   }
+  textPanel?.onPrepare(paintScope);
   function invalidateScope() {
     const task = scopeJob; scopeJob = null;
     clearTimeout(scopeTimer);

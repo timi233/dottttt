@@ -526,6 +526,131 @@ class NativeLaunchDialog(TestCase):
             with contextlib.closing(socket.socket()) as probe:
                 self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
 
+    @skipUnless(sys.platform == "linux", "private Linux Tk witness of the Darwin error branch")
+    def test_mac_damaged_default_offers_manual_working_copy_without_touching_original(self):
+        import unix_frozen_entry as entry
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": str(Path(folder).resolve())}):
+            db, _ = entry._default_db("darwin")
+            db.parent.mkdir(mode=0o700, parents=True)
+            db.write_bytes(b"synthetic damaged original")
+            db.chmod(0o600)
+            for compact in (False, True):
+                def setup(root):
+                    if compact:
+                        root.winfo_screenwidth = lambda: 360
+                        root.winfo_screenheight = lambda: 320
+
+                def inspect(root, widgets):
+                    by_name = {w.winfo_name(): w for w in widgets}
+                    reader = by_name["launch_details" if compact else "working_copy_steps"]
+                    self.assertTrue(reader.winfo_viewable())
+                    self.assertEqual(reader.cget("state"), "disabled")
+                    visible = reader.get("1.0", "end-1c") + "\n" + "\n".join(
+                        w.cget("text") for w in widgets if w.winfo_class() == "TLabel")
+                    for clause in ("默认工作区", "另做一份", "不是只读", "Contents/MacOS/Dottttt",
+                                   'test -f "$db"', 'test -s "$db"', '--db "$db" --port 0'):
+                        self.assertIn(clause, visible)
+                    self.assertNotIn("recover-chat", visible)
+                    self.assertNotIn(str(db), visible)
+                    self.assertEqual([w.cget("text") for w in widgets if w.winfo_class() == "TButton"], ["知道了"])
+                    self.assertLessEqual(by_name["cancel"].winfo_rooty() + by_name["cancel"].winfo_height(),
+                                         root.winfo_screenheight())
+                    reader.focus_force()
+                    reader.event_generate("<End>")
+                    root.update_idletasks()
+                    self.assertGreaterEqual(reader.yview()[1], .999)
+                    reader.event_generate("<Return>")  # dismiss; no shell action
+
+                with self.subTest(compact=compact), patch.object(entry.sys, "platform", "darwin"):
+                    self.assertEqual(self.drive(lambda: entry.main([]), inspect, setup=setup), 1)
+                self.assertEqual(list(db.parent.iterdir()), [db])
+                self.assertEqual(db.read_bytes(), b"synthetic damaged original")
+
+    @skipUnless(sys.platform == "linux", "private Linux source replay, not a copied macOS app")
+    def test_manual_copy_recipe_reopens_exact_history_and_does_not_start_for_missing_copy(self):
+        import shlex
+        import shutil
+        import subprocess
+        from time import monotonic
+        from assistant_store import AssistantStore
+        import unix_frozen_entry as entry
+        import unix_launcher
+
+        with TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            # Source-only harness at the documented bundle-relative path.
+            # Collect the exact quoted argv rather than assume what sh passed.
+            app_bundle = base / "Copied App" / "Dottttt.app"
+            exe = app_bundle / "Contents" / "MacOS" / "Dottttt"
+            exe.parent.mkdir(parents=True)
+            exe.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            exe.chmod(0o700)
+            dbdir = base / "保留唯一备份"
+            dbdir.mkdir(mode=0o700)
+            original = dbdir / "assistant.sqlite"
+            with contextlib.closing(AssistantStore(original)) as store:
+                thread = store.new_thread("only copied conversation")["id"]
+                store.append(thread, "user", "未改动的原话")
+                store.append(thread, "assistant", "合成保留答复")
+                texts = [row["text"] for row in store.history(thread)]
+            original.chmod(0o600)
+            original_bytes = original.read_bytes()
+            working = base / "工作 副本" / "assistant.sqlite"
+            working.parent.mkdir(mode=0o700)
+
+            def manual(db):
+                recipe = dialogs._MAC_WORKING_COPY_STEPS.replace(
+                    "'/实际位置/Dottttt.app'", shlex.quote(str(app_bundle))).replace(
+                    "'/私有工作副本/assistant.sqlite'", shlex.quote(str(db)))
+                out = subprocess.run(["sh", "-c", recipe], check=True, capture_output=True,
+                                     text=True, timeout=5)
+                return out.stdout.splitlines()
+
+            self.assertEqual(manual(working), ["没有找到非空的工作副本，未启动。"])
+            self.assertEqual(list(working.parent.iterdir()), [])
+            working.touch(mode=0o600)
+            self.assertEqual(manual(working), ["没有找到非空的工作副本，未启动。"])
+            self.assertEqual(working.stat().st_size, 0)
+            shutil.copy2(original, working)
+            argv = manual(working)
+            self.assertEqual(argv, ["--db", str(working), "--port", "0"])
+            actual_window = unix_launcher._window
+            seen = []
+            errors = []
+
+            def window(root, *args, **kwargs):
+                view = actual_window(root, *args, **kwargs)
+                until = monotonic() + 5
+
+                def check(again):
+                    try:
+                        if (root.winfo_viewable() and view.chat_id == thread and
+                                all(t in view.history.get("1.0", "end-1c") for t in texts)):
+                            seen.append(thread)
+                            root.tk.call(root.protocol("WM_DELETE_WINDOW"))
+                            return
+                        self.assertLess(monotonic(), until, "exact copied conversation not rendered")
+                        root.after(25, again, again)
+                    except BaseException as exc:
+                        errors.append(exc)
+                        root.quit()
+
+                root.after(25, check, check)
+                return view
+
+            with patch.object(unix_launcher, "_window", side_effect=window), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.dict(os.environ, {"HOME": str(base)}):
+                self.assertEqual(entry.main(argv), 0)
+            if errors:
+                raise errors[0]
+            self.assertEqual(seen, [thread])
+            self.assertEqual(list(dbdir.iterdir()), [original])
+            self.assertEqual(original.read_bytes(), original_bytes)
+            self.assertFalse((base / "Library").exists())
+            self.assertFalse((base / ".local").exists())
+
     def test_storage_advice_has_no_reinstall_or_implicit_recovery_and_only_linux_help(self):
         for platform, enabled, command in (("linux",True,True),("linux",False,False),("darwin",True,False)):
             with self.subTest(platform=platform, enabled=enabled), patch.object(dialogs.sys,"platform",platform):

@@ -21,9 +21,9 @@ _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 's
 _META = frozenset(("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
 _ASSET_SPECS = (
     (Action.ENROLLED_PAIR_PAGE, "mobile_enrolled_pairing_presenter.html", "text/html",
-     "f80ba738d4b0216ea1fefd84665058947d00836f8d9725cc0125d0e6ad5f5b98", "navigate", "document"),
+     "f2ceb0b413b91ecc54af2bcc925cdd9fad77349d9a672f30800db6f71125e130", "navigate", "document"),
     (Action.ENROLLED_PAIR_SCRIPT, "mobile_enrolled_pairing_presenter.mjs", "text/javascript",
-     "6366f27b9a8bed77c31897affc20cfe3caa6e0d7a32f2463a99a36a3cbf4bf09", "cors", "script"),
+     "e89a15994786b6eba8e06998601edc3d05aa0f27b8496c320996299b2615ade5", "cors", "script"),
     (Action.ENROLLED_PAIR_READINESS, "mobile_enrolled_conversation_readiness.mjs", "text/javascript",
      "9e8644f847d7e548fcdfc6dd0593416ebaf7ac66e3ad1de214c4aff9770a420c", "cors", "script"),
     (Action.ENROLLED_PAIR_CONTROLLER, "mobile_enrolled_pairing_completion.mjs", "text/javascript",
@@ -37,9 +37,9 @@ _HISTORY_ASSET = (Action.ENROLLED_PAIR_HISTORY, "mobile_enrolled_history_reader.
 
 _TEXT_ASSETS = (
     (Action.ENROLLED_PAIR_TEXT, "mobile_enrolled_text_panel.mjs", "text/javascript",
-     "1ab4760daf0b6de417f7c340a98e296b2b3be991386f803b3332f33b95f54090", "cors", "script"),
+     "254b043f50e56edf061b3d54e9eeab6f40ca05658e901227f49418f328401a70", "cors", "script"),
     (Action.ENROLLED_PAIR_TEXT_CONTROLLER, "mobile_enrolled_text_turn.mjs", "text/javascript",
-     "f499f4af4855daabef841e4ae7ced8d60ffb79ac0bbbbc6ed52447610ac44eb8", "cors", "script"),
+     "ea103c3933c7fca50e01aae31af3a437da39fab40dfe3dd200cb7c21352cf0d4", "cors", "script"),
 )
 
 @dataclass(frozen=True, slots=True, repr=False)

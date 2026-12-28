@@ -1,6 +1,5 @@
 import {createEnrolledConversationReadiness} from './mobile_enrolled_conversation_readiness.mjs';
 
-// Non-stock pilot. Trusted adapter dispatches, cancels on retirement and supplies observed receipts or null.
 const SEND = '/api/mobile/enrolled/chat/send';
 const REPLY = '/api/mobile/enrolled/chat/reply';
 const GRANT = /^[a-f0-9]{32}$/;
@@ -58,7 +57,7 @@ export function createEnrolledTextTurn(config = {}, {
   const scope = createEnrolledConversationReadiness(config, {wall, monotonic});
   if (scope === null) return null;
   const origin = config.trustedOrigin;
-  let phase = 'locked', draft = '', reply = '', permit = null, operation = null, pending = null;
+  let prior = null, phase = 'locked', draft = '', reply = '', permit = null, op = null, pending = null;
   let lastWall = -Infinity, lastMono = -Infinity;
 
   function clock() {
@@ -78,7 +77,7 @@ export function createEnrolledTextTurn(config = {}, {
     const now = clock();
     if (phase === 'closed' || phase === 'revoked') return null;
     if (!scope.pairing.view().paired) {
-      permit = operation = pending = null;
+      prior = permit = op = pending = null;
       draft = reply = '';
       phase = 'locked';
       return null;
@@ -92,8 +91,8 @@ export function createEnrolledTextTurn(config = {}, {
       draft = '';
       phase = 'permission_unknown';
     }
-    if (operation && !before(operation, now)) {
-      operation.retired = true;
+    if (op && !before(op, now)) {
+      op.retired = true;
       pending = null;
       reply = '';
       phase = 'expired';
@@ -105,20 +104,19 @@ export function createEnrolledTextTurn(config = {}, {
     const now = current();
     const scopeView = scope.view();
     const canProbe = ['locked', 'permission_unknown'].includes(phase) && Boolean(now) &&
-      !operation && !pending && scopeView.state === 'ready';
+      !op && !pending && scopeView.state === 'ready';
     const canRead = ['send_unknown', 'pending', 'running', 'result_waiting', 'read_unknown', 'unknown', 'unavailable']
-      .includes(phase) && Boolean(operation && !operation.retired) && !pending;
+      .includes(phase) && Boolean(op && !op.retired) && !pending;
     const showOperation = canRead || ['sending', 'checking', 'received'].includes(phase);
     const lifetime = (max) => Math.max(0, Math.min(max.w - now.w, max.m - now.m));
     return Object.freeze({
       phase, message:COPY[phase],
       showComposer:phase === 'open', draft, reply,
       canProbe, canSend:phase === 'open' && hasText(draft),
-      canRead,
+      canRead, canNext:phase === 'received' || (phase === 'expired' && op?.seen === true),
       readLabel: '查看这条消息',
-      // Local expiry repaint survives a cleared scope receipt.
       validForMs: phase === 'open' ? Math.min(lifetime(permit), scopeView.validForMs) :
-        showOperation && now && operation && !operation.retired ? lifetime(operation) : 0,
+        showOperation && now && op && !op.retired ? lifetime(op) : 0,
     });
   }
 
@@ -149,10 +147,10 @@ export function createEnrolledTextTurn(config = {}, {
     if (requested !== true || !view().canSend) return null;
     let id;
     try { id = newId(); } catch { return null; }
-    const now = current(); // Recheck after newId().
-    if (!exact(UUID, id) || phase !== 'open' || !before(permit, now) || !hasText(draft)) return null;
+    const now = current();
+    if (!exact(UUID, id) || id === prior?.id || phase !== 'open' || !before(permit, now) || !hasText(draft)) return null;
     const packet = {operation_id:id, text:draft, grant:permit.grant};
-    operation = {id, w:permit.w, m:permit.m};
+    op = {id, grant:permit.grant, w:permit.w, m:permit.m};
     draft = '';
     permit = null;
     return issue('send', packet, now);
@@ -161,7 +159,7 @@ export function createEnrolledTextTurn(config = {}, {
   function read({requested = false} = {}) {
     if (requested !== true || !view().canRead) return null;
     const now = current();
-    return now && operation && !operation.retired ? issue('read', {operation_id:operation.id}, now) : null;
+    return now && op && !op.retired ? issue('read', {operation_id:op.id}, now) : null;
   }
 
   function complete(ref, observed) {
@@ -174,34 +172,34 @@ export function createEnrolledTextTurn(config = {}, {
       && exact(UUID, body.operation_id);
     if (kind === 'permit') {
       if (scope.view().state === 'ready' && schema(body, ['state','expires_at','grant']) &&
-          body.state === 'send_ready' && exact(GRANT, body.grant) && Number.isSafeInteger(body.expires_at) &&
+          body.state === 'send_ready' && body.grant !== prior?.grant && exact(GRANT, body.grant) && Number.isSafeInteger(body.expires_at) &&
           body.expires_at * 1000 > now.w && body.expires_at <= Math.floor(now.w / 1000) + NATIVE_TTL_S) {
         const w = body.expires_at * 1000;
         permit = {grant:body.grant, w, m:now.m + w - now.w};
         phase = 'open';
-      } else if (turnAck) {
+      } else if (turnAck && body.operation_id !== prior?.id) {
         phase = 'occupied';
       } else unknown(kind);
       return;
     }
     if (kind === 'read' && schema(body, ['state','operation_id','text']) && body.state === 'complete' &&
-        body.operation_id === operation?.id && textFits(body.text, REPLY_BYTES) && hasText(body.text) &&
+        body.operation_id === op?.id && textFits(body.text, REPLY_BYTES) && hasText(body.text) &&
         encoder.encode(JSON.stringify(body)).length <= REPLY_BYTES) {
+      op.seen = true;
       reply = body.text;
       phase = 'received';
-    } else if (turnAck && body.operation_id === operation?.id) {
+    } else if (turnAck && body.operation_id === op?.id) {
       if (body.state === 'complete') phase = kind === 'send' ? 'result_waiting' : 'unavailable';
       else phase = body.state;
     } else unknown(kind);
   }
 
-  // Clear plaintext and callbacks, retain the unexpired operation ID.
   function clearTextView() {
     if (phase === 'closed' || phase === 'revoked') return;
     const kind = pending?.kind;
     pending = permit = null;
     draft = reply = '';
-    if (!operation) phase = 'locked';
+    if (!op) phase = 'locked';
     else if (!END_STATES.has(phase)) unknown(kind === 'send' ? 'send' : 'read');
   }
   function suspend() {
@@ -210,10 +208,18 @@ export function createEnrolledTextTurn(config = {}, {
     current();
   }
   function close({revoked = false} = {}) {
-    pending = permit = operation = null;
+    prior = pending = permit = op = null;
     draft = reply = '';
     scope.close();
     phase = revoked === true ? 'revoked' : 'closed';
+  }
+
+  function next({requested = false} = {}) {
+    if (requested !== true || !view().canNext) return false;
+    prior = op;
+    op = null;
+    suspend();
+    return true;
   }
 
   const scopeView = Object.freeze({
@@ -224,5 +230,5 @@ export function createEnrolledTextTurn(config = {}, {
       return request;
     },
   });
-  return Object.freeze({scope:scopeView, view, probe, writeDraft, send, read, complete, suspend, close});
+  return Object.freeze({scope:scopeView, view, probe, writeDraft, send, read, complete, suspend, close, next});
 }

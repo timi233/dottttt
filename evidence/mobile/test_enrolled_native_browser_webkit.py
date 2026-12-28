@@ -105,10 +105,11 @@ class Input:
 def exercise(mode):
     # Do not inherit and rerun unrelated native tests. Borrow the genuine
     # source desktop service setup, roots and cleanup from its fixture.
+    existing = mode in ("existing", "next")
     class Harness(native.EnrolledDesktopPilotNative):
         tasks=text_fixture.EnrolledTextKernel.tasks
         def setUp(self):
-            if mode == "existing":
+            if existing:
                 # Real ordinary host, including its independent text control.
                 # Change only the fixture's initial construction argument.
                 actual = native._OwnedService
@@ -141,7 +142,7 @@ def exercise(mode):
         channel=open_enrolled_text_channel(enabled=True,confirmed=True,owner=case.owner,local_model=provider)
         case.assertIsNotNone(channel);case.addCleanup(channel.close)
         root=case.make_root()
-        if mode == "existing":
+        if existing:
             from unix_launcher import _window
             from attachment_model_workbench import NativeProductControls
             from mobile_desktop_phone_setup import DesktopPhoneContext
@@ -172,7 +173,7 @@ def exercise(mode):
                             case.assets/"desktop.pem",case.assets/"desktop.key")
             b.size(320,568)
             driver=Input(stack,b)
-            if mode == "existing":
+            if existing:
                 # Start with an actual already-open ordinary chat and native
                 # local-only model/attachment controls, not a second window.
                 idx=next(i for i,row in enumerate(app.thread_rows) if row["id"]==case.selected["id"])
@@ -301,7 +302,7 @@ def exercise(mode):
             idx=next(i for i,row in enumerate(app.thread_rows) if row["id"]==case.selected["id"])
             app.threads.see(idx);root.update()
             x,y,w,h=app.threads.bbox(idx)
-            if mode != "existing":
+            if not existing:
                 driver.native(root,app.threads,offset=(x+w//2,y+h//2))
             case.pump(root,lambda:app.chat_id==case.selected["id"] and not app.active)
             case.assertEqual({r["title"] for r in app.thread_rows},{case.selected["title"]})
@@ -398,6 +399,74 @@ def exercise(mode):
             case.assertEqual([row["text"] for row in case.assistant.history(case.other["id"])],["另一同名会话的合成原文"])
             exact_turn=[(sent["operation_id"],scope.thread,"complete",1,PROMPT)]
             case.assertEqual(case.tasks(),exact_turn)
+            if mode == "next":
+                run_next = lambda: driver.phone("#text-next")
+                b.expect("document.querySelector('#text-next:not(:disabled)')?.getClientRects().length",
+                         "verified reply offers an explicit next turn without repairing")
+                routes_before = calls()
+                run_next()
+                b.expect("document.querySelector('#text-answer').hidden&&document.querySelector('#text-composer').hidden"
+                         "&&!document.querySelector('#text-draft').value&&!document.querySelector('#text-reply').textContent"
+                         "&&document.querySelector('#text-next').hidden&&document.querySelector('#text-permit').hidden",
+                         "next is local cleanup only, no retained text/permit")
+                case.assertEqual(calls(), routes_before)
+                case.assertEqual(case.tasks(), exact_turn)
+                unchanged()
+                driver.phone("#check-scope")
+                driver.phone("#text-permit")
+                b.expect("document.querySelector('#text-status').textContent.includes('没能确认')"
+                         "&&document.querySelector('#text-composer').hidden","used grant cannot reopen editor")
+                driver.native(root,panel._revoke)
+                case.assertIsNone(channel._permission)
+                driver.phone("#check-scope")
+                driver.phone("#text-permit")
+                b.expect("document.querySelector('#text-status').textContent.includes('没能确认')"
+                         "&&document.querySelector('#text-composer').hidden","recheck cannot grant second turn")
+                before_consent = calls()
+                root.after(25,accept)
+                alarm=root.after(4000,lambda:root.tk.call("destroy",widget) if int(
+                    root.tk.call("winfo","exists",widget)) else None)
+                try:driver.native(root,panel._allow)
+                finally:root.after_cancel(alarm)
+                case.assertEqual(len(observed),2)
+                case.assertEqual(observed[1][:2],observed[0][:2])
+                next_permit = channel._permission
+                case.assertIs(type(next_permit),EnrolledTextPermission)
+                case.assertIs(next_permit.scope,scope)
+                case.assertNotEqual(next_permit.selector,sent["grant"])
+                case.assertEqual(calls(),before_consent)
+                driver.phone("#text-permit")
+                b.expect("!document.querySelector('#text-composer').hidden&&!document.querySelector('#text-draft').value",
+                         "new, blank separately approved editor")
+                second = "这次只处理第二条合成文字。"
+                b.act("{const el=document.querySelector('#text-draft');el.value="+json.dumps(second)+
+                      ";el.dispatchEvent(new Event('input',{bubbles:true}));}")
+                before_second = calls()
+                driver.phone("#text-send")
+                case.pump(root,lambda:len(stub.requests)==2)
+                channel._worker.join(3)
+                case.assertFalse(channel._worker.is_alive())
+                b.expect("!document.querySelector('#text-read').hidden&&document.querySelector('#text-next').hidden",
+                         "second reply not yet received")
+                sent2 = calls()[-1][1]
+                case.assertEqual(sent2["text"],second)
+                case.assertEqual(sent2["grant"],next_permit.selector)
+                case.assertNotEqual(sent2["operation_id"],sent["operation_id"])
+                driver.phone("#text-read")
+                b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(text_fixture._ANSWER),
+                         "only the separately requested second reply is displayed")
+                case.assertEqual(calls()[len(before_second):],[(SEND_ROUTE,sent2),
+                    (REPLY_ROUTE,{"operation_id":sent2["operation_id"]}),(REPLY_ROUTE,{})])
+                case.assertEqual(case.tasks(),exact_turn+[(sent2["operation_id"],scope.thread,"complete",1,second)])
+                case.assertEqual([row["text"] for row in case.assistant.history(scope.thread)],
+                                 [case.original["text"],PROMPT,text_fixture._ANSWER,second,text_fixture._ANSWER])
+                case.assertEqual(stub.requests[1][1]["messages"],
+                                 [{"role":"system","content":_SYSTEM},{"role":"user","content":second}])
+                unchanged()
+                driver.native(root,controls._detach_button)
+                unchanged()
+                case.assertIsNone(channel._permission)
+                return
             # The ordinary UI has no replay action. Independently challenge
             # the still-live paired browser's exact old operation/selector:
             # actual native admission, not disabled DOM, must refuse it.
@@ -411,7 +480,7 @@ def exercise(mode):
             case.assertEqual(calls()[-1],(SEND_ROUTE,sent))
             case.assertEqual(case.tasks(),exact_turn)
             case.assertEqual(len(stub.requests),1)
-            if mode == "existing":
+            if existing:
                 # This actual explicit button retires only the view's scope
                 # and SEND permit; the existing app backend/draft stay alive.
                 driver.native(root,controls._detach_button)
@@ -429,7 +498,7 @@ def exercise(mode):
             driver.phone("#check-scope")
             b.expect("!document.querySelector('#text-reply').textContent&&"
                      "document.querySelector('#text-send').disabled","manual recheck retired prior body")
-            if mode == "existing":
+            if existing:
                 b.act("""window.detachedDenied=false;
                     fetch('/api/mobile/enrolled/chat/reply',{method:'POST',mode:'same-origin',credentials:'same-origin',
                       cache:'no-store',redirect:'error',referrerPolicy:'strict-origin',
@@ -448,7 +517,7 @@ def exercise(mode):
             case.assertEqual(case.tasks(),exact_turn)
             case.assertEqual(len(stub.requests),1)
             case.assertEqual(case.assistant.history(scope.thread),selected)
-            if mode=="existing":
+            if existing:
                 # A genuine pre-existing owner share must not be adopted by
                 # another view (setup only, no phone access or SEND here).
                 previous=case.owner.review(case.owner.phone(),scope.thread)
@@ -462,7 +531,7 @@ def exercise(mode):
                 app._readiness_dialog.close();root.update()
                 unchanged()
     finally:
-        if mode=="existing":
+        if existing:
             if product is not None:product.close()
             if app is not None:case.service.close_text()
         if root is not None:case.clean(root,app)
@@ -477,6 +546,9 @@ class NativeBrowser(unittest.TestCase):
         result=subprocess.run([sys.executable,"-sB","-m","evidence.mobile.test_enrolled_native_browser_webkit","--fixture",mode],
                               capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr[-3500:])
+
+    def test_two_separately_approved_existing_window_turns(self):
+        self.scenario("next")
 
     def test_actual_native_to_browser_one_turn_and_revoke(self):
         self.scenario("positive")
