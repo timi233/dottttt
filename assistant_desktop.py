@@ -2248,6 +2248,12 @@ class AssistantWindow:
         note = self.attachment_notices.get(identifier, "")
         if not note and items and not frozen:
             note = "尚未提交。草稿只留在当前会话，退出程序后需重选文件。"
+            # Relation queries are explicit and only for this two-format
+            # intake. The example neither reads field names nor edits a draft.
+            if (2 <= len(items) <= ATTACHMENT_LIMIT
+                    and {Path(item.filename).suffix.lower() for item in items} == {".txt", ".xlsx"}):
+                note += ("\n按行核对：TXT 用 Tab 分两列、Excel 用 A/B 两列，表头须一致。"
+                         f"\n示例（请改写）：逐份核对这{len(items)}份附件中「设备代码」为「X7」的「库位」原文值")
         elif not note and recoverable:
             note = "只需重选尚未收到的原件，核对后再续传；不会改动新草稿。"
         elif not note and link and link[1] == "collecting" and not frozen:

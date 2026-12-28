@@ -270,7 +270,8 @@ class InstalledLocalAcceptance(InstallerTests):
         self.check(identity)
         self.check(self.source("install", "--expect-source-sha256", identity.stdout.strip(), root=source))
         source.rename(self.work / "source moved before launch")
-        for file in ("attachment_chronology.py", "attachment_version_changes.py", "xlsx_intake.py", "xlsx_query.py"):
+        for file in ("attachment_chronology.py", "attachment_version_changes.py", "attachment_row_witness.py",
+                     "xlsx_intake.py", "xlsx_query.py"):
             self.assertEqual((self.installed_version() / file).read_bytes(), (ROOT / file).read_bytes())
         with self.app(self.db) as port:
             receipt = installed_chronology.collect(port)

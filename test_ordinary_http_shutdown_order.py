@@ -239,12 +239,13 @@ class OrdinaryHTTPShutdownOrder(TestCase):
         from ordinary_request_drain import OrdinaryDrainResult,OrdinaryRequestDrain,OrdinaryStorageClosing
         import server
         # One implementation, exactly the same class identities for source
-        # reviews, and no additional installed file (old manager cap 112).
+        # reviews, and no extra standalone drain file. The row-witness module
+        # now consumes one additional source payload slot.
         self.assertIs(OrdinaryDrainResult,server.OrdinaryDrainResult)
         self.assertIs(OrdinaryRequestDrain,server.OrdinaryRequestDrain)
         self.assertIs(OrdinaryStorageClosing,server.OrdinaryStorageClosing)
-        self.assertEqual(len(FILES),112)
-        self.assertEqual(MAX_RELEASE_FILES,112)
+        self.assertEqual(len(FILES),113)
+        self.assertEqual(MAX_RELEASE_FILES,113)
         for target in ("linux","darwin"):
             files,_,modules,_=take_sources(ROOT,target=target)
             self.assertIn("server",modules)

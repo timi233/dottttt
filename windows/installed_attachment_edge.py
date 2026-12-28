@@ -40,7 +40,7 @@ SUITES = (
 )
 REQUIRED = frozenset({
     "assistant_store", "attachment_answer_verifier", "attachment_chronology", "attachment_evidence_packet",
-    "attachment_mentions", "attachment_numeric_comparison", "attachment_version_changes",
+    "attachment_mentions", "attachment_numeric_comparison", "attachment_version_changes", "attachment_row_witness",
     "docx_evidence", "inbox", "literal_fields", "openqa_publication", "server",
     "mobile_first_party_host", "mobile_first_party_attachments",
     "mobile_first_party_attachment_protocol",

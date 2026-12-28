@@ -83,6 +83,18 @@ class FrozenBuildTests(unittest.TestCase):
         self.assertNotIn("linux_recover_chat", mac_modules)
         self.assertNotIn(builder.LINUX_ENTRY + ".py", mac)
 
+    def test_row_witness_is_exact_input_and_explicit_hidden_import(self):
+        for target in ("darwin", "linux") if sys.platform == "linux" else ("darwin",):
+            with self.subTest(target=target):
+                files, assets, modules, _ = builder.take_sources(builder.ROOT, target=target)
+                self.assertEqual(files["attachment_row_witness.py"],
+                                 (builder.ROOT / "attachment_row_witness.py").read_bytes())
+                self.assertEqual(modules.count("attachment_row_witness"), 1)
+                command = builder.build_command("/private/python", self.home / "source",
+                                                self.home / "out", assets, modules, target=target)
+                [index] = [i for i, part in enumerate(command) if part == "attachment_row_witness"]
+                self.assertEqual(command[index - 1], "--hidden-import")
+
     def test_macos_candidate_absent_in_real_staging_and_frozen_member_gate(self):
         from evidence.desktop.frozen_unix_acceptance import macos_archive_distribution_boundary as check
 

@@ -310,6 +310,7 @@ jobs:
               "test_native_mixed_field_example.NativeMixedFieldExample": 2,
               "test_native_mixed_numeric_xlsx.NativeMixedNumericXlsx": 6,
               "test_native_complete_field_xlsx.NativeCompleteFieldXlsx": 5,
+              "test_native_row_relation.NativeRowRelation": 3,
               "evidence.desktop.test_native_due_notification_epoch.NativeDueNotificationEpoch": 4,
               "evidence.desktop.test_native_followup_epoch.NativeFollowupEpoch": 4,
               "test_native_followup_create_epoch.NativeFollowupCreateEpoch": 3,

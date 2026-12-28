@@ -793,7 +793,7 @@ if action=='copy':
         for ns in ("net","mnt"):
             self.assertNotEqual(os.readlink("/proc/self/ns/"+ns),os.environ["DOT_TEST_PARENT_"+ns.upper()+"NS"])
         self.check(self.source("install"))
-        self.assertLessEqual(len(FILES),112)
+        self.assertLessEqual(len(FILES),113)
         version=self.installed_version()
         script=r"""
 import sys,tkinter as tk
@@ -1185,6 +1185,48 @@ print("installed-v3-inert-boundary")
         self.assertTrue(self.installed_version().is_dir())
         self.assertFalse(self.db.exists())
 
+    def test_row_witness_exceeds_preceding_linux_entry_capacity_without_touching_profile(self):
+        if sys.platform != "linux":
+            self.skipTest("preceding Linux source manager limit")
+        self.assertEqual(len(FILES), 113)
+        self.assertIn("attachment_row_witness.py", FILES)
+        older = self.release_source("pre-row-witness-capacity")
+        manager = older / "unix" / "install.py"
+        manager.write_text(manager.read_text().replace(
+            "MAX_RELEASE_FILES = 113\n", "MAX_RELEASE_FILES = 112\n"
+        ).replace(" attachment_row_witness\n", "\n"))
+        self.db.write_bytes(b"unchanged previous profile")
+        self.check(self.source("install", root=older))
+        previous = self.dist_tree()
+        self.assertFalse((self.installed_version() / "attachment_row_witness.py").exists())
+        self.check(self.source("update"), code=1, detail="清单容量")
+        self.assertEqual(self.dist_tree(), previous)
+        self.assertEqual(self.db.read_bytes(), b"unchanged previous profile")
+        self.check(self.managed("status"))
+
+    def test_exact_installed_row_witness_import_uses_only_verified_payload(self):
+        self.check(self.source("install"))
+        version = self.installed_version()
+        manifest = json.loads((version / "payload.json").read_bytes())
+        target = version / "attachment_row_witness.py"
+        self.assertEqual(manifest[target.name], sha256(target.read_bytes()).hexdigest())
+        self.assertEqual(target.read_bytes(), (ROOT / target.name).read_bytes())
+        # Import strictly from the verified installed release, with no
+        # checkout, ambient Python startup hook, provider or open workspace.
+        code = """import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+import attachment_row_witness as witness
+for name in ('attachment_row_witness', 'attachment_typed_field',
+             'attachment_typed_sources', 'literal_fields'):
+    assert Path(sys.modules[name].__file__).parent == root
+assert witness.RowWitnessPlan.parse('请逐份核对这两份附件中「姓名」为「甲」的「金额」原文值') is not None
+"""
+        self.check(command((sys.executable, "-IBS", "-c", code, version), self.home))
+        self.check(self.managed("status"))
+        self.assertFalse(self.db.exists())
+
     def test_update_refuses_older_entry_capacity_without_touching_program_or_data(self):
         if len(FILES) <= 96:
             self.skipTest("the full Linux payload exceeds the historical manager limit")
@@ -1193,12 +1235,12 @@ print("installed-v3-inert-boundary")
         text = manager.read_text()
         # Synthetic old-format manager with the former 96-file cap and no
         # capacity declaration. Its own installed payload fits that cap.
-        text = text.replace("MAX_RELEASE_FILES = 112\n", "").replace("MAX_RELEASE_FILES", "96")
+        text = text.replace("MAX_RELEASE_FILES = 113\n", "").replace("MAX_RELEASE_FILES", "96")
         text = text.replace("    ordinary_history_archive ordinary_history_snapshot\n", "")
         text = text.replace("    ordinary_native_text_entry ordinary_native_text_owner\n", "")
         text = text.replace("    native_attachment_review ordinary_attachment_model_entry attachment_model_workbench\n"
             "    attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence\n"
-            "    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field\n"
+            "    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field attachment_row_witness\n"
             "    desktop_local_model_dialog desktop_local_model_probe\n", "    native_attachment_review\n")
         manager.write_text(text)
         self.db.write_bytes(b"untouched legacy profile")

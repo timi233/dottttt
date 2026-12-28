@@ -19,7 +19,7 @@ MARKER = b"Dottttt user source distribution lock v1\n"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PAYLOAD = 8 * 1024 * 1024
 MAX_RELEASES = 32
-MAX_RELEASE_FILES = 112
+MAX_RELEASE_FILES = 113
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,79}\.(?:py|html|css|mjs)\Z")
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -35,7 +35,7 @@ MODULES = """
     ordinary_native_text_entry ordinary_native_text_owner
     native_attachment_review ordinary_attachment_model_entry attachment_model_workbench
     attachment_model_transport attachment_model_owner attachment_model_projection openqa_physical_evidence
-    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field
+    attachment_office_sources attachment_typed_sources attachment_typed_projection attachment_typed_field attachment_row_witness
     desktop_local_model_dialog desktop_local_model_probe
     approved_action assistant_api assistant_desktop assistant_proposal assistant_store
     attachment_answer_verifier attachment_chronology attachment_evidence_packet attachment_mentions
