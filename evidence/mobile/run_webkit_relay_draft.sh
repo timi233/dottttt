@@ -31,7 +31,10 @@ case "${1:-relay-draft}" in
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
+  mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
+  workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
+  memory-duplicate-cards) module=evidence.browser.check_memory_duplicate_cards_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
   followup-completion-plan) module=evidence.browser.check_followup_completion_plan_webkit ;;
@@ -44,6 +47,7 @@ case "${1:-relay-draft}" in
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-row-times) module=evidence.browser.check_reminder_row_times_webkit ;;
+  reminder-form-error) module=evidence.browser.check_reminder_form_error_webkit ;;
   next-reminder-jump) module=evidence.browser.check_next_reminder_jump_webkit ;;
   next-reminder) module=evidence.browser.check_next_reminder_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
@@ -91,6 +95,7 @@ case "${1:-relay-draft}" in
   relation-followup-chat) module=evidence.browser.check_relation_followup_webkit ;;
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   chat-file-drop) module=evidence.browser.check_chat_file_drop_webkit ;;
+  staged-file-labels) module=evidence.browser.check_staged_file_labels_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;

@@ -210,7 +210,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
 <p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required aria-describedby="remTextError" placeholder="例如：准备周报"><small id="remTextError" role="status" hidden></small><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required aria-describedby="zone remTimeError"><small id="remTimeError" role="status" hidden></small><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
@@ -1544,7 +1544,11 @@ function renderChatFiles(){
  listing.replaceChildren();
  for(const [i,file] of files.entries()){
   const li=tag('li',null);
-  li.append(tag('span',file.name));
+  // Names can repeat within a batch. Use only the staged File's metadata,
+  // not its path or contents, to let the user distinguish originals.
+  const info=tag('span',file.name),meta=tag('small','附件 '+(i+1)+' · '+file.size+' 字节','meta');
+  meta.id='chatStagedFileMeta'+(i+1);
+  info.append(tag('br'),meta);li.append(info);
   if(!locked){
    const remove=btn('移除',()=>{
     if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
@@ -1555,7 +1559,8 @@ function renderChatFiles(){
     $('sendStatus').textContent='Ctrl / ⌘ + Enter 发送';
     renderChatFiles();$('chatAddFiles').focus({preventScroll:true});
    });
-   remove.setAttribute('aria-label','移除附件 '+(i+1)+'：'+file.name);li.append(remove);
+   remove.setAttribute('aria-label','移除附件 '+(i+1)+'：'+file.name);
+   remove.setAttribute('aria-describedby',meta.id);li.append(remove);
   }
   listing.append(li);
  }
@@ -4138,7 +4143,8 @@ let memoryCards=new Map();
 function makeMemoryCard(r,epoch,pendingCreate){
  const li=tag('li',null,'record'),old=textOf(r),id=r.id;
  if(isTaskId(id)){li.dataset.memoryId=id;li.tabIndex=-1}
- li.append(tag('p',old));const actions=tag('div',null,'line');li.append(actions);
+ const origin=tag('small',null,'wrap');origin.dataset.memoryOrigin='';origin.hidden=true;
+ li.append(tag('p',old),origin);const actions=tag('div',null,'line');li.append(actions);
  if(pendingCreate){
   actions.append(tag('small','保存回执待核对 · 以上为当前记录；先核对或明确停止核对再编辑、删除。'));return li;
  }
@@ -4159,11 +4165,26 @@ function makeMemoryCard(r,epoch,pendingCreate){
 function drawMemoryList(){
  const field=$('memFilter'),q=field.value.trim().toLowerCase(),list=$('memory'),rows=state.memory,
   focus=list.contains(document.activeElement)?document.activeElement:null,epoch=state.memory_create_epoch;
+ // Identical bodies can be independent records. Compute labels from the
+ // current overview only, never from a filtered position or a second read.
+ const totals=new Map(),seen=new Map();
+ for(const r of rows)totals.set(r.text,(totals.get(r.text)||0)+1);
  const cards=new Map();
  for(const r of rows){
   if(q&&!r.text.toLowerCase().includes(q))continue;
   const pendingCreate=memoryPointer?.id===r.id,key=JSON.stringify([epoch,r.id,r.text,r.created_at,pendingCreate]);
-  cards.set(key,memoryCards.get(key)||makeMemoryCard(r,epoch,pendingCreate));
+  const card=memoryCards.get(key)||makeMemoryCard(r,epoch,pendingCreate),origin=card.querySelector('[data-memory-origin]'),
+   total=totals.get(r.text);
+  if(total>1){
+   // Rows are newest first; number from the oldest, so an incoming copy
+   // doesn't change an existing card's number. Never show the internal ID.
+   const index=seen.get(r.text)||0,clock=localPlanClock(r.created_at);
+   seen.set(r.text,index+1);
+   const label='同文记忆 '+(total-index)+' / '+total+' · '+(clock?'保存于 '+clock.slice(0,19)+' UTC'+clock.slice(-6):'保存时间待核对');
+   if(origin.textContent!==label)origin.textContent=label;
+   origin.hidden=false;
+  }else{origin.hidden=true;if(origin.textContent)origin.textContent=''}
+  cards.set(key,card);
  }
  const count=q?'匹配 '+cards.size+' / '+rows.length+' 条':'';
  if($('memFilterCount').textContent!==count)$('memFilterCount').textContent=count;
@@ -5095,10 +5116,23 @@ $('followupForm').onsubmit=e=>{e.preventDefault();
  if(!payload||payload.due_at!==null&&Date.parse(payload.due_at)<=Date.now()){say('请填写事项、下一步，并在需要提醒时选择未来的明确本地时间；夏令时重复或不存在的时刻请换一个时间。');return}
  void followupOperation(e.currentTarget,payload,false)};
 
+// Keep a rejected one-off reminder editable where the person is working.
+function reminderFormError(field,message=''){
+ const input=$(field),help=$(field+'Error');
+ help.textContent=message;help.hidden=!message;
+ if(message){input.setAttribute('aria-invalid','true');input.focus()}
+ else input.removeAttribute('aria-invalid');
+}
+for(const field of ['remText','remTime'])$(field).addEventListener('input',()=>reminderFormError(field));
 $('remForm').onsubmit=e=>{e.preventDefault();
  if(reminderPointer){say('先只读核对原创建编号，不要重复提交。未创建新提醒。');return}
  const payload=reminderPayload();
- if(!payload||Date.parse(payload.due_at)<=Date.now()){say('请填写提醒内容，并选择未来的明确本地时间；夏令时重复或不存在的时刻请换一个时间。');return}
+ if(!payload||Date.parse(payload.due_at)<=Date.now()){
+  const text=$('remText').value.trim();
+  if(!text||text.length>1000||text.includes('\0'))reminderFormError('remText','请填写有效的提醒内容（最多 1000 字），不能只有空格。');
+  else reminderFormError('remTime',payload?'请选择未来的本地时间。':'请选择明确的本地时间；夏令时重复或不存在的时刻请换一个时间。');
+  return
+ }
  void reminderOperation(e.currentTarget,payload,false)};
 
 try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}

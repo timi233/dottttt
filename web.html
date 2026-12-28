@@ -51,12 +51,16 @@
  #attachToChat{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:4px 10px}
  #picker{min-height:44px;max-width:100%;font-size:16px}
  #picker::file-selector-button{min-height:42px}
+ #detailHeading{scroll-margin-top:.5rem}
  #prompt,#count{font-size:16px}
 }
+.task-find input{flex:1 1 10rem;min-width:0;max-width:100%;padding:7px;border:1px solid #98b1a5;border-radius:7px;color:inherit}#taskFindStatus:empty{display:none}
 </style></head>
 <body><header><div><h1>小蛙 · 本地任务工作台</h1><span class="badge" id="modeBadge">仅限本机</span><a href="/assistant" id="mobileAssistantLink">返回对话</a></div></header>
 <main><aside><div class="bar"><h2 id="taskRecordsHeading" tabindex="-1">任务记录</h2><button type="button" id="new" class="secondary">＋ 新任务</button></div>
-<p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><ul id="list" class="tasks"></ul></aside>
+<p class="muted"><a href="/assistant">返回个人助理</a>；选择任务可继续添加附件或查看结果，最近 100 条。</p><label for="taskFind">查找已载入的任务</label>
+<div class="bar task-find"><input id="taskFind" type="search" maxlength="128" autocomplete="off" placeholder="任务要求、状态或编号" aria-controls="list"><button id="taskFindClear" type="button" class="secondary" hidden>清除筛选</button></div>
+<p id="taskFindStatus" class="muted" role="status" aria-live="polite"></p><ul id="list" class="tasks"></ul></aside>
 <article><section id="compose"><h2>新建一个任务</h2><p class="muted">同一批文件可分次添加。</p>
 <details><summary>只想从附件里找原文字段？</summary><p class="muted">输入「查原文字段：负责人、截止日期」，支持 TXT、LOG 和只含普通字段行的 MD。逐行核对确切的“字段：值”；同值合并，冲突时给出两处文件名和行号。多处匹配不猜，不调用模型。</p>
 <p class="muted">每行都是“字段：值”时，也可以直接问“附件里负责人、截止日期分别是什么？请注明出处。”字段名含空格或“和”时，用「」括起来。字段查询只列原文；要比较日期或版本号，请用下方的日期与版本例句。开放式问题若不能核实，不会给出结论；仍可以打开原文。</p>
@@ -96,7 +100,7 @@
 <button type="button" class="secondary" id="useWord" aria-describedby="wordSample">填入 Word 核对例句</button></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
-<section id="detail" hidden><div class="bar"><h2>当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
+<section id="detail" aria-labelledby="detailHeading" hidden><div class="bar"><h2 id="detailHeading" tabindex="-1">当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
 <p><a id="wordCheckOrigin" hidden>查看原任务</a></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
@@ -738,15 +742,40 @@ function drawXlsxCitations(task,withheld){
 function drawTaskList(){
  const list=el('list'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const existing=new Map(Array.from(list.children,row=>[row.dataset.taskId,row]));
- let cursor=list.firstElementChild;
- for(const t of items){
+ // Only filter the rows already loaded by this page. Use the same disambiguators
+ // before and after filtering so selecting a narrower view never renames a task.
+ const query=el('taskFind').value.normalize('NFKC').toLowerCase().trim();
+ const words=query?query.split(/\s+/):[];
+ const groups=new Map(),suffixes=new Map();
+ const rows=items.map(t=>{
+  const state=taskResultLabel(t),title=Array.from(t.instruction),head=title.slice(0,36).join(''),
+        key=state+' · '+head,suffix=t.batch_id.slice(-8);
+  groups.set(key,(groups.get(key)||0)+1);suffixes.set(suffix,(suffixes.get(suffix)||0)+1);
+  return {t,state,title,key,suffix};
+ });
+ let cursor=list.firstElementChild,matches=0;
+ for(const {t,state,title,key,suffix} of rows){
+  if(words.length){const haystack=(t.instruction+' '+state+' #'+t.batch_id+' #'+suffix).normalize('NFKC').toLowerCase();
+   if(!words.every(w=>haystack.includes(w)))continue;}
+  matches++;
   const id=t.batch_id;let row=existing.get(id);
   if(!row){
    row=document.createElement('li');row.dataset.taskId=id;
    const button=document.createElement('button');button.type='button';
-   button.onclick=()=>{selected=id;clearUploadSelection();notice('');draw()};row.append(button);
+   button.onclick=()=>{
+    selected=id;clearUploadSelection();notice('');draw();
+    // Below 700px the records sit after the detail, often many screens below it.
+    // Only explicit record activation navigates; background draws never move focus.
+    if(matchMedia('(max-width:700px)').matches&&!el('detail').hidden){
+     const heading=el('detailHeading');heading.focus({preventScroll:true});
+     heading.scrollIntoView({block:'start',inline:'nearest'});
+    }
+   };row.append(button);
   }
-  const button=row.firstElementChild,label=taskResultLabel(t)+' · '+t.instruction.slice(0,36);
+  const disambiguate=groups.get(key)>1;
+  const label=key+(title.length>36?'…'+(disambiguate?title.slice(Math.max(36,title.length-16)).join(''):''):'')
+    +(disambiguate?' · #'+(suffixes.get(suffix)===1?suffix:t.batch_id):'');
+  const button=row.firstElementChild;
   button.setAttribute('aria-current',String(selected===id));button.disabled=busy;
   if(button.textContent!==label)button.textContent=label;
   if(row!==cursor)list.insertBefore(row,cursor);
@@ -754,12 +783,19 @@ function drawTaskList(){
  }
  while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
  if(!items.length)line(list,'还没有任务。');
+ const message=words.length?'当前已载入 '+items.length+' 条，匹配 '+matches+' 条。':'';
+ if(el('taskFindStatus').textContent!==message)el('taskFindStatus').textContent=message;
+ el('taskFindClear').hidden=!el('taskFind').value;
  if(focused&&!busy){
   if(!list.contains(focused)){
-   el('new').focus();notice('这条任务已不在最近的记录中。');
+   if(words.length){el('taskFind').focus();}else{el('new').focus();notice('这条任务已不在最近的记录中。');}
   }else if(document.activeElement!==focused)focused.focus({preventScroll:true});
  }
 }
+el('taskFind').addEventListener('input',drawTaskList);
+function clearTaskFind(){el('taskFind').value='';drawTaskList();el('taskFind').focus();}
+el('taskFindClear').addEventListener('click',clearTaskFind);
+el('taskFind').addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing&&el('taskFind').value){e.preventDefault();clearTaskFind();}});
 function chronologyFormatExample(task){
  // Only the exact Workbench task's validated presentation cue, never rendered prose.
  if(task?.state!=='complete'||task.result?.mode!=='literal-fields')return '';
@@ -988,7 +1024,8 @@ async function action(fn){
 el('new').onclick=()=>{selected=null;clearUploadSelection();notice('');draw();el('prompt').focus()};
 el('reviewTaskRecords').onclick=()=>{
  if(!createReceiptUnknown||busy)return;
- el('taskRecordsHeading').focus();
+ // A deliberate receipt review must show every loaded record, not the old filter.
+ el('taskFind').value='';drawTaskList();el('taskRecordsHeading').focus();
  refresh().catch(error=>notice('无法连接本机服务：'+error.message));
 };
 el('create').onclick=()=>action(async()=>{

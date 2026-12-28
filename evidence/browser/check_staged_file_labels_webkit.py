@@ -1,0 +1,51 @@
+"""Synthetic pre-send metadata for otherwise indistinguishable staged files."""
+from unittest import TestCase, main
+from unittest.mock import patch
+
+from assistant_desktop import BASE
+from evidence.browser.check_inline_evidence_refresh_webkit import InlineEvidenceRefresh as Harness
+from evidence.browser.check_mixed_field_composer_webkit import MixedFieldComposer
+from evidence.browser.measure_offline_first_turn_webkit import private_display
+from test_attachment_typed_field import src
+
+
+class StagedFileLabels(TestCase):
+    setUp = Harness.setUp
+    choose = Harness.choose
+    poll = Harness.poll
+    observe = Harness.observe
+    pick = MixedFieldComposer.pick
+
+    def test_distinguish_and_remove_the_larger_same_name_original_before_sending(self):
+        model = self.enterContext(patch("server.ask_model", side_effect=AssertionError("offline only")))
+        a = self.api.request(BASE+"/threads", {"title": "核对三份文件"})["id"]
+        self.poll(); self.choose(a)
+        # The first pair round to the same KiB. The third is a valid empty text file.
+        items = [src("同名.txt", b"a"*2047), src("同名.txt", b"b"*2048), src("空白.txt", b"")]
+        with self.observe() as traffic:
+            self.b.act("window.reads=0;for(const k of ['text','arrayBuffer','stream','slice']){"
+                       "const f=Blob.prototype[k];if(f)Blob.prototype[k]=function(...a){window.reads++;return f.apply(this,a)}};"
+                       "$('prompt').value='我还在写';$('prompt').dispatchEvent(new Event('input',{bubbles:true}))")
+            self.pick(items)
+            self.b.expect("$('chatFiles').children.length===3", "three local originals were not staged")
+            self.b.act("window.cards=()=>Array.from($('chatFiles').children);window.originals=chatFileDraft().files.slice()")
+            self.b.expect("cards().every((el,i)=>el.innerText.includes('附件 '+(i+1)+' · '+[2047,2048,0][i]+' 字节')"
+                          "&&el.innerText.includes(['同名.txt','同名.txt','空白.txt'][i]))",
+                          "same-name staged files cannot be distinguished by their exact byte counts")
+            self.b.expect("cards().every((el,i)=>document.getElementById(el.querySelector('button').getAttribute('aria-describedby'))"
+                          "?.textContent==='附件 '+(i+1)+' · '+[2047,2048,0][i]+' 字节')",
+                          "the remove control did not describe the corresponding file metadata")
+            self.b.act("cards().find(el=>el.innerText.includes('2048 字节')).querySelector('button').click()")
+            self.b.expect("cards().length===2&&cards()[0].innerText.includes('附件 1 · 2047 字节')"
+                          "&&cards()[1].innerText.includes('附件 2 · 0 字节')"
+                          "&&chatFileDraft().files[0]===originals[0]&&chatFileDraft().files[1]===originals[2]"
+                          "&&$('prompt').value==='我还在写'&&document.activeElement===$('chatAddFiles')&&window.reads===0",
+                          "removing by visible size altered the wrong original, draft, focus, or file contents")
+            self.assertEqual(self.api.request(BASE+"/threads/"+a+"/task-links")["tasks"], [])
+            self.assertFalse(any(m=="POST" for m,_,_ in traffic))
+        model.assert_not_called()
+
+
+if __name__ == "__main__":
+    private_display()
+    main(module=__name__, defaultTest="StagedFileLabels", verbosity=2)

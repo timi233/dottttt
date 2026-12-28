@@ -99,6 +99,68 @@ class ChatListContinuity(unittest.TestCase):
             return False
         native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
 
+    def test_multiline_draft_selection_and_caret_survive_same_title_sidebar(self):
+        a, b = self.ids[35:37]
+        first, second = "草稿甲\n改写本词\n结尾", "草稿乙\n中间"
+        posts, stage = [], 0
+        real_request = AssistantAPI.request
+
+        def observe(client, path, data=None, **kwargs):
+            if data is not None:
+                posts.append(path)
+            return real_request(client, path, data, **kwargs)
+
+        def driver(app):
+            nonlocal stage
+            if not app.snapshot or app.active:
+                return False
+            editor = app.compose
+            if stage == 0:
+                self.click_row(app, 35)
+            elif stage == 1:
+                self.assertEqual(app.chat_id, a)
+                editor.focus_force()
+                editor.insert("1.0", first)
+                editor.mark_set("insert", "2.2")
+                editor.event_generate("<Shift-Right>")
+                editor.event_generate("<Shift-Right>")
+                self.assertEqual(editor.get("sel.first", "sel.last"), "本词")
+                self.click_row(app, 36)
+            elif stage == 2:
+                self.assertEqual(app.chat_id, b)
+                self.assertFalse(editor.tag_ranges("sel"))
+                editor.focus_force()
+                editor.insert("1.0", second)
+                editor.mark_set("insert", "2.1")
+                self.click_row(app, 35)
+            elif stage == 3:
+                self.assertEqual(app.chat_id, a)
+                editor.focus_force()
+                self.assertEqual(editor.get("1.0", "end-1c"), first)
+                self.assertEqual(tuple(map(str, editor.tag_ranges("sel"))), ("2.2", "2.4"))
+                editor.event_generate("<Shift-Left>")
+                self.assertEqual(editor.get("sel.first", "sel.last"), "本")
+                editor.event_generate("<Shift-Right>")
+                editor.event_generate("<KeyPress-x>")
+                self.assertEqual(editor.get("1.0", "end-1c"), "草稿甲\n改写x\n结尾")
+                self.click_row(app, 36)
+            else:
+                self.assertEqual(app.chat_id, b)
+                editor.focus_force()
+                self.assertFalse(editor.tag_ranges("sel"))
+                editor.event_generate("<KeyPress-y>")
+                self.assertEqual(editor.get("1.0", "end-1c"), "草稿乙\n中y间")
+                self.assertEqual(posts, [])
+                for identifier in (a, b):
+                    messages = app.api.request(BASE + "/threads/" + identifier)["messages"]
+                    self.assertEqual([m["text"] for m in messages], [f"记录 {identifier}"])
+                return True
+            stage += 1
+            return False
+
+        with patch.object(AssistantAPI, "request", observe):
+            native.OrdinaryMemoryNative().run_app(self.db, driver, discard_verified_text=True)
+
     def test_undo_is_local_to_the_visible_chat_draft(self):
         step = 0
         a, b = self.ids[35:37]

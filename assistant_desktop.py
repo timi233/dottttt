@@ -2056,6 +2056,7 @@ class AssistantWindow:
         self._confirmed_followup_creates = {}
         self.thread_rows = []
         self.typed = {}
+        self._draft_positions = {}  # window-local Tk indices only, no additional draft text
         self.panels = {}
         self.last_alerts = None
         self._alert_revision = 0
@@ -5538,6 +5539,20 @@ class AssistantWindow:
             self.attachment_resume_rows.pop(identifier, None)
             self._paint_attachment_history((), "hidden")
         self.typed[self.chat_id] = self.compose.get("1.0", "end-1c")
+        epoch = self.snapshot.get("memory_create_epoch")
+        if (changed_chat and self.chat_id and self.typed[self.chat_id] and self._intro_snapshot_ok
+                and _history_identity(epoch) and not self.attachment_drafts.get(self.chat_id)
+                and self.chat_id not in self.attachment_pending):
+            # A selection has an active caret and a fixed end for Shift-arrow.
+            # Store only widget positions for this ordinary parked input.
+            selected = tuple(map(str, self.compose.tag_ranges("sel")))
+            caret = self.compose.index("insert")
+            anchor = None
+            if selected and self.compose.tk.call("info", "commands", "::tk::TextAnchor"):
+                mark = self.compose.tk.call("::tk::TextAnchor", self.compose)
+                if str(mark) in self.compose.mark_names():
+                    anchor = (mark, self.compose.index(mark))
+            self._draft_positions[self.chat_id] = (epoch, caret, selected, anchor)
         self.chat_id = identifier
         self.compose.configure(state="normal")
         self.chat_proposals, self.proposal_index = [], 0
@@ -5546,8 +5561,18 @@ class AssistantWindow:
         self.render_chat_proposal()
         if changed_chat:
             self.compose.delete("1.0", "end")
-            self.compose.insert("1.0", (self.typed.pop(None, "") if unbound else
-                                         self.typed.get(identifier, "")))
+            draft = self.typed.pop(None, "") if unbound else self.typed.get(identifier, "")
+            self.compose.insert("1.0", draft)
+            position = self._draft_positions.pop(identifier, None)
+            if (draft and position and self._intro_snapshot_ok and position[0] == epoch
+                    and not self.attachment_drafts.get(identifier) and identifier not in self.attachment_pending):
+                _, caret, selected, anchor = position
+                self.compose.mark_set("insert", caret)
+                if len(selected) == 2:
+                    self.compose.tag_add("sel", *selected)
+                    if anchor:
+                        self.compose.mark_set(*anchor)
+                self.compose.see("insert")
             # The widget is reused for every conversation. Its undo/redo
             # stack includes programmatic deletes/inserts; retaining it lets
             # Ctrl+Z reveal another conversation's unsent draft here.
