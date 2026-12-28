@@ -1237,6 +1237,69 @@ def _completed_followup_receipt(target, receipt):
         return False
 
 
+def _reminder_notice_candidate(row):
+    # Ordinary one-time, recurring occurrence and conversation/follow-up
+    # reminder notices share this local row. Task/other notices do not.
+    return (isinstance(row, dict) and "reminder_id" in row
+            and not any(key in row for key in ("task_id", "kind", "rule_id")))
+
+
+def _verified_notice_times(snapshot):
+    """Read-only clock presentation from exact existing notification/plan rows."""
+    if not _history_identity(snapshot.get("memory_create_epoch")):
+        return {}
+    alerts, reminders = (snapshot.get(key) for key in ("alerts", "reminders"))
+    if not all(isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+               for rows in (alerts, reminders)):
+        return {}
+    def unique(rows, key):
+        result = {}
+        for row in rows:
+            ident = row.get(key)
+            if _history_identity(ident):
+                result[ident] = None if ident in result else row
+        return result
+    by_id, by_reminder, plans = unique(alerts, "id"), unique(alerts, "reminder_id"), unique(reminders, "id")
+
+    def canonical(value):
+        try:
+            if isinstance(value, str) and value.endswith("+00:00"):
+                stamp = datetime.fromisoformat(value)
+                if stamp.isoformat(timespec="microseconds") == value:
+                    return stamp
+        except ValueError:
+            pass
+        return None
+
+    clocks = {}
+    base = {"id", "reminder_id", "text", "due_at", "created_at", "state"}
+    for ident, row in by_id.items():
+        if (not _reminder_notice_candidate(row) or row.get("state") != "unread"
+                or (set(row) != base and set(row) != base | {"thread_id", "message_id"})
+                or any(not _history_identity(row[key]) for key in ("thread_id", "message_id") if key in row)):
+            continue
+        rid = row["reminder_id"]
+        if not _history_identity(rid) or by_reminder.get(rid) is not row:
+            continue
+        plan = plans.get(rid)
+        if (plan is None or set(plan) != {"id", "text", "due_at", "created_at", "state", "cancelled_at"}
+                or plan["state"] != "fired" or plan["cancelled_at"] is not None
+                or not isinstance(row["text"], str) or plan["text"] != row["text"]
+                or plan["due_at"] != row["due_at"]):
+            continue
+        planned, recorded, created = (canonical(value) for value in
+                                      (row["due_at"], row["created_at"], plan["created_at"]))
+        if planned is None or recorded is None or created is None or recorded < max(planned, created):
+            continue
+        due_local, due_utc = reminder_plan_clock(row["due_at"])
+        notice_local, notice_utc = reminder_plan_clock(row["created_at"])
+        if "时间无法核对" in (due_local, due_utc, notice_local, notice_utc):
+            continue
+        clocks[ident] = ("晚于原计划" if recorded > planned else "与原计划同一时刻",
+                         due_local, notice_local, due_utc, notice_utc)
+    return clocks
+
+
 def _alert_source(row, followups, reminders=()):
     """Only link existing local records, never guess by caption or list order."""
     if not row or row.get("state") != "unread":
@@ -4486,6 +4549,7 @@ class AssistantWindow:
                        and (previous == "" or all(row_id(r) != previous for r in self.snapshot.get("memory", ()))))
         choice = None if (searching or hold_memory or (key == "alerts" and previous is not None)
                           or (key in ("followups", "drafts", "actions", "reminders") and previous == "")) else 0
+        notice_times = _verified_notice_times(self.snapshot) if key == "alerts" else {}
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -4495,6 +4559,9 @@ class AssistantWindow:
             if key == "drafts" and self._unverified_draft_decision(r) is not None:
                 state = "决定待核对"
             prefix = (reminder_plan_clock(r.get("due_at"))[0] + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
+            if key == "alerts" and _reminder_notice_candidate(r):
+                clock = notice_times.get(row_id(r))
+                prefix = ("计划 " + clock[1][:16] + " · " + clock[0]) if clock else "提醒时间待核对"
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
@@ -4559,6 +4626,16 @@ class AssistantWindow:
             elif waiting_reminder and self.snapshot.get("reminders"):
                 value = "本机提醒服务已变化，请重新选择计划。"
         if key == "alerts":
+            if _reminder_notice_candidate(row):
+                clock = _verified_notice_times(self.snapshot).get(row_id(row))
+                if clock is None:
+                    value += "\n\n提醒时间待核对。"
+                else:
+                    status, due_local, record_local, due_utc, record_utc = clock
+                    value += (f"\n\n通知记录：{status}\n原计划时间（本机）：{due_local}"
+                              f"\n通知记录时间（本机）：{record_local}"
+                              f"\n原计划 UTC：{due_utc}\n通知记录 UTC：{record_utc}"
+                              "\n仅为本机通知记录，不代表送达、已读或事项完成。")
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
             jump = self._notice_plan_jump
             if jump and (not row or _notice_plan_binding(self.snapshot, row_id(row)) != jump[1]):

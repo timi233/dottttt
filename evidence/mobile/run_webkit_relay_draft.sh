@@ -43,6 +43,7 @@ case "${1:-relay-draft}" in
   alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
   alert-history-generation) module=evidence.browser.check_alert_history_generation_webkit ;;
   due-notification-epoch) module=evidence.browser.check_due_notification_epoch_webkit ;;
+  late-notice-clock) module=evidence.browser.check_late_notice_clock_webkit ;;
   alert-plan-epoch) module=evidence.browser.check_alert_plan_epoch_webkit ;;
   first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;

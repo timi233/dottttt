@@ -506,11 +506,12 @@ class TextPresenter(unittest.TestCase):
                      "prior expired selector never opens a new editor")
             b.act("window.fetch=oldFetch")
             b.activate("#text-permit")
-            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&"
-                     "document.querySelector('#text-send').disabled",
+            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&!entry.isConnected&&"
+                     "!document.querySelector('#text-draft').value&&document.querySelector('#text-send').disabled",
                      "fresh, different selector may display blank new editor")
             self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[])
-            b.act("entry.value="+json.dumps(fresh_text)+";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.act("window.entry=document.querySelector('#text-draft');entry.value="+json.dumps(fresh_text)+
+                  ";entry.dispatchEvent(new Event('input',{bubbles:true}))")
             b.expect("!document.querySelector('#text-send').disabled","new typed text ready")
             self.synthetic.finish.set()
             b.activate("#text-send")
@@ -644,11 +645,13 @@ class TextPresenter(unittest.TestCase):
             b.expect("!document.querySelector('#text-permit').hidden&&!document.querySelector('#text-permit').disabled",
                      "independent scope check after explicit next")
             b.activate("#text-permit")
-            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&"+
-                     "document.querySelector('#text-send').disabled","blank, separately permitted new editor")
+            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&!entry.isConnected&&"+
+                     "!document.querySelector('#text-draft').value&&document.querySelector('#text-send').disabled",
+                     "blank, separately permitted new editor")
             self.assertEqual([route for route,_ in calls()[len(before):]],[ENROLLED_BOOTSTRAP_ROUTE,REPLY_ROUTE])
             self.assertEqual(len(self.synthetic.requests),1)
-            b.act("entry.value="+json.dumps(second_text)+";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.act("window.entry=document.querySelector('#text-draft');entry.value="+json.dumps(second_text)+
+                  ";entry.dispatchEvent(new Event('input',{bubbles:true}))")
             b.expect("!document.querySelector('#text-send').disabled","second message newly entered")
             self.synthetic.begin.clear()
             b.activate("#text-send")
@@ -675,6 +678,106 @@ class TextPresenter(unittest.TestCase):
 
     def test_background_unread_reply_keeps_previous_operation_read_only(self):
         self.return_after_background(verified=False)
+
+    def test_unsent_background_editor_retires_ime_lifetime_under_fresh_permission(self):
+        # Actual enrolled loopback mTLS and GTK visibility. Synthetic IME
+        # callback events deliberately target the previous native DOM node;
+        # this tests node lifetime, not acceptance of an actual phone IME.
+        from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE
+        from test_mobile_enrolled_text import _ANSWER
+        old_text="旧合成草稿，不得在新许可中恢复"
+        fresh_text="新许可下独立输入的合成消息"
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock:seen.append((request["raw_target"],json.loads(request["body"])))
+            return original(**request)
+        def calls():
+            with lock:return list(seen)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","reviewed actual enrolled page")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","actual comparison")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-text').hidden","paired")
+            self.wall[0]=int(__import__('time').time())
+            first=self.select(duration=90)
+            permit=self.channel.allow_send(first,confirmed=True);self.assertIsNotNone(permit)
+            b.activate("#check-scope");b.expect("!document.querySelector('#text-permit').disabled","first share")
+            b.activate("#text-permit");b.expect("!document.querySelector('#text-composer').hidden","first editor")
+            b.act("window.oldEditor=document.querySelector('#text-draft');oldEditor.value="+json.dumps(old_text)+
+                  ";oldEditor.dispatchEvent(new Event('input',{bubbles:true}));"
+                  "oldEditor.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));"
+                  "oldEditor.value+='候选';oldEditor.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}))")
+            b.expect("oldEditor.value.includes('候选')&&document.querySelector('#text-send').disabled",
+                     "old uncommitted IME candidate never sent")
+            before=calls()
+            gtk=CDLL("libgtk-3.so.0")
+            bind(gtk,"gtk_widget_hide",None,c_void_p)(b.window)
+            b.expect("document.hidden&&!oldEditor.value&&document.querySelector('#text-composer').hidden",
+                     "actual background scrubs local old editor")
+            self.assertTrue(self.channel.revoke_send(permit,confirmed=True))
+            self.assertTrue(self.owner.revoke(first,confirmed=True))
+            self.wall[0]=int(__import__('time').time())
+            second=self.select(duration=90)
+            fresh=self.channel.allow_send(second,confirmed=True);self.assertIsNotNone(fresh)
+            self.assertEqual(first.thread,second.thread);self.assertNotEqual(fresh.selector,permit.selector)
+            bind(gtk,"gtk_widget_show_all",None,c_void_p)(b.window)
+            bind(gtk,"gtk_window_present",None,c_void_p)(b.window)
+            b.expect("!document.hidden&&document.querySelector('#text-composer').hidden&&!oldEditor.value",
+                     "foreground does not restore private draft or permit")
+            b.act("window.clearReason=document.querySelector('#text-status').textContent")
+            b.spin(.2);self.assertEqual(calls(),before)
+            self.assertEqual(self.assistant.history(self.selected["id"]),[self.original])
+            self.assertEqual(self.synthetic.requests,[])
+            b.activate("#check-scope")
+            b.expect("!document.querySelector('#text-permit').disabled","fresh explicit scope")
+            b.activate("#text-permit")
+            b.expect("!document.querySelector('#text-composer').hidden&&!document.querySelector('#text-draft').value&&"
+                     "document.querySelector('#text-send').disabled","fresh explicit permit with blank editor")
+            self.assertEqual([r for r,_ in calls()[len(before):]],[ENROLLED_BOOTSTRAP_ROUTE,REPLY_ROUTE])
+            b.act("window.newEditor=document.querySelector('#text-draft');"
+                  "newEditor.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));"
+                  "newEditor.value="+json.dumps(fresh_text)+";newEditor.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}))")
+            b.expect("newEditor.value==="+json.dumps(fresh_text)+"&&document.querySelector('#text-send').disabled",
+                     "new IME composition is live and not sendable")
+            b.act("oldEditor.value="+json.dumps(old_text+"迟到候选")+";"
+                  "oldEditor.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'迟到候选'}));"
+                  "oldEditor.dispatchEvent(new InputEvent('input',{bubbles:true}))")
+            try:
+                b.expect("newEditor.value==="+json.dumps(fresh_text)+"&&document.querySelector('#text-send').disabled",
+                         "old IME callback cannot overwrite or release currently composing new editor")
+            except AssertionError:
+                b.expect("newEditor.value==="+json.dumps(old_text+"迟到候选")+
+                         "&&!document.querySelector('#text-send').disabled",
+                         "old editor callback did not leave the new composition intact")
+                self.fail("retired old preedit entered the fresh authorized editor")
+            b.expect("oldEditor!==newEditor&&!oldEditor.isConnected&&!oldEditor.value&&clearReason.includes('草稿未提交')&&"
+                     "clearReason.includes('已清除')","old lifetime is detached and known-unsent clear is explained")
+            b.act("newEditor.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'消息'}))")
+            b.expect("!document.querySelector('#text-send').disabled&&newEditor.value==="+json.dumps(fresh_text),
+                     "only current composition may enable exact new send")
+            self.synthetic.finish.set()
+            b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').disabled&&!document.querySelector('#text-read').hidden",
+                     "one explicit new send")
+            self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+            self.assertFalse(self.channel._worker.is_alive())
+            self.assertEqual(len(self.synthetic.requests),1)
+            sent=[packet for route,packet in calls() if route==SEND_ROUTE]
+            self.assertEqual(len(sent),1);self.assertEqual(sent[0]["grant"],fresh.selector)
+            self.assertEqual(sent[0]["text"],fresh_text)
+            b.activate("#text-read")
+            b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(_ANSWER),"exact fresh reply")
+            self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],
+                             [self.original["text"],fresh_text,_ANSWER])
+            self.assertEqual([row["text"] for row in self.assistant.history(self.other["id"])],
+                             ["不同会话绝不进入本次文字"])
 
     def test_expired_permit_clears_draft_without_send(self):
         self.exercise(expires=True)

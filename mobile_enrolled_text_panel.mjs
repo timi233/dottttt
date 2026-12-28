@@ -32,10 +32,11 @@ export function createEnrolledTextPanel(config){
   const turn=createEnrolledTextTurn(config);
   if(!turn)return null;
   const scope=turn.scope,$=id=>document.getElementById(id);
-  const box=$('enrolled-text'), permit=$('text-permit'), compose=$('text-composer'),input=$('text-draft');
+  const box=$('enrolled-text'), permit=$('text-permit'), compose=$('text-composer');
+  let input=$('text-draft');
   const send=$('text-send'),read=$('text-read'),status=$('text-status'),answer=$('text-answer'),reply=$('text-reply');
   let job=null, timer=0,limit=null,retired=false,sent=false,invalid=false,composing=false;
-  let repaintScope,again=false,unsentExpired=false,editorGrant=null;
+  let repaintScope,again=false,unsentExpired=false,editorGrant=null,unsentCleared=false,editorActive=false;
   // Keep only local selector fences, never draft/answer text. A bounded
   // lifetime cannot resurrect any expired unsubmitted editor's selector.
   const expiredEditors=new Set(),MAX_EXPIRED_EDITORS=32;
@@ -51,7 +52,8 @@ export function createEnrolledTextPanel(config){
   function cancel(){
     const task=job;job=null;
     if(task){clearTimeout(task.timer);task.abort.abort();}
-    clearTimeout(timer);input.value='';invalid=composing=false;
+    clearTimeout(timer);if(!sent&&input.value)unsentCleared=true;
+    input.value='';invalid=composing=false;
     if(!sent)limit=null;
     turn.suspend();
   }
@@ -76,8 +78,10 @@ export function createEnrolledTextPanel(config){
     permit.hidden=retired||!(v.canProbe||v.phase==='permission_check');
     permit.disabled=blocked||!v.canProbe;
     compose.hidden=!shown||!live||!v.showComposer;
-    input.disabled=compose.hidden;
-    if(compose.hidden){input.value='';invalid=composing=false;}
+    const editing=!compose.hidden;
+    if(editing!==editorActive)replaceInput(editing);
+    input.disabled=!editing;
+    if(!editing){input.value='';invalid=composing=false;}
     else if(!invalid&&!composing&&input.value!==v.draft)input.value=v.draft;
     send.disabled=blocked||compose.hidden||invalid||composing||!v.canSend||input.value!==v.draft;
     read.hidden=!live||!(v.canRead||v.phase==='checking');
@@ -90,6 +94,8 @@ export function createEnrolledTextPanel(config){
       :v.canNext&&!v.reply?'上一条回复此前已收到。原文与回复已清除；可结束这条，待电脑单独允许后继续。'
       :unsentExpired&&['locked','permission_unknown'].includes(v.phase)?
         '本次文字许可已到期，原稿已清除且未提交。请在电脑重新批准，再检查电脑分享。'
+      :unsentCleared&&['locked','permission_unknown'].includes(v.phase)?
+        '本次草稿未提交，已清除。请重新核对电脑分享和文字许可，再输入要发送的文字。'
       :again&&v.phase==='locked'?'上一条已结束。请在电脑撤回上一条的许可、允许下一条，再点「检查电脑分享」。'
       :invalid?'文字过长或包含无效字符，请调整后再发送。':v.message;
     if(status.textContent!==msg)status.textContent=msg;
@@ -130,7 +136,7 @@ export function createEnrolledTextPanel(config){
       }else if(!limit||left()<=0){closeExpired();paint();return;}
       turn.complete(command.ref,got);
       if(kind==='permit'){
-        if(turn.view().showComposer){editorGrant=got.body.grant;unsentExpired=false;}
+        if(turn.view().showComposer){editorGrant=got.body.grant;unsentExpired=unsentCleared=false;}
         else {limit=null;editorGrant=null;}
       }
       paint();
@@ -150,12 +156,31 @@ export function createEnrolledTextPanel(config){
   permit.addEventListener('click',event=>{
     if(ready(event))run(turn.probe({requested:true}),'permit');
   });
-  input.addEventListener('compositionstart',()=>{composing=true;paint();});
-  input.addEventListener('compositionend',()=>{composing=false;invalid=!turn.writeDraft(input.value);paint();});
-  input.addEventListener('input',()=>{
-    if(!composing)invalid=!turn.writeDraft(input.value);
-    paint();
-  });
+  function bindInput(node){
+    const current=()=>{if(node===input&&editorActive&&!compose.hidden)return true;node.value='';return false;};
+    node.addEventListener('compositionstart',()=>{if(current()){composing=true;paint();}});
+    node.addEventListener('compositionend',()=>{
+      if(!current())return;
+      composing=false;invalid=!turn.writeDraft(node.value);paint();
+    });
+    node.addEventListener('input',()=>{
+      if(!current())return;
+      if(!composing)invalid=!turn.writeDraft(node.value);
+      paint();
+    });
+  }
+  function replaceInput(editing){
+    // Each permission's visible editor owns a separate native DOM lifetime.
+    // A delayed IME event targeting a retired node cannot write or unblock
+    // the current editor. Keep no prior text, including uncommitted preedit.
+    const old=input;
+    if(!editing&&!sent&&old.value)unsentCleared=true;
+    old.value='';old.disabled=true;
+    input=old.cloneNode(false);input.value='';input.disabled=!editing;
+    editorActive=editing;invalid=composing=false;
+    old.replaceWith(input);bindInput(input);
+  }
+  bindInput(input);
   send.addEventListener('click',event=>{
     if(ready(event)&&limit&&left()>0&&!invalid&&!composing&&input.value===turn.view().draft)
       run(turn.send({requested:true}),'send');

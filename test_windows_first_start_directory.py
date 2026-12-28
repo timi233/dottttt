@@ -1,5 +1,6 @@
 """Synthetic ordinary first-start ordering. The real desktop server owns only loopback."""
 from contextlib import closing
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import os
@@ -219,6 +220,68 @@ class OrdinaryDirectoryFirstStart(unittest.TestCase):
         self.assertIn("主数据库是空文件", detail)
         self.assertNotIn("找不到主数据库", detail)
         self.assertNotIn(str(self.data), detail)
+
+    def test_positive_short_primary_refuses_before_touching_any_service_lease(self):
+        # Use real SQLite bytes from a closed synthetic fixture. A nonempty
+        # primary shorter than its 100-byte header cannot be a complete copy;
+        # it must not reach even the separate service-lease database.
+        self.gui.side_effect = None  # Observe an unintended successful startup too.
+        fixture = self.vendor.parent / "closed-fixture.sqlite"
+        original = self._make_unrelated_database(fixture)
+        self.assertGreaterEqual(len(original), 100)
+
+        def snapshot(data):
+            return {leaf.name: (sha256(leaf.read_bytes()).hexdigest(), leaf.stat().st_mode,
+                                leaf.stat().st_size, leaf.stat().st_mtime_ns)
+                    for leaf in data.iterdir()}
+
+        for length, with_companions in ((1, False), (99, False), (99, True)):
+            with self.subTest(length=length, with_companions=with_companions):
+                profile = self.vendor.parent / f"short-{length}-{with_companions}"
+                data = profile / "Dottttt" / "data"
+                data.mkdir(parents=True)
+                primary = data / "assistant.sqlite"
+                primary.write_bytes(original[:length])
+                if with_companions:
+                    # Preserve existing ordinary leaves without guessing
+                    # whether this was an interrupted restore or startup.
+                    (data / "assistant.sqlite.service-lock").write_bytes(original)
+                    (data / "assistant.sqlite-wal").write_bytes(b"synthetic partial companion")
+                before = snapshot(data)
+                with socket.socket() as probe:
+                    port = exclusive(probe)
+                self.dialog.reset_mock()
+                with patch.dict(os.environ, {"LOCALAPPDATA": str(profile)}), \
+                     patch.object(launcher, "Backend", wraps=launcher.Backend) as backend:
+                    rc = launcher.main(["--port", str(port)])
+                self.assertEqual(snapshot(data), before, "short primary must not create or change companions")
+                self.assertEqual(rc, 1)
+                backend.assert_not_called()
+                self.gui.assert_not_called()
+                self.dialog.assert_called_once()
+                title, detail = self.dialog.call_args.args
+                self.assertEqual(title, "Dottttt · 本机数据目录不完整")
+                self.assertIn("不足完整 SQLite 头（100 字节）", detail)
+                self.assertIn("未启动服务", detail)
+                self.assertIn("未创建服务锁", detail)
+                self.assertIn("备份整个数据目录", detail)
+                self.assertIn("不要删除锁文件或数据库日志", detail)
+                self.assertNotIn(str(profile), detail)
+        self.assertEqual(fixture.read_bytes(), original)
+
+    def test_full_header_length_is_not_classified_as_definitely_short(self):
+        # Exactly 100 bytes is not evidence of a valid database either.
+        # Leave larger/equal-size content validation to the existing path.
+        self.data.mkdir(parents=True)
+        fixture = self.vendor.parent / "closed-fixture.sqlite"
+        original = self._make_unrelated_database(fixture)
+        primary = self.data / "assistant.sqlite"
+        for length in (100, len(original)):
+            with self.subTest(length=length):
+                primary.write_bytes(original[:length])
+                launcher._check_ordinary_database_companions(self.data)
+                self.assertEqual(set(self.data.iterdir()), {primary})
+                self.assertEqual(primary.read_bytes(), original[:length])
 
     def test_empty_main_with_original_lock_is_preserved_until_explicit_restore(self):
         created = []

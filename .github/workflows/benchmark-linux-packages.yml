@@ -320,6 +320,8 @@ jobs:
               "test_native_view_retirement.NativeViewRetirement": 3,
               "test_native_thread_finder.NativeThreadFinder": 9,
               "test_native_followup_plan_status.NativeFollowupPlanStatus": 1,
+              "test_native_late_notice_clock.NativeLateNoticeClock": 1,
+              "test_native_alert_receipts.NativeAlertReceipt": 2,
               "test_native_reminder_calendar_identity.CalendarIdentity": 1,
               "evidence.desktop.test_native_due_notification_epoch.NativeDueNotificationEpoch": 4,
               "evidence.desktop.test_native_followup_epoch.NativeFollowupEpoch": 4,

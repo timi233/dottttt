@@ -2837,13 +2837,17 @@ function followupPlanLabel(id,index){
  return '关联提醒：'+(plan===null?'未设置提醒':{scheduled:'待触发 · 本机服务须保持运行',
   fired:'已触发 · 不代表通知已读',cancelled:'已撤回 · 不会触发'}[plan.state]);
 }
-function followupPlanClock(stamp){
- if(!reminderTime(stamp))return '原计划时间无法核对';
+function localPlanClock(stamp){
+ if(!reminderTime(stamp))return null;
  const date=new Date(stamp),pad=n=>String(n).padStart(2,'0'),offset=-date.getTimezoneOffset();
- const local=String(date.getFullYear()).padStart(4,'0')+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+
+ if(date.getFullYear()<1||date.getFullYear()>9999)return null;
+ return String(date.getFullYear()).padStart(4,'0')+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+
   pad(date.getHours())+':'+pad(date.getMinutes())+':'+pad(date.getSeconds())+stamp.slice(19,26)+
   (offset<0?'-':'+')+pad(Math.floor(Math.abs(offset)/60))+':'+pad(Math.abs(offset)%60);
- return '原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
+}
+function followupPlanClock(stamp){
+ const local=localPlanClock(stamp);
+ return local===null?'原计划时间无法核对':'原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
 }
 function paintFollowupPlanStatuses(){
  // Update only these status labels on a failed read or during an existing
@@ -3389,18 +3393,48 @@ async function openAlertRecord(notice,target,kind,epoch,generation){
   if(alertRecordCheck===check)alertRecordCheck=null;
  }
 }
+function reminderNoticeCandidate(row){
+ return !!row&&Object.hasOwn(row,'reminder_id')&&!['task_id','kind','rule_id'].some(key=>Object.hasOwn(row,key));
+}
+function indexReminderNoticeTimes(snapshot){
+ if(!isTaskId(snapshot.memory_create_epoch)||!['alerts','reminders'].every(key=>Array.isArray(snapshot[key])&&
+   snapshot[key].every(row=>row&&typeof row==='object'&&!Array.isArray(row))))return new Map();
+ const unique=(rows,key)=>{const result=new Map();for(const row of rows){const id=row[key];if(isTaskId(id))result.set(id,result.has(id)?null:row)}return result};
+ const alerts=unique(snapshot.alerts,'id'),linked=unique(snapshot.alerts,'reminder_id'),plans=unique(snapshot.reminders,'id'),clocks=new Map();
+ for(const [id,row] of alerts){
+  if(!reminderNoticeCandidate(row)||row.state!=='unread'||!isTaskId(row.reminder_id)||linked.get(row.reminder_id)!==row)continue;
+  const keys=Object.keys(row).sort().join(',');
+  if(keys!=='created_at,due_at,id,reminder_id,state,text'&&
+     (keys!=='created_at,due_at,id,message_id,reminder_id,state,text,thread_id'||!isTaskId(row.message_id)||!isTaskId(row.thread_id)))continue;
+  const plan=plans.get(row.reminder_id);
+  if(!plan||Object.keys(plan).sort().join(',')!=='cancelled_at,created_at,due_at,id,state,text'||
+     plan.state!=='fired'||plan.cancelled_at!==null||typeof row.text!=='string'||plan.text!==row.text||plan.due_at!==row.due_at||
+     !reminderTime(plan.created_at)||!reminderTime(row.due_at)||!reminderTime(row.created_at)||
+     row.created_at<row.due_at||row.created_at<plan.created_at)continue;
+  const due=localPlanClock(row.due_at),recorded=localPlanClock(row.created_at);
+  if(due===null||recorded===null)continue;
+  clocks.set(id,'通知记录：'+(row.created_at===row.due_at?'与原计划同一时刻':'晚于原计划')+
+   '\n原计划时间（本机）：'+due+'\n通知记录时间（本机）：'+recorded+
+   '\n原计划 UTC：'+row.due_at.replace('T',' ')+'\n通知记录 UTC：'+row.created_at.replace('T',' ')+
+   '\n仅为本机通知记录，不代表送达、已读或事项完成。');
+ }
+ return clocks;
+}
 function drawAlerts(rows,rule){
  const list=$('alerts'),focused=list.contains(document.activeElement)?document.activeElement:null;
- const epoch=state.memory_create_epoch,generation=reviewGeneration,cards=new Map();
+ const epoch=state.memory_create_epoch,generation=reviewGeneration,cards=new Map(),noticeTimes=indexReminderNoticeTimes(state);
  for(const r of rows){
   const watching=r.kind==='file-watch'&&rule&&rule.rule_id===r.rule_id;
   const followup=alertFollowup(r,state.followups);
   const plan=alertReminderPlan(r,state.reminders,state.followups);
-  const key=JSON.stringify([epoch,r,watching?rule:null,followup?.id??null,plan?.id??null]);
+  const timing=reminderNoticeCandidate(r)?noticeTimes.get(r.id)??'提醒时间待核对。':null;
+  const key=JSON.stringify([epoch,r,watching?rule:null,followup?.id??null,plan?.id??null,timing]);
   let li=alertCards.get(key);
   if(!li){
    li=tag('li',null,'record');
-   li.append(tag('p',textOf(r)));const row=tag('div',null,'line');row.append(tag('time',dt(r.created_at||r.due_at)));
+   li.append(tag('p',textOf(r)));const row=tag('div',null,'line');
+   if(timing===null)row.append(tag('time',dt(r.created_at||r.due_at)));
+   else li.append(tag('p',timing,'mutestatus wrap'));
    if(isTaskId(r.task_id)){
     // This composer keeps drafts in memory. Opening a result must not
     // navigate it away, and the destination does not need an opener.

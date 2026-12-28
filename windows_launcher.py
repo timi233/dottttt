@@ -962,6 +962,13 @@ def _check_ordinary_database_companions(data):
             if primary.st_size == 0:
                 raise incomplete("主数据库是空文件，无法判断是首次启动中断，还是原有数据尚未恢复。")
             require_not_marked_readonly(primary, "主数据库")
+            # The fixed SQLite header needs 100 bytes. A positive but
+            # shorter file cannot be a complete workspace. SQLite can
+            # initialize a tiny file or touch companions before rejecting
+            # it; use only the already observed metadata here.
+            if primary.st_size < 100:
+                raise incomplete("主数据库长度不足完整 SQLite 头（100 字节）。"
+                                 "本次未启动服务，也未创建服务锁或改写数据库。")
         # The service lease itself uses SQLite and may also have companions.
         # Regular files (including a zero-byte lease or live rollback
         # journal) are not damage. Leave their contents and recovery to SQLite.

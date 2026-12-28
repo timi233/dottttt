@@ -65,6 +65,11 @@ class NativeAlertReceipt(TestCase):
                 button, = [b for child in frame.winfo_children() for b in child.winfo_children()
                            if b.winfo_class() == "TButton" and b.cget("text") == "标为已读"]
                 target = app.selected_record("alerts")["id"]
+                # Actual Workbench completion retains its own task notice,
+                # never the new ordinary reminder planned/recorded clocks.
+                detail=app.panels["alerts"][3].get("1.0","end-1c")
+                self.assertNotIn("通知记录：",detail)
+                self.assertNotIn("原计划时间",detail)
                 client.hold = True
                 app.refresh()
                 self.assertTrue(client.saved.wait(4))
