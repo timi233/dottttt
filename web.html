@@ -773,7 +773,12 @@ function drawResult(task,withheld){
  panel.hidden=!visible;
  // Preserve a person's selection for copying citations during an unchanged
  // poll, but retire it if the task, source set, mode or visible text changes.
- if(key!==resultKey||panel.textContent!==text){panel.textContent=text;resultKey=key;}
+ if(key!==resultKey||panel.textContent!==text){
+  panel.textContent=text;resultKey=key;
+  // A newly displayed result starts at its own beginning. An unchanged
+  // refresh never moves the reader away from their current passage.
+  panel.scrollTop=0;
+ }
 }
 const wordCheckPrompt=field=>'逐份查 Word 原文字段：「'+field+'」';
 function updateWordCheckPrompt(){
@@ -995,7 +1000,11 @@ el('create').onclick=()=>action(async()=>{
   if(!instruction.slice('查原文字段：'.length).trim())throw Error('请在冒号后填写至少一个字段名。');
  }
  const expected=noFiles?0:n===''?null:Number(n);
- if(!noFiles&&expected!==null&&(!Number.isInteger(expected)||expected<1||expected>32))throw Error('预计文件数应为 1–32，或留空。');
+ // Number editors expose an unfinished entry (e.g. "-") as value === ''.
+ // Only an intentionally blank field means manual collection.
+ if(!noFiles&&(el('count').validity.badInput||(expected!==null&&(!Number.isInteger(expected)||expected<1||expected>32)))){
+  el('count').focus();throw Error('预计文件数应为 1–32，或留空。');
+ }
  if(createReceiptUnknown&&!confirm('上一次创建可能已保存。继续可能产生重复任务。确定新建一个任务吗？'))return;
  let t;
  try{

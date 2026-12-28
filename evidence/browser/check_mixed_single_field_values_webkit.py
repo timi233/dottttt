@@ -20,13 +20,13 @@ class SingleFieldWeb(TestCase):
     poll = Harness.poll
     observe = Harness.observe
 
-    def submit(self, thread, originals):
+    def submit(self, thread, originals, question=Q):
         self.poll()
         self.choose(thread)
         data = [[name, b64encode(raw).decode()] for name,raw,_ in originals]
         self.b.act("(()=>{const files=new DataTransfer();for(const [n,s] of "+json.dumps(data)+
                    "){files.items.add(new File([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],n))}"
-                   "$('prompt').value="+json.dumps(Q)+";filePickerThread=active;"
+                   "$('prompt').value="+json.dumps(question)+";filePickerThread=active;"
                    "$('chatFilePicker').files=files.files;$('chatFilePicker').dispatchEvent(new Event('change'))})()")
         self.b.expect("$('chatFiles').children.length===3&&!$('send').disabled","three actual originals not staged")
         with self.observe() as calls:
@@ -38,6 +38,29 @@ class SingleFieldWeb(TestCase):
                          [("POST", BASE+"/threads/"+thread+"/attachment-batches", 201)] +
                          [("POST", path+"/files", 200)]*3)
         return path
+
+    def test_registration_receipt_distinguishes_zero_and_partial_field_outcomes(self):
+        from test_native_multifile_receipt import field_status_case
+        from test_attachment_typed_field import src
+        with patch("server.ask_model",side_effect=AssertionError("offline only")) as model:
+            for mode, coverage, expected in (
+                ("no-field","0/1","没有字段完成全批核对"),
+                ("some-fields","1/2","仅部分字段完成全批核对"),
+            ):
+                with self.subTest(mode=mode):
+                    thread=self.api.request(BASE+"/threads",{"title":"普通登记清单"})["id"]
+                    items,question=field_status_case(mode)
+                    path=self.submit(thread,[src(n,raw) for n,raw in items],question)
+                    self.b.expect(RESULT+".textContent.includes("+json.dumps("完整字段 "+coverage)+")","unexpected result")
+                    root="document.querySelector('#linkedTaskList [data-inline-receipt]')"
+                    with self.observe() as traffic:
+                        self.b.act(root+".querySelector('summary').click()")
+                        self.b.expect(root+".open&&"+root+".querySelectorAll('li').length===3","receipt missing")
+                        self.b.expect(root+".innerText.includes("+json.dumps(expected)+")","incorrect verified field disposition")
+                        self.b.expect(json.dumps(["R-72","R-73","R-74","Do-not-show-T72","Do-not-show-W73"])+
+                                      ".every(v=>!"+root+".innerText.includes(v))","metadata exposed content")
+                    self.assertFalse(any(method=="POST" or "/sources/" in url for method,url,_ in traffic))
+            model.assert_not_called()
 
     def test_complete_and_missing_single_field_truthful_visible_card_and_explicit_source(self):
         with patch("server.ask_model",side_effect=AssertionError("offline only")) as model:

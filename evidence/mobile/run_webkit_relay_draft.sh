@@ -27,8 +27,10 @@ case "${1:-relay-draft}" in
   thread-finder) module=evidence.browser.check_thread_finder_webkit ;;
   live-conversation) module=evidence.browser.check_live_conversation_webkit ;;
   history-selection-epoch) module=evidence.browser.check_history_selection_epoch_webkit ;;
+  workbench-create-count) module=evidence.browser.check_workbench_create_count_webkit ;;
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
+  result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
   memory-create-once) module=evidence.browser.check_memory_create_once_webkit ;;
   followup-create-receipt) module=evidence.browser.check_followup_create_receipt_webkit ;;
@@ -42,6 +44,7 @@ case "${1:-relay-draft}" in
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
   reminder-row-times) module=evidence.browser.check_reminder_row_times_webkit ;;
+  next-reminder-jump) module=evidence.browser.check_next_reminder_jump_webkit ;;
   next-reminder) module=evidence.browser.check_next_reminder_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   reminder-cancel-epoch) module=evidence.browser.check_reminder_cancel_epoch_webkit ;;

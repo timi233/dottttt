@@ -62,6 +62,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 #rcRules .rc-rule-history{font-size:.78rem;overflow-wrap:anywhere}
 #rcRules .rc-rule .line{margin-top:.1rem}
 
+#reminders li:focus{outline:2px solid #336fb0;outline-offset:-2px}
 </style>
 </head>
 <body>
@@ -209,7 +210,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <button id="rcCreate" class="quiet" disabled>保存并启用周期提醒</button></form>
 <p id="rcStatus" class="meta" role="status" aria-live="polite"></p><div class="line"><button id="rcRefresh" type="button" class="quiet">刷新规则</button><button id="rcForget" type="button" class="quiet" hidden>放下本次核对</button></div>
 <ul id="rcRules" class="recordlist" aria-label="已保存的周期提醒"></ul></details>
-<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
+<details id="reminderPanel"><summary>提醒计划 <span id="reminderCount" class="count"></span></summary><p id="reminderOverview" class="meta wrap" role="status">提醒状态待核对 · 本机服务须保持运行</p><button type="button" id="nextReminderJump" class="quiet" aria-controls="reminders" hidden>查看最早计划</button><form id="remForm" class="stack" autocomplete="off"><label for="remText" class="fieldlabel">提醒内容</label><input id="remText" maxlength="1000" required placeholder="例如：准备周报"><label for="remTime" class="fieldlabel">本地日期和时间</label><input id="remTime" type="datetime-local" required><small id="zone">使用设备时区</small><button type="submit" class="quiet">设定提醒</button></form><section id="reminderReviewPending" class="proposal-help" hidden><p id="reminderReviewStatus" role="status"></p><p class="meta">原创建编号：<code id="reminderReviewId"></code></p><div class="line"><button type="button" id="reminderReviewCheck" class="quiet">只读核对保存结果</button><button type="button" id="reminderReviewForget" class="quiet">放下核对，另建</button></div></section><p id="reminderCancelStorageStatus" class="meta wrap" role="status" hidden></p><ul id="reminders" class="recordlist"></ul></details>
 <details id="memPanel"><summary>长期记忆 <span id="memCount" class="count"></span></summary><p class="meta">只保存你希望以后沿用的信息，请勿写入密钥。</p>
 <form id="memLookupForm" class="memory-lookup stack" aria-labelledby="memLookupTitle">
 <h3 id="memLookupTitle">查已保存的记忆</h3><p id="memLookupHint" class="meta">只查本机的完整标签，不翻聊天，也不让模型猜。</p>
@@ -1036,7 +1037,9 @@ function inlineReceivedManifest(item){
     disposition='已有离线核对报告；逐份是否命中以原结果为准，不从收件状态推断处理。';slotReport='逐份范围见原报告';
    }
   }else{
-   disposition=incompleteFieldListingLabel(result)?'已有部分或未完成的原文字段核对；未完成全部字段请求，以原结果为准。':
+   const fieldStatus=incompleteFieldListingLabel(result);
+   disposition=fieldStatus==='未完成字段核对'?'没有字段完成全批核对，原因见原结果。':
+    fieldStatus==='部分核对'?'仅部分字段完成全批核对，具体字段见原结果。':
     '已有原文核对报告；逐项完成范围以原结果为准，不从收件状态推断处理。';
    slotReport='逐份范围见原报告';
   }
@@ -1270,13 +1273,16 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
  cancelTurnReceipt();clearSeparateText(true);
  resumeDraft=null;resumePicker=null;$('chatResumePicker').value='';
  filePickerThread=null;$('chatFilePicker').value='';
- const previous=chatFileDraft(),text=$('prompt').value;
+ const prompt=$('prompt'),previous=chatFileDraft(),text=prompt.value;
  if(previous&&!previous.attempt)previous.text=text;
  else if(!previous&&active){
-  if(text)parkedComposer.set(active,text);
+  // Parking a multiline edit must preserve what the next typed character
+  // will replace. Keep offsets in this tab only, beside the exact draft.
+  if(text)parkedComposer.set(active,{text,start:prompt.selectionStart,end:prompt.selectionEnd,
+    direction:prompt.selectionDirection,epoch:state.memory_create_epoch});
   else parkedComposer.delete(active);
  }
- const next=chatFileDrafts.get(thread);
+ const next=chatFileDrafts.get(thread),parked=parkedComposer.get(thread);
  // The unassigned first draft follows its initial conversation. After a
  // conversation has been chosen, only drafts from that exact thread follow it.
  // An uncertain atomic first send belongs only to its derived conversation.
@@ -1286,7 +1292,12 @@ function moveChatComposer(thread,bindNew=false,keepPreedit=false){
   $('prompt').value=unboundDraft.raw;
   if(unboundDraft.choiceRequired)state.autoCreateUnconfirmed=true;
   if(unboundDraft.atomicAbandoned)state.firstOfflineAbandoned=true;
- }else if(!keepPreedit)$('prompt').value=next?.attempt?.manifest.instruction??next?.text??parkedComposer.get(thread)??unassigned;
+ }else if(!keepPreedit){
+  prompt.value=next?.attempt?.manifest.instruction??next?.text??parked?.text??unassigned;
+  if(!next&&parked&&parked.epoch===state.memory_create_epoch&&isTaskId(parked.epoch)&&
+     Number.isInteger(parked.start)&&Number.isInteger(parked.end))
+   prompt.setSelectionRange(parked.start,parked.end,parked.direction);
+ }
  parkedComposer.delete(thread);
 }
 function retireActiveRelationFollowup(restore=false){activeRelationFollowup?.retire(restore)}
@@ -3366,6 +3377,7 @@ function reminderOverviewProjection(rows){
  return data.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
 }
 function paintReminderOverview(){
+ let nextDue=null;
  let count='(状态待核对)',message='提醒状态待核对 · 本机服务须保持运行';
  const epoch=state.memory_create_epoch,old=reminderOverview;
  if(old&&state.ready&&reminderScopeCurrent(old.epoch,old.generation)&&
@@ -3379,12 +3391,32 @@ function paintReminderOverview(){
   if(earliest===null||clock!==null){
    count='('+scheduled+' 待触发 / '+total+' 总计)';
    message='待触发 '+scheduled+' 条 / 共 '+total+' 条 · 本机服务须保持运行';
+   nextDue=earliest;
    if(earliest!==null)message+='\n最早计划（同刻 '+tied+' 条）\n本机：'+clock+'\nUTC：'+earliest.replace('T',' ');
   }
  }
  if($('reminderCount').textContent!==count)$('reminderCount').textContent=count;
  if($('reminderOverview').textContent!==message)$('reminderOverview').textContent=message;
+ const jump=$('nextReminderJump');
+ jump.hidden=nextDue===null;
+ if(nextDue!==null){
+  const label=old.tied>1?'查看最早计划（同刻 '+old.tied+' 条，定位首条）':'查看最早计划';
+  if(jump.textContent!==label)jump.textContent=label;
+ }
+ return nextDue;
 }
+$('nextReminderJump').addEventListener('click',()=>{
+ // Use this display's current, verified overview; never cache an old target
+ // or focus its destructive control. No request or change to list ordering.
+ const due=paintReminderOverview();
+ if(due===null)return;
+ const row=state.reminders.find(r=>r.state==='scheduled'&&r.due_at===due);
+ if(!row||!isTaskId(row.id))return;
+ const card=$('reminders').querySelector('[data-reminder-id="'+row.id+'"]');
+ const shown=card&&reminderCardIdentity.get(card);
+ if(shown?.state!=='scheduled'||!sameReminderCreate(row,shown))return;
+ card.focus({preventScroll:true});card.scrollIntoView({block:'start',inline:'nearest'});
+});
 let reminderCards=new Map();
 const reminderCardIdentity=new WeakMap();
 function drawReminders(rows){

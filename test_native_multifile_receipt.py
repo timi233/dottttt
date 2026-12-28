@@ -32,6 +32,17 @@ def export(api,task):
         return response.status,response.read()
 
 
+def field_status_case(mode):
+    # The last original has no seal field. Receipt metadata must not imply
+    # that the other files' private values are a completed cross-file result.
+    names=("交接摘要.txt","交接表.docx","复核簿.xlsx")
+    items=tuple(zip(names,("批号：R-72\n封签：Do-not-show-T72".encode(),
+                           document("批号：R-73","封签：Do-not-show-W73"),
+                           book_xml(cols(1,"Field","Value")+cols(7,"批号","R-74"))[1])))
+    keys="「封签」" if mode=="no-field" else "「批号」和「封签」"
+    return items,"逐份列出这三份附件中"+keys+"的原文值"
+
+
 def exercise(folder,mode):
     case=native.OrdinaryMemoryNative()
     if mode in ("failed","late","bad","tab-late","wrong-epoch"):
@@ -41,6 +52,9 @@ def exercise(folder,mode):
                ("丙合成.txt","柜号\t封存量\nOther-19\tUnmatched-Content-C9".encode()))
         instruction="逐份比较这3份附件中「柜号」为「Harbor-24」的「封存量」原文字面及原始类型"
         terminal="failed"
+    elif mode in ("no-field","some-fields"):
+        items,instruction=field_status_case(mode)
+        terminal="complete"
     elif mode=="withheld":
         items=(("合成盘点.txt",b"Hidden-in-receipt-121\nWarehouse note"),
                ("合成纪要.docx",document("Hidden-in-receipt-231","Other meeting")),
@@ -119,6 +133,9 @@ def exercise(folder,mode):
             case.assertEqual([(r["filename"],r["sha256"],r["status"]) for r in prior["files"]],
                              [(n,h,"ready") for (n,_),h in zip(items,digests)])
             if terminal=="failed":case.assertIsNone(prior["result"])
+            elif mode in ("no-field","some-fields"):
+                case.assertEqual(prior["result"]["mode"],"literal-fields")
+                case.assertIn("完整字段 "+("0/1" if mode=="no-field" else "1/2"),prior["result"]["text"])
             else:case.assertEqual(prior["result"]["mode"],"attachment-withheld" if mode=="withheld" else "offline")
             md=export(app.api,task);before=snapshot(db)
             app.compose.insert("1.0",draft)
@@ -195,6 +212,11 @@ def exercise(folder,mode):
                     case.assertIn("未发布可核对结果",text)
                     case.assertEqual(text.count("报告：无已发布结论"),3)
                     case.assertTrue(app.attachment_read.instate(["disabled"]))
+                elif mode in ("no-field","some-fields"):
+                    expected=("没有字段完成全批核对" if mode=="no-field" else "仅部分字段完成全批核对")
+                    case.assertIn(expected,text)
+                    for val in ("R-72","R-73","R-74","Do-not-show-T72","Do-not-show-W73"):
+                        case.assertNotIn(val,text)
                 elif mode=="withheld":
                     case.assertIn("未发布可核对结论",text)
                     case.assertEqual(text.count("报告：无已发布结论"),3)
@@ -262,6 +284,8 @@ class NativeMultifileReceipt(unittest.TestCase):
             p=subprocess.run([sys.executable,"-B",__file__,"--fixture",temp,mode],
                              capture_output=True,text=True,timeout=45)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr[-5000:])
+    def test_no_request_field_verified_is_distinct_from_partial(self):self.check("no-field")
+    def test_only_some_fields_verified_does_not_claim_all(self):self.check("some-fields")
     def test_failed_three_received_files_has_separate_receipt_not_result(self):self.check("failed")
     def test_withheld_three_mixed_originals_not_claimed_analyzed(self):self.check("withheld")
     def test_offline_three_text_excerpt_receipt_same_filename_order(self):self.check("offline")

@@ -27,6 +27,33 @@ class LiveConversation(dashboard.DashboardPollWebKit):
         self.b.act("window.checked=false;window.testPoll().then(()=>window.checked=true)")
         self.b.expect("window.checked", "overview poll did not settle")
 
+    def test_multiline_draft_selection_survives_same_title_thread_switch(self):
+        a, b = self.setup_chats()
+        def choose(thread):
+            self.b.act(f"document.querySelector('#threads [data-thread-id=\"{thread}\"]').click()")
+            self.b.expect(f"active==='{thread}'&&document.activeElement.id==='prompt'&&"
+                          "document.querySelector('#messages .human p')", "ordinary selection didn't settle")
+        self.b.act("window.ed=document.querySelector('#prompt');window.raw='开头 🐸\\n第二行 中间原词\\n末尾不要改';"
+                   "ed.value=raw;ed.dispatchEvent(new Event('input',{bubbles:true}));"
+                   "window.i=raw.indexOf('中间原词');ed.setSelectionRange(i,i+4,'backward')")
+        self.b.expect("ed.selectionStart===i&&ed.selectionEnd===i+4&&ed.selectionDirection==='backward'",
+                      "fixture didn't establish a real backward selection")
+        choose(b)
+        self.b.act("ed.value='乙的草稿';ed.dispatchEvent(new Event('input',{bubbles:true}));ed.setSelectionRange(1,1)")
+        choose(a)
+        self.b.expect("ed.value===raw&&ed.selectionStart===i&&ed.selectionEnd===i+4&&ed.selectionDirection==='backward'",
+                      "the correct draft returned but its selected phrase moved or collapsed")
+        keypress(self.b, 0x78)
+        self.b.expect("ed.value===raw.replace('中间原词','x')", "typing didn't replace the original selection")
+        choose(b)
+        keypress(self.b, 0x79)
+        self.b.expect("ed.value==='乙y的草稿'", "sibling draft did not resume at its own caret")
+        self.assertEqual(self.turns, [])
+        self.assertEqual([m["text"] for m in self.api.request(BASE+"/threads/"+a)["messages"] if m["role"]=="user"],
+                         ["已在本机保存 A"])
+        self.assertEqual([m["text"] for m in self.api.request(BASE+"/threads/"+b)["messages"] if m["role"]=="user"],
+                         ["已在本机保存 B"])
+
     def test_selected_chat_receives_new_messages_without_losing_current_input(self):
         a, b = self.setup_chats()
         path = BASE + "/threads/" + a

@@ -704,11 +704,12 @@ def _read_attachment_receipt(api,thread,task,state,epoch):
             else:
                 disposition="已有离线核对报告；逐份是否命中以原结果为准，不从收件状态推断处理。"
                 slot_report="逐份范围见原报告"
-        elif incomplete_field_listing_label(result):
-            disposition="已有部分原文字段核对；未完成全部字段请求，以原结果为准。"
-            slot_report="逐份范围见原报告"
         else:
-            disposition="已有原文核对报告；逐项完成范围以原结果为准，不从收件状态推断处理。"
+            field_status=incomplete_field_listing_label(result)
+            disposition={
+                "未完成字段核对":"没有字段完成全批核对，原因见原结果。",
+                "部分核对":"仅部分字段完成全批核对，具体字段见原结果。",
+            }.get(field_status,"已有原文核对报告；逐项完成范围以原结果为准，不从收件状态推断处理。")
             slot_report="逐份范围见原报告"
     # A service restart (even onto a copy with the same task IDs) or a
     # moved/removed link cannot publish the earlier registration snapshot.
@@ -2145,7 +2146,15 @@ class AssistantWindow:
         chat_title_label.pack(side="left", fill="x", expand=True)
         # Pack interactive controls from the bottom before giving the
         # transcript the remaining height, even with larger toolkit fonts.
-        self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1, state="disabled")
+        # A disabled Tk Text is skipped by normal focus traversal. Keep the
+        # transcript read-only, but let a keyboard reader reach the text,
+        # page through it, select/copy it, then continue in either direction.
+        self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1,
+                                    state="disabled", takefocus=True)
+        self.history.bind("<Tab>", self.traverse_composer)
+        self.history.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            self.history.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
         self.history.pack(fill="both", expand=True, pady=7)
         self._transcript_thread, self._transcript_rows = None, ()
         self._live_history = None

@@ -71,6 +71,45 @@ class NativeTranscriptReading(unittest.TestCase):
         self.settle(lambda: not self.app.active)
         self.assertEqual(self.h.cget("state"), "disabled")
 
+    def test_keyboard_reader_can_enter_page_leave_and_return_without_sending(self):
+        # Use the real focus order, not a forced focus on the transcript.
+        self.root.geometry("700x500")
+        self.app.compose.insert("1.0", "未发送的合成草稿")
+        self.root.update()
+        reader = self.h
+        before = reader.get("1.0", "end-1c")
+        previous = reader.tk_focusPrev()
+        previous.focus_force()
+        self.root.update()
+        def key(sequence):
+            self.root.focus_get().event_generate(sequence)
+            self.root.update()
+        with patch.object(self.api, "request", side_effect=AssertionError("reader is local")) as request:
+            key("<Tab>")
+            self.assertIs(self.root.focus_get(), reader, "Tab skips the visible transcript")
+            key("<Control-Home>")
+            first = reader.yview()[0]
+            key("<Next>")
+            self.assertGreater(reader.yview()[0], first)
+            key("<Prior>")
+            self.assertLessEqual(reader.yview()[0], first + .02)
+            key("<Control-Home>")
+            key("<Shift-Right>")
+            selected = reader.tag_ranges("sel")
+            self.assertTrue(selected)
+            self.assertEqual(reader.get(*selected), before[:1])
+            key("<KeyPress-z>")
+            self.assertEqual(reader.get("1.0", "end-1c"), before)
+            key("<Tab>")
+            self.assertIsNot(self.root.focus_get(), reader)
+            key("<Shift-Tab>")
+            self.assertIs(self.root.focus_get(), reader)
+            key("<Shift-Tab>")
+            self.assertIs(self.root.focus_get(), previous)
+            request.assert_not_called()
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "未发送的合成草稿")
+        self.assertEqual(reader.cget("state"), "disabled")
+
     def test_refresh_preserves_the_visible_line_and_selected_text(self):
         before = self.mark_reading()
         self.refresh()
