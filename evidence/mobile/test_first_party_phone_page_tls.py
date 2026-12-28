@@ -146,7 +146,16 @@ class Handler(host.Handler):
             # real host's exact bound durable acknowledgement.
             drop.clear()
             self.close_connection = True
-            self.connection.shutdown(socket.SHUT_RDWR)
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                if self.path == SEND_ROUTE:
+                    self.server.send_ack_shutdown = "raised"
+                raise
+            if self.path == SEND_ROUTE:
+                # Returned by the fixture's local socket, not proof the
+                # browser consumed a failure or painted an interruption.
+                self.server.send_ack_shutdown = "returned"
             return None
         return super()._respond(status, headers, body)
 
@@ -334,6 +343,7 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
                 self.cert, self.key, self.app, self.work, port) as (wire, workspace, controls):
             wire.chat = selected = RecordedBrowserWire(wire.chat, self.shared)
             wire.drop_send_ack = Event()
+            wire.send_ack_shutdown = "not-returned"
             wire.drop_reply_ack = Event()
             wire.RequestHandlerClass = Handler
             yield wire, workspace, controls, selected, captured
@@ -742,8 +752,26 @@ class FirstPartyPhonePageTLS(unittest.TestCase):
             self.assertEqual(attempts.count(BOOTSTRAP_ROUTE), 1)
             phone = self.allow(context, page, wire, workspace, controls)
             wire.drop_send_ack.set()
-            self.send(page, "已落盘、但回执丢失的旧操作")
-            expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+            baseline = len(selected.turn_results())
+            with _observe_turn(page, wire.chat.endpoint.origin) as observed:
+                self.send(page, "已落盘、但回执丢失的旧操作")
+                try:
+                    expect(page.get_by_text("连接暂时中断", exact=True)).to_be_visible()
+                except (AssertionError, BrowserError):
+                    # First snapshot the failed five-second gate. The two DOM
+                    # reads below only label failure; neither can pass it.
+                    browser, script_error = observed()
+                    adapter = selected.turn_results()[baseline:baseline + 8]
+                    consumed = not wire.drop_send_ack.is_set()
+                    shutdown = wire.send_ack_shutdown
+                    calls = len(captured())
+                    connection = _observed_phase(page, "#connection-title", _CONNECTION_PHASE)
+                    composer = _observed_phase(page, "[data-el=state]", _COMPOSER_PHASE)
+                    raise AssertionError(f"lost SEND acknowledgement not shown before restore: "
+                                         f"drop_consumed={consumed}; socket_shutdown={shutdown}; "
+                                         f"adapter={adapter}; calls={calls}; browser={browser}; "
+                                         f"script_error={script_error}; connection={connection}; "
+                                         f"composer={composer}") from None
             expect(page.locator("[data-el=question]")).to_have_text("已落盘、但回执丢失的旧操作")
             old = selected.record()
             self.signal_lifecycle(page, "pagehide")

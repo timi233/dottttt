@@ -13,12 +13,14 @@ case "${1:-relay-draft}" in
   recurring-resume-cue) module=evidence.browser.check_recurring_resume_cue_webkit ;;
   recurring-readability) module=evidence.browser.check_recurring_readability_webkit ;;
   recurring-status-uncertain) module=evidence.browser.check_recurring_status_uncertain_webkit ;;
+  combined-reminder-independence) module=evidence.browser.check_combined_reminder_independence_webkit ;;
   recurring-consecutive) module=evidence.browser.check_recurring_consecutive_webkit ;;
   recurring-chat-prefill) module=evidence.browser.check_recurring_chat_prefill_webkit ;;
   phone-history-handoff) module=evidence.browser.check_phone_history_handoff_webkit ;;
   inline-source-draft) module=evidence.browser.check_inline_source_draft_webkit ;;
   inline-source-visibility) module=evidence.browser.check_inline_source_visibility_webkit ;;
   inline-received-manifest) module=evidence.browser.check_inline_received_manifest_webkit ;;
+  inline-receipt-source-combined) module=evidence.browser.check_inline_receipt_source_combined_webkit ;;
   inline-result-sibling) module=evidence.browser.check_inline_result_sibling_webkit ;;
   inline-evidence-refresh) module=evidence.browser.check_inline_evidence_refresh_webkit ;;
   reconciled-turn-wire) module=evidence.browser.check_reconciled_turn_wire_webkit ;;

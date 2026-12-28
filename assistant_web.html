@@ -757,12 +757,29 @@ function addInlineReportSources(row,item,proof){
    }
    if(!live())return;
    if(controller.signal.aborted)throw Error();
+   // In this same current card the receipt summary follows the source
+   // panel. A late value may increase preceding content even after the
+   // reader deliberately moved their focus to that summary. Remember
+   // its actual visible position immediately before this layout change.
+   const reader=document.activeElement,receipt=reader?.closest('[data-inline-receipt]'),list=$('linkedTaskList');
+   let receiptTop=null;
+   const sameReader=()=>receipt?.open&&receipt.parentElement===row&&
+    reader===receipt.querySelector('summary')&&reader===document.activeElement&&list.contains(reader);
+   const visibleReader=()=>{
+    const rect=reader.getBoundingClientRect(),clip=list.getBoundingClientRect();
+    return rect.height>0&&rect.top>=Math.max(0,clip.top)-1&&rect.bottom<=Math.min(innerHeight,clip.bottom)+1;
+   };
+   if(sameReader()&&visibleReader())receiptTop=reader.getBoundingClientRect().top;
    value.textContent=display;value.hidden=false;status.textContent=description;
    if(!moved&&document.activeElement===button){
     // The exact source can be below all citation buttons inside a
     // bounded scrolling activity card. Focus must reveal it, but a
     // deliberate move to another editor while awaiting proof must win.
     value.focus({preventScroll:true});value.scrollIntoView({block:'nearest',inline:'nearest'});
+   }else if(receiptTop!==null&&current()&&sameReader()&&!visibleReader()){
+    // Keep only that already visible keyboard destination in the same
+    // task-list scrollport. No focus call or scrolling the page/source.
+    list.scrollTop+=reader.getBoundingClientRect().top-receiptTop;
    }
   }catch{
    if(live()){value.hidden=true;value.textContent='';status.textContent='无法核对这次引用，未显示原值。可再次点击核对。'}
@@ -4170,12 +4187,20 @@ function draw(){
  $('sendStatus').textContent=sending&&!active&&state.firstCreatePending?'正在新建会话，尚未发送消息…':sending?'正在处理，请勿重复发送…':needsThreadChoice?(unboundDraft?.confirmedEarlier?'原稿已保存；改稿须明确选择目的地。':state.firstOfflineAbandoned?'先核对历史，再明确选择或新建。':'选择会话后即可发送。'):needsOriginalChoice?'先处理未发送的原稿。':state.ready?'Ctrl / ⌘ + Enter 发送':'正在连接本机服务…';
  renderChatFiles();renderChatResume();paintFirstOffline();paintNewDraft();paintFirstCreatePending();paintFirstCreateRecovery();paintTurnReceipt();paintReviewPointers();paintReminderPointer();paintFollowupPointer();paintMemoryPointer();
 }
-let recurringOverviewSupported=false;
-function paintRecurringOverview(summary,epoch,present){
+let recurringOverviewSupported=false,recurringOverviewRevision=0,recurringOverviewPending=false;
+function retireRecurringOverview(pending){
+ // Presentation only. A rule command can commit before its reply is lost.
+ // Retire the aggregate, not the rule receipt or the independent reminder
+ // list. Never let an already-started dashboard read revive an old claim.
+ ++recurringOverviewRevision;recurringOverviewPending=pending;
+ if(recurringOverviewSupported)$('rcOverview').textContent='· 状态待核对';
+}
+function paintRecurringOverview(summary,epoch,present,observedRevision){
  recurringOverviewSupported=present;
  let text='';
  if(present){
-  const valid=isTaskId(epoch)&&summary&&Object.keys(summary).length===2&&
+  const valid=!recurringOverviewPending&&observedRevision===recurringOverviewRevision&&
+   isTaskId(epoch)&&summary&&Object.keys(summary).length===2&&
    Number.isSafeInteger(summary.active)&&summary.active>=0&&
    Number.isSafeInteger(summary.inactive)&&summary.inactive>=0&&summary.active+summary.inactive<=128;
   text=!valid?'· 状态待核对':summary.inactive?'· '+summary.inactive+' 条未启用，不会触发':'';
@@ -4183,10 +4208,10 @@ function paintRecurringOverview(summary,epoch,present){
  $('rcOverview').textContent=text;
 }
 async function refresh(signal){
- const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision;
+ const rev=++version,actionsAt=actionRevision,draftsAt=draftRevision,recurringAt=recurringOverviewRevision;
  let d;
  try{d=await api('',undefined,signal)}catch(error){
-  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported);
+  if(rev===version){paintRecurringOverview(null,null,recurringOverviewSupported,recurringAt);
    followupPlanOverview=null;paintFollowupPlanStatuses();reminderOverview=null;paintReminderOverview();throw error}
   return
  }
@@ -4282,7 +4307,7 @@ async function refresh(signal){
   reminderOverview={epoch:nextEpoch,generation:reminderGeneration,revision:rev,rows:state.reminders,
    total:reminderData.length,scheduled:plans.length,earliest,tied:plans.filter(stamp=>stamp===earliest).length};
  }
- paintRecurringOverview(d.recurring_status,nextEpoch,Object.hasOwn(d,'recurring_status'));
+ paintRecurringOverview(d.recurring_status,nextEpoch,Object.hasOwn(d,'recurring_status'),recurringAt);
  const proposalsWereEnabled=state.chat_proposals_enabled;
  // Do not interpret a missing, falsey, or legacy model flag as authority.
  state.first_offline_turn_enabled=d.first_offline_turn_enabled===true&&d.model_enabled===false&&
@@ -5062,6 +5087,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   const saved=sessionStorage.getItem(key);
   if(saved){held=JSON.parse(saved);if(!record(held)){held=null;storageOK=false}}
  }catch{storageOK=false}
+ if(held)retireRecurringOverview(true);
  const note=s=>{$('rcStatus').textContent=s};
  const minuteOK=m=>typeof m==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(m);
  const rowOK=r=>r&&isTaskId(r.id)&&typeof r.text==='string'&&r.text.trim()&&typeof r.zone==='string'&&r.zone&&minuteOK(r.minute)&&
@@ -5124,7 +5150,8 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   if(focus&&!busy)list.querySelector('button[data-rc-id="'+focus+'"]:not(:disabled)')?.focus({preventScroll:true});
  }
  async function read(){
-  if(busy)return;busy=true;removal=null;paint();note(held?'正在只读核对，不会重新提交。':'正在读取本机规则…');
+  if(busy)return;const wasHeld=!!held;
+  busy=true;removal=null;paint();note(held?'正在只读核对，不会重新提交。':'正在读取本机规则…');
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
   try{
    const s=await api('/recurring',undefined,ctl.signal);
@@ -5143,7 +5170,13 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
     }else note('尚未找到匹配的操作回执。没有重新提交；可以稍后再核对。');
    }else note(rowsNote(s.rules.length));
   }catch(e){snapshot=null;note('暂时无法读取周期规则。'+e.message)}
-  finally{clearTimeout(timer);busy=false;paint();if(!storageOK)note('本页无法安全保留操作编号，仅可查看规则。')}
+  finally{
+   clearTimeout(timer);busy=false;
+   // A verified exact rule receipt is not the complete dashboard count.
+   // The next existing dashboard read may restore the aggregate.
+   if(wasHeld&&!held)retireRecurringOverview(false);
+   paint();if(!storageOK)note('本页无法安全保留操作编号，仅可查看规则。')
+  }
  }
  const rowsNote=n=>n?'共 '+n+' 条规则。':'保存规则后，即会在本次服务运行期间启用。';
  async function operate(op,row){
@@ -5158,6 +5191,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
   if(!spec.text||!spec.zone){note('请填写提醒内容和时区。');return}
   const submitted=op==='create'?{id:spec.id,revision:formRevision,values:rawForm()}:null;
   busyTarget=op==='create'?null:{id:row.id,epoch};
+  retireRecurringOverview(true);
   busy=true;paint();const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
   let overviewNeeded=false;
   try{
@@ -5184,7 +5218,8 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
    else note(held?'未确认操作结果。'+e.message+' 请只读核对，不要重复提交。':'没有发送。'+e.message);
   }
   finally{
-   clearTimeout(timer);busyTarget=null;busy=false;paint();
+   clearTimeout(timer);busyTarget=null;busy=false;
+   retireRecurringOverview(!!held);paint();
    if(overviewNeeded)void refresh().catch(()=>{});
   }
  }
@@ -5222,7 +5257,7 @@ try{$('zone').textContent='设备时区：'+Intl.DateTimeFormat().resolvedOption
  $('rcRefresh').onclick=read;
  $('rcForget').onclick=()=>{
   if(!held||busy||!confirm('只放下核对，不撤销或重复原操作。先核对规则列表，再决定是否另建。'))return;
-  if(save(null)){creationDraft=null;snapshot=null;paint();void read()}
+  if(save(null)){retireRecurringOverview(false);creationDraft=null;snapshot=null;paint();void read()}
  };
  $('recurringForm').onsubmit=e=>{e.preventDefault();void operate('create')};
 })();

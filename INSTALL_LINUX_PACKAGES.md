@@ -66,11 +66,11 @@ sudo apt-get --no-download install "$deb" &&
   dpkg-query -S /opt/dottttt/Dottttt
 ```
 
-用**普通用户**在应用菜单打开「小蛙 · 本地助理」（英文界面为 “Dottttt · Local Assistant”）。没有默认工作区时，窗口会显示 `$HOME/.local/share/dottttt/assistant.sqlite` 的实际位置；只有确认新建才创建，不搜索、搬迁或覆盖旧工作区。已有默认工作区直接沿用。如原资料在另一位置，先停止原进程，核对原数据库再显式打开：
+用**普通用户**在应用菜单打开「小蛙 · 本地助理」（英文界面为 “Dottttt · Local Assistant”）。没有默认工作区时，窗口会显示 `$HOME/.local/share/dottttt/assistant.sqlite` 的实际位置；只有确认新建才创建，不搜索、搬迁或覆盖旧工作区。已有默认工作区直接沿用。如原资料在另一位置，先停止原进程，核对原数据库的完整路径及文件名再显式打开（文件名不一定叫 `assistant.sqlite`）：
 
 ```sh
-db="/原工作区的绝对路径/assistant.sqlite"
-test -f "$db" && /opt/dottttt/Dottttt --db "$db"
+db="/原工作区的实际绝对路径/原主数据库文件名"
+test -f "$db" && test -s "$db" && /opt/dottttt/Dottttt --db "$db"
 ```
 
 默认离线，只在本机回环地址提供服务，不自启、不连手机或在线模型。关闭主窗口会停止本次服务。遇到端口或工作区占用，先回到已有窗口或正常退出原实例；不要删锁文件。若当前环境打不开图形窗口，按[源码入口](INSTALL_UNIX.md)查看终端和本机浏览器的替代方式。

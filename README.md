@@ -44,7 +44,7 @@
 ```powershell
 $db = "C:\实际私有开发工作区\原主数据库文件名"
 python server.py --db $db --port 8765
-# 待本次服务明确启动成功，在另一个终端：
+# 待本次服务明确启动成功，另开终端并进入同一个已核对的源码根目录：
 python assistant_desktop.py --port 8765
 ```
 
