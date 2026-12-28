@@ -2153,7 +2153,7 @@ class AssistantWindow:
         # page through it, select/copy it, then continue in either direction.
         self.history = ScrolledText(conv, wrap="word", padx=12, pady=10, width=35, height=1,
                                     state="disabled", takefocus=True)
-        self.history.bind("<Tab>", self.traverse_composer)
+        self.history.bind("<Tab>", self._traverse_history)
         self.history.bind("<Shift-Tab>", lambda event: self.traverse_composer(event, reverse=True))
         if root.tk.call("tk", "windowingsystem") == "x11":
             self.history.bind("<ISO_Left_Tab>", lambda event: self.traverse_composer(event, reverse=True))
@@ -5029,6 +5029,16 @@ class AssistantWindow:
         choice = None if (searching or hold_memory or (key == "alerts" and previous is not None)
                           or (key in ("followups", "drafts", "actions", "reminders") and previous == "")) else 0
         notice_times = _verified_notice_times(self.snapshot) if key == "alerts" else {}
+        # Match the task selector's identity cue using only already visible
+        # task notices. It is presentation, not a source or navigation grant.
+        task_notice_ids = {}
+        if key == "alerts":
+            for i, r in enumerate(rows):
+                if "task_id" in r:
+                    source = _alert_source(r, (), ())
+                    if source and source[0] == "task":
+                        task_notice_ids[i] = source[1]
+        short_counts = Counter(task[:8] for task in set(task_notice_ids.values()))
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -5043,6 +5053,8 @@ class AssistantWindow:
             if key == "alerts" and _reminder_notice_candidate(r):
                 clock = notice_times.get(row_id(r))
                 prefix = ("计划 " + clock[1][:16] + " · " + clock[0]) if clock else "提醒时间待核对"
+            if key == "alerts" and (task := task_notice_ids.get(i)):
+                prefix = "任务 " + (task[:8] if short_counts[task[:8]] == 1 else task)
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
@@ -5125,6 +5137,8 @@ class AssistantWindow:
                               f"\n原计划 UTC：{due_utc}\n通知记录 UTC：{record_utc}"
                               "\n仅为本机通知记录，不代表送达、已读或事项完成。")
             source = _alert_source(row, self.snapshot.get("followups", []), self.snapshot.get("reminders", []))
+            if source and source[0] == "task":
+                value += "\n\n任务编号：" + source[1]
             jump = self._notice_plan_jump
             if jump and (not row or _notice_plan_binding(self.snapshot, row_id(row)) != jump[1]):
                 self._notice_plan_jump = jump = None
@@ -5292,7 +5306,7 @@ class AssistantWindow:
             self.update_controls()
 
     def find_thread(self, _=None):
-        """Find loaded titles locally. Only a deliberate exact selection opens history."""
+        """Find loaded titles or displayed identifiers. Exact selection opens history."""
         tk, ttk = self.tk, self.ttk
         previous = self._finder_window
         if previous is not None and previous.winfo_exists():
@@ -5303,7 +5317,7 @@ class AssistantWindow:
         win.transient(self.root)
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
-        intro = "仅查已载入标题，空格分隔关键词。"
+        intro = "查已载入标题或编号，空格分隔关键词。"
         hint = ttk.Label(frame, text=intro, wraplength=420, justify="left")
         hint.pack(fill="x", anchor="w")
 
@@ -5403,7 +5417,11 @@ class AssistantWindow:
             for row in self.thread_rows:
                 key, title, stamp = identity(row)
                 folded = search_text(title)
-                if key and all(term in folded for term in terms):
+                # The rail already exposes the short ID and the selected
+                # reader the full ID. Match either exact form, not arbitrary
+                # ID fragments, and never query unloaded conversations.
+                identifiers = (key[:8], key) if _TASK_ID.fullmatch(key) else ()
+                if key and all(term in folded or term in identifiers for term in terms):
                     matches.append((key, title, stamp))
             box.delete(0, "end")
             if matches:
@@ -6144,6 +6162,17 @@ class AssistantWindow:
         api = self.api
         self.run("create", lambda: api.request(BASE + "/threads", {"title": title}),
                  created, notice="正在新建会话；收到确认前不会发送输入。")
+
+    def _traverse_history(self, event):
+        # A compact/high-DPI empty transcript can put its embedded action
+        # below the viewport. Tk skips unmapped children in normal Tab order.
+        # Reveal this existing action only on explicit forward navigation,
+        # so keyboard owners can reach it without changing any conversation.
+        button = self._intro_button
+        if button is not None and not button.winfo_ismapped():
+            self.history.see("end-1c")
+            self.history.update_idletasks()
+        return self.traverse_composer(event)
 
     @staticmethod
     def traverse_composer(event, *, reverse=False):

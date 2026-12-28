@@ -14,7 +14,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .action-state{display:block;font-weight:600;margin-bottom:.3rem}.action-state:focus-visible{outline:2px solid #336fb0;outline-offset:2px}
 .action-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto;padding:.65rem;background:#f2f5f2}.action-path{display:block;overflow-wrap:anywhere;user-select:all}
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
-#sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
+#sendForm[data-file-drop="ready"]{outline:2px dashed var(--green);outline-offset:-2px}.chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
 .relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-plan-mode[aria-pressed="true"]{background:#e0eee6;border-color:var(--green);color:var(--green);font-weight:600}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-relation-followup{display:grid;gap:.35rem;min-width:0}.inline-relation-followup input{width:100%;min-width:0}.inline-relation-followup p,.inline-relation-followup li,.inline-relation-followup pre{overflow-wrap:anywhere}.inline-relation-followup pre{white-space:pre-wrap;font:inherit;font-size:.85rem;margin:.15rem 0}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
@@ -1546,9 +1546,11 @@ function renderChatFiles(){
   const li=tag('li',null);
   // Names can repeat within a batch. Use only the staged File's metadata,
   // not its path or contents, to let the user distinguish originals.
-  const info=tag('span',file.name),meta=tag('small','附件 '+(i+1)+' · '+file.size+' 字节','meta');
+  const info=tag('span',null),meta=tag('small','附件 '+(i+1)+' · '+file.size+' 字节','meta');
   meta.id='chatStagedFileMeta'+(i+1);
-  info.append(tag('br'),meta);li.append(info);
+  // Put the differentiator and the corresponding action at the top of the
+  // card; a fully wrapped long name must not bury either on a narrow screen.
+  info.append(meta,tag('br'),file.name);li.append(info);
   if(!locked){
    const remove=btn('移除',()=>{
     if(chatFileDraft()!==draft||sending||threadBusy||draft.attempt)return;
@@ -2383,11 +2385,6 @@ $('threads').onkeydown=e=>{
  e.preventDefault();
  if(next<0)$('threadFilter').focus();else rows[next]?.focus();
 };
-function records(id,rows,empty,build){
- const list=$(id);list.replaceChildren();
- if(!rows.length){list.append(tag('li',empty,'meta'));return}
- for(const row of rows){const li=tag('li',null,'record');build(li,row);list.append(li)}
-}
 const staleAlertRead='本机服务已变化，原已读请求不能确认当前通知；请核对当前未读列表。';
 async function dismissAlert(target,epoch){
  const id=target?.id,lock='alerts:'+id;
@@ -4206,6 +4203,74 @@ function drawMemoryList(){
   else if(document.activeElement!==focus)focus.focus({preventScroll:true});
  }
 }
+// Background overview refresh must not discard the exact keyboard target
+// in a long follow-up list. Reuse only identical cards in this service
+// lifetime; changed cards can receive passive focus, never a new action.
+// Linked plan labels are independently repainted in place by the existing
+// paintFollowupPlanStatuses() calls, including failed reads and receipts.
+let followupCards=new Map();
+const followupCardIdentity=new WeakMap();
+function visibleFollowupControl(node,list){
+ const r=node.getBoundingClientRect(),l=list.getBoundingClientRect();
+ return r.bottom>Math.max(0,l.top)&&r.top<Math.min(innerHeight,l.bottom);
+}
+function drawFollowups(){
+ const list=$('followups'),focused=list.contains(document.activeElement)?document.activeElement:null,
+  prior=focused?followupCardIdentity.get(focused.closest('li')):null,
+  wasVisible=focused&&visibleFollowupControl(focused,list),epoch=state.memory_create_epoch,
+  generation=followupGeneration,plans=indexFollowupPlans(state),cards=new Map(),counts=new Map();
+ for(const r of state.followups){
+  const creation=followupPointer?.id===r.id,check=unverifiedFollowups.get(r.id),
+   exact=check?!!exactFollowupRow(check.row):false;
+  const shape=JSON.stringify([epoch,generation,r,creation,check?.retired,check?.epoch,exact]),
+   occurrence=counts.get(shape)||0,key=JSON.stringify([shape,occurrence]),old=followupCards.get(key);
+  counts.set(shape,occurrence+1);
+  let li=old?.check===check?old?.li:null;
+  if(!li){
+   li=tag('li',null,'record');
+   if(isTaskId(r.id)){li.dataset.followupId=r.id;li.tabIndex=-1}
+   followupCardIdentity.set(li,{epoch,generation,row:r});
+   if(creation){li.append(tag('p','跟进创建回执待核对'),tag('small','只读核对原编号；关联提醒可能已经生效。'))}
+   else{
+    const planStatus=tag('p',followupPlanLabel(r.id,plans),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
+    li.append(tag('p',textOf(r)),planStatus);
+    if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
+    li.append(tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',stateNames[decision(r)]));
+    if(check){
+     if(check.retired||check.epoch!==epoch)row.append(tag('small',changedFollowupService));
+     else if(exact)row.append(btn('核对完成状态',()=>void checkFollowupCompletion(check.row)));
+     else row.append(tag('small','原跟进信息不一致，不能确认完成状态。'));
+    }else if(decision(r)==='open')row.append(btn('标为完成',()=>void completeFollowup(r,epoch,generation)));
+    li.append(row);
+   }
+  }
+  cards.set(key,{li,check});
+ }
+ if(!cards.size)cards.set('',{li:followupCards.get('')?.li||tag('li','暂无跟进事项。','meta')});
+ for(const [key,old] of followupCards)if(cards.get(key)?.li!==old.li)old.li.remove();
+ followupCards=cards;
+ let cursor=list.firstElementChild;
+ for(const {li} of cards.values()){
+  if(cursor===li)cursor=li.nextElementSibling;
+  else list.insertBefore(li,cursor);
+ }
+ if(focused){
+  let destination=focused;
+  if(!list.contains(focused)){
+   // A changed/removed control cannot become another actionable button.
+   // An exact same-scope record may be reviewed at its passive card.
+   const target=prior&&prior.epoch===epoch&&prior.generation===generation&&
+    isTaskId(prior.row.id)?exactFollowupRow(prior.row):null;
+   const matches=target?[...cards.values()].map(entry=>entry.li)
+    .filter(li=>{const shown=followupCardIdentity.get(li);return shown&&shown.epoch===epoch&&
+      shown.generation===generation&&sameFollowup(shown.row,target)}):[];
+   destination=matches.length===1?matches[0]:$('followupPanel').querySelector('summary');
+  }
+  if(document.activeElement!==destination)destination.focus({preventScroll:true});
+  if(wasVisible&&(!list.contains(destination)||!visibleFollowupControl(destination,list)))
+   destination.scrollIntoView({block:'nearest',inline:'nearest'});
+ }
+}
 function draw(){
  const key=JSON.stringify([state,active,sending,threadBusy,[...unverifiedFollowups.keys()],[...reminderCancelChecks].map(([id,check])=>[id,check.phase])]);if(key===renderKey)return;renderKey=key;drawThreads();paintTaskAttach();
  $('mode').textContent=state.model_enabled?'本机模型':'离线模式';
@@ -4220,24 +4285,7 @@ function draw(){
  $('followupCount').textContent='('+state.followups.filter(r=>decision(r)==='open').length+' 待跟进)';
  $('draftCount').textContent='('+state.drafts.filter(x=>['pending','pending_approval','draft','waiting'].includes(decision(x))).length+' 待审)';
  drawAlerts(alerts,rule);
- const visibleFollowupPlans=indexFollowupPlans(state);
- records('followups',state.followups,'暂无跟进事项。',(li,r)=>{
- if(isTaskId(r.id)){li.dataset.followupId=r.id;li.tabIndex=-1}
- if(followupPointer?.id===r.id){li.append(tag('p','跟进创建回执待核对'),tag('small','只读核对原编号；关联提醒可能已经生效。'));return}
- const planStatus=tag('p',followupPlanLabel(r.id,visibleFollowupPlans),'mutestatus wrap');planStatus.dataset.followupPlanStatus='';
- li.append(tag('p',textOf(r)),planStatus);
- if(r.due_at!==null&&r.due_at!==undefined)li.append(tag('p',followupPlanClock(r.due_at),'mutestatus wrap'));
- li.append(tag('small','下一步：'+r.next_step));const row=tag('div',null,'line');row.append(tag('small',stateNames[decision(r)]));
- const check=unverifiedFollowups.get(r.id);
- if(check){
-  if(check.retired||check.epoch!==state.memory_create_epoch)row.append(tag('small',changedFollowupService));
-  else if(exactFollowupRow(check.row))row.append(btn('核对完成状态',()=>void checkFollowupCompletion(check.row)));
-  else row.append(tag('small','原跟进信息不一致，不能确认完成状态。'));
- }else if(decision(r)==='open'){
-  const epoch=state.memory_create_epoch,generation=followupGeneration;
-  row.append(btn('标为完成',()=>void completeFollowup(r,epoch,generation)));
- }
- li.append(row)});
+ drawFollowups();
  drawReminders(state.reminders);
  drawMemoryList();
  drawActions(state.actions);

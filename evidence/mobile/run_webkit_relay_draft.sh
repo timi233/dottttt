@@ -31,6 +31,7 @@ case "${1:-relay-draft}" in
   workbench-create-receipt) module=evidence.browser.check_workbench_create_receipt_webkit ;;
   result-keyboard) module=evidence.browser.check_workbench_result_keyboard_webkit ;;
   result-switch) module=evidence.browser.check_workbench_result_switch_webkit ;;
+  result-jump) module=evidence.browser.check_workbench_result_jump_webkit ;;
   mobile-task-record) module=evidence.browser.check_workbench_mobile_record_webkit ;;
   workbench-task-finder) module=evidence.browser.check_workbench_task_finder_webkit ;;
   memory-receipt-deadline) module=evidence.browser.check_memory_receipt_deadline_webkit ;;
@@ -43,6 +44,7 @@ case "${1:-relay-draft}" in
   followup-epoch) module=evidence.browser.check_followup_epoch_webkit ;;
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
   followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
+  followup-navigation-focus) module=evidence.browser.check_followup_navigation_focus_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-create-epoch) module=evidence.browser.check_reminder_create_epoch_webkit ;;
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;

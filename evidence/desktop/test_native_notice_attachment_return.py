@@ -48,7 +48,7 @@ class NoticeAttachmentReturn(unittest.TestCase):
         def driver(app):
             if not app.snapshot or app.active:
                 return False
-            frame, _, box, _ = app.panels["alerts"]
+            frame, _, box, detail = app.panels["alerts"]
             alerts = app.snapshot["alerts"]
             current = app.chat_id
             wanted = tasks[current]
@@ -69,12 +69,27 @@ class NoticeAttachmentReturn(unittest.TestCase):
                 app.compose.insert("1.0", "当前会话未发送的草稿")
                 app.tabs.select(frame)
             elif stage[0] == 1:
-                self.assertEqual(box.get(0), box.get(1))
+                # Ordinary task notices have exactly the same body, but
+                # the visible task cue must distinguish them before opening.
+                self.assertEqual(alerts[0]["text"], alerts[1]["text"])
+                ids = [r["task_id"] for r in alerts]
+                short_ids = [identifier[:8] for identifier in ids]
+                labels = ids if short_ids[0] == short_ids[1] else short_ids
+                self.assertEqual(list(box.get(0, "end")), [
+                    f"任务 {label}    {r['text'][:56]}" for label, r in zip(labels, alerts)])
+                self.assertNotEqual(box.get(0), box.get(1))
+                reads.clear()
                 select(foreign)
+                self.assertEqual(detail.get("1.0", "end-1c"),
+                                 f"{alerts[0]['text']}\n\n任务编号：{foreign}")
+                self.assertEqual(reads, [])
+                self.assertEqual(writes, [])
                 self.assertFalse(entry.winfo_manager())
                 desktop.click(frame, "打开任务")
                 self.assertEqual(opened, [f"http://127.0.0.1:{app.api.port}/#task={foreign}"])
                 select(wanted)
+                self.assertEqual(detail.get("1.0", "end-1c"),
+                                 f"{alerts[0]['text']}\n\n任务编号：{wanted}")
                 self.assertTrue(entry.winfo_manager())
                 # A queued selection can precede Tk's virtual select event.
                 select(foreign, repaint=False)
@@ -109,6 +124,9 @@ class NoticeAttachmentReturn(unittest.TestCase):
                 self.assertEqual(app.attachment_word_context[:2], (current, wanted))
                 self.assertIn("两份 Word 已就绪", app.attachment_card.get("1.0", "end-1c"))
                 self.assertEqual(app.attachment_history_rows[app.attachment_choice.current()], (wanted, "complete"))
+                # HTTP completion can arrive before Tk's idle geometry pass.
+                # Check the real mapped controls after native event processing.
+                app.root.update_idletasks()
                 self.assertTrue(all(b.winfo_ismapped() for b in app.attachment_word_buttons))
                 self.assertEqual(app.compose.get("1.0", "end-1c"), "当前会话未发送的草稿")
                 self.assertEqual(writes, [])

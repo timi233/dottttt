@@ -1,4 +1,4 @@
-"""Ordinary native chat: title-only local discovery, deliberate exact thread opening."""
+"""Ordinary native chat: title and displayed identifier local discovery, deliberate exact thread opening."""
 import gc
 import os
 from pathlib import Path
@@ -220,6 +220,44 @@ class NativeThreadFinder(unittest.TestCase):
         self.assertFalse(w.winfo_exists())
         self.assertTrue(self.paths)
         self.assertTrue(all(path.startswith(thread_path(target)) and data is None for path, data in self.paths))
+
+    def test_find_copyable_short_and_full_identifier_without_touching_history(self):
+        # Both records share the complete title; the visible rail cue and
+        # copied identifier should lead to the intended one without opening it.
+        target = self.b
+        w, query, rows, go = self.show()
+        for text in (target[:8], target.upper(), f"阶段 {target[:8].upper()} BETA"):
+            query.delete(0, "end")
+            query.insert(0, text)
+            self.root.update()
+            self.assertEqual(rows.size(), 1)
+            self.assertTrue(rows.get(0).startswith(target[:8]))
+            self.assertFalse(rows.curselection())
+            self.assertTrue(go.instate(["disabled"]))
+            self.assertEqual(self.paths, [])
+            self.assertEqual(self.app.chat_id, self.a)
+        query.delete(0, "end")
+        query.insert(0, f"ALPHA {target[:8]}")
+        self.root.update()
+        self.assertEqual(rows.size(), 0)
+        query.delete(0, "end")
+        query.insert(0, target)
+        self.root.update()
+        rows.selection_set(0)
+        rows.event_generate("<<ListboxSelect>>")
+        self.root.update()
+        self.assertEqual(self.paths, [])
+        self.assertTrue(go.instate(["!disabled"]))
+        go.invoke()
+        self.settle(lambda: self.app.chat_id == target and not self.app.active)
+        self.assertFalse(w.winfo_exists())
+        self.assertTrue(self.paths)
+        self.assertTrue(all(path.startswith(thread_path(target)) and data is None
+                            for path, data in self.paths))
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "")
+        self.app.activate(self.a)
+        self.settle(lambda: not self.app.active)
+        self.assertEqual(self.app.compose.get("1.0", "end-1c"), "只留在 A 的草稿")
 
     def test_width_equivalent_renamed_selection_still_requires_reselection(self):
         w, query, rows, go = self.show()

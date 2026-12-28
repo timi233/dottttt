@@ -20,6 +20,7 @@
 #xlsxVerifiedCells th:first-child{width:6.2rem}
 #xlsxVerifiedCells td{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 #xlsxVerifiedCells tr:last-child>*{border-bottom:0}
+#resultHeading{scroll-margin-top:.5rem}#resultHeading:focus{outline:2px solid #21654d;outline-offset:2px}
 #result:focus-visible,#sourceBody:focus-visible{outline:2px solid #21654d;outline-offset:2px}
 #sourceBody mark{background:#fff0b3;color:#3e2e09}#sourceBody mark:focus{outline:2px solid #21654d;outline-offset:2px}
 #sourceLineForm label{margin:0;font-size:.87rem}#sourceLineNumber{width:6rem;min-height:44px;border:1px solid #98b1a5;border-radius:7px;padding:6px;color:inherit}
@@ -100,13 +101,13 @@
 <button type="button" class="secondary" id="useWord" aria-describedby="wordSample">填入 Word 核对例句</button></details>
 <label id="textMode" hidden><input type="checkbox" id="textOnly"> 纯文本任务（无附件，直接提问本机模型）</label><div id="countGroup"><label for="count">预计文件数（可选）</label><input id="count" type="number" min="1" max="32" placeholder="留空则由你决定何时开始">
 <p class="muted">填 1–32 份，到齐即执行；留空则点「一起处理」。</p></div><button type="button" id="create">创建任务</button></section>
-<section id="detail" aria-labelledby="detailHeading" hidden><div class="bar"><h2 id="detailHeading" tabindex="-1">当前任务</h2><span id="state" class="pill"></span><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
+<section id="detail" aria-labelledby="detailHeading" hidden><div class="bar"><h2 id="detailHeading" tabindex="-1">当前任务</h2><span id="state" class="pill"></span><button id="jumpToResult" class="secondary" type="button" aria-controls="resultGroup" hidden>跳到处理结果</button><a id="attachToChat" hidden>关联到会话</a></div><p id="instruction" class="wrap"></p>
 <p><a id="wordCheckOrigin" hidden>查看原任务</a></p>
 <div class="group"><h3>附件 <span id="counts" class="muted"></span></h3><ul id="files"></ul>
 <div id="add"><label for="picker">选择一份或多份，可分几次添加</label><input id="picker" type="file" multiple accept=".txt,.md,.csv,.tsv,.json,.log">
 <p class="muted">支持 UTF-8 文本（TXT、MD、CSV、TSV、JSON、LOG）<span id="canPickWorkbook" hidden>、.xlsx 原始表格</span><span id="canPickWord" hidden>、.docx 普通正文</span>，每份最多 256 KiB。</p>
 <div class="bar"><button type="button" id="upload">添加所选文件</button><button type="button" id="start" class="secondary">一起处理</button></div></div></div>
-<div class="group"><h3>处理结果</h3><p class="muted" id="hint"></p>
+<div class="group" id="resultGroup"><h3 id="resultHeading" tabindex="-1">处理结果</h3><p class="muted" id="hint"></p>
 <p class="muted" id="withheldNote" hidden>这次没有给出结论：尚不能核实附件能否支持这个问题。可打开原文核对，或指定需要逐份核对的原文字段。</p>
 <p class="muted wrap" id="withheldNextStep" hidden>这不代表原件里没有答案。可在下方的「原始附件」查看或下载原件。若要核对按「字段：值」书写的 TXT、LOG 或 MD，可点「＋ 新任务」，例如问：<strong>每份附件的负责人是谁？</strong>只核对原文，不作推断。</p>
 <p class="muted" id="draftNote" hidden>这是一份模型草稿。附件清单只说明使用了哪些文件，不代表草稿中的说法有原文支持。</p>
@@ -803,10 +804,17 @@ function chronologyFormatExample(task){
  if(task.chronology_format_hint==='version')return '版本号：1.10';
  return '';
 }
+el('jumpToResult').onclick=()=>{
+ if(el('jumpToResult').hidden||el('detail').hidden)return;
+ const heading=el('resultHeading');
+ heading.focus({preventScroll:true});
+ heading.scrollIntoView({block:'start',inline:'nearest'});
+};
 function drawResult(task,withheld){
  const panel=el('result'),result=task?.result,visible=!!result&&!withheld;
  const text=visible?result.text||'':'',key=visible?JSON.stringify([task.batch_id,sourceSet,result.mode]):'';
  panel.hidden=!visible;
+ el('jumpToResult').hidden=!(task?.state==='complete'&&!!result);
  // Preserve a person's selection for copying citations during an unchanged
  // poll, but retire it if the task, source set, mode or visible text changes.
  if(key!==resultKey||panel.textContent!==text){

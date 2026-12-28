@@ -77,6 +77,79 @@ class ConversationIntro(unittest.TestCase):
         with TemporaryDirectory() as d:
             native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit, discard_verified_text=True)
 
+    def test_compact_first_run_keyboard_can_reveal_preference_action(self):
+        import unix_launcher
+        from tkinter import ttk
+        factory = unix_launcher._tk
+
+        def make():
+            tk, root = factory()
+            root.tk.call("tk", "scaling", 2.0)
+            ttk.Style(root).theme_use("clam")
+            return tk, root
+
+        step = 0
+        def visit(app):
+            nonlocal step
+            if app.active or not app.snapshot:
+                return False
+            root, history = app.root, app.history
+            button = app._intro_button
+            self.assertIsNotNone(button)
+            if step == 0:
+                root.geometry("700x500")
+                app.compose.insert("1.0", "只保留这段草稿")
+                step = 1
+                return False
+            root.update_idletasks()
+            self.assertLess(history.yview()[1], 1)
+            self.assertFalse(button.winfo_ismapped(),
+                             "compact intro test must really start below the viewport")
+            history.focus_force()
+            root.update()
+            self.assertIs(root.focus_get(), history)
+            # The real Tab event must reveal the intro's explicit action,
+            # not skip the unmapped button to the attachment toolbar.
+            history.event_generate("<Tab>")
+            root.update()
+            self.assertIs(root.focus_get(), button)
+            self.assertTrue(button.winfo_ismapped())
+            self.assertIs(root.winfo_containing(button.winfo_rootx() + button.winfo_width() // 2,
+                                                button.winfo_rooty() + button.winfo_height() // 2), button)
+            # Keyboard activation still only opens the ordinary form.
+            opened = []
+            pending = None
+            def cancel():
+                nonlocal pending
+                for dialog in root.winfo_children():
+                    if dialog.winfo_class() == "Toplevel" and dialog.title() == "新增记忆":
+                        opened.append(dialog.entry.get())
+                        dialog.cancel()
+                        return
+                pending = root.after(15, cancel)
+            def stop_if_missing():
+                for child in root.winfo_children():
+                    if child.winfo_class() == "Toplevel":
+                        child.destroy()
+            pending = root.after(15, cancel)
+            timeout = root.after(2500, stop_if_missing)
+            try:
+                button.event_generate("<KeyPress-space>")
+                button.event_generate("<KeyRelease-space>")
+                root.update()
+            finally:
+                root.after_cancel(pending)
+                root.after_cancel(timeout)
+            self.assertEqual(opened, [""])
+            snapshot = app.api.request(BASE)
+            self.assertEqual(snapshot["threads"], [])
+            self.assertEqual(snapshot["memory"], [])
+            self.assertEqual(app.api.tasks(), [])
+            self.assertEqual(app.compose.get("1.0", "end-1c"), "只保留这段草稿")
+            return True
+        with TemporaryDirectory() as d, patch.object(unix_launcher, "_tk", make):
+            native.OrdinaryMemoryNative().run_app(Path(d)/"owned.sqlite", visit, discard_verified_text=True)
+
     def test_attachment_only_then_plain_thread_never_paints_the_other_thread(self):
         step, first = 0, None
         with TemporaryDirectory() as d:
