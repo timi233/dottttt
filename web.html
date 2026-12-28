@@ -169,7 +169,7 @@ function taskResultLabel(task){
  if(task?.state==='complete'&&result?.mode==='literal-fields'&&typeof result.text==='string'){
   const head=result.text.split('\n',1)[0];
   if(/^[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]\/[2-8]。$/.test(head))return '部分核对';
-  if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[2-8]。/.test(head))return '未完成字段核对';
+  if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[1-8]。/.test(head))return '未完成字段核对';
  }
  return names[task.state]||task.state;
 }

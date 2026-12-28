@@ -329,6 +329,8 @@ jobs:
               "evidence.desktop.check_local_data_help_tk.LocalDataHelp.test_healthy_owned_window_help_discoverable_readable_no_action": 1,
               "evidence.desktop.check_local_data_help_tk.LocalDataHelp.test_existing_menu_optional_and_mac_static_guidance_no_platform_claim": 1,
               "evidence.desktop.check_native_attachment_journey.NativeAttachmentJourney": 1,
+              "test_native_first_run_header.FirstRunHeader": 1,
+              "evidence.desktop.test_withheld_spreadsheet_next_step.WithheldSpreadsheetNextStep": 1,
               "test_native_reminder_calendar_identity.CalendarIdentity": 1,
               "evidence.desktop.test_native_due_notification_epoch.NativeDueNotificationEpoch": 4,
               "evidence.desktop.test_native_followup_epoch.NativeFollowupEpoch": 4,

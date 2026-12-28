@@ -37,7 +37,7 @@ def incomplete_field_listing_label(result):
     head = result["text"].partition("\n")[0]
     if re.fullmatch(r"[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]/[2-8]。", head):
         return "部分核对"
-    if re.match(r"(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0/[2-8]。", head):
+    if re.match(r"(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0/[1-8]。", head):
         return "未完成字段核对"
     return ""
 
@@ -390,7 +390,7 @@ def word_originals(files):
     return bool(files) and all(f["filename"].lower().endswith(".docx") for f in files)
 
 
-def details(t, *, word_available=False):
+def details(t, *, word_available=False, xlsx_available=False):
     files = t.get("files") or []
     ready = t.get("ready", 0)
     target = t.get("expected")
@@ -406,6 +406,13 @@ def details(t, *, word_available=False):
                 f"只核对一个正文里的明确字段，可以点「用 Word 例句」：{WORD_EXAMPLE}。\n"
                 "请新建任务并重选全部原件；每份用单独一段“字段：值”。不判断哪份有效。"
                 if word_available else "当前本机服务未声明支持添加 Word。可以打开这些原始附件核对。"
+            )
+        elif any(is_workbook(f["filename"]) for f in withheld):
+            next_step = (
+                "要筛选其中一份工作簿，可点「表格筛选」，按原表修改工作表名、列和筛选值。"
+                "预计文件数填 1，新建任务后重新选择那一份 .xlsx。这不会回答整批附件的问题。"
+                if xlsx_available else
+                "当前本机服务未声明支持添加 Excel。可先在原件清单核对文件名和留存的 SHA-256。"
             )
         else:
             next_step = "也可以用上方的日期与版本例句。请新建任务并重新选择附件。"
@@ -655,7 +662,8 @@ class Desktop:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
 
     def paint_output(self, task):
-        body = details(task, word_available=self.word_available) if task else (
+        body = details(task, word_available=self.word_available,
+                       xlsx_available=self.xlsx_available) if task else (
             "新建任务，或在左侧选择已有任务。\n\n"
             "逐份核对：点击上方例句，可修改字段名。\n"
             "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"

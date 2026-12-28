@@ -382,7 +382,7 @@ def _mixed_complete_field_citations(answer, manifest, instruction, *, word):
     """Discover exact complete-field citations; never an entitlement to inspect."""
     sections = answer.split("\n\n")
     head = sections.pop(0).split("\n")
-    summary = re.fullmatch(r"([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])/([2-8])。", head[0])
+    summary = re.fullmatch(r"([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])/([1-8])。", head[0])
     if (summary is None or len(head) != 2 or head[1] !=
             "仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。"):
         return ()
@@ -1486,7 +1486,7 @@ def _notice_plan_binding(snapshot, ident):
     return epoch, kind, hits[0].copy(), item.copy()
 
 
-def _style_native_workspace(app, outer, top, side, conv, connection, status):
+def _style_native_workspace(app, outer, top, brand, side, conv, connection, status):
     """Style the ordinary light X11 shell only. Never replace a system theme.
 
     Aqua/Windows render their native controls; custom/dark/high-contrast X11
@@ -1585,12 +1585,12 @@ def _style_native_workspace(app, outer, top, side, conv, connection, status):
     rail_label.pack(anchor="w", before=app.threads, pady=(6, 5))
     # A native vector mark scales with the user's text metrics, with no icon font or asset load.
     unit = max(2, int(float(root.tk.call("tk", "scaling"))) * 3)
-    mark = tk.Canvas(top, width=unit * 8, height=unit * 8, background=forest,
+    mark = tk.Canvas(brand, width=unit * 8, height=unit * 8, background=forest,
                      borderwidth=0, highlightthickness=0, takefocus=False)
     for i,(h,color) in enumerate(((4,"#bbd7b0"), (6,"#f4e3ae"), (3,"#bbd7b0"))):
         x = (2*i+1)*unit
         mark.create_line(x,(8-h)*unit/2,x,(8+h)*unit/2,fill=color,width=unit,capstyle="round")
-    mark.pack(side="left", before=top.pack_slaves()[0], padx=(0, 8))
+    mark.pack(side="left", before=brand.pack_slaves()[0], padx=(0, 8))
     set_native(app.send_button, style="WorkPrimary.TButton")
     set_native(app.compose, background="#f7faf6", highlightbackground=line,
                           highlightthickness=2, padx=9, insertbackground=ink, font="TkDefaultFont")
@@ -2050,12 +2050,33 @@ class AssistantWindow:
         outer.pack(fill="both", expand=True)
         top = ttk.Frame(outer)
         top.pack(fill="x")
-        title_label = ttk.Label(top, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold"))
+        # Measure the real brand and action requests inside the padded header.
+        # Keep the same buttons, keyboard order, commands and focus when the
+        # toolbar wraps; launcher-owned controls can still join its action row.
+        header = ttk.Frame(top)
+        header.pack(fill="x")
+        brand = ttk.Frame(header)
+        brand.pack(side="left")
+        actions = ttk.Frame(header)
+        actions.pack(side="right")
+        title_label = ttk.Label(brand, text="Dottttt   个人助手", font=("TkDefaultFont", 16, "bold"))
         title_label.pack(side="left")
-        ttk.Button(top, text="多文件工作台 ↗", command=self.open_files).pack(side="right")
-        ttk.Button(top, text="刷新", command=lambda: self.refresh(True)).pack(side="right", padx=8)
-        self.mobile_button = ttk.Button(top, text="手机与设备", command=self.open_mobile_devices)
+        ttk.Button(actions, text="多文件工作台 ↗", width=0, command=self.open_files).pack(side="right")
+        ttk.Button(actions, text="刷新", width=0, command=lambda: self.refresh(True)).pack(side="right", padx=8)
+        self.mobile_button = ttk.Button(actions, text="手机与设备", width=0, command=self.open_mobile_devices)
         self.mobile_button.pack(side="right")
+
+        def fit_header(_event):
+            if header.winfo_width() <= 1:
+                return
+            stacked = brand.winfo_reqwidth() + actions.winfo_reqwidth() > header.winfo_width()
+            if stacked == (brand.pack_info()["side"] == "top"):
+                return
+            brand.pack_configure(side="top" if stacked else "left", anchor="w")
+            actions.pack_configure(side="top" if stacked else "right", fill="x" if stacked else "none")
+
+        for part in (header, brand, actions, title_label, self.mobile_button):
+            part.bind("<Configure>", fit_header, add="+")
         self.connection = tk.StringVar(value=f"连接本机服务 127.0.0.1:{api.port}…")
         connection_label = ttk.Label(outer, textvariable=self.connection)
         connection_label.pack(anchor="w", pady=(3, 9))
@@ -2339,7 +2360,7 @@ class AssistantWindow:
         status_label = ttk.Label(outer, textvariable=self.status, wraplength=860)
         status_label.pack(side="bottom", anchor="w", pady=(7, 0), before=self.tabs)
 
-        self._workspace_style = _style_native_workspace(self, outer, top, side, conv, connection_label, status_label)
+        self._workspace_style = _style_native_workspace(self, outer, top, brand, side, conv, connection_label, status_label)
         tight_chrome = False
 
         def show_connection(*_):

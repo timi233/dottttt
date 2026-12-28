@@ -6,7 +6,7 @@
 - 保留：多次收件、去重、重启续收、结果与来源。老入口仍可用。
 - 尚未验收：真实手机与目标电脑配对、由电脑在原会话处理手机消息；真实模型的开放式附件问答；签名安装物和四种目标环境的安装、正常退出与恢复。托管安装不等于目标机通过。判断标准见 [DOT_BENCHMARK.md](DOT_BENCHMARK.md) 与 [FIRST_PARTY_CHAT.md](FIRST_PARTY_CHAT.md)。
 
-目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。另有 [macOS Apple silicon 应用候选](INSTALL_MACOS_BUNDLE.md)与 [Ubuntu、Arch Linux 安装候选](INSTALL_LINUX_PACKAGES.md)。本分支不发布为成品。[发布验收记录](RELEASE_GATE.md)区分各轮托管证据、隔离候选和真实目标机未通过的条件；较早的 [12 月 16 日验收快照](RELEASE_GATE.md#12-月-16-日验收快照)仅供历史对照。
+目标主机是 Windows、macOS、Ubuntu 和 Arch Linux。[Windows 安装验证](INSTALL_WINDOWS.md)和 [Unix 源码启动、升级及恢复](INSTALL_UNIX.md)分别说明运行方式与验收边界。另有 [macOS Apple silicon 应用候选](INSTALL_MACOS_BUNDLE.md)与 [Ubuntu、Arch Linux 安装候选](INSTALL_LINUX_PACKAGES.md)。本分支不发布为成品。[当前候选的交付判断与剩余门槛](RELEASE_GATE.md#当前候选能否交付)列出托管测试实际覆盖了什么、还缺哪项真机或发行证据；较早的 [12 月 16 日验收快照](RELEASE_GATE.md#12-月-16-日验收快照)仅供历史对照。
 
 ## 先在本机用起来
 

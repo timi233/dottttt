@@ -482,7 +482,7 @@ function inlineCompleteFieldCitations(item){
  // manifest. Ordinary Word pairs and other terminal tasks have no
  // complete-field cell affordance and stay on their existing paint path.
  const sections=text.split('\n\n'),head=sections.shift().split('\n');
- const summary=/^([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])\/([2-8])。$/.exec(head[0]);
+ const summary=/^([2-8]) 份附件 · (全部字段已核对|部分核对（未完成全部字段请求）) · 完整字段 ([1-8])\/([1-8])。$/.exec(head[0]);
  if(!summary||Number(summary[4])!==sections.length||
     Number(summary[3])>sections.length||(summary[2]==='全部字段已核对')!==(Number(summary[3])===sections.length)||
     head.length!==2||head[1]!=='仅逐份列出原文字面及原始类型（平铺文本字段两端空格视为分隔填充）；不判断同值、单位、口径或实际情况；未调用模型。')return [];
@@ -993,7 +993,7 @@ function incompleteFieldListingLabel(result){
  if(result?.mode!=='literal-fields'||typeof result.text!=='string')return '';
  const head=result.text.split('\n',1)[0];
  if(/^[2-8] 份附件 · 部分核对（未完成全部字段请求） · 完整字段 [1-7]\/[2-8]。$/.test(head))return '部分核对';
- if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[2-8]。/.test(head))return '未完成字段核对';
+ if(/^(?:[2-8] 份附件 · 未完成任何字段 · |未完成字段请求 · )完整字段 0\/[1-8]。/.test(head))return '未完成字段核对';
  return '';
 }
 function inlineReceivedManifest(item){
@@ -2957,6 +2957,14 @@ function localPlanClock(stamp){
   pad(date.getHours())+':'+pad(date.getMinutes())+':'+pad(date.getSeconds())+stamp.slice(19,26)+
   (offset<0?'-':'+')+pad(Math.floor(Math.abs(offset)/60))+':'+pad(Math.abs(offset)%60);
 }
+// The same local minute can occur twice at a DST fold. Keep the exact saved
+// subsecond and the offset at the plan's instant on the card the user acts on.
+function reminderRowClock(stamp){
+ const local=localPlanClock(stamp);
+ if(local===null)return '原计划时间待核对';
+ const fraction=local.slice(20,-6).replace(/0+$/,'');
+ return '原计划（本机）：'+local.slice(0,19)+(fraction?'.'+fraction:'')+' UTC'+local.slice(-6);
+}
 function followupPlanClock(stamp){
  const local=localPlanClock(stamp);
  return local===null?'原计划时间无法核对':'原计划时间（本机）：'+local+'\nUTC：'+stamp.replace('T',' ');
@@ -3402,7 +3410,7 @@ function drawReminders(rows){
     li.append(tag('p',(unmatched&&!missing?'当前列表（原摘要待核对）：':'')+textOf(r)));const line=tag('div',null,'line');
     const status=phase?({preparing:'正在保留核对编号…',sending:'正在撤回…',reading:'正在核对撤回状态…',unknown:currentTerminal?'当前服务终态已核对 · 原工作区撤回回执待核对':'撤回回执待核对'})[phase]+(missing?' · 当前列表未核实':''):
       completionStatus||stateNames[decision(r)]||decision(r);
-    line.append(tag('small',[dt(r.due_at),status].filter(Boolean).join(' · ')));
+    line.append(tag('small',[r.due_at===undefined?'':reminderRowClock(r.due_at),status].filter(Boolean).join(' · ')));
     if(phase==='unknown')line.append(btn('仅核对撤回状态',()=>void checkReminderCancellation(check)));
     else if(!phase&&scheduled&&!completionStatus){const cancel=btn('撤回提醒',()=>void cancelReminder(r,epoch,generation),'danger');cancel.disabled=!!blocked;line.append(cancel)}
     li.append(line);
@@ -5309,7 +5317,9 @@ async function syncOpenHistory(thread,rev,manual){
    note('暂未核对到一致的新消息，保留原记录。');return
   }
   // Retain existing bubbles, text selection, focus and a scrolled-up viewport.
-  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60,selection=window.getSelection();
+  // Only follow an actual tail. A one-line scrollback is a reading position,
+  // not a request to jump down when another client appends a long turn.
+  const box=$('messages'),bottom=box.scrollHeight-box.scrollTop-box.clientHeight<=1,selection=window.getSelection();
   const reading=selection&&!selection.isCollapsed&&box.contains(selection.anchorNode);
   if(!prior.length)box.replaceChildren();
   const added=rows.slice(prior.length),tail=document.createDocumentFragment();

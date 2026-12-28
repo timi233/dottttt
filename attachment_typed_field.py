@@ -77,11 +77,11 @@ class MixedFieldValues:
                 raise ValueError()
             count = _source_count(prefix[1])
             fields = tuple(_quoted_fields(text[prefix.end():], re.compile(r"的(?:原文值|原始值)[。？?]?")))
-            if not 2 <= count <= 8 or not 2 <= len(fields) <= 8:
+            if not 2 <= count <= 8 or not 1 <= len(fields) <= 8:
                 raise ValueError()
             return cls(fields, count)
         except ValueError:
-            raise ValueError("请明确列出 2–8 份附件、2–8 个不同原文字段，例如：逐份列出这三份附件中「设备型号」和「数量」的原文值。") from None
+            raise ValueError("请明确列出 2–8 份附件、1–8 个不同原文字段，例如：逐份列出这三份附件中「设备型号」和「数量」的原文值。") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -643,7 +643,7 @@ def check_mixed_numeric(request, originals, *, sealed_manifest):
 def check_mixed_field_values(request, originals, *, sealed_manifest):
     """One explicit raw-value list, with independent all-slot proof per requested field."""
     if (type(request) is not MixedFieldValues or type(request.source_count) is not int or not 2 <= request.source_count <= 8
-            or type(request.keys) is not tuple or not 2 <= len(request.keys) <= 8
+            or type(request.keys) is not tuple or not 1 <= len(request.keys) <= 8
             or any(type(k) is not str or not _KEY.fullmatch(k) or k != k.strip() for k in request.keys)
             or len(set(request.keys)) != len(request.keys)):
         return FieldCheck("unavailable", "")

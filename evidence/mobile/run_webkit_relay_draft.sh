@@ -41,6 +41,7 @@ case "${1:-relay-draft}" in
   reminder-create-epoch) module=evidence.browser.check_reminder_create_epoch_webkit ;;
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;
   reminder-local-time) module=evidence.browser.check_reminder_local_time_webkit ;;
+  reminder-row-times) module=evidence.browser.check_reminder_row_times_webkit ;;
   next-reminder) module=evidence.browser.check_next_reminder_webkit ;;
   reminder-cancel-receipt) module=evidence.browser.check_reminder_cancel_receipt_webkit ;;
   reminder-cancel-epoch) module=evidence.browser.check_reminder_cancel_epoch_webkit ;;
@@ -112,6 +113,7 @@ case "${1:-relay-draft}" in
   numeric-xlsx-source) module=evidence.browser.check_numeric_xlsx_source_webkit ;;
   inline-numeric-xlsx) module=evidence.browser.check_inline_numeric_xlsx_webkit ;;
   mixed-field-values) module=evidence.browser.check_mixed_field_values_webkit ;;
+  mixed-single-field-values) module=evidence.browser.check_mixed_single_field_values_webkit ;;
   mixed-field-inventory) module=evidence.browser.check_mixed_field_inventory_webkit ;;
   partial-field-xlsx-source) module=evidence.browser.check_partial_field_value_source_webkit ;;
   # This fixture generates a fresh stock Word original; keep the caller's

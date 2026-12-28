@@ -78,6 +78,40 @@ class LiveConversation(dashboard.DashboardPollWebKit):
                       "document.activeElement.id==='messages'&&Math.abs(document.querySelector('#messages').scrollTop-window.priorTop)<=1",
                       "foreground update destroyed the reader's selection or scroll position")
 
+    def test_one_line_scrollback_is_not_follow_latest(self):
+        a, _ = self.setup_chats()
+        path = BASE + "/threads/" + a
+        self.api.request(path, {"text": "已经保存的对话正文。\n" * 55})
+        self.poll()
+        self.b.act("window.box=document.querySelector('#messages');box.focus();box.scrollTop=box.scrollHeight;"
+                   "window.gap=()=>box.scrollHeight-box.clientHeight-box.scrollTop;"
+                   "window.getSelection().removeAllRanges();"
+                   "window.field=document.querySelector('#prompt');field.value='未发草稿';field.setSelectionRange(2,2)")
+        self.b.expect("document.activeElement===box&&gap()<=1&&box.scrollHeight>box.clientHeight*2",
+                      "fixture must begin at the bottom of a real overflowing history")
+        # Position the actual scrollport a single rendered line above the tail;
+        # no selected text, installation hooks or replacement scroll functions.
+        self.b.act("window.line=Math.ceil(parseFloat(getComputedStyle(box.querySelector('p')).lineHeight));"
+                   "box.scrollTop-=line")
+        self.b.expect("gap()>3&&gap()<60&&Math.abs(gap()-line)<=1&&window.getSelection().isCollapsed",
+                      "reader must be just above the latest message with no text selection")
+        self.b.act("window.before=box.scrollTop;window.previous=box.lastElementChild")
+        self.api.request(path, {"text": "另一端追加的新消息。\n" * 50})
+        self.poll()
+        self.b.expect("box.querySelectorAll('.human').length===3&&previous.isConnected&&"
+                      "Math.abs(box.scrollTop-before)<=1&&document.activeElement===box&&"
+                      "field.value==='未发草稿'&&field.selectionStart===2",
+                      "a new incoming turn pulled the reader away from a one-line scrollback")
+        # Explicitly return to the bottom: normal follow-latest must still work.
+        self.b.act("box.scrollTop=box.scrollHeight")
+        self.b.expect("gap()<=1", "reader did not return to the bottom")
+        self.api.request(path, {"text": "又一条已保存的新消息。\n" * 20})
+        self.poll()
+        self.b.expect("box.querySelectorAll('.human').length===4&&gap()<=1&&document.activeElement===box&&"
+                      "field.value==='未发草稿'&&field.selectionStart===2",
+                      "after returning to the bottom, new arrivals no longer follow the tail")
+        self.assertEqual(self.turns, [])
+
     def test_late_history_cannot_cross_same_name_thread_or_take_focus(self):
         a, b = self.setup_chats()
         path = BASE + "/threads/" + a
