@@ -212,7 +212,7 @@ class ComparisonHTTP(TestCase):
             before=self.counts()
             for invalid in (self.payload(self.items[:4],COMPARISON),
                             self.payload((self.items[0],*self.items[1:4],self.items[1]),COMPARISON),
-                            self.payload((self.items[0],*self.items[1:4],src("not-supported.docx",b"no")),COMPARISON),
+                            self.payload((self.items[0],*self.items[1:4],src("not-supported.pdf",b"no")),COMPARISON),
                             self.payload(self.items,COMPARISON.replace("这5份","这9份"))):
                 self.assertEqual(self.call(port,path,invalid)[0],400)
             self.assertEqual(self.call(port,"/api/tasks",{"instruction":COMPARISON,"expected":5})[0],400)

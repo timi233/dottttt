@@ -320,11 +320,68 @@ def derive_row_witness(question_utf8, originals, *, sealed_manifest, question_sh
         return None
 
 
+def row_comparison_batch(names):
+    """Format-only capability; explicitly selecting originals is separate."""
+    if (type(names) is not tuple or not 2 <= len(names) <= 8
+            or any(type(n) is not str or "." not in n for n in names)):
+        return False
+    formats = {n.rsplit(".", 1)[-1].lower() for n in names}
+    return 2 <= len(formats) <= 3 and formats <= {"txt", "xlsx", "docx"}
+
+
+def is_relation_word_table(name, raw, *, plan=None):
+    """Strict named Word-table shape, not a source grant or a candidate answer.
+
+    An explicitly selected local file may be staged after the shape check.
+    Ordinary receipt intake must additionally supply its independently
+    registered comparison plan. These named tables are never promoted to
+    the legacy Field/Value reader, arbitrary paragraph/model input, or phone.
+    """
+    if (type(name) is not str or not name.lower().endswith(".docx")
+            or type(raw) is not bytes or not 0 < len(raw) <= 256 * 1024
+            or (plan is not None and type(plan) is not RowComparisonPlan)):
+        return False
+    try:
+        digest = sha256(raw).hexdigest()
+        source, = _pack(((name,raw,digest),), ((name,digest),), _field_units)
+        _need(source.format == "docx")
+        if plan is not None:
+            # Exact ordered first-row headers and entire unique entity set;
+            # the current target must actually exist in this Word original.
+            _source_witness(source, plan)
+        else:
+            # Shape-only local picker: no inferred entity, field, plan,
+            # read receipt or value escapes. The existing table reader
+            # validates *all* physical cells and strict default OOXML parts.
+            headers, labels = None, set()
+            for rows in _coordinates(source).values():
+                head = rows.get(1)
+                _need(head is not None and head.keys() == {1,2} and len(rows) >= 2)
+                a,b = head[1],head[2]
+                _need(a[1] == b[1] == "text" and a[0] != b[0]
+                      and _KEY.fullmatch(a[0]) and _KEY.fullmatch(b[0]))
+                if headers is None:
+                    headers = (a,b)
+                _need(headers == (a,b))
+                for row, cells in rows.items():
+                    if row == 1:
+                        continue
+                    _need(cells.keys() == {1,2})
+                    label,kind = cells[1]
+                    _need(kind == cells[2][1] == "text" and _KEY.fullmatch(label) and label not in labels)
+                    labels.add(label)
+            _need(headers is not None and labels)
+        return True
+    except (ValueError, RecursionError):
+        return False
+
+
 def derive_row_comparison(question_utf8, originals, *, sealed_manifest, question_sha256):
     """Full comparison proof; never select a winner or reinterpret original types.
 
-    This additional explicit operation requires mixed TXT TSV and XLSX. Each
-    named-schema original supplies one exact entity/value row and its original
+    This explicit operation requires mixed TXT TSV, XLSX, or strict stock
+    Word tables (at least two formats). Each named-schema original supplies
+    one exact entity/value row and its original
     type; if any source, row, field, literal or registration is missing,
     ambiguous, unsupported, duplicated or changed, no partial witness exists.
     A different literal or type is not a refusal here, nor evidence that
@@ -337,7 +394,7 @@ def derive_row_comparison(question_utf8, originals, *, sealed_manifest, question
         _need(plan is not None and type(sealed_manifest) is tuple
               and len(sealed_manifest) == plan.expected_count
               and all(type(pin) is tuple and len(pin) == 2 and type(pin[0]) is str for pin in sealed_manifest)
-              and {pin[0].rsplit(".", 1)[-1].lower() for pin in sealed_manifest} == {"txt", "xlsx"})
+              and row_comparison_batch(tuple(pin[0] for pin in sealed_manifest)))
         # Same bounded full-batch pin/physical-row validation as equality;
         # do not use the prior result as proof or drop other originals.
         sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)

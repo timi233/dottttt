@@ -603,7 +603,7 @@ function inlineCompareRelationCitations(item){
     lines.at(-1)!=='只比较原文字面及原始类型，不判断实际情况、单位或哪个版本有效。未调用模型。')return [];
  const manifest=files.map(f=>[f.filename,f.sha256]);
  const formats=new Set(files.map(f=>f.filename.split('.').at(-1).toLowerCase()));
- if(formats.size!==2||!formats.has('txt')||!formats.has('xlsx'))return [];
+ if(formats.size<2||![...formats].every(fmt=>['txt','docx','xlsx'].includes(fmt)))return [];
  try{
   const citations=[];
   for(const [index,file] of files.entries()){
@@ -624,6 +624,11 @@ function inlineCompareRelationCitations(item){
     const ref=/^TXT 第 ([1-9][0-9]{0,6}) 行（表头第 1 行，实体第 1 列 \/ 值第 2 列）$/.exec(where);
     if(!ref||cell_type!=='text')return [];
     row=Number(ref[1]);
+   }else if(format==='docx'){
+    const ref=/^正文第 ([1-9][0-9]{0,2}) 张表 · 表头第 1 行 · 实体第 ([1-9][0-9]{0,2}) 行第 1 列 \/ 值第 \2 行第 2 列$/.exec(where);
+    if(!ref||cell_type!=='text')return [];
+    region=Number(ref[1]);row=Number(ref[2]);
+    if(region>128||row>128)return [];
    }else{
     const ref=/^工作表 ("(?:[^"\\]|\\.)*") · 表头 A1\/B1 · 实体 A([1-9][0-9]{0,6}) \/ 值 B\2$/.exec(where);
     if(!ref)return [];
@@ -756,7 +761,7 @@ function addInlineReportSources(row,item,proof){
  for(const cite of citations){
   const fieldLabel=cite.field?'「'+cite.field+'」':'';
   const word=Number.isInteger(cite.table),relation=cite.relation===true;
-  const where=relation?(cite.format==='txt'?'TXT 第 '+cite.row+' 行':cite.region+'!A'+cite.row+'/B'+cite.row):word?'Word 第 '+cite.table+' 表 / 第 '+cite.row+' 行':cite.sheet+'!'+cite.cell;
+  const where=relation?(cite.format==='txt'?'TXT 第 '+cite.row+' 行':cite.format==='docx'?'Word 第 '+cite.region+' 表 / 第 '+cite.row+' 行':cite.region+'!A'+cite.row+'/B'+cite.row):word?'Word 第 '+cite.table+' 表 / 第 '+cite.row+' 行':cite.sheet+'!'+cite.cell;
   const label=relation?(cite.compare===true?'核对比较来源：':'核对表行：'):'核对'+fieldLabel+'引用值：';
   const open=btn(label+(word||relation?'附件 '+(cite.index+1)+' · ':'')+where,()=>void inspect(cite,open));
   open.setAttribute(relation?(cite.compare===true?'data-inline-relation-compare-open':'data-inline-relation-open'):word?'data-inline-word-open':'data-inline-xlsx-open','');
@@ -992,7 +997,8 @@ function chatFileHelp(files){
   const hint='可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
   // Word + TXT also has the established labelled-version comparison path.
   return hint+(relationFieldFiles(files)?' 也可用相同两列标题的 TAB 分隔 TXT 与 XLSX，按实体精确核对表行。示例中的三个名称请按原件修改。带引号的自然问法可先预览核对计划，并明确选一致核对或逐份比较。':
-      files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
+      relationComparisonFiles(files)?' 也支持相同表头的简单两列 Word 表格（无额外正文或复杂布局）与 TXT 或 XLSX 逐份比较。含 Word 的关系批次需明确选择逐份比较，不支持一致核对。':
+      '')+(files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
  }
  if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
   return '可以分次添加。若要两份可独立下载的 Word，输入：生成两份 Word：核对「负责人」。';
@@ -1009,6 +1015,12 @@ function mixedFieldFiles(files){
 function relationFieldFiles(files){
  const suffixes=files.map(f=>/\.(txt|xlsx)$/i.exec(f.name)?.[1].toLowerCase());
  return files.length>=2&&files.length<=8&&suffixes.every(Boolean)&&new Set(suffixes).size===2;
+}
+// Comparison has its own explicit admission. It may include strict
+// two-column Word originals, while the existing equality route is unchanged.
+function relationComparisonFiles(files){
+ const suffixes=files.map(f=>/\.(txt|docx|xlsx)$/i.exec(f.name)?.[1].toLowerCase());
+ return files.length>=2&&files.length<=8&&suffixes.every(Boolean)&&new Set(suffixes).size>=2;
 }
 // Pure companion to attachment_row_witness.py's relation-plan-proposal/1.
 // Only an exact unambiguous, quoted local draft can yield a proposed plan.
@@ -1048,7 +1060,7 @@ function currentRelationScope(scope){
   state.memory_create_epoch===scope.epoch&&active===scope.thread&&chatFileDraft()===scope.draft&&
   state.threads.some(t=>idOf(t)===scope.thread)&&!sending&&!threadBusy&&!scope.draft.attempt&&
   !fileWork&&!separateEditor&&!resumeDraft&&!promptComposing&&$('prompt').value===scope.raw&&
-  scope.draft.files.length===scope.files.length&&scope.draft.files.every((f,i)=>f===scope.files[i])&&relationFieldFiles(scope.files);
+  scope.draft.files.length===scope.files.length&&scope.draft.files.every((f,i)=>f===scope.files[i])&&relationComparisonFiles(scope.files);
 }
 function retireRelationPlan(){
  relationPlan=null;relationOffer=null;
@@ -1062,7 +1074,8 @@ function retireRelationPlan(){
  for(const id of ['chatRelationPlanOriginal','chatRelationPlanFiles','chatRelationPlanQuestion','chatRelationPlanStatus'])$(id).textContent='';
 }
 function editedRelationQuery(plan){
- if(!plan||plan!==relationPlan||!currentRelationScope(plan.scope)||plan.composing.size)return null;
+ if(!plan||plan!==relationPlan||!currentRelationScope(plan.scope)||plan.composing.size||
+    !['equal','compare'].includes(plan.mode)||plan.mode==='equal'&&!relationFieldFiles(plan.scope.files))return null;
  const candidate={schema:'relation-plan-proposal/1',entity_field:$(relationFieldIds[0]).value,
      entity:$(relationFieldIds[1]).value,target_field:$(relationFieldIds[2]).value};
  return (plan.mode==='compare'?buildRowRelationComparisonQuery:buildRowRelationQuery)(candidate,plan.scope.files.length);
@@ -1074,10 +1087,12 @@ function paintRelationFields(plan){
  if(preview.textContent!==(query??''))preview.textContent=query??'';
  $('chatRelationPlanAdopt').disabled=query===null;
  for(const [id,mode] of [['chatRelationPlanEqualMode','equal'],['chatRelationPlanCompareMode','compare']]){
-  const button=$(id);button.disabled=Boolean(plan.composing.size);button.setAttribute('aria-pressed',String(plan.mode===mode));
+  const button=$(id),unavailable=mode==='equal'&&!relationFieldFiles(plan.scope.files);
+  button.disabled=Boolean(plan.composing.size)||unavailable;button.setAttribute('aria-pressed',String(plan.mode===mode));
+  if(mode==='equal')button.textContent=unavailable?'核对一致（此批不支持）':'核对一致（默认）';
  }
  $('chatRelationPlanStatus').textContent=plan.composing.size?'输入法编辑中，确认文字后再采用。':
-  query===null?'请按原文填写三个完整名称，列名不能相同。保留合法字符且不要加引号或空白边界。':'采用仅填回原草稿，附件和发送仍待确认。';
+  plan.mode===null?'含 Word 的关系批次仅支持逐份比较。请明确选择后再采用。':query===null?'请按原文填写三个完整名称，列名不能相同。保留合法字符且不要加引号或空白边界。':'采用仅填回原草稿，附件和发送仍待确认。';
 }
 function paintRelationPlan(){
  if(relationPlan){
@@ -1097,7 +1112,7 @@ function paintRelationPlan(){
  button.hidden=button.disabled=!offer;
  button.onclick=offer?()=>{
   if(relationOffer!==offer||relationPlan||!currentRelationScope(offer.scope)||button.disabled)return;
-  const plan={scope:offer.scope,composing:new Set(),mode:'equal'};
+  const plan={scope:offer.scope,composing:new Set(),mode:relationFieldFiles(offer.scope.files)?'equal':null};
   relationPlan=plan;relationOffer=null;button.hidden=button.disabled=true;button.onclick=null;
   button.setAttribute('aria-expanded','true');
   $('chatRelationPlanOriginal').textContent=plan.scope.raw;
@@ -1113,7 +1128,8 @@ function paintRelationPlan(){
   for(const [id,mode] of [['chatRelationPlanEqualMode','equal'],['chatRelationPlanCompareMode','compare']]){
    const choice=$(id);
    choice.onclick=()=>{
-    if(relationPlan!==plan||!currentRelationScope(plan.scope)||choice.disabled||plan.composing.size)return;
+    if(relationPlan!==plan||!currentRelationScope(plan.scope)||choice.disabled||plan.composing.size||
+       mode==='equal'&&!relationFieldFiles(plan.scope.files))return;
     plan.mode=mode;paintRelationFields(plan);
    };
   }
@@ -1185,7 +1201,7 @@ function paintMixedFieldExample(){
  // This is an editable example based on staged file formats, not evidence
  // that the files contain these column names, nor consent to submit them.
  offer('chatRelationExample',relationFieldFiles,count=>'逐份核对这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文值','设备编号');
- offer('chatRelationCompareExample',relationFieldFiles,count=>'逐份比较这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文字面及原始类型','设备编号');
+ offer('chatRelationCompareExample',relationComparisonFiles,count=>'逐份比较这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文字面及原始类型','设备编号');
 }
 function renderChatFiles(){
  const draft=chatFileDraft(),files=draft?.files??[];
@@ -2926,11 +2942,12 @@ function alertReminderPlan(notice,plans,followups){
  const hits=plans.filter(row=>row?.id===notice.reminder_id),plan=hits[0];
  return hits.length===1&&plan.state==='fired'&&plan.due_at===notice.due_at&&plan.text===notice.text?plan:null;
 }
-async function openAlertRecord(notice,target,kind){
+async function openAlertRecord(notice,target,kind,epoch,generation){
  const isPlan=kind==='reminder',label=isPlan?'提醒计划':'跟进',list=isPlan?'reminders':'followups';
  if(sending||threadBusy||alertRecordCheck?.id===notice.id)return;
+ const currentScope=()=>reviewScopeCurrent(epoch,generation);
  const available=(snapshot)=>{
-  if(!Array.isArray(snapshot?.alerts))return false;
+  if(!currentScope()||snapshot?.memory_create_epoch!==epoch||!Array.isArray(snapshot?.alerts))return false;
   const same=snapshot.alerts.filter(row=>row?.id===notice.id),current=same[0];
   if(same.length!==1||current.reminder_id!==notice.reminder_id||current.due_at!==notice.due_at||
      pending.has('alerts:'+notice.id)||pending.has(list+':'+target.id))return false;
@@ -2947,7 +2964,7 @@ async function openAlertRecord(notice,target,kind){
  const edit=()=>{moved=true},move=()=>{if(document.activeElement!==focus)moved=true};
  editor.addEventListener('input',edit);document.addEventListener('focusin',move);
  const unchanged=()=>alertRecordCheck===check&&jump===alertJumpVersion&&active===activeAt&&
-  rev===historyVersion&&!sending&&!threadBusy&&!moved&&document.activeElement===focus&&editor.value===draft;
+  rev===historyVersion&&currentScope()&&!sending&&!threadBusy&&!moved&&document.activeElement===focus&&editor.value===draft;
  const deadline=setTimeout(()=>controller.abort(),8000);
  try{
   // Reconfirm the durable ID binding without writing or refreshing the dashboard.
@@ -2966,7 +2983,7 @@ async function openAlertRecord(notice,target,kind){
 }
 function drawAlerts(rows,rule){
  const list=$('alerts'),focused=list.contains(document.activeElement)?document.activeElement:null;
- const epoch=state.memory_create_epoch,cards=new Map();
+ const epoch=state.memory_create_epoch,generation=reviewGeneration,cards=new Map();
  for(const r of rows){
   const watching=r.kind==='file-watch'&&rule&&rule.rule_id===r.rule_id;
   const followup=alertFollowup(r,state.followups);
@@ -2983,8 +3000,8 @@ function drawAlerts(rows,rule){
     link.href='/#task='+r.task_id;link.target='_blank';link.rel='noopener';row.append(link);
    }
    if(hasAlertSource(r))row.append(btn('回到原对话',()=>openAlertConversation(r)));
-   if(followup)row.append(btn('查看跟进',()=>openAlertRecord(r,followup,'followup')));
-   if(plan)row.append(btn('查看提醒计划',()=>openAlertRecord(r,plan,'reminder')));
+   if(followup)row.append(btn('查看跟进',()=>openAlertRecord(r,followup,'followup',epoch,generation)));
+   if(plan)row.append(btn('查看提醒计划',()=>openAlertRecord(r,plan,'reminder',epoch,generation)));
    if(watching)row.append(btn('停止监视',()=>stopWatch(rule),'danger'));
    row.append(btn('标为已读',()=>dismissAlert(r,epoch)));li.append(row);
   }

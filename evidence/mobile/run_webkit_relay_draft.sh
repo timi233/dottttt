@@ -39,6 +39,7 @@ case "${1:-relay-draft}" in
   thread-navigation-focus) module=evidence.browser.check_thread_navigation_focus_webkit ;;
   alert-conversation-intent) module=evidence.browser.check_alert_conversation_intent_webkit ;;
   due-notification-epoch) module=evidence.browser.check_due_notification_epoch_webkit ;;
+  alert-plan-epoch) module=evidence.browser.check_alert_plan_epoch_webkit ;;
   first-create-binding) module=evidence.browser.check_first_create_binding_webkit ;;
   first-draft-destination) module=evidence.browser.check_first_draft_destination_webkit ;;
   review-create-receipt) module=evidence.browser.check_create_review_receipt_webkit ;;
@@ -69,6 +70,7 @@ case "${1:-relay-draft}" in
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
   relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
+  relation-word-compare) module=evidence.browser.check_relation_word_comparison_webkit; fixture_python="$(type -P python3)" ;;
   relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;

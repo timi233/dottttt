@@ -36,7 +36,8 @@ from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_l
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_typed_field import MixedFieldInventory, MixedFieldLocations, MixedFieldValues
 from attachment_row_witness import (RowWitnessPlan, RowComparisonPlan, RowComparisonWitness,
-                                    derive_row_witness, derive_row_comparison)
+                                    derive_row_witness, derive_row_comparison, row_comparison_batch,
+                                    is_relation_word_table)
 from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import CountTotal, NumericComparison
@@ -299,6 +300,7 @@ _COMPARISON_MARKER = "typed_inline_relation_compare"
 _COMPARISON_HEADING = "已逐份比较原文关系 · "
 _COMPARISON_REFUSAL = "未能核对这批原件中完整、唯一的原文关系。未给出部分值，未调用模型。"
 _RELATION_GUIDE = "关系核对请在原会话提交 2–8 份 TXT 两列制表符表格与 XLSX 常量表格，并明确指定实体列、实体原文和目标列。"
+_COMPARISON_GUIDE = "原文关系比较请在原会话提交 2–8 份、至少两种格式的 TXT 两列制表符表格、XLSX 常量表格或默认两列具名 Word 表格，并明确指定实体列、实体原文和目标列。"
 _RELATION_REFUSAL = "未能核对这批原件中完整、唯一且字面值和原始类型一致的关系。未给出部分值，未调用模型。"
 
 
@@ -324,7 +326,8 @@ def _relation_requested(question):
 def _relation_format(plan, expected, manifest):
     return (type(plan) in (RowWitnessPlan, RowComparisonPlan) and type(expected) is int and
             expected == plan.expected_count == len(manifest) and
-            {Path(f["filename"]).suffix.lower() for f in manifest} == {".txt", ".xlsx"} and
+            (row_comparison_batch(tuple(f["filename"] for f in manifest)) if type(plan) is RowComparisonPlan
+             else {Path(f["filename"]).suffix.lower() for f in manifest} == {".txt", ".xlsx"}) and
             len({f["sha256"] for f in manifest}) == expected)
 
 
@@ -387,6 +390,9 @@ def _comparison_report(witness, manifest):
             where = f"TXT 第 {ref.row} 行（表头第 1 行，实体第 1 列 / 值第 2 列）"
         elif ref.format == "xlsx":
             where = f"工作表 {quote_value(ref.region)} · 表头 A1/B1 · 实体 A{ref.row} / 值 B{ref.row}"
+        elif ref.format == "docx":
+            where = (f"正文第 {ref.region} 张表 · 表头第 1 行 · "
+                     f"实体第 {ref.row} 行第 1 列 / 值第 {ref.row} 行第 2 列")
         else:
             raise ValueError("unsupported relation original")
         if entry.cell_type == "boolean":
@@ -1150,7 +1156,14 @@ class Workbench:
                 try:
                     question, expected = picked["instruction"], picked["expected"]
                     relation = _relation_receipt_required(question, saved)
-                    if relation and not desktop_binary:
+                    # A Word comparison can have no XLSX original. Even a
+                    # legitimate older, value-free withheld result must not
+                    # grant that exact operation's TXT source to the legacy
+                    # mobile raw-preview lane. Keep desktop original access
+                    # and legacy unrelated status/export unchanged.
+                    word_comparison = (not desktop_binary and RowComparisonPlan.parse(question) is not None
+                                       and any(is_docx(f["filename"]) for f in manifest))
+                    if not desktop_binary and (relation or word_comparison):
                         raise Problem(403, "原文关系仅供原本机任务核对。")
                     _, witness = self._checked_saved_relation(row, question, expected, manifest, saved)
                 except Problem:
@@ -1181,6 +1194,11 @@ class Workbench:
                         "value_anchor": asdict(anchor)}
                 if witness is not None and (xlsx_proof or mixed_xlsx_sheet is not None or mixed_word_row is not None):
                     raise Problem(404, "本结果没有此类引用。")
+                # Named Word comparison tables are disclosed only as a proved
+                # selected relation row, never generic paragraph/table preview
+                # or a raw document/download/old Word citation.
+                if type(witness) is RowComparisonWitness and is_docx(picked["filename"]):
+                    raise Problem(409, "请从本结果的准确表行核对 Word 原文。")
                 if is_xlsx(picked["filename"]) or is_docx(picked["filename"]):
                     # Native phone source consent never reads/serves Office
                     # content. These files belong only to desktop batches.
@@ -1416,10 +1434,12 @@ class Workbench:
                 {"format","region","row","entity_field","entity","target_field","cell_type"}):
             raise Problem(400, "需要准确的原文关系及其物理行。")
         fmt, region, row = (selection[k] for k in ("format","region","row"))
-        if (type(fmt) is not str or fmt not in ("txt","xlsx")
+        if (type(fmt) is not str or fmt not in (("txt","xlsx","docx") if comparison is True else ("txt","xlsx"))
                 or type(row) is not int or not 2 <= row <= 1048576
                 or (fmt == "txt" and region is not None)
                 or (fmt == "xlsx" and (type(region) is not str or not 1 <= len(region) <= 62 or not region.isprintable()))
+                or (fmt == "docx" and (type(region) is not int or not 1 <= region <= 128
+                                      or row > 128 or selection["cell_type"] != "text"))
                 or any(type(selection[k]) is not str or not _KEY.fullmatch(selection[k])
                        or selection[k] != selection[k].strip() for k in ("entity_field","entity","target_field"))
                 or type(selection["cell_type"]) is not str or selection["cell_type"] not in ("text","number","boolean","date")):
@@ -1708,7 +1728,8 @@ class Workbench:
                     plan = _relation_plan(instruction)
                     if plan is not None or _relation_requested(instruction):
                         if not _relation_format(plan, expected, manifest):
-                            raise Problem(400, _RELATION_GUIDE)
+                            guide = _COMPARISON_GUIDE if type(plan) is RowComparisonPlan or _comparison_requested(instruction) else _RELATION_GUIDE
+                            raise Problem(400, guide)
                     else:
                         try:
                             desktop_lookup(instruction, expected=expected)
@@ -1844,15 +1865,33 @@ class Workbench:
                         raise
                     from attachment_typed_field import field_table_batch, is_field_table
                     files = _inline_manifest(registered,len(registered))
-                    if (not field_table_batch(tuple(f["filename"] for f in files)) or
-                            self.db.execute("""SELECT 1 FROM workbench_chat_batch_requests r
+                    authority = self.db.execute("""SELECT
+                               CASE WHEN typeof(b.instruction)='text' AND length(CAST(b.instruction AS BLOB))<=32768
+                                    THEN b.instruction END AS instruction,r.instruction_sha256,r.expected
+                               FROM workbench_chat_batch_requests r
                                JOIN workbench_chat_task_links l ON l.task_id=r.batch_id
                                     AND l.assistant_thread_id=r.assistant_thread_id
                                JOIN assistant_threads t ON t.id=l.assistant_thread_id
                                JOIN batches b ON b.id=r.batch_id AND b.expected=r.expected AND b.scope=?
                                WHERE r.batch_id=? AND NOT EXISTS (SELECT 1 FROM native_attachment_reservations n
                                                                   WHERE n.batch_id=r.batch_id)""",
-                                            (_scope_key(scope),key)).fetchone() is None
+                                            (_scope_key(scope),key)).fetchone()
+                    if (authority is None or type(authority["instruction"]) is not str
+                            or hashlib.sha256(authority["instruction"].encode("utf-8")).hexdigest()
+                            != authority["instruction_sha256"]):
+                        raise
+                    plan = RowComparisonPlan.parse(authority["instruction"])
+                    if plan is not None:
+                        # The named-table capability belongs only to this
+                        # independently registered, immutable comparison.
+                        # Never fall back to a generic table permission if
+                        # its explicit relation cannot be proved.
+                        if (not _relation_format(plan, authority["expected"], files)
+                                or not is_relation_word_table(name,b,plan=plan)):
+                            raise
+                    elif _comparison_requested(authority["instruction"]):
+                        raise
+                    elif (not field_table_batch(tuple(f["filename"] for f in files))
                             or not is_field_table(name,b)):
                         raise
             else:

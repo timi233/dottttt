@@ -51,6 +51,7 @@ class ChatAttachment:
     data: bytes
     sha256: str
     field_table: bool = False  # local-only selection capability, not a transport flag
+    relation_table: bool = False  # named Word table usable only for explicit relation comparison
 
     @property
     def manifest(self):
@@ -178,7 +179,7 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
             raise ClientError(f"无法完整读取「{name}」，请选择未在修改的普通文件；未加入这次选择。") from None
         if len(raw) > LIMIT:
             raise ClientError(f"「{name}」超过 256 KiB；未加入这次选择。")
-        field_table = False
+        field_table = relation_table = False
         try:
             if suffix == ".xlsx":
                 from xlsx_intake import read_workbook
@@ -194,8 +195,11 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
                         raise ClientError(f"「{name}」不是当前客户端支持的普通 Word 正文，未加入这次选择。") from None
                     from attachment_typed_field import is_field_table
                     if not is_field_table(name,raw):
-                        raise ClientError(f"无法核对「{name}」的 Word 内容。仅支持普通正文，或默认两列字段表；"
-                                          "不支持修订、隐藏文本和外链，未加入这次选择。") from None
+                        from attachment_row_witness import is_relation_word_table
+                        if not is_relation_word_table(name, raw):
+                            raise ClientError(f"无法核对「{name}」的 Word 内容。仅支持普通正文或严格两列原文表；"
+                                              "不支持修订、隐藏文本和外链，未加入这次选择。") from None
+                        relation_table = True
                     field_table = True
             else:
                 text = raw.decode("utf-8-sig")
@@ -203,9 +207,25 @@ def read_chat_attachments(paths, existing, *, field_tables=False):
                     raise ValueError()
         except ValueError:
             raise ClientError(f"无法核对「{name}」的文本或 XLSX 内容；未加入这次选择。") from None
-        new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest(), field_table))
+        new.append(ChatAttachment(source_key, name, raw, sha256(raw).hexdigest(), field_table, relation_table))
         seen.add(source_key)
     return tuple(new)
+
+
+def _comparison_names(names):
+    from attachment_row_witness import row_comparison_batch
+    return row_comparison_batch(names)
+
+
+def _comparison_draft(items):
+    return (_comparison_names(tuple(item.filename for item in items))
+            and all(Path(item.filename).suffix.lower() != ".docx" or item.field_table for item in items))
+
+
+def _relation_word_intent_matches(instruction, names):
+    from attachment_row_witness import RowComparisonPlan
+    plan = RowComparisonPlan.parse(instruction)
+    return plan is not None and plan.expected_count == len(names) and _comparison_names(names)
 
 
 def submit_chat_attachments(api, batch, verified_receipt):
@@ -443,7 +463,7 @@ class _RelationComparisonCitation:
     digest: str
     scope_sha256: str
     format: str
-    region: str | None
+    region: str | int | None
     row: int
     entity_field: str
     entity: str
@@ -454,7 +474,11 @@ class _RelationComparisonCitation:
 
     @property
     def location(self):
-        return f"TXT 第 {self.row} 行" if self.format == "txt" else f"{self.region}!B{self.row}"
+        if self.format == "txt":
+            return f"TXT 第 {self.row} 行"
+        if self.format == "docx":
+            return f"Word 第 {self.region} 表 / 第 {self.row} 行"
+        return f"{self.region}!B{self.row}"
 
 
 def _comparison_citations(answer, manifest, instruction):
@@ -467,8 +491,8 @@ def _comparison_citations(answer, manifest, instruction):
     from attachment_row_witness import RowComparisonPlan
     from attachment_typed_field import _typed_label
     plan = RowComparisonPlan.parse(instruction)
-    suffixes = {Path(r["filename"]).suffix.lower() for r in manifest}
-    if (plan is None or plan.expected_count != len(manifest) or suffixes != {".txt", ".xlsx"}):
+    names = tuple(r["filename"] for r in manifest)
+    if (plan is None or plan.expected_count != len(manifest) or not _comparison_names(names)):
         return ()
     lines = answer.split("\n")
     if (len(lines) != len(manifest) + 4 or lines[0] != f"已逐份比较原文关系 · {len(manifest)} 份附件"
@@ -494,7 +518,7 @@ def _comparison_citations(answer, manifest, instruction):
             if not line.startswith(prefix):
                 return ()
             body = line[len(prefix):]
-            fmt = "txt" if Path(name).suffix.lower() == ".txt" else "xlsx"
+            fmt = Path(name).suffix.lower()[1:]
             region = None
             if fmt == "txt":
                 m = re.fullmatch(r"TXT 第 ([1-9][0-9]{0,6}) 行（表头第 1 行，实体第 1 列 / 值第 2 列）：("
@@ -502,6 +526,17 @@ def _comparison_citations(answer, manifest, instruction):
                 if m is None:
                     return ()
                 row, literal, label = m.groups()
+                kinds = ("text",)
+            elif fmt == "docx":
+                m = re.fullmatch(r"正文第 ([1-9][0-9]{0,2}) 张表 · 表头第 1 行 · 实体第 "
+                                 r"([1-9][0-9]{0,2}) 行第 1 列 / 值第 \2 行第 2 列：("
+                                 + token + r")〔原文类型：([^〕]+)〕", body)
+                if m is None:
+                    return ()
+                table, row, literal, label = m.groups()
+                region = int(table)
+                if not 1 <= region <= 128 or not 2 <= int(row) <= 128:
+                    return ()
                 kinds = ("text",)
             else:
                 m = re.fullmatch(r"工作表 (" + token + r") · 表头 A1/B1 · 实体 A([1-9][0-9]{0,6}) / 值 B\2：("
@@ -556,6 +591,8 @@ def _read_relation_comparison_source(api, thread, task, detail, citation):
     if not same_json(expected, record) or _read_attachment_detail(api, thread, task) != detail:
         raise ClientError(issue)
     position = (f"表头第 1 行 · 实体第 {citation.row} 行第 1 列 / 值第 2 列" if citation.format == "txt"
+                else f"正文第 {citation.region} 张表 · 表头第 1 行 · 实体第 {citation.row} 行第 1 列 / 值第 {citation.row} 行第 2 列"
+                if citation.format == "docx"
                 else f"工作表 {citation.region} · 表头 A1/B1 · 实体 A{citation.row} / 值 B{citation.row}")
     return (f"附件 {citation.slot} · {citation.filename}\n"
             "已核对全批原件关系；仅显示所选原件的原文字面和原始类型，不判断哪份正确。\n"
@@ -2423,6 +2460,13 @@ class AssistantWindow:
                     and {Path(item.filename).suffix.lower() for item in items} == {".txt", ".xlsx"}):
                 note += ("\n按行核对：TXT 用 Tab 分两列、Excel 用 A/B 两列，表头须一致。"
                          f"\n示例（请改写）：逐份核对这{len(items)}份附件中「设备代码」为「X7」的「库位」原文值")
+            elif _comparison_draft(items) and any(item.field_table for item in items):
+                note += (("\n具名 Word 表只能按行比较：" if any(item.relation_table for item in items)
+                          else "\n也可按行比较：") +
+                         "Word 用两列表、TXT 用 Tab 两列、Excel 用 A/B 两列（如有），表头须一致。"
+                         f"\n示例：逐份比较这{len(items)}份附件中「设备代码」为「X7」的「库位」原文字面及原始类型")
+            elif any(item.relation_table for item in items):
+                note += "\n具名 Word 表须和 TXT 或 Excel 一起按行比较。请补选另一种格式的原件。"
         elif not note and recoverable:
             note = "只需重选尚未收到的原件，核对后再续传；不会改动新草稿。"
         elif not note and link and link[1] == "collecting" and not frozen:
@@ -2446,6 +2490,7 @@ class AssistantWindow:
                 or {"create", "send", "attach-read", "retry-turn"} & self.active
                 or not 2 <= len(items) <= ATTACHMENT_LIMIT or len(suffixes) < 2
                 or not suffixes <= {".txt", ".docx", ".xlsx"}
+                or any(item.relation_table for item in items)
                 or self.compose.get("1.0", "end-1c") != ""):
             return None
         return identifier, revision, items
@@ -2464,8 +2509,8 @@ class AssistantWindow:
                 or self._attachment_resume_dialog or self.attachment_resume_rows.get(identifier)
                 or {"create", "send", "attach-read", "retry-turn"} & self.active
                 or self.compose.cget("state") != "normal"
-                or not 2 <= len(items) <= ATTACHMENT_LIMIT
-                or {Path(item.filename).suffix.lower() for item in items} != {".txt", ".xlsx"}):
+                or not _comparison_draft(items)
+                or (any(item.field_table for item in items) and not self._field_table_picker_ready())):
             return None
         return (identifier, visit, self.snapshot["memory_create_epoch"], tuple(items),
                 self.compose.get("1.0", "end-1c"))
@@ -2547,13 +2592,17 @@ class AssistantWindow:
                                    "未能从原稿识别唯一问法，请填写三项。"),
                           wraplength=365, justify="left")
         intro.pack(anchor="w", fill="x")
-        # Equality remains the default. Disagreement is never an automatic
-        # downgrade to the separately selected literal comparison operation.
-        operation = tk.StringVar(win, value="equal")
+        # Equality remains the default only for its original TXT/XLSX
+        # combination. Word must not auto-switch to a different operation.
+        equality = {Path(item.filename).suffix.lower() for item in scope[3]} == {".txt", ".xlsx"}
+        operation = tk.StringVar(win, value="equal" if equality else "")
         choice = ttk.Frame(form)
         choice.pack(fill="x", pady=(4, 0))
-        ttk.Radiobutton(choice, text="核对：字面值和原始类型全一致才给值",
-                        variable=operation, value="equal").pack(anchor="w")
+        equal_button = ttk.Radiobutton(choice, text=("核对：字面值和原始类型全一致才给值" if equality
+                                                     else "核对：当前含 Word，不支持旧等值问法"),
+                                       variable=operation, value="equal",
+                                       state="normal" if equality else "disabled")
+        equal_button.pack(anchor="w")
         ttk.Radiobutton(choice, text="比较：逐份列出字面值和原始类型",
                         variable=operation, value="compare").pack(anchor="w")
         limits = ttk.Label(form, text="两种问法均需每份原件中实体唯一、表头明确；不判断哪份正确或有效。",
@@ -2586,13 +2635,14 @@ class AssistantWindow:
                         label.configure(wraplength=width)
         form.bind("<Configure>", fit_plan, add="+")
         def query():
-            builder = {"equal": build_row_relation_query,
+            builder = {"equal": build_row_relation_query if equality else None,
                        "compare": build_row_relation_comparison_query}.get(operation.get())
             return builder({"schema": "relation-plan-proposal/1",
                             **{k: slots[k].get() for k in keys}}, count) if builder else None
         def repaint(*_args):
             text = query()
-            preview.configure(text=text or "请填入三个完整原文字面，两个表头不得相同。")
+            preview.configure(text=text or ("包含 Word：请明确选择比较。" if not equality and not operation.get()
+                                            else "请填入三个完整原文字面，两个表头不得相同。"))
             adopt.configure(state="normal" if text is not None else "disabled")
         def apply():
             if (self._relation_plan_window is not win or self._relation_plan_scope is not scope
@@ -2880,8 +2930,13 @@ class AssistantWindow:
                     self.status.set("本机字段核对入口不可用；未提交任务。")
                     return
                 from attachment_typed_field import field_table_batch
-                if not field_table_batch(tuple(f.filename for f in files)):
+                names = tuple(f.filename for f in files)
+                if not field_table_batch(names):
                     self.status.set("此类 Word 表须和 TXT 或 XLSX 一起核对字段。请调整附件；未提交任务。")
+                    return
+                if any(f.relation_table for f in files) and (not _comparison_draft(files)
+                        or not _relation_word_intent_matches(text, names)):
+                    self.status.set("具名 Word 表只支持明确的按行比较问法及混合格式；未提交附件。")
                     return
             batch = ChatAttachmentBatch(identifier, text, uuid4().hex, files)
             # The receipt container holds only the task ID returned for THIS
@@ -2891,6 +2946,10 @@ class AssistantWindow:
         batch, verified_receipt = frozen
         if any(f.field_table for f in batch.files) and not self._field_table_picker_ready():
             self.status.set("本机字段核对入口不可用，未续传。")
+            return
+        if any(f.relation_table for f in batch.files) and (not _comparison_draft(batch.files)
+                or not _relation_word_intent_matches(batch.instruction, tuple(f.filename for f in batch.files))):
+            self.status.set("具名 Word 表的原比较任务未核对，未续传。")
             return
         self.attachment_link_version += 1
         self.attachment_notices[identifier] = "正在提交这组附件…"
@@ -3069,6 +3128,10 @@ class AssistantWindow:
         identifier = candidate.thread_id
         if any(f.field_table for f in verified) and not self._field_table_picker_ready():
             self.status.set("本机字段核对入口不可用，未续传。")
+            return
+        if any(f.relation_table for f in verified) and not _relation_word_intent_matches(
+                candidate.instruction, tuple(name for name, _digest in candidate.manifest)):
+            self.status.set("具名 Word 表的原比较任务未核对，未续传。")
             return
         self.attachment_link_version += 1
         self.attachment_notices[identifier] = "只续传本任务尚未收到的原件…"

@@ -406,6 +406,134 @@ class TextPresenter(unittest.TestCase):
     def test_native_revoke_between_reply_body_and_final_check_never_paints(self):
         self.exercise(late_revoke=True)
 
+    def expired_editor_recovery(self, *, sent_unknown=False):
+        from mobile_enrolled_text import SEND_ROUTE, REPLY_ROUTE
+        from test_mobile_enrolled_text import _ANSWER
+        original=self.pairer._reply
+        seen,lock=[],Lock()
+        def observe(**request):
+            with lock:seen.append((request["raw_target"],json.loads(request["body"])))
+            return original(**request)
+        def calls():
+            with lock:return list(seen)
+        old_text="未提交的合成旧草稿，不能复活。"
+        fresh_text="重新独立允许后，仅发这条新合成文字。"
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.pairer,"_reply",new=observe))
+            b=EnrolledPhone(stack,self.assets/"primary.pem",self.host,
+                            self.assets/"desktop.pem",self.assets/"desktop.key")
+            b.size(320,568);b.navigate(self.listener_handle.pairing_page())
+            b.expect("document.querySelector('#start:not(:disabled)')?.getClientRects().length","reviewed real text page")
+            ticket=self.pairer.new_invitation(confirmed=True)
+            b.act("document.querySelector('#invitation').value="+json.dumps(ticket.secret))
+            b.activate("#start");b.expect("!document.querySelector('#compare').hidden","real pairing")
+            shown=self.pairer.pending_comparison();self.assertTrue(self.pairer.approve(shown,shown.code,confirmed=True))
+            b.activate("#redeem");b.expect("!document.querySelector('#enrolled-text').hidden","paired page")
+            self.wall[0]=int(__import__('time').time())
+            first=self.select(duration=8)
+            permit=self.channel.allow_send(first,confirmed=True);self.assertIsNotNone(permit)
+            b.activate("#check-scope");b.expect("!document.querySelector('#text-permit').disabled","scope confirmed")
+            b.activate("#text-permit");b.expect("!document.querySelector('#text-composer').hidden","first editor")
+            b.act("window.entry=document.querySelector('#text-draft');entry.value="+json.dumps(old_text)+
+                  ";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("!document.querySelector('#text-send').disabled","old editor contains actual unsent text")
+            if sent_unknown:
+                # Independently deliver exactly one real SEND, but withhold
+                # its receipt from JS. The phone has never seen a terminal
+                # answer, even if the desktop has already persisted one.
+                b.act("""window.savedFetch=window.fetch;
+                    window.fetch=async(...a)=>{const r=await savedFetch(...a);
+                      if(String(a[0]).endsWith('/chat/send'))throw Error('synthetic lost receipt');
+                      return r;
+                    };""")
+                self.synthetic.finish.set();b.activate("#text-send")
+                b.expect("document.querySelector('#text-status').textContent.includes('尚未确认')&&"
+                         "!document.querySelector('#text-read').hidden&&document.querySelector('#text-next').hidden",
+                         "uncertain send remains exact read-only")
+                self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+                self.assertFalse(self.channel._worker.is_alive())
+                b.act("window.fetch=savedFetch")
+            b.expect("document.querySelector('#text-status').textContent.includes('已到期')&&"
+                     "document.querySelector('#text-send').disabled&&!entry.value&&document.querySelector('#text-answer').hidden",
+                     "expired before any send scrubs old body")
+            self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[SEND_ROUTE] if sent_unknown else [])
+            self.assertEqual(len(self.synthetic.requests),int(sent_unknown))
+            expected_history=[self.original["text"],old_text,_ANSWER] if sent_unknown else [self.original["text"]]
+            self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],expected_history)
+            self.assertTrue(self.channel.revoke_send(permit,confirmed=True))
+            self.assertTrue(self.owner.revoke(first,confirmed=True))
+            self.wall[0]=int(__import__('time').time())
+            second=self.select(duration=90)
+            second_permit=self.channel.allow_send(second,confirmed=True);self.assertIsNotNone(second_permit)
+            self.assertNotEqual(second_permit.selector,permit.selector)
+            self.assertEqual(second.thread,first.thread)
+            b.expect("document.querySelector('#text-composer').hidden","independent native permission not auto-pulled")
+            before=calls()
+            b.activate("#check-scope")
+            if sent_unknown:
+                b.expect("document.querySelector('#scope-status').textContent.includes('已确认电脑选定')&&"
+                         "document.querySelector('#text-permit').hidden&&document.querySelector('#text-next').hidden&&"
+                         "document.querySelector('#text-composer').hidden&&!entry.value",
+                         "even new native authority cannot rearm a page with a sent, unverified expired operation")
+                self.assertEqual([r for r,_ in calls()[len(before):]],[ENROLLED_BOOTSTRAP_ROUTE])
+                self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[SEND_ROUTE])
+                self.assertEqual(len(self.synthetic.requests),1)
+                self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],expected_history)
+                return
+            b.expect("!document.querySelector('#text-permit').hidden&&!document.querySelector('#text-permit').disabled",
+                     "known-unsent expiry cannot strand this already paired page after a new native authorization")
+            # Separate controlled stale-selector fault: deliver a genuine new
+            # same-origin TLS response, changing only its selector to the
+            # previous expired editor's value at the browser boundary.
+            # The final server remains untouched; the phone must not reopen.
+            b.act("""window.oldFetch=window.fetch;window.staleInjected=0;
+                window.fetch=async(...a)=>{const r=await oldFetch(...a);
+                  if(String(a[0]).endsWith('/chat/reply')&&r.ok&&a[1].body==='{}'){
+                    const body=await r.clone().json();
+                    if(body.state==='send_ready'){
+                      body.grant="""+json.dumps(permit.selector)+""";
+                      const bytes=new TextEncoder().encode(JSON.stringify(body));
+                      if(bytes.byteLength!==Number(r.headers.get('Content-Length'))||r.type!=='basic')throw Error('fixture mismatch');
+                      staleInjected++;
+                      return {status:r.status,type:r.type,url:r.url,headers:r.headers,
+                        arrayBuffer:()=>Promise.resolve(bytes.buffer)};
+                    }
+                  }return r;
+                };""")
+            b.activate("#text-permit")
+            b.expect("staleInjected===1&&document.querySelector('#text-composer').hidden&&!entry.value&&"
+                     "!document.querySelector('#text-permit').disabled",
+                     "prior expired selector never opens a new editor")
+            b.act("window.fetch=oldFetch")
+            b.activate("#text-permit")
+            b.expect("!document.querySelector('#text-composer').hidden&&!entry.value&&"
+                     "document.querySelector('#text-send').disabled",
+                     "fresh, different selector may display blank new editor")
+            self.assertEqual([r for r,_ in calls() if r==SEND_ROUTE],[])
+            b.act("entry.value="+json.dumps(fresh_text)+";entry.dispatchEvent(new Event('input',{bubbles:true}))")
+            b.expect("!document.querySelector('#text-send').disabled","new typed text ready")
+            self.synthetic.finish.set()
+            b.activate("#text-send")
+            b.expect("!document.querySelector('#text-read').disabled&&!document.querySelector('#text-read').hidden","new send only")
+            self.assertTrue(self.synthetic.begin.wait(3));self.channel._worker.join(3)
+            self.assertFalse(self.channel._worker.is_alive())
+            b.activate("#text-read")
+            b.expect("document.querySelector('#text-reply').textContent==="+json.dumps(_ANSWER),"new precise reply")
+            sends=[packet for route,packet in calls() if route==SEND_ROUTE]
+            self.assertEqual(len(sends),1)
+            self.assertEqual(sends[0]["text"],fresh_text);self.assertEqual(sends[0]["grant"],second_permit.selector)
+            self.assertEqual(len(self.synthetic.requests),1)
+            self.assertEqual([row["text"] for row in self.assistant.history(self.selected["id"])],
+                             [self.original["text"],fresh_text,_ANSWER])
+            self.assertEqual([row["text"] for row in self.assistant.history(self.other["id"])],
+                             ["不同会话绝不进入本次文字"])
+
+    def test_expired_unsent_editor_requires_fresh_selector_then_only_new_text_sends(self):
+        self.expired_editor_recovery()
+
+    def test_expired_sent_unknown_editor_stays_read_only_even_after_new_native_grant(self):
+        self.expired_editor_recovery(sent_unknown=True)
+
     def test_expired_permit_clears_draft_without_send(self):
         self.exercise(expires=True)
 
