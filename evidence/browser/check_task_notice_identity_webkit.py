@@ -45,6 +45,14 @@ class TaskNoticeIdentity(unittest.TestCase):
             for ident in (a,b):
                 card=f"card({json.dumps(ident)})"
                 self.b.act(f"{card}.scrollIntoView({{block:'start'}})")
+                # The Edge crash/reopen fixture also locates the original
+                # caption independently of the two new passive identity rows.
+                caption = f"{card}.querySelectorAll('p:not(.task-notice-cue):not(.task-notice-full)')"
+                self.b.expect(f"{caption}.length===1&&{caption}[0].textContent==={json.dumps(rows[0]['text'])}&&"
+                              f"{card}.querySelectorAll('p.task-notice-cue').length===1&&"
+                              f"{card}.querySelectorAll('p.task-notice-full').length===1&&"
+                              f"{card}.querySelector('a').getAttribute('href')==='/#task={ident}'",
+                              "exact caption, distinct passive identity and original task link")
                 self.b.expect(f"{card}.firstElementChild.textContent==='任务 {ident[:8]}'&&"
                               f"{card}.querySelector('.task-notice-full').textContent==='完整编号：{ident}'&&"
                               f"{card}.innerText.includes('核对同名合成资料')&&"

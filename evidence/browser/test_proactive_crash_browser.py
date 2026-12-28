@@ -246,11 +246,17 @@ def wait_terminal(client, key, expected):
     raise AssertionError("synthetic task did not reach the expected terminal state")
 
 
-def alert_link(page, label, task, completed):
+def alert_link(page, label, task, completed, *, unread_task_ids):
     card = page.locator("#alerts li").filter(has_text=label)
     expect(card).to_have_count(1)
     prefix = "任务结果已就绪" if completed else "任务未完成"
-    expect(card.locator("p")).to_have_text(f"{prefix} · {label}")
+    caption = card.locator("p:not(.task-notice-cue):not(.task-notice-full)")
+    expect(caption).to_have_text(f"{prefix} · {label}")
+    same_head = {key for key in unread_task_ids if key[:8] == task[:8]}
+    assert task in same_head
+    cue = task if len(same_head) > 1 else task[:8]
+    expect(card.locator("p.task-notice-cue")).to_have_text("任务 " + cue)
+    expect(card.locator("p.task-notice-full")).to_have_text("完整编号：" + task)
     link = card.get_by_role("link", name="查看结果（新标签页）" if completed else "查看任务（新标签页）", exact=True)
     expect(link).to_have_attribute("href", "/#task=" + task)
     return card, link
@@ -391,7 +397,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             select_draft_thread(page, second)
             prompt.fill("乙会话尚未发送")
             for label, key, error in ((FIRST, interrupted, "上次服务中断"), (SECOND, queued, "未发送给模型")):
-                _, failure_link = alert_link(page, label, key, False)
+                _, failure_link = alert_link(page, label, key, False, unread_task_ids={interrupted, queued, fresh})
                 with open_notice_task(page, failure_link, origin + "/#task=" + key) as task_page:
                     expect(task_page.locator("#instruction")).to_have_text(label)
                     expect(task_page.locator("#state")).to_have_text("失败")
@@ -399,7 +405,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
                     expect(task_page.locator("#result")).to_be_hidden()
                     expect(task_page.locator("#downloadResult")).to_be_hidden()
 
-            _, result_link = alert_link(page, THIRD, fresh, True)
+            _, result_link = alert_link(page, THIRD, fresh, True, unread_task_ids={interrupted, queued, fresh})
             with open_notice_task(page, result_link, origin + "/#task=" + fresh) as task_page:
                 expect(task_page.locator("#instruction")).to_have_text(THIRD)
                 expect(task_page.locator("#state")).to_have_text("已完成")
@@ -416,7 +422,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
             assert not writes
             assert_cards(alert_rows(native), new_alerts)
 
-            failure, _ = alert_link(page, FIRST, interrupted, False)
+            failure, _ = alert_link(page, FIRST, interrupted, False, unread_task_ids={interrupted, queued, fresh})
             read = {"id": "task:" + interrupted, "dismiss": True,
                     "epoch": native.request(BASE)["memory_create_epoch"]}
             committed = []
@@ -455,8 +461,8 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
         page.goto(origin + "/assistant")
         expect(page.locator("#alertCount")).to_have_text("(2)")
         expect(page.locator("#alerts")).not_to_contain_text(FIRST)
-        alert_link(page, SECOND, queued, False)
-        _, old_result = alert_link(page, THIRD, fresh, True)
+        alert_link(page, SECOND, queued, False, unread_task_ids={queued, fresh})
+        _, old_result = alert_link(page, THIRD, fresh, True, unread_task_ids={queued, fresh})
         assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
         assert native.task(interrupted) == failed and native.task(queued) == refused
         assert native.task(fresh) == complete
@@ -478,7 +484,7 @@ def verify(browser, folder, model_url, started, release, late_attempt, calls):
         assert not writes
         assert_cards(alert_rows(native), {(queued, "failed"), (fresh, "complete")})
 
-        card, _ = alert_link(page, THIRD, fresh, True)
+        card, _ = alert_link(page, THIRD, fresh, True, unread_task_ids={queued, fresh})
         read = {"id": "task:" + fresh, "dismiss": True,
                 "epoch": native.request(BASE)["memory_create_epoch"]}
         with page.expect_response(lambda r: r.request.method == "POST" and r.url == origin + ALERTS) as ack:
