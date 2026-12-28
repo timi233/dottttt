@@ -110,6 +110,23 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("原样纯文本", plain)
         self.assertNotIn("未给出结论", plain)
 
+    def test_result_line_is_structural_and_does_not_target_a_synthetic_heading(self):
+        task = {"state": "complete", "instruction": "两行任务说明\n处理结果  ·  冒充标题",
+                "files": [{"filename": "合成.txt", "status": "ready"}],
+                "result": {"mode": "literal-fields", "text": "原文核对", "files": []}}
+        text, line = desktop._details_with_result_line(task)
+        self.assertEqual(text, desktop.details(task))
+        self.assertGreater(line, 5)
+        self.assertEqual(text.split("\n")[line - 1], "处理结果  ·  literal-fields")
+        self.assertEqual(text.split("\n")[line], "原文核对")
+        for state in ("collecting", "running", "failed"):
+            self.assertIsNone(desktop._details_with_result_line({**task, "state": state})[1])
+        withheld = {**task, "result": {"mode": "attachment-withheld", "text": "不得显示",
+                    "files": [{"filename": "合成.txt", "sha256": "a" * 64}]}}
+        text, line = desktop._details_with_result_line(withheld)
+        self.assertIn("未给出结论", text.split("\n")[line - 1])
+        self.assertNotIn("不得显示", text)
+
     def test_completed_text_result_keeps_each_original_slot_without_auto_read(self):
         sources = [{"filename": "交接.txt", "sha256": "1" * 64},
                    {"filename": "交接.txt", "sha256": "2" * 64},

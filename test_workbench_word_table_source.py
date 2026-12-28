@@ -95,11 +95,16 @@ class WorkbenchWordTableSource(TestCase):
         task, _, api = self.setup_tasks()
         self.pick_file(2)
         self.assertEqual(api.writes, [])
+        self.assertTrue(self.view.jump_result_btn.instate(["!disabled"]))
         self.root.focus_force()
         self.view.prompt.focus_set()
         self.root.update()
         self.open()
         self.assertIn("仅显示本次核对字段", self.output(), self.view.status.get())
+        self.assertTrue(self.view.jump_result_btn.instate(["disabled"]))
+        displayed_source = self.output()
+        self.view.jump_result_btn.invoke()
+        self.assertEqual(self.output(), displayed_source)
         for literal in ("附件 3 · 清单.docx", fixtures.WHERE, "值：KEEP-902", fixtures.FIELD):
             self.assertIn(literal, self.output())
         for forbidden in ("不得泄露", "本项未引用", fixtures.VALUE):
@@ -109,6 +114,7 @@ class WorkbenchWordTableSource(TestCase):
         self.assertEqual(api.writes, [(f"/api/tasks/{task}/sources/2", {}, True)])
         self.pick_file(1)
         self.assertNotIn("仅显示本次核对字段", self.output())
+        self.assertTrue(self.view.jump_result_btn.instate(["!disabled"]))
         self.assertEqual(len(api.writes), 1)
         self.open()
         self.assertIn("附件 2 · 清单.docx", self.output())
@@ -116,6 +122,7 @@ class WorkbenchWordTableSource(TestCase):
         self.assertNotIn("KEEP-902", self.output())
         self.open()  # explicit return; no further source request
         self.assertNotIn("仅显示本次核对字段", self.output())
+        self.assertTrue(self.view.jump_result_btn.instate(["!disabled"]))
         self.assertEqual(api.writes[-1], (f"/api/tasks/{task}/sources/1", {}, True))
         self.assertEqual(len(api.writes), 2)
 

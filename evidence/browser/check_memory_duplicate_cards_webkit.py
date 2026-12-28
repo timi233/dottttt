@@ -1,10 +1,12 @@
 """Same-text saved memories must be distinguishable without opening an edit."""
+from ctypes import CDLL, c_int, c_void_p
 import json
 import unittest
 from unittest.mock import patch
 
 from assistant_api import AssistantAPI
 from evidence.browser import test_ordinary_memory_filter_webkit as existing
+from evidence.mobile.run_webkit_relay_draft import bind
 
 
 class DuplicateMemoryCards(unittest.TestCase):
@@ -60,6 +62,39 @@ class DuplicateMemoryCards(unittest.TestCase):
                       "window.memNodes[2].innerText.includes('同文记忆 1 / 3') && "
                       "document.querySelector('#memory li.record').innerText.includes('同文记忆 3 / 3')",
                       "adding a newer duplicate shifted the older records or rebuilt their controls")
+
+    def test_long_equal_memories_show_identity_before_the_body(self):
+        text = "合成记忆：" + "这是一个独立保存的正文。" * 52
+        self.assertLessEqual(len(text), 1000)
+        twins = [self.api.request(existing.ROUTE, {"text": text}) for _ in range(2)]
+        self.poll(); self.open()
+        gtk = CDLL("libgtk-3.so.0")
+        win = bind(gtk, "gtk_widget_get_toplevel", c_void_p, c_void_p)(self.b.view)
+        resize = bind(gtk, "gtk_window_resize", None, c_void_p, c_int, c_int)
+        http = []
+        handle = AssistantAPI.handle
+        def observe(service, method, path, payload=None):
+            if service is self.srv.assistant: http.append((method, path))
+            return handle(service, method, path, payload)
+        with patch.object(AssistantAPI, "handle", observe):
+            for width in (320, 390, 1160):
+                resize(win, width, 740)
+                self.b.expect(f"innerWidth==={width}", "actual memory viewport not reached")
+                self.find("独立保存")
+                for note in reversed(twins):
+                    self.b.act("window.memTarget=document.querySelector('#memory [data-memory-id=\""+note["id"]+"\"]');"
+                               "memTarget.scrollIntoView({block:'start'})")
+                    self.b.expect("(()=>{const card=memTarget.getBoundingClientRect(),list=$('memory').getBoundingClientRect(),"
+                                  "id=memTarget.querySelector('[data-memory-origin]').getBoundingClientRect();"
+                                  "return id.top-card.top<24&&id.top>=Math.max(0,list.top)-1&&"
+                                  "id.bottom<=Math.min(innerHeight,list.bottom)+1})()",
+                                  f"{width}px: duplicate memory identity is buried below a long body")
+                    self.b.expect("memTarget.querySelector('p').textContent==="+json.dumps(text)+
+                                  "&&memTarget.querySelector('[data-memory-origin]').innerText.includes('保存于')&&"
+                                  "!memTarget.innerText.includes(memTarget.dataset.memoryId)",
+                                  "exact body, saved time or private identity changed")
+            self.assertEqual(http, [], "looking at duplicate stable identities contacted the service")
+        self.assertEqual(self.api.request("/api/assistant")["memory"], list(reversed(twins)))
 
 if __name__ == "__main__":
     unittest.main()

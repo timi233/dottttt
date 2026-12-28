@@ -1,4 +1,4 @@
-"""Title discovery with actual ordinary WebKit, HTTP and SQLite, synthetic only."""
+"""Title and identifier discovery with actual ordinary WebKit, HTTP and SQLite, synthetic only."""
 from ctypes import CDLL, c_int, c_void_p
 from unittest import TestSuite, TextTestRunner
 from unittest.mock import patch
@@ -149,6 +149,65 @@ class ThreadFinderWebKit(dashboard.DashboardPollWebKit):
         keypress(self.b,0xff52)
         self.b.expect("document.activeElement.id==='threadFilter'&&document.querySelector('#threadFilter').value==='旧项目'",
                       "Up from first result did not return to query")
+        self.no_writes(a,b,current)
+
+    def test_exact_visible_short_and_full_id_keyboard_search(self):
+        a,b,current=self.seed()
+        self.b.expect(f"document.getElementById('thread-detail-{a}').textContent.includes('编号 {a[:8]}')&&"
+                      f"document.getElementById('thread-detail-{b}').textContent.includes('编号 {b[:8]}')",
+                      "same-name cards must expose their exact short identifiers")
+        original = Handler.reply
+        gets, posts = [], []
+        def count(handler, status, body, html=False):
+            if handler.server is self.srv and "WebKit" in handler.headers.get("User-Agent", ""):
+                if handler.command=="POST": posts.append(handler.path)
+                if handler.command=="GET" and (handler.path==BASE or handler.path in
+                        [BASE+"/threads/"+t for t in (a,b,current)] or "?" in handler.path):
+                    gets.append(handler.path)
+            return original(handler,status,body,html)
+        with patch.object(Handler,"reply",count):
+            self.focus_query()
+            self.type_query(a[:8])
+            self.visible_ids([a])
+            keypress(self.b,0xff0d)
+            self.b.expect(f"document.activeElement.id==='threadFilter'&&active==='{current}'",
+                          "Enter in an identifier query guessed a destination")
+            keypress(self.b,0xff1b)
+            self.type_query(a[:7])
+            self.visible_ids([])
+            keypress(self.b,0xff1b)
+            self.type_query("q4 "+b[:8])
+            self.visible_ids([b])
+            keypress(self.b,0xff1b)
+            self.type_query(a)
+            self.visible_ids([a])
+            # Exact case-normalization for copied text, independent of the
+            # private X11 keyboard mapping used by typing above.
+            self.b.act(f"const field=document.querySelector('#threadFilter');field.value='{a.upper()}';"
+                       "field.dispatchEvent(new Event('input',{bubbles:true}))")
+            self.b.expect(f"document.querySelector('#threadFilter').value==='{a.upper()}'",
+                          "copied full identifier was not retained")
+            self.visible_ids([a])
+            keypress(self.b,0xff54)
+            self.b.expect(f"document.activeElement.dataset.threadId==='{a}'&&active==='{current}'&&"
+                          "document.querySelector('#prompt').value==='仅保留在当前会话的草稿'&&"
+                          "document.querySelector('#title').value==='另一个未提交的会话标题'",
+                          "identifier search changed active conversation, keyboard destination or draft")
+            self.assertEqual(gets, [], "identifier search read the overview or transcript before selection")
+            self.assertEqual(posts, [], "identifier search wrote")
+            keypress(self.b,0xff0d)
+            self.b.expect(f"active==='{a}'&&document.activeElement.id==='prompt'&&"
+                          "document.querySelector('#messages .human p')?.textContent==='甲项目的已保存原文'&&"
+                          "document.querySelector('#prompt').value===''", "identifier activation opened wrong conversation")
+            self.assertEqual(gets, [BASE+"/threads/"+a], "identifier selection read the wrong conversation")
+            self.assertEqual(posts, [])
+            self.focus_query()
+            keypress(self.b,0xff1b)
+            self.b.act(f"document.querySelector('#threads [data-thread-id=\"{current}\"]').click()")
+            self.b.expect(f"active==='{current}'&&document.querySelector('#prompt').value==='仅保留在当前会话的草稿'&&"
+                          "document.querySelector('#title').value==='另一个未提交的会话标题'",
+                          "identifier navigation lost independent drafts")
+            self.assertEqual(posts, [])
         self.no_writes(a,b,current)
 
     def test_refresh_matching_arrival_preserves_exact_result_focus(self):

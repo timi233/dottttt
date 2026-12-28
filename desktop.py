@@ -393,6 +393,13 @@ def word_originals(files):
 
 
 def details(t, *, word_available=False, xlsx_available=False):
+    return _details_with_result_line(t, word_available=word_available,
+                                     xlsx_available=xlsx_available)[0]
+
+
+def _details_with_result_line(t, *, word_available=False, xlsx_available=False):
+    """Render the existing report and its structural result heading, if any."""
+    result_line = None
     files = t.get("files") or []
     ready = t.get("ready", 0)
     target = t.get("expected")
@@ -419,7 +426,7 @@ def details(t, *, word_available=False, xlsx_available=False):
         else:
             next_step = "也可以用上方的日期与版本例句。请新建任务并重新选择附件。"
         lines.extend(["", next_step, "", "任务说明", t.get("instruction", "")])
-        return "\n".join(lines)
+        return "\n".join(lines), 3 if t.get("state") == "complete" else None
     lines.extend(["", "任务说明", t.get("instruction", ""), "", "本批文件"])
     lines.extend(f"  {n}. {f['filename']}  " + ("✓" if f.get("status") == "ready" else "未就绪")
                  for n, f in enumerate(files, 1))
@@ -431,7 +438,12 @@ def details(t, *, word_available=False, xlsx_available=False):
         label = result.get("mode", "")
         if recorded:
             label = {"offline": OFFLINE_ATTACHMENT_LABEL, "literal-fields": FIELD_LABEL}.get(label, label)
-        lines.extend(["", f"处理结果  ·  {label}"])
+        lines.append("")
+        if t.get("state") == "complete":
+            # Count physical lines in the rendered prefix, not matches inside
+            # an instruction or filename that could mimic the heading.
+            result_line = "\n".join(lines).count("\n") + 2
+        lines.append(f"处理结果  ·  {label}")
         lines.append(str(result.get("text") or ""))
         if recorded:
             lines.extend(["", SOURCE_RECORD_TITLE, SOURCE_RECORD_NOTE])
@@ -439,7 +451,7 @@ def details(t, *, word_available=False, xlsx_available=False):
                          for f in result["files"])
     elif t.get("state") == "failed":
         lines.extend(["", "处理未完成：" + str(t.get("error") or "请查看本地服务的错误信息。")])
-    return "\n".join(lines)
+    return "\n".join(lines), result_line
 
 
 def _publish_workbook(destination, content, directory_id, expected_digest):
@@ -529,6 +541,9 @@ class Desktop:
         ttk.Label(header, text="Dottttt   本地工作台", font=("TkDefaultFont", 16, "bold")).pack(side="left")
         self.refresh_btn = ttk.Button(header, text="刷新", command=self.refresh)
         self.refresh_btn.pack(side="right")
+        self.jump_result_btn = ttk.Button(header, text="跳到处理结果", width=-1,
+                                          command=self.jump_to_result)
+        self.jump_result_btn.pack(side="right", padx=(0, 6))
         ttk.Label(wrap, text=f"127.0.0.1:{api.port}   ·   每份最多 256 KiB；支持的格式见文件选择器。收齐或手动开始后统一处理。").pack(anchor="w", pady=(4, 12))
         pane = ttk.Panedwindow(wrap, orient="horizontal")
         pane.pack(fill="both", expand=True)
@@ -639,6 +654,7 @@ class Desktop:
         _workbench_text_traversal(self.output)
         self.output.pack(fill="both", expand=True)
         self._painted_output = None
+        self._result_line = None
         self.status = tk.StringVar(value="正在连接本机服务…")
         ttk.Label(wrap, textvariable=self.status, wraplength=605).pack(anchor="w", pady=(8, 0))
         # The host previously only deiconified its existing Workbench.
@@ -686,23 +702,29 @@ class Desktop:
             self.upload_actions.pack(fill="x", pady=10, before=before)
         self.paint_source_action()
         self.paint_output(t)
-        for btn, allowed in [(self.refresh_btn, True), (self.new_btn, True), (self.evidence_btn, True),
+        for btn, allowed in [(self.refresh_btn, True), (self.jump_result_btn, self._result_line is not None),
+                             (self.new_btn, True), (self.evidence_btn, True),
                              (self.date_btn, True), (self.version_btn, True), (self.version_change_btn, True),
                              (self.sheet_btn, self.xlsx_available), (self.add_btn, collecting),
                              (self.start_btn, collecting and t.get("expected") is None and t.get("ready", 0) > 0)]:
             btn.configure(state="normal" if allowed and not self.busy else "disabled")
 
     def paint_output(self, task):
-        body = details(task, word_available=self.word_available,
-                       xlsx_available=self.xlsx_available) if task else (
-            "新建任务，或在左侧选择已有任务。\n\n"
-            "逐份核对：点击上方例句，可修改字段名。\n"
-            "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
-            "版本变化：每份原文都写版本号和指定字段，只比较该字段。\n"
-            "合并查找：输入「查原文字段：负责人、截止日期」。\n"
-            "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。")
+        self._result_line = None
+        if task:
+            body, self._result_line = _details_with_result_line(
+                task, word_available=self.word_available, xlsx_available=self.xlsx_available)
+        else:
+            body = (
+                "新建任务，或在左侧选择已有任务。\n\n"
+                "逐份核对：点击上方例句，可修改字段名。\n"
+                "排序：至少两份附件，按原文的日期或版本号排列，不判断哪份有效。\n"
+                "版本变化：每份原文都写版本号和指定字段，只比较该字段。\n"
+                "合并查找：输入「查原文字段：负责人、截止日期」。\n"
+                "核对原文请使用按“字段：值”逐行书写的 TXT、LOG 或 MD。")
         if self._table_view is not None:
             body = self._table_view
+            self._result_line = None
         if task and task.get("inline_collecting") is True:
             body += "\n请回到原会话续传这批附件。关过窗口的话，只需重新选择还没收齐的原件。"
         # Refreshing, including around an original-file read, must not
@@ -720,11 +742,23 @@ class Desktop:
         self.output.configure(state="disabled")
         self._painted_output = rendered
 
+    def jump_to_result(self):
+        # An explicit navigation inside the report already on screen. No
+        # source reads, task requests, or clipboard operation are involved.
+        if (self.busy or self._result_line is None or not self._painted_output
+                or self._painted_output[0] != self.selected):
+            return
+        index = f"{self._result_line}.0"
+        self.output.mark_set("insert", index)
+        self.output.yview(index)
+        self.output.focus_set()
+
     def choose_source(self, _event):
         self._source_epoch += 1
         self._table_view = None
         self.paint_source_action()
         self.paint_output(self.items.get(self.selected))
+        self.jump_result_btn.configure(state="normal" if self._result_line is not None and not self.busy else "disabled")
 
     def _table_citation(self, index):
         scope = self._source_set[2] if self._source_set else None

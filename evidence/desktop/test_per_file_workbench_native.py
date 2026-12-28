@@ -92,6 +92,72 @@ class PerFileWorkbenchNative(TestCase):
         self.assertEqual(len(api.tasks()), 1)
         model.assert_not_called()
 
+    def test_long_file_list_has_direct_keyboard_result_navigation(self):
+        directory, api, view, model, wait_for = self.workbench()
+        key = api.create(EVIDENCE_EXAMPLE, 8)["batch_id"]
+        for i in range(8):
+            path = directory / (f"合成资料{i:02d}" + "非常长的归档资料说明" * 6 + ".txt")
+            path.write_text(f"负责人：合成人员 {i:02d}\n", encoding="utf-8")
+            api.upload(key, path)
+        collecting = api.create("尚未添加附件的合成任务", 1)["batch_id"]
+        view.refresh_btn.invoke()
+        wait_for(lambda: key in view.items and view.items[key]["state"] == "complete"
+                 and collecting in view.items)
+        view.tree.selection_set(key)
+        view.win.geometry("700x500")
+        view.win.update()
+        self.assertEqual(view.selected, key)
+        self.assertEqual(view.items[key]["result"]["mode"], "literal-fields")
+        body = view.output.get("1.0", "end-1c")
+        header_line = body[:body.index("\n处理结果  · ") + 1].count("\n") + 1
+        heading = f"{header_line}.0"
+        self.assertIsNone(view.output.bbox(heading), "fixture must hide the result below wrapped names")
+        jump = getattr(view, "jump_result_btn", None)
+        self.assertIsNotNone(jump, "no direct navigation control above long file list")
+        self.assertTrue(jump.winfo_ismapped())
+        self.assertTrue(jump.instate(["!disabled"]))
+        self.assertLessEqual(jump.winfo_rootx() + jump.winfo_width(),
+                             view.win.winfo_rootx() + view.win.winfo_width())
+        draft = "尚未提交的下一份草稿"
+        view.prompt.insert("1.0", draft)
+        before = api.tasks()
+        with patch.object(api, "request", wraps=api.request) as requests:
+            view.win.focus_force()
+            jump.focus_set()
+            view.win.update()
+            self.assertIs(view.win.focus_get(), jump)
+            jump.event_generate("<KeyPress-space>")
+            jump.event_generate("<KeyRelease-space>")
+            view.win.update()
+            self.assertIs(view.win.focus_get(), view.output)
+            self.assertEqual(view.output.index("insert"), heading)
+            self.assertIsNotNone(view.output.bbox(heading))
+            self.assertEqual(view.output.cget("state"), "disabled")
+            self.assertEqual(view.output.get("1.0", "end-1c"), body)
+            self.assertEqual(view.prompt.get("1.0", "end-1c"), draft)
+            requests.assert_not_called()
+            # The existing refresh path must not repaint or move the same result.
+            # Tk lazily measures wrapped lines (so the fractional scrollbar
+            # can change while nothing moves on screen). Assert the actual
+            # visible first character and heading position, not that estimate.
+            view.win.update_idletasks()
+            read_at = (view.output.index("@0,0"), view.output.bbox(heading))
+            view.refresh_btn.invoke()
+            wait_for(lambda: not view.busy)
+            self.assertEqual((view.output.index("@0,0"), view.output.bbox(heading)), read_at)
+            self.assertEqual(view.output.index("insert"), heading)
+            self.assertIs(view.win.focus_get(), view.output)
+            self.assertEqual([call.args for call in requests.call_args_list],
+                             [("/api/config",), ("/api/tasks",)])
+            self.assertTrue(all(not call.kwargs for call in requests.call_args_list))
+            view.tree.selection_set(collecting)
+            view.win.update()
+            self.assertEqual(view.selected, collecting)
+            self.assertTrue(jump.instate(["disabled"]))
+            self.assertNotIn("合成人员", view.output.get("1.0", "end-1c"))
+        self.assertEqual(api.tasks(), before)
+        model.assert_not_called()
+
     def test_mixed_quality_batch_reports_both_conflict_and_unreadable_slot(self):
         directory, _, view, model, wait_for = self.workbench()
         view.count.insert(0, "3")

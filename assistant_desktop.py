@@ -5039,6 +5039,11 @@ class AssistantWindow:
                     if source and source[0] == "task":
                         task_notice_ids[i] = source[1]
         short_counts = Counter(task[:8] for task in set(task_notice_ids.values()))
+        # Distinguish rows whose visible title is identical, including titles
+        # which only differ beyond the normal abbreviated caption.
+        followup_captions = Counter(brief(row_text(r)) for r in rows) if key == "followups" else {}
+        followup_short_counts = (Counter(row_id(r)[:8] for r in rows if _TASK_ID.fullmatch(row_id(r)))
+                                 if key == "followups" else {})
         for i, r in enumerate(rows):
             if row_id(r) == previous:
                 choice = i
@@ -5055,6 +5060,11 @@ class AssistantWindow:
                 prefix = ("计划 " + clock[1][:16] + " · " + clock[0]) if clock else "提醒时间待核对"
             if key == "alerts" and (task := task_notice_ids.get(i)):
                 prefix = "任务 " + (task[:8] if short_counts[task[:8]] == 1 else task)
+            if key == "followups" and followup_captions.get(brief(row_text(r)), 0) > 1:
+                ident = row_id(r)
+                if _TASK_ID.fullmatch(ident):
+                    cue = ident[:8] if followup_short_counts[ident[:8]] == 1 else ident
+                    prefix = f"{state} · {cue} · 下一步：{brief(r.get('next_step'), 24)}"
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
@@ -5173,6 +5183,8 @@ class AssistantWindow:
                 local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
                 value += f"\n原计划时间（本机）：{local_clock}\nUTC：{utc_clock}"
             value += "\n\n下一步：" + row["next_step"]
+            if _TASK_ID.fullmatch(row_id(row)):
+                value += "\n\n跟进编号：" + row_id(row)
             if row_id(row) in self._unverified_followups:
                 if self._unverified_followup_scopes.get(row_id(row)) != self._followup_receipt_scope():
                     value += "\n原完成请求属于其他服务或暂未核实；当前记录不能确认原请求，不会再次提交。"
