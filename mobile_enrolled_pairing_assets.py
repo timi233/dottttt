@@ -39,7 +39,7 @@ _TEXT_ASSETS = (
     (Action.ENROLLED_PAIR_TEXT, "mobile_enrolled_text_panel.mjs", "text/javascript",
      "254b043f50e56edf061b3d54e9eeab6f40ca05658e901227f49418f328401a70", "cors", "script"),
     (Action.ENROLLED_PAIR_TEXT_CONTROLLER, "mobile_enrolled_text_turn.mjs", "text/javascript",
-     "ea103c3933c7fca50e01aae31af3a437da39fab40dfe3dd200cb7c21352cf0d4", "cors", "script"),
+     "a23faf8c6d3fa8a96aea588e02b5df9013635b9ffc6092edd344b6236425c15b", "cors", "script"),
 )
 
 @dataclass(frozen=True, slots=True, repr=False)

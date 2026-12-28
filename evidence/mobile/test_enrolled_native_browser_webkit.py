@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from threading import Lock, current_thread, main_thread
+from threading import Lock, Thread, current_thread, main_thread
 from time import monotonic, time
 import unittest
 from unittest.mock import patch
@@ -371,6 +371,47 @@ def exercise(mode):
                          "retired desktop expiry cannot revive draft")
                 case.assertEqual(len([r for r,_ in calls() if r==SEND_ROUTE]),1)
                 return
+            if mode == "worker-refused":
+                # An independently controlled, exact pre-start failure, not
+                # an explanation of any prior intermittent failure. The
+                # real listener, native confirmation and durable admission
+                # proceed; only starting the provider worker is refused.
+                real_start = Thread.start
+                refused=[]
+                def start(worker):
+                    if worker.name == "dot-enrolled-current-text":
+                        refused.append(worker.name)
+                        raise RuntimeError("synthetic worker startup unavailable")
+                    return real_start(worker)
+                with patch.object(Thread,"start",start):
+                    driver.phone("#text-send")
+                    case.pump(root,lambda:bool(refused) and channel._worker is None)
+                case.assertEqual(len(refused),1)
+                sent=calls()[-1][1];op=sent["operation_id"]
+                expected=[(op,scope.thread,"pending",0,PROMPT)]
+                case.assertEqual(case.tasks(),expected)
+                case.assertEqual(stub.requests,[])
+                case.assertEqual([row["text"] for row in case.assistant.history(scope.thread)],
+                                 [case.original["text"],PROMPT])
+                case.pump(root,lambda:"额度已使用" in panel._status.get())
+                for _ in range(2):
+                    b.expect("!document.querySelector('#text-read').hidden&&!document.querySelector('#text-read').disabled&&"
+                             "document.querySelector('#text-composer').hidden&&document.querySelector('#text-next').hidden&&"
+                             "document.querySelector('#text-answer').hidden&&document.querySelector('#text-send').disabled",
+                             "only explicit read remains")
+                    b.expect("document.querySelector('#text-status').textContent.includes('请求已登记')&&"
+                             "document.querySelector('#text-status').textContent.includes('尚未确认这条消息是否送达')&&"
+                             "document.querySelector('#text-status').textContent.includes('电脑原对话')&&"
+                             "document.querySelector('#text-status').textContent.includes('勿重发')",
+                             "registered request, unconfirmed processing/delivery and computer fallback must be visible")
+                    driver.phone("#text-read")
+                    b.expect("!document.querySelector('#text-read').disabled","named read completes")
+                case.assertEqual(calls()[len(before):],[(SEND_ROUTE,sent),
+                    (REPLY_ROUTE,{"operation_id":op}),(REPLY_ROUTE,{"operation_id":op})])
+                case.assertEqual(case.tasks(),expected)
+                case.assertEqual(stub.requests,[])
+                case.assertIsNone(channel._worker)
+                return
             driver.phone("#text-send")
             b.expect("!document.querySelector('#text-read').hidden&&!document.querySelector('#text-read').disabled",
                      "one actual send leaves explicit read")
@@ -546,6 +587,9 @@ class NativeBrowser(unittest.TestCase):
         result=subprocess.run([sys.executable,"-sB","-m","evidence.mobile.test_enrolled_native_browser_webkit","--fixture",mode],
                               capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr[-3500:])
+
+    def test_worker_start_refused_pending_has_safe_explicit_read_and_desktop_fallback(self):
+        self.scenario("worker-refused")
 
     def test_two_separately_approved_existing_window_turns(self):
         self.scenario("next")

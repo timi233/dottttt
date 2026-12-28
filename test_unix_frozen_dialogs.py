@@ -526,6 +526,42 @@ class NativeLaunchDialog(TestCase):
             with contextlib.closing(socket.socket()) as probe:
                 self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
 
+    def recovery_dialog_text(self, root, widgets, *, reader_required=False, compact=False):
+        # Tk chooses the single scrollable fallback from *measured* required
+        # dimensions (theme, fonts, DPI and work area), not the nominal
+        # fixture size. Read the actual displayed controls in either layout.
+        by_name = {w.winfo_name(): w for w in widgets}
+        readers = [by_name[name] for name in ("launch_details", "working_copy_steps")
+                   if name in by_name]
+        if reader_required:
+            self.assertEqual(len(readers), 1)
+        else:
+            self.assertLessEqual(len(readers), 1)
+        if compact:
+            self.assertEqual([w.winfo_name() for w in readers], ["launch_details"])
+        labels = [w for w in widgets if w.winfo_class() == "TLabel"]
+        for widget in labels + readers:
+            self.assertTrue(widget.winfo_viewable())
+            self.assertGreater(widget.winfo_width(), 0)
+            self.assertGreater(widget.winfo_height(), 0)
+            self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                 root.winfo_rootx() + root.winfo_width())
+            self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                 root.winfo_rooty() + root.winfo_height())
+        reader = readers[0] if readers else None
+        content = "\n".join(w.cget("text") for w in labels)
+        if reader is not None:
+            self.assertEqual(reader.cget("state"), "disabled")
+            content += "\n" + reader.get("1.0", "end-1c")
+            reader.focus_force()
+            reader.event_generate("<Home>")
+            root.update_idletasks()
+            self.assertEqual(reader.yview()[0], 0)
+            reader.event_generate("<End>")
+            root.update_idletasks()
+            self.assertGreaterEqual(reader.yview()[1], .999)
+        return content, reader
+
     @skipUnless(sys.platform == "linux", "private Linux Tk witness of the Darwin error branch")
     def test_mac_damaged_default_offers_manual_working_copy_without_touching_original(self):
         import unix_frozen_entry as entry
@@ -543,11 +579,8 @@ class NativeLaunchDialog(TestCase):
 
                 def inspect(root, widgets):
                     by_name = {w.winfo_name(): w for w in widgets}
-                    reader = by_name["launch_details" if compact else "working_copy_steps"]
-                    self.assertTrue(reader.winfo_viewable())
-                    self.assertEqual(reader.cget("state"), "disabled")
-                    visible = reader.get("1.0", "end-1c") + "\n" + "\n".join(
-                        w.cget("text") for w in widgets if w.winfo_class() == "TLabel")
+                    visible, reader = self.recovery_dialog_text(
+                        root, widgets, reader_required=True, compact=compact)
                     for clause in ("默认工作区", "另做一份", "不是只读", "Contents/MacOS/Dottttt",
                                    'test -f "$db"', 'test -s "$db"', '--db "$db" --port 0'):
                         self.assertIn(clause, visible)
@@ -556,10 +589,6 @@ class NativeLaunchDialog(TestCase):
                     self.assertEqual([w.cget("text") for w in widgets if w.winfo_class() == "TButton"], ["知道了"])
                     self.assertLessEqual(by_name["cancel"].winfo_rooty() + by_name["cancel"].winfo_height(),
                                          root.winfo_screenheight())
-                    reader.focus_force()
-                    reader.event_generate("<End>")
-                    root.update_idletasks()
-                    self.assertGreaterEqual(reader.yview()[1], .999)
                     reader.event_generate("<Return>")  # dismiss; no shell action
 
                 with self.subTest(compact=compact), patch.object(entry.sys, "platform", "darwin"):
@@ -656,7 +685,8 @@ class NativeLaunchDialog(TestCase):
             with self.subTest(platform=platform, enabled=enabled), patch.object(dialogs.sys,"platform",platform):
                 def interact(root,widgets):
                     self.assertEqual(root.title(), dialogs._ERROR_TEXT["storage"][0] + " · 小蛙")
-                    labels = "\n".join(w.cget("text") for w in widgets if w.winfo_class()=="TLabel")
+                    labels, reader = self.recovery_dialog_text(
+                        root, widgets, reader_required=platform == "darwin")
                     self.assertIn("完整备份副本",labels)
                     self.assertNotIn("重新安装",labels)
                     self.assertEqual("recover-chat --help" in labels,command)
@@ -664,9 +694,19 @@ class NativeLaunchDialog(TestCase):
                         self.assertIn("/opt/dottttt/Dottttt recover-chat --help",labels)
                         self.assertIn("确认查看及写入",labels)
                         self.assertIn("不会自动恢复",labels)
+                    if platform == "darwin":
+                        self.assertIn(dialogs._MAC_WORKING_COPY_STEPS, labels)
+                        self.assertIn("打开工作副本会写入它，不是只读预览", labels)
                     buttons = [w for w in widgets if w.winfo_class()=="TButton"]
                     self.assertEqual([w.cget("text") for w in buttons],["知道了"])
-                    buttons[0].invoke()
+                    self.assertTrue(buttons[0].winfo_viewable())
+                    self.assertGreaterEqual(buttons[0].winfo_width(), buttons[0].winfo_reqwidth())
+                    self.assertLessEqual(buttons[0].winfo_rooty() + buttons[0].winfo_height(),
+                                         root.winfo_screenheight())
+                    if reader is None:
+                        buttons[0].invoke()
+                    else:
+                        reader.event_generate("<Return>")
                 self.assertTrue(self.drive(lambda: dialogs.show_startup_error("storage", linux_recovery_help=enabled),interact))
 
     def test_error_copy_actionable_but_never_shows_argument_or_path(self):
