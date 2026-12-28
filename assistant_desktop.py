@@ -2344,11 +2344,16 @@ class AssistantWindow:
                     self.attachment_bar.pack(fill="x")
             elif result_view:
                 self._label_attachment_history()
+            # The Tk geometry request already includes the native
+            # scrollbar, borders and text-field minimum. A fixed width
+            # percentage here would reject perfectly usable peer columns:
+            # TkTextFont (used by the picker) may come from the initial
+            # display DPI even after the owner changes the current scale.
+            # Only use stacked content when the native minima cannot fit.
             tray_width = self.attachment_tray.winfo_width()
-            reader_width = tray_width - picker.winfo_reqwidth() - 8
             beside = bool(root.tk.call("tk", "windowingsystem") == "x11"
                           and word_open and result_view and picker.winfo_manager()
-                          and reader_width >= max(preview.winfo_reqwidth(), tray_width // 3))
+                          and tray_width >= picker.winfo_reqwidth() + preview.winfo_reqwidth() + 8)
             if beside != paired_word_preview:
                 paired_word_preview = beside
                 if beside:

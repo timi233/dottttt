@@ -643,6 +643,24 @@ class NativeSetupPreviewTk(unittest.TestCase):
         self.assertEqual(list(self.db.parent.glob(".dot-mobile-*")), [])
 
     def test_check_real_phone_from_installed_setup_without_cert_or_model_and_never_arms_pairing(self):
+        # Scaling can persist for another Tk interpreter on the same X
+        # display. Restore before cleanup_ui destroys this root, even if the
+        # ordinary assertions below fail. A separate native Word witness
+        # intentionally exercises a root constructed at 120 DPI.
+        def display_metrics():
+            root = self.root
+            return (float(root.tk.call("tk", "scaling")),
+                    root.winfo_screenwidth(), root.winfo_screenmmwidth(),
+                    root.winfo_screenheight(), root.winfo_screenmmheight())
+
+        before = display_metrics()
+
+        def restore_display():
+            self.root.tk.call("tk", "scaling", before[0])
+            self.assertEqual(display_metrics(), before)
+
+        if self.root.tk.call("tk", "windowingsystem") == "x11":
+            self.addCleanup(restore_display)
         self.root.tk.call("tk", "scaling", 120 / 72)
         ctx = self.backend.phone_setup_context
         self.window._phone_setup_context = lambda tid: replace(ctx(tid), model=None)

@@ -304,7 +304,14 @@ class NativePairedWord(TestCase):
                         px, py = parent.winfo_rootx(), parent.winfo_rooty()
                         rect = (x, y, width, height)
                         self.assertTrue(px <= x and py <= y and x + width <= px + parent.winfo_width()
-                                        and y + height <= py + parent.winfo_height(), (widget, rect, parent))
+                                        and y + height <= py + parent.winfo_height(),
+                                        (widget, rect, parent,
+                                         (px, py, parent.winfo_width(), parent.winfo_height()),
+                                         tuple((w.winfo_class(), w.winfo_width(), w.winfo_height(),
+                                                w.winfo_reqwidth(), w.winfo_reqheight())
+                                               for w in (app.attachment_area, app.attachment_tray,
+                                                         app.attachment_picker_bar, app.attachment_card.frame,
+                                                         app.attachment_word_actions))))
                         parent = parent.master
                     for dx, dy in ((1, 1), (width // 2, height // 2), (width - 2, height - 2)):
                         point = (x + dx, y + dy)

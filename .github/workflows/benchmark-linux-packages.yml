@@ -327,6 +327,7 @@ jobs:
               "test_native_attachment_upload_progress.NativeAttachmentUploadProgress": 4,
               "test_native_recurring_status_uncertain.NativeRecurringStatusUncertain": 1,
               "test_native_recurring_hidpi.NativeRecurringHiDPI": 1,
+              "test_native_word_start_dpi.NativeWordStartDPI": 1,
               "evidence.desktop.check_local_data_help_tk.LocalDataHelp.test_healthy_owned_window_help_discoverable_readable_no_action": 1,
               "evidence.desktop.check_local_data_help_tk.LocalDataHelp.test_existing_menu_optional_and_mac_static_guidance_no_platform_claim": 1,
               "evidence.desktop.check_native_attachment_journey.NativeAttachmentJourney": 1,
