@@ -248,7 +248,7 @@ class NativeReminderCreate(unittest.TestCase):
     def test_matching_create_receipt_renders_one_pending_plan_without_recovery(self):
         self.api.lose_create = False
         when=(datetime.now()+timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
-        with patch.object(self.app,"prompt_text",return_value=TEXT),patch("tkinter.simpledialog.askstring",return_value=when):
+        with patch.object(self.app,"prompt_text",return_value=TEXT),patch.object(self.app,"prompt_reminder_time",return_value=when):
             self.button("新建提醒").invoke()
         self.pump()
         row,=self.local.request(desktop.BASE)["reminders"]
@@ -260,7 +260,7 @@ class NativeReminderCreate(unittest.TestCase):
 
     def test_actual_tk_lost_create_never_prompts_second_create_and_manual_exact_checks_terminal(self):
         when=(datetime.now()+timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
-        with patch.object(self.app,"prompt_text",return_value=TEXT),patch("tkinter.simpledialog.askstring",return_value=when):
+        with patch.object(self.app,"prompt_text",return_value=TEXT),patch.object(self.app,"prompt_reminder_time",return_value=when):
             self.button("新建提醒").invoke()
         self.pump()
         record,=self.local.request(desktop.BASE)["reminders"]

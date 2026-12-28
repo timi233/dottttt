@@ -42,6 +42,7 @@ case "${1:-relay-draft}" in
   followup-completion-pending) module=evidence.browser.check_followup_completion_pending_webkit ;;
   followup-epoch) module=evidence.browser.check_followup_epoch_webkit ;;
   followup-create-epoch) module=evidence.browser.check_followup_create_epoch_webkit ;;
+  followup-form-error) module=evidence.browser.check_followup_form_error_webkit ;;
   reminder-create-receipt) module=evidence.browser.check_reminder_create_receipt_webkit ;;
   reminder-create-epoch) module=evidence.browser.check_reminder_create_epoch_webkit ;;
   legacy-create-pointer) module=evidence.browser.check_legacy_create_pointer_webkit ;;

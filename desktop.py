@@ -9,6 +9,8 @@ import tempfile
 import queue
 import re
 import threading
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -533,7 +535,36 @@ class Desktop:
         left, right = ttk.Frame(pane, padding=(0, 0, 8, 0)), ttk.Frame(pane, padding=(8, 0, 0, 0))
         pane.add(left, weight=1)
         pane.add(right, weight=3)
-        ttk.Label(left, text="任务记录").pack(anchor="w")
+        ttk.Label(left, text="任务记录 · 查找已载入的任务").pack(anchor="w")
+        search = ttk.Frame(left)
+        search.pack(fill="x", pady=(4, 0))
+        self.find_query = tk.StringVar(master=root)
+        self.find_entry = ttk.Entry(search, width=10, textvariable=self.find_query,
+                                    validate="key", validatecommand=(search.register(lambda v: len(v) <= 128), "%P"))
+        self.find_entry.pack(side="left", fill="x", expand=True)
+        self.find_next = ttk.Button(search, text="下一项", width=-1, command=self._find_task)
+        self.find_next.pack(side="left", padx=(3, 0))
+        self.find_status = tk.StringVar(master=root, value="任务要求、状态或编号")
+        ttk.Label(left, textvariable=self.find_status).pack(anchor="w")
+        self._find_index = {}
+        self._find_matches = ()
+        self.find_next.state(["disabled"])
+        trace = self.find_query.trace_add("write", lambda *_: self._update_task_find())
+        self.find_entry.bind("<Destroy>", lambda _: self.find_query.trace_remove("write", trace))
+        self.find_entry.bind("<Return>", lambda _: self._find_task())
+        self.find_entry.bind("<Down>", lambda _: self._find_task())
+        self.find_entry.bind("<Up>", lambda _: self._find_task(-1))
+        def clear_find(_):
+            self.find_query.set("")
+            return "break"
+        self.find_entry.bind("<Escape>", clear_find)
+        def focus_find(_):
+            self.find_entry.focus_set()
+            self.find_entry.selection_range(0, "end")
+            return "break"
+        root.bind("<Control-f>", focus_find, add="+")
+        if root.tk.call("tk", "windowingsystem") == "aqua":
+            root.bind("<Command-f>", focus_find, add="+")
         tree_box = ttk.Frame(left)
         tree_box.pack(fill="both", expand=True, pady=(5, 0))
         self.tree = ttk.Treeview(tree_box, show="tree", selectmode="browse", height=10)
@@ -682,6 +713,9 @@ class Desktop:
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
         self.output.insert("1.0", body)
+        # Tk inserts with right gravity: scrolling alone leaves the keyboard
+        # reader at the end, even though the first line is visible.
+        self.output.mark_set("insert", "1.0")
         self.output.yview_moveto(0)
         self.output.configure(state="disabled")
         self._painted_output = rendered
@@ -889,10 +923,43 @@ class Desktop:
         self.async_call("正在核对原始表格…",
                         lambda: self.api.download_workbook(task_id, index, expected_digest), save)
 
+    def _update_task_find(self):
+        words = unicodedata.normalize("NFKC", self.find_query.get()).casefold().split()
+        self._find_matches = tuple(i for i, text in self._find_index.items()
+                                   if words and all(w in text for w in words))
+        self._show_find_count()
+
+    def _show_find_count(self):
+        matches = self._find_matches
+        if self.selected in matches:
+            message = f"第 {matches.index(self.selected) + 1}/{len(matches)} 项"
+        elif self.find_query.get().strip():
+            message = f"{len(matches)} 项匹配"
+        else:
+            message = "任务要求、状态或编号"
+        self.find_status.set(message)
+        self.find_next.state(["!disabled" if matches else "disabled"])
+
+    def _find_task(self, step=1):
+        # Typing never switches the reviewed task, even on a miss. Only an
+        # explicit navigation takes effect; the original Treeview/selection
+        # stays intact for pending receipts and uses only already loaded data.
+        matches = self._find_matches
+        if matches:
+            active = self.tree.selection()
+            i = (matches.index(active[0]) + step) % len(matches) if active and active[0] in matches else (
+                0 if step > 0 else -1)
+            target = matches[i]
+            self.tree.focus(target)
+            self.tree.selection_set(target)
+            self.tree.see(target)
+        return "break"
+
     def choose(self, _=None):
         selection = self.tree.selection()
         if selection:
             self.selected = selection[0]
+        self._show_find_count()
         self.paint()
 
     def display(self, items, focus=None):
@@ -900,8 +967,20 @@ class Desktop:
         for iid in self.tree.get_children():
             if iid not in self.items:
                 self.tree.delete(iid)
-        for n, (iid, t) in enumerate(self.items.items()):
-            label = f"{_task_display_state(t)}  ·  {' '.join(t['instruction'].split())[:28]}"
+        rows = [(i, _task_display_state(t), " ".join(t["instruction"].split()))
+                for i, t in self.items.items()]
+        # Put the identity cue first when labels share a narrow-pane prefix;
+        # a trailing ID can itself be clipped. Keep the full title searchable.
+        prefixes = Counter((stage, title[:8]) for i, stage, title in rows)
+        suffixes = Counter(i[-8:] for i in self.items)
+        self._find_index = {}
+        for n, (iid, stage, title) in enumerate(rows):
+            suffix = iid[-8:]
+            key = suffix if suffixes[suffix] == 1 else iid
+            self._find_index[iid] = unicodedata.normalize(
+                "NFKC", f"{title} {stage} #{iid} #{suffix}").casefold()
+            prefix = f"#{key} · " if prefixes[stage, title[:8]] > 1 else ""
+            label = f"{prefix}{stage}  ·  {title[:28]}{'…' if len(title) > 28 else ''}"
             if self.tree.exists(iid):
                 self.tree.item(iid, text=label)
                 self.tree.move(iid, "", n)
@@ -910,7 +989,9 @@ class Desktop:
         if focus not in self.items:
             focus = self.selected if self.selected in self.items else next(iter(self.items), None)
         self.selected = focus
+        self._update_task_find()
         if focus:
+            self.tree.focus(focus)
             self.tree.selection_set(focus)
             self.tree.see(focus)
         self.paint()

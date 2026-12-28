@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unicodedata
 import webbrowser
+from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 from datetime import datetime, timedelta, timezone
@@ -2875,14 +2876,18 @@ class AssistantWindow:
         parents = tuple(Path(item.source_key).parent.name for item in items)
         source_labels = tuple((name, parent.casefold()) for name, parent in zip(names, parents))
         for index, item in enumerate(items):
-            label = f"{item.filename}  ·  {len(item.data):,} B"
+            size = f"{len(item.data):,} B"
+            label = f"{item.filename}  ·  {size}"
             if names.count(names[index]) > 1:
+                # Put the disambiguating facts before an arbitrarily long
+                # basename; the native list can clip text at its right edge.
+                label = item.filename
                 parent = parents[index]
                 if (parent and parent not in (".", "..") and parent == parent.strip()
                         and len(parent) <= 24 and parent.isprintable() and not any(c in parent for c in "/\\:")
                         and source_labels.count(source_labels[index]) == 1):
                     label = f"{parent} · {label}"
-                label = f"第 {index + 1} 份 · {label}"
+                label = f"第 {index + 1} 份 · {size} · {label}"
             if frozen is not None:
                 prefix="已确认收件" if progress is not None and index<progress.received else "待收件确认"
                 label=f"{prefix} · {label}"
@@ -4992,6 +4997,16 @@ class AssistantWindow:
             query = self._memory_query.get().strip().casefold()
             searching = bool(query)
             total = len(rows)
+            # Number identical full bodies oldest-first within the already loaded
+            # overview. Neither a filter nor a newer copy renumbers an older row.
+            totals = Counter(row_text(row) for row in rows)
+            seen = Counter()
+            box._memory_copy_labels = {}
+            for row in reversed(rows):
+                body = row_text(row)
+                if totals[body] > 1:
+                    seen[body] += 1
+                    box._memory_copy_labels[row_id(row)] = f"同文记忆 {seen[body]} / {totals[body]}"
             self._memory_rows = rows = [r for r in rows if query in row_text(r).casefold()] if searching else rows
             self._memory_count.configure(text=f"找到 {len(rows)} / {total} 条" if searching else "")
         anchored = key in ("alerts", "reminders", "memory")
@@ -5023,6 +5038,8 @@ class AssistantWindow:
             if key == "drafts" and self._unverified_draft_decision(r) is not None:
                 state = "决定待核对"
             prefix = (reminder_plan_clock(r.get("due_at"))[0] + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
+            if key == "memory":
+                prefix = box._memory_copy_labels.get(row_id(r), "")
             if key == "alerts" and _reminder_notice_candidate(r):
                 clock = notice_times.get(row_id(r))
                 prefix = ("计划 " + clock[1][:16] + " · " + clock[0]) if clock else "提醒时间待核对"
@@ -5066,6 +5083,11 @@ class AssistantWindow:
         value = row_text(row) if row else "暂无记录。"
         if key == "memory":
             self._sync_memory_edit_controls(row)
+            copy_label = box._memory_copy_labels.get(row_id(row)) if row else None
+            if copy_label:
+                clock = reminder_plan_clock(row.get("created_at"))[0]
+                saved = "保存时间待核对" if clock == "时间无法核对" else "保存于 " + clock
+                value = f"{copy_label} · {saved}\n\n{value}"
             if self._memory_create_unconfirmed(row):
                 value += "\n\n这是当前列表内容。该编号的新增保存尚未核对；请先核对或停止本次跟踪，再编辑或删除。"
             if not row and self._memory_query.get().strip():
@@ -7159,8 +7181,47 @@ class AssistantWindow:
             self._recurring_rules_view = _NativeRecurringRules(self)
         self._recurring_rules_view.open()
 
+    def prompt_reminder_time(self, start):
+        """Keep the unfinished one-off reminder editable on a local-time error."""
+        from tkinter import simpledialog, ttk
+
+        class ReminderTimeDialog(simpledialog.Dialog):
+            def body(dialog, frame):
+                ttk.Label(frame, text="什么时候提醒你？（本机时间）").pack(anchor="w", pady=(0, 6))
+                dialog.entry = ttk.Entry(frame, width=30)
+                dialog.entry.pack(fill="x")
+                dialog.entry.insert(0, start)
+                dialog.entry.selection_range(0, "end")
+                dialog.feedback = ttk.Label(frame, text="格式：年-月-日 时:分（24 小时制）。",
+                                            wraplength=280, justify="left")
+                dialog.feedback.pack(anchor="w", fill="x", pady=(6, 0))
+                return dialog.entry
+
+            def buttonbox(dialog):
+                bar = ttk.Frame(dialog, padding=(8, 4))
+                ttk.Button(bar, text="保存提醒", command=dialog.ok, default="active").pack(side="left", padx=4)
+                ttk.Button(bar, text="取消", command=dialog.cancel).pack(side="right", padx=4)
+                bar.pack()
+                dialog.bind("<Return>", dialog.ok)
+                dialog.bind("<Escape>", dialog.cancel)
+
+            def validate(dialog):
+                raw = dialog.entry.get()
+                try:
+                    local_to_utc(raw)
+                except ValueError as exc:
+                    dialog.feedback.configure(text=f"{exc} 提醒未保存，可在这里修改。")
+                    return False
+                dialog.result = raw
+                return True
+
+            def destroy(dialog):
+                super().destroy()
+                dialog.entry = dialog.feedback = None
+
+        return ReminderTimeDialog(self.root, "提醒时间").result
+
     def add_reminder(self):
-        from tkinter import simpledialog
         if "create-reminder" in self.active:
             return
         pending = self._pending_reminder_create
@@ -7197,7 +7258,7 @@ class AssistantWindow:
             self.status.set("提醒正文最多 2048 个字符，且不能包含空字符。")
             return
         start = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
-        value = simpledialog.askstring("提醒时间", "本机时间（年-月-日 时:分）：", parent=self.root, initialvalue=start)
+        value = self.prompt_reminder_time(start)
         if value is None or self._pending_reminder_create is not None or "create-reminder" in self.active:
             return
         if scope != self._followup_receipt_scope():

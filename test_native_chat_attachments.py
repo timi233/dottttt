@@ -351,6 +351,52 @@ class TestNativeChatAttachments(TestCase):
             app = root = None
             gc.collect()
 
+    def test_long_duplicate_staged_names_keep_exact_sizes_in_view_before_send(self):
+        from tkinter import font
+        root, app = self.root(), None
+        try:
+            with TemporaryDirectory() as directory, running_service(Path(directory) / "size.sqlite") as port:
+                api, control = RecordingAPI(port), AssistantAPI(port)
+                owner = control.request(BASE + "/threads", {"title": "同名原件核对"})["id"]
+                name = "W" * 90 + ".txt"
+                originals = (b"A" * 1541, b"B" * 7622)
+                paths = []
+                for branch, raw in zip(("local-A", "local-B"), originals):
+                    path = Path(directory) / branch / "archive" / name
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(raw)
+                    paths.append(path)
+                app = InstalledWindow(root, api)
+                self.pump(root, lambda: app.chat_id == owner and not app.active)
+                self.pick(root, app, *paths)
+                box = app.attachment_list
+                face = font.Font(root=root, font=box.cget("font"))
+                for width in (700, 1040):
+                    root.geometry(f"{width}x700")
+                    root.update()
+                    self.assertTrue(box.winfo_viewable())
+                    for i, raw in enumerate(originals):
+                        label = box.get(i)
+                        self.assertIn(name, label)
+                        self.assertNotIn("archive", label)
+                        self.assertNotIn("local-", label)
+                        size = f"{len(raw):,} B"
+                        end = label.index(size) + len(size)
+                        left = box.bbox(i)[0]
+                        self.assertLess(left + face.measure(label[:end]), box.winfo_width() - 3,
+                                        f"slot {i + 1} size is clipped at {width}px")
+                box.selection_set(1)
+                box.event_generate("<<ListboxSelect>>")
+                root.update()
+                app.attachment_remove.invoke()
+                self.assertEqual(tuple(item.data for item in app.attachment_drafts[owner]), originals[:1])
+                self.assertEqual(api.writes, [])
+                self.assertEqual(control.tasks(), [])
+        finally:
+            self.close(root, app)
+            app = root = None
+            gc.collect()
+
     def test_duplicate_originals_show_local_slot_and_remove_only_that_file(self):
         root, app = self.root(), None
         try:
@@ -369,7 +415,7 @@ class TestNativeChatAttachments(TestCase):
                 self.pump(root, lambda: app.chat_id == owner and not app.active)
                 self.pick(root, app, *sources)
                 labels = app.attachment_list.get(0, "end")
-                self.assertEqual(labels, tuple(f"第 {n} 份 · {name} · 对账单.txt  ·  3 B"
+                self.assertEqual(labels, tuple(f"第 {n} 份 · 3 B · {name} · 对账单.txt"
                                                for n, name in enumerate(("北区", "南区", "西区"), 1)))
                 app.attachment_list.focus_set()
                 app.attachment_list.selection_set(1)
@@ -382,7 +428,7 @@ class TestNativeChatAttachments(TestCase):
                 self.assertEqual([i.data for i in app.attachment_drafts[owner]], [b"AAA", b"CCC"])
                 self.assertEqual(app.attachment_list.curselection(), ())
                 remaining = app.attachment_list.get(0, "end")
-                self.assertEqual(remaining, ("第 1 份 · 北区 · 对账单.txt  ·  3 B", "第 2 份 · 西区 · 对账单.txt  ·  3 B"))
+                self.assertEqual(remaining, ("第 1 份 · 3 B · 北区 · 对账单.txt", "第 2 份 · 3 B · 西区 · 对账单.txt"))
                 app.activate(other)
                 self.pump(root, lambda: not app.active)
                 self.assertEqual(app.attachment_list.get(0, "end"), ())
@@ -410,7 +456,7 @@ class TestNativeChatAttachments(TestCase):
                                  Path("a\tb"), Path("a\u202eb"), Path(".")))
                 app._paint_chat_attachments()
                 self.assertEqual(app.attachment_list.get(0, "end"),
-                                 tuple(f"第 {n} 份 · 同名.txt  ·  1 B" for n in range(1, 6)))
+                                 tuple(f"第 {n} 份 · 1 B · 同名.txt" for n in range(1, 6)))
         finally:
             self.close(root, app)
             app = root = None

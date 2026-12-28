@@ -56,10 +56,8 @@ class ManualLocalTimeWebKit(DashboardPollWebKit):
                 b.act("document.querySelector('#notice').textContent=''")
                 before=len(posts)
                 b.act(f"{button}.click()")
-                b.expect(f"!{button}.disabled && (document.querySelector('#notice').textContent.includes('未来')||"
-                         "document.querySelector('#notice').textContent.includes('夏令时')||"
-                         "document.querySelector('#notice').textContent.includes('不存在')||"
-                         "document.querySelector('#notice').textContent.includes('重复')||"
+                error=f"document.getElementById('{timebox}Error')"
+                b.expect(f"!{button}.disabled && ((!{error}.hidden && {error}.textContent.includes('夏令时'))||"
                          "document.querySelector('#notice').textContent.includes('跟进已记录')||"
                          "document.querySelector('#notice').textContent.includes('提醒已设定'))",
                          "actual manual form outcome did not settle")
@@ -73,7 +71,7 @@ class ManualLocalTimeWebKit(DashboardPollWebKit):
                                 if area=="followups" else "")
                     b.expect(f"document.getElementById({json.dumps(timebox)}).value==={json.dumps(when.replace(' ','T'))}&&"
                              f"document.getElementById({json.dumps(textbox)}).value==='fixture explicit item'&&"
-                             +step_check+"document.querySelector('#notice').textContent.includes('夏令时')",
+                             +step_check+f"!{error}.hidden&&{error}.textContent.includes('夏令时')",
                              "invalid local wall time not explained and preserved")
         durable=self.api.request(BASE)
         expected=[]
