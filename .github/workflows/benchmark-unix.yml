@@ -19,7 +19,7 @@ env:
 jobs:
   ubuntu:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v6
         with:
@@ -199,7 +199,7 @@ jobs:
   macos:
     name: macOS native runner (Apple silicon)
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v6
         with:

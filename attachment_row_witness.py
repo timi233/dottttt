@@ -58,6 +58,36 @@ class RowWitnessPlan:
             return None
 
 
+_COMPARISON_SCHEMA = "row-witness-compare-v1"
+_COMPARE = re.compile(
+    r"(?:请)?逐份比较这([2-8二两三四五六七八])份附件中"
+    r"「([^」]+)」为「([^」]+)」的「([^」]+)」原文字面及原始类型[。？?]?"
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RowComparisonPlan:
+    expected_count: int
+    entity_field: str
+    entity: str
+    target_field: str
+
+    @classmethod
+    def parse(cls, instruction):
+        try:
+            _need(_plain(instruction, 1024))
+            match = _COMPARE.fullmatch(instruction)
+            _need(match is not None)
+            count, entity_field, entity, target_field = match.groups()
+            _need(entity_field != target_field and all(
+                _plain(label, 256) and _KEY.fullmatch(label)
+                for label in (entity_field, target_field, entity)))
+            n = int(count) if count.isascii() else "二三四五六七八".index(count.replace("两", "二")) + 2
+            return cls(n, entity_field, entity, target_field)
+        except (ValueError, RecursionError):
+            return None
+
+
 # Local composer suggestion only. These narrower label rules are intentionally
 # an identical small Python/JavaScript alphabet, not a change to _EXPLICIT or
 # the existing exact relation parser's wider literal keys.
@@ -101,6 +131,23 @@ def build_row_relation_query(candidate, count):
     # Round trip through the authoritative, already shipped exact grammar.
     # Never broaden that grammar to accept a proposal as executable intent.
     return question if RowWitnessPlan.parse(question) == RowWitnessPlan(count, entity_field, entity, target) else None
+
+
+def build_row_relation_comparison_query(candidate, count):
+    """Explicit new comparison draft only; never a fallback from equality.
+
+    Reuse the narrow composer candidate validator, not its operation. The
+    caller must display the separately chosen comparison sentence and ask
+    the owner to submit it. The natural equality proposal remains unchanged.
+    """
+    exact = build_row_relation_query(candidate, count)
+    if exact is None:
+        return None
+    plan = RowWitnessPlan.parse(exact)
+    question = (f"逐份比较这{count}份附件中「{plan.entity_field}」为「{plan.entity}」的"
+                f"「{plan.target_field}」原文字面及原始类型")
+    expected = RowComparisonPlan(count, plan.entity_field, plan.entity, plan.target_field)
+    return question if RowComparisonPlan.parse(question) == expected else None
 
 
 def propose_row_relation(draft, count):
@@ -149,6 +196,29 @@ class RowWitness:
     value: str
     cell_type: str
     rows: tuple[RowRecord, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RowComparisonEntry:
+    record: RowRecord
+    value: str
+    cell_type: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RowComparisonWitness:
+    schema: str
+    scope_sha256: str
+    plan: RowComparisonPlan
+    rows: tuple[RowComparisonEntry, ...]
+
+    @property
+    def same_literal(self):
+        return len({entry.value for entry in self.rows}) == 1
+
+    @property
+    def same_type(self):
+        return len({entry.cell_type for entry in self.rows}) == 1
 
 
 def _coordinates(src):
@@ -246,6 +316,37 @@ def derive_row_witness(question_utf8, originals, *, sealed_manifest, question_sh
         scope = sha256(json.dumps([_SCHEMA, question_sha256, sealed_manifest],
                                   ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
         return RowWitness(_SCHEMA, scope, plan, value, cell_type, tuple(r for _, _, r in witnesses))
+    except (ValueError, RecursionError):
+        return None
+
+
+def derive_row_comparison(question_utf8, originals, *, sealed_manifest, question_sha256):
+    """Full comparison proof; never select a winner or reinterpret original types.
+
+    This additional explicit operation requires mixed TXT TSV and XLSX. Each
+    named-schema original supplies one exact entity/value row and its original
+    type; if any source, row, field, literal or registration is missing,
+    ambiguous, unsupported, duplicated or changed, no partial witness exists.
+    A different literal or type is not a refusal here, nor evidence that
+    either physical record is true, current, numerically equal or authoritative.
+    """
+    try:
+        _need(type(question_utf8) is bytes and 0 < len(question_utf8) <= 1024
+              and type(question_sha256) is str and sha256(question_utf8).hexdigest() == question_sha256)
+        plan = RowComparisonPlan.parse(question_utf8.decode("utf-8", "strict"))
+        _need(plan is not None and type(sealed_manifest) is tuple
+              and len(sealed_manifest) == plan.expected_count
+              and all(type(pin) is tuple and len(pin) == 2 and type(pin[0]) is str for pin in sealed_manifest)
+              and {pin[0].rsplit(".", 1)[-1].lower() for pin in sealed_manifest} == {"txt", "xlsx"})
+        # Same bounded full-batch pin/physical-row validation as equality;
+        # do not use the prior result as proof or drop other originals.
+        sources = _pack(originals, sealed_manifest, _field_units, txt_reader=_field_text_units)
+        _need(len({s.sha256 for s in sources}) == len(sources))
+        entries = tuple(RowComparisonEntry(record, value, cell_type)
+                        for value, cell_type, record in (_source_witness(s, plan) for s in sources))
+        scope = sha256(json.dumps([_COMPARISON_SCHEMA, question_sha256, sealed_manifest],
+                                  ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+        return RowComparisonWitness(_COMPARISON_SCHEMA, scope, plan, entries)
     except (ValueError, RecursionError):
         return None
 

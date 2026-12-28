@@ -35,7 +35,8 @@ from literal_fields import (CountedComparison, Lookup, desktop_lookup as field_l
                             requested as requested_fields, validate_mobile_rows, _unsafe)
 from attachment_answer_verifier import GroundedFieldAnswer
 from attachment_typed_field import MixedFieldInventory, MixedFieldLocations, MixedFieldValues
-from attachment_row_witness import RowWitnessPlan, derive_row_witness
+from attachment_row_witness import (RowWitnessPlan, RowComparisonPlan, RowComparisonWitness,
+                                    derive_row_witness, derive_row_comparison)
 from attachment_chronology import Chronology, ChronologyFormatCue
 from attachment_evidence_packet import EvidencePacket
 from attachment_numeric_comparison import CountTotal, NumericComparison
@@ -61,7 +62,7 @@ ASSISTANT_PAGE = Path(__file__).with_name("assistant_web.html")
 TASK_ID = re.compile(r"[a-f0-9]{32}\Z")
 WORD_CHECK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/word-check\Z")
 TASK_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})(?:/(start|files|result\.md))?\Z")
-SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells|row|relation))?\Z")
+SOURCE_ROUTE = re.compile(r"/api/tasks/([a-f0-9]{32})/sources/(0|[1-9][0-9]?)(?:/(download|cell|cells|row|relation|relation-compare))?\Z")
 CHAT_TASK_LINKS_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/task-links\Z")
 CHAT_ATTACHMENT_BATCH_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/attachment-batches\Z")
 CHAT_WORD_RESULT_ROUTE = re.compile(r"/api/assistant/threads/([a-f0-9]{32})/tasks/([a-f0-9]{32})/word-results/([0-9]{1,2})\.docx\Z")
@@ -294,19 +295,34 @@ def _mixed_field_binding(task, scope, thread, request, question, field, result):
 
 _RELATION_MARKER = "typed_inline_relation"
 _RELATION_HEADING = "已核对原文关系 · "
+_COMPARISON_MARKER = "typed_inline_relation_compare"
+_COMPARISON_HEADING = "已逐份比较原文关系 · "
+_COMPARISON_REFUSAL = "未能核对这批原件中完整、唯一的原文关系。未给出部分值，未调用模型。"
 _RELATION_GUIDE = "关系核对请在原会话提交 2–8 份 TXT 两列制表符表格与 XLSX 常量表格，并明确指定实体列、实体原文和目标列。"
 _RELATION_REFUSAL = "未能核对这批原件中完整、唯一且字面值和原始类型一致的关系。未给出部分值，未调用模型。"
 
 
+def _relation_plan(question):
+    # Two disjoint, explicitly authorized grammars; no fallback from the
+    # old equality refusal into disclosure of unequal individual values.
+    return RowWitnessPlan.parse(question) or RowComparisonPlan.parse(question)
+
+
+def _comparison_requested(question):
+    return (type(question) is str and re.match(r"^(?:请)?逐份比较这", question) is not None
+            and "份附件中" in question and "为「" in question and "原文字面及原始类型" in question)
+
+
 def _relation_requested(question):
-    # Reserve only the new explicit relation operation; existing literal
+    # Reserve only these explicit relation operations; existing literal
     # field questions, mixed reports and open-ended inputs remain unchanged.
-    return (type(question) is str and re.match(r"^(?:请)?逐份核对这", question) is not None
-            and "份附件中" in question and "为「" in question and "原文值" in question)
+    return (_comparison_requested(question) or
+            (type(question) is str and re.match(r"^(?:请)?逐份核对这", question) is not None
+             and "份附件中" in question and "为「" in question and "原文值" in question))
 
 
 def _relation_format(plan, expected, manifest):
-    return (type(plan) is RowWitnessPlan and type(expected) is int and
+    return (type(plan) in (RowWitnessPlan, RowComparisonPlan) and type(expected) is int and
             expected == plan.expected_count == len(manifest) and
             {Path(f["filename"]).suffix.lower() for f in manifest} == {".txt", ".xlsx"} and
             len({f["sha256"] for f in manifest}) == expected)
@@ -321,9 +337,9 @@ def _relation_receipt_required(question, saved):
     if any(k.startswith(_RELATION_MARKER) for k in saved):
         return True
     text = saved.get("text")
-    if type(text) is str and text.startswith(_RELATION_HEADING):
+    if type(text) is str and text.startswith((_RELATION_HEADING, _COMPARISON_HEADING)):
         return True
-    if RowWitnessPlan.parse(question) is None:
+    if _relation_plan(question) is None:
         return False
     if saved.get("mode") == ATTACHMENT_WITHHELD_MODE:
         try:
@@ -355,6 +371,43 @@ def _relation_report(witness, manifest):
     return {"mode": "literal-fields", "text": "\n".join(lines), "files": manifest}
 
 
+def _comparison_report(witness, manifest):
+    # Independently proved original literals, not a ranking, conversion or
+    # a verdict of equality of real-world quantities, entities or versions.
+    plan = witness.plan
+    quote_value = lambda t: json.dumps(t, ensure_ascii=False)
+    lines = [f"{_COMPARISON_HEADING}{len(witness.rows)} 份附件",
+             f"「{plan.entity_field}」为「{plan.entity}」时，逐份核对「{plan.target_field}」原文字面及原始类型。",
+             f"字面值：{'一致' if witness.same_literal else '不一致'}；"
+             f"原始类型：{'一致' if witness.same_type else '不一致'}。"]
+    for entry in witness.rows:
+        record = entry.record
+        ref = record.value_anchor
+        if ref.format == "txt":
+            where = f"TXT 第 {ref.row} 行（表头第 1 行，实体第 1 列 / 值第 2 列）"
+        elif ref.format == "xlsx":
+            where = f"工作表 {quote_value(ref.region)} · 表头 A1/B1 · 实体 A{ref.row} / 值 B{ref.row}"
+        else:
+            raise ValueError("unsupported relation original")
+        if entry.cell_type == "boolean":
+            label = {"1":"布尔值（1 = TRUE）","0":"布尔值（0 = FALSE）"}[entry.value]
+        else:
+            label = {"text":"文本","number":"数值（未格式化）","date":"日期（未格式化）"}[entry.cell_type]
+        lines.append(f"附件 {record.slot} · {quote_value(record.filename)} · {where}："
+                     f"{quote_value(entry.value)}〔原文类型：{label}〕")
+    lines.append("只比较原文字面及原始类型，不判断实际情况、单位或哪个版本有效。未调用模型。")
+    return {"mode":"literal-fields","text":"\n".join(lines),"files":manifest}
+
+
+def _relation_public(witness, manifest):
+    return (_comparison_report(witness, manifest) if type(witness) is RowComparisonWitness
+            else _relation_report(witness, manifest))
+
+
+def _relation_marker(plan):
+    return _COMPARISON_MARKER if type(plan) is RowComparisonPlan else _RELATION_MARKER
+
+
 def _relation_binding(task, scope, thread, request, question, witness, result):
     # Independent receipt binds exact original relation, physical context,
     # result and registration. Like other local receipts, this hash is not
@@ -364,9 +417,21 @@ def _relation_binding(task, scope, thread, request, question, witness, result):
                                     separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _comparison_binding(task, scope, thread, request, question, witness, result):
+    exact = ["typed-inline-relation-compare/1", task, scope, thread, request, question, asdict(witness), result]
+    return hashlib.sha256(json.dumps(exact, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _relation_result_binding(task, scope, thread, request, question, witness, result):
+    bind = _comparison_binding if type(witness) is RowComparisonWitness else _relation_binding
+    return bind(task, scope, thread, request, question, witness, result)
+
+
 def _relation_witness(question, originals, slots):
-    return derive_row_witness(question.encode("utf-8"), originals, sealed_manifest=slots,
-                              question_sha256=hashlib.sha256(question.encode("utf-8")).hexdigest())
+    derive = derive_row_comparison if RowComparisonPlan.parse(question) is not None else derive_row_witness
+    return derive(question.encode("utf-8"), originals, sealed_manifest=slots,
+                  question_sha256=hashlib.sha256(question.encode("utf-8")).hexdigest())
 
 
 def _word_check_tag(source, instruction, manifest):
@@ -743,9 +808,10 @@ class Workbench:
             raise ValueError("registered instruction changed")
         if not _relation_receipt_required(question, saved):
             return saved, None
-        plan = RowWitnessPlan.parse(question)
+        plan = _relation_plan(question)
+        marker = _relation_marker(plan)
         if (not _relation_format(plan, expected, manifest) or
-                set(saved) != {"mode", "files", "text", _RELATION_MARKER}
+                set(saved) != {"mode", "files", "text", marker}
                 or saved["mode"] != "literal-fields" or saved["files"] != manifest):
             raise ValueError("invalid relation receipt")
         material = self._inline_mixed_field_material(
@@ -756,9 +822,9 @@ class Workbench:
         witness = _relation_witness(question, originals, slots)
         if witness is None:
             raise ValueError("unverified relation originals")
-        public = _relation_report(witness, manifest)
+        public = _relation_public(witness, manifest)
         if (public != {k: saved[k] for k in ("mode", "files", "text")} or
-                saved[_RELATION_MARKER] != _relation_binding(
+                saved[marker] != _relation_result_binding(
                     row["id"], self._task_scope(row), thread, rid, question, witness, public)):
             raise ValueError("relation receipt/report changed")
         return public, witness
@@ -1047,7 +1113,7 @@ class Workbench:
 
     def _checked_source(self, key, index, *, desktop_binary=False, xlsx_proof=False, xlsx_address=None,
                         desktop_preview=False, mixed_xlsx_sheet=None, mixed_xlsx_field=None, mixed_xlsx_cell_type=None,
-                        mixed_word_row=None, relation_selection=None):
+                        mixed_word_row=None, relation_selection=None, relation_comparison=False):
         if type(index) is not int or not 0 <= index < MAX_FILES:
             raise Problem(404, "找不到这份原始附件。")
         inconsistent = "保存的附件无法核对，未显示原文。"
@@ -1092,19 +1158,25 @@ class Workbench:
                 except (ValueError, AttributeError, RecursionError, KeyError, TypeError, sqlite3.Error):
                     raise Problem(409, inconsistent) from None
                 if relation_selection is not None:
-                    if not desktop_binary or witness is None:
+                    compare = type(witness) is RowComparisonWitness
+                    if not desktop_binary or witness is None or relation_comparison is not compare:
                         raise Problem(404, "找不到这个结果的原文关系引用。")
-                    record = witness.rows[index]
+                    if compare:
+                        entry = witness.rows[index]
+                        record, value, cell_type = entry.record, entry.value, entry.cell_type
+                    else:
+                        record, value, cell_type = witness.rows[index], witness.value, witness.cell_type
                     anchor, plan = record.value_anchor, witness.plan
                     expected_selection = {"format": anchor.format, "region": anchor.region, "row": anchor.row,
                         "entity_field": plan.entity_field, "entity": plan.entity,
-                        "target_field": plan.target_field, "cell_type": witness.cell_type}
+                        "target_field": plan.target_field, "cell_type": cell_type}
                     if record.slot != index + 1 or relation_selection != expected_selection:
                         raise Problem(409, "无法核对这次关系引用，未显示原值。")
-                    return {"kind": "row-witness", "task_id": key, "attachment": record.slot,
+                    return {"kind": "row-witness-compare" if compare else "row-witness",
+                        "task_id": key, "attachment": record.slot,
                         "filename": record.filename, "sha256": record.sha256, "scope_sha256": witness.scope_sha256,
                         "entity_field": plan.entity_field, "entity": plan.entity, "target_field": plan.target_field,
-                        "value": witness.value, "cell_type": witness.cell_type,
+                        "value": value, "cell_type": cell_type,
                         "context_refs": [asdict(ref) for ref in record.context_refs],
                         "value_anchor": asdict(anchor)}
                 if witness is not None and (xlsx_proof or mixed_xlsx_sheet is not None or mixed_word_row is not None):
@@ -1338,7 +1410,7 @@ class Workbench:
         except (ValueError, AttributeError, RecursionError, KeyError, TypeError, IndexError, sqlite3.Error, Problem):
             raise Problem(409, inconsistent) from None
 
-    def verify_desktop_relation(self, key, index, selection):
+    def verify_desktop_relation(self, key, index, selection, *, comparison=False):
         from literal_fields import _KEY
         if (type(selection) is not dict or selection.keys() !=
                 {"format","region","row","entity_field","entity","target_field","cell_type"}):
@@ -1352,7 +1424,8 @@ class Workbench:
                        or selection[k] != selection[k].strip() for k in ("entity_field","entity","target_field"))
                 or type(selection["cell_type"]) is not str or selection["cell_type"] not in ("text","number","boolean","date")):
             raise Problem(400, "需要准确的原文关系及其物理行。")
-        return self._checked_source(key, index, desktop_binary=True, relation_selection=selection)
+        return self._checked_source(key, index, desktop_binary=True, relation_selection=selection,
+                                    relation_comparison=comparison)
 
     def verify_mixed_desktop_xlsx_cell(self, key, index, sheet, address):
         if (type(sheet) is not str or not 1 <= len(sheet) <= 62 or not sheet.isprintable()
@@ -1632,7 +1705,7 @@ class Workbench:
                         raise Problem(409, "请求编号已使用，但登记的会话、任务说明或附件清单不一致。")
                     batch_id, status = saved["batch_id"], 200
                 else:
-                    plan = RowWitnessPlan.parse(instruction)
+                    plan = _relation_plan(instruction)
                     if plan is not None or _relation_requested(instruction):
                         if not _relation_format(plan, expected, manifest):
                             raise Problem(400, _RELATION_GUIDE)
@@ -1661,7 +1734,7 @@ class Workbench:
         with self._locked_enqueue() as wake_after_unlock:
             thread = uuid4().hex
             expected, instruction = payload.get("expected"), payload.get("instruction")
-            if RowWitnessPlan.parse(instruction) is not None or _relation_requested(instruction):
+            if _relation_plan(instruction) is not None or _relation_requested(instruction):
                 raise Problem(400, _RELATION_GUIDE)
             if isinstance(instruction, str) and WordPairRequest.parse(instruction, expected=expected) is not None:
                 raise Problem(400, "请在本机助理原会话中添加附件并发送双 Word 任务。")
@@ -2065,24 +2138,26 @@ class Workbench:
                     or (expected is None and not selected)
                     or (expected is not None and expected != len(selected))):
                 raise Problem(409, "附件与已封存的任务清单不符，未处理或发布结果。请核对完整备份或重新提交全部原件。")
-        plan = RowWitnessPlan.parse(task["instruction"])
+        plan = _relation_plan(task["instruction"])
         if plan is not None or _relation_requested(task["instruction"]):
+            refusal = (_COMPARISON_REFUSAL if type(plan) is RowComparisonPlan
+                       or _comparison_requested(task["instruction"]) else _RELATION_REFUSAL)
             manifest = [{k: f[k] for k in ("filename","sha256")} for f in task["files"]]
             if not first_party or reservation is not None or not _relation_format(plan, task["expected"], manifest):
-                raise Problem(409, _RELATION_REFUSAL)
+                raise Problem(409, refusal)
             try:
                 material = self._inline_mixed_field_material(
                     key, scope, task["instruction"], manifest, processing=True)
             except (ValueError, AttributeError, RecursionError, KeyError, TypeError, sqlite3.Error):
-                raise Problem(409, _RELATION_REFUSAL) from None
+                raise Problem(409, refusal) from None
             if material is None:
-                raise Problem(409, _RELATION_REFUSAL)
+                raise Problem(409, refusal)
             thread, rid, slots, bodies = material
             witness = _relation_witness(task["instruction"], bodies, slots)
             if witness is None:
-                raise Problem(409, _RELATION_REFUSAL)
-            answer = _relation_report(witness, manifest)
-            answer[_RELATION_MARKER] = _relation_binding(
+                raise Problem(409, refusal)
+            answer = _relation_public(witness, manifest)
+            answer[_relation_marker(plan)] = _relation_result_binding(
                 key, scope, thread, rid, task["instruction"], witness, answer)
             return answer, None
         # Never broaden requested_fields(): it also defines which operations
@@ -2733,8 +2808,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, wb.word_check(word_check[1], p))
                 if source:
                     key, index = source[1], int(source[2])
-                    if source[3] == "relation":
-                        return self.reply(200, wb.verify_desktop_relation(key, index, p))
+                    if source[3] in ("relation", "relation-compare"):
+                        return self.reply(200, wb.verify_desktop_relation(
+                            key, index, p, comparison=source[3] == "relation-compare"))
                     if source[3] == "row":
                         if p.keys() != {"field", "table", "row"}:
                             raise Problem(400, "需要精确的已核对字段、Word 表格及行号。")

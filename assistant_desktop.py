@@ -437,16 +437,145 @@ def _mixed_complete_field_word_citations(answer, manifest, instruction):
 
 
 @dataclass(frozen=True, repr=False)
+class _RelationComparisonCitation:
+    slot: int
+    filename: str
+    digest: str
+    scope_sha256: str
+    format: str
+    region: str | None
+    row: int
+    entity_field: str
+    entity: str
+    target_field: str
+    value: str
+    cell_type: str
+    type_label: str
+
+    @property
+    def location(self):
+        return f"TXT 第 {self.row} 行" if self.format == "txt" else f"{self.region}!B{self.row}"
+
+
+def _comparison_citations(answer, manifest, instruction):
+    """Strictly discover the comparison report's complete, ordered source choices.
+
+    These metadata strings confer no source authority. The exact selected
+    operation has its own explicit read, with full proof and current-card
+    validation, before displaying a source excerpt.
+    """
+    from attachment_row_witness import RowComparisonPlan
+    from attachment_typed_field import _typed_label
+    plan = RowComparisonPlan.parse(instruction)
+    suffixes = {Path(r["filename"]).suffix.lower() for r in manifest}
+    if (plan is None or plan.expected_count != len(manifest) or suffixes != {".txt", ".xlsx"}):
+        return ()
+    lines = answer.split("\n")
+    if (len(lines) != len(manifest) + 4 or lines[0] != f"已逐份比较原文关系 · {len(manifest)} 份附件"
+            or lines[1] != f"「{plan.entity_field}」为「{plan.entity}」时，逐份核对「{plan.target_field}」原文字面及原始类型。"
+            or lines[-1] != "只比较原文字面及原始类型，不判断实际情况、单位或哪个版本有效。未调用模型。"):
+        return ()
+    pins = tuple((r["filename"], r["sha256"]) for r in manifest)
+    scope = sha256(json.dumps(["row-witness-compare-v1", sha256(instruction.encode("utf-8")).hexdigest(), pins],
+                              ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+    token = r'"(?:[^"\\]|\\.)*"'
+    def checked_literal(raw, limit):
+        value = json.loads(raw)
+        if (type(value) is not str or not value or not value.isprintable() or _unsafe(value)
+                or value != value.strip() or len(value.encode("utf-8")) > limit
+                or json.dumps(value, ensure_ascii=False) != raw):
+            raise ValueError()
+        return value
+    out = []
+    try:
+        for slot, (entry, line) in enumerate(zip(manifest, lines[3:-1]), 1):
+            name, digest = entry["filename"], entry["sha256"]
+            prefix = f"附件 {slot} · {json.dumps(name, ensure_ascii=False)} · "
+            if not line.startswith(prefix):
+                return ()
+            body = line[len(prefix):]
+            fmt = "txt" if Path(name).suffix.lower() == ".txt" else "xlsx"
+            region = None
+            if fmt == "txt":
+                m = re.fullmatch(r"TXT 第 ([1-9][0-9]{0,6}) 行（表头第 1 行，实体第 1 列 / 值第 2 列）：("
+                                 + token + r")〔原文类型：([^〕]+)〕", body)
+                if m is None:
+                    return ()
+                row, literal, label = m.groups()
+                kinds = ("text",)
+            else:
+                m = re.fullmatch(r"工作表 (" + token + r") · 表头 A1/B1 · 实体 A([1-9][0-9]{0,6}) / 值 B\2：("
+                                 + token + r")〔原文类型：([^〕]+)〕", body)
+                if m is None:
+                    return ()
+                sheet, row, literal, label = m.groups()
+                region = checked_literal(sheet, 248)
+                if len(region) > 62:
+                    return ()
+                kinds = ("text", "number", "boolean", "date")
+            value = checked_literal(literal, 256)
+            matching = [kind for kind in kinds if (kind != "boolean" or value in ("0", "1"))
+                        and _typed_label(kind, value) == label]
+            if len(matching) != 1 or not 2 <= int(row) <= 1048576:
+                return ()
+            out.append(_RelationComparisonCitation(slot, name, digest, scope, fmt, region, int(row),
+                plan.entity_field, plan.entity, plan.target_field, value, matching[0], label))
+    except (ValueError, RecursionError, UnicodeError, TypeError):
+        return ()
+    values = "一致" if len({c.value for c in out}) == 1 else "不一致"
+    kinds = "一致" if len({c.cell_type for c in out}) == 1 else "不一致"
+    return tuple(out) if lines[2] == f"字面值：{values}；原始类型：{kinds}。" else ()
+
+
+def _read_relation_comparison_source(api, thread, task, detail, citation):
+    issue = "未能核对当前关系比较的原值与类型，未显示原文。"
+    if citation not in detail.comparisons or _read_attachment_detail(api, thread, task) != detail:
+        raise ClientError(issue)
+    selection = {"format": citation.format, "region": citation.region, "row": citation.row,
+                 "entity_field": citation.entity_field, "entity": citation.entity,
+                 "target_field": citation.target_field, "cell_type": citation.cell_type}
+    ref = lambda row, col: {"format": citation.format, "region": citation.region,
+                            "row": row, "column": col}
+    expected = {"kind": "row-witness-compare", "task_id": task, "attachment": citation.slot,
+                "filename": citation.filename, "sha256": citation.digest, "scope_sha256": citation.scope_sha256,
+                "entity_field": citation.entity_field, "entity": citation.entity,
+                "target_field": citation.target_field, "cell_type": citation.cell_type, "value": citation.value,
+                "context_refs": [ref(1,1), ref(1,2), ref(citation.row,1)], "value_anchor": ref(citation.row,2)}
+    record = api.request(api.path(task) + f"/sources/{citation.slot - 1}/relation-compare",
+                         selection, source_preview=True)
+    def same_json(left, right):
+        # bool/integer and float/integer equality cannot pass a physical
+        # row, column or attachment ordinal proof.
+        if type(left) is not type(right):
+            return False
+        if type(left) is dict:
+            return left.keys() == right.keys() and all(same_json(left[key], right[key]) for key in left)
+        if type(left) is list:
+            return len(left) == len(right) and all(same_json(a,b) for a,b in zip(left,right))
+        return left == right
+    if not same_json(expected, record) or _read_attachment_detail(api, thread, task) != detail:
+        raise ClientError(issue)
+    position = (f"表头第 1 行 · 实体第 {citation.row} 行第 1 列 / 值第 2 列" if citation.format == "txt"
+                else f"工作表 {citation.region} · 表头 A1/B1 · 实体 A{citation.row} / 值 B{citation.row}")
+    return (f"附件 {citation.slot} · {citation.filename}\n"
+            "已核对全批原件关系；仅显示所选原件的原文字面和原始类型，不判断哪份正确。\n"
+            f"{position}\n「{citation.entity_field}」为「{citation.entity}」时，"
+            f"「{citation.target_field}」：{citation.value}〔{citation.type_label}〕\n\n"
+            f"SHA-256：{citation.digest}")
+
+
+@dataclass(frozen=True, repr=False)
 class _AttachmentDetail:
     text: str
     word_pair: bool
     tables: tuple = ()
     manifest: tuple = ()
     cells: tuple = ()
+    comparisons: tuple = ()
 
     @property
     def citations(self):
-        return tuple(sorted(self.tables + self.cells, key=lambda c: c.slot))
+        return tuple(sorted(self.tables + self.cells + self.comparisons, key=lambda c: c.slot))
 
 
 def _read_attachment_detail(api, thread, task):
@@ -502,8 +631,14 @@ def _read_attachment_detail(api, thread, task):
     cells = ((_mixed_numeric_xlsx_citations(answer, manifest, doc.get("instruction")) +
               _mixed_complete_field_xlsx_citations(answer, manifest, doc.get("instruction")))
              if result["mode"] == "literal-fields" else ())
+    from attachment_row_witness import RowComparisonPlan
+    instruction = doc.get("instruction")
+    comparisons = _comparison_citations(answer, manifest, instruction) if result["mode"] == "literal-fields" else ()
+    if (RowComparisonPlan.parse(instruction) is not None or answer.startswith("已逐份比较原文关系")
+            ) and len(comparisons) != expected:
+        raise ClientError(issue)
     return _AttachmentDetail(text, word_pair, tables,
-                             tuple((item["filename"], item["sha256"]) for item in manifest), cells)
+                             tuple((item["filename"], item["sha256"]) for item in manifest), cells, comparisons)
 
 
 def _read_word_table_source(api, thread, task, detail, citation):
@@ -758,6 +893,19 @@ def local_stamp(raw):
         return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone().strftime("%m-%d %H:%M")
     except (ValueError, TypeError, OverflowError):
         return str(raw)
+
+
+def reminder_plan_clock(raw):
+    """A plan's full instant, not the abbreviated timestamp used in conversation history."""
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00")) if isinstance(raw, str) else None
+        if stamp is None or stamp.utcoffset() is None:
+            raise ValueError("unverified plan time")
+        return (stamp.astimezone().isoformat(sep=" "),
+                stamp.astimezone(timezone.utc).isoformat(sep=" "))
+    except (ValueError, TypeError, OverflowError, OSError):
+        # Do not guess a year, a timezone, or a daylight-saving offset.
+        return ("时间无法核对", "时间无法核对")
 
 
 class AssistantAPI(LocalAPI):
@@ -2373,7 +2521,8 @@ class AssistantWindow:
                 or not self.attachment_relation_plan.winfo_viewable()):
             self._sync_mixed_field_example()
             return
-        from attachment_row_witness import propose_row_relation, build_row_relation_query
+        from attachment_row_witness import (propose_row_relation, build_row_relation_query,
+                                            build_row_relation_comparison_query)
         count = len(scope[3])
         proposal = propose_row_relation(scope[4], count)
         # A natural sentence is only used to suggest editable values. A
@@ -2393,10 +2542,23 @@ class AssistantWindow:
                  if event.widget is win and self._relation_plan_window is win else None)
         form = ttk.Frame(win, padding=12)
         form.pack(fill="both", expand=True)
-        ttk.Label(form, text=f"本次 {count} 份原件 · 只整理问法，未读取或提交附件。"
-                  "\n" + ("已从原稿识别三项，请核对修改。" if proposal is not None else
-                           "未能从原稿识别唯一问法，请填写三项。"),
-                  wraplength=365, justify="left").pack(anchor="w", fill="x")
+        intro = ttk.Label(form, text=f"本次 {count} 份原件 · 只整理问法，未读取或提交附件。"
+                          "\n" + ("已从原稿识别三项，请核对修改。" if proposal is not None else
+                                   "未能从原稿识别唯一问法，请填写三项。"),
+                          wraplength=365, justify="left")
+        intro.pack(anchor="w", fill="x")
+        # Equality remains the default. Disagreement is never an automatic
+        # downgrade to the separately selected literal comparison operation.
+        operation = tk.StringVar(win, value="equal")
+        choice = ttk.Frame(form)
+        choice.pack(fill="x", pady=(4, 0))
+        ttk.Radiobutton(choice, text="核对：字面值和原始类型全一致才给值",
+                        variable=operation, value="equal").pack(anchor="w")
+        ttk.Radiobutton(choice, text="比较：逐份列出字面值和原始类型",
+                        variable=operation, value="compare").pack(anchor="w")
+        limits = ttk.Label(form, text="两种问法均需每份原件中实体唯一、表头明确；不判断哪份正确或有效。",
+                           wraplength=365, justify="left")
+        limits.pack(fill="x", pady=(3, 0))
         grid = ttk.Frame(form)
         grid.pack(fill="x", pady=(6, 0))
         grid.columnconfigure(1, weight=1)
@@ -2412,12 +2574,22 @@ class AssistantWindow:
         actions.pack(side="bottom", fill="x", pady=(7, 0))
         preview = ttk.Label(form, wraplength=365, justify="left")
         preview.pack(fill="x", pady=(7, 0))
-        ttk.Label(form, text="采用将替换本次输入框的原稿，不会发送。核对后仍须另点发送附件任务。",
-                  wraplength=365, justify="left").pack(fill="x", pady=(3, 0))
+        explain = ttk.Label(form, text="采用将替换本次输入框的原稿，不会发送。核对后仍须另点发送附件任务。",
+                            wraplength=365, justify="left")
+        explain.pack(fill="x", pady=(3, 0))
 
+        def fit_plan(event):
+            if event.width > 40:
+                width = min(365, event.width - 32)
+                for label in (intro, limits, preview, explain):
+                    if int(label.cget("wraplength")) != width:
+                        label.configure(wraplength=width)
+        form.bind("<Configure>", fit_plan, add="+")
         def query():
-            return build_row_relation_query({"schema": "relation-plan-proposal/1",
-                                             **{k: slots[k].get() for k in keys}}, count)
+            builder = {"equal": build_row_relation_query,
+                       "compare": build_row_relation_comparison_query}.get(operation.get())
+            return builder({"schema": "relation-plan-proposal/1",
+                            **{k: slots[k].get() for k in keys}}, count) if builder else None
         def repaint(*_args):
             text = query()
             preview.configure(text=text or "请填入三个完整原文字面，两个表头不得相同。")
@@ -2444,7 +2616,7 @@ class AssistantWindow:
         adopt = ttk.Button(actions, text="采用此问法", command=apply, width=0)
         adopt.pack(side="right")
         ttk.Button(actions, text="取消", width=0, command=self._dismiss_relation_plan).pack(side="right", padx=(0, 6))
-        traces = tuple((v, v.trace_add("write", repaint)) for v in slots.values())
+        traces = tuple((v, v.trace_add("write", repaint)) for v in (*slots.values(), operation))
         def cleanup(event):
             if event.widget is win:
                 for v, token in traces:
@@ -3012,8 +3184,10 @@ class AssistantWindow:
         key = ("attachment-table", *context[:2])
         index = self._attachment_table_selected
         citations = context[3].citations
-        xlsx = 0 <= index < len(citations) and isinstance(citations[index], _MixedXlsxCitation)
-        self.attachment_table_read.configure(text="核对 Excel 引用值" if xlsx else "核对 Word 表格原文",
+        chosen = citations[index] if 0 <= index < len(citations) else None
+        title = ("核对所选关系原值" if isinstance(chosen, _RelationComparisonCitation) else
+                 "核对 Excel 引用值" if isinstance(chosen, _MixedXlsxCitation) else "核对 Word 表格原文")
+        self.attachment_table_read.configure(text=title,
                                              state="disabled" if key in self.active else "normal")
 
     def _clear_attachment_table(self):
@@ -3029,6 +3203,8 @@ class AssistantWindow:
         self.attachment_table_context = context
         citations = context[3].citations
         self.attachment_table_choice.configure(values=tuple(
+            (f"附件 {c.slot} · {c.location} · {c.type_label}")
+            if isinstance(c, _RelationComparisonCitation) else
             (f"附件 {c.slot} · " + (f"「{c.field}」 · " if c.field is not None else "") + f"{c.sheet}!{c.address}")
             if isinstance(c, _MixedXlsxCitation)
             else (f"附件 {c.slot} · " + (f"「{c.field}」 · " if isinstance(c, _MixedWordFieldCitation) else "")
@@ -3057,8 +3233,9 @@ class AssistantWindow:
         if self._current_table_card(context):
             citations = context[3].citations
             index = self._attachment_table_selected
-            xlsx = 0 <= index < len(citations) and isinstance(citations[index], _MixedXlsxCitation)
-            label = "Excel 引用值" if xlsx else "Word 表格引用"
+            chosen = citations[index] if 0 <= index < len(citations) else None
+            label = ("关系比较的原值与类型" if isinstance(chosen, _RelationComparisonCitation) else
+                     "Excel 引用值" if isinstance(chosen, _MixedXlsxCitation) else "Word 表格引用")
             self.reset_attachment_card()
             self._card_text(f"未能核对当前 {label}，未显示原文。请重新查看结果。")
 
@@ -3077,12 +3254,14 @@ class AssistantWindow:
         if not 0 <= index < len(citations) or key in self.active:
             return
         citation = citations[index]
+        relation = isinstance(citation, _RelationComparisonCitation)
         xlsx = isinstance(citation, _MixedXlsxCitation)
-        read = _read_mixed_xlsx_source if xlsx else _read_word_table_source
+        read = _read_relation_comparison_source if relation else _read_mixed_xlsx_source if xlsx else _read_word_table_source
         self._attachment_table_revision += 1
         selection = self._attachment_table_revision
         self._attachment_table_visible = False
-        self._card_text("正在核对本次 Excel 引用值…" if xlsx else "正在核对本次 Word 表格引用…")
+        self._card_text("正在核对所选原件的关系原值与类型…" if relation else
+                        "正在核对本次 Excel 引用值…" if xlsx else "正在核对本次 Word 表格引用…")
 
         def current():
             return (self._current_table_card(context) and selection == self._attachment_table_revision
@@ -3895,7 +4074,7 @@ class AssistantWindow:
                 state = "待核对"
             if key == "drafts" and self._unverified_draft_decision(r) is not None:
                 state = "决定待核对"
-            prefix = (local_stamp(r.get("due_at")) + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
+            prefix = (reminder_plan_clock(r.get("due_at"))[0] + " · " + state) if key == "reminders" else (state if key in ("drafts", "followups", "actions") else "")
             label = (prefix + "    " if prefix else "") + brief(r["title"] if key == "actions" else row_text(r))
             box.insert("end", label)
         if anchored and top_row in box._row_ids:
@@ -3949,7 +4128,8 @@ class AssistantWindow:
                 state="normal" if scope is not None and not linked_pending
                 and (checking or row and row.get("state") == "scheduled") else "disabled")
             if row:
-                value = "本机时间：" + local_stamp(row.get("due_at")) + "\n\n" + value
+                local_clock, utc_clock = reminder_plan_clock(row.get("due_at"))
+                value = f"本机时间：{local_clock}\nUTC：{utc_clock}\n\n" + value
                 if linked_pending:
                     value += "\n\n" + linked_pending
                 elif checking:
@@ -5870,7 +6050,9 @@ class AssistantWindow:
         if target.get("state") != "scheduled":
             self.status.set("只有尚未触发的提醒可以撤回。")
             return
-        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(target), 100)}",
+        local_clock, utc_clock = reminder_plan_clock(target.get("due_at"))
+        if not messagebox.askyesno("撤回提醒", f"撤回这条提醒？\n\n{brief(row_text(target), 100)}"
+                                   f"\n\n本机计划时间：{local_clock}\nUTC：{utc_clock}",
                                    parent=self.root, default="no"):
             return
         current = [row for row in self.snapshot.get("reminders", []) if _same_reminder(target, row)]

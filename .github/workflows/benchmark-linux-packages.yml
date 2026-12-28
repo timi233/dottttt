@@ -312,6 +312,8 @@ jobs:
               "test_native_complete_field_xlsx.NativeCompleteFieldXlsx": 5,
               "test_native_row_relation.NativeRowRelation": 3,
               "test_native_relation_plan.NativeRelationPlan": 3,
+              "test_native_relation_comparison.NativeRelationComparison": 4,
+              "test_native_reminder_calendar_identity.CalendarIdentity": 1,
               "evidence.desktop.test_native_due_notification_epoch.NativeDueNotificationEpoch": 4,
               "evidence.desktop.test_native_followup_epoch.NativeFollowupEpoch": 4,
               "test_native_followup_create_epoch.NativeFollowupCreateEpoch": 3,

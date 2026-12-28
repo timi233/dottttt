@@ -68,6 +68,8 @@ case "${1:-relay-draft}" in
   direct-chat-receipt) module=evidence.browser.check_direct_chat_receipt_webkit ;;
   pending-offline-receipt) module=evidence.browser.check_pending_offline_receipt_webkit ;;
   first-unbound-draft) module=evidence.browser.check_new_unbound_draft_webkit ;;
+  relation-compare-scope) module=evidence.browser.check_relation_compare_scope_webkit ;;
+  relation-compare-chat) module=evidence.browser.check_relation_comparison_webkit ;;
   relation-plan-chat) module=evidence.browser.check_relation_plan_webkit ;;
   relation-plan-stale) module=evidence.browser.check_relation_plan_stale_webkit ;;
   row-relation-chat) module=evidence.browser.check_row_relation_chat_webkit ;;

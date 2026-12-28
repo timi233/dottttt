@@ -16,7 +16,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 .proposal-tray{padding:.75rem 1.15rem 0;border-top:1px solid var(--line);background:#fbfcf8}.proposal-list{list-style:none;margin:.45rem 0 .75rem;padding:0;display:grid;gap:.5rem;max-height:19rem;overflow:auto;scrollbar-gutter:stable}.proposal-card{border:1px solid var(--line);border-radius:11px;padding:.7rem .8rem;background:#f8faf5;min-width:0}.proposal-card h4{font-size:.95rem;margin:0}.proposal-card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .65rem;margin:.45rem 0;font-size:.88rem}.proposal-card dt{color:var(--muted)}.proposal-card dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.proposal-card time{display:block}.proposal-card .line{margin-top:.6rem}.proposal-card button,.proposal-zone button,.proposal-help button{font-size:.81rem}.proposal-zone{border:0;padding:.25rem 0;margin:0}.proposal-zone summary{font-size:.8rem;color:var(--muted)}.proposal-zone input{max-width:7.5rem}.proposal-help{margin:.5rem 0;padding:.55rem .65rem;border-radius:8px;background:var(--sand);font-size:.87rem}.proposal-help button{margin-top:.4rem}
 .chat-files{margin:.5rem 0 .15rem;min-width:0}.chat-files .line{margin:0}.chat-file-list{list-style:none;display:grid;gap:.32rem;padding:0;margin:.45rem 0}.chat-file-list:empty{margin:0}.chat-file-list li{display:flex;align-items:center;justify-content:space-between;gap:.4rem;padding:.15rem .45rem;border-radius:8px;background:#eef5ef;min-width:0}.chat-file-list span{min-width:0;overflow-wrap:anywhere}.chat-file-list button{flex:none;font-size:.8rem}.chat-files #chatFileStatus{margin:.28rem 0;overflow-wrap:anywhere}.chat-files #chatFileStatus:empty{margin:0}
 .resume-box{margin:.45rem 0 .75rem;padding:.7rem;border:1px solid var(--line);background:#f5faf5;border-radius:10px;min-width:0}.resume-box .line{margin-top:.5rem}.resume-box p{margin-top:.25rem}.resume-box h4{font-size:.95rem;margin:0}.resume-files{list-style:none;padding:0;margin:.5rem 0;max-height:12rem;overflow:auto}.resume-files li{padding:.2rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.resume-box #chatResumeStatus{overflow-wrap:anywhere}
-.relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
+.relation-plan{max-width:100%}.relation-plan .relation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem}.relation-plan input{display:block;width:100%;min-width:0;margin-top:.2rem}.relation-plan-mode[aria-pressed="true"]{background:#e0eee6;border-color:var(--green);color:var(--green);font-weight:600}.relation-query{border-left:2px solid var(--green);background:var(--paper);border-radius:4px;padding:.4rem .55rem;overflow-wrap:anywhere}.relation-plan p,.relation-plan li{overflow-wrap:anywhere}.relation-plan #chatRelationPlanFiles{list-style:decimal;padding-left:1.25rem}.inline-task{width:100%;display:grid;gap:.35rem}.inline-task .line{min-width:0}.inline-task-result{margin:.15rem 0;font:inherit;font-size:.86rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:19rem;overflow:auto;background:white;padding:.6rem;border-left:3px solid var(--green);border-radius:5px}.inline-task .wrap{font-size:.91rem}.inline-task a{font-size:.83rem}.inline-xlsx-preview{min-width:0;border-left:2px solid var(--green);padding:.45rem .6rem;background:#f2f5f2;border-radius:5px}.inline-xlsx-preview .line{margin:0}.inline-xlsx-value{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:.25rem 0}.inline-xlsx-status{overflow-wrap:anywhere;margin:.2rem 0}
 @media(max-width:650px){.proposal-tray{padding:.65rem .8rem 0}.proposal-card dl{gap:.2rem .45rem}}
 /* Phone touch targets. Keep the desktop grid and keyboard flow unchanged. */
 @media(max-width:650px){
@@ -136,7 +136,7 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <div class="line"><button id="chatAddFiles" type="button" class="quiet" aria-describedby="chatFileStatus">添加附件</button>
 <span id="chatFileCount" class="meta"></span></div><ul id="chatFiles" class="chat-file-list"></ul>
 <p id="chatFileStatus" class="meta" role="status" aria-live="polite"></p>
-<div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRelationExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入按表行核对示例</button><button id="chatRelationPlanOpen" type="button" class="quiet" aria-controls="chatRelationPlanPane" aria-expanded="false" hidden>预览按表行核对计划</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
+<div class="line"><button id="chatMixedFieldExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入字段核对示例</button><button id="chatRelationExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入按表行核对示例</button><button id="chatRelationCompareExample" type="button" class="quiet" aria-describedby="chatFileStatus" hidden>填入逐份关系比较示例</button><button id="chatRelationPlanOpen" type="button" class="quiet" aria-controls="chatRelationPlanPane" aria-expanded="false" hidden>预览按表行核对计划</button><button id="chatRetryFiles" type="button" hidden>重试同一附件任务</button><button id="chatDiscardFiles" type="button" class="quiet" hidden>清除待发草稿</button></div>
 <section id="chatRelationPlanPane" class="resume-box relation-plan" aria-labelledby="chatRelationPlanTitle" hidden>
 <h4 id="chatRelationPlanTitle">按表行核对计划 · 待确认</h4>
 <p class="meta">这里只整理你的说法，未读取文件、未核对答案。确认三个名称后，只填回消息草稿；仍需点击发送附件任务。</p>
@@ -147,6 +147,9 @@ main{max-width:1460px;margin:auto;padding:1.25rem;display:grid;grid-template-col
 <label class="fieldlabel" for="chatRelationPlanEntity">实体原文<input id="chatRelationPlanEntity" maxlength="64" autocomplete="off" spellcheck="false"></label>
 <label class="fieldlabel" for="chatRelationPlanTargetField">目标列名<input id="chatRelationPlanTargetField" maxlength="64" autocomplete="off" spellcheck="false"></label>
 </div>
+<p class="fieldlabel">核对方式</p>
+<div class="line" role="group" aria-label="明确选择关系核对方式"><button id="chatRelationPlanEqualMode" type="button" class="quiet relation-plan-mode" aria-pressed="true">核对一致（默认）</button><button id="chatRelationPlanCompareMode" type="button" class="quiet relation-plan-mode" aria-pressed="false">逐份比较值和类型</button></div>
+<p class="meta">逐份比较允许原文值或类型不同，不判断哪份记录正确。</p>
 <p class="fieldlabel">拟填入的明确问法</p><p id="chatRelationPlanQuestion" class="wrap relation-query" aria-live="polite"></p>
 <p id="chatRelationPlanStatus" class="meta wrap" role="status"></p>
 <div class="line"><button id="chatRelationPlanAdopt" type="button" disabled>采用到草稿</button><button id="chatRelationPlanCancel" type="button" class="quiet">取消计划</button></div>
@@ -582,15 +585,69 @@ function inlineRelationCitations(item){
   return citations;
  }catch{return []}
 }
+function inlineCompareRelationCitations(item){
+ const detail=item?.detail,result=detail?.result,files=result?.files,text=result?.text,q=detail?.instruction;
+ if(item.inline!==true||item.state!=='complete'||detail?.state!=='complete'||detail.source==='feishu'||
+    detail.batch_id!==item.task_id||result?.mode!=='literal-fields'||typeof text!=='string'||typeof q!=='string')return [];
+ const question=/^(?:请)?逐份比较这([2-8二两三四五六七八])份附件中「([^」]+)」为「([^」]+)」的「([^」]+)」原文字面及原始类型[。？?]?$/.exec(q);
+ if(!question||question[0]!==q||!question.slice(2).every(x=>/^[\p{L}\p{N}_][\p{L}\p{N}_ \-./]{0,63}$/u.test(x)&&x===x.trim())||
+    question[2]===question[4])return [];
+ const count=/^[2-8]$/.test(question[1])?Number(question[1]):'二三四五六七八'.indexOf(question[1].replace('两','二'))+2;
+ const lines=text.split('\n'),[entity_field,entity,target_field]=question.slice(2);
+ if(!Array.isArray(files)||files.length!==count||!Array.isArray(detail.files)||detail.files.length!==count||
+    !files.every((f,i)=>f&&validChatFileName(f.filename)&&validDigest(f.sha256)&&
+     detail.files[i]?.filename===f.filename&&detail.files[i]?.sha256===f.sha256)||
+    new Set(files.map(f=>f.sha256)).size!==count||lines.length!==count+4||
+    lines[0]!=='已逐份比较原文关系 · '+count+' 份附件'||
+    lines[1]!=='「'+entity_field+'」为「'+entity+'」时，逐份核对「'+target_field+'」原文字面及原始类型。'||
+    lines.at(-1)!=='只比较原文字面及原始类型，不判断实际情况、单位或哪个版本有效。未调用模型。')return [];
+ const manifest=files.map(f=>[f.filename,f.sha256]);
+ const formats=new Set(files.map(f=>f.filename.split('.').at(-1).toLowerCase()));
+ if(formats.size!==2||!formats.has('txt')||!formats.has('xlsx'))return [];
+ try{
+  const citations=[];
+  for(const [index,file] of files.entries()){
+   const start='附件 '+(index+1)+' · '+JSON.stringify(file.filename)+' · ';
+   const line=lines[index+3];
+   if(!line.startsWith(start))return [];
+   const entry=/^(.*)：("(?:[^"\\]|\\.)*")〔原文类型：([^〕]+)〕$/.exec(line.slice(start.length));
+   if(!entry)return [];
+   const [where,encoded,typeLabel]=entry.slice(1),value=JSON.parse(encoded);
+   if(typeof value!=='string'||!value||value!==value.trim()||/[\p{C}\p{Zl}\p{Zp}]/u.test(value)||
+      new TextEncoder().encode(value).length>256||JSON.stringify(value)!==encoded)return [];
+   const cell_type=typeLabel==='文本'?'text':typeLabel==='数值（未格式化）'?'number':typeLabel==='日期（未格式化）'?'date':
+      ((value==='1'&&typeLabel==='布尔值（1 = TRUE）')||(value==='0'&&typeLabel==='布尔值（0 = FALSE）'))?'boolean':null;
+   if(!cell_type)return [];
+   const format=file.filename.split('.').at(-1).toLowerCase();
+   let row,region=null;
+   if(format==='txt'){
+    const ref=/^TXT 第 ([1-9][0-9]{0,6}) 行（表头第 1 行，实体第 1 列 \/ 值第 2 列）$/.exec(where);
+    if(!ref||cell_type!=='text')return [];
+    row=Number(ref[1]);
+   }else{
+    const ref=/^工作表 ("(?:[^"\\]|\\.)*") · 表头 A1\/B1 · 实体 A([1-9][0-9]{0,6}) \/ 值 B\2$/.exec(where);
+    if(!ref)return [];
+    region=JSON.parse(ref[1]);row=Number(ref[2]);
+    if(typeof region!=='string'||!region||region.length>62||JSON.stringify(region)!==ref[1])return [];
+   }
+   if(!Number.isInteger(row)||row<2||row>1048576)return [];
+   citations.push({relation:true,compare:true,index,filename:file.filename,digest:file.sha256,q,manifest,
+       format,region,row,entity_field,entity,target_field,value,cell_type,typeLabel,where});
+  }
+  const equalValue=new Set(citations.map(c=>c.value)).size===1,equalType=new Set(citations.map(c=>c.cell_type)).size===1;
+  if(lines[2]!=='字面值：'+(equalValue?'一致':'不一致')+'；原始类型：'+(equalType?'一致':'不一致')+'。')return [];
+  return citations;
+ }catch{return []}
+}
 function relationScopeInput(cite,questionSha256){
  // Python's canonical row-witness-v2 scope uses ensure_ascii=True. Escape
  // the UTF-16 code units, including both halves of supplementary characters.
- return JSON.stringify(['row-witness-v2',questionSha256,cite.manifest]).replace(/[\u007f-\uffff]/g,
+ return JSON.stringify([cite.compare===true?'row-witness-compare-v1':'row-witness-v2',questionSha256,cite.manifest]).replace(/[\u007f-\uffff]/g,
    c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
 }
 function checkedInlineRelationText(result,cite,task,scopeSha256){
  if(!result||Object.keys(result).sort().join(',')!=='attachment,cell_type,context_refs,entity,entity_field,filename,kind,scope_sha256,sha256,target_field,task_id,value,value_anchor'||
-    result.kind!=='row-witness'||result.task_id!==task||result.attachment!==cite.index+1||
+    result.kind!==(cite.compare===true?'row-witness-compare':'row-witness')||result.task_id!==task||result.attachment!==cite.index+1||
     result.filename!==cite.filename||result.sha256!==cite.digest||result.scope_sha256!==scopeSha256||
     !['entity_field','entity','target_field','value','cell_type'].every(k=>result[k]===cite[k])||
     !Array.isArray(result.context_refs)||result.context_refs.length!==3)throw Error();
@@ -598,7 +655,7 @@ function checkedInlineRelationText(result,cite,task,scopeSha256){
   ref.format===cite.format&&ref.region===cite.region&&ref.row===row&&ref.column===column;
  if(!result.context_refs.every((ref,i)=>exact(ref,...[[1,1],[1,2],[cite.row,1]][i]))||
     !exact(result.value_anchor,cite.row,2))throw Error();
- return cite.where+'\n表头：'+cite.entity_field+' / '+cite.target_field+'\n实体：'+cite.entity+'\n原文值：'+cite.value+'〔文本〕';
+ return cite.where+'\n表头：'+cite.entity_field+' / '+cite.target_field+'\n实体：'+cite.entity+'\n原文值：'+cite.value+'〔'+(cite.compare===true?cite.typeLabel:'文本')+'〕';
 }
 function checkedInlineWordText(result,cite,task){
  const loc=result?.word_table_locator;
@@ -611,7 +668,7 @@ function checkedInlineWordText(result,cite,task){
  return text;
 }
 function addInlineReportSources(row,item,proof){
- const citations=[...inlineNumericXlsxCitations(item),...inlineCompleteFieldCitations(item),...inlineRelationCitations(item)];
+ const citations=[...inlineNumericXlsxCitations(item),...inlineCompleteFieldCitations(item),...inlineRelationCitations(item),...inlineCompareRelationCitations(item)];
  if(!proof||!citations.length)return;
  const thread=active,epoch=state.memory_create_epoch,task=item.task_id;
  const actions=tag('div',null,'line');
@@ -648,7 +705,7 @@ function addInlineReportSources(row,item,proof){
   const deadline=setTimeout(()=>controller.abort(),8000);
   const live=()=>current()&&pending===controller;
   const fieldChoice=typeof citation.field==='string',word=Number.isInteger(citation.table),relation=citation.relation===true;
-  value.setAttribute('aria-label',relation?'明确表格关系的原文':word?'Word 表格字段原文':'单元格原值');
+  value.setAttribute('aria-label',relation?(citation.compare===true?'单份表格关系的原文及原始类型':'明确表格关系的原文'):word?'Word 表格字段原文':'单元格原值');
   let moved=false;
   const track=()=>{if(document.activeElement!==button)moved=true};
   document.addEventListener('focusin',track);
@@ -656,7 +713,7 @@ function addInlineReportSources(row,item,proof){
    const scopeSha256=relation?await reviewDigest(relationScopeInput(citation,await reviewDigest(citation.q))):null;
    if(!live())return;
    if(controller.signal.aborted)throw Error();
-   const response=await fetch('/api/tasks/'+task+'/sources/'+citation.index+(relation?'/relation':word?'/row':'/cell'),{
+   const response=await fetch('/api/tasks/'+task+'/sources/'+citation.index+(relation?(citation.compare===true?'/relation-compare':'/relation'):word?'/row':'/cell'),{
     method:'POST',mode:'same-origin',redirect:'error',referrerPolicy:'origin',cache:'no-store',signal:controller.signal,
     headers:{'Content-Type':'application/json'},body:JSON.stringify(relation?
         {format:citation.format,region:citation.region,row:citation.row,entity_field:citation.entity_field,
@@ -700,9 +757,9 @@ function addInlineReportSources(row,item,proof){
   const fieldLabel=cite.field?'「'+cite.field+'」':'';
   const word=Number.isInteger(cite.table),relation=cite.relation===true;
   const where=relation?(cite.format==='txt'?'TXT 第 '+cite.row+' 行':cite.region+'!A'+cite.row+'/B'+cite.row):word?'Word 第 '+cite.table+' 表 / 第 '+cite.row+' 行':cite.sheet+'!'+cite.cell;
-  const label=relation?'核对表行：':'核对'+fieldLabel+'引用值：';
+  const label=relation?(cite.compare===true?'核对比较来源：':'核对表行：'):'核对'+fieldLabel+'引用值：';
   const open=btn(label+(word||relation?'附件 '+(cite.index+1)+' · ':'')+where,()=>void inspect(cite,open));
-  open.setAttribute(relation?'data-inline-relation-open':word?'data-inline-word-open':'data-inline-xlsx-open','');
+  open.setAttribute(relation?(cite.compare===true?'data-inline-relation-compare-open':'data-inline-relation-open'):word?'data-inline-word-open':'data-inline-xlsx-open','');
   open.setAttribute('aria-controls',panel.id);open.setAttribute('aria-expanded','false');
   open.setAttribute('aria-label',label+'附件 '+(cite.index+1)+' · '+where);
   open.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&trigger===open){event.preventDefault();retire(true)}});
@@ -722,7 +779,7 @@ function incompleteFieldListingLabel(result){
 function drawLinkedTasks(){
  const list=$('linkedTaskList'),focused=list.contains(document.activeElement)?document.activeElement:null;
  const focusedHref=focused?.tagName==='A'&&/^\/#task=[a-f0-9]{32}$/.test(focused.getAttribute('href')||'')?focused.getAttribute('href'):null;
- const focusedEvidence=focused?.matches('.inline-task-result,[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],.inline-xlsx-value,.inline-xlsx-close')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
+ const focusedEvidence=focused?.matches('.inline-task-result,[data-inline-xlsx-open],[data-inline-word-open],[data-inline-relation-open],[data-inline-relation-compare-open],.inline-xlsx-value,.inline-xlsx-close')?focused.closest('[data-inline-batch]')?.dataset.inlineBatch:null;
  // Preserve a reader's actual DOM node only for a fully revalidated,
  // exactly unchanged completed inline result in the same conversation/epoch.
  // A new or changing sibling must not reset its scroll position or selection.
@@ -934,7 +991,7 @@ function chatFileHelp(files){
  if(mixedFieldFiles(files)){
   const hint='可离线核对所有原件里的同一文字字段，例如负责人。支持文本键值、普通 Word 正文和 Excel 两列文字；不调用模型。';
   // Word + TXT also has the established labelled-version comparison path.
-  return hint+(relationFieldFiles(files)?' 也可用相同两列标题的 TAB 分隔 TXT 与 XLSX，按实体精确核对表行。示例中的三个名称请按原件修改。带引号的自然问法可先预览核对计划。':
+  return hint+(relationFieldFiles(files)?' 也可用相同两列标题的 TAB 分隔 TXT 与 XLSX，按实体精确核对表行。示例中的三个名称请按原件修改。带引号的自然问法可先预览核对计划，并明确选一致核对或逐份比较。':
       files.every(f=>/\.(docx|txt)$/i.test(f.name))?' 也可按版本比较这些附件的「负责人」。':'');
  }
  if(files.every(f=>/\.(txt|log|md)$/i.test(f.name)))
@@ -965,6 +1022,10 @@ function buildRowRelationQuery(candidate,count){
     candidate.entity_field===candidate.target_field)return null;
  return '逐份核对这'+count+'份附件中「'+candidate.entity_field+'」为「'+candidate.entity+'」的「'+candidate.target_field+'」原文值';
 }
+function buildRowRelationComparisonQuery(candidate,count){
+ if(buildRowRelationQuery(candidate,count)===null)return null;
+ return '逐份比较这'+count+'份附件中「'+candidate.entity_field+'」为「'+candidate.entity+'」的「'+candidate.target_field+'」原文字面及原始类型';
+}
 function proposeRowRelation(draft,count){
  if(typeof draft!=='string'||!Number.isInteger(count)||count<2||count>8||draft.length>1024)return null;
  const head='^(?:请帮我|帮我|请)?(?:查一下|核对一下|看看)?(?:(?:这些附件中|这些附件里|这批附件中|这批附件里)[，, ]?)?';
@@ -994,13 +1055,17 @@ function retireRelationPlan(){
  const pane=$('chatRelationPlanPane'),open=$('chatRelationPlanOpen'),adopt=$('chatRelationPlanAdopt');
  pane.hidden=true;open.hidden=true;open.disabled=true;open.onclick=null;open.setAttribute('aria-expanded','false');
  adopt.disabled=true;adopt.onclick=null;$('chatRelationPlanCancel').onclick=null;
+ for(const id of ['chatRelationPlanEqualMode','chatRelationPlanCompareMode']){
+  const mode=$(id);mode.disabled=true;mode.onclick=null;mode.setAttribute('aria-pressed','false');
+ }
  for(const id of relationFieldIds)$(id).value='';
  for(const id of ['chatRelationPlanOriginal','chatRelationPlanFiles','chatRelationPlanQuestion','chatRelationPlanStatus'])$(id).textContent='';
 }
 function editedRelationQuery(plan){
  if(!plan||plan!==relationPlan||!currentRelationScope(plan.scope)||plan.composing.size)return null;
- return buildRowRelationQuery({schema:'relation-plan-proposal/1',entity_field:$(relationFieldIds[0]).value,
-     entity:$(relationFieldIds[1]).value,target_field:$(relationFieldIds[2]).value},plan.scope.files.length);
+ const candidate={schema:'relation-plan-proposal/1',entity_field:$(relationFieldIds[0]).value,
+     entity:$(relationFieldIds[1]).value,target_field:$(relationFieldIds[2]).value};
+ return (plan.mode==='compare'?buildRowRelationComparisonQuery:buildRowRelationQuery)(candidate,plan.scope.files.length);
 }
 function paintRelationFields(plan){
  if(plan!==relationPlan)return;
@@ -1008,6 +1073,9 @@ function paintRelationFields(plan){
  const query=editedRelationQuery(plan),preview=$('chatRelationPlanQuestion');
  if(preview.textContent!==(query??''))preview.textContent=query??'';
  $('chatRelationPlanAdopt').disabled=query===null;
+ for(const [id,mode] of [['chatRelationPlanEqualMode','equal'],['chatRelationPlanCompareMode','compare']]){
+  const button=$(id);button.disabled=Boolean(plan.composing.size);button.setAttribute('aria-pressed',String(plan.mode===mode));
+ }
  $('chatRelationPlanStatus').textContent=plan.composing.size?'输入法编辑中，确认文字后再采用。':
   query===null?'请按原文填写三个完整名称，列名不能相同。保留合法字符且不要加引号或空白边界。':'采用仅填回原草稿，附件和发送仍待确认。';
 }
@@ -1029,7 +1097,7 @@ function paintRelationPlan(){
  button.hidden=button.disabled=!offer;
  button.onclick=offer?()=>{
   if(relationOffer!==offer||relationPlan||!currentRelationScope(offer.scope)||button.disabled)return;
-  const plan={scope:offer.scope,composing:new Set()};
+  const plan={scope:offer.scope,composing:new Set(),mode:'equal'};
   relationPlan=plan;relationOffer=null;button.hidden=button.disabled=true;button.onclick=null;
   button.setAttribute('aria-expanded','true');
   $('chatRelationPlanOriginal').textContent=plan.scope.raw;
@@ -1042,6 +1110,13 @@ function paintRelationPlan(){
    previous.replaceWith(input);bindRelationPlanInput(plan,input,id);
   });
   $('chatRelationPlanPane').hidden=false;
+  for(const [id,mode] of [['chatRelationPlanEqualMode','equal'],['chatRelationPlanCompareMode','compare']]){
+   const choice=$(id);
+   choice.onclick=()=>{
+    if(relationPlan!==plan||!currentRelationScope(plan.scope)||choice.disabled||plan.composing.size)return;
+    plan.mode=mode;paintRelationFields(plan);
+   };
+  }
   $('chatRelationPlanAdopt').onclick=()=>{
    if(relationPlan!==plan||!currentRelationScope(plan.scope)||$('chatRelationPlanAdopt').disabled)return;
    const query=editedRelationQuery(plan);
@@ -1098,17 +1173,19 @@ function paintMixedFieldExample(){
  function offer(id,accept,example,field){
   const button=$(id);
   button.hidden=button.disabled=!eligible(accept);
-  button.onclick=button.hidden?null:()=>{
-   if(!eligible(accept))return;
+  const invoke=()=>{
+   if(button.onclick!==invoke||!eligible(accept))return;
    const raw=example('两三四五六七八'[files.length-2]);
    input.value=raw;input.focus();input.setSelectionRange(raw.indexOf(field),raw.indexOf(field)+field.length);
    input.dispatchEvent(new Event('input',{bubbles:true}));
   };
+  button.onclick=button.hidden?null:invoke;
  }
  offer('chatMixedFieldExample',mixedFieldFiles,count=>'这'+count+'份附件的「负责人」是什么？','负责人');
  // This is an editable example based on staged file formats, not evidence
  // that the files contain these column names, nor consent to submit them.
  offer('chatRelationExample',relationFieldFiles,count=>'逐份核对这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文值','设备编号');
+ offer('chatRelationCompareExample',relationFieldFiles,count=>'逐份比较这'+count+'份附件中「设备编号」为「ZX-01」的「保管库位」原文字面及原始类型','设备编号');
 }
 function renderChatFiles(){
  const draft=chatFileDraft(),files=draft?.files??[];
